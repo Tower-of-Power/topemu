@@ -73,6 +73,10 @@ impl Parser {
         matches!(self.phase, HEADER | OPTIONAL_END)
     }
 
+    pub fn debug_packet(&self) -> Option<(u16, u8, u8)> {
+        (!self.idle()).then_some((self.header, self.received, self.target))
+    }
+
     pub fn ready(&self) -> Option<Packet<'_>> {
         (self.phase == READY).then(|| Packet {
             op: (self.header >> 12) as u8,

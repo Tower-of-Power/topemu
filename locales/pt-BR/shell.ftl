@@ -264,6 +264,8 @@ shell-menu-companion-disc = Disco complementar
 shell-menu-import-backup-ram = Importar RAM de backup…
 # Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = Exportar RAM de backup…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = Exportar FX-BMP…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = Ferramentas de desenvolvedor
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
@@ -1054,6 +1056,47 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM da Arcade Card
 shell-pce-arcade-ports = Portas da Arcade Card
 
+## PC Engine bus and IRQ timing.
+
+shell-pce-timing = Barramento / IRQ
+shell-pce-timing-record = Registrar tempos
+shell-pce-timing-clear = Limpar histórico
+shell-pce-timing-counts = Lacunas { $gaps } · Linhas descartadas: { $waits } esperas, { $instructions } instruções, { $irqs } IRQs
+shell-pce-timing-unit = Tempos em ciclos do relógio mestre. Linhas mais recentes primeiro.
+shell-pce-timing-waits = Esperas de vídeo
+shell-pce-timing-instructions = Mudanças de velocidade e transferências em bloco
+shell-pce-timing-irqs = Latência de IRQ
+shell-pce-timing-access = Acesso
+shell-pce-timing-request = Solicitação
+shell-pce-timing-strobe = Pulso
+shell-pce-timing-end = Fim
+shell-pce-timing-fixed = Fixa
+shell-pce-timing-contention = Contenção
+shell-pce-timing-read = Leitura
+shell-pce-timing-write = Escrita
+shell-pce-timing-start = Início
+shell-pce-timing-duration = Duração
+shell-pce-timing-cycle = Ciclo inicial
+shell-pce-timing-block-bytes = Bytes lidos / gravados
+shell-pce-timing-source = Origem
+shell-pce-timing-asserted = Ativada
+shell-pce-timing-eligible = Habilitada
+shell-pce-timing-accepted = Aceita
+shell-pce-timing-handler = Rotina
+shell-pce-timing-timer = Temporizador
+
+## PC Engine debugger diagnostics and coverage export.
+
+shell-pce-faults = Falhas do programa
+shell-pce-faults-record = Ativar detectores
+shell-pce-faults-empty = Nenhuma ocorrência encontrada.
+shell-pce-faults-pad = Leitura do controle { $clocks } ciclos do relógio mestre após a seleção. A espera habitual é de cerca de 27 ciclos. Ocorrências { $count }.
+shell-pce-faults-palette = Gravação na paleta durante a imagem ativa. Isso pode causar artefatos no hardware. Ocorrências { $count }.
+shell-pce-faults-block = { $irq } foi detectada e desativada durante uma transferência em bloco. Observada por { $clocks } ciclos do relógio mestre. Ocorrências { $count }.
+shell-pce-cdl-copy = Copiar código ca65
+shell-pce-cdl-copied = Cobertura por banco copiada como código ca65.
+shell-pce-cdl-export-error = Não foi possível exportar a cobertura.
+
 ## PC-FX debugger
 
 debug-fx-video = Vídeo
@@ -1145,3 +1188,90 @@ debug-fx-block = Bloco do Rainbow { $marker } · { $state }
 debug-fx-input = Portas de controle
 debug-fx-system = Controle do sistema
 debug-fx-timer = Temporizador
+
+## Atari 5200 video debugger
+
+debug-a5200-wait = Execute ou avance o Atari 5200 passo a passo para capturar a atividade de vídeo.
+debug-a5200-screen-memory = Memória de tela LMS
+debug-a5200-charset = Conjunto de caracteres
+debug-a5200-player-missile = Jogadores e mísseis
+debug-a5200-single-line = Resolução de uma linha
+debug-a5200-double-line = Resolução de duas linhas
+debug-a5200-missiles = Mísseis
+debug-a5200-player = Jogador { $number }
+debug-a5200-blank = Linhas em branco × { $count }
+debug-a5200-mode = Modo { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = Atualização da memória
+debug-a5200-dl = Lista de exibição
+debug-a5200-lms = LMS
+debug-a5200-name = Código de caractere
+debug-a5200-data = Dados de caractere
+debug-a5200-name-data = Código e dados de caractere
+debug-a5200-playfield = Campo de jogo
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = Ocioso
+debug-a5200-unobserved = Sem registro
+debug-a5200-register-write = Escrita em registrador
+debug-a5200-nmi = NMI
+debug-a5200-irq = IRQ do POKEY
+debug-a5200-grid = Mapa de DMA
+debug-a5200-dma = DMA do ANTIC
+debug-a5200-events = Eventos
+debug-a5200-budget = Orçamento de ciclos
+debug-a5200-listing = Mostrar na listagem
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = Borda de NMI
+debug-a5200-entry = Entrada de interrupção
+debug-a5200-screen = Tela
+debug-a5200-budget-description = Ciclos da CPU / ciclos registrados. As linhas de DLI também contam no orçamento da tela.
+debug-a5200-no-events = Nenhuma escrita em registrador ou interrupção registrada.
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = Buffer de vídeo { $buffer }
+debug-fxga-depth = Buffer Z
+debug-fxga-texture = RAM de texturas
+debug-fxga-bank = Banco de texturas
+debug-fxga-beam = Linha Aurora { $line } · Ponto { $dot }
+debug-fxga-front = Buffer em exibição: { $buffer }
+debug-fxga-depth-preview = O tom de cinza mostra o byte alto de cada valor Z.
+debug-fxga-texture-preview = O tom de cinza mostra os texels brutos de { $bits } bits.
+debug-fxga-results = Resultados da transformação
+debug-fxga-fifo = FIFO: { $used } / 32 palavras
+debug-fxga-packet = Pacote { $header } · Palavras de dados { $received } / { $target }
+debug-fxga-recent = Comandos recentes
+debug-fxga-no-commands = Nenhum comando foi concluído durante a captura.
+debug-fxga-capture-commands = Inicie a captura de eventos para registrar os comandos concluídos.
+debug-fxga-state = Buffer Aurora { $buffer } · Causas de IRQ { $causes }
+debug-fxga-command = Comando Aurora { $code } · { $words } palavras de dados
+
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = Falhas do jogo
+debug-a5200-fault-start = Ativar detectores
+debug-a5200-fault-stop = Parar detectores
+debug-a5200-fault-clear = Limpar resultados
+debug-a5200-fault-cold = Ative ao ligar o console para ver leituras de RAM antes da primeira escrita.
+debug-a5200-fault-empty = Nenhum resultado ainda.
+debug-a5200-observation = Observação
+debug-a5200-fault = Possível falha do programa
+debug-a5200-copy-prompt = Copiar prompt
+debug-a5200-fault-list = O ANTIC chegou ao fim de uma página de 1 KiB da lista de exibição e leu o próximo byte no início da mesma página. Isso pode ser intencional.
+debug-a5200-fault-screen = O ANTIC chegou ao fim de uma página de 4 KiB de dados da tela e leu o próximo byte no início da mesma página. Isso pode ser intencional.
+debug-a5200-fault-base = O valor escrito em PMBASE ou CHBASE ativa bits que o ANTIC ignora com esse alinhamento.
+debug-a5200-fault-dli = Uma interrupção da lista de exibição chegou enquanto a anterior ainda estava em andamento. Verifique se a rotina retorna antes da próxima interrupção.
+debug-a5200-fault-vbi = A rotina de intervalo vertical ainda estava em execução quando começou o intervalo seguinte. Verifique quanto trabalho ela faz antes de retornar.
+debug-a5200-fault-vector = A rotina de interrupção leu um byte do seu vetor na RAM antes que ele fosse escrito. Escreva os dois bytes antes de habilitar a interrupção.
+debug-a5200-fault-irq = A mesma fonte de interrupção do POKEY permaneceu pendente por três entradas. Verifique onde a rotina confirma essa interrupção.
+debug-a5200-fault-pot = O jogo leu um registrador POT durante a medição. Se precisar do valor final, espere o bit desse canal em ALLPOT passar para zero.
+debug-a5200-fault-ram = A CPU leu um byte da RAM antes que ele fosse escrito. Verifique onde o programa o inicializa.
+debug-a5200-fault-stack = Mais de 256 bytes da pilha ainda estavam em uso, e uma escrita sobrescreveu um deles. Procure operações de pilha sem par ou chamadas que não retornam.
+debug-a5200-fault-jam = O SALLY buscou uma instrução JAM e parou de executar. Verifique a instrução e como o programa chegou a ela.
+debug-a5200-fault-hotspot = Uma escrita atingiu um seletor de banco do cartucho por um endereço indexado a partir de fora da faixa do seletor ou por uma escrita auxiliar. Verifique o endereço e se a troca era intencional.
+debug-a5200-fault-facts = Endereço { $address } · Quadro { $frame } · Linha { $line } · Ciclo { $slot }
+debug-a5200-fault-value = Valor { $value }
+debug-a5200-fault-pc = Instrução da CPU { $pc }
+debug-a5200-prompt-observation = Ajude-me a verificar se esse comportamento do Atari 5200 é intencional e explique o que o console faz.
+debug-a5200-prompt-fault = Ajude-me a rastrear a causa desse resultado no Atari 5200 e sugira uma mudança se for necessário.

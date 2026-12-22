@@ -29,7 +29,7 @@ use super::{
     board::Board,
     bus::{Arbiter, Port, RiscPort, deadline},
     cart::{Cartridge, CartridgeFormat},
-    debug::{Capture, DebugAccess, DebugEvent},
+    debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
     firmware::Firmware,
     ports::Pad,
@@ -204,6 +204,7 @@ impl JagMachine {
         let mut signals = Signals::default();
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
+            observe_field(debug, &board.tom.raster, at, self.bus.period);
             board
                 .op
                 .sample_video(at, &board.tom.raster, board.state.unlocked, &mut self.bus);
@@ -243,7 +244,7 @@ impl JagMachine {
             let busy = core::mem::take(&mut board.gpu_host_busy);
             let tick = if D::ENABLED {
                 let (tick, trace) = board.gpu.tick_debug(&mut port, busy);
-                Self::observe_gpu(debug, tick, trace);
+                observe_risc(debug, Variant::Gpu, tick, trace);
                 tick
             } else {
                 board.gpu.tick(&mut port, busy)
@@ -259,14 +260,14 @@ impl JagMachine {
             if board.gpu.take_cpu_irq() {
                 signals.tom |= 1 << 1;
             }
-            board.jerry.tick(at, &mut self.bus);
+            board.jerry.tick(at, &mut self.bus, debug);
         }
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
             return;
         }
         self.tick_cpu(at, &inputs, run, debug);
-        self.post_and_grant(at, run);
+        self.post_and_grant(at, run, debug);
     }
 
     fn tick_cpu<X: Exec, D: Capture>(
@@ -326,87 +327,12 @@ impl JagMachine {
         }
     }
 
-    fn observe_gpu(debug: &mut impl Capture, tick: top_jrisc::Tick, trace: top_jrisc::DebugTick) {
-        let variant = top_jrisc::Variant::Gpu;
-        if let Some(pc) = trace.handler {
-            debug.push(DebugEvent::RiscHandler { variant, pc });
-        }
-        if let Some((pc, address, data)) = trace.matrix_read {
-            let access = DebugAccess {
-                master: GPU,
-                address,
-                width: 4,
-                lanes: 0xf0,
-                kind: top_bus::CycleKind::Read,
-                data: u64::from(data),
-                status: top_bus::CycleStatus::Ok,
-                sequence: None,
-                pc: Some(pc),
-            };
-            debug.push(DebugEvent::AccessStart(access));
-            debug.push(DebugEvent::Access(access));
-        }
-        if let Some(transfer) = tick
-            .transfer
-            .filter(|transfer| transfer.kind != top_jrisc::Kind::Fetch)
-        {
-            if transfer.seq.is_none() {
-                let width = transfer.width as u8;
-                debug.push(DebugEvent::RiscAccess(DebugAccess {
-                    master: GPU,
-                    address: transfer.address,
-                    width,
-                    lanes: u8::MAX << (8 - width),
-                    kind: super::bus::risc_kind(transfer.kind),
-                    data: transfer.data,
-                    status: top_bus::CycleStatus::Ok,
-                    sequence: None,
-                    pc: trace.transfer_pc,
-                }));
-            }
-            if transfer.kind == top_jrisc::Kind::Write
-                && let Some(pc) = trace.transfer_pc
-            {
-                debug.push(DebugEvent::RiscRetire {
-                    variant,
-                    pc,
-                    branch: false,
-                });
-            }
-        }
-        if let Some(commit) = tick.commit {
-            debug.push(DebugEvent::RiscRetire {
-                variant,
-                pc: commit.pc,
-                branch: false,
-            });
-        }
-        if let Some(source) = tick.interrupt {
-            debug.push(DebugEvent::RiscIrq { variant, source });
-        }
-        if let Some((pc, word)) = trace.start {
-            debug.push(DebugEvent::RiscStart { variant, pc, word });
-            if let Some((logical, address, kind, width)) = trace.operand {
-                debug.push(DebugEvent::RiscOperand {
-                    variant,
-                    pc,
-                    logical,
-                    address,
-                    kind: super::bus::risc_kind(kind),
-                    width: width as u8,
-                });
-            }
-            if trace.immediate_retirement {
-                debug.push(DebugEvent::RiscRetire {
-                    variant,
-                    pc,
-                    branch: trace.branch_with_slot,
-                });
-            }
-        }
-    }
-
-    fn post_and_grant<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
+    fn post_and_grant<X: Exec>(
+        &mut self,
+        at: u64,
+        run: &mut Execution<'_, X>,
+        debug: &mut impl Capture,
+    ) {
         let board = &mut self.board;
         for channel in CHANNELS {
             match channel.key {
@@ -431,10 +357,19 @@ impl JagMachine {
             hold,
         ) {
             self.bus.grant(at, owner, board);
+            if debug.load_enabled() {
+                debug.push(DebugEvent::BusGrant {
+                    master: owner,
+                    request: self.bus.active_request_at().unwrap_or(at),
+                });
+            }
             if owner == REFRESH {
                 // Refresh has no data effect. Report its hold to observers,
                 // identified by the master.
                 let end = self.bus.release();
+                if debug.load_enabled() {
+                    debug.push(DebugEvent::BusRelease { end });
+                }
                 run.event(
                     REFRESH,
                     &Event::Cycle {

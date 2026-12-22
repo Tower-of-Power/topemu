@@ -23,6 +23,16 @@ impl Fifo {
         CAPACITY - self.len
     }
 
+    pub fn debug_words(&self) -> [u16; CAPACITY as usize] {
+        core::array::from_fn(|index| {
+            if index < usize::from(self.len) {
+                self.words[(usize::from(self.head) + index) & (usize::from(CAPACITY) - 1)]
+            } else {
+                0
+            }
+        })
+    }
+
     pub fn push(&mut self, word: u16) -> bool {
         if self.len == CAPACITY {
             return false;

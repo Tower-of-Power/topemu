@@ -15,7 +15,7 @@ use top_core::{
     },
 };
 use top_host_api::{FrameRef, StateError};
-use top_state::Scratch;
+use top_state::{HashCache, Scratch};
 
 use super::{
     GbaCartInputs, GbaFirmware, GbaGamePak, GbaRunError, gba_keys_from_host_buttons, launch_config,
@@ -23,10 +23,16 @@ use super::{
 use crate::{rewind::Ring, state::file_error};
 
 mod movie;
+mod netplay;
 mod output;
 mod state;
 
 pub use movie::{GbaLinkMovie, GbaLinkMovieEvent, GbaLinkMovieManifest};
+pub use netplay::{
+    GBA_LINK_NETPLAY_VERSION, GbaLinkConfirmedSlice, GbaLinkFrontier, GbaLinkNetplay,
+    GbaLinkNetplayError, GbaLinkNetplayInput, GbaLinkNetplayMode, GbaLinkNetplaySave,
+    GbaLinkPeerIdentity, GbaLinkResync,
+};
 pub use output::{GbaLinkPicture, GbaLinkSeatOutput, GbaLinkSliceOutput};
 pub use state::GbaLinkCheckpoint;
 pub use top_core::gba::link::GbaLinkError;
@@ -90,6 +96,7 @@ pub struct GbaLinkSession {
     topology: GbaLinkTopology,
     seats: Vec<GbaLinkSeatIdentity>,
     scratch: Scratch<GbaLinkMachine>,
+    hash: Option<HashCache>,
     file: GbaLinkFileTools,
     recovery: GbaLinkSlot,
     capture: Capture,
@@ -170,6 +177,7 @@ impl GbaLinkSession {
         Ok(Self {
             recovery: system.gba_link_slot(),
             scratch: system.gba_link_scratch(),
+            hash: None,
             file: system
                 .gba_link_file_tools()
                 .map_err(|error| GbaLinkSessionError::State(file_error(error)))?,
@@ -228,6 +236,10 @@ impl GbaLinkSession {
         {
             return None;
         }
+        self.save_at_cut(seat)
+    }
+
+    fn save_at_cut(&self, seat: SeatId) -> Option<GbaLinkSave<'_>> {
         let key = self.seats.get(usize::from(seat.0))?.save_key?;
         let bytes = self.system.gba_link_backup(seat)?;
         let rtc = self.system.gba_link_rtc(seat);
@@ -306,14 +318,21 @@ impl GbaLinkSession {
                 .run_gba_link_slice(&mut self.capture)
                 .map_err(GbaLinkSessionError::Run)?;
         }
+        let Some(output) = self.finish_slice(start) else {
+            return Ok(None);
+        };
+        self.confirmed = Some(output);
+        Ok(self.confirmed.as_ref())
+    }
+
+    fn finish_slice(&mut self, start: GbaCut) -> Option<GbaLinkSliceOutput> {
         let end = self.cut();
         if start == end {
-            return Ok(None);
+            return None;
         }
         let (index, aligned) = self.system.gba_link_anchor_picture();
         self.capture.anchor(end, index, aligned);
-        self.confirmed = Some(self.capture.confirm(start, end));
-        Ok(self.confirmed.as_ref())
+        Some(self.capture.confirm(start, end))
     }
 
     fn allow_external_load(&self) -> Result<(), StateError> {
