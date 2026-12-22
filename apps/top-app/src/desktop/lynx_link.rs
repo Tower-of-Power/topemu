@@ -20,15 +20,9 @@ use top_content::{
     firmware::Slot,
     lynx::{self as cart, BootMode, ResolveOptions, Rotation},
 };
-use top_gfx::{
-    FrameParams, FrameRef, GfxBackend as _, PixelFormat, PresentRequest, Ratio,
-    Rotation as GfxRotation, Scaling, SourceRef, SurfaceConfig, SurfaceEvent, Vsync, viewport,
-};
-use top_gfx_sdl::SdlBackend;
+use top_gfx::{FrameRef, PixelFormat, Ratio};
 use top_host_api::{HostEvent, HostEventKind};
-use top_platform_sdl::{
-    RenderEvent, SdlAudio, Window, create_canvas, create_window, recover_renderer,
-};
+use top_platform_sdl::{RenderEvent, SdlAudio, Window};
 use top_runtime::{
     Command, Event, FrameReceiver, MonotonicClock, Runtime, RuntimeOptions,
     input::{Button, Control, Input, InputProvider, Layout, SeatBinding},
@@ -44,7 +38,7 @@ use top_ui::{
     ColorImage, Key, Ui, UiEvent, UiFrame, UiInput, game_list::ImageVariant, settings::DataFolder,
 };
 
-use super::{Desktop, FileChoice};
+use super::{Desktop, FileChoice, seat_window::SeatWindow};
 
 /// Minimum number of consoles in a `ComLynx` link session.
 pub(super) const MIN_SEATS: usize = 2;
@@ -465,86 +459,10 @@ struct Live {
     _audio: Option<SdlAudio>,
 }
 
-/// Native per-seat display window. Renderer drops before its SDL window.
-struct SeatWindow {
+/// One seat's native window.
+struct LynxWindow {
     seat: LynxSeat,
-    backend: SdlBackend,
-    window: Window,
-    configured_size: [u32; 2],
-}
-
-impl Drop for SeatWindow {
-    fn drop(&mut self) {
-        self.backend.retire_surface();
-    }
-}
-
-impl SeatWindow {
-    fn open(
-        main: &Window,
-        seat: LynxSeat,
-        rotation: Rotation,
-        audio_focus: LynxSeat,
-    ) -> io::Result<Self> {
-        let title = seat_window_title(seat, audio_focus);
-        let window = create_window(
-            main.subsystem(),
-            &title,
-            seat_window_initial_size(rotation),
-            false,
-        )?;
-        let mut backend = SdlBackend::default();
-        backend.attach_window(create_canvas(&window, None)?);
-        Ok(Self {
-            seat,
-            backend,
-            window,
-            configured_size: [0, 0],
-        })
-    }
-
-    fn present(
-        &mut self,
-        frame: &top_gfx::OwnedFrame,
-        rect: LynxLinkSeatRect,
-    ) -> Result<(), String> {
-        if self.window.is_minimized() {
-            return Ok(());
-        }
-        let (w, h) = self.window.size_in_pixels();
-        let size = [w, h];
-        if size.contains(&0) {
-            return Ok(());
-        }
-        if self.configured_size != size {
-            self.backend
-                .configure_surface(&SurfaceConfig { size })
-                .map_err(|error| format!("Seat window surface failed: {error}"))?;
-            self.configured_size = size;
-        }
-        let Some(sub) = slice_seat_frame(frame.as_frame(), rect) else {
-            return Ok(());
-        };
-        let dst = viewport(size, sub.aspect, GfxRotation::R0, Scaling::Fit);
-        let mut ctx = match self.backend.begin_frame() {
-            Ok(ctx) => ctx,
-            Err(SurfaceEvent::Occluded) => return Ok(()),
-            Err(event) => return Err(format!("Seat window begin_frame: {event:?}")),
-        };
-        self.backend
-            .draw_source(
-                &mut ctx,
-                SourceRef::Software(sub),
-                dst,
-                None,
-                &FrameParams::default(),
-            )
-            .map_err(|error| format!("Seat window draw failed: {error}"))?;
-        self.backend
-            .end_frame(ctx, PresentRequest { vsync: Vsync::Off })
-            .map_err(|event| format!("Seat window present: {event:?}"))?;
-        Ok(())
-    }
+    view: SeatWindow,
 }
 
 /// Interactive desktop desk for linked `ComLynx` (`2..=8` Atari Lynx consoles).
@@ -559,7 +477,7 @@ pub(super) struct LinkDesk {
     request: Option<PickerTarget>,
     picker: Option<(PickerTarget, Receiver<FileChoice>)>,
     live: Option<Live>,
-    seat_windows: Vec<SeatWindow>,
+    seat_windows: Vec<LynxWindow>,
     notice: Option<String>,
 }
 
@@ -637,7 +555,7 @@ impl LinkDesk {
     pub(super) fn window_ids(&self) -> Vec<u32> {
         self.seat_windows
             .iter()
-            .map(|seat_win| seat_win.window.id())
+            .map(|seat_win| seat_win.view.id())
             .collect()
     }
 
@@ -692,7 +610,7 @@ impl LinkDesk {
     fn refresh_window_titles(&self) {
         for seat_win in &self.seat_windows {
             let title = seat_window_title(seat_win.seat, self.focus);
-            let _ = seat_win.window.set_title(&title);
+            seat_win.view.set_title(&title);
         }
     }
 
@@ -708,7 +626,7 @@ impl LinkDesk {
             && self
                 .seat_windows
                 .iter()
-                .any(|seat_win| closed_windows.contains(&seat_win.window.id()))
+                .any(|seat_win| closed_windows.contains(&seat_win.view.id()))
         {
             self.seat_windows.clear();
             self.arrangement = ScreenArrangement::Grid;
@@ -720,7 +638,7 @@ impl LinkDesk {
             && let Some(seat) = self
                 .seat_windows
                 .iter()
-                .find(|seat_win| seat_win.window.id() == id)
+                .find(|seat_win| seat_win.view.id() == id)
                 .map(|seat_win| seat_win.seat)
         {
             dirty |= self.switch_audio_focus(seat);
@@ -729,14 +647,10 @@ impl LinkDesk {
             if let Some(seat_win) = self
                 .seat_windows
                 .iter_mut()
-                .find(|seat_win| seat_win.window.id() == id)
+                .find(|seat_win| seat_win.view.id() == id)
             {
-                if let Err(error) =
-                    recover_renderer(&seat_win.window, &mut seat_win.backend, event, None)
-                {
+                if let Err(error) = seat_win.view.recover(event) {
                     self.notice = Some(format!("Seat window renderer recovery failed: {error}"));
-                } else {
-                    seat_win.configured_size = [0, 0];
                 }
                 dirty = true;
             }
@@ -828,8 +742,9 @@ impl LinkDesk {
             self.seat_windows.clear();
             for (index, &rotation) in live.rotations.iter().take(self.seat_count).enumerate() {
                 let seat = LynxSeat::ALL[index];
-                match SeatWindow::open(main, seat, rotation, self.focus) {
-                    Ok(win) => self.seat_windows.push(win),
+                let title = seat_window_title(seat, self.focus);
+                match SeatWindow::open(main, &title, seat_window_initial_size(rotation)) {
+                    Ok(view) => self.seat_windows.push(LynxWindow { seat, view }),
                     Err(error) => {
                         self.seat_windows.clear();
                         self.arrangement = ScreenArrangement::Grid;
@@ -849,7 +764,10 @@ impl LinkDesk {
         {
             let mut failed = None;
             for (seat_win, &rect) in self.seat_windows.iter_mut().zip(&live.layout.seats) {
-                if let Err(error) = seat_win.present(frame, rect) {
+                let Some(picture) = slice_seat_frame(frame.as_frame(), rect) else {
+                    continue;
+                };
+                if let Err(error) = seat_win.view.present(picture) {
                     failed = Some(error);
                     break;
                 }

@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF Arm clock"
+question: "What Arm clock does a program see and what clock should the emulation run, given that the hardware runs at 168 MHz, Stella at an abstract 300 MIPS and Gopher2600 at 70 MHz?"
+impact: medium
+impact_note: "the clock word and the deadline margin of every program."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3111 — ELF Arm clock
 

@@ -1,3 +1,11 @@
+---
+system: snes
+component: "S-SMP / S-DSP clock"
+question: "What is the representative ceramic resonator frequency distribution across SNES / SFC board revisions, and should board rows beyond 32,040 Hz include additional warm-state rates?"
+impact: medium
+impact_note: "shifts CPU↔APU handshake timing and audio pitch."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1550 — SNES APU ceramic resonator frequency dispersion and thermal drift
 

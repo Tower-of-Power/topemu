@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Tilt conversion and rumble board variants"
+question: "What are the tilt register mirrors, PHI/ready timing and rumble-only pin wiring on each supported board?"
+impact: unrated
+filed_from: "S-GBA-CART (#471)"
+---
 # U-2662 — GBA Tilt conversion and rumble board variants
 
 **Question.** What are the tilt register mirrors, PHI/ready timing and rumble-only pin wiring on each supported board?

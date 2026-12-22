@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Sample ROM reads past the end"
+question: "What do the ADPCM-A and ADPCM-B buses read past the end of V-A or V-B on a real cartridge: zero, a mirror, or bus noise?"
+impact: medium
+impact_note: "`$00` past the region length, no mirror"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2420 — Sample ROM reads past the end
 

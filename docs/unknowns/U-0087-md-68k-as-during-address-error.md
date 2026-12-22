@@ -1,3 +1,11 @@
+---
+system: md
+component: "MC68000 address error / bus pins"
+question: "Is /AS briefly asserted during an address-error cycle, or kept negated?"
+impact: low
+impact_note: "software-visible writes already suppress /UDS and /LDS"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0087 — Is /AS asserted during an MC68000 address-error cycle?
 
 - System: `md`

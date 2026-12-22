@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Video memory"
+question: "Which value and port contention does the bitmap VRAM hole expose, and what changes in reserved display modes 6/7?"
+impact: medium
+impact_note: "Deliberate VRAM probes and unusual raster code can observe both outcomes."
+---
 # U-2610 — Video memory
 
 **Question.** Which value and port contention does the bitmap VRAM hole expose, and what

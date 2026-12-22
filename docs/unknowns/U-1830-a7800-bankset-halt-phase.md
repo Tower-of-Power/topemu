@@ -1,3 +1,10 @@
+---
+system: a7800
+component: "BankSet bus handoff at HALT and Φ2"
+question: "Does every BankSet hardware revision select the MARIA view on the second falling Φ2 edge after HALT, and which read sees the transition on handoff and release?"
+impact: medium
+filed_from: "[S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581)"
+---
 # U-1830 — BankSet bus handoff at HALT and Φ2
 
 - System: `a7800`

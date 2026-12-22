@@ -1,3 +1,9 @@
+---
+system: pce
+component: "Street Fighter II′ selector strobe"
+question: "Does the card decode 00:1FF4–1FFF, and does it latch two or four address bits?"
+impact: medium
+---
 # U-1646 — Street Fighter II′ selector strobe
 
 ## Question

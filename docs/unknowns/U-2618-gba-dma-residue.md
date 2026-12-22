@@ -1,3 +1,10 @@
+---
+system: gba
+component: "DMA residue"
+question: "What seeds DMA residue after power-on, and which boundaries end its visibility?"
+impact: medium
+impact_note: "Invalid-source transfers and the first CPU read after DMA can expose stale values."
+---
 # U-2618 — DMA residue
 
 **Question.** What seeds DMA residue after power-on, and which boundaries end its

@@ -1,3 +1,10 @@
+---
+system: md
+component: "PSG reset latch and reset domains"
+question: "What PSG state and first-data-byte target follow each board's reset sources?"
+impact: medium
+impact_note: capture reset nets, first data byte and initial sound
+---
 # U-0130 — PSG reset latch and reset domains
 
 - System: `md`

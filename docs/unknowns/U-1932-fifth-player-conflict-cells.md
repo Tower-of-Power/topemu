@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "Fifth-player priority"
+question: "What does hardware show when the fifth player suppresses or is suppressed under conflicting priority bits?"
+impact: low
+impact_note: "conflicting `PRIOR` values combined with the fifth player"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1932 — Fifth-player priority cells where the manual table differs
 

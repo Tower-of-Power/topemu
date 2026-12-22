@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CLIO raster timing"
+question: "Where are the active aperture, counter and half-line boundaries on production boards?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1043 — Raster apertures and parity boundaries
 
 - **Question** — Where are the active aperture, counter and half-line boundaries on production boards?

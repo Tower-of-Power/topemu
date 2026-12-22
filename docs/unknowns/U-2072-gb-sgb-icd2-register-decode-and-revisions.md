@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Super Game Boy (ICD2)"
+question: "How do `ICD2-N` and `ICD2-R` (`$600F` `$21` vs `$61`) differ in partial address decode, unused-port mirrors/open bus, `$6000` VBlank row clamping (`$11` vs `18–19`), and the `$6002.0` clear edge on `$7000`?"
+impact: medium
+impact_note: "SNES-side ICD2 register polling and `#953` integration"
+filed_from: "[Super Game Boy (ICD2) spec](../../crates/top-core/src/gb/sgb.rs) (issue #780) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2072 — ICD2 partial address decode, chip revisions ($600F), and $6000/$7000 edge semantics
 

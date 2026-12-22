@@ -9,7 +9,9 @@ use top_ui::game_list::{
     Compat, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, GameTrack, MediaFile,
 };
 
-use super::{Cache, INDEX_LIMIT, ROOT, TDO, asset_url, hacks, hex, index, supports_rom_hacks};
+use super::{
+    Cache, INDEX_LIMIT, ROOT, TDO, asset_url, cover_url, hacks, hex, index, supports_rom_hacks,
+};
 
 type Records = HashMap<[u8; 20], DatabaseGame>;
 
@@ -28,6 +30,7 @@ fn sha1_key(value: &str) -> Option<[u8; 20]> {
 #[serde(default)]
 struct CompatibilityWire {
     state: String,
+    title: Option<String>,
     tested_by: Vec<String>,
     updated_at: Option<String>,
     human_build: Option<String>,
@@ -85,12 +88,12 @@ enum MediaWire {
 }
 
 impl MediaWire {
-    fn file(self) -> Option<MediaFile> {
+    fn file(self, front_cover: bool) -> Option<MediaFile> {
         let (url, sha256) = match self {
             Self::Url(url) => (url, None),
             Self::Hashed { url, sha256 } => (url, sha256.filter(|hash| hex(hash, 64))),
         };
-        asset_url(&url).then_some(MediaFile { url, sha256 })
+        (asset_url(&url) || front_cover && cover_url(&url)).then_some(MediaFile { url, sha256 })
     }
 }
 
@@ -107,16 +110,16 @@ struct Media {
 impl From<Media> for GameMedia {
     fn from(media: Media) -> Self {
         Self {
-            front: media.front.and_then(MediaWire::file),
-            title: media.title.and_then(MediaWire::file),
+            front: media.front.and_then(|file| file.file(true)),
+            title: media.title.and_then(|file| file.file(false)),
             screenshots: media
                 .screenshots
                 .into_iter()
-                .filter_map(MediaWire::file)
+                .filter_map(|file| file.file(false))
                 .take(5)
                 .collect(),
-            back: media.back.and_then(MediaWire::file),
-            cart: media.cart.and_then(MediaWire::file),
+            back: media.back.and_then(|file| file.file(false)),
+            cart: media.cart.and_then(|file| file.file(false)),
         }
     }
 }
@@ -212,7 +215,14 @@ pub(crate) fn library_records(cache: &Cache, system: &str) -> Records {
         if let Some(issue) = wire.issue_number {
             canonical_issues.insert(sha1, issue);
         }
-        records.entry(sha1).or_default().compatibility = Some(wire.into());
+        let record = records.entry(sha1).or_default();
+        record.title = wire
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned);
+        record.compatibility = Some(wire.into());
     }
     for (sha1, entries) in get_index::<Vec<Entry<Media>>>(cache, "index/media", system) {
         records.entry(sha1).or_default().media =

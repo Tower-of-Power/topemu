@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SA-1 interrupts and reset"
+question: "Does writing `0` to `CCNT`/`SCNT` IRQ/NMI bits clear the latch, how does NMI re-arm, do overrides apply in emulation mode, and what resets on `CCNT.5` (`1 -> 0`)?"
+impact: high
+impact_note: "every SA-1 inter-CPU handshake, vector switch, and reset sequence"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3003 — CCNT/SCNT write-zero semantics, NMI re-arming, emulation-mode vectors, and CCNT.5 reset scope
 

@@ -185,6 +185,16 @@ option-md-aperture-active = Área activa
 # Context: Video area choice. Room: ~32 characters.
 option-md-aperture-aperture = Apertura completa
 
+# Context: Mega Drive Video tab, finer rendering of the pictures the Mega CD graphics chip rotates and scales. Room: ~24 characters.
+option-mcd-internal-resolution = Detalle de escalado Mega CD
+    .help = Dibuja con más detalle las imágenes que el Mega CD gira o escala. Usa más CPU. No es fiel al hardware real. Se suspende con el modo de integridad activo. No afecta a los juegos de cartucho ni de 32X CD.
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-native = Nativa
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-2x = 2×
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-4x = 4×
+
 ## Mega Drive family: audio.
 
 # Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
@@ -400,10 +410,14 @@ option-shader-for-gb = Presentación LCD
 
 ## Atari 5200 BIOS settings.
 
+# Context: Atari 5200 game settings, General tab: which BIOS starts the console; .help explains it under the row. Room: ~24 characters.
 option-a5200-bios = BIOS de arranque
     .help = La opción automática usa la BIOS original si está disponible. La BIOS abierta es para partidas informales.
+# Context: Choice of the Atari 5200 Boot BIOS option: use the stock BIOS when there is one, else the open one. Room: ~28 characters.
 option-a5200-bios-auto = Automático
+# Context: Choice of the Atari 5200 Boot BIOS option: the original Atari BIOS. Room: ~28 characters.
 option-a5200-bios-stock = BIOS original
+# Context: Choice of the Atari 5200 Boot BIOS option: the built-in open-source replacement. Room: ~28 characters.
 option-a5200-bios-open = BIOS abierta
 
 ## Atari Lynx settings.
@@ -1223,3 +1237,91 @@ option-gba-blend-three-quarters = 75%
 # Context: Game Boy Advance Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-gba = Presentación LCD
     .help = Un preajuste dibujado sobre la pantalla, nunca sobre los menús. Necesita OpenGL; sin él, la imagen se dibuja simple. El modelo de pantalla y la mezcla están aparte en esta página.
+
+## Atari Jaguar and Jaguar CD rows (issue #718).
+
+# Context: Jaguar settings, the TV standard the console is built for. Room: ~24 characters.
+option-jag-region = Estándar de vídeo
+    .help = La norma de televisión de la consola.
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-ntsc = NTSC (60 Hz)
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-pal = PAL (50 Hz)
+# Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
+option-jag-boot-rom = ROM de arranque
+    .help = Automática usa el archivo elegido en Ajustes → BIOS; si no hay, Series K y después Model M.
+# Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
+option-jag-boot-rom-auto = Automática
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-k = Series K
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-m = Model M
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub93 = Stubulator '93
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub94 = Stubulator '94
+# Context: Jaguar settings, which Jaguar CD unit BIOS is used. Room: ~24 characters.
+option-jag-cd-unit = BIOS del CD
+    .help = Las ROM de arranque Stubulator necesitan la BIOS de desarrollo.
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-retail = Comercial
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-developer = Desarrollo
+# Context: Jaguar settings, the flash chip of the Memory Track save cartridge. Room: ~24 characters.
+option-jag-memory-track-chip = Memory Track
+    .help = Se instala cuando se elige la imagen de su cartucho en Ajustes → BIOS.
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-atmel = Flash Atmel
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-amd = Flash AMD
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-off = No instalado
+# Context: Jaguar settings, what is plugged into controller port 1. Room: ~24 characters.
+option-jag-port-1 = Puerto de mando 1
+    .help = El mando conectado a este puerto.
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-none = Nada conectado
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-pad = Mando de Jaguar
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary = Mando giratorio
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary-id = Mando giratorio (detectable)
+# Context: Jaguar settings, what is plugged into controller port 2. Room: ~24 characters.
+option-jag-port-2 = Puerto de mando 2
+    .help = El mando conectado a este puerto.
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-none = Nada conectado
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-pad = Mando de Jaguar
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary = Mando giratorio
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary-id = Mando giratorio (detectable)
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-st = Ratón de Atari ST
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga = Ratón de Amiga
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga-st = Ratón de Amiga en adaptador ST
+option-category-jag-machine = Consola Jaguar
+option-jag-cd-speed = Velocidad de datos del CD
+    .help = Una velocidad fija requiere un firmware de CD verificado y solo afecta a los datos. El audio del CD sigue a 44,1 kHz.
+option-jag-cd-speed-native = Controlada por el juego
+option-jag-cd-speed-1x = Fija 1×
+option-jag-cd-speed-2x = Fija 2×
+option-jag-clock-scale = Reloj de la consola
+    .help = Escala a la vez los relojes de la CPU, el bus, el vídeo y el audio interno.
+option-jag-clock-scale-1-1 = Original (1/1)
+option-jag-clock-scale-5-4 = 5/4
+option-jag-idle-loop-skip = Omitir bucles inactivos
+    .help = Omite las lecturas de bus en un salto del 68000 a sí mismo en la ROM de la consola. Puede cambiar la contención.
+option-jag-run-ahead = Run-ahead
+    .help = Muestra un campo previsto; el audio y las partidas siguen en el campo retenido.
+option-jag-run-ahead-0 = Desactivado
+option-jag-run-ahead-1 = 1 campo
+option-jag-run-ahead-2 = 2 campos

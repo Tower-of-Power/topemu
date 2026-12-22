@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA read mode and pair transparency"
+question: "Do retail parts alias RM=01 to RM=00, and which cell bit patterns still cover an older object in each WM/RM pairing?"
+impact: medium
+impact_note: "Layered high-resolution objects expose differences from pixel-level transparency."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1814 — MARIA read mode and pair transparency
 
 **Question** — Do retail parts alias RM=01 to RM=00, and which cell bit patterns still cover an older object in each WM/RM pairing?

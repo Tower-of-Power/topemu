@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Light Gun (`0x4D` GameGun / ALG)"
+question: "What are the real GameGun oscillator frequency, `PBCLK` reset edge, CRT luminance threshold, `LinePulseCount` falloff, PAL counter constants, and off-screen counter semantics? (Compare U-0014.)"
+impact: medium
+impact_note: "governs aiming accuracy, PAL light-gun support, and reload detection"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1072 — 3DO Light Gun oscillator rate, `PBCLK` reset edge, luminance threshold, and PAL constants
 

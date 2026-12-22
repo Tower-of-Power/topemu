@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Matrix math"
+question: "What is the exact extended-word split (`4x4`/`4x1`/`1x1x4`), rounding/divide-by-zero silicon behavior, and Anvil unbanked-`N` overlap? (Green 12-word `BANK` remapping and `op 3`/`8`/`9`/`C` fixed-point, `Signdiv`, and `BIGNUM` contracts settled.)"
+impact: medium
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1035 — Matrix extended-word split, rounding, divide-by-zero silicon confirmation, and Anvil unbanked-N overlap
 
 - **Question** — What is the exact extended-word split (`+0x40..+0x4C`) for `4x4`/`4x1`/`1x1x4`, how does retail silicon round or saturate exceptional/divide-by-zero cases, and how does Anvil's unbanked-`N` overlap behave?

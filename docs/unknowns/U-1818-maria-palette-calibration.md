@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA palette calibration"
+question: "What are the useful colour phase and luminance measurements across PAL revisions and across calibrated NTSC units?"
+impact: low
+impact_note: "Presentation colours vary even with an identical digital raster."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1818 — MARIA palette calibration
 
 **Question** — What are the useful colour phase and luminance measurements across PAL revisions and across calibrated NTSC units?

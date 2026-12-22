@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Drive mechanism states"
+question: "What is the real no-disc, lid, reset and tray state machine, including bad-address and invalid-track replies?"
+impact: medium
+impact_note: "BIOS CD player with no game"
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0716 — mechanism states and boot
 

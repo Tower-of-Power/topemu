@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Keypad compare"
+question: "Does AND permit extra keys or a zero mask, and does IF retrigger without a change in key condition?"
+impact: medium
+impact_note: "HALT/STOP callers can wake or wait forever for a button combination."
+---
 # U-2623 — Keypad compare
 
 **Question.** Does AND permit extra keys or a zero mask, and does IF retrigger without a

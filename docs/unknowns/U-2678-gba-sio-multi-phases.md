@@ -1,3 +1,9 @@
+---
+system: gba
+component: "GBA Multiplayer slot and timeout phases"
+question: "When do receive slots become readable, when is the error latch cleared, and what are the disconnected, idle-SC and gap timing rules?"
+impact: medium
+---
 # U-2678 — GBA Multiplayer slot and timeout phases
 
 ## Question

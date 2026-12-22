@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "DPC+"
+question: "Is the DPC+ music counter advanced at an exact 20 kHz derived from the 6507 clock, or at every 59th 6507 cycle?"
+impact: low
+impact_note: "slight pitch error."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1488 — DPC+ music clock rounding
 

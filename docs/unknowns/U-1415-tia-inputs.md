@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA input timing"
+question: "Which short trigger pulses latch between reads, and how much charge survives a short dump?"
+impact: medium
+impact_note: polling can miss short presses and a short dump can advance a paddle reading
+---
 # U-1415 — TIA input timing
 
 **Question** — Which short trigger pulses latch between reads, and how much charge survives a short dump?

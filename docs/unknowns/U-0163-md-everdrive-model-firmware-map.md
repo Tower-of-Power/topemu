@@ -1,3 +1,10 @@
+---
+system: md
+component: "Mega EverDrive / PRO"
+question: "Which firmware builds match the published map, the $A130F1 alias, and bank 30/31 save placement?"
+impact: medium
+impact_note: mapper tests pass on one firmware only
+---
 # U-0163 — EverDrive model and firmware map
 
 - System: `md`

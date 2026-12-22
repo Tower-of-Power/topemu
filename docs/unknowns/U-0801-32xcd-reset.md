@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: reset retention
+question: "What survives the MD button on each board when a CD grant or FIFO transfer is pending?"
+impact: high
+impact_note: restart during transfers
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0801 — 32X CD reset retention
 

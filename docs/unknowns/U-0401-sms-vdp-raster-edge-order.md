@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "VDP raster events"
+question: "Which line ends clock the line IRQ counter?"
+impact: high
+impact_note: raster interrupts and scroll splits
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0401 — Raster-event order at the CPU and external pins
 

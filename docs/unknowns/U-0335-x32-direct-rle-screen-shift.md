@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Bitmap screen shift"
+question: "Which decoded pixels reach the two edges in direct and RLE modes with SFT set, including at a pointer ending in FF?"
+impact: medium
+impact_note: "one-dot alignment of bitmap rows"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0335 — Screen shift in direct-colour and run-length modes
 

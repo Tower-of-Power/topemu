@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "CDF family"
+question: "What is a CDF stream index relative to, and does the driver fill the data area at start?"
+impact: medium
+impact_note: "a wrong base shifts every stream byte."
+filed_from: "the ARM cartridge implementation (issue #420)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1497 — Base of a CDF stream index and the initial contents of the data area
 

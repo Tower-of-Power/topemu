@@ -1,3 +1,10 @@
+---
+system: gba
+component: "FIFO reset, pipe and sample hold"
+question: "Does the reset strobe, queue overflow or master disable clear a partially consumed playback word or the held DAC sample? What does an empty pop output?"
+impact: unrated
+filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+---
 # U-2647 — FIFO reset, pipe and sample hold
 
 **Question.** Does the reset strobe, queue overflow or master disable clear a partially consumed playback word or the held DAC sample? What does an empty pop output?

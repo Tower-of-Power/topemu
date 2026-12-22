@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "ADPCM DAC quantization"
+question: "How many retained predictor bits reach the converter, and where does the analog transfer saturate?"
+impact: low
+impact_note: "Low-level sample steps can reveal a different resolution and bias from an otherwise identical decoder."
+---
 # U-1749 — ADPCM DAC quantization
 
 - System: `pcfx`

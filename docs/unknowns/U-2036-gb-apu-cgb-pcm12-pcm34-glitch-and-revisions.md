@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CGB PCM12/PCM34 & rev quirks"
+question: "What are the exact T-cycle bitmasks for CGB-0..C PCM12/PCM34 read glitches, the CGB-D/E phantom duty step on trigger, and the CGB-D/E double-speed delayed envelope tick?"
+impact: low
+impact_note: "cycle-exact SameSuite PCM12/PCM34 tests across CGB revisions"
+filed_from: "[Game Boy APU spec and M-GB × M-GBA cross-plan contract](../../crates/top-gb-apu/src/lib.rs) (issues #759 and #462) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2036 — CGB PCM12/PCM34 read glitch masks, CGB-D/E phantom duty step, and delayed envelope
 

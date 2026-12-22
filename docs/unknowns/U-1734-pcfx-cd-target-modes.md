@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "PC-FX CD drive commands"
+question: "Which optional commands and mode-list errors does each retail drive revision return, and what are the seek, spin and retry delays?"
+impact: high
+impact_note: "The Photo CD probe saves and restores mode, and movie reads use sector windows beyond 2048 bytes. Drive timings affect boot and streaming."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1734 — PC-FX CD drive commands
 
 **Question**

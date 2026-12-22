@@ -1,3 +1,10 @@
+---
+system: md
+component: "MD+ owner corpus coverage and per-hack requirements"
+question: "Do the uninspected owner archives contain IPS patches, BIN audio, MP3 or OGG? Which exact hacks require file/DMA, enhanced SRAM/mapper/PCM features or FM fallback? Are the separately labelled soundpacks complete playable media?"
+impact: medium
+impact_note: patch workflows, audio format support and profile selection
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0533 — MD+ owner corpus coverage and per-hack requirements
 

@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "Visible window"
+question: "Decided by ADR-0020 — three-field lock, one-line tolerance and eight-field hysteresis."
+impact: medium
+impact_note: window jumping/cropping on every title
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1457 — Visible-window auto-detection lock/hysteresis algorithm (plan D4)
 

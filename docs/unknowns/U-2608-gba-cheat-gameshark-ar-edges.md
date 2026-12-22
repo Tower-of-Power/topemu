@@ -1,3 +1,11 @@
+---
+system: gba
+component: "GameShark / Action Replay"
+question: "Condition operand order, block nesting, slide step sign and `D` sub-forms on real devices?"
+impact: low
+impact_note: "bounded to unusual code lists."
+filed_from: "[GBA cheat format spec](../../crates/top-cheats/src/gba.rs) (#633)"
+---
 # U-2608 — GBA GameShark and Action Replay edge semantics
 
 **Question.** What do the devices do for v3 conditional operand order, nested block conditions, `ELSE`/`ENDIF` without a block, a signed slide value step, v1/v2 `D` lines with a non-zero upper half, whether the v3 group-3 condition stops one pass or disables codes, and whether a v1/v2 `E` count means lines or codes?

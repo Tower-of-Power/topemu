@@ -1,3 +1,11 @@
+---
+system: md
+component: "Mega Net UART reset"
+question: "Is the UART reset wired to the slot reset, and what does it hold at power-on?"
+impact: low
+impact_note: the program initialises it
+filed_from: "Mega Net spec (meganet.md) on 2026-12-10"
+---
 # U-0591 — Mega Net UART power-on and reset state
 
 - System: `md`

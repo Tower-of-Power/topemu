@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CGB IR (`RP`)"
+question: "What are the exact CGB-0..E `RP` (`$FF56`) warm-up delay, continuous-signal fade curve, `$00 -> $C0` ambient/bright wake glitch, self-reflection and CGB-E bit 4 readback?"
+impact: medium
+impact_note: "CGB IR games bit-bang tight pulse widths and homebrew probes read `RP`"
+filed_from: "[Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2067 — CGB RP ($FF56) signal fade, read-enable wake glitch and CGB-E bit 4
 

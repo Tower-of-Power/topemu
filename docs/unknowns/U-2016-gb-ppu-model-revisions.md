@@ -1,3 +1,11 @@
+---
+system: gb
+component: "PPU revision and specimen differences"
+question: "Which remaining differences are tied to the CPU marking, boot configuration or physical specimen for DMG-0/A/B/C, MGB, CGB-0 through E, and later AGB hosts?"
+impact: medium
+impact_note: "A single profile can hide behaviour changes in mode-3 sampling, OAM DMA corruption or LCD restart on real handhelds"
+filed_from: "[DMG/CGB PPU spec](../../crates/top-gb-ppu/src/lib.rs) (issue #755)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2016 — PPU revision and specimen differences
 

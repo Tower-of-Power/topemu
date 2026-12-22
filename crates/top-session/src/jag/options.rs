@@ -108,6 +108,14 @@ pub(super) const fn option_claim_refusal(options: JagOptions) -> Option<&'static
     }
 }
 
+/// The stock launch rows a settings window draws before a session exists. The
+/// CD speed row offers only guest control: no CD firmware row is qualified for
+/// a fixed override (ADR-0035).
+#[must_use]
+pub fn option_schema(cd_board: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    schema(JagOptions::default(), cd_board, false)
+}
+
 pub(super) fn values(options: JagOptions) -> [(&'static str, &'static str); 3] {
     [
         (CD_SPEED_KEY, options.cd_speed.key()),

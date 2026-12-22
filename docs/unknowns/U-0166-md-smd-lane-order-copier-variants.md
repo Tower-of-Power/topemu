@@ -1,3 +1,10 @@
+---
+system: md
+component: "ROM loader (SMD)"
+question: "Does an original copier put even bytes in the first half of each 16 KiB block?"
+impact: medium
+impact_note: "the other map does not produce SEGA"
+---
 # U-0166 — SMD lane order and copier variants
 
 - System: `md`

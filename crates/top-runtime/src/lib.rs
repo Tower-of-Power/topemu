@@ -163,6 +163,12 @@ pub enum Command {
         port: u8,
         keys: u16,
     },
+    /// The keys the Jaguar on-screen keypad holds on one port, one bit per
+    /// key in [`input::JAG_KEYPAD_LEGENDS`] order.
+    JagKeypad {
+        port: u8,
+        keys: u16,
+    },
     /// How the host drives the Atari 5200 jacks, from the next field.
     A5200Sticks([input::A5200Stick; input::A5200_JACKS]),
     /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
@@ -387,6 +393,9 @@ pub struct Status {
     pub slot_ready: bool,
     pub digests: Option<top_session::FrameDigests>,
     pub mld: Option<mld::Status>,
+    /// The Jaguar bus count of the last completed field, while a monitor
+    /// panel asks for it.
+    pub jag_load: Option<top_host_api::JagLoadView>,
     pub gg_audio_focus: Option<top_session::GgSeat>,
     pub lynx_audio_focus: Option<top_session::LynxSeat>,
     pub integrity: bool,
@@ -480,6 +489,8 @@ pub enum NeoGeoCabinetAction {
 
 type MldOperation = Box<dyn FnOnce(Option<&mut top_session::mld::MldSession>) + Send>;
 
+type DebugOperation = Box<dyn FnOnce(Result<&mut dyn top_host_api::Probe, CommandError>) + Send>;
+
 type Inspection =
     Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, top_host_api::IntegrityReport) + Send>;
 
@@ -490,6 +501,7 @@ enum Message {
     Command(u64, Command),
     Inspect(Inspection),
     Mld(MldOperation),
+    Debug(DebugOperation),
     ReadEvents(mpsc::Sender<Option<EventPacket>>),
     HostedSnapshot(mpsc::Sender<Option<libretro::HostedCoreSnapshot>>),
     SetVsync(Option<top_host_api::Ratio>),
@@ -1032,6 +1044,26 @@ impl Runtime {
         let (send, receive) = mpsc::channel();
         self.send_message(Message::Mld(Box::new(move |session| {
             let _ = send.send(session.map(operation));
+        })))?;
+        Ok(receive)
+    }
+
+    /// Run a debugger operation on a paused session, for a host that drives
+    /// the whole probe contract (`topemu --mcp`). No emulated time passes
+    /// inside it.
+    ///
+    /// The reply is `MustBePaused` while the core runs or rewinds, and
+    /// `Debug(Unsupported)` for a session with no probe.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn with_probe<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut dyn top_host_api::Probe) -> T + Send + 'static,
+    ) -> io::Result<mpsc::Receiver<Result<T, CommandError>>> {
+        let (send, receive) = mpsc::channel();
+        self.send_message(Message::Debug(Box::new(move |probe| {
+            let _ = send.send(probe.map(operation));
         })))?;
         Ok(receive)
     }

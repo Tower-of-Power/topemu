@@ -708,6 +708,16 @@ impl Driver<'_> {
                     self.debug_status();
                     self.publish_status();
                 }
+                Ok(Message::Debug(operation)) => {
+                    let probe = if self.status.paused && !self.status.rewinding {
+                        self.probe()
+                    } else {
+                        Err(CommandError::MustBePaused)
+                    };
+                    operation(probe);
+                    self.debug_status();
+                    self.publish_status();
+                }
                 Ok(Message::CommitSave(reply)) => {
                     let result = if self.status.rewinding && !self.saves.is_empty() {
                         Err(io::Error::new(
@@ -959,6 +969,7 @@ impl Driver<'_> {
                 .map_err(CommandError::Debug)?,
             Command::Performance(open) => {
                 self.performance = (open || self.recording.is_some()).then(Default::default);
+                self.session.capture_jag_load(open);
             }
             Command::RecordPerformance(sink) => self.record_performance(sink),
             Command::Pause => return self.pause_command(false),
@@ -992,6 +1003,9 @@ impl Driver<'_> {
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
             Command::A5200Keypad { port, keys } => {
                 self.update_input(|input| input.set_a5200_keys(port, keys));
+            }
+            Command::JagKeypad { port, keys } => {
+                self.update_input(|input| input.set_jag_keys(port, keys));
             }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));
@@ -1868,13 +1882,12 @@ impl Driver<'_> {
                 self.emit(Event::MegaNetDialFailed(reason));
             }
         }
-        if finished
-            && let (Some(hook), Some(memory)) = (
-                self.io.achievement_hook.as_mut(),
-                self.session.achievement_memory(),
-            )
-        {
-            hook.on_confirmed_frame(memory);
+        if finished && let Some(hook) = self.io.achievement_hook.as_mut() {
+            if let Some(memory) = self.session.achievement_memory() {
+                hook.on_confirmed_frame(memory);
+            } else if let Some(hosted) = self.session.hosted_achievement_memory() {
+                hook.on_hosted_confirmed_frame(&hosted);
+            }
         }
         (outcome, packet)
     }
@@ -2164,6 +2177,7 @@ impl Driver<'_> {
         let status = Status {
             cd_tray: self.session.cd_tray(),
             mld: self.session.mld_status(),
+            jag_load: self.session.jag_load(),
             port_one_device: self.session.port_one_device(),
             port_two_device: self.session.port_two_device(),
             console: self.session.console_switches(),

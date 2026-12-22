@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy math status and timing"
+question: "When do result bytes and status become visible, and which partial accesses, divisor cases or overflows change the hardware computation?"
+impact: high
+impact_note: "Math warning, result publication and timing hazards"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2248 — Math warning, result publication and timing hazards
 

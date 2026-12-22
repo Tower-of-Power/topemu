@@ -1,3 +1,10 @@
+---
+system: pce
+component: "NEC PAC identity"
+question: "Are the three NEC PAC ROM rows right and complete, and which LD-ROM² titles need a System Card 1.0 or Games Express card?"
+impact: medium
+impact_note: a wrong row or a missing card stops boot
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1680 — NEC PAC and required-card identity
 
