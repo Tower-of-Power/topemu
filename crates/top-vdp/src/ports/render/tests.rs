@@ -677,7 +677,7 @@ fn debug_forced_layer_replaces_the_backdrop() {
     // Over an opaque plane the winner is ANDed.
     p.picture.planes[1][0] = 0x31;
     p.write_debug(0x0080).unwrap();
-    assert_eq!(p.colour_index(0, true).0, 0x31 & 62);
+    assert_eq!(p.colour_index(0, true).0, 0x31 & 0x3e);
 
     // Display off keeps the plain backdrop (U-0003).
     p.write_control(0x8104);
