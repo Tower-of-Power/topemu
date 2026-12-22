@@ -40,7 +40,7 @@ Point 4 is the expensive one. It requires a specification of that game's rasteri
 
 Points in favour:
 
-- One official title. SVP code in the US and European versions is reported to be identical [2] (`single-source`).
+- One official title. SVP code in the US and European versions is reported to be identical [2] (`single-source`, read only as a search summary; the probe must check it).
 - The path from SVP DRAM to the picture is the same kind of path as in the Mega CD: a DMA to VRAM, with the source set two bytes high to undo a late word [1]. The origin tracking and layer mux of `crates/top-enhance` could be reused for that half.
 - The DSP model, its DRAM and its work RAM can all be observed in this repository.
 
