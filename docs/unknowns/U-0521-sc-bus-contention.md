@@ -7,17 +7,18 @@
 
 | Source | Float ($60–7F, $E0–FF) | Overlap ($00–1F, $80–9F) | Confidence |
 |---|---|---|---|
-| [SC service manual](https://manuals.plus/m/4b9d3d135ea75460aa97ebe3b9a98b7b377636a762f8f276589c4dc070de717d.pdf) §2-9 | no device enabled | both devices enabled | `official` for the enables, silent on the value |
+| [SC service manual](https://manuals.plus/m/4b9d3d135ea75460aa97ebe3b9a98b7b377636a762f8f276589c4dc070de717d.pdf) §2-9 | no read driver enabled | both read drivers enabled | `official` for the enables, silent on the value |
 | [MacDonald](https://github.com/franckverrot/EmulationResources/blob/master/consoles/sms-gg/Sega%20SC-3000%20hardware%20notes.txt) §4 | cartridge ROM byte at the offset held in `R`, plus one | PPI value with a few corrupted bits | `hw-measured` on one SC-3000H (TMS9929ANL) with one test cartridge |
 | [MAME](https://github.com/mamedev/mame/blob/14a711c3e117/src/mame/sega/sg1000.cpp#L284-L309), with the [default cartridge response](https://github.com/mamedev/mame/blob/14a711c3e117/src/devices/bus/sega8/sega8_slot.h#L64) | $FF | AND of both devices | `single-source` for the overlap |
-| [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/sg/cpu/memory.cpp#L35-L58) | $FF | not modelled: A7:6 select one device | agrees with MAME on the float only |
+| [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/sg/cpu/memory.cpp#L35-L58) | $FF at $60–7F, PPI value at $E0–FF | not modelled: A7:6 select one device | agrees with MAME at $60–7F only |
 
-[Cega](https://gitlab.com/jgemu/cega/-/blob/f726723fee6c4195bc578709cd9952b18e03741d/src/cega_sg.c#L73-88),
+[Cega](https://gitlab.com/jgemu/cega/-/blob/6748abcc5b5692eb538bc2610536577f196d63ce/src/cega_sg.c#L73-88),
 the project reference for the 8-bit family, and
-[Genesis Plus GX](https://github.com/ekeeke/Genesis-Plus-GX/blob/6748abcc5b5692eb538bc2610536577f196d63ce/core/memz80.c#L772-L797)
+[Genesis Plus GX](https://github.com/ekeeke/Genesis-Plus-GX/blob/f726723fee6c4195bc578709cd9952b18e03741d/core/memz80.c#L772-L797)
 model the SG-1000 decode and have no SC-3000 PPI. They settle nothing here.
 
-The measurement and the emulators disagree on the float. The measurement cannot
+The measurement and the emulators disagree on the float, and the emulators
+disagree with each other at $E0–FF. The measurement cannot
 be implemented as reported. It omits the input instruction, the value of `I`, the
 moment at which `R` was read and the cartridge wiring, and its author expected
 other cartridges to differ. One reading, `unknown`, is that a ROM enabled without

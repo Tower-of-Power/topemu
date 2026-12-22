@@ -12,8 +12,9 @@
   When both drive it, sample their bitwise AND and apply both read effects.
 - Hypothesis about the real hardware behaviour: the two cases have different
   standing.
-  - Floating ($60–7F, $E0–FF): $FF is what ares and MAME return, but the one
-    published measurement contradicts it. That machine returned cartridge
+  - Floating ($60–7F, $E0–FF): MAME returns $FF throughout and ares only at
+    $60–7F, where its decode selects nothing. The one published measurement
+    contradicts both. That machine returned cartridge
     ROM data at an offset given by the refresh register. $FF is kept because
     the report does not say which input instruction was used, what `I` held or
     how the cartridge gates its outputs.
