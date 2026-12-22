@@ -391,9 +391,10 @@ fn sixteen_wide_sprites_fit_after_a_full_width_line() {
         let field = core.pcfx_field();
         core.run_pcfx_field(&mut Play, field, &mut ());
     }
-    // Raster 24, two lines into the sprites.
-    let line = core.machine.sys.bus.video.wrap + 24 * LINE;
-    run(&mut core, line + 1024 * Q, &mut ());
+    // The wrap is on the raster step at clock 1072 of a line. Read the last
+    // dot of a line that is well inside the sprites.
+    let line = core.machine.sys.bus.video.wrap + 24 * LINE - 1072 * Q;
+    run(&mut core, line + LINE + 1024 * Q, &mut ());
     let dots = core.pcfx_encoder().vdc_dots;
     assert_eq!(dots, 256);
     for dot in 0..256 {

@@ -436,6 +436,10 @@ fn scsi_sector_deadline_and_half_dma_beat_restore() {
     let sector = command + u64::from(top_huc6272::scsi::SECTOR_CLOCKS);
     for (register, value) in [(9, 0), (0x0a, 2), (3, 1), (2, 2), (0x0b, 3), (7, 0)] {
         king_reg(&mut core, command + 1, register, value);
+        if register == 0x0a {
+            // The count resets to 3FFFF, so its high half is written too.
+            io_write(&mut core, command + 1, 0x606, 0);
+        }
     }
     run_clock(&mut core, sector - 1);
     assert_eq!(kram_word(&core, 0), 0xffff);
