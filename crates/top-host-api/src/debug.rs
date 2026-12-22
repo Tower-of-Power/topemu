@@ -1483,7 +1483,7 @@ pub enum ReverseStop {
     HistoryStart,
 }
 
-pub use top_bus::a7800::{A7800Device, A7800Probe};
+pub use top_bus::a7800::{A7800Device, A7800Page, A7800Probe};
 
 impl From<A7800Device> for SourceId {
     fn from(device: A7800Device) -> Self {
@@ -1512,6 +1512,22 @@ pub trait Probe {
     /// Optional passive Atari 7800 device inspection at the current cut.
     fn a7800(&self) -> Option<&dyn A7800Probe> {
         None
+    }
+
+    /// Open the Atari 7800 workspace explicitly and end its active claim.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn open_a7800_debugger(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable or disable a single Atari 7800 page's retained capture.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and capture under an integrity claim.
+    fn set_a7800_capture(&mut self, _page: A7800Page, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     /// Stable for a debugger connection, even when history is exhausted.

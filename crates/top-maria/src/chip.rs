@@ -220,6 +220,20 @@ impl Maria {
         }
     }
 
+    /// Passive view of implemented live registers and write latches.
+    #[must_use]
+    pub fn inspect_register(&self, register: u16) -> Option<u8> {
+        match register {
+            4 | 24 | 32..=u16::MAX => None,
+            8 => Some(self.read_register(register)),
+            12 => Some(self.dpp.to_be_bytes()[0]),
+            16 => Some(self.dpp.to_be_bytes()[1]),
+            20 => Some(self.charbase),
+            28 => Some(self.ctrl),
+            _ => Some(self.colours[usize::from(register)]),
+        }
+    }
+
     /// Writes a selected register, using the low five address bits.
     /// Call [`Self::begin_dot`] first when the strobe is exactly on a dot.
     pub fn write_register(&mut self, address: u16, value: u8) {
