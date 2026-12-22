@@ -24,7 +24,7 @@
 //! | System ASIC: adapter control, bank, RV, COMM, vector overlay, IRQ encoder | `map` | constants only: `MasterSlot`, `VideoHacks` |
 //! | System ASIC: DREQ0 FIFO | `top_x32::dreq` | no |
 //! | System ASIC: PWM timer and FIFOs | `top_audio::pwm`; saved-state glue in `pwm` | no |
-//! | System ASIC: input visibility for each SH-2 (contract B/3) | `input` | constants only: `MasterSlot` |
+//! | System ASIC: input visibility for each SH-2 (contract B/3) | `input` | constants only: `M_MASTERS` and `MASTERS`, derived from `MasterSlot` |
 //! | 32X VDP: registers, two framebuffers, CRAM, raster | `video` | constants only: `Storage`; also `diagnostics::Ring` |
 //! | Video cable and pixel switch | `video::scanout` | no, but takes the console's `MdOutput` |
 //! | Audio mix of PWM with the console | `crates/top-core/src/md/chips.rs` | yes: it is part of the console mixer |
