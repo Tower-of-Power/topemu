@@ -24,9 +24,9 @@
 //!   bench (§2.9).
 //! - A seat's own sound device, clock, playback settings, modem and achievement
 //!   hook are not used.
-//! - Rewind, fast-forward, cheats, a change of the devices in the ports and
-//!   the GDB server answer `Unsupported` on a seat, and a session in integrity
-//!   mode is refused.
+//! - Rewind and fast-forward are the bench's. On a seat they answer
+//!   `Unsupported`, and so do cheats, a change of the devices in the ports and
+//!   the GDB server. A session in integrity mode is refused.
 //! - Pacing uses the timer and the newest picture wins.
 use std::{
     io,
@@ -43,17 +43,21 @@ pub use top_workbench::{
 
 use crate::{
     AudioBufferTarget, AudioConfig, AudioDevice, AudioMonitor, AudioStatus, Balance, Clock,
-    FastForwardSpeed, MasterVolume, NullAudioDevice, RuntimeSession,
+    FastForwardSpeed, MasterVolume, NullAudioDevice, PlaybackConfig, RuntimeSession,
     driver::{self, AuxiliaryPaths, Endpoints, SavePath},
     events::EventCloser,
     input::InputProvider,
     thread_priority,
 };
 
+mod history;
 mod input;
 mod port;
 mod seat;
+mod slots;
 mod stage;
+
+pub use slots::BenchSlots;
 
 use seat::FieldSeat;
 
@@ -67,6 +71,8 @@ pub struct BenchOptions {
     /// Keep the log of everything that reaches a machine, for
     /// [`BenchCommand::TakeLog`]. It grows until it is taken.
     pub record: bool,
+    /// How far back the whole bench can be rewound. Zero turns it off.
+    pub rewind_seconds: u32,
 }
 
 impl Default for BenchOptions {
@@ -77,6 +83,7 @@ impl Default for BenchOptions {
             audio: AudioConfig::default(),
             balance: Balance::default(),
             record: false,
+            rewind_seconds: PlaybackConfig::default().rewind_seconds,
         }
     }
 }
@@ -104,6 +111,13 @@ pub enum BenchCommand {
         kind: ResetKind,
     },
     FastForward(Option<FastForwardSpeed>),
+    /// Go back while held, about as fast as the bench ran. See
+    /// [`BenchState::rewind`].
+    RewindHold(bool),
+    /// Undo one turn while paused.
+    StepBack,
+    /// Start the history over with this length. Zero turns it off.
+    SetRewindSeconds(u32),
     SetBalance(Balance),
     SetAudioBufferTarget(AudioBufferTarget),
     /// Encode the whole bench. The reply is [`BenchReply::State`].
@@ -126,6 +140,8 @@ pub enum BenchCommandError {
     /// The bench has not been powered on.
     PoweredOff,
     MustBePaused,
+    /// There is no earlier cut, or a machine on the bench cannot rewind.
+    NoHistory,
     /// The last turn of this seat failed.
     Faulted(SeatIndex),
     Bench(BenchError),
@@ -149,6 +165,10 @@ pub enum BenchNotice {
     Stopped(SeatIndex),
     /// Something that had to wait for the end of a turn was refused then.
     Refused(BenchError),
+    /// The bench was rewound behind this many records of the log that
+    /// [`BenchCommand::TakeLog`] had already handed over. Drop them from the
+    /// end of the recording.
+    LogShortened(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,6 +187,13 @@ pub struct BenchState {
     pub turns: u64,
     pub seats: Vec<SeatState>,
     pub fast_forward: Option<FastForwardSpeed>,
+    /// Names the machines, games and places, for [`BenchSlots`]. `None` before
+    /// power-on.
+    pub identity: Option<u64>,
+    /// How many turns can be undone. `None` if rewind is off or a machine on
+    /// the bench has none.
+    pub rewind: Option<usize>,
+    pub rewinding: bool,
     /// Bench seconds per host second, over the trailing host second.
     pub speed: f64,
     /// Host time of the next turn, while the timer paces.
@@ -186,6 +213,9 @@ impl Default for BenchState {
             turns: 0,
             seats: Vec::new(),
             fast_forward: None,
+            identity: None,
+            rewind: None,
+            rewinding: false,
             speed: 0.0,
             deadline: None,
             slips: 0,

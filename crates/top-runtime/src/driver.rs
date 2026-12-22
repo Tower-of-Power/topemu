@@ -2089,21 +2089,7 @@ impl Driver<'_> {
             .rewind_session()
             .ok_or(StateError::Unsupported)?;
         native.rewind(fields)?;
-        let packet = self.session.presenter_session().and_then(|native| {
-            native
-                .sealed_video()
-                .map(|field| Picture::Native(field, u32::from(native.active_video_lines())))
-        });
-        let packet = packet.or_else(|| {
-            self.session
-                .restored_picture()
-                .map(|frame| Picture::Frame(FramePacket::Software(self.io.video.copy(frame))))
-                .or_else(|| {
-                    self.session
-                        .mld_status()
-                        .map(|_| Picture::Frame(FramePacket::Blank))
-                })
-        });
+        let packet = restored_picture(&mut *self.session, &mut self.io.video);
         if let Some(packet) = packet {
             self.io.video.timing = None;
             self.io.video.post(packet, None, None);
@@ -2296,6 +2282,29 @@ pub(crate) fn own_picture(session: &mut dyn RuntimeSession) -> Option<Picture> {
                 .mld_status()
                 .is_some_and(|mld| mld.fault.is_some())
                 .then_some(Picture::Frame(FramePacket::Blank))
+        })
+}
+
+/// The picture of the field that a rewind went back to.
+pub(crate) fn restored_picture(
+    session: &mut dyn RuntimeSession,
+    video: &mut FrameSender,
+) -> Option<Picture> {
+    let sealed = session.presenter_session().and_then(|native| {
+        native
+            .sealed_video()
+            .map(|field| Picture::Native(field, u32::from(native.active_video_lines())))
+    });
+    sealed
+        .or_else(|| {
+            session
+                .restored_picture()
+                .map(|frame| Picture::Frame(FramePacket::Software(video.copy(frame))))
+        })
+        .or_else(|| {
+            session
+                .mld_status()
+                .map(|_| Picture::Frame(FramePacket::Blank))
         })
 }
 
