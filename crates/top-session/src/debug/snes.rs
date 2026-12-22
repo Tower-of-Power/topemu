@@ -3130,7 +3130,12 @@ impl Probe for SnesDebugSession {
             | StepUnit::RunTo { .. }
             | StepUnit::Over { .. }
             | StepUnit::Out { .. } => return Err(DebugError::InvalidTarget),
-            StepUnit::Line | StepUnit::Field | StepUnit::Beam(_) | StepUnit::Source { .. } => {
+            StepUnit::Line
+            | StepUnit::Field
+            | StepUnit::Beam(_)
+            | StepUnit::Source { .. }
+            | StepUnit::MariaZone
+            | StepUnit::MariaDli => {
                 return Err(DebugError::Unsupported);
             }
         };

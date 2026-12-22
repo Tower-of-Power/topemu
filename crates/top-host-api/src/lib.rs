@@ -501,6 +501,10 @@ pub enum HostEventKind {
     },
     /// Absolute CX52 controls and guest key and trigger levels.
     Atari5200(a5200::ControllerInput),
+    /// Atari 7800 momentary Pause switch (active-low SWCHB D3).
+    AtariPause {
+        pressed: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
