@@ -25,7 +25,10 @@ mod vdc;
 mod video;
 
 pub use backup::PcfxSaveStore;
-pub use debug::{PcfxTrace, PcfxTraceItem, PcfxVdc, PcfxVdcSpace};
+pub use debug::{
+    CPU_EXCEPTION, FIELD_WRAP, IO, IRQ_LINES, MEMORY, PCFX_CPU_MASTER, PcfxRegisterEdit, PcfxTrace,
+    PcfxTraceItem, PcfxVdc, PcfxVdcSpace, STRING_PROGRESS, VIDEO_TIMING,
+};
 pub use frame::{PcfxField, PcfxOutput};
 pub use host::PcfxHostEvent;
 pub use input::PcfxPortDevice;
@@ -34,7 +37,8 @@ pub use machine::{
     PcfxProfile,
 };
 pub use state::{PcfxFileTools, PcfxScalars};
-pub use top_v810::{Space as PcfxSpace, Width as PcfxWidth};
+pub use top_bus::{PcfxProbeContext, PcfxRetirement, PcfxStorage, PcfxStorageWrite};
+pub use top_v810::{Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth};
 
 pub use top_time::PcfxTimebase;
 

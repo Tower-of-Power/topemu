@@ -140,7 +140,11 @@ impl PceSession {
                 name: "TopEmu PC Engine".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
-                systems: vec!["PC Engine".into(), "TurboGrafx-16".into()],
+                systems: vec![
+                    "PC Engine".into(),
+                    "TurboGrafx-16".into(),
+                    "SuperGrafx".into(),
+                ],
                 content_types: vec!["pce".into()],
             },
         }

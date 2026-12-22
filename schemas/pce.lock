@@ -18,3 +18,4 @@
 # Tennokoe Bank gate in the card latch and Memory Base serial continuation.
 50434341 3 c0d858c99802f473
 50434d42 1 3cff23ec9b692634
+# SuperGrafx adds shared 6270 v1 at VDC1 and 6202 v1 at VPC0.

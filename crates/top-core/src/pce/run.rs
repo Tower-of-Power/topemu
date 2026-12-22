@@ -229,33 +229,45 @@ impl Machine {
             self.devices.video.service_raster(at, sink, observe)
         };
         if due && observe {
-            for transfer in self.devices.video.transfers() {
-                let owner = match transfer.owner {
-                    BusOwner::Display => VideoOwner::Display,
-                    BusOwner::Cpu => VideoOwner::CpuPort,
-                    BusOwner::VramDma => VideoOwner::VramDma,
-                    BusOwner::SatbDma => VideoOwner::SatbDma,
-                };
-                let storage = transfer.populated.then_some(if transfer.satb {
-                    video::SATB
-                } else {
-                    video::VRAM
-                });
-                fact(
-                    run,
-                    at,
-                    VIDEO,
-                    PceFact::VideoBus {
-                        owner,
-                        address: transfer.address,
-                        word: transfer.word,
-                        write: transfer.write,
-                        storage,
-                    },
-                );
-            }
-            if status != 0 {
-                fact(run, at, VIDEO, PceFact::VideoStatus(status));
+            if let Some(chips) = self.devices.video.chips() {
+                let storage = [(video::VRAM, video::SATB), (video::VRAM1, video::SATB1)];
+                for ((vdc, status), (vram, satb)) in
+                    chips.vdcs().into_iter().zip(status).zip(storage)
+                {
+                    let Some(vdc) = vdc else { continue };
+                    for transfer in vdc.bus_transfers() {
+                        let owner = match transfer.owner {
+                            BusOwner::Display => VideoOwner::Display,
+                            BusOwner::Cpu => VideoOwner::CpuPort,
+                            BusOwner::VramDma => VideoOwner::VramDma,
+                            BusOwner::SatbDma => VideoOwner::SatbDma,
+                        };
+                        let storage =
+                            transfer
+                                .populated
+                                .then_some(if transfer.satb { satb } else { vram });
+                        fact(
+                            run,
+                            at,
+                            VIDEO,
+                            PceFact::VideoBus {
+                                owner,
+                                address: transfer.address,
+                                word: transfer.word,
+                                write: transfer.write,
+                                storage,
+                            },
+                        );
+                    }
+                    if status != 0 {
+                        let fact_value = if vram == video::VRAM {
+                            PceFact::VideoStatus(status)
+                        } else {
+                            PceFact::VideoStatus1(status)
+                        };
+                        fact(run, at, VIDEO, fact_value);
+                    }
+                }
             }
         }
         if let Some((field, line)) = line {
@@ -590,7 +602,7 @@ impl Machine {
                 let start = index * Grid::FIELD;
                 (index, start, start + Grid::FIELD)
             },
-            video::Single::field,
+            video::Fitted::field,
         )
     }
 }
