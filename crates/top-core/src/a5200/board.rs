@@ -174,8 +174,9 @@ pub(super) const fn select(address: u16) -> Select {
 }
 
 impl Machine {
-    pub(super) fn bus_read(&mut self, address: u16) -> Option<u8> {
-        match select(address) {
+    #[inline]
+    pub(super) fn read_selected(&mut self, selected: Select, address: u16) -> Option<u8> {
+        match selected {
             Select::Cart => self.cart.read(address),
             selected => self.peek_selected(selected, address),
         }
@@ -185,6 +186,7 @@ impl Machine {
         self.peek_selected(select(address), address)
     }
 
+    #[inline]
     fn peek_selected(&self, selected: Select, address: u16) -> Option<u8> {
         let [lo, _] = address.to_le_bytes();
         match selected {
@@ -201,9 +203,14 @@ impl Machine {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn bus_write(&mut self, address: u16, value: u8) {
+        self.write_selected(select(address), address, value);
+    }
+
+    pub(super) fn write_selected(&mut self, selected: Select, address: u16, value: u8) {
         let [lo, _] = address.to_le_bytes();
-        match select(address) {
+        match selected {
             Select::Dram => {
                 let written = self.dram.set(usize::from(address), value);
                 debug_assert!(written);

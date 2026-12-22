@@ -60,13 +60,26 @@ impl Machine {
     fn run_output<X: Exec>(&mut self, run: &mut Execution<'_, X>, sink: &mut dyn FrameSink) {
         let mut output = Output::new(sink);
         let mut video = LazyVideo::EMPTY;
-        while self.board.next_half.min(self.board.next_input()) < run.stop_at {
-            let at = self.board.next_half.min(self.board.next_input());
+        loop {
+            let mut input = self.board.next_input();
+            let at = self.board.next_half.min(input);
+            if at >= run.stop_at {
+                break;
+            }
+            let try_granted = !X::OBSERVED
+                && at + COLOUR_TICKS < run.stop_at.min(input)
+                && self.board.phase == SlotPhase::Closed
+                && !self.board.reset_pending
+                && !self.board.reset_held;
+            if try_granted && let Some(an) = self.antic.open_ready_slot(self.board.shared_bus) {
+                self.granted_slot(at, an, &mut output, &mut video);
+                continue;
+            }
             if X::OBSERVED {
                 run.through = Some(at);
             }
             let mut pot_inputs_changed = false;
-            while self.board.next_input() == at {
+            while input == at {
                 if !X::OBSERVED {
                     video.settle(self, &mut output);
                     self.settle_audio(&mut output);
@@ -75,6 +88,7 @@ impl Machine {
                     self.update_triggers();
                     pot_inputs_changed = true;
                 }
+                input = self.board.next_input();
             }
             let clock_due = self.board.next_half == at;
             if clock_due && at % SLOT_TICKS != 0 {
@@ -84,7 +98,7 @@ impl Machine {
                     self.drive_pots(since_input_clock(at));
                 }
                 if clock_due {
-                    self.open_slot(run, at, &mut output, &mut video);
+                    self.open_slot(run, at, try_granted, &mut output, &mut video);
                 }
             }
             if clock_due {
@@ -101,6 +115,64 @@ impl Machine {
             video.settle(self, &mut output);
         }
         self.finish_output(run.stop_at, &mut output);
+    }
+
+    #[inline]
+    fn granted_slot(
+        &mut self,
+        at: u64,
+        even_an: u8,
+        output: &mut Output<'_>,
+        video: &mut LazyVideo,
+    ) {
+        // The plain ANTIC opening only touches ANTIC, so it can be checked
+        // before consuming the previous CPU receipt at this same edge.
+        let (address, direction) = self.cpu.begin_granted_slot(at);
+        let beam = self.antic.beam();
+        #[cfg(test)]
+        {
+            self.probe.slot = Some(top_antic::SlotStart {
+                halt: false,
+                rdy: true,
+                nmi: false,
+                refresh: false,
+                special_address: None,
+            });
+            self.probe.pm = None;
+        }
+        video.clock(self, output, beam, false, even_an);
+        self.clock_lazy_audio(at, false, output);
+        self.play_audio_edge(at, output);
+
+        let phi2 = at + COLOUR_TICKS;
+        self.board.next_half = phi2;
+        let selected = select(address);
+        let gtia = selected == Select::Gtia;
+        let gtia_read = gtia && direction == Direction::Read;
+        self.clock_lazy_audio(
+            phi2,
+            super::lazy_audio::needs_eager_audio(selected, address, direction),
+            output,
+        );
+        if gtia_read {
+            let odd_an = self.antic.odd_an();
+            video.clock(self, output, beam, true, odd_an);
+        }
+        if gtia {
+            video.settle(self, output);
+        }
+        let data = self.cpu_bus(selected, address, direction);
+        if !gtia_read {
+            let odd_an = self.antic.odd_an();
+            video.clock(self, output, beam, true, odd_an);
+        }
+        let lines = self.lines();
+        self.finish_antic();
+        self.cpu
+            .sample_granted_slot(at, phi2, at + SLOT_TICKS, data, lines);
+        self.board.held_read = None;
+        self.play_audio_edge(phi2, output);
+        self.board.next_half = at + SLOT_TICKS;
     }
 
     fn lines(&self) -> Lines {
@@ -120,7 +192,8 @@ impl Machine {
         owner: Owner,
         output: &mut Output<'_>,
     ) {
-        if !X::OBSERVED && select(address) == Select::Pokey {
+        let selected = select(address);
+        if !X::OBSERVED && selected == Select::Pokey {
             self.settle_audio(output);
         }
         let banks = if X::OBSERVED {
@@ -128,7 +201,7 @@ impl Machine {
         } else {
             [0; 2]
         };
-        if let Some(byte) = self.bus_read(address) {
+        if let Some(byte) = self.read_selected(selected, address) {
             self.board.shared_bus = byte;
         }
         if X::OBSERVED {
@@ -150,6 +223,7 @@ impl Machine {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
+        tried_plain: bool,
         output: &mut Output<'_>,
         video: &mut LazyVideo,
     ) {
@@ -180,6 +254,7 @@ impl Machine {
             run.a5200_timing(self.debug_position(beam), false, at, reset);
         }
         let (start, pre, opening) = if !X::OBSERVED
+            && !tried_plain
             && let Some((start, pre)) = self.antic.open_plain_slot(self.board.shared_bus)
         {
             (start, pre, None)
@@ -207,16 +282,14 @@ impl Machine {
             self.probe.slot = Some(start);
             self.probe.pm = pre.pm;
         }
-        let proposal = self.cpu.proposal();
-        if start.halt
-            && let Some(request) = proposal
-        {
+        let proposal = if start.halt {
             // ANTIC can raise an NMI that SALLY retains even with the bus
             // released. On a granted cycle recognition belongs to phi2.
-            self.cpu
-                .hold(request.id, self.lines())
-                .expect("SALLY holds writes under HALT");
-        }
+            self.cpu.hold_offered_cycle(self.lines());
+            None
+        } else {
+            self.cpu.proposal()
+        };
         if X::OBSERVED {
             let mut seen = None;
             self.gtia_clock(
@@ -347,14 +420,23 @@ impl Machine {
             run.a5200_timing(self.debug_position(beam), true, at, false);
         }
         let grant = self.cpu.in_flight().map(|(request, _, _)| request);
+        let selected = grant.map_or(Select::Undriven, |request| select(request.pin_address));
         // The key scan sees newly accepted pins. The charge increment ends
         // at this edge with the old drive, before changing the POT inputs.
         if X::OBSERVED {
             self.clock_pokey();
         } else {
+            if beam.cycle == 0 && output.wants_pixels() {
+                // Odd AN can publish the previous raster before this edge's mix.
+                self.settle_audio(output);
+            }
             let eager = pot_inputs_changed
                 || grant.is_some_and(|request| {
-                    super::lazy_audio::needs_eager_audio(request.pin_address, request.direction)
+                    super::lazy_audio::needs_eager_audio(
+                        selected,
+                        request.pin_address,
+                        request.direction,
+                    )
                 });
             self.clock_lazy_audio(at, eager, output);
         }
@@ -377,7 +459,7 @@ impl Machine {
                 ProbePhase::Other,
             );
         }
-        let gtia_access = grant.is_some_and(|request| select(request.pin_address) == Select::Gtia);
+        let gtia_access = selected == Select::Gtia;
         let gtia_read =
             gtia_access && grant.is_some_and(|request| request.direction == Direction::Read);
         if gtia_read {
@@ -386,7 +468,7 @@ impl Machine {
         if !X::OBSERVED && gtia_access {
             video.settle(self, output);
         }
-        let transfer = grant.map(|request| {
+        if let Some(request) = grant {
             let banks = if X::OBSERVED {
                 self.cart.banks()
             } else {
@@ -397,14 +479,14 @@ impl Machine {
             } else {
                 None
             };
-            let byte = self.cpu_bus(request);
+            let byte = self.cpu_bus(selected, request.pin_address, request.direction);
             if X::OBSERVED {
                 self.observe_cpu_effect(run, at, beam, request, byte, (banks, window));
             }
             self.cpu
                 .effect_on(request, at, |_| byte)
-                .expect("SALLY effect follows grant once")
-        });
+                .expect("SALLY effect follows grant once");
+        }
         if !gtia_read {
             self.odd_clock(run, output, video);
         }
@@ -437,23 +519,22 @@ impl Machine {
             }
         }
         let lines = self.lines();
-        if X::OBSERVED || !self.antic.finish_plain_slot() {
+        if X::OBSERVED {
             self.antic.finish_slot(self.board.shared_bus);
+            if self.antic.beam().frame_cut() {
+                self.board.fields = self.board.fields.wrapping_add(1);
+            }
+        } else {
+            self.finish_antic();
         }
-        if self.antic.beam().frame_cut() {
-            self.board.fields = self.board.fields.wrapping_add(1);
-        }
-        if let Some(transfer) = transfer {
-            let request = transfer.proposal;
+        if let Some(request) = grant {
             self.cpu
                 .sample(request.id, at, lines)
                 .expect("sample follows the phi2 effect");
-        } else if let Some(request) = self.cpu.proposal() {
+        } else {
             // RDY waits still see phi2 pin levels. HALT may already have
             // latched the opening NMI edge and this sample preserves it.
-            self.cpu
-                .hold(request.id, lines)
-                .expect("denied SALLY transfer is hold eligible");
+            self.cpu.hold_offered_cycle(lines);
         }
         self.board.phase = SlotPhase::Closed;
     }
@@ -486,20 +567,40 @@ impl Machine {
         }
     }
 
-    fn cpu_bus(&mut self, request: Proposal) -> u8 {
-        let address = request.pin_address;
-        let driven = match request.direction {
-            Direction::Read => self.bus_read(address),
+    #[inline]
+    fn finish_antic(&mut self) {
+        if !self.antic.finish_plain_slot() {
+            self.antic.finish_slot(self.board.shared_bus);
+            if self.antic.beam().frame_cut() {
+                self.board.fields = self.board.fields.wrapping_add(1);
+            }
+        }
+    }
+
+    #[inline]
+    fn play_audio_edge(&mut self, at: u64, output: &mut Output<'_>) {
+        if !output.lazy_audio.deferred_current {
+            self.audio_edge(at, output);
+        }
+    }
+
+    #[inline]
+    fn cpu_bus(&mut self, selected: Select, address: u16, direction: Direction) -> u8 {
+        let driven = match direction {
+            Direction::Read => {
+                let Some(byte) = self.read_selected(selected, address) else {
+                    return self.board.cpu_bus;
+                };
+                byte
+            }
             Direction::Write(byte) => {
-                self.bus_write(address, byte);
-                Some(byte)
+                self.write_selected(selected, address, byte);
+                byte
             }
         };
-        if let Some(byte) = driven {
-            self.board.cpu_bus = byte;
-            self.board.shared_bus = byte;
-        }
-        self.board.cpu_bus
+        self.board.cpu_bus = driven;
+        self.board.shared_bus = driven;
+        driven
     }
 }
 

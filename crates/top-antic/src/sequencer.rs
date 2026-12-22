@@ -47,6 +47,26 @@ impl Antic {
     /// Returns `None` with no change when the split opening is required.
     #[inline]
     pub fn open_plain_slot(&mut self, bus: u8) -> Option<(crate::SlotStart, crate::PreCpu)> {
+        let (rdy, even_an) = self.try_open_plain_slot(bus, false)?;
+        let start = crate::SlotStart {
+            halt: false,
+            rdy,
+            nmi: false,
+            refresh: false,
+            special_address: None,
+        };
+        Some((start, crate::PreCpu { even_an, pm: None }))
+    }
+
+    /// Open a plain slot only when RDY is high, returning its even AN code.
+    /// A rejected opening leaves the slot untouched.
+    #[inline]
+    pub fn open_ready_slot(&mut self, bus: u8) -> Option<u8> {
+        self.try_open_plain_slot(bus, true).map(|(_, an)| an)
+    }
+
+    #[inline]
+    fn try_open_plain_slot(&mut self, bus: u8, require_ready: bool) -> Option<(bool, u8)> {
         let s = &mut self.s;
         let cycle = usize::from(s.cycle);
         // C0–C7 can deliver phantom P/M or update opening-only latches.
@@ -61,6 +81,9 @@ impl Antic {
             return None;
         }
         let rdy = s.wsync_line.is_none() || s.wsync_grace;
+        if require_ready && !rdy {
+            return None;
+        }
         s.wsync_grace = false;
         s.active = crate::Active {
             phase: crate::Phase::Transfer,
@@ -68,18 +91,7 @@ impl Antic {
             special_byte: bus,
             ..crate::Active::CLOSED
         };
-        let start = crate::SlotStart {
-            halt: false,
-            rdy,
-            nmi: false,
-            refresh: false,
-            special_address: None,
-        };
-        let pre = crate::PreCpu {
-            even_an: self.an(false),
-            pm: None,
-        };
-        Some((start, pre))
+        Some((rdy, self.an(false)))
     }
 
     #[inline]

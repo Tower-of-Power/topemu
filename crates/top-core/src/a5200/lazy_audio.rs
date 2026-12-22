@@ -3,17 +3,14 @@
 
 use top_6502::Direction;
 
-use super::{
-    COLOUR_TICKS, Machine,
-    board::{Select, select},
-    output::Output,
-};
+use super::{COLOUR_TICKS, Machine, board::Select, output::Output};
 
 #[derive(Default)]
 pub(super) struct LazyAudio {
     first: u64,
     owed: u16,
     remaining: u16,
+    quiet_prefix: u16,
     // A DMA read may settle the current edge before the normal mixer call.
     pub(super) deferred_current: bool,
 }
@@ -25,10 +22,13 @@ impl Machine {
             self.settle_audio(output);
         } else {
             if output.lazy_audio.remaining == 0 {
-                self.settle_audio(output);
+                if output.lazy_audio.owed != 0 {
+                    self.flush_audio_batch(output);
+                }
                 // The first input clock after a split must restore the steady drive.
                 if !self.board.drive.has_split() {
-                    output.lazy_audio.remaining = self.pokey.quiet_half_clocks();
+                    (output.lazy_audio.remaining, output.lazy_audio.quiet_prefix) =
+                        self.pokey.constant_half_clocks();
                 }
             }
             let batch = &mut output.lazy_audio;
@@ -47,25 +47,30 @@ impl Machine {
     }
 
     pub(super) fn settle_audio(&mut self, output: &mut Output<'_>) {
-        let clocks = core::mem::take(&mut output.lazy_audio.owed);
         output.lazy_audio.remaining = 0;
-        if clocks != 0 {
-            self.pokey.advance_quiet(clocks);
-            self.audio.clock_constant(
-                output.lazy_audio.first,
-                COLOUR_TICKS,
-                clocks,
-                self.pokey.audio().mixed,
-                |index, pcm| output.pcm(index, pcm),
-            );
+        if output.lazy_audio.owed != 0 {
+            self.flush_audio_batch(output);
         }
+    }
+
+    fn flush_audio_batch(&mut self, output: &mut Output<'_>) {
+        let clocks = core::mem::take(&mut output.lazy_audio.owed);
+        self.pokey
+            .advance_constant(clocks, output.lazy_audio.quiet_prefix);
+        self.audio.clock_constant(
+            output.lazy_audio.first,
+            COLOUR_TICKS,
+            clocks,
+            self.pokey.audio().mixed,
+            |index, pcm| output.pcm(index, pcm),
+        );
     }
 }
 
-pub(super) fn needs_eager_audio(address: u16, direction: Direction) -> bool {
+pub(super) fn needs_eager_audio(selected: Select, address: u16, direction: Direction) -> bool {
     // CONSOL writes can change both pot drive and the mixer speaker input.
-    select(address) == Select::Pokey
-        || (0xc000..=0xcfff).contains(&address)
+    selected == Select::Pokey
+        || selected == Select::Gtia
             && address & 0x1f == 0x1f
             && matches!(direction, Direction::Write(_))
 }

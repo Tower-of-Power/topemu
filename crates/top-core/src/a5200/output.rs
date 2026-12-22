@@ -39,6 +39,10 @@ impl<'a> Output<'a> {
         }
     }
 
+    pub(super) const fn wants_pixels(&self) -> bool {
+        self.pixels
+    }
+
     pub(super) fn pixel(&mut self, raster: u16, origin: u64, at: u64, code: PixelCode) {
         if !self.pixels {
             return;

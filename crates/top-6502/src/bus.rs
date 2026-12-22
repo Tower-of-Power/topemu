@@ -3,7 +3,7 @@ use core::fmt;
 
 use top_state::Pod;
 
-use crate::{Cpu, Profile};
+use crate::{Cpu, Profile, Sally};
 
 /// The role of a transfer in the CPU microsequence, independent of its address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -342,5 +342,60 @@ impl<P: Profile> Cpu<P> {
             .as_mut()
             .filter(|_| self.state.id == id)
             .ok_or(BusError::WrongRequest)
+    }
+}
+
+impl Cpu<Sally> {
+    /// Begin an uninterrupted, pre-arbitrated slot. The board must have
+    /// granted the bus, released RES and included both halves in the run.
+    /// Any previous receipt must have both its byte and lines captured and
+    /// be due at `at`. Finish with [`Self::sample_granted_slot`] before
+    /// exposing CPU state or making any other CPU call.
+    ///
+    /// # Panics
+    /// Panics if the previous occupied cycle has no effect byte or line sample.
+    #[must_use]
+    #[inline]
+    pub fn begin_granted_slot(&mut self, at: u64) -> (u16, Direction) {
+        if let Some(receipt) = &self.state.receipt {
+            debug_assert_eq!(receipt.timing.end, Some(at));
+            if let (Some(data), Some(lines)) = (receipt.data, receipt.lines) {
+                self.state.receipt = None;
+                self.advance(data, lines);
+            } else {
+                unreachable!("previous SALLY transfer must be sampled");
+            }
+        }
+        debug_assert!(self.offers(self.state.id));
+        let (address, direction, _) = self.request_access();
+        (self.driven_address(address), direction)
+    }
+
+    /// Record the effect byte and pin sample of a slot begun with
+    /// [`Self::begin_granted_slot`]. Pass the byte driven by the CPU for a
+    /// write and its sampled bus byte for a read. Both effects occur at
+    /// `phi2`, with `at <= phi2 < end`.
+    ///
+    /// # Panics
+    /// Debug builds check that the CPU can grant a cycle and the edges are ordered.
+    #[inline]
+    pub fn sample_granted_slot(&mut self, at: u64, phi2: u64, end: u64, data: u8, lines: Lines) {
+        debug_assert!(self.offers(self.state.id));
+        debug_assert!(at <= phi2 && phi2 < end);
+        self.state.receipt = Some(Receipt {
+            grant: at,
+            timing: Timing::timed(phi2, phi2, end),
+            data: Some(data),
+            lines: Some(lines),
+        });
+    }
+
+    /// Sample a denied slot without constructing its bus pins. SALLY can
+    /// hold every offered cycle, and offers none while RES is asserted.
+    #[inline]
+    pub fn hold_offered_cycle(&mut self, lines: Lines) {
+        if self.offers(self.state.id) {
+            self.on_hold(lines);
+        }
     }
 }

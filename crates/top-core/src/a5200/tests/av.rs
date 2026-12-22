@@ -634,9 +634,9 @@ fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
         );
         let mut output = Capture::default();
         let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
-        let target = g(21, 54) + 7;
+        let target = g(88, 54) + 7;
         if split {
-            for edge in (373..target).step_by(373) {
+            for edge in (1031..target).step_by(1031) {
                 capture(&mut sys, &mut Play, edge, &mut output);
             }
         }
@@ -673,7 +673,7 @@ fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
 }
 
 #[test]
-fn a5200_deferred_audio_matches_inspection_and_odd_cuts() {
+fn a5200_granted_slots_and_deferred_audio_match_inspection_at_odd_cuts() {
     use top_bus::av::{FrameSink, Span};
 
     #[derive(Debug, Default, PartialEq, Eq)]
@@ -706,7 +706,8 @@ fn a5200_deferred_audio_matches_inspection_and_odd_cuts() {
         wide_scroll(&mut sys);
         let mut code = vec![
             0x78, // SEI
-            0xa9, 0x04, 0x8d, 0x00, 0xe8, // AUDF1
+            0xa9, 0x40, 0x8d, 0x08, 0xe8, // Fast timer 1 with muted timers 2–4
+            0xa9, 0x7f, 0x8d, 0x00, 0xe8, // AUDF1
             0xa9, 0xaf, 0x8d, 0x01, 0xe8, // AUDC1
             0xa9, 0x03, 0x8d, 0x0f, 0xe8, // SKCTL
             0xa9, 0x01, 0x8d, 0x0e, 0xe8, // IRQEN
@@ -751,16 +752,30 @@ fn a5200_deferred_audio_matches_inspection_and_odd_cuts() {
     };
 
     let end = g(64, 19) + 13;
-    let (mut long, mut split, mut observed) = (setup(), setup(), setup());
+    let (mut long, mut split, mut observed, mut observed_split) =
+        (setup(), setup(), setup(), setup());
     let (mut expected, mut short_output, mut observed_output) =
         (Capture::default(), Capture::default(), Capture::default());
     capture(&mut long, &mut Play, end, &mut expected);
     let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
     capture(&mut observed, &mut trace, end, &mut observed_output);
-    let mut cut = 0;
+    let mut inspected_prefix = Capture::default();
+    let opening = g(1, 10);
+    for edge in [
+        opening + 1,
+        opening + COLOUR_TICKS,
+        opening + COLOUR_TICKS + 1,
+    ] {
+        capture(&mut split, &mut Play, edge, &mut short_output);
+        capture(&mut observed_split, &mut trace, edge, &mut inspected_prefix);
+        assert_eq!(saved(&split), saved(&observed_split), "edge {edge}");
+    }
+    let mut cut = opening + COLOUR_TICKS + 1;
     for step in [831, 1021, 1973].into_iter().cycle() {
         cut = (cut + step).min(end);
         capture(&mut split, &mut Play, cut, &mut short_output);
+        capture(&mut observed_split, &mut trace, cut, &mut inspected_prefix);
+        assert_eq!(saved(&split), saved(&observed_split), "edge {cut}");
         if cut == end {
             break;
         }
@@ -770,6 +785,7 @@ fn a5200_deferred_audio_matches_inspection_and_odd_cuts() {
     assert!(!expected.pixels.is_empty());
     assert_eq!(short_output, expected);
     assert_eq!(observed_output, expected);
+    assert_eq!(inspected_prefix, expected);
     let expected_state = saved(&long);
     assert_eq!(saved(&split), expected_state);
     assert_eq!(saved(&observed), expected_state);

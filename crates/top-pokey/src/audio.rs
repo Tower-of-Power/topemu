@@ -228,6 +228,12 @@ impl Audio {
         self.waveform_pipeline == [[0; 4]; 3]
     }
 
+    pub(crate) fn watched_pipeline_empty(&self, watched: [bool; 4]) -> bool {
+        let mask = u32::from_ne_bytes(watched.map(|watch| if watch { 0xff } else { 0 }));
+        let [due, next, newest] = self.waveform_pipeline.map(u32::from_ne_bytes);
+        (due | next | newest) & mask == 0
+    }
+
     pub(crate) fn clock_waveform(&mut self, pulses: [bool; 4], noise: &Noise, init: bool) -> bool {
         let [due, next, newest] = self.waveform_pipeline;
         // A nonempty due slot still has to be cleared on this edge.

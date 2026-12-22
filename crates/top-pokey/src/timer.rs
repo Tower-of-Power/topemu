@@ -75,9 +75,20 @@ impl Timers {
         taps
     }
 
-    // Stop before a borrow starts so all divider visits commute.
-    pub(crate) fn quiet_clocks(&self, audctl: u8, init: bool, hold: bool, cap: u8) -> u8 {
-        if self.borrow != [0; 4]
+    // Stop before a watched borrow starts. The bulk divider update watches every channel.
+    #[inline]
+    pub(crate) fn quiet_clocks(
+        &self,
+        audctl: u8,
+        init: bool,
+        hold: bool,
+        watched: [bool; 4],
+    ) -> u8 {
+        if self
+            .borrow
+            .iter()
+            .zip(watched)
+            .any(|(&delay, watch)| watch && delay != 0)
             || self.stimer_delay != 0
             || self.stimer_reload.is_some()
             || self.resync != 0
@@ -85,17 +96,19 @@ impl Timers {
         {
             return 0;
         }
-        let mut limit = u16::from(cap);
+        let mut limit = 64;
         let slow = usize::from(audctl & 1);
         let first = u16::from(self.prescale[slow].max(1));
         let period = [28, 114][slow];
         for (pair, counters) in self.counters.chunks_exact(2).enumerate() {
-            if audctl & (0x40 >> pair) != 0 {
-                limit = limit.min(u16::from(counters[0]));
-            } else if !init {
-                limit = limit.min(first - 1 + u16::from(counters[0]) * period);
+            if watched[2 * pair] {
+                if audctl & (0x40 >> pair) != 0 {
+                    limit = limit.min(u16::from(counters[0]));
+                } else if !init {
+                    limit = limit.min(first - 1 + u16::from(counters[0]) * period);
+                }
             }
-            if !init && audctl & (0x10 >> pair) == 0 {
+            if watched[2 * pair + 1] && !init && audctl & (0x10 >> pair) == 0 {
                 limit = limit.min(first - 1 + u16::from(counters[1]) * period);
             }
         }
