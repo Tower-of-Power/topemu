@@ -1072,6 +1072,35 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM da Arcade Card
 shell-pce-arcade-ports = Portas da Arcade Card
 
+## PC Engine bus and IRQ timing.
+
+shell-pce-timing = Barramento / IRQ
+shell-pce-timing-record = Registrar tempos
+shell-pce-timing-clear = Limpar histórico
+shell-pce-timing-counts = Lacunas { $gaps } · Linhas descartadas: { $waits } esperas, { $instructions } instruções, { $irqs } IRQs
+shell-pce-timing-unit = Tempos em ciclos do relógio mestre. Linhas mais recentes primeiro.
+shell-pce-timing-waits = Esperas de vídeo
+shell-pce-timing-instructions = Mudanças de velocidade e transferências em bloco
+shell-pce-timing-irqs = Latência de IRQ
+shell-pce-timing-access = Acesso
+shell-pce-timing-request = Solicitação
+shell-pce-timing-strobe = Pulso
+shell-pce-timing-end = Fim
+shell-pce-timing-fixed = Fixa
+shell-pce-timing-contention = Contenção
+shell-pce-timing-read = Leitura
+shell-pce-timing-write = Escrita
+shell-pce-timing-start = Início
+shell-pce-timing-duration = Duração
+shell-pce-timing-cycle = Ciclo inicial
+shell-pce-timing-block-bytes = Bytes lidos / gravados
+shell-pce-timing-source = Origem
+shell-pce-timing-asserted = Ativada
+shell-pce-timing-eligible = Habilitada
+shell-pce-timing-accepted = Aceita
+shell-pce-timing-handler = Rotina
+shell-pce-timing-timer = Temporizador
+
 ## PC-FX debugger
 
 debug-fx-video = Vídeo

@@ -20,7 +20,7 @@ pub(super) fn audio(ui: &mut Ui, view: &PcfxAudioView) -> Option<WorkspaceComman
                     format!("{} / {}", view.countdown, view.next_due_half),
                 );
                 if let Some(counters) = view.counters {
-                    row(ui, t!("shell-pcfx-adpcm-words"), counters.adpcm_words);
+                    row(ui, t!("shell-pcfx-adpcm-words"), counters.adpcm_words.to_string());
                 }
             });
             for (index, channel) in view.channels.iter().enumerate() {
@@ -68,7 +68,7 @@ pub(super) fn audio(ui: &mut Ui, view: &PcfxAudioView) -> Option<WorkspaceComman
 pub(super) fn cd(ui: &mut Ui, view: &PcfxCdView) {
     ScrollArea::vertical().show(ui, |ui| {
         Grid::new("king-cd").show(ui, |ui| {
-            row(ui, t!("shell-pce-tick"), view.cut.edge);
+            row(ui, t!("shell-pce-tick"), view.cut.edge.to_string());
             row(ui, t!("shell-pce-phase"), phase_name(view.phase));
             row(
                 ui,
@@ -81,7 +81,7 @@ pub(super) fn cd(ui: &mut Ui, view: &PcfxCdView) {
                 t!("shell-pcfx-next-audio"),
                 format!("{} / {}", view.next_audio_lba, lba_msf(view.next_audio_lba)),
             );
-            row(ui, t!("shell-pcfx-cd-sample"), view.sample_index);
+            row(ui, t!("shell-pcfx-cd-sample"), view.sample_index.to_string());
             row(
                 ui,
                 "R04 / R08",

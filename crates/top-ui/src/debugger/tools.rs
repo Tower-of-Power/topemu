@@ -19,6 +19,7 @@ mod neo_events;
 pub(super) mod neo_system;
 mod ngp;
 mod pce_audio_cd;
+mod pce_timing;
 mod pcfx_audio_cd;
 mod pcfx_events;
 mod pcfx_timing;
@@ -90,6 +91,7 @@ pub(super) enum Panel {
     LynxAudio,
     PceAudio,
     PceCd,
+    PceTiming,
     PcfxAudio,
     PcfxCd,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
@@ -198,6 +200,7 @@ pub(super) enum Data {
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
+    PceTiming(Box<top_host_api::PceTimingView>),
     PcfxAudio(Box<top_host_api::PcfxAudioView>),
     PcfxCd(Box<top_host_api::PcfxCdView>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
@@ -337,6 +340,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.pce_audio_supported() {
         panels.push(Panel::PceAudio);
+    }
+    if probe.pce_timing_supported() {
+        panels.push(Panel::PceTiming);
     }
     if probe.pce_cd_supported() {
         panels.push(Panel::PceCd);
@@ -557,6 +563,7 @@ impl Request {
             }
             Panel::PceAudio => Data::PceAudio(Box::new(probe.pce_audio_view().ok()?)),
             Panel::PceCd => Data::PceCd(Box::new(probe.pce_cd_debug().ok()?)),
+            Panel::PceTiming => Data::PceTiming(Box::new(probe.pce_timing()?)),
             Panel::PcfxAudio => Data::PcfxAudio(Box::new(probe.pcfx_audio_view().ok()?)),
             Panel::PcfxCd => Data::PcfxCd(Box::new(probe.pcfx_cd_view().ok()?)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
@@ -898,6 +905,13 @@ impl Tools {
                     top_i18n::t!("shell-pce-audio"),
                 );
             }
+            if self.panels.contains(&Panel::PceTiming) {
+                ui.selectable_value(
+                    &mut self.panel,
+                    Panel::PceTiming,
+                    top_i18n::t!("shell-pce-timing"),
+                );
+            }
             if self.panels.contains(&Panel::PceCd) {
                 ui.selectable_value(&mut self.panel, Panel::PceCd, top_i18n::t!("shell-pce-cd"));
             }
@@ -1133,6 +1147,7 @@ impl Tools {
             }
             (Panel::PceAudio, Data::PceAudio(view)) => pce_audio_cd::audio(ui, view),
             (Panel::PceCd, Data::PceCd(view)) => pce_audio_cd::cd(ui, view),
+            (Panel::PceTiming, Data::PceTiming(view)) => pce_timing::show(ui, view),
             (Panel::PcfxAudio, Data::PcfxAudio(view)) => pcfx_audio_cd::audio(ui, view),
             (Panel::PcfxCd, Data::PcfxCd(view)) => {
                 pcfx_audio_cd::cd(ui, view);

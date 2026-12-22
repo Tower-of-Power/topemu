@@ -412,3 +412,85 @@ fn hsc_confirms_only_retained_frames_and_detaches_after_divergent_restore() {
     run(&mut session);
     assert!(session.hsc_write().is_none());
 }
+
+#[test]
+fn tier_b_movies_replay_the_same_queued_input_edges() {
+    use top_host_api::TrackballInput;
+
+    let cases = [
+        (
+            [Controller::Snes2Atari, Controller::Trackball],
+            [
+                HostEventKind::Pad {
+                    port: 0,
+                    buttons: 0x0a53,
+                },
+                HostEventKind::Trackball {
+                    port: 1,
+                    input: TrackballInput {
+                        delta: [1, -2],
+                        buttons: 1,
+                    },
+                },
+            ],
+        ),
+        (
+            [Controller::Driving, Controller::Keypad],
+            [
+                HostEventKind::AtariDriving {
+                    port: 0,
+                    steps: -3,
+                    fire: true,
+                },
+                HostEventKind::AtariKeypad {
+                    port: 1,
+                    rows: [1, 2, 4, 7],
+                },
+            ],
+        ),
+        (
+            [Controller::StMouse, Controller::AmigaMouse],
+            [
+                HostEventKind::Mouse {
+                    port: 0,
+                    dx: 38_001,
+                    dy: i32::MIN,
+                    buttons: 1,
+                },
+                HostEventKind::Mouse {
+                    port: 1,
+                    dx: -1,
+                    dy: 1,
+                    buttons: 0,
+                },
+            ],
+        ),
+    ];
+    for (controllers, events) in cases {
+        let config = |config: &mut Config| config.cartridge.controllers = controllers;
+        let mut original = fixture(config);
+        let mut replay = fixture(config);
+        original.begin_movie().unwrap();
+        for event in &events {
+            original
+                .submit_input(Time::a7800(100), event.clone())
+                .unwrap();
+        }
+        let movie = original.finish_movie().unwrap();
+        let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
+        movie.restore_start(&mut replay).unwrap();
+        let mut cursor = 0;
+        movie.replay_due(&mut replay, &mut cursor).unwrap();
+        assert_eq!(
+            movie
+                .entries()
+                .iter()
+                .map(|entry| &entry.event)
+                .collect::<Vec<_>>(),
+            events.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(cursor, events.len());
+        assert_eq!(run(&mut original), run(&mut replay));
+        assert_eq!(original.state_hash(), replay.state_hash());
+    }
+}
