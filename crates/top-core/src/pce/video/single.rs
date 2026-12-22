@@ -207,6 +207,22 @@ impl Fitted {
         self.clock.epoch + self.vce.next_master() * Grid::MASTER
     }
 
+    pub fn active_picture(&self, at: u64) -> bool {
+        let Some(master) = at
+            .checked_sub(self.clock.epoch)
+            .map(|local| local / Grid::MASTER)
+        else {
+            return false;
+        };
+        self.vce.held_dot().is_some_and(|dot| {
+            dot.active() && (dot.master..dot.master + u64::from(dot.period)).contains(&master)
+        }) && self
+            .vdcs()
+            .into_iter()
+            .flatten()
+            .any(|vdc| vdc.beam().picture_x.is_some())
+    }
+
     pub fn field(&self) -> (u64, u64, u64) {
         let pos = self.vce.position();
         let line = u64::from(pos.line);

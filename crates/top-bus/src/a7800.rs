@@ -14,6 +14,19 @@ pub enum A7800Device {
     Expansion = 6,
 }
 
+/// Independent capture subscriptions for the Atari 7800 workspace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum A7800Page {
+    CpuBus,
+    DisplayList,
+    DmaBudget,
+    Graphics,
+    Audio,
+    Memory,
+    Symbols,
+    Guest,
+}
+
 /// Read-only storage and raster inspection at a captured Atari 7800 cut.
 pub trait A7800Probe {
     /// Returns a captured device byte in the device's inspection address space.
@@ -23,6 +36,12 @@ pub trait A7800Probe {
     /// Horizontal and vertical position in native clocks and lines.
     fn beam(&self) -> Option<(u16, u16)>;
 
-    /// The active MARIA zone, when available.
+    /// The current MARIA display list list entry address, when DMA is enabled.
     fn zone(&self) -> Option<u16>;
+
+    /// Borrow the active page's capture. The family session exports the
+    /// matching typed accessor for each page.
+    fn page(&self, _page: A7800Page) -> Option<&dyn core::any::Any> {
+        None
+    }
 }

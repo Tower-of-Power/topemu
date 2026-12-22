@@ -651,6 +651,7 @@ impl PceSession {
                 .pce_set_registers(updated)
                 .map_err(|_| DebugError::Refused)?;
             self.debugger.exec.obs.forget_fetch();
+            self.debugger.exec.obs.capture_gap();
             self.debugger.exec.obs.step = None;
         }
         let at = self.cut();

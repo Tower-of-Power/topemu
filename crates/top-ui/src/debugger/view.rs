@@ -279,6 +279,12 @@ pub struct View {
 }
 
 impl View {
+    /// Whether this workspace offers Jaguar capture tools.
+    #[must_use]
+    pub fn jag_capture_supported(&self) -> bool {
+        self.tool_panels.contains(&super::tools::Panel::JagLoad)
+    }
+
     /// One immutable listing location built solely from the issuing CPU's captured bytes.
     #[must_use]
     pub fn from_event(event: &top_host_api::observe::ObservationRecord) -> Self {
