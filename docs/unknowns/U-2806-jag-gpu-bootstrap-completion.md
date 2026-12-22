@@ -1,23 +1,28 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# U-2806 — GPU bootstrap completion
+# U-2806 — GPU reset lock on real boards
 
 - System — `jaguar`
-- Impact — high
+- Impact — low
 - Source and contract — [Jaguar system specification](../../crates/top-core/src/jag/mod.rs), note 5
 
 ## Question
 
-Which board-visible effect signals completion of the stock GPU bootstrap?
+Does a retail board hold the GPU, Object Processor and blitter locked after reset, and can
+software observe the difference during an ordinary start?
 
 ## Evidence
 
 The [Jaguar Technical Reference Manual, revision 8](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf)
-p. 133 specifies GO, the fixed ROM address and the independent release
-event. It leaves the trigger unspecified.
+p. 133 describes a lock set by reset, with GO executing from a fixed ROM address, and says the
+mechanism is not documented further. Virtual Jaguar and MAME model no lock and run the
+unmodified console ROM (consensus).
 
 ## Current implementation choice
 
-Model the locked host aperture and bootstrap entry. Ordinary execution
-leaves the latch set until a verified completion input is available.
-The synthetic board fixture exercises completion as a distinct board event.
-Reset re-arms the latch. A retail boot milestone requires a qualified trace.
+No lock. The GPU resets stopped with normal host access, and the OP and blitter are available.
+The console ROM's own cartridge check runs unchanged and decides acceptance. This unknown does
+not block implementation.
+
+## How it could be settled
+
+Passively observe an ordinary stock startup and record the first host access to the GPU.
