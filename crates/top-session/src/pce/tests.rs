@@ -778,6 +778,31 @@ fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
 }
 
 #[test]
+fn an_imported_file_is_offered_at_once_unless_the_store_is_detached() {
+    let rom = vec![0; 8192];
+    let mut session = PceSession::boot_with_accessories(
+        PceProfile::default(),
+        &rom,
+        PceAccessories {
+            tennokoe2: true,
+            ..PceAccessories::default()
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let store = PceSaveStore::Bram;
+    let mut file = session.primary_save(store).unwrap().to_vec();
+    file[0x40] = 0x55;
+    session.replace_save(store, &file).unwrap();
+    assert_eq!(session.export_save(store).unwrap(), file);
+    assert_eq!(session.primary_save(store).unwrap(), file);
+    assert!(session.save_write(store).is_some());
+    assert!(session.replace_save(store, &file[1..]).is_err());
+    session.detach_save_conflict(store, None);
+    assert!(session.replace_save(store, &file).is_err());
+}
+
+#[test]
 fn debugger_steps_source_and_binds_an_image_bank_independently_of_the_mpr_page() {
     use alloc::sync::Arc;
     use top_host_api::{PceCodeAddress, Rule, RuleSelector, SourceView, StepUnit, StopDetail};

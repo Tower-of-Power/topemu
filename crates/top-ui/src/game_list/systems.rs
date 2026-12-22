@@ -44,6 +44,7 @@ pub enum System {
     Snes,
     Tdo,
     PcEngine,
+    PcEngineCd,
     SuperGrafx,
     PcFx,
 }
@@ -73,12 +74,13 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 27] = [
+    pub const ROWS: [Self; 28] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
         Self::PcEngine,
+        Self::PcEngineCd,
         Self::PcFx,
         Self::SuperGrafx,
         Self::Fds,
@@ -143,6 +145,13 @@ impl System {
                 "PC Engine",
                 Color32::from_rgb(222, 112, 72),
                 "PCE",
+            ),
+            Self::PcEngineCd => info(
+                "nec.pcecd",
+                "NEC - PC Engine CD / TurboGrafx-CD",
+                "PC Engine CD",
+                Color32::from_rgb(208, 148, 62),
+                "PCCD",
             ),
             Self::SuperGrafx => info(
                 "nec.sgx",
@@ -258,11 +267,12 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 25] = [
+    pub const CATALOG: [Self; 26] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
         Self::PcEngine,
+        Self::PcEngineCd,
         Self::PcFx,
         Self::SuperGrafx,
         Self::Fds,
