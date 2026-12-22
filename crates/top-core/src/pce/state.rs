@@ -246,16 +246,15 @@ pub(super) struct StampedInput {
 }
 
 impl StampedInput {
-    pub fn new(tick: u64, ordinal: u64, input: PceHostInput) -> Self {
-        let (reset, buttons) = match input {
-            PceHostInput::Pad(pressed) => (false, pressed.0),
-            PceHostInput::Reset => (true, 0),
-        };
+    /// The CORE1 pad's buttons, or `None` for a reset. Port inputs stay in the
+    /// port's own queue.
+    pub fn new(tick: u64, ordinal: u64, pressed: Option<PceButtons>) -> Self {
         Self {
             tick,
             ordinal,
-            reset,
-            buttons,
+            reset: pressed.is_none(),
+            // The CORE1 pad has only the low byte.
+            buttons: pressed.map_or(0, |pressed| pressed.0.to_le_bytes()[0]),
         }
     }
 
@@ -263,7 +262,7 @@ impl StampedInput {
         if self.reset {
             PceHostInput::Reset
         } else {
-            PceHostInput::Pad(PceButtons(self.buttons))
+            PceHostInput::Pad(PceButtons(u16::from(self.buttons)))
         }
     }
 }
