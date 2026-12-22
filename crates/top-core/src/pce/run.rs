@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Conservative deadline scan and strict CPU master-edge admission (ADR-0033 §3).
+//!
+//! An observed run services every master edge. An unobserved one lets the CPU
+//! run by itself up to the next edge at which another device can act on it
+//! (`run_cpu`), and the video catches up at that edge, at a port access or at
+//! the cut (`Video::sync`). Both leave the same state, picture and sound at
+//! every cut: `an_unobserved_run_matches_an_observed_one` compares them.
 
 use alloc::vec::Vec;
 
