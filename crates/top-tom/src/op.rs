@@ -792,6 +792,21 @@ impl ObjectProcessor {
         self.next(self.link(self.header));
     }
 
+    /// Whether the type-3 header `phrase` jumps, at this point of the pass.
+    #[must_use]
+    pub fn branch_taken(&self, phrase: u64, hc: u16) -> bool {
+        let y = ((phrase >> 3) & 0x7ff) as u16;
+        let compare = self.vc.cmp(&y);
+        match (phrase >> 14) & 7 {
+            0 => compare == Ordering::Equal || y == 0x7ff,
+            1 => compare == Ordering::Less,
+            2 => compare == Ordering::Greater,
+            3 => self.obf,
+            4 => hc & 0x400 != 0,
+            _ => false,
+        }
+    }
+
     fn decode(&mut self, phrase: u64, hc: u16) -> Option<Interrupt> {
         let y = ((phrase >> 3) & 0x7ff) as u16;
         match (phrase & 7) as u8 {
@@ -811,17 +826,7 @@ impl ObjectProcessor {
                 return Some(Interrupt::Gpu);
             }
             3 => {
-                let condition = (phrase >> 14) & 7;
-                let compare = self.vc.cmp(&y);
-                let taken = match condition {
-                    0 => compare == Ordering::Equal || y == 0x7ff,
-                    1 => compare == Ordering::Less,
-                    2 => compare == Ordering::Greater,
-                    3 => self.obf,
-                    4 => hc & 0x400 != 0,
-                    _ => false,
-                };
-                self.next(if taken {
+                self.next(if self.branch_taken(phrase, hc) {
                     self.link(phrase)
                 } else {
                     self.sequential()

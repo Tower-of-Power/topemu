@@ -266,6 +266,10 @@ fn describe_pick(line: &JagOpLine, word: usize) -> String {
             object.kind_name(),
             object.address
         ),
+        None if line.owners.get(word).is_some_and(|&owner| owner != 0) => format!(
+            "VC {} word {word}: drawn by an object past the list bound",
+            line.vc
+        ),
         None => format!("VC {} word {word}: no object stored it", line.vc),
     }
 }
@@ -379,10 +383,12 @@ mod tests {
             address: 0x1000,
             header,
             next: Some(0x2000),
+            taken: true,
             ..JagOpObject::default()
         };
         assert_eq!(row(&object)[10], "VC<Y → $002000 taken");
-        object.next = Some(0x1008);
+        // A branch to the next phrase still reads as not taken.
+        object.taken = false;
         assert_eq!(row(&object)[10], "VC<Y → $002000 not taken");
     }
 }

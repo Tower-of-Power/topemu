@@ -89,12 +89,14 @@ pub enum DebugEvent {
         vmode: u16,
     },
     /// One phrase the OP read or wrote back. `next` is the header address
-    /// the list continues at when this phrase finished an object.
+    /// the list continues at when this phrase finished an object. `taken`
+    /// marks a type-3 header whose condition held.
     OpPhrase {
         stage: OpStage,
         address: u32,
         data: u64,
         next: Option<u32>,
+        taken: bool,
     },
     /// One native word the OP stored in the line buffer.
     OpWrite {

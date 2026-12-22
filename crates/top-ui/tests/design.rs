@@ -5583,6 +5583,7 @@ fn jag_sample() -> top_host_api::JagVideoView {
         address: 0x1000,
         header: 3 | 100 << 3 | 1 << 14 | (0x2000 >> 3) << 24,
         next: Some(0x2000),
+        taken: true,
         ticks: 6,
         ..JagOpObject::default()
     };

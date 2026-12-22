@@ -129,10 +129,10 @@ impl ObjectProcessor {
                         .then(|| self.engine.stage().zip(self.engine.transfer()))
                         .flatten();
                     let was_running = D::ENABLED && self.engine.pass().is_some();
-                    match self
-                        .engine
-                        .complete(data, raster.read(4).unwrap_or_default())
-                    {
+                    let hc = raster.read(4).unwrap_or_default();
+                    // Judged before the header moves the list on.
+                    let taken = D::ENABLED && self.engine.branch_taken(data, hc);
+                    match self.engine.complete(data, hc) {
                         Some(Interrupt::Gpu) => signals.gpu |= 1 << 3,
                         Some(Interrupt::Host) => signals.tom |= 1 << 2,
                         None => {}
@@ -147,6 +147,7 @@ impl ObjectProcessor {
                             address: transfer.address,
                             data: transfer.write.unwrap_or(data),
                             next: next.map(|transfer| transfer.address),
+                            taken: stage == Stage::Header && data & 7 == 3 && taken,
                         });
                     }
                     if was_running && self.engine.pass().is_none() {

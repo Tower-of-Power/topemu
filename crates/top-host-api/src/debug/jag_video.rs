@@ -51,6 +51,8 @@ pub struct JagOpObject {
     pub scale: Option<u64>,
     /// Where the list continued. `None` at its end or an unfinished object.
     pub next: Option<u32>,
+    /// A type-3 object's condition held.
+    pub taken: bool,
     /// Line-buffer words stored.
     pub words: u16,
     /// System ticks from this header's arrival to the next one's.
@@ -172,7 +174,7 @@ impl JagOpObject {
             condition: ((self.header >> 14) & 7) as u8,
             ypos: self.ypos(),
             target: self.link(),
-            taken: self.next == Some(self.link()),
+            taken: self.taken,
         })
     }
 }
@@ -207,6 +209,7 @@ pub struct JagOpLine {
 
 impl JagOpLine {
     /// The object that drew `word`, with its index in [`Self::objects`].
+    /// `None` also for a word an omitted object drew.
     #[must_use]
     pub fn object_at(&self, word: usize) -> Option<(u16, &JagOpObject)> {
         let index = self.owners.get(word)?.checked_sub(1)?;

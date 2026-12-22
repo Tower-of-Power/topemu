@@ -79,7 +79,8 @@ impl Recorder {
                 address,
                 data,
                 next,
-            } => self.phrase(at, stage, address, data, next),
+                taken,
+            } => self.phrase(at, stage, address, data, next, taken),
             DebugEvent::OpWrite { word, value } => {
                 let Some(line) = &mut self.current else {
                     return;
@@ -125,7 +126,15 @@ impl Recorder {
         }
     }
 
-    fn phrase(&mut self, at: u64, stage: OpStage, address: u32, data: u64, next: Option<u32>) {
+    fn phrase(
+        &mut self,
+        at: u64,
+        stage: OpStage,
+        address: u32,
+        data: u64,
+        next: Option<u32>,
+        taken: bool,
+    ) {
         let Some(line) = &mut self.current else {
             return;
         };
@@ -143,6 +152,7 @@ impl Recorder {
                 line.objects.push(JagOpObject {
                     address,
                     header: data,
+                    taken,
                     ..JagOpObject::default()
                 });
             }
@@ -375,6 +385,7 @@ mod tests {
                 address,
                 data,
                 next: None,
+                taken: false,
             },
         );
     }
