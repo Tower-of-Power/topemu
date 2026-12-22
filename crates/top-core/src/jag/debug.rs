@@ -46,6 +46,17 @@ pub enum DebugEvent {
         handler: Option<u32>,
     },
     Reset,
+    /// Stereo frame latched by Jerry before the output resampler.
+    I2sOutput([i16; 2]),
+    /// Audio frame put on the expansion serial input by the drive.
+    CdAudio([i16; 2]),
+    DsaCommand(u16),
+    DsaReply(u16),
+    CdSector {
+        disc: Option<u16>,
+        frame: u32,
+        readable: bool,
+    },
     FieldStart,
     FieldEnd {
         end: u64,
@@ -133,6 +144,14 @@ pub enum DebugEvent {
 /// A phase can be inspected at the current cut before it is retained.
 /// A returned stop edge may be this phase's edge or a later boundary.
 pub trait Debugger {
+    fn audio_enabled(&self) -> bool {
+        false
+    }
+
+    fn cd_enabled(&self) -> bool {
+        false
+    }
+
     fn load_enabled(&self) -> bool {
         false
     }
@@ -144,6 +163,14 @@ pub trait Debugger {
 pub(super) trait Capture {
     const ENABLED: bool;
     fn push(&mut self, event: DebugEvent);
+    fn audio_enabled(&self) -> bool {
+        false
+    }
+
+    fn cd_enabled(&self) -> bool {
+        false
+    }
+
     fn load_enabled(&self) -> bool {
         false
     }
@@ -158,10 +185,20 @@ impl Capture for () {
 struct Phase {
     events: Vec<DebugEvent>,
     load: bool,
+    audio: bool,
+    cd: bool,
 }
 
 impl Capture for Phase {
     const ENABLED: bool = true;
+
+    fn audio_enabled(&self) -> bool {
+        self.audio
+    }
+
+    fn cd_enabled(&self) -> bool {
+        self.cd
+    }
 
     fn push(&mut self, event: DebugEvent) {
         self.events.push(event);
@@ -294,6 +331,8 @@ impl JagMachine {
         let mut phase = Phase {
             events: Vec::new(),
             load: debugger.load_enabled(),
+            audio: debugger.audio_enabled(),
+            cd: debugger.cd_enabled(),
         };
         let mut cut = debugger
             .check(from, &[])
@@ -316,6 +355,71 @@ impl JagMachine {
         }
         self.board.jerry.audio.advance(cut);
         (cut, replay)
+    }
+}
+
+pub use super::ports::PortView;
+pub use top_butch::FifoView;
+pub use top_jerry::SerialOutput;
+
+/// Jerry's live serial configuration. Periods are expressed in Jaguar ticks.
+pub struct AudioStatus {
+    pub divider: u8,
+    pub mode: u8,
+    pub half_period: Option<u64>,
+    pub pins: SerialOutput,
+    pub rx: [u16; 2],
+}
+
+impl System<Jag> {
+    /// Debug observation of Jerry's pins, receive latches and selected clock.
+    #[must_use]
+    pub fn jag_debug_audio(&self) -> AudioStatus {
+        let machine = &self.machine.sys;
+        let board = &machine.board;
+        let system = machine.params.grid.system_period().get();
+        let chip = &board.jerry.chip;
+        let (divider, mode, internal) = chip.serial_debug(system);
+        let external = || {
+            let cd = board.cd.as_ref()?;
+            cd.chip.route_serial().then_some(())?;
+            cd.drive.active_half_period()
+        };
+        AudioStatus {
+            divider,
+            mode,
+            half_period: internal.or_else(external),
+            pins: chip.serial_output(),
+            rx: [0xa14e, 0xa14a].map(|offset| chip.read(offset, 0, system).unwrap_or_default()),
+        }
+    }
+
+    /// The fitted CD unit and its current FIFO, without acknowledging anything.
+    #[must_use]
+    pub fn jag_debug_cd(&self) -> Option<(bool, Option<u16>, FifoView)> {
+        let cd = self.machine.sys.board.cd.as_ref()?;
+        Some((
+            cd.drive.state.open,
+            cd.drive.state.disc,
+            cd.chip.fifo_view(),
+        ))
+    }
+
+    /// TOC metadata by zero-based session index, with absolute disc positions.
+    #[must_use]
+    pub fn jag_debug_toc(&self, index: u8) -> Option<(crate::CdSession, &[crate::CdTrack])> {
+        let media = self.machine.sys.board.cd.as_ref()?.drive.media()?;
+        let session = super::drive::Drive::session(media, index)?;
+        let first = usize::from(session.first_track.checked_sub(1)?);
+        let tracks = media.tracks().get(first..usize::from(session.last_track))?;
+        Some((session, tracks))
+    }
+
+    /// JOYSTICK latch, live JOYSTICK/JOYBUT reads, and both controller jacks.
+    #[must_use]
+    pub fn jag_debug_ports(&self) -> (u16, [u16; 2], [PortView; 2]) {
+        let machine = &self.machine.sys;
+        machine.board.ports.view(machine.params.profile.region)
     }
 }
 

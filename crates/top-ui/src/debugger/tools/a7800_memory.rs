@@ -325,41 +325,36 @@ impl Page {
             .enumerate()
             .filter(|(_, chunk)| wanted.is_none_or(|value| chunk.contains(&Some(value))))
             .collect();
-        let height = ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical()
-            .id_salt("a7800 hex")
-            .max_height(380.0)
-            .show_rows(ui, height, rows.len(), |ui, range| {
-                for &(row, chunk) in &rows[range] {
-                    ui.horizontal(|ui| {
-                        let row_at = start + row * 16;
-                        if self.request.region == Region::HscSram {
-                            ui.monospace(format!("{:04X}", row_at + 0x1000));
-                        } else {
-                            ui.monospace(format!("{row_at:05X}"));
-                        }
-                        for (i, &byte) in chunk.iter().enumerate() {
-                            let offset = row_at + i;
-                            let value =
-                                byte.map_or_else(|| "--".into(), |byte| format!("{byte:02X}"));
-                            if ui
-                                .selectable_label(
-                                    self.request.selected == Some(offset)
-                                        || wanted.is_some_and(|wanted| Some(wanted) == byte),
-                                    egui::RichText::new(value).monospace(),
-                                )
-                                .clicked()
-                                && byte.is_some()
-                            {
-                                if self.request.selected != Some(offset) {
-                                    self.edit_bytes.clear();
-                                }
-                                self.request.selected = Some(offset);
+        hex_rows(ui, "a7800 hex", rows.len(), None, |ui, range| {
+            for &(row, chunk) in &rows[range] {
+                ui.horizontal(|ui| {
+                    let row_at = start + row * 16;
+                    if self.request.region == Region::HscSram {
+                        ui.monospace(format!("{:04X}", row_at + 0x1000));
+                    } else {
+                        ui.monospace(format!("{row_at:05X}"));
+                    }
+                    for (i, &byte) in chunk.iter().enumerate() {
+                        let offset = row_at + i;
+                        let value = byte.map_or_else(|| "--".into(), |byte| format!("{byte:02X}"));
+                        if ui
+                            .selectable_label(
+                                self.request.selected == Some(offset)
+                                    || wanted.is_some_and(|wanted| Some(wanted) == byte),
+                                egui::RichText::new(value).monospace(),
+                            )
+                            .clicked()
+                            && byte.is_some()
+                        {
+                            if self.request.selected != Some(offset) {
+                                self.edit_bytes.clear();
                             }
+                            self.request.selected = Some(offset);
                         }
-                    });
-                }
-            });
+                    }
+                });
+            }
+        });
         action
     }
 
@@ -492,4 +487,20 @@ fn trace_line(event: A7800MemoryTransfer) -> String {
             format!("{at:>12} {ordinal:>6} MARIA R {address:04X} {value:02X}  {backing}  {fetch:?}")
         }
     }
+}
+
+/// Virtualized memory rows shared by the device browsers.
+pub(super) fn hex_rows(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    count: usize,
+    jump: Option<u16>,
+    show: impl FnOnce(&mut Ui, std::ops::Range<usize>),
+) {
+    let height = ui.spacing().interact_size.y;
+    let mut area = egui::ScrollArea::vertical().id_salt(id).max_height(380.0);
+    if let Some(row) = jump {
+        area = area.vertical_scroll_offset(f32::from(row) * (height + ui.spacing().item_spacing.y));
+    }
+    area.show_rows(ui, height, count, show);
 }

@@ -529,6 +529,14 @@ impl Request {
         matches!(self.panel, Panel::PcfxAudio | Panel::PcfxCd)
     }
 
+    pub(super) const fn jag_device_capture(&self) -> Option<top_host_api::JagDeviceCapture> {
+        if let Panel::Jag(page) = self.panel {
+            page.device_capture()
+        } else {
+            None
+        }
+    }
+
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
         if self.panel == Panel::Render
@@ -940,6 +948,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::Jag(jag::Page::Audio), None),
             (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
             (Panel::Pokey, None),

@@ -233,6 +233,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
+        let jag = request.as_ref().and_then(ViewRequest::jag_device_capture);
+        if !status.rewinding && jag != game.jag_device_capture {
+            let action = top_host_api::WorkspaceCommand::JagDeviceCapture(jag);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.jag_device_capture = jag,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {

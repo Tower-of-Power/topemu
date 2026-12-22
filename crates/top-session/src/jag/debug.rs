@@ -7,7 +7,8 @@ use alloc::{
 
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagLoadView,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagAudioView,
+    JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagSaveDevice, JagSaveView,
     JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe, ProfilerView,
     Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
 };
@@ -411,6 +412,34 @@ impl Probe for JagSession {
             .as_ref()
             .and_then(|load| load.last)
             .ok_or(DebugError::Unavailable)
+    }
+
+    fn jag_devices(&self) -> Option<bool> {
+        Some(self.system.jag_profile().board == top_core::jag::Board::Cd)
+    }
+
+    fn set_jag_device_capture(&mut self, page: Option<JagDeviceCapture>) -> Result<(), DebugError> {
+        if page == Some(JagDeviceCapture::Cd) && self.jag_devices() != Some(true) {
+            return Err(DebugError::Unsupported);
+        }
+        self.set_device_capture(page);
+        Ok(())
+    }
+
+    fn jag_audio_view(&self) -> Option<JagAudioView> {
+        Some(self.audio_view())
+    }
+
+    fn jag_cd_view(&self) -> Option<JagCdView> {
+        self.cd_view()
+    }
+
+    fn jag_save_view(&self, device: JagSaveDevice) -> Option<JagSaveView> {
+        self.save_view(device)
+    }
+
+    fn jag_ports_view(&self) -> Option<JagPortsView> {
+        Some(self.ports_view())
     }
 
     fn jag_video_tracking(&self) -> Option<bool> {

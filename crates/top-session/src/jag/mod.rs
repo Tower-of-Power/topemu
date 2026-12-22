@@ -22,6 +22,7 @@ use top_host_api::{
 use crate::{PauseHandle, WriteAck, md::NoMemory};
 
 mod debug;
+mod device_debug;
 mod input;
 mod metrics;
 mod movie;

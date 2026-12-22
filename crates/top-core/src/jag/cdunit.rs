@@ -16,6 +16,7 @@ use crate::CdMedia;
 
 use super::{
     bus::Beat,
+    debug::{Capture, DebugEvent},
     device::{Device, Signals},
     drive::Drive,
     firmware::Image,
@@ -44,16 +45,6 @@ impl Device for CdUnit {
             .chain(self.drive.deadline())
             .chain(self.nvm.deadline())
             .min()
-    }
-
-    fn sample(&mut self, at: u64, signals: &mut Signals) {
-        self.nvm.advance(at);
-        let turn = self.drive.turn();
-        signals.jerry_serial = self.drive.sample(at, &mut self.chip);
-        if let Some(command) = self.chip.take_command(at) {
-            self.drive.command(command, at, &mut self.chip);
-        }
-        self.chip.receive(at, turn);
     }
 
     fn effects(&mut self, _at: u64, signals: &mut Signals) {
@@ -115,6 +106,23 @@ impl Device for CdUnit {
 }
 
 impl CdUnit {
+    pub fn sample_observed(&mut self, at: u64, signals: &mut Signals, debug: &mut impl Capture) {
+        self.nvm.advance(at);
+        let turn = self.drive.turn();
+        signals.jerry_serial = self.drive.sample(at, &mut self.chip, debug);
+        if let Some(command) = self.chip.take_command(at) {
+            if debug.cd_enabled() {
+                debug.push(DebugEvent::DsaCommand(command));
+            }
+            self.drive.command(command, at, &mut self.chip);
+        }
+        if let Some(word) = self.chip.receive(at, turn)
+            && debug.cd_enabled()
+        {
+            debug.push(DebugEvent::DsaReply(word));
+        }
+    }
+
     pub fn new(
         rom: Image,
         discs: Arc<[CdMedia]>,

@@ -25,6 +25,7 @@ mod gb_ppu;
 mod gba;
 mod gtia;
 mod huc6270;
+mod jag_devices;
 mod jag_load;
 mod jag_video;
 mod lspc;
@@ -74,6 +75,7 @@ pub use gb_ppu::*;
 pub use gba::*;
 pub use gtia::*;
 pub use huc6270::*;
+pub use jag_devices::*;
 pub use jag_load::*;
 pub use jag_video::*;
 pub use lspc::*;
@@ -2570,6 +2572,38 @@ pub trait Probe {
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether the Jaguar device pages are offered, and whether CD is fitted.
+    fn jag_devices(&self) -> Option<bool> {
+        None
+    }
+
+    /// Subscribe to committed audio or CD events for the open page.
+    ///
+    /// # Errors
+    /// Unsupported when the corresponding device page is unavailable.
+    fn set_jag_device_capture(
+        &mut self,
+        _page: Option<JagDeviceCapture>,
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn jag_audio_view(&self) -> Option<JagAudioView> {
+        None
+    }
+
+    fn jag_cd_view(&self) -> Option<JagCdView> {
+        None
+    }
+
+    fn jag_save_view(&self, _device: JagSaveDevice) -> Option<JagSaveView> {
+        None
+    }
+
+    fn jag_ports_view(&self) -> Option<JagPortsView> {
+        None
+    }
+
     /// `None` when the probe has no Jaguar video viewers; otherwise whether
     /// passes are being recorded.
     fn jag_video_tracking(&self) -> Option<bool> {

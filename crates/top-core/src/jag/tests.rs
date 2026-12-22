@@ -918,7 +918,7 @@ fn jerry_routes_dint_and_dsp_timer_latches_independently() {
     assert!(!board.state.dint);
     let expiry = at + 4;
     let mut signals = Signals {
-        jerry: board.jerry.sample(expiry, bus.period, None),
+        jerry: board.jerry.sample(expiry, bus.period, None, &mut ()),
         ..Signals::default()
     };
     mmio(
@@ -933,7 +933,7 @@ fn jerry_routes_dint_and_dsp_timer_latches_independently() {
     assert!(board.state.dint);
     assert_eq!(board.jerry.dsp.read_local(0xf1_a114).unwrap() & (1 << 8), 0);
     let mut signals = Signals {
-        jerry: board.jerry.sample(expiry + 2, bus.period, None),
+        jerry: board.jerry.sample(expiry + 2, bus.period, None, &mut ()),
         ..Signals::default()
     };
     board.settle(expiry + 2, &mut signals, &mut bus);
@@ -1906,7 +1906,7 @@ mod cd {
         sys.machine.set_cut(Time::jag(at));
         let cd = sys.machine.sys.board.cd.as_mut().unwrap();
         let mut signals = Signals::default();
-        cd.sample(at, &mut signals);
+        cd.sample_observed(at, &mut signals, &mut ());
         cd.effects(at, &mut signals);
         signals
     }
@@ -1982,6 +1982,59 @@ mod cd {
         sample(&mut sys, ready);
         command(&mut sys, 0x5400);
         assert_eq!(reply(&mut sys), 0x5402);
+    }
+
+    #[test]
+    fn device_debug_observes_dsa_and_first_audio_sector() {
+        #[derive(Default)]
+        struct Events(Vec<DebugEvent>);
+
+        impl super::super::debug::Capture for Events {
+            const ENABLED: bool = true;
+
+            fn push(&mut self, event: DebugEvent) {
+                self.0.push(event);
+            }
+
+            fn audio_enabled(&self) -> bool {
+                true
+            }
+
+            fn cd_enabled(&self) -> bool {
+                true
+            }
+        }
+
+        let mut sys = expansion(true);
+        let period = sys.jag_timebase().sector_period(false);
+        sample(&mut sys, period);
+        access(&mut sys, 4, Some(1 << 16));
+        access(&mut sys, 0x10, Some(7));
+        access(&mut sys, 8, Some(0x0101));
+
+        let (second, tracks) = sys.jag_debug_toc(1).unwrap();
+        assert_eq!((second.first_track, second.lead_out), (2, 155));
+        assert_eq!(tracks.len(), 1);
+        assert!(sys.jag_debug_toc(2).is_none());
+
+        let mut events = Events::default();
+        let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+        let turn = cd.drive.turn();
+        let seek = period + turn;
+        let done = seek + period;
+        let mut pins = Signals::default();
+        cd.sample_observed(seek, &mut pins, &mut events);
+        cd.sample_observed(done, &mut pins, &mut events);
+        cd.sample_observed(done + turn, &mut pins, &mut events);
+        assert!(events.0.contains(&DebugEvent::DsaCommand(0x0101)));
+        assert!(events.0.contains(&DebugEvent::DsaReply(0x0101)));
+        assert!(events.0.contains(&DebugEvent::CdSector {
+            disc: Some(0),
+            frame: 150,
+            readable: true,
+        }));
+        assert!(events.0.contains(&DebugEvent::CdAudio([0x1122, 0x3344])));
+        assert!(pins.jerry_serial.is_some());
     }
 
     #[test]
@@ -2555,4 +2608,70 @@ mod cd {
         run(&mut restored, &mut Play, turn + 10 * system);
         assert_eq!(position(&restored), position(&exact));
     }
+}
+
+#[test]
+fn device_view_reads_are_passive_and_audio_retains_only_committed_frames() {
+    struct AudioCapture {
+        stop_at_output: bool,
+        frames: Vec<(u64, [i16; 2])>,
+    }
+
+    impl super::debug::Debugger for AudioCapture {
+        fn audio_enabled(&self) -> bool {
+            true
+        }
+
+        fn check(&mut self, at: u64, events: &[DebugEvent]) -> Option<u64> {
+            (self.stop_at_output && events.iter().any(|e| matches!(e, DebugEvent::I2sOutput(_))))
+                .then_some(at)
+        }
+
+        fn retain(&mut self, at: u64, events: &[DebugEvent]) {
+            for event in events {
+                if let DebugEvent::I2sOutput(pair) = *event {
+                    self.frames.push((at, pair));
+                }
+            }
+        }
+    }
+
+    let mut observed = system(0);
+    let mut reference = system(0);
+    let period = observed.jag_timebase().system_period().get();
+    let start = 512 * period;
+    for machine in [&mut observed, &mut reference] {
+        run(machine, &mut Play, start);
+        let chip = &mut machine.machine.sys.board.jerry.chip;
+        for (reg, value) in [(0xa14a, 0xffff), (0xa14e, 2), (0xa152, 0), (0xa156, 5)] {
+            chip.write(reg, value, u16::MAX, start, period);
+        }
+    }
+    let status = observed.jag_debug_audio();
+    assert_eq!(status.half_period, Some(period));
+    assert!(observed.jag_debug_cd().is_none());
+    let _ = observed.jag_debug_ports();
+    let _ = observed.jag_save_image(super::SaveKind::Cartridge);
+    assert_eq!(position(&observed), position(&reference));
+
+    let mut capture = AudioCapture {
+        stop_at_output: true,
+        frames: Vec::new(),
+    };
+    let mut slot = observed.slot();
+    let target = Time::jag(start + 256 * period);
+    let cut = observed
+        .jag_run_debug_until_av(target, &mut slot, &mut capture, &mut (), &mut ())
+        .unwrap();
+    assert!(cut.edge < target.edge);
+    assert!(capture.frames.is_empty());
+
+    capture.stop_at_output = false;
+    observed
+        .jag_run_debug_until_av(target, &mut slot, &mut capture, &mut (), &mut ())
+        .unwrap();
+    assert_eq!(capture.frames.first(), Some(&(cut.edge, [2, -1])));
+
+    run(&mut reference, &mut Play, target.edge);
+    assert_eq!(position(&observed), position(&reference));
 }
