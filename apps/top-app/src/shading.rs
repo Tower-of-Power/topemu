@@ -52,6 +52,8 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Atari2600 => "shader.atari.2600",
         System::Atari7800 => "shader.atari.7800",
         System::Atari5200 => "shader.atari.5200",
+        System::Jaguar => "shader.atari.jaguar",
+        System::JaguarCd => "shader.atari.jaguarcd",
         System::GameBoy => "shader.nintendo.gb",
         System::GameBoyColor => "shader.nintendo.gbc",
         System::Nes => "shader.nintendo.nes",
@@ -272,6 +274,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
         Family::Atari5200 => System::Atari5200,
+        Family::Jaguar => System::Jaguar,
         Family::PcEngine => System::PcEngine,
         Family::SuperGrafx => System::SuperGrafx,
         Family::GameBoyAdvance => System::Gba,
@@ -295,6 +298,8 @@ pub(crate) struct DesktopOptions {
     a2600: VideoOptions,
     a7800: VideoOptions,
     a5200: VideoOptions,
+    jaguar: VideoOptions,
+    jaguar_cd: VideoOptions,
     gb: VideoOptions,
     gba: VideoOptions,
     lynx: VideoOptions,
@@ -384,6 +389,8 @@ impl Default for DesktopOptions {
         let a2600 = a2600_options(&shader);
         let a7800 = a7800_options(&shader);
         let a5200 = a5200_options(&shader);
+        let jaguar = jaguar_options(false, &shader, video_category.clone());
+        let jaguar_cd = jaguar_options(true, &shader, video_category.clone());
         let gb = gb_options(&shader);
         let gba = gba_options(&shader);
         let lynx = lynx_options(&shader);
@@ -448,6 +455,8 @@ impl Default for DesktopOptions {
             a2600,
             a7800,
             a5200,
+            jaguar,
+            jaguar_cd,
             gb,
             gba,
             lynx,
@@ -556,6 +565,19 @@ fn lynx_options(shader: &OptionDef) -> VideoOptions {
         rows,
         categories,
         shader_context: Some(LYNX_SHADER_CONTEXT),
+    }
+}
+
+/// Jaguar settings: the console and its boot ROM, the CD unit's rows on
+/// Jaguar CD, clock, run-ahead, the two controller ports and the shader.
+fn jaguar_options(cd: bool, shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::jag::options(cd);
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
     }
 }
 
@@ -712,12 +734,14 @@ impl DesktopOptions {
         self.resolve(system).0
     }
 
+    #[allow(clippy::too_many_lines)] // One arm per system.
     pub fn resolve(&self, system: System) -> (&dyn OptionSet, SettingsSystem) {
         const MD_SHARED: &str = "Shared with Mega Drive, Mega CD, 32X, 32X CD and Mega LD.";
         const SMS_SHARED_CONTROLS: &str = "Shared with Master System, SG-1000 and SC-3000.";
         const NGP_SHARED: &str = "Shared with Neo Geo Pocket and Pocket Color.";
         const GB_SHARED: &str = "Shared with Game Boy and Game Boy Color.";
         const NES_SHARED: &str = "Shared with NES / Famicom and Famicom Disk System.";
+        const JAG_SHARED: &str = "Shared with Jaguar and Jaguar CD.";
 
         let (options, layout, shared_console, shared_controls, supports_enhanced_psg): (
             &dyn OptionSet,
@@ -729,6 +753,17 @@ impl DesktopOptions {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
+            System::Jaguar | System::JaguarCd => (
+                if system == System::JaguarCd {
+                    &self.jaguar_cd
+                } else {
+                    &self.jaguar
+                },
+                Layout::Jaguar,
+                Some(JAG_SHARED),
+                Some(JAG_SHARED),
+                false,
+            ),
             System::S32x | System::X32Cd | System::MegaCd | System::MegaDrive | System::MegaLd => {
                 let options = match system {
                     System::S32x => &self.mars,

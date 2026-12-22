@@ -82,6 +82,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = La ranura { $slot } se guarda al reanudar el juego.
+# Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = La BIOS original no está disponible. Se usará la BIOS abierta de Atari 5200 integrada.
 
 ## Quick menu and background session (UX-A4).
@@ -1372,41 +1373,77 @@ debug-fx-timer = Temporizador
 
 ## Atari 5200 video debugger
 
+# Context: Atari 5200 debugger, Display list and ANTIC DMA panels before any video frame was captured. Room: one line.
 debug-a5200-wait = Ejecuta o avanza paso a paso el Atari 5200 para registrar la actividad de vídeo.
+# Context: Atari 5200 display list debugger: collapsible heading over the bytes the selected line reads. LMS is the ANTIC "load memory scan" instruction flag. Room: ~30 characters.
 debug-a5200-screen-memory = Memoria de pantalla LMS
+# Context: Atari 5200 display list debugger: collapsible heading over the pictures of the character sets. Room: ~24 characters.
 debug-a5200-charset = Juego de caracteres
+# Context: Atari 5200 debugger: heading over the player/missile graphics, and the ANTIC DMA map legend entry for their fetches. Room: ~24 characters.
 debug-a5200-player-missile = Jugadores y misiles
+# Context: Atari 5200 display list debugger: player/missile graphics use one byte per scanline. Room: ~30 characters.
 debug-a5200-single-line = Resolución de una línea
+# Context: Atari 5200 display list debugger: player/missile graphics use one byte per two scanlines. Room: ~30 characters.
 debug-a5200-double-line = Resolución de dos líneas
+# Context: Atari 5200 display list debugger: caption over the missile graphics column. Room: ~12 characters.
 debug-a5200-missiles = Misiles
+# Context: Atari 5200 display list debugger: caption over one player graphics column; $number is 0 to 3. Room: ~12 characters.
 debug-a5200-player = Jugador { $number }
+# Context: Row of the Atari 5200 display list: a blank-line instruction; $count is the number of blank scanlines, 1 to 8. Room: ~16 characters.
 debug-a5200-blank = Líneas en blanco × { $count }
+# Context: Row of the Atari 5200 display list: an ANTIC graphics or text mode; $mode is one hex digit. Room: ~12 characters.
 debug-a5200-mode = Modo { $mode }
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: the CPU had this cycle. Also used by the Atari 7800 DMA budget. Room: ~28 characters.
 debug-a5200-cpu = CPU
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: memory refresh had this cycle. Room: ~28 characters.
 debug-a5200-refresh = Refresco de memoria
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: display list fetch. Also the name of the display list debugger tab. Room: ~28 characters.
 debug-a5200-dl = Lista de visualización
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of the address operand of a display list instruction. Room: ~28 characters.
 debug-a5200-lms = LMS
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of a character code (which character to draw). Room: ~28 characters.
 debug-a5200-name = Código de carácter
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of the pixel data of a character. Room: ~28 characters.
 debug-a5200-data = Datos de carácter
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: one fetch serving as both character code and character data. Room: ~28 characters.
 debug-a5200-name-data = Código y datos de carácter
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of bitmap screen data. Room: ~28 characters.
 debug-a5200-playfield = Campo de juego
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: the CPU was stopped by the WSYNC register. Also used by the Atari 7800 DMA budget. Room: ~28 characters.
 debug-a5200-wsync = WSYNC
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: nobody used the cycle. Room: ~28 characters.
 debug-a5200-idle = Inactivo
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: the capture has no information about this cycle. Room: ~28 characters.
 debug-a5200-unobserved = Sin registrar
+# Context: Atari 5200 ANTIC DMA debugger: legend and event list entry for a CPU write to a hardware register. Room: ~24 characters.
 debug-a5200-register-write = Escritura en registro
+# Context: Atari 5200 ANTIC DMA debugger: the non-maskable interrupt, in the legend and event list. A hardware signal name. Room: ~12 characters.
 debug-a5200-nmi = NMI
+# Context: Atari 5200 ANTIC DMA debugger: an interrupt request from the POKEY chip, in the legend and event list. Room: ~16 characters.
 debug-a5200-irq = IRQ de POKEY
+# Context: Atari 5200 ANTIC DMA debugger: selector for the page with the cycle-by-scanline map. Room: ~14 characters.
 debug-a5200-grid = Mapa de DMA
+# Context: Name of the Atari 5200 debugger tab about the cycles ANTIC takes from the CPU. Room: ~14 characters.
 debug-a5200-dma = DMA de ANTIC
+# Context: Atari 5200 ANTIC DMA debugger: selector for the page listing register writes and interrupts. Room: ~14 characters.
 debug-a5200-events = Eventos
+# Context: Atari 5200 ANTIC DMA debugger: selector for the page counting CPU cycles per scanline. Also used by the Atari 7800 DMA budget. Room: ~14 characters.
 debug-a5200-budget = Presupuesto de ciclos
+# Context: Button in the Atari 5200 and 7800 DMA debuggers: jump to the selected instruction in the disassembly. Room: ~24 characters.
 debug-a5200-listing = Mostrar en el listado
+# Context: Atari 5200 ANTIC DMA debugger: the display list interrupt, in events and before its cycle count. A hardware name. Room: ~10 characters.
 debug-a5200-dli = DLI
+# Context: Atari 5200 ANTIC DMA debugger: the vertical blank interrupt, in events and before its cycle count. A hardware name. Room: ~10 characters.
 debug-a5200-vbi = VBI
+# Context: Atari 5200 ANTIC DMA debugger, event list: the moment the NMI line signals, followed by the interrupt name. Room: ~16 characters.
 debug-a5200-edge = Flanco de NMI
+# Context: Atari 5200 ANTIC DMA debugger, event list: the CPU started an interrupt handler, followed by its name and address. Room: ~22 characters.
 debug-a5200-entry = Entrada de interrupción
+# Context: Atari 5200 ANTIC DMA cycle budget: label before the count for the whole screen. Room: ~12 characters.
 debug-a5200-screen = Pantalla
+# Context: Atari 5200 ANTIC DMA cycle budget: explains the "CPU/observed" number pairs below. Room: two lines.
 debug-a5200-budget-description = Ciclos de CPU / ciclos registrados. Las líneas DLI también cuentan en el presupuesto de pantalla.
+# Context: Atari 5200 ANTIC DMA debugger: empty state of the event list. Room: one line.
 debug-a5200-no-events = No se registraron escrituras en registros ni interrupciones.
 
 ## PC-FXGA debugger
@@ -1431,33 +1468,60 @@ debug-fxga-command = Comando de Aurora { $code } · { $words } palabras de datos
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = Fallos del juego
+# Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = Copiar código MADS
+# Context: Note in the Atari 5200 code and data coverage panel after the assembler source was copied. Room: one line.
 shell-a5200-cdl-copied = Se copió el código fuente del cartucho al portapapeles.
 
+# Context: Atari 5200 Guest faults panel: button that turns the fault detectors on. Room: ~24 characters.
 debug-a5200-fault-start = Activar detectores
+# Context: Atari 5200 Guest faults panel: button that turns the fault detectors off. Room: ~24 characters.
 debug-a5200-fault-stop = Parar detectores
+# Context: Atari 5200 Guest faults panel: button that empties the list of findings. Room: ~24 characters.
 debug-a5200-fault-clear = Borrar resultados
+# Context: Atari 5200 Guest faults panel: hint shown when the detectors were started too late to check for reads of unwritten RAM. Room: one or two lines.
 debug-a5200-fault-cold = Activa la detección al encender para ver lecturas de RAM antes de la primera escritura.
+# Context: Atari 5200 Guest faults panel: empty state while the detectors run. Room: one line.
 debug-a5200-fault-empty = Aún no hay resultados.
+# Context: Atari 5200 Guest faults panel: title of a finding that may be intentional behaviour. Room: ~32 characters.
 debug-a5200-observation = Observación
+# Context: Atari 5200 Guest faults panel: title of a finding that is likely a bug in the game. Room: ~32 characters.
 debug-a5200-fault = Posible fallo del programa
+# Context: Atari 5200 Guest faults panel: button under a finding that copies a question for an AI assistant. Room: ~24 characters.
 debug-a5200-copy-prompt = Copiar petición
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the display list wrapped within its 1 KiB page. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-list = ANTIC llegó al final de una página de 1 KiB de la lista de visualización y leyó el siguiente byte al principio de la misma página. Puede ser intencional.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): screen data wrapped within its 4 KiB page. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-screen = ANTIC llegó al final de una página de 4 KiB de datos de pantalla y leyó el siguiente byte al principio de la misma página. Puede ser intencional.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a graphics base address has bits the hardware ignores. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-base = El valor escrito en PMBASE o CHBASE tiene bits que ANTIC ignora con esta alineación.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a display list interrupt nested inside another. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-dli = Llegó una interrupción de la lista de visualización mientras aún se ejecutaba la anterior. Comprueba que la rutina termine antes de la siguiente.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the vertical blank handler overran. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-vbi = La rutina de borrado vertical seguía activa al comenzar el siguiente borrado. Comprueba cuánto trabajo hace antes de terminar.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): an interrupt vector was read before it was written. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-vector = La rutina de interrupción leyó un byte de su vector en RAM antes de que se escribiera. Escribe ambos bytes antes de habilitar la interrupción.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a POKEY interrupt was never acknowledged. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-irq = La misma fuente de interrupción de POKEY siguió pendiente durante tres entradas. Comprueba en qué punto la rutina confirma esa interrupción.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): an analog controller position was read too early. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-pot = El juego leyó un registro POT mientras la medición seguía en curso. Si necesitas el valor final, espera a que se borre el bit de ese canal en ALLPOT.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): RAM was read before it was written. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-ram = La CPU leyó un byte de RAM antes de que se escribiera. Comprueba dónde lo inicializa el programa.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the stack overflowed. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-stack = Había más de 256 bytes de pila en uso, por lo que se sobrescribió un byte que aún se necesitaba. Busca operaciones de pila sin pareja o llamadas que no regresan.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the CPU stopped on a JAM instruction. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-jam = SALLY leyó una instrucción JAM y dejó de ejecutar código. Comprueba la instrucción y cómo se llegó a ella.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a cartridge bank switch that looks accidental. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-hotspot = Una escritura alcanzó un selector de banco del cartucho desde fuera de su rango mediante una dirección indexada o una escritura auxiliar. Comprueba la dirección y si el cambio era intencional.
+# Context: Atari 5200 Guest faults panel: where a finding happened. $address is a hex address, $frame and $line count the video frame and scanline, $slot is the machine cycle within the line. Room: one line.
 debug-a5200-fault-facts = Dirección { $address } · Fotograma { $frame } · Línea { $line } · Ciclo { $slot }
+# Context: Atari 5200 Guest faults panel: the byte involved in a finding; $value is hex. Added after the location line. Room: ~20 characters.
 debug-a5200-fault-value = Valor { $value }
+# Context: Line of the copied Atari 5200 finding prompt: $pc is the address of the CPU instruction, maybe with a symbol name. Room: one line.
 debug-a5200-fault-pc = Instrucción de la CPU { $pc }
+# Context: Question ending the copied prompt for a finding that may be intentional; read by an AI assistant. Room: a paragraph.
 debug-a5200-prompt-observation = Ayúdame a comprobar si este comportamiento de Atari 5200 es intencional y explícame qué hace la consola.
+# Context: Question ending the copied prompt for a likely fault; read by an AI assistant. Room: a paragraph.
 debug-a5200-prompt-fault = Ayúdame a encontrar la causa de este resultado en Atari 5200 y sugiere un cambio si hace falta.
 # Context: MARIA display list tab in the Atari 7800 debugger.
 debug-a7800-dl = Lista de visualización de MARIA
@@ -1625,13 +1689,21 @@ calibration-defaults = Por defecto
 calibration-plot = Posición del stick
 
 # Atari 5200 debugger
+# Context: Atari 5200 memory viewer: name of the address space holding the last values written to the GTIA chip registers. Room: ~24 characters.
 debug-a5200-gtia-shadow = Escrituras de GTIA
+# Context: Atari 5200 memory viewer: name of the address space holding the last values written to the ANTIC chip registers. Room: ~24 characters.
 debug-a5200-antic-shadow = Escrituras de ANTIC
+# Context: Atari 5200 memory viewer: name of the address space holding the last values written to the POKEY chip registers. Room: ~24 characters.
 debug-a5200-pokey-shadow = Escrituras de POKEY
+# Context: Atari 5200 profiler: collapsible heading over the execution cost of each cartridge bank. Room: ~30 characters.
 debug-a5200-profile-banks = Totales por banco
+# Context: Atari 5200 profiler: name of the code that is in no cartridge bank. Room: ~16 characters.
 debug-a5200-unbanked = Sin banco
+# Context: Atari 5200 profiler: collapsible heading over the cost of each interrupt handler. Room: ~30 characters.
 debug-a5200-profile-interrupts = Rutinas de interrupción
+# Context: Atari 5200 profiler row: $name is a hex bank number or the unbanked label; $instructions counts executed instructions; $ticks counts master clock ticks. Room: one line.
 debug-a5200-bank-cost = { $name } · { $instructions } instrucciones · { $ticks } ciclos de reloj maestro
+# Context: Atari 5200 profiler row: $source is a hardware interrupt name, $address where the handler starts, $entries how often it ran, $ticks its master clock ticks including what it calls. Room: one line.
 debug-a5200-handler-cost = { $source } en { $address } · { $entries } entradas · { $ticks } ciclos de reloj maestro, con subrutinas
 
 ## PC Engine video viewers (#597).
@@ -2179,3 +2251,32 @@ gba-link-keys-hint-first = Flechas · Z X · A S · Retroceso · Intro
 gba-link-keys-hint-second = I J K L · N M · U O · H · P
 # Context: Keys of keyboard 3 (numeric keypad), in the order: directions, B A, L R, Select, Start.
 gba-link-keys-hint-third = Numérico 8 4 6 2 · 0 . · 7 9 · + · Intro
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = Bus de memoria por procesador
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = Parte de cada campo con el bus ocupado. El recuento resta algo de velocidad mientras el panel está abierto.
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = espera { $percent }% · { $transfers } transferencias
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+shell-debugger-profiler = Perfilador
+shell-debugger-capture-start = Iniciar captura
+shell-debugger-capture-stop = Detener captura
+shell-debugger-capture-clear = Borrar historial
+shell-debugger-jag-profile-totals = { $instructions } instrucciones · { $ticks } ticks de referencia
+shell-debugger-jag-profile-time = Cuenta el tiempo desde que empieza la instrucción hasta que se retira. Los tiempos pueden solaparse.
+shell-debugger-jag-profile-loss = Perfil parcial · { $omitted } ejecuciones omitidas · { $unpaired } retiradas sin pareja · { $abandoned } inicios abandonados
+shell-debugger-jag-profile-columns = Dirección      Veces        Ticks
+shell-debugger-jag-load = Carga del bus
+shell-debugger-jag-load-field = Último campo de vídeo completo · { $ticks } ticks de referencia
+shell-debugger-jag-load-master = Maestro
+shell-debugger-jag-load-busy = Uso del bus
+shell-debugger-jag-load-grants = Concesiones
+shell-debugger-jag-load-wait = Ticks de espera
+shell-debugger-jag-load-waiting = Avanza un campo de vídeo completo para ver la carga del bus.
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter

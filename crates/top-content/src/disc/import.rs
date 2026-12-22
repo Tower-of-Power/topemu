@@ -1745,6 +1745,7 @@ fn manifest(
         tracks: built.tracks.iter().map(BuiltTrack::to_manifest).collect(),
         layout: toc.layout().expect("imported disc layout").clone(),
         session_diagnostic: built.session_diagnostic,
+        jaguar_cd_sha1: built.jaguar_cd_sha1,
         provenance: Provenance {
             schema: if built.sessions.is_empty() {
                 CANON_SCHEMA

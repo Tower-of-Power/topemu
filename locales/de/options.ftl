@@ -400,10 +400,14 @@ option-shader-for-gb = LCD-Darstellung
 
 ## Atari 5200 BIOS settings.
 
+# Context: Atari 5200 game settings, General tab: which BIOS starts the console; .help explains it under the row. Room: ~24 characters.
 option-a5200-bios = Start-BIOS
     .help = Automatisch verwendet das Original-BIOS, wenn es verfügbar ist. Das offene BIOS ist für freies Spielen gedacht.
+# Context: Choice of the Atari 5200 Boot BIOS option: use the stock BIOS when there is one, else the open one. Room: ~28 characters.
 option-a5200-bios-auto = Automatisch
+# Context: Choice of the Atari 5200 Boot BIOS option: the original Atari BIOS. Room: ~28 characters.
 option-a5200-bios-stock = Original-BIOS
+# Context: Choice of the Atari 5200 Boot BIOS option: the built-in open-source replacement. Room: ~28 characters.
 option-a5200-bios-open = Offenes BIOS
 
 ## Atari Lynx settings.
@@ -1223,3 +1227,91 @@ option-gba-blend-three-quarters = 75%
 # Context: Game Boy Advance Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-gba = LCD-Darstellung
     .help = Eine Vorgabe über dem Spielbild, nie über Menüs. Benötigt OpenGL; sonst wird das Bild direkt gezeichnet. Bildschirmmodell und Bildüberblendung sind eigene Optionen auf dieser Seite.
+
+## Atari Jaguar and Jaguar CD rows (issue #718).
+
+# Context: Jaguar settings, the TV standard the console is built for. Room: ~24 characters.
+option-jag-region = Videonorm
+    .help = Die Fernsehnorm der Konsole.
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-ntsc = NTSC (60 Hz)
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-pal = PAL (50 Hz)
+# Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
+option-jag-boot-rom = Boot-ROM
+    .help = Automatisch nutzt die unter Einstellungen → BIOS gewählte Datei, sonst Series K, dann Model M.
+# Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
+option-jag-boot-rom-auto = Automatisch
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-k = Series K
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-m = Model M
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub93 = Stubulator '93
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub94 = Stubulator '94
+# Context: Jaguar settings, which Jaguar CD unit BIOS is used. Room: ~24 characters.
+option-jag-cd-unit = CD-BIOS
+    .help = Die Stubulator-Boot-ROMs brauchen das Entwickler-BIOS.
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-retail = Serie
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-developer = Entwickler
+# Context: Jaguar settings, the flash chip of the Memory Track save cartridge. Room: ~24 characters.
+option-jag-memory-track-chip = Memory Track
+    .help = Wird eingesetzt, wenn unter Einstellungen → BIOS sein Modulabbild gewählt ist.
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-atmel = Atmel-Flash
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-amd = AMD-Flash
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-off = Nicht bestückt
+# Context: Jaguar settings, what is plugged into controller port 1. Room: ~24 characters.
+option-jag-port-1 = Controller-Port 1
+    .help = Der Controller an diesem Anschluss.
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-none = Nichts angeschlossen
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-pad = Jaguar-Controller
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary = Drehregler-Controller
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary-id = Drehregler-Controller (erkennbar)
+# Context: Jaguar settings, what is plugged into controller port 2. Room: ~24 characters.
+option-jag-port-2 = Controller-Port 2
+    .help = Der Controller an diesem Anschluss.
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-none = Nichts angeschlossen
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-pad = Jaguar-Controller
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary = Drehregler-Controller
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary-id = Drehregler-Controller (erkennbar)
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-st = Atari-ST-Maus
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga = Amiga-Maus
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga-st = Amiga-Maus am ST-Adapter
+option-category-jag-machine = Jaguar-Konsole
+option-jag-cd-speed = CD-Datenrate
+    .help = Eine feste Rate setzt eine geprüfte CD-Firmware voraus und gilt nur für Daten. CD-Audio bleibt bei 44,1 kHz.
+option-jag-cd-speed-native = Vom Spiel gesteuert
+option-jag-cd-speed-1x = Fest 1×
+option-jag-cd-speed-2x = Fest 2×
+option-jag-clock-scale = Konsolentakt
+    .help = Skaliert die Takte von CPU, Systembus, Video und internem Audio gemeinsam.
+option-jag-clock-scale-1-1 = Original (1/1)
+option-jag-clock-scale-5-4 = 5/4
+option-jag-idle-loop-skip = Leerlauf überspringen
+    .help = Überspringt Buszugriffe bei einem 68000-Sprung auf sich selbst im Konsolen-ROM. Das kann die Buskonkurrenz verändern.
+option-jag-run-ahead = Run-ahead
+    .help = Zeigt ein vorausberechnetes Halbbild; Ton und Spielstände bleiben beim behaltenen Halbbild.
+option-jag-run-ahead-0 = Aus
+option-jag-run-ahead-1 = 1 Halbbild
+option-jag-run-ahead-2 = 2 Halbbilder

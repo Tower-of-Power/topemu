@@ -440,10 +440,17 @@ fn load(
     };
     let raw_identity = disc.data_track_raw_sha1().map(DiscIdentity);
     let (toc, manifest) = disc.into_parts();
+    // Atari's Jaguar CD-ROM developer manual, Disc & Data Format, reserves
+    // the first session for Red Book audio. Later sessions carry boot and
+    // game data in audio-formatted sectors and may also carry game audio.
+    // https://asterick.github.io/jag-docs/cdrom/data-format.html#session-layout
+    let last_audio = manifest
+        .jaguar_cd_sha1
+        .and_then(|_| manifest.layout.session(1).map(|session| session.last_track));
     let (starts, tracks): (Vec<_>, Vec<_>) = manifest
         .tracks
         .iter()
-        .filter(|t| !t.data && t.program > 0)
+        .filter(|t| !t.data && t.program > 0 && last_audio.is_none_or(|last| t.number <= last))
         .map(|t| {
             (
                 t.index_one,
@@ -455,7 +462,7 @@ fn load(
         })
         .unzip();
     if tracks.is_empty() {
-        return Err("This disc has no CD audio tracks.".into());
+        return Err(t!("library-soundtrack-no-cd-audio"));
     }
     Ok(Album::Disc(DiscAlbum {
         toc: Arc::new(CddaReader::new(toc)),

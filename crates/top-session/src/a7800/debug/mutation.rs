@@ -3,8 +3,8 @@
 
 use alloc::vec::Vec;
 use top_core::{
-    Time,
-    a7800::{A7800Memory, A7800MemoryWrite, A7800MutationError, DebugRegister},
+    System, Time,
+    a7800::{A7800, A7800Memory, A7800MemoryWrite, A7800MutationError, DebugRegister},
 };
 use top_host_api::{
     AddressSpace, DebugError, FreezeEntry, MutationChange, MutationOrigin, RegisterPoke,
@@ -12,6 +12,7 @@ use top_host_api::{
 };
 
 use super::{A7800Session, cpu_bus::SALLY};
+use crate::debug::memory_search::Search;
 use crate::debug::mutation::{
     EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES, MutationLog,
 };
@@ -36,6 +37,15 @@ pub(super) fn physical(space: AddressSpace) -> Result<A7800Memory, DebugError> {
         HSC_SRAM => Ok(A7800Memory::HscSram),
         _ => Err(DebugError::InvalidTarget),
     }
+}
+
+pub(super) fn peek_storage(
+    system: &System<A7800>,
+    space: AddressSpace,
+) -> Result<&[u8], DebugError> {
+    system
+        .a7800_memory(physical(space)?)
+        .ok_or(DebugError::Unavailable)
 }
 
 pub(super) fn region_space(region: top_host_api::A7800MemoryRegion) -> Option<AddressSpace> {
@@ -86,6 +96,7 @@ fn error(value: A7800MutationError) -> DebugError {
 pub(super) struct Journal {
     log: MutationLog,
     pub(super) freezes: Vec<FreezeEntry>,
+    pub(super) search: Option<Search>,
     next_freeze: u64,
     last_boundary: Option<Time>,
 }
@@ -93,6 +104,7 @@ pub(super) struct Journal {
 impl Journal {
     pub(super) fn restored(&mut self) {
         self.log.mark_historical();
+        self.search = None;
         self.last_boundary = None;
     }
 }
@@ -118,9 +130,7 @@ impl A7800Session {
     ) -> Result<&[u8], DebugError> {
         let start = usize::try_from(at).map_err(|_| DebugError::InvalidTarget)?;
         let end = start.checked_add(len).ok_or(DebugError::InvalidTarget)?;
-        self.system
-            .a7800_memory(physical(space)?)
-            .ok_or(DebugError::Unavailable)?
+        peek_storage(&self.system, space)?
             .get(start..end)
             .ok_or(DebugError::InvalidTarget)
     }

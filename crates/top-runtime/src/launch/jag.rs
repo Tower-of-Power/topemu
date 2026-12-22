@@ -2,13 +2,15 @@
 //! Direct Jaguar launch and generation-checked durable stores.
 
 use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
+/// A disc of the set [`JagLaunch::spawn_with_discs`] takes.
+pub use top_core::CdMedia;
+use top_core::jag::SaveKind;
 pub use top_core::jag::{
     Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Executable,
     Expansion, Firmware, JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role,
     Sideload, SideloadError,
 };
-use top_core::{CdMedia, jag::SaveKind};
-use top_host_api::{CoreSession, PortSet, StateError, Time};
+use top_host_api::{CoreSession, JagLoadView, PortSet, Probe as _, StateError, Time};
 use top_session::{
     GuardError, PauseHandle, WriteAck, guarded_load,
     jag::{JagCheckpoint, JagSession},
@@ -32,6 +34,11 @@ pub struct JagLaunch {
     /// Names of the port devices, indexed by [`top_core::jag::Controller`]
     /// code.
     pub device_labels: [String; 8],
+    /// The devices plugged in at start, as [`top_core::jag::Controller`]
+    /// codes. Later swaps are recorded inputs and never restart the game.
+    pub ports: [u32; 2],
+    /// Predicted fields shown at start: 0, 1 or 2.
+    pub run_ahead: u8,
 }
 
 impl JagLaunch {
@@ -82,6 +89,14 @@ impl JagLaunch {
             ),
         }
         .map_err(io::Error::other)?;
+        for (port, device) in [0, 1].into_iter().zip(self.ports) {
+            session
+                .set_device(port, device)
+                .map_err(|error| io::Error::other(format!("Jaguar port {port}: {error:?}")))?;
+        }
+        session
+            .set_run_ahead(core::num::NonZeroU8::new(self.run_ahead))
+            .map_err(|error| io::Error::other(format!("Jaguar run-ahead: {error:?}")))?;
         let mut stores = Vec::new();
         for (kind, path) in SaveKind::ALL.into_iter().zip(self.save_paths) {
             if let Some(len) = session.save_len(kind) {
@@ -103,6 +118,7 @@ impl JagLaunch {
             session,
             stores,
             undo: None,
+            counts_bus: false,
         })
     }
 }
@@ -160,6 +176,9 @@ struct JagRuntime {
     session: JagSession,
     stores: Vec<Store>,
     undo: Option<JagCheckpoint>,
+    /// The bus count was switched on for the performance panel, so closing
+    /// the panel switches it off again and leaves a debugger's own on.
+    counts_bus: bool,
 }
 
 impl RuntimeSession for JagRuntime {
@@ -206,6 +225,19 @@ impl RuntimeSession for JagRuntime {
 
     fn slot_ready(&self) -> bool {
         self.session.slot_ready()
+    }
+
+    fn capture_jag_load(&mut self, on: bool) {
+        let running = self.session.jag_load_enabled() == Some(true);
+        if on && !running {
+            self.counts_bus = self.session.set_jag_load(true).is_ok();
+        } else if !on && self.counts_bus {
+            self.counts_bus = self.session.set_jag_load(false).is_err();
+        }
+    }
+
+    fn jag_load(&self) -> Option<JagLoadView> {
+        self.session.jag_load_view().ok()
     }
 
     fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
@@ -352,6 +384,8 @@ mod tests {
             .map(|name| dir.join(name)),
             label: "Synthetic Jaguar CD".into(),
             device_labels: Default::default(),
+            ports: [1, 1],
+            run_ahead: 0,
         }
     }
 
