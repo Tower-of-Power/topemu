@@ -20,6 +20,7 @@ use top_bus::{
 };
 use top_cart::nes::{fme7::Sunsoft5bState, loader::LoadError};
 use top_io::nes::NesPortDevice;
+use top_nes::family_basic::{FamilyBasic, NesTapeImage};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::Time;
 
@@ -32,7 +33,6 @@ use super::{
         NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
         sample_joy_port_no_shift_at,
     },
-    family_basic::{FamilyBasic, NesTapeImage},
     fault_probe::{BusAccess, NesFaultProbe},
     joy::JoyPortsState,
     nrom::{NromCart, NromLoadError},
