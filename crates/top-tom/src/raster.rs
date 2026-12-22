@@ -363,6 +363,149 @@ impl Raster {
         clocks
     }
 
+    /// Advance a scanout span with stable registers and line-buffer contents.
+    /// Leave PIT expiry, half-lines, blanking transitions and buffer handoffs
+    /// to the ordinary board edge. Pixel sinks receive the original spans.
+    pub fn advance_scanout(
+        &mut self,
+        at: u64,
+        period: u64,
+        limit: u64,
+        video: &mut impl FrameSink,
+    ) -> u64 {
+        let mode = self.reg(VMODE);
+        if mode & 1 == 0 || mode & 6 == 4 {
+            return self.advance_quiet_clocks(limit);
+        }
+        let h = self.next.hc;
+        let v = self.next.vc & VP_MASK;
+        let Some((dot, field)) = self.dot.zip(self.field) else {
+            return 0;
+        };
+        let line = if field.prefix == 0 {
+            v / 2
+        } else {
+            v.div_ceil(2)
+        };
+        let blank = self.blank(h, v);
+        if h & HP_MASK == 0
+            || (self.clocks_left != 0 && (dot.raster != line || dot.code != self.dot_code(blank)))
+        {
+            return 0;
+        }
+        let clocks = self.scanout_limit(limit);
+        let hold = u16::from(self.clocks_left);
+        if clocks > hold {
+            let width = ((mode >> 9) & 7) + 1;
+            let dots = (clocks - hold).div_ceil(width);
+            let last = hold + (dots - 1) * width;
+            if video.wants_pixels() {
+                for offset in (hold..=last).step_by(usize::from(width)) {
+                    let start = at.saturating_add(u64::from(offset).saturating_mul(period));
+                    self.finish_dot(start, video);
+                    self.open_dot(start, line, blank, mode);
+                }
+            } else {
+                if let Some(word) = &mut self.word {
+                    let stride = if mode & 6 == 2 { 2 } else { 1 };
+                    *word = (*word + (dots - 1) * stride).min(WORDS);
+                }
+                let start = at.saturating_add(u64::from(last).saturating_mul(period));
+                self.open_dot(start, line, blank, mode);
+            }
+            self.clocks_left = (width - (clocks - last)).to_le_bytes()[0];
+        } else {
+            self.clocks_left -= clocks.to_le_bytes()[0];
+        }
+        if clocks != 0 {
+            self.beam = Beam {
+                hc: h + clocks - 1,
+                vc: self.next.vc,
+            };
+            self.next.hc += clocks;
+            self.pit_left = self.pit_left.saturating_sub(u64::from(clocks));
+        }
+        u64::from(clocks)
+    }
+
+    /// Clocks before a PIT expiry, half-line edge or line-buffer handoff.
+    /// The caller must fence register writes.
+    #[must_use]
+    pub fn board_fence(&self) -> u64 {
+        let pit = if self.pit_left == 0 {
+            u64::MAX
+        } else {
+            self.pit_left - 1
+        };
+        if self.reg(VMODE) & 1 == 0 {
+            return pit;
+        }
+        let h = self.next.hc;
+        let half = h & HP_MASK;
+        if half == 0 {
+            return 0;
+        }
+        let mut clocks = self.reg(HP).saturating_sub(half);
+        for offset in [0x38, 0x3a, 0x3c] {
+            let compare = self.reg(offset);
+            if compare >= h {
+                clocks = clocks.min(compare - h);
+            }
+        }
+        pit.min(u64::from(clocks))
+    }
+
+    fn scanout_limit(&self, limit: u64) -> u16 {
+        let h = self.next.hc;
+        let pit = if self.pit_left == 0 {
+            limit
+        } else {
+            self.pit_left - 1
+        };
+        let clocks = self.reg(HP).saturating_sub(h & HP_MASK);
+        let compares = [0x38, 0x3a, 0x3c]
+            .into_iter()
+            .map(|offset| self.reg(offset))
+            .filter(|&compare| compare >= h);
+        let linear = self.linear_h(h);
+        let blanking = [0x30, 0x32]
+            .into_iter()
+            .map(|offset| self.linear_h(self.reg(offset)))
+            .filter(|&compare| compare > linear)
+            .map(|compare| h + (compare - linear));
+        compares.chain(blanking).fold(
+            clocks.min(u16::try_from(limit.min(pit)).unwrap_or(u16::MAX)),
+            |left, compare| left.min(compare - h),
+        )
+    }
+
+    fn pixel_code(&mut self, mode: u16) -> u32 {
+        if self.word.is_some() {
+            self.active_pixel(mode).encode().0
+        } else {
+            let [green, red] = self.reg(0x2a).to_be_bytes();
+            let blue = self.reg(0x2c).to_be_bytes()[1];
+            JagSample::Rgb([red, green, blue]).encode().0
+        }
+    }
+
+    fn dot_code(&self, blank: bool) -> u32 {
+        if blank {
+            JagSample::Blank.encode().0
+        } else {
+            self.active_code
+        }
+    }
+
+    fn open_dot(&mut self, start: u64, raster: u16, blank: bool, mode: u16) {
+        self.active_code = self.pixel_code(mode);
+        self.dot = Some(Dot {
+            start,
+            raster,
+            code: self.dot_code(blank),
+        });
+    }
+
     fn held_dot_clocks(&self, mode: u16, limit: u64) -> u8 {
         let h = self.next.hc;
         let h_in_half = h & HP_MASK;
@@ -528,14 +671,7 @@ impl Raster {
 
         let new_dot = self.clocks_left == 0 || hdb || hde;
         if new_dot {
-            let sample = if self.word.is_some() {
-                self.active_pixel(mode)
-            } else {
-                let [green, red] = self.reg(0x2a).to_be_bytes();
-                let blue = self.reg(0x2c).to_be_bytes()[1];
-                JagSample::Rgb([red, green, blue])
-            };
-            self.active_code = sample.encode().0;
+            self.active_code = self.pixel_code(mode);
             self.clocks_left = ((mode >> 9) & 7).to_le_bytes()[0] + 1;
         }
         let unsupported = mode & 6 == 4;

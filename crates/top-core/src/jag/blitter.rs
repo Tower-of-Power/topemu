@@ -117,7 +117,10 @@ impl Blitter {
     }
 
     pub fn can_burst(&self) -> bool {
-        self.engine.active() && self.next_local.is_none() && self.posted_at.is_none()
+        self.engine.active()
+            && self.next_local.is_none()
+            && self.posted_at.is_none()
+            && self.engine.action() != Action::Stopped
     }
 
     pub fn burst(

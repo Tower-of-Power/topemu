@@ -4,10 +4,13 @@
 use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, Finish, SampleAt};
 use top_jrisc::{Cpu, Kind, PlayAccess, PlayMemory, PlayReply, Variant};
 
+use super::video;
+
 use crate::jag::{
+    av::VideoCapture,
     board::Board,
     bus::{
-        Arbiter,
+        Arbiter, Target,
         arbiter::{Request, local_beats},
         deadline, risc_kind,
     },
@@ -20,6 +23,7 @@ pub(super) struct Risc<'a> {
     pub bus: &'a mut Arbiter,
     pub at: u64,
     pub variant: Variant,
+    pub video: &'a mut VideoCapture,
     pub reschedule: bool,
 }
 
@@ -60,11 +64,26 @@ impl PlayMemory for Risc<'_> {
             byte_enable: u8::MAX,
             ..Request::default()
         };
-        self.reschedule |= access.kind == Kind::Write;
+        let target = self
+            .board
+            .decode(req.addr, req.owner, req.kind, 0, self.bus.state.memcon1);
+        if video_access(target, req.addr) {
+            sync_video(self.board, self.bus, self.at, self.video);
+        }
+        self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
+        let rank = if access.kind != Kind::Fetch && source.flags() & 0x8000 != 0 {
+            4
+        } else {
+            9
+        };
+        let wait = self.bus.play_wait(self.at, rank);
         let (data, _, clocks) = self
             .bus
             .play_transfer(req, self.board, self.at, Some(source));
-        PlayReply { data, clocks }
+        PlayReply {
+            data,
+            clocks: clocks + wait,
+        }
     }
 
     fn sram_write(&mut self, address: u32, value: u32) {
@@ -79,14 +98,38 @@ pub(super) struct Main<'a> {
     pub board: &'a mut Board,
     pub bus: &'a mut Arbiter,
     pub at: u64,
+    pub video: &'a mut VideoCapture,
+}
+
+fn video_access(target: Target, address: u32) -> bool {
+    target == Target::Asic
+        && matches!(
+            address & 0x1f_ffff,
+            0x10_0004..=0x10_0059 | 0x10_0400..=0x10_1d9f | 0x10_8800..=0x10_9d9f
+        )
+}
+
+fn sync_video(board: &mut Board, bus: &Arbiter, at: u64, video: &mut VideoCapture) {
+    video::advance(board, bus.period, deadline(at, 1, bus.period), video);
 }
 
 impl Bus for Main<'_> {
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let at = self.at;
-        let (data, status, clocks) =
-            self.bus
-                .play_transfer(Request::cpu(*req), self.board, at, None);
+        let request = Request::cpu(*req);
+        let target = self.board.decode(
+            request.addr,
+            request.owner,
+            request.kind,
+            req.fc,
+            self.bus.state.memcon1,
+        );
+        if video_access(target, request.addr) {
+            sync_video(self.board, self.bus, at, self.video);
+        }
+        let wait = self.bus.play_wait(at, 11);
+        let (data, status, clocks) = self.bus.play_transfer(request, self.board, at, None);
+        let clocks = clocks + wait;
         // The 68000 has a four-clock minimum, two clocks of controller
         // synchronisation, and ends each cycle on its own clock grid.
         let system = self.bus.period;

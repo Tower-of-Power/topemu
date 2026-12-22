@@ -6,20 +6,24 @@
 //! core clock. We finish pending Exact transfers before switching a core
 //! to inline memory, and single-step stays on the exact RISC pipeline.
 //!
-//! Display, OP and refresh use their existing phases. Immediate CPU
-//! transfers share the physical bus decode and row history. A DRAM blit
-//! applies its writes at launch. IDLE and the GPU interrupt wait until
-//! its charged end. The unboosted 68000 waits for the blitter. Collision
-//! control, large commands and non-DRAM slots use the slot schedule. If a
-//! command leaves DRAM, any DRAM prefix already completed inline stays
-//! visible. At tied system edges the device phases run
-//! first, then DSP, GPU and 68000, with IRQs applied between actors.
-//! Interpreted instruction groups (including branch and delay slot) apply
-//! their memory effects at their first issue edge. Host collisions only
-//! delay an instruction when an Exact transaction is still draining.
-
+//! Tom visits HDB, half-line and PIT edges directly. The OP draws into
+//! its write bank at HDB and charges the shared release clock. Branches
+//! see the HDB counter throughout that pass. Inline scanout remains stable
+//! between device edges, and samples through a tied video MMIO access
+//! before applying its write. This keeps mid-line video writes visible;
+//! the Play spike does not buffer them until the next half-line.
+//!
+//! A DRAM blit applies its writes at launch. IDLE and the GPU interrupt
+//! wait until its charged end. The unboosted 68000 waits for the blitter.
+//! Collision control, large commands and non-DRAM slots use the slot
+//! schedule. DRAM prefixes already completed inline stay visible.
+//!
+//! Device effects precede tied DSP, GPU and 68000 work. Instruction groups
+//! apply memory effects at their first issue edge. Host collisions delay
+//! instructions while a restored Exact transaction is still draining.
 pub(super) mod blit;
 mod bus;
+pub(super) mod video;
 
 use alloc::boxed::Box;
 
@@ -32,6 +36,7 @@ use crate::exec::{Exec, Execution};
 
 use super::{
     ExecutionProfile,
+    av::VideoCapture,
     board::Board,
     bus::{Arbiter, deadline},
     device::{Device, Signals},
@@ -68,29 +73,47 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
     let mut cursor = from;
     let mut due = machine.peripheral_deadline(from);
     let mut wait = CpuWait::Clock;
+    let mut video_fence = None;
     while cursor < target {
         let end = deadline(cursor - cursor % turn_period, 1, turn_period).min(target);
         run.with_window(end, |run| {
+            let period = machine.bus.period;
             loop {
-                let boundary = end
-                    .min(due)
-                    .min(machine.bus.effect_deadline().unwrap_or(u64::MAX))
-                    .min(machine.bus.refresh_deadline().unwrap_or(u64::MAX))
-                    .min(machine.board.blitter.deadline().unwrap_or(u64::MAX));
-                let at = cursor.max(machine.board.state.next_system.min(boundary));
+                let system = cursor.div_ceil(period).saturating_mul(period);
+                let next_video = machine.board.state.next_system;
+                let video_at = match video_fence {
+                    Some((next, event)) if next == next_video => event,
+                    _ => {
+                        let event = video::event(&machine.board, period);
+                        video_fence = Some((next_video, event));
+                        event
+                    }
+                };
+                let effect = machine.bus.effect_deadline().unwrap_or(u64::MAX);
+                let cpu_at = main_time(machine, system, wait);
+                let at = [
+                    due,
+                    video_at,
+                    effect,
+                    cpu_at,
+                    risc_time(&machine.board.gpu, system, period),
+                    risc_time(&machine.board.jerry.dsp, system, period),
+                    machine.bus.refresh_deadline().unwrap_or(u64::MAX),
+                    machine.bus.play_release_edge(system),
+                    machine.board.blitter.deadline().unwrap_or(u64::MAX),
+                ]
+                .into_iter()
+                .fold(end, u64::min)
+                .max(cursor);
                 if at >= end {
                     break;
                 }
-                if at == machine.board.state.next_system
-                    && let Some(after) = skip_quiet(machine, at, boundary, wait)
-                {
-                    cursor = after;
-                    continue;
+                if at == video_at || at == effect || machine.board.state.reset == Some(at) {
+                    video::advance(&mut machine.board, period, at, &mut machine.av.video);
                 }
                 let peripheral = at >= due;
-                let reschedule =
-                    peripheral || machine.bus.peripheral_effect_at(at) || machine.cpu.now() <= at;
-                let (next_wait, wrote_jerry) = machine.step_with_peripherals::<X, (), true>(
+                let reschedule = peripheral || machine.bus.peripheral_effect_at(at) || at == cpu_at;
+                let (next_wait, changed) = machine.step_with_peripherals::<X, (), true>(
                     at,
                     run,
                     &mut (),
@@ -98,10 +121,14 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                     wait,
                 );
                 wait = next_wait;
-                if reschedule || wrote_jerry {
+                if reschedule || changed {
                     due = machine.peripheral_deadline(at + 1);
                 }
                 cursor = at + 1;
+            }
+            video::advance(&mut machine.board, period, end, &mut machine.av.video);
+            if wait == CpuWait::Dormant {
+                machine.cpu.skip_to(end);
             }
         });
         run.note_executed(end);
@@ -109,39 +136,24 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
     }
 }
 
-fn skip_quiet(machine: &mut JagMachine, at: u64, boundary: u64, wait: CpuWait) -> Option<u64> {
-    let board = &mut machine.board;
-    if !board.blitter.can_skip_clocks()
-        || !board.op.can_skip_clocks(&board.tom.raster, at)
-        || board.cd.as_ref().is_some_and(|cd| cd.chip.irq_pending())
-    {
-        return None;
+fn risc_time(cpu: &Cpu, system: u64, period: u64) -> u64 {
+    if cpu.can_skip_idle_clocks() {
+        u64::MAX
+    } else {
+        cpu.now().saturating_mul(period).max(system)
     }
-    let period = machine.bus.period;
-    let mut limit = machine.bus.idle_limit(at, boundary);
-    for risc in [&board.jerry.dsp, &board.gpu] {
-        if !risc.can_skip_idle_clocks() {
-            limit = limit.min(risc.now().saturating_mul(period));
-        }
+}
+
+fn main_time(machine: &JagMachine, system: u64, wait: CpuWait) -> u64 {
+    if wait != CpuWait::Clock {
+        return u64::MAX;
     }
-    if wait != CpuWait::Dormant {
-        limit = limit.min(machine.cpu.now());
+    let period = machine.params.grid.m68000_period();
+    let mut at = system.max(machine.cpu.now());
+    if !machine.bus.state.boost && machine.board.blitter.held_rank().is_some() {
+        at = at.max(machine.board.blitter.deadline().unwrap_or(system));
     }
-    let span = limit.saturating_sub(at);
-    if span <= period {
-        return None;
-    }
-    let clocks = board.tom.raster.advance_quiet_clocks(span.div_ceil(period));
-    if clocks == 0 {
-        return None;
-    }
-    board.state.next_system = deadline(at, clocks, period);
-    if wait == CpuWait::Dormant {
-        let cpu = machine.params.grid.m68000_period();
-        let last = board.state.next_system - period;
-        machine.cpu.skip_to(deadline(last - last % cpu, 1, cpu));
-    }
-    Some(board.state.next_system - period + 1)
+    at.div_ceil(period).saturating_mul(period)
 }
 
 pub(super) fn risc_edge(
@@ -150,6 +162,7 @@ pub(super) fn risc_edge(
     spare: &mut Box<Cpu>,
     at: u64,
     signals: &mut Signals,
+    video: &mut VideoCapture,
 ) -> bool {
     let clock = at / arbiter.period;
     let mut reschedule = false;
@@ -188,6 +201,7 @@ pub(super) fn risc_edge(
                 bus: arbiter,
                 at,
                 variant,
+                video,
                 reschedule: false,
             };
             spare.play_step(&mut port);
@@ -230,6 +244,7 @@ pub(super) fn main_edge(
         board: &mut machine.board,
         bus: &mut machine.bus,
         at,
+        video: &mut machine.av.video,
     };
     let stop = machine.cpu.run(
         &mut port,

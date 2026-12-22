@@ -379,12 +379,16 @@ impl JagMachine {
             ..Inputs::default()
         };
         let mut signals = Signals::default();
-        if board.state.next_system == at {
+        let video_edge = board.state.next_system == at;
+        if video_edge {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
             observe_field(debug, &board.tom.raster, at, self.bus.period);
             board
                 .op
                 .sample_video(at, &board.tom.raster, &mut self.bus, debug);
+            if PLAY {
+                play::video::handoff(board, &mut self.bus, at, &mut signals);
+            }
         }
         if peripherals_due {
             if let Some(cd) = &mut board.cd {
@@ -408,7 +412,7 @@ impl JagMachine {
 
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug);
         board.tom.effects(at, &mut signals);
-        if board.state.next_system == at && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
+        if video_edge && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
             board.tick_pixels(at, debug);
         }
         board
@@ -420,18 +424,30 @@ impl JagMachine {
             cd.effects(at, &mut signals);
         }
 
-        let system_edge = board.state.next_system == at;
-        let jerry_write = system_edge && {
+        if video_edge {
             board.state.next_system = deadline(at, 1, self.bus.period);
-            Self::clock_risc::<D, PLAY>(
-                board,
-                &mut self.bus,
-                self.play_spare.as_mut(),
-                at,
-                &mut signals,
-                debug,
-            )
-        };
+        }
+        let system_edge = video_edge || (PLAY && at.is_multiple_of(self.bus.period));
+        let jerry_write = system_edge
+            && if PLAY {
+                play::risc_edge(
+                    board,
+                    &mut self.bus,
+                    self.play_spare.as_mut().expect("Play core storage"),
+                    at,
+                    &mut signals,
+                    &mut self.av.video,
+                )
+            } else {
+                Self::clock_risc(
+                    board,
+                    &mut self.bus,
+                    self.play_spare.is_some(),
+                    at,
+                    &mut signals,
+                    debug,
+                )
+            };
         board.observe_irqs(&signals, debug);
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
@@ -455,32 +471,22 @@ impl JagMachine {
         (wait, jerry_write)
     }
 
-    fn clock_risc<D: Capture, const PLAY: bool>(
+    fn clock_risc<D: Capture>(
         board: &mut Board,
         bus: &mut Arbiter,
-        play_spare: Option<&mut alloc::boxed::Box<top_jrisc::Cpu>>,
+        from_play: bool,
         at: u64,
         signals: &mut Signals,
         debug: &mut D,
     ) -> bool {
-        if PLAY {
-            play::risc_edge(
-                board,
-                bus,
-                play_spare.expect("Play core storage"),
-                at,
-                signals,
-            )
-        } else {
-            // An observed pass entered from Play waits out already
-            // charged instruction work before starting the exact pipe.
-            let clock = at / bus.period;
-            if play_spare.is_none() || board.gpu.now() <= clock {
-                board.tick_gpu::<D, false>(at, bus, signals, debug);
-            }
-            (play_spare.is_none() || board.jerry.dsp.now() <= clock)
-                && board.jerry.tick::<D, false>(at, bus, &board.wave, debug)
+        // An observed pass entered from Play waits out already
+        // charged instruction work before starting the exact pipe.
+        let clock = at / bus.period;
+        if !from_play || board.gpu.now() <= clock {
+            board.tick_gpu::<D, false>(at, bus, signals, debug);
         }
+        (!from_play || board.jerry.dsp.now() <= clock)
+            && board.jerry.tick::<D, false>(at, bus, &board.wave, debug)
     }
 
     fn tick_cpu<X: Exec, D: Capture>(
