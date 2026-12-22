@@ -59,7 +59,7 @@ impl OffState {
     };
     /// A write to `$B6`. Only the BIOS marks the off path (`bios`: the
     /// instruction that wrote lies in the system ROM).
-    pub(super) fn b6(&mut self, value: u8, at: u64, bios: bool) {
+    fn b6(&mut self, value: u8, at: u64, bios: bool) {
         if !bios {
             return;
         }
@@ -79,20 +79,20 @@ impl OffState {
         }
     }
     /// A Power press reached the pin.
-    pub(super) fn press(&mut self, at: u64) {
+    fn press(&mut self, at: u64) {
         if self.on && self.request == 0 {
             self.request = at + 1;
         }
     }
     /// After each transition: the CPU's standby state at `pc`.
-    pub(super) fn observe(&mut self, stopped: bool, pc: u32, at: u64) {
+    fn observe(&mut self, stopped: bool, pc: u32, at: u64) {
         if stopped && self.halt == 0 && self.marker != 0 && self.qualified && pc >= BIOS {
             self.halt = at + 1;
             self.pc = pc;
             self.on = false;
         }
     }
-    pub(super) fn report(&self) -> Option<Shutdown> {
+    fn report(&self) -> Option<Shutdown> {
         if self.halt == 0 {
             return None;
         }
@@ -103,7 +103,7 @@ impl OffState {
         })
     }
     /// Every recorded tick is before the exclusive cut.
-    pub(super) fn valid_at(&self, cut: u64) -> bool {
+    pub fn valid_at(&self, cut: u64) -> bool {
         [self.request, self.marker, self.halt]
             .iter()
             .all(|&t| t <= cut)
@@ -128,32 +128,32 @@ pub struct Off {
 }
 
 impl Off {
-    pub(super) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             state: OffState::NEW,
         }
     }
-    pub(super) const fn state(&self) -> OffState {
+    pub const fn state(&self) -> OffState {
         self.state
     }
-    pub(super) fn b6(&mut self, value: u8, at: u64, bios: bool) {
+    pub fn b6(&mut self, value: u8, at: u64, bios: bool) {
         self.state.b6(value, at, bios);
     }
-    pub(super) fn press(&mut self, at: u64) {
+    pub fn press(&mut self, at: u64) {
         self.state.press(at);
     }
-    pub(super) fn observe(&mut self, stopped: bool, pc: u32, at: u64) {
+    pub fn observe(&mut self, stopped: bool, pc: u32, at: u64) {
         self.state.observe(stopped, pc, at);
     }
-    pub(super) fn report(&self) -> Option<Shutdown> {
+    pub fn report(&self) -> Option<Shutdown> {
         self.state.report()
     }
-    pub(super) const fn on(&self) -> bool {
+    pub const fn on(&self) -> bool {
         self.state.on
     }
     /// Tick of a qualified marker that no wake write or shutdown has
     /// replaced yet. A halted sequence is no longer pending.
-    pub(super) const fn marker(&self) -> Option<u64> {
+    pub const fn marker(&self) -> Option<u64> {
         let s = &self.state;
         if s.marker != 0 && s.qualified && s.halt == 0 {
             Some(s.marker - 1)

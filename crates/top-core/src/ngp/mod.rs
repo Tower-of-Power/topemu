@@ -9,6 +9,24 @@
 //! CPU/audio architecture serve both models. See the firmware and cartridge
 //! matrix below. \[1]\[5]\[8]
 //!
+//! # Physical units and connectors
+//!
+//! | Unit or connector | Implementation | Needs the kernel |
+//! | --- | --- | --- |
+//! | Pocket and Pocket Color console boards | `board`, `mod.rs` (assembly) | Yes |
+//! | TMP95C061 main MCU and peripherals | `mcu`, `top-tlcs900` (CPU) | Yes for MCU scheduling and profiling |
+//! | Sound Z80 and stereo PSG/DAC | `sound`, `audio`, `top-z80`, `top-psg::t6w28`, `top-audio::ngp` | Yes for wiring and profiling |
+//! | LCD and K1GE/K2GE controller | `top-k2ge`, `video` (frame), `mod.rs` (wiring) | Yes for wiring |
+//! | Battery-backed clock | `top-ngp::rtc` | No |
+//! | Built-in stick, A, B, Option and Power | `mod.rs` (input), `board` (I/O) | Yes for wiring |
+//! | Shutdown tracker | `top-ngp::shutdown` | No |
+//! | Cartridge | `top-cart::ngp` | No |
+//! | Cartridge slot | `board` (chip selects) | Yes |
+//! | Link port | `board` (sense), `mcu::serial` (local serial) | Yes for wiring |
+//! | Headphone and external power jacks | No separate model | — |
+//!
+//! There are no separate add-on or external peripheral units in the assembly.
+//!
 //! # Overview
 //!
 //! The TLCS-900/H runs the SNK system ROM and cartridge program. It shares a
@@ -497,7 +515,6 @@ mod hle;
 mod inspect;
 mod mutation;
 mod session;
-mod shutdown;
 mod sound;
 mod state;
 mod video;
@@ -505,7 +522,6 @@ pub use inspect::{
     Busy, ChipView, CommandPhase, FlashBlock, FlashChip, RtcView, SoundSnapshot, VideoView,
 };
 pub use session::{PAIR_TICKS, VIDEO_HEIGHT, VIDEO_WIDTH};
-pub use shutdown::Shutdown;
 pub use video::Frame;
 #[cfg(test)]
 mod tests;
@@ -529,19 +545,21 @@ pub use mutation::{
     NgpMutationError, NgpRegisterChange, NgpVideoChange, NgpVideoError, NgpVideoWrite,
 };
 use sha2::{Digest, Sha256};
-use shutdown::{Off, OffState};
 use top_bus::Master;
 use top_cart::ngp::{
     Evidence, Flash, FlashSave, Profile, SaveIdentity, Timing, normalize, resolve,
 };
 pub use top_k2ge::Access as NgpVideoAccess;
+use top_k2ge::{DRAW_TICKS, LINE_TICKS};
 use top_ngp::TICKS_PER_SECOND;
 use top_ngp::hle::{Hle, HleState};
 pub use top_ngp::persist;
 use top_ngp::persist::{Capture as SaveCapture, CartBody, ProfileBody};
 use top_ngp::rtc;
 pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc};
-use top_state::{MachineIdentity, MemBlock, StateError, Synced};
+pub use top_ngp::shutdown::Shutdown;
+use top_ngp::shutdown::{Off, OffState};
+use top_state::{MachineIdentity, MemBlock, StateError, Synced, xxh64};
 use top_time::{DomainId, Time};
 use top_tlcs900::{Cpu, Stop};
 pub use top_tlcs900::{DebugPokeError, DebugRegister};
@@ -1121,7 +1139,12 @@ impl System<Ngp> {
             tables: TABLE.fingerprint(),
             continuations: &[
                 Cpu::continuation_digest(),
-                crate::md::continuation_identity()[1],
+                top_z80::ENTRIES.iter().fold(0, |seed, entry| {
+                    xxh64(
+                        xxh64(seed, &entry.id.to_le_bytes()),
+                        &entry.continuation.to_le_bytes(),
+                    )
+                }),
             ],
             host_event_capacity: u16::try_from(CAPACITY).map_err(|_| StateError::Layout)?,
         };
@@ -1388,8 +1411,116 @@ impl System<Ngp> {
     pub fn ngp_cartridge_len(&self) -> usize {
         self.machine.sys.config.cart.len()
     }
-}
 
+    /// First line of vertical blank: the line a field ends on entering.
+    const VBLANK_LINE: u64 = 152;
+
+    /// The first strictly future tick at which the raster enters line 152, from
+    /// the raster the current cut holds. See ADR-0019, “One clock grid”.
+    #[must_use]
+    pub fn ngp_field_end(&self) -> Time {
+        let cut = self.cut().edge;
+        let entry = self.entry_tick();
+        let terminal = u64::from(self.machine.sys.board.kge.raster_view().terminal);
+        Time::ngp(if entry > cut {
+            entry
+        } else {
+            entry + (terminal + 1) * LINE_TICKS
+        })
+    }
+
+    /// Whether the cut stands exactly before an entry into line 152: the
+    /// start of an aligned field, or the end of one.
+    #[must_use]
+    pub fn ngp_field_aligned(&self) -> bool {
+        self.entry_tick() == self.cut().edge
+    }
+
+    /// The tick of the next entry into line 152 at or after the cut. It equals
+    /// the cut when the entry is pending there.
+    fn entry_tick(&self) -> u64 {
+        let kge = &self.machine.sys.board.kge;
+        let view = kge.raster_view();
+        let line = u64::from(view.line);
+        let terminal = u64::from(view.terminal);
+        let draw_tail = if view.drawing {
+            LINE_TICKS - DRAW_TICKS
+        } else {
+            0
+        };
+        let line_end = kge.next + draw_tail;
+        if line < Self::VBLANK_LINE {
+            line_end + (Self::VBLANK_LINE - 1 - line) * LINE_TICKS
+        } else {
+            line_end + (terminal.saturating_sub(line) + Self::VBLANK_LINE) * LINE_TICKS
+        }
+    }
+
+    /// SHA-256 over the normalized cartridge images: the content identity
+    /// that a named slot records.
+    #[must_use]
+    pub fn ngp_content_digest(&self) -> [u8; 32] {
+        self.machine.sys.config.images
+    }
+
+    /// Index of the next stereo pair the mixer will emit.
+    #[must_use]
+    pub fn ngp_audio_index(&self) -> u64 {
+        self.machine.sys.audio.mixer.index()
+    }
+
+    /// Whether this machine was built from the explicit paired synthetic
+    /// fixture rather than a production firmware.
+    #[must_use]
+    pub fn ngp_synthetic(&self) -> bool {
+        self.machine.sys.config.synthetic
+    }
+
+    /// Whether this machine boots with the optional HLE BIOS enhancement.
+    #[must_use]
+    pub fn ngp_hle(&self) -> bool {
+        self.machine.sys.config.hle
+    }
+
+    /// SHA-1 of the firmware image the machine runs.
+    #[must_use]
+    pub fn ngp_bios_sha1(&self) -> [u8; 20] {
+        sha1::Sha1::digest(&self.machine.sys.config.bios).into()
+    }
+
+    /// A cartridge is fitted.
+    #[must_use]
+    pub fn ngp_has_cartridge(&self) -> bool {
+        !cart_absent(&self.machine.sys.config)
+    }
+
+    /// A cartridge is fitted whose resolved profile holds a chip that cannot
+    /// be written: bounded read-only access with a reason (ADR-0019 content
+    /// resolution), which is not a qualified geometry.
+    #[must_use]
+    pub fn ngp_flash_read_only(&self) -> bool {
+        self.machine
+            .sys
+            .config
+            .profile
+            .chips
+            .iter()
+            .flatten()
+            .any(|chip| !chip.writable)
+    }
+
+    /// The last finished image as `0x00RRGGBB` words, row-major, converted
+    /// for the resolved board. At most [`VIDEO_WIDTH`] × [`VIDEO_HEIGHT`]
+    /// words are written.
+    pub fn ngp_xrgb8888(&self, out: &mut [u32]) {
+        let sys = &self.machine.sys;
+        let kind = sys.config.model.kind();
+        for (word, &pixel) in out.iter_mut().zip(sys.frame.pixels()) {
+            let [r, g, b] = top_k2ge::rgb8(kind, pixel);
+            *word = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
+        }
+    }
+}
 /// No cartridge is fitted: no select has a chip.
 fn cart_absent(config: &Config) -> bool {
     config.profile.chips == [None, None]
