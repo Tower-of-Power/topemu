@@ -13,7 +13,8 @@
 //! `top-io`. Scheduler grants, routing effects, the slot aggregate,
 //! `MdIsland`, `BoardState` and `System<Md>` stay in `top-core::md`, which
 //! re-exports the items here. This crate must not depend on `top-core`,
-//! `top-session`, `top-runtime`, `top-content` or any other family crate.
+//! `top-session`, `top-runtime`, `top-content` or any other family crate
+//! except `top-sms`, whose hardware this console physically contains.
 
 #![no_std]
 #![forbid(unsafe_code)]

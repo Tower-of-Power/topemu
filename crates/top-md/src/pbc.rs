@@ -157,6 +157,7 @@ const MAPPER: usize = 3;
 pub const PAUSE: usize = MAPPER + Latches::WIRE_LEN;
 const STATE_LEN: usize = PAUSE + Received::WIRE_LEN;
 
+/// Describe the converter state for the layout fingerprint.
 pub fn describe<W: top_state::Put>(w: &mut W) {
     w.put(&STATE.path);
     VERSION.put(w);
@@ -244,6 +245,7 @@ impl Pbc {
     }
 }
 
+/// Whether the unused native cartridge latches still hold their power-on state.
 #[must_use]
 pub fn valid_native_cart_placeholder(cart: &top_cart::CartScalars) -> bool {
     let mut expected = [0; top_cart::CartScalars::WIRE_LEN];
@@ -323,6 +325,7 @@ pub enum PbcHost {
 }
 
 impl PbcHost {
+    /// The console board this host uses in the given video region.
     #[must_use]
     pub const fn board(self, pal: bool) -> Board {
         let md2 = matches!(self, Self::Md2);

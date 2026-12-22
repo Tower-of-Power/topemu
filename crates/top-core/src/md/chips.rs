@@ -16,7 +16,8 @@ use top_bus::{
 };
 use top_cart::Driven;
 use top_io::{Io, PortId};
-pub(super) use top_md::board::{HL, io_config, vdp_config};
+use top_md::board::HL;
+pub(super) use top_md::board::{io_config, vdp_config};
 use top_opn2::Opn2;
 use top_psg::Psg;
 use top_state::pod_struct;
