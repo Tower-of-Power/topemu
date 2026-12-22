@@ -2383,18 +2383,18 @@ mod cd {
             let system = grid.system_period().get();
             let mut jerry = top_jerry::Jerry::default();
             jerry.write(0xa156, 0x14, 0xffff, start, system);
-            for edge in 0..=7 * 64 {
+            for edge in 0..=8 * 64 {
                 let at = start + edge * half;
                 let signal = sample(&mut sys, at);
                 assert!(signal.jerry_serial.is_some());
                 let _ = jerry.sample(at, system, signal.jerry_serial);
-                assert_eq!(signal.jerry, u8::from(edge == 7 * 64));
+                assert_eq!(signal.jerry, u8::from(edge == 8 * 64));
             }
-            assert_eq!(jerry.read(0xa14e, start, system), Some(0x1122));
-            assert_eq!(jerry.read(0xa14a, start, system), Some(0x3344));
+            assert_eq!(jerry.read(0xa14a, start, system), Some(0x1122));
+            assert_eq!(jerry.read(0xa14e, start, system), Some(0x3344));
             assert_ne!(access(&mut sys, 0, None) & (1 << 9), 0);
             for port in [0x24, 0x28, 0x24, 0x28, 0x24, 0x28, 0x24, 0x28] {
-                assert_eq!(access(&mut sys, port, None), 0x1122_3344);
+                assert_eq!(access(&mut sys, port, None), 0x3344_1122);
             }
             assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
         }
@@ -2445,7 +2445,7 @@ mod cd {
             }
             assert!(sample(&mut sys, end + 2 * half).jerry_serial.is_none());
             for _ in 0..16 {
-                assert_eq!(access(&mut sys, 0x24, None), 0x1122_3344);
+                assert_eq!(access(&mut sys, 0x24, None), 0x3344_1122);
             }
             assert_eq!(access(&mut sys, 0x24, None), 0);
         }
@@ -2534,19 +2534,19 @@ mod cd {
             let signals = sample(&mut sys, at);
             assert!(signals.jerry_serial.is_some());
             let _ = jerry.sample(at, system, signals.jerry_serial);
-            if edge % 64 == 0 && received.len() < pair_count * 4 {
+            if edge != 0 && edge % 64 == 0 && received.len() < pair_count * 4 {
                 let port = if edge & 64 == 0 { 0x24 } else { 0x28 };
                 received.extend_from_slice(&access(&mut sys, port, None).to_be_bytes());
             }
         }
-        assert_eq!(received, expected[..pair_count * 4]);
+        assert_eq!(received, expected[2..][..pair_count * 4]);
         let sync = MARKER.repeat(16);
         assert_eq!(
             received.windows(sync.len()).position(|bytes| bytes == sync),
-            Some(SECTOR_BYTES - 32)
+            Some(SECTOR_BYTES - 32 - 2)
         );
-        assert_eq!(jerry.read(0xa14e, start, system), Some(0x1234));
-        assert_eq!(jerry.read(0xa14a, start, system), Some(0xabcd));
+        assert_eq!(jerry.read(0xa14a, start, system), Some(0x1234));
+        assert_eq!(jerry.read(0xa14e, start, system), Some(0xabcd));
     }
 
     #[test]
@@ -2573,9 +2573,13 @@ mod cd {
             let data = mode & 8 != 0;
             assert_eq!(pins.is_none(), data);
             assert_eq!(access(&mut sys, 0, None) & (1 << 14) != 0, data);
+            let half = sys.jag_timebase().external_half_period(false);
+            for edge in 1..=64 {
+                sample(&mut sys, start + edge * half);
+            }
             assert_eq!(
                 access(&mut sys, 0x24, None),
-                if data { 0 } else { 0x4154_5249 }
+                if data { 0 } else { 0x5249_4154 }
             );
         }
     }
@@ -2619,7 +2623,7 @@ mod cd {
             let signals = sample(&mut sys, at);
             assert!(signals.jerry_serial.is_some());
             let _ = jerry.sample(at, system, signals.jerry_serial);
-            if edge % 64 == 0 && edge < boundary {
+            if edge != 0 && edge % 64 == 0 && edge < boundary {
                 assert_ne!(access(&mut sys, 0x24, None), 0);
             }
         }
@@ -2689,15 +2693,15 @@ mod cd {
         run(&mut restored, &mut Play, end);
         assert_eq!(position(&split), position(&baseline));
         assert_eq!(position(&restored), position(&baseline));
-        assert_eq!(access(&mut baseline, 0x24, None), 0x4154_5249);
-        assert_eq!(access(&mut restored, 0x28, None), 0x4154_5249);
+        assert_eq!(access(&mut baseline, 0x24, None), 0x5249_4154);
+        assert_eq!(access(&mut restored, 0x28, None), 0x5249_4154);
         let jerry = &restored.machine.sys.board.jerry.chip;
         assert_eq!(
-            jerry.read(0xa14e, end, grid.system_period().get()),
+            jerry.read(0xa14a, end, grid.system_period().get()),
             Some(0x4154)
         );
         assert_eq!(
-            jerry.read(0xa14a, end, grid.system_period().get()),
+            jerry.read(0xa14e, end, grid.system_period().get()),
             Some(0x5249)
         );
     }

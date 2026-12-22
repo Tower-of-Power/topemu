@@ -362,6 +362,50 @@ fn a_local_load_waits_for_an_older_external_load_into_its_register() {
 }
 
 #[test]
+fn every_store_drains_older_external_loads() {
+    // LOAD (R1),R0, STORE R0,(R14+4), MOVEI #$F031C6,R0
+    for store in [ins(49, 1, 0), ins(47, 3, 0), ins(60, 4, 0)] {
+        let variant = Variant::Gpu;
+        let words = [ins(41, 1, 0), store, ins(38, 0, 0), 0x31c6, 0x00f0, NOP];
+        let row = variant.sram_base() + 0x104;
+        let mut cpu = program(variant, &words);
+        cpu.set_register(0, 0, 0xdead);
+        cpu.set_register(0, 1, EXTERNAL);
+        cpu.set_register(0, 3, row);
+        cpu.set_register(0, 4, 4);
+        cpu.set_register(0, 14, row - 4);
+        let mut bus = FixtureBus {
+            ready: 12,
+            ..FixtureBus::default()
+        };
+        run(&mut cpu, &mut bus, 40);
+        assert_eq!(cpu.read_local(row), Some(0x1234_5678));
+        assert_eq!(cpu.registers(0)[0], 0x00f0_31c6);
+    }
+}
+
+#[test]
+fn flags_transfers_follow_the_preceding_alu_result() {
+    for variant in [Variant::Gpu, Variant::Dsp] {
+        // ADD R2,R2 sets the carry, LOAD (R7),R6 reads it back.
+        let mut cpu = program(variant, &[ins(0, 2, 2), ins(41, 7, 6), NOP, NOP]);
+        cpu.set_register(0, 2, 0x8000_0001);
+        cpu.set_register(0, 7, variant.control_base());
+        run_local(&mut cpu, 20);
+        assert_eq!(cpu.registers(0)[6] & 7, 2);
+        assert_eq!(cpu.registers(0)[2], 2);
+
+        // STORE R6,(R7) directly after the ADD is the newer write.
+        let mut cpu = program(variant, &[ins(0, 2, 2), ins(47, 7, 6), NOP, NOP]);
+        cpu.set_register(0, 2, 0x8000_0001);
+        cpu.set_register(0, 6, 5);
+        cpu.set_register(0, 7, variant.control_base());
+        run_local(&mut cpu, 20);
+        assert_eq!(cpu.flags() & 7, 5);
+    }
+}
+
+#[test]
 fn own_device_registers_use_the_local_bus_and_keep_program_order() {
     for (variant, address) in [(Variant::Gpu, 0xf0_2238), (Variant::Dsp, 0xf1_a14c)] {
         // LOAD (R1),R2, MOVEI #$4018,R2, STORE R2,(R1)

@@ -546,7 +546,10 @@ impl Drive {
             return;
         };
         let words = [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])];
-        chip.publish_pair(words);
+        // Butch note 7: a FIFO entry is a right word and the next left word.
+        if self.state.pair != 0 || self.state.frame != self.state.seek_frame {
+            chip.publish_pair([self.state.words[1], words[0]]);
+        }
         self.state.words = if self.state.sector_mode & 8 == 0 && self.state.volume != 255 {
             words.map(|word| {
                 let sample = i32::from(i16::from_ne_bytes(word.to_ne_bytes()));

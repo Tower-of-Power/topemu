@@ -533,8 +533,9 @@
 //!   data. Local indexed loads write back on cycle 5 or 6. Issue is distinct
 //!   from access and retirement. One local transfer may be pending. Two
 //!   external loads can be outstanding, subject to gateway backpressure.
-//!   Preserve ordering through the gateway: a store waits for older
-//!   external loads in the normal path, and later accesses wait on a busy
+//!   Preserve ordering through the gateway: every store, also a local or
+//!   indexed one, waits for older external loads (the GPU code of a released
+//!   3D engine reuses the stored register right away), and later accesses wait on a busy
 //!   gateway. A load waits for an older load into the same register, also
 //!   when the older one is external and the newer one is local: the Jaguar CD
 //!   boot code's I²S handler reads a serial register and then its own
@@ -692,7 +693,10 @@
 //! are already read. Atari v8 requires at least one filler instruction.
 //! The Software Reference budgets two fillers for plain stores and four
 //! for indexed ones. VJ preserves the old bank for the next instruction's
-//! source and destination operands, then changes to the new bank. Host
+//! source and destination operands, then changes to the new bank. A
+//! FLAGS load right after an ALU instruction returns that instruction's
+//! flags: a released RNC unpacker emulates the 68000 byte carry with
+//! `ADD`, `LOAD FLAGS`, `STORE FLAGS`. Host
 //! writes select the bank immediately. In a taken pair following a
 //! FLAGS store, JUMP latches its target from the old bank and the slot
 //! uses the new bank. When the slot itself stores FLAGS, the target

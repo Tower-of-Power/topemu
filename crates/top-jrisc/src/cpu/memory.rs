@@ -122,10 +122,19 @@ impl Cpu {
         {
             return false;
         }
+        let active = self.st.gateway.and_then(|gateway| gateway.operand);
+        // Note 8. Every store drains the older external loads, wherever it goes.
+        if memory.kind == Kind::Write
+            && active
+                .iter()
+                .chain(self.st.external.iter().flatten())
+                .any(|older| older.kind == Kind::Read)
+        {
+            return false;
+        }
         if self.local_data(memory.address) {
             return self.st.local.is_none() && self.st.matrix.is_none();
         }
-        let active = self.st.gateway.and_then(|gateway| gateway.operand);
         if memory.kind == Kind::Write {
             return active.is_none() && self.st.external[0].is_none();
         }
@@ -319,6 +328,20 @@ impl Cpu {
         }
     }
 
+    /// A FLAGS transfer sees every result due by this tick (note 14), and a
+    /// store to FLAGS is newer than all of them.
+    fn settle_flags(&mut self) {
+        let now = self.now();
+        for result in self.st.results.iter_mut().flatten() {
+            if result.ready <= now {
+                self.st.flags =
+                    (self.st.flags & !u32::from(result.flag_mask)) | u32::from(result.flags);
+                result.flag_mask = 0;
+                result.flags = 0;
+            }
+        }
+    }
+
     fn observe_memory(&self, memory: Memory, debug: &mut DebugTick) {
         if memory.irq_stack {
             debug.handler = Some(self.pc());
@@ -395,6 +418,9 @@ impl Cpu {
                     memory.data
                 }
             } else {
+                if self.control_offset(memory.address) == Some(0) {
+                    self.settle_flags();
+                }
                 self.service_local(memory)
             };
             self.finish_memory(memory, data);
