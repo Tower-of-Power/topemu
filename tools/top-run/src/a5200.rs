@@ -212,11 +212,6 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
         audio_never_needed: false,
         phase: ExecutionPhase::Retained,
     };
-    let mut output = FrameOutputs {
-        video: VideoOut::None,
-        audio: &mut Sink,
-        effects: &mut Sink,
-    };
     let mut motion = motion.into_iter().peekable();
     let mut previous = TrackballInput::default();
     for field in 0..count {
@@ -231,6 +226,11 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             previous.delta = [0; 2];
             send_motion(&mut session, previous)?;
         }
+        let mut output = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Sink,
+            effects: &mut Sink,
+        };
         if let RunOutcome::Stopped(reason) = session.run_frame(control, &mut output) {
             return Err(format!(
                 "Atari 5200 stopped at tick {} (field {field})",

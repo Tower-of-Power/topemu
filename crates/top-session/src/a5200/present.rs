@@ -134,7 +134,7 @@ impl Picture {
                     .iter()
                     .enumerate()
                 {
-                    let half = |shift| (code.0 >> shift) & 15_u32 | code.0 & (BLACK | 0xf00);
+                    let half = |shift| ((code.0 >> shift) & 15_u32) | (code.0 & (BLACK | 0xf00));
                     if let Some(pair) = row.get_mut(start + 2 * n..start + 2 * n + 2) {
                         pair.copy_from_slice(&[half(0), half(4)]);
                     }
@@ -181,7 +181,7 @@ impl Picture {
 }
 
 fn index(sample: u32) -> usize {
-    ((sample >> 4) & 0xf0 | sample & 15) as usize
+    (((sample >> 4) & 0xf0) | (sample & 15)) as usize
 }
 
 fn ladder(sample: u32) -> i32 {
@@ -201,11 +201,11 @@ fn colour(palette: &A5200Palette, index: usize) -> u32 {
     }
     let level = u32::try_from(index & 15).unwrap_or_default();
     let y = (104 * 4096 * ladder(level) / 27_463 - 4 * 4096) / 100;
-    let [i, q] = palette::CHROMA[index >> 4];
+    let [in_phase, quadrature] = palette::CHROMA[index >> 4];
     let components = [
-        y + (956 * i + 621 * q) / 1000,
-        y - (272 * i + 647 * q) / 1000,
-        y + (-1107 * i + 1704 * q) / 1000,
+        y + (956 * in_phase + 621 * quadrature) / 1000,
+        y - (272 * in_phase + 647 * quadrature) / 1000,
+        y + (-1107 * in_phase + 1704 * quadrature) / 1000,
     ];
     if matches!(palette, A5200Palette::Reference) {
         return rgb(components.map(|c| (c * 255 + 2048) / 4096));
