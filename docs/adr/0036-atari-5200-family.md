@@ -327,8 +327,10 @@ identity. Pin the guest device profile per jack and model for the session.
 
 ## 7. Power-on and state
 
-Use machine tag `A520`, behaviour epoch **1**, tie revision **1** and
-initial positional schema revision **1**. The fingerprint includes the
+Use machine tag `A520` and tie revision **1**. The initial board used
+behaviour epoch and positional schema revision **1**. Native GTIA and
+board PCM output advance both to **2** and add the `A5AV` continuation
+chunk. The fingerprint includes the
 static composition and boot identity. Bind normalized media SHA-256,
 resolved mapper and geometry, actual BIOS SHA-256 and role, board model,
 guest device profiles, NTSC timing, power-on profile and seed, plus
