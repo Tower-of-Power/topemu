@@ -642,7 +642,10 @@ impl Debugger {
                 Vec::new()
             },
             storage: self.storage,
-            interleaved_source: self.tools.source_interleaved().unwrap_or(self.source.interleaved),
+            interleaved_source: self
+                .tools
+                .source_interleaved()
+                .unwrap_or(self.source.interleaved),
             cpus,
             listing_at: self.listing_at,
             vdp: None,

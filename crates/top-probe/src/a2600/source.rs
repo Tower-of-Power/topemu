@@ -69,8 +69,9 @@ impl SourceMap {
             let distance = offset - start;
             let info = &self.rows[row];
             (distance < info.len
-                && (!self.full_bus || u32::from(info.address).checked_add(distance) == Some(address)))
-                .then_some(row)
+                && (!self.full_bus
+                    || u32::from(info.address).checked_add(distance) == Some(address)))
+            .then_some(row)
         } else {
             let address = if self.full_bus {
                 u16::try_from(address).ok()?
