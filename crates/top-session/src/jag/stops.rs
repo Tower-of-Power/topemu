@@ -360,6 +360,9 @@ impl Debugger for Debug {
                 | DebugEvent::RiscOperand { .. }
                 | DebugEvent::Access(DebugAccess {
                     master: debug::GPU, ..
+                })
+                | DebugEvent::AccessStart(DebugAccess {
+                    master: debug::GPU, ..
                 }) => {
                     let ordinal = gpu_ordinal;
                     gpu_ordinal += 1;

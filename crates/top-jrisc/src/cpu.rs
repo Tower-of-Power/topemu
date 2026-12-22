@@ -58,6 +58,7 @@ pub struct DebugTick {
     pub operand: Option<(u32, u32, Kind, Width)>,
     pub transfer_pc: Option<u32>,
     pub handler: Option<u32>,
+    pub matrix_read: Option<(u32, u32, u32)>,
 }
 
 pub struct Cpu {
@@ -422,7 +423,7 @@ impl Cpu {
         clippy::cast_sign_loss,
         reason = "multiplying signed low halfwords accumulates a wrapped word"
     )]
-    fn advance_matrix(&mut self) {
+    fn advance_matrix<const DEBUG: bool>(&mut self, debug: Option<&mut DebugTick>) {
         let Some(mut matrix) = self.st.matrix else {
             return;
         };
@@ -436,6 +437,9 @@ impl Cpu {
         } else {
             let address = self.variant().sram_base() + self.st.mtxa;
             let row = self.read_local(address).unwrap_or(0);
+            if DEBUG && let Some(debug) = debug {
+                debug.matrix_read = Some((matrix.result.pc, address, row));
+            }
             let product =
                 i32::from(row as i16) * i32::from(matrix.coefficients[usize::from(matrix.index)]);
             matrix.result.value = matrix.result.value.wrapping_add(product as u32);
@@ -769,7 +773,7 @@ impl Cpu {
         );
         let matrix_busy = self.st.matrix.is_some();
         if matrix_busy && !local_busy {
-            self.advance_matrix();
+            self.advance_matrix::<DEBUG>(if DEBUG { debug.as_deref_mut() } else { None });
         }
         let retiring = self.ready_result();
         let bank = self.active_bank();

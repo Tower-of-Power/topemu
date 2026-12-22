@@ -279,6 +279,21 @@ impl JagMachine {
         if let Some(pc) = trace.handler {
             debug.push(DebugEvent::RiscHandler { variant, pc });
         }
+        if let Some((pc, address, data)) = trace.matrix_read {
+            let access = DebugAccess {
+                master: GPU,
+                address,
+                width: 4,
+                lanes: 0xf0,
+                kind: top_bus::CycleKind::Read,
+                data: u64::from(data),
+                status: top_bus::CycleStatus::Ok,
+                sequence: None,
+                pc: Some(pc),
+            };
+            debug.push(DebugEvent::AccessStart(access));
+            debug.push(DebugEvent::Access(access));
+        }
         if let Some(transfer) = tick
             .transfer
             .filter(|transfer| transfer.kind != top_jrisc::Kind::Fetch)
