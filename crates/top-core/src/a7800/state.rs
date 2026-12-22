@@ -6,6 +6,7 @@ use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
 use top_a7800::Latches;
 use top_cart::a7800::Window;
 use top_maria::{DmaBus, LINE_CELLS, Maria};
+use top_pokey::PokeyState;
 use top_state::{
     Form, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -24,6 +25,7 @@ use super::{
     decode::{Control, Decode},
     ports::Ports,
     slots::{BoardState, CpuWait},
+    sound::ConnectorSound,
     video::FrameEnd,
 };
 
@@ -34,6 +36,13 @@ const TIA_PATH: [u8; 4] = [3, 0, 0, 0];
 pub(super) const RIOT_PATH: [u8; 4] = [4, 0, 0, 0];
 const IO_PATH: [u8; 4] = [6, 0, 0, 0];
 const AUDIO_PATH: [u8; 4] = [10, 0, 0, 0];
+const POKEY_PATHS: [[u8; 4]; 2] = [[CART_PATH[0], 1, 0, 0], [CART_PATH[0], 2, 0, 0]];
+const POKEY_SCHEMA: Schema<PokeyState> = Schema {
+    tag: *b"A7PK",
+    version: 1,
+    previous: None,
+};
+
 pub(super) const LINE_RAM: MemId = MemId {
     path: MARIA_PATH,
     key: 1,
@@ -214,6 +223,8 @@ pub struct Scalars {
     mixer: Mixer,
     #[id(8)]
     cart_latches: Latches,
+    #[id(9)]
+    pokeys: [Option<PokeyState>; 2],
 }
 
 // Single instance list for File traversal, Positional descriptors and scalar
@@ -259,7 +270,7 @@ macro_rules! visit {
             &Schema { tag: *$tag, version: $version, previous: visit!(@previous $($migration)?) },
             &mut $s.$field,
         )?;)*
-        Ok(())
+        Ok::<(), Error>(())
     }};
     (@previous) => { None };
     (@previous $migration:path) => { Some($migration) };
@@ -287,8 +298,23 @@ fn migrate_cart_v1(prior: file::Prior<'_>, latches: &mut Latches) -> Result<(), 
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 8] {
-    instances!(layouts)
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 9] {
+    let [board, cpu, maria, tia, riot, io, audio, cart] = instances!(layouts);
+    [
+        board,
+        cpu,
+        maria,
+        tia,
+        riot,
+        io,
+        audio,
+        cart,
+        (
+            POKEY_SCHEMA.tag,
+            POKEY_SCHEMA.version,
+            file::layout::<PokeyState>(),
+        ),
+    ]
 }
 
 impl Machine {
@@ -306,6 +332,7 @@ impl Machine {
             ports: self.bus.ports,
             mixer: self.mixer,
             cart_latches: self.bus.cart.latches(),
+            pokeys: self.bus.sound.snapshot(),
         }
     }
 }
@@ -334,11 +361,13 @@ impl Stateful for Machine {
         self.bus.riot.registers = s.riot;
         self.bus.ports = s.ports;
         self.mixer = s.mixer;
+        self.bus.sound.restore(&s.pokeys);
         self.bus.cart.restore_latches(s.cart_latches);
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
         Cpu::<Sally>::validate(&s.cpu, &())?;
+        ConnectorSound::validate(&s.pokeys, parameters.config.cartridge.pokey)?;
         let control = s.board.control;
         let mut maria = s.maria;
         maria.set_board_enabled(control.dma_allowed());
@@ -373,6 +402,7 @@ impl Stateful for Machine {
                 cut.edge,
                 consumed_through,
                 s.tia.audio.level(),
+                s.pokeys.iter().flatten().count() as u64,
             )
             || u64::from(s.tia.audio.phase())
                 != consumed_through.div_ceil(A7800Timebase::TIA_COLOUR)
@@ -380,6 +410,7 @@ impl Stateful for Machine {
             || !s.valid_calendar(parameters.timebase, cut.edge, consumed_through)
             || !s.valid_dma(cut.edge)
             || !s.valid_slot(cut.edge, partial)
+            || !s.valid_pokey_clock(consumed_through)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -419,10 +450,25 @@ impl Stateful for Machine {
 
     fn describe_instances<W: Put>(w: &mut W) {
         instances!(describe, w);
+        for path in POKEY_PATHS {
+            w.put(&path);
+            w.put(&POKEY_SCHEMA.tag);
+            POKEY_SCHEMA.version.put(w);
+            <Option<PokeyState>>::describe(w);
+        }
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         instances!(hashes, s, f);
+        for (path, state) in POKEY_PATHS.into_iter().zip(&s.pokeys) {
+            if let Some(state) = state {
+                f(
+                    path,
+                    POKEY_SCHEMA.tag,
+                    top_state::scalar_hash(path, POKEY_SCHEMA.tag, state),
+                );
+            }
+        }
     }
 }
 
@@ -431,6 +477,24 @@ const fn valid_control(control: Control) -> bool {
 }
 
 impl Scalars {
+    fn valid_pokey_clock(&self, cut: u64) -> bool {
+        let Some(state) = self.pokeys.iter().flatten().next() else {
+            return true;
+        };
+        let mut chip = top_pokey::Pokey::new();
+        chip.load_scalars(state);
+        let half = chip.half_clock();
+        let Some(slot) = self.board.calendar.slot else {
+            return cut == 0 && half == 0;
+        };
+        let elapsed = u64::from(slot.half_clock() < cut) + u64::from(slot.effect() < cut);
+        half.checked_sub(elapsed).is_some_and(|prior| {
+            prior % 2 == 0
+                && prior / 2 >= slot.grant.div_ceil(A7800Timebase::CPU_SLOW)
+                && prior / 2 <= slot.grant / A7800Timebase::CPU_FAST
+        })
+    }
+
     fn valid_calendar(&self, timebase: A7800Timebase, cut: u64, consumed_through: u64) -> bool {
         let board = self.board.calendar;
         let field = timebase.maria_field();
@@ -589,7 +653,13 @@ impl Scalars {
 
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
-        instances!(visit, s, v)
+        instances!(visit, s, v)?;
+        for (path, state) in POKEY_PATHS.into_iter().zip(&mut s.pokeys) {
+            if let Some(state) = state {
+                v.instance(path, &POKEY_SCHEMA, state)?;
+            }
+        }
+        Ok(())
     }
 
     fn needs_block_wire(&self, id: MemId) -> bool {

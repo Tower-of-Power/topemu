@@ -47,7 +47,7 @@ fn unfitted_ym2151_returns_typed_unsupported() {
         ..BoardConfig::default()
     };
     assert!(matches!(
-        Slot::new(config, &[0; 0x8000], PowerOn::default(), None),
+        Slot::new(config, &vec![0; 0x8000], PowerOn::default(), None),
         Err(PowerOnError::UnsupportedScheme(actual)) if actual == config
     ));
 }
@@ -62,7 +62,7 @@ fn disconnected_sound_irq_is_independent_of_pending_chip_status() {
         pokey_1: true,
         ..Irq::default()
     };
-    let payload = [0; 0x8000];
+    let payload = vec![0; 0x8000];
     let disconnected = Slot::new(config, &payload, PowerOn::default(), None).unwrap();
     let connected = Slot::new(
         BoardConfig {
@@ -184,13 +184,20 @@ fn exrom_drives_reads_with_a_write_only_pokey_overlay() {
     let mut payload = vec![0; 0x24000];
     payload[0x3fff] = 0x41;
     payload[0x4000] = 0x81;
-    let mut slot = Slot::new(config, &payload, PowerOn::default(), None).unwrap();
-    assert!(config.pokey_4000_write_only(payload.len()));
-    assert_eq!(slot.read(BusMaster::Sally, 0x7fff), Some(0x41));
-    slot.write(0x7fff, 0x11);
-    slot.write(0x8000, 0);
-    assert_eq!(slot.read(BusMaster::Maria, 0x7fff), Some(0x41));
-    assert_eq!(slot.read(BusMaster::Maria, 0x8000), Some(0x81));
+    let mut system = board(config, &payload, None);
+    let machine = &mut system.machine.sys;
+    let control = Control { bits: 2, writes: 1 };
+    machine.bus.control = control;
+    let sally = Decode::new(control, 0x7fff, BusMaster::Sally, true);
+    assert_eq!(machine.peek(sally, 0x7fff, BusMaster::Sally), 0x41);
+    let before = machine.bus.sound.snapshot();
+    let pokey_write = Decode::new(control, 0x7fff, BusMaster::Sally, false);
+    machine.transfer(pokey_write, 0x7fff, Direction::Write(3), 0);
+    assert_ne!(machine.bus.sound.snapshot(), before);
+    let bank_write = Decode::new(control, 0x8000, BusMaster::Sally, false);
+    machine.transfer(bank_write, 0x8000, Direction::Write(0), 0);
+    assert_eq!(system.a7800_peek(BusMaster::Maria, 0x7fff), 0x41);
+    assert_eq!(system.a7800_peek(BusMaster::Maria, 0x8000), 0x81);
 }
 
 #[test]
@@ -281,7 +288,7 @@ fn assert_souper_views(slot: &Slot) {
 #[test]
 fn battery_exposes_only_the_wired_window_and_restores_working_bytes() {
     let config = ram_config(32768, ResolvedDecode::Full, true);
-    let payload = [0; 0x8000];
+    let payload = vec![0; 0x8000];
     let mut cold = board(config, &payload, None);
     assert_eq!(cold.a7800_cartridge_battery(), Some(&[0xff; 16384][..]));
     assert!(matches!(

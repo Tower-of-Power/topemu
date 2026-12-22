@@ -4,7 +4,8 @@
 use std::{io, num::NonZeroU64, path::PathBuf};
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
-    Board, BootError, Console, Expansion, Firmware, JagStandard, Profile, Role,
+    Board, BootError, Cartridge, CartridgeFormat, Console, Expansion, Firmware, JagStandard,
+    Profile, Role,
 };
 use top_host_api::{CoreSession, PortSet, StateError, Time};
 use top_session::{PauseHandle, WriteAck, jag::JagSession};
@@ -17,7 +18,7 @@ use crate::{
 #[derive(Clone)]
 pub struct JagLaunch {
     pub firmware: Firmware,
-    pub cartridge: Option<Vec<u8>>,
+    pub cartridge: Option<Cartridge>,
     pub save_paths: [PathBuf; 3],
     pub label: String,
     pub pad_label: String,
@@ -34,9 +35,9 @@ impl JagLaunch {
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)> {
         Runtime::spawn_with(clock, None, options, move |_| {
-            let mut session = JagSession::boot(
+            let mut session = JagSession::boot_cartridge(
                 self.firmware,
-                self.cartridge.as_deref(),
+                self.cartridge,
                 0,
                 NonZeroU64::MIN,
                 &self.label,

@@ -2,6 +2,7 @@
 //! Souper maps 512 KiB ROM and 32 KiB EXRAM. SALLY writes the bank,
 //! character, mode and page registers at $8000–$8005. MARIA can see
 //! the EXRAM and character graphics through separate upper windows.
+//! The separate audio command port at $8007 does not change mapper state.
 //! See S-A78-CART note 6 and U-1833 for the modeled map and evidence.
 
 use super::{BANK, BusMaster};
