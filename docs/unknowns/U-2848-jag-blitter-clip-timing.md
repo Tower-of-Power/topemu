@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "A1 clip timing and destination masks"
 question: "When do the documented early or missed colour and depth clips occur, including with A2 as destination?"
 impact: medium

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Pregap and lead-in data"
 question: "Which regions omitted by the audited dumps are required for an unmodified BIOS boot?"
 impact: high

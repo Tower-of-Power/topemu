@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry: asynchronous serial"
 question: "Does enabling `TINTEN` with an empty holding register interrupt at once, and at which counter phase does the double-shift bug occur?"
 impact: low

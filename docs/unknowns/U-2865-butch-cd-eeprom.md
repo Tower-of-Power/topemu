@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "CD EEPROM signaling and defaults"
 question: "What host select polarity, ready/busy timing and factory-programmed data appear on retail CD boards? Scope register writes against CS, SK, DI and DO. Collect read-only hashes from untouched units by revision and record ready/busy timing on a sacrificial replacement chip."
 impact: high

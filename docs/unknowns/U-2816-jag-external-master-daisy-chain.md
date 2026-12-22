@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "External arbitration"
 question: "What are the request, grant and release delays for a real external master contending with Tom or Jerry?"
 impact: low

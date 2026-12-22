@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Arbitration"
 question: "Which Tom edge makes a competing request, CPU interrupt assertion, INT2 effect or release visible to arbitration?"
 impact: high
