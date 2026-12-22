@@ -394,13 +394,15 @@ option-gb-lcd-blend-three-quarters = 75%
 option-shader-for-gb = LCD-Darstellung
     .help = Eine Vorgabe über dem Spielbild, nie über Menüs. Benötigt OpenGL; sonst wird das Bild direkt gezeichnet. DMG-Palette, Farbkorrektur und Überblendung sind eigene Optionen auf dieser Seite.
 
-## Atari Lynx settings.
+## Atari 5200 BIOS settings.
 
 option-a5200-bios = Start-BIOS
     .help = Automatisch verwendet das Original-BIOS, wenn es verfügbar ist. Das offene BIOS ist für freies Spielen gedacht.
 option-a5200-bios-auto = Automatisch
 option-a5200-bios-stock = Original-BIOS
 option-a5200-bios-open = Offenes BIOS
+
+## Atari Lynx settings.
 
 # Context: Atari Lynx General tab, hardware model choice. Room: ~24 characters.
 option-lynx-model = Hardwaremodell
