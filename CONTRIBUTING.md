@@ -38,8 +38,14 @@ with `layer = "family"` or `layer = "chip"`. The optional `deps` list names
 allowed workspace edges beyond the foundation. A family may name only
 foundation crates, chip crates, `top-audio` and `top-sio`, and never
 `top-core`, `top-session`, `top-runtime`, `top-ui`, `top-host-api` or
-another family. Use the optional `foundation` list if the family needs fewer
+another family in `deps`. Use the optional `foundation` list if the family needs fewer
 than the default four foundation crates. Chips may name only foundation crates.
+
+A family crate may also carry `contains = ["top-<family>"]`, which allows an
+edge to another family crate. It states physical containment: the console has
+that family's hardware inside it, as the Atari 7800 has the Atari 2600's. It
+is not a way to share convenient code, and containment cannot form a cycle.
+Adding an entry needs the architecture guardian's agreement in the pull request.
 
 ## Machine assemblies and consumer imports
 
@@ -48,9 +54,14 @@ A `top-machine-<family>` crate declares `layer = "machine"` under
 and any hardware dependencies beyond the default foundation. Machines may
 name chip and family crates, `top-audio` and `top-sio`.
 
-Consumers migrating to the assembly facade use the Cargo dependency alias
-below. The key preserves Rust imports such as `top_core::System` and feature
-references such as `top-core/identify`.
+Every crate above the machine layer (session, runtime, UI, app, content,
+front-ends and tools) depends on the assembly facade `top-systems`, never on
+`top-core` directly. Use the Cargo dependency alias below, also for
+dev-dependencies (from `apps/` and `tools/` the path is
+`../../crates/top-systems`). The key preserves Rust imports such as `top_core::System` and
+feature references such as `top-core/identify`. A new `top-core` feature that a
+consumer enables needs a forwarding line in `crates/top-systems/Cargo.toml`.
+`tools/arch_lint.py` rejects a direct `top-core` edge.
 
 ```toml
 top-core = { package = "top-systems", path = "../top-systems" }

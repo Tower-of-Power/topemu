@@ -6,7 +6,7 @@
 // SHA-256 of the 384 PAL bytes:
 // 68a25893e2afc2141524d06c570cb02eadbb2cb028630ee3eb13fb6cf19f431c
 
-pub(super) const NTSC: [[u8; 3]; 128] = [
+pub(crate) const NTSC: [[u8; 3]; 128] = [
     [0x11, 0x11, 0x11],
     [0x34, 0x34, 0x34],
     [0x54, 0x54, 0x54],
@@ -137,7 +137,7 @@ pub(super) const NTSC: [[u8; 3]; 128] = [
     [0xFF, 0xE8, 0x6E],
 ];
 
-pub(super) const PAL: [[u8; 3]; 128] = [
+pub(crate) const PAL: [[u8; 3]; 128] = [
     [0x07, 0x07, 0x07],
     [0x1E, 0x1E, 0x1E],
     [0x3A, 0x3A, 0x3A],
@@ -268,7 +268,7 @@ pub(super) const PAL: [[u8; 3]; 128] = [
     [0xE0, 0xE0, 0xE0],
 ];
 
-pub(super) const SECAM: [[u8; 3]; 8] = [
+pub(crate) const SECAM: [[u8; 3]; 8] = [
     [0x00, 0x00, 0x00],
     [0x21, 0x21, 0xFF],
     [0xF0, 0x3C, 0x79],
