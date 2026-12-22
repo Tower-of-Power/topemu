@@ -92,39 +92,61 @@ pub struct RtcView {
     pub alarm_line: bool,
 }
 
-impl System<Ngp> {
+/// Read-only hardware views of a Pocket machine.
+pub trait NgpViewExt: Sized {
     /// The console model this machine runs as.
     #[must_use]
-    pub fn ngp_model(&self) -> Model {
-        self.machine.sys.config.model
-    }
+    fn ngp_model(&self) -> Model;
 
     /// The graphics chip.
     #[must_use]
-    pub fn ngp_video(&self) -> VideoView<'_> {
-        let m = &self.machine.sys;
+    fn ngp_video(&self) -> VideoView<'_>;
+
+    /// The TMP95C061's interrupt controller, timers, converter, serial channels and watchdog.
+    #[must_use]
+    fn ngp_mcu_view(&self) -> McuView;
+
+    /// The four micro-DMA channels' control registers as the CPU holds them.
+    #[must_use]
+    fn ngp_dma_channels(&self) -> [Dma; 4];
+
+    /// The T6W28 and the board mixer.
+    #[must_use]
+    fn ngp_sound_view(&self) -> SoundSnapshot;
+
+    /// The calendar and alarm.
+    #[must_use]
+    fn ngp_rtc_view(&self) -> RtcView;
+
+    /// The fitted flash chips with their command state, and which blocks differ from the image
+    /// the cartridge was loaded with. A missing chip is `None`.
+    #[must_use]
+    fn ngp_flash_view(&self) -> [Option<FlashChip>; 2];
+}
+
+impl NgpViewExt for System<Ngp> {
+    fn ngp_model(&self) -> Model {
+        self.machine().config.model
+    }
+
+    fn ngp_video(&self) -> VideoView<'_> {
+        let m = self.machine();
         VideoView {
             aperture: m.memory.video.bytes(),
             raster: m.board.kge.raster_view(),
         }
     }
 
-    /// The TMP95C061's interrupt controller, timers, converter, serial channels and watchdog.
-    #[must_use]
-    pub fn ngp_mcu_view(&self) -> McuView {
-        self.machine.sys.mcu.view()
+    fn ngp_mcu_view(&self) -> McuView {
+        self.machine().mcu.view()
     }
 
-    /// The four micro-DMA channels' control registers as the CPU holds them.
-    #[must_use]
-    pub fn ngp_dma_channels(&self) -> [Dma; 4] {
-        self.machine.sys.cpu.registers().dma
+    fn ngp_dma_channels(&self) -> [Dma; 4] {
+        self.machine().cpu.registers().dma
     }
 
-    /// The T6W28 and the board mixer.
-    #[must_use]
-    pub fn ngp_sound_view(&self) -> SoundSnapshot {
-        let audio = &self.machine.sys.audio;
+    fn ngp_sound_view(&self) -> SoundSnapshot {
+        let audio = &self.machine().audio;
         let (psg, mixer) = (&audio.psg, &audio.mixer);
         let (tone_countdowns, noise_countdown) = psg.countdowns();
         let gates = psg.gates();
@@ -159,10 +181,8 @@ impl System<Ngp> {
         }
     }
 
-    /// The calendar and alarm.
-    #[must_use]
-    pub fn ngp_rtc_view(&self) -> RtcView {
-        let rtc = &self.machine.sys.rtc;
+    fn ngp_rtc_view(&self) -> RtcView {
+        let rtc = &self.machine().rtc;
         let (alarm, alarm_selected) = rtc.alarm();
         RtcView {
             control: rtc.read(0x90),
@@ -173,11 +193,8 @@ impl System<Ngp> {
         }
     }
 
-    /// The fitted flash chips with their command state, and which blocks differ from the image
-    /// the cartridge was loaded with. A missing chip is `None`.
-    #[must_use]
-    pub fn ngp_flash_view(&self) -> [Option<FlashChip>; 2] {
-        let m = &self.machine.sys;
+    fn ngp_flash_view(&self) -> [Option<FlashChip>; 2] {
+        let m = self.machine();
         let loaded: [Option<Box<[u8]>>; 2] = normalize(&m.config.profile, &m.config.cart);
         [0, 1].map(|select| {
             let chip = m.config.profile.chip(select)?;
