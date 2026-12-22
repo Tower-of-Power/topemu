@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Canonical mono board projection (ADR-0038). The native TIA closure supplies
+//! the held level. #679 adds connector contributions before projection.
+
+use top_state::Pod;
+use top_time::A7800Timebase;
+
+pub(super) const RATE: u32 = A7800Timebase::AUDIO_HZ;
+
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct Mixer {
+    #[id(1)]
+    pub(super) index: u64,
+    #[id(2)]
+    pub(super) at: u64,
+    #[id(3)]
+    area: i64,
+    #[id(4)]
+    pub(super) tia_level: u16,
+}
+
+impl Mixer {
+    pub(super) fn next(self, hz: u64) -> u64 {
+        top_audio::grid_tick(self.index, hz)
+    }
+
+    pub(super) fn integrate(&mut self, at: u64) {
+        let width = i64::try_from(at - self.at).expect("within one PCM interval");
+        self.area += i64::from(self.tia_level) * width;
+        self.at = at;
+    }
+
+    pub(super) fn close(&mut self, hz: u64) -> (u64, [i16; 2]) {
+        let start = top_audio::grid_tick(self.index.saturating_sub(1), hz);
+        let width = i64::try_from((self.at - start).max(1)).expect("PCM interval width");
+        let sample = i16::try_from((self.area / (2 * width)).clamp(-32_768, 32_767))
+            .expect("clamped PCM sample");
+        let first = self.index;
+        self.index += 1;
+        self.area = 0;
+        (first, [sample; 2])
+    }
+
+    pub(super) fn valid(self, hz: u64, cut: u64, tia_level: u16) -> bool {
+        // Bound index before using it as a successor.
+        let expected = (u128::from(cut) * u128::from(RATE)).div_ceil(u128::from(hz));
+        if u128::from(self.index) != expected || self.at != cut || self.tia_level != tia_level {
+            return false;
+        }
+        let start = top_audio::grid_tick(self.index.saturating_sub(1), hz);
+        start <= cut
+            && cut <= self.next(hz)
+            && self.area >= 0
+            && self.area.unsigned_abs() <= (cut - start) * u64::from(top_tia::audio::FULL_SCALE)
+    }
+}

@@ -286,3 +286,338 @@ fn initial_fetch_charges_one_bios_wait_and_capture_reports_a_gap() {
         matches!(items[3], PcfxTraceItem::Gap { first, dropped: 1.., .. } if first == Time::pcfx(Q))
     );
 }
+
+fn run_clock(core: &mut System<Pcfx>, clock: u64) {
+    let cut = Time::pcfx(clock * Q + 1);
+    assert_eq!(
+        core.run_pcfx_with_output(&mut Play, cut, &mut ()),
+        RunOutcome::Reached(cut)
+    );
+}
+
+fn io_write(core: &mut System<Pcfx>, clock: u64, address: u32, data: u16) {
+    core.submit_pcfx(
+        Time::pcfx(clock * Q),
+        PcfxHostEvent::Write {
+            space: PcfxSpace::Io,
+            address,
+            width: PcfxWidth::Half,
+            data: u32::from(data),
+        },
+    )
+    .unwrap();
+}
+
+fn king_reg(core: &mut System<Pcfx>, clock: u64, register: u16, data: u16) {
+    io_write(core, clock, 0x600, register);
+    io_write(core, clock, 0x604, data);
+}
+
+fn king_peek(core: &System<Pcfx>, port: u32) -> u32 {
+    core.pcfx_peek(PcfxSpace::Io, port, PcfxWidth::Half)
+}
+
+fn kram_word(core: &System<Pcfx>, offset: u32) -> u16 {
+    use top_huc6272::{KramAddress, KramBank, KramPage};
+    core.pcfx_peek_kram(KramAddress::new(KramPage::Zero, KramBank::A, offset))
+}
+
+#[test]
+fn kram_posted_word_aperture_adpcm_and_raster_causes() {
+    let mut core = boot(false);
+    // Enable word auto-increment, then fan out a native BC write to the data port.
+    king_reg(&mut core, 0, 0x0d, 0);
+    io_write(&mut core, 0, 0x606, 4);
+    io_write(&mut core, 0, 0x600, 0x0e);
+    core.submit_pcfx(
+        Time::pcfx(0),
+        PcfxHostEvent::Write {
+            space: PcfxSpace::Memory,
+            address: 0xbc00_0000,
+            width: PcfxWidth::Word,
+            data: 0x3210_7654,
+        },
+    )
+    .unwrap();
+    run_clock(&mut core, 0);
+    assert_eq!(kram_word(&core, 0), 0xffff);
+    run_clock(&mut core, 2);
+    assert_eq!((kram_word(&core, 0), kram_word(&core, 1)), (0x7654, 0xffff));
+    run_clock(&mut core, 5);
+    assert_eq!(kram_word(&core, 1), 0x3210);
+
+    // Fetch the first word on ADPCM's next base tick. Inclusive end interrupts.
+    king_reg(&mut core, 6, 0x59, 0);
+    king_reg(&mut core, 6, 0x51, 2);
+    king_reg(&mut core, 6, 0x50, 1);
+    king_reg(&mut core, 6, 0x44, 2);
+    king_reg(&mut core, 6, 0x40, 2);
+    io_write(&mut core, 6, 0x600, 0x53);
+    run_clock(&mut core, 684);
+    assert_eq!(core.pcfx_soundbox().channels[0].word, Some(0x7654));
+    assert_eq!(king_peek(&core, 0x604), 1);
+    assert_eq!(king_peek(&core, 0x604), 1);
+    assert_eq!(king_peek(&core, 0xe00) & 4, 4);
+    run_clock(&mut core, 1366);
+    assert_eq!(king_peek(&core, 0x600) & 0x800, 0x800);
+    assert_eq!(king_peek(&core, 0x600) & 0x800, 0x800);
+}
+
+fn boot_mixed_disc() -> System<Pcfx> {
+    use top_core::{CdMedia, CdSector, CdTrack};
+
+    let mut sectors = vec![
+        CdSector {
+            raw: [0; 2352],
+            subcode: [0; 96]
+        };
+        152
+    ];
+    let mut data = [0; 2048];
+    data[..2].copy_from_slice(&[0x12, 0x34]);
+    top_mmi_synth::digital::encode_mode1_sector(150, &data, &mut sectors[150].raw);
+    for pair in sectors[151].raw.chunks_exact_mut(4) {
+        pair.copy_from_slice(&[0x34, 0x12, 0xcc, 0xed]);
+    }
+    let disc = CdMedia::try_new(
+        Box::new([
+            CdTrack {
+                start: 0,
+                index_one: 150,
+                data: true,
+            },
+            CdTrack {
+                start: 151,
+                index_one: 151,
+                data: false,
+            },
+        ]),
+        152,
+    )
+    .unwrap()
+    .with_sectors(sectors.into_boxed_slice())
+    .unwrap();
+    let bios = PcfxBios::synthetic(fixture::mailbox_image().into_boxed_slice()).unwrap();
+    System::pcfx_power_on_with_discs(
+        PcfxProfile::console(&bios, false),
+        bios,
+        NonZeroU64::MIN,
+        Box::new([disc]),
+    )
+    .unwrap()
+}
+
+fn scsi_command(core: &mut System<Pcfx>, start: u64, command: &[u8]) -> u64 {
+    king_reg(core, start, 0, 4);
+    king_reg(core, start, 1, 5);
+    king_reg(core, start, 1, 1);
+    let mut clock = start + 1;
+    for &byte in command {
+        king_reg(core, clock, 0, u16::from(byte));
+        king_reg(core, clock, 1, 0x11);
+        king_reg(core, clock, 1, 1);
+        clock += 1;
+    }
+    run_clock(core, clock - 1);
+    clock - 1
+}
+
+#[test]
+fn scsi_sector_deadline_and_half_dma_beat_restore() {
+    use top_core::pcfx::{PcfxTrace, PcfxTraceItem};
+
+    let mut core = boot_mixed_disc();
+    let command = scsi_command(&mut core, 1, &[8, 0, 0, 0, 1, 0]);
+    let sector = command + u64::from(top_huc6272::scsi::SECTOR_CLOCKS);
+    for (register, value) in [(9, 0), (0x0a, 2), (3, 1), (2, 2), (0x0b, 3), (7, 0)] {
+        king_reg(&mut core, command + 1, register, value);
+    }
+    run_clock(&mut core, sector - 1);
+    assert_eq!(kram_word(&core, 0), 0xffff);
+    let mut mid_sector = core.slot();
+    core.save(&mut mid_sector).unwrap();
+
+    run_clock(&mut core, sector);
+    assert_eq!(kram_word(&core, 0), 0xffff);
+    assert_eq!(&core.pcfx_drive().1[..2], &[0x12, 0x34]);
+    let mut scratch = core.state_scratch();
+    let mut positional = vec![0; core.pcfx_positional_len()];
+    core.pcfx_encode(&mut positional, &mut scratch).unwrap();
+    let mut tools = core.pcfx_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = core.pcfx_save_file(&mut file, &mut tools).unwrap();
+
+    let end = Time::pcfx((sector + 12) * Q + 1);
+    let finish = |core: &mut System<Pcfx>| {
+        let mut exec = Inspect::trace(PcfxTrace::new(128), TableKind::Exact);
+        assert_eq!(
+            core.run_pcfx_with_output(&mut exec, end, &mut ()),
+            RunOutcome::Reached(end)
+        );
+        assert_eq!(kram_word(core, 0), 0x3412);
+        assert_eq!(king_peek(core, 0x600) & 0x2000, 0x2000);
+        assert_eq!(king_peek(core, 0xe00) & 4, 4);
+        exec.obs
+            .items()
+            .filter_map(|item| match item {
+                PcfxTraceItem::Apply { space, effect }
+                    if matches!(
+                        space,
+                        debug::SCSI_DMA_ACK_LOW | debug::SCSI_DMA_ACK_HIGH | debug::SCSI_DMA_KRAM
+                    ) =>
+                {
+                    Some((space, effect.at, effect.written))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = finish(&mut core);
+    assert_eq!(
+        expected
+            .iter()
+            .map(|(space, _, data)| (*space, *data))
+            .collect::<Vec<_>>(),
+        [
+            (debug::SCSI_DMA_KRAM, 0x3412),
+            (debug::SCSI_DMA_ACK_HIGH, 0x34)
+        ]
+    );
+    core.pcfx_decode(&positional, &mut scratch).unwrap();
+    assert_eq!(finish(&mut core), expected);
+    core.pcfx_load_file(&file[..len], &mut tools).unwrap();
+    assert_eq!(finish(&mut core), expected);
+    core.load(&mut mid_sector).unwrap();
+    let complete = finish(&mut core);
+    assert_eq!(
+        complete[0],
+        (debug::SCSI_DMA_ACK_LOW, Time::pcfx(sector * Q), 0x12)
+    );
+    assert_eq!(&complete[1..], expected.as_slice());
+}
+
+#[test]
+fn cdda_reaches_soundbox_and_eject_mutes() {
+    #[derive(Default)]
+    struct Capture(Vec<[i16; 2]>);
+    impl AudioSink for Capture {
+        fn push(&mut self, batch: PcmBatch<'_>) {
+            self.0.extend_from_slice(batch.frames);
+        }
+    }
+
+    let mut core = boot_mixed_disc();
+    io_write(&mut core, 0, 0x12a, 63);
+    io_write(&mut core, 0, 0x12c, 63);
+    let command = scsi_command(&mut core, 1, &[0x45, 0, 0, 0, 0, 1, 0, 0, 1, 0]);
+    run_clock(&mut core, command + 487);
+    assert_eq!(core.pcfx_soundbox().line, [0; 2]);
+    run_clock(&mut core, command + 488);
+    assert_eq!(core.pcfx_soundbox().line, [0x1234, -0x1234]);
+
+    let mut audio = Capture::default();
+    let end = Time::pcfx((command + 1000) * Q + 1);
+    let mut sink = AvSink {
+        video: &mut (),
+        audio: &mut audio,
+    };
+    assert_eq!(
+        core.run_pcfx_with_output(&mut Play, end, &mut sink),
+        RunOutcome::Reached(end)
+    );
+    assert!(audio.0.iter().any(|pair| pair[0] > 0 && pair[1] < 0));
+    core.submit_pcfx(Time::pcfx((command + 1001) * Q), PcfxHostEvent::Disc(None))
+        .unwrap();
+    run_clock(&mut core, command + 1001);
+    assert_eq!(core.pcfx_drive().0, None);
+    assert_eq!(core.pcfx_soundbox().line, [0; 2]);
+    core.submit_pcfx(
+        Time::pcfx((command + 1002) * Q),
+        PcfxHostEvent::Disc(Some(0)),
+    )
+    .unwrap();
+    core.submit_pcfx(Time::pcfx((command + 1003) * Q), PcfxHostEvent::Reset)
+        .unwrap();
+    run_clock(&mut core, command + 1012);
+    assert_eq!(core.pcfx_drive().0, Some(0));
+    assert_eq!(core.pcfx_soundbox().line, [0; 2]);
+}
+
+#[test]
+fn cpu_king_read_wait_keeps_one_receipt_and_steps_the_pointer_once() {
+    let mut asm = fixture::Asm::new();
+    asm.op32(0x2f, 0, 1, 0x8000); // MOVHI, I/O memory alias
+    asm.op32(0x28, 0, 2, 0x0e); // MOVEA, select KRAM data
+    asm.op32(0x35, 1, 2, 0x600); // ST.H
+    asm.op32(0x31, 1, 3, 0x604); // LD.H
+    asm.op32(0x31, 1, 4, 0x604); // LD.H
+    asm.op16(0x1a, 0, 0); // HALT
+    let image = fixture::boot_image(&asm.finish());
+    let bios = PcfxBios::synthetic(image.into_boxed_slice()).unwrap();
+    let mut core =
+        System::pcfx_power_on(PcfxProfile::console(&bios, false), bios, NonZeroU64::MIN).unwrap();
+
+    king_reg(&mut core, 0, 0x0c, 0);
+    io_write(&mut core, 0, 0x606, 4); // Read pointer step +1.
+    king_reg(&mut core, 0, 0x0d, 0);
+    io_write(&mut core, 0, 0x606, 4);
+    king_reg(&mut core, 0, 0x0e, 0x1234);
+    io_write(&mut core, 0, 0x604, 0x5678);
+
+    // Search clock cuts for the original grant still pending after the
+    // external read wait. This avoids tying the witness to boot fetch cost.
+    let mut slot = core.slot();
+    let mut waited = false;
+    for clock in 0..150 {
+        run_clock(&mut core, clock);
+        if matches!(core.pcfx_bus_state(), Some((top_v810::BusState::Granted(grant), from, to))
+            if grant.beat.address == 0x8000_0604 && to.edge > from.edge + 4 * Q)
+        {
+            core.save(&mut slot).unwrap();
+            waited = true;
+            break;
+        }
+    }
+    assert!(waited);
+    for _ in 0..2 {
+        run_clock(&mut core, 150);
+        assert_eq!(core.pcfx_v810().registers()[3], 0x1234);
+        assert_eq!(core.pcfx_v810().registers()[4], 0x5678);
+        core.load(&mut slot).unwrap();
+    }
+}
+
+#[test]
+fn eject_recovers_at_the_faulting_sector_edge() {
+    use top_core::{CdMedia, CdTrack};
+
+    // The TOC is present but its sector provider is unavailable.
+    let disc = CdMedia::try_new(
+        Box::new([CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        }]),
+        151,
+    )
+    .unwrap();
+    let bios = PcfxBios::synthetic(fixture::mailbox_image().into_boxed_slice()).unwrap();
+    let mut core = System::pcfx_power_on_with_discs(
+        PcfxProfile::console(&bios, false),
+        bios,
+        NonZeroU64::MIN,
+        Box::new([disc]),
+    )
+    .unwrap();
+    let cmd = scsi_command(&mut core, 1, &[8, 0, 0, 0, 1, 0]);
+    let sector = cmd + u64::from(top_huc6272::scsi::SECTOR_CLOCKS);
+    let at = Time::pcfx(sector * Q);
+    assert!(matches!(
+        core.run_pcfx_with_output(&mut Play, Time::pcfx(at.edge + 1), &mut ()),
+        RunOutcome::MediaFault { cut, fault } if cut == at && fault.frame == 150
+    ));
+    assert_eq!(core.cut(), at);
+    core.submit_pcfx(at, PcfxHostEvent::Disc(None)).unwrap();
+    run_clock(&mut core, sector);
+    assert_eq!(core.pcfx_drive().0, None);
+}

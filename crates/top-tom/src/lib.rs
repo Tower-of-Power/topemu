@@ -58,4 +58,6 @@
 #![forbid(unsafe_code)]
 
 pub mod blitter;
+pub mod colour;
 pub mod op;
+pub mod raster;
