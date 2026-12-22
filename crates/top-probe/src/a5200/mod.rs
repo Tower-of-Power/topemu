@@ -454,6 +454,9 @@ impl A5200Symbols {
                 (detect(text) == Some(Sidecar::DasmListing)).then_some((name, text))
             })
             .collect();
+        let has_dasm_symbols = files.iter().any(|&(_, bytes)| {
+            core::str::from_utf8(bytes).is_ok_and(|text| detect(text) == Some(Sidecar::DasmSymbols))
+        });
         for &(name, bytes) in files {
             let result = if bytes.starts_with(b"\x7fELF") {
                 self.add_llvm_mos(name, bytes, image_len)
@@ -473,7 +476,11 @@ impl A5200Symbols {
                         self.add_dasm(name, text, listing)
                     }
                     // Read with its symbol file.
-                    Some(Sidecar::DasmListing) => continue,
+                    Some(Sidecar::DasmListing) if has_dasm_symbols => continue,
+                    Some(Sidecar::DasmListing) => Err(error(
+                        name,
+                        ErrorKind::Malformed("a DASM listing needs its symbol file"),
+                    )),
                     None => self.add_atasm_symbols(name, text),
                 }
             } else {
