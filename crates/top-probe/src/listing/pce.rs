@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PC Engine CD command packet mnemonics (CD specification, §4).
 
+use alloc::{format, string::String};
+
 /// Decode the opcode of an accepted command packet.
 #[must_use]
 pub const fn cd_command(opcode: u8) -> Option<&'static str> {
@@ -15,4 +17,38 @@ pub const fn cd_command(opcode: u8) -> Option<&'static str> {
         0xde => "GET DIRECTORY INFORMATION",
         _ => return None,
     })
+}
+
+/// Format a physical row. Relative destinations can be named within the
+/// supplied bank; crossing its edge depends on the logical successor MPR.
+#[must_use]
+pub fn physical_text(
+    row: &crate::huc6280::Row<'_>,
+    address: top_core::pce::PceBankAddress,
+) -> String {
+    if !matches!(
+        row.opcode.mode,
+        crate::huc6280::Mode::Rel | crate::huc6280::Mode::Zr
+    ) {
+        return row.text.clone();
+    }
+    let Some(&operand) = row.bytes.last() else {
+        return row.text.clone();
+    };
+    let displacement = i8::from_ne_bytes([operand]);
+    let offset =
+        i32::from(address.offset()) + i32::from(row.opcode.bytes) + i32::from(displacement);
+    let target = u16::try_from(offset)
+        .ok()
+        .and_then(|offset| top_core::pce::PceBankAddress::new(address.bank(), offset))
+        .map_or_else(
+            || format!("{displacement:+}"),
+            |target| format!("${target}"),
+        );
+    match (row.opcode.mode, row.bytes.get(1)) {
+        (crate::huc6280::Mode::Zr, Some(byte)) => {
+            format!("{} ${byte:02X},{target}", row.opcode.mnemonic)
+        }
+        _ => format!("{} {target}", row.opcode.mnemonic),
+    }
 }
