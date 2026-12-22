@@ -1030,6 +1030,10 @@ impl MdMachine {
             .map_or(profile, |config| {
                 xxh64(profile, &[config.clock_multiplier as u8])
             });
+        // HACK-0010 boot model: replays from the older direct entry differ.
+        let profile = svp_config
+            .filter(|config| config.cartridge_boot)
+            .map_or(profile, |_| xxh64(profile, b"svp-documented-boot/1"));
         identity[8..].copy_from_slice(&xxh64(profile, irom).to_le_bytes());
         let mut file =
             file::Configuration::new(board, cart_board, options, image.bytes(), &tmss_rom, irom);
