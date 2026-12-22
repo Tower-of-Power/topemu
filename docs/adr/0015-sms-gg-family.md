@@ -384,7 +384,7 @@ $01–$05 accesses and $DC/$DD pin aliases through the pair bus. Feed each
 settled local /NMI into that seat's CPU sample via the existing `Received`
 edge-ID contract. The provisional connected timing, levels and ordering use
 [HACK-0015](../hacks/HACK-0015-gg-link-model.md). The consuming RX error clear
-uses its independent HACK-0014 setting.
+is a specified rule. It replaced HACK-0014 on 2026-12-22.
 
 The disconnected path retains its own port methods, startup and identity.
 Today $01 starts at $7F, $04 reads $FF, $03 retains its written value
@@ -471,7 +471,7 @@ behaviour epoch.
 | Question | Resolution and evidence that would replace it |
 |---|---|
 | Q-8 · Divider and phase | Accept §5.3's rational deadlines and per-frame rate latch. Keep dividers and sample phases in one table. Capture both endpoints at all rates, back-to-back and during a mid-byte selector change. |
-| Q-9 · Buffer and flag transitions | Accept §5.3's overwrite, disable and read/completion ordering. Register the consuming $04 read clearing error separately as [HACK-0014](../hacks/HACK-0014-gg-rx-error-clear.md). Sweep strobes across start and stop bits, observing returned bytes, pins and flags. |
+| Q-9 · Buffer and flag transitions | Accept §5.3's overwrite, disable and read/completion ordering. The consuming $04 read clears error (`consensus`, formerly [HACK-0014](../hacks/HACK-0014-gg-rx-error-clear.md)). Sweep strobes across start and stop bits, observing returned bytes, pins and flags. |
 | Q-10 · Interrupt ties | Accept the instruction-delayed PC6 arm, disable winning a simultaneous fall, and a held source masking another edge, including a same-tick handoff. Sweep PC6 across instruction completion and align receive with NINT and $04 while tracing /NMI. |
 | Q-11 · Cable delay and levels | Accept high idle and low-dominant resolution. Define `GG_LINK_DELAY_MD_TICKS = 1` in cable-model revision 1 for traversal-independent delivery. Measure propagation, floating pins, current-limited contention and startup on identified boards before revising the constant and cable revision. |
 

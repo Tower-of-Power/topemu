@@ -254,6 +254,10 @@ Only the DMA timing item is triaged here so far. The other Neo Geo CD unknowns
 
 - [U-0709 — DMA bus ownership, cycle cost and completion edge](U-0709-ngcd-dma-bus-timing.md) (LC8953 / LC98000 DMA; impact medium — replaces HACK-0023 and decides the qualified CD speeds. Synthetic CD-R program with one-word and sector-length transfers, narrow destinations, a coincident VBlank and a decoder transfer end, on one board of each controller family. Logic analyser on BR, BG, BGACK, AS, UDS, LDS, DTACK and IPL. An LSPC line-counter delta is a coarse self-measuring check of the sector-length hold. Batch with [U-0708](U-0708-ngcd-dma-program-semantics.md) operand cases, [U-0722](U-0722-decoder-irq-lifetime.md) decoder IRQ phasing and [U-0737](U-0737-ngcd-graphics-bus-ownership.md) DMA uploads, and record [U-0700](U-0700-ngcd-board-and-late-top-firmware.md) board markings)
 
+## Game Gear (`gg`)
+
+- [U-0444 — EXT timing and NMI](U-0444-gg-link-port-serial-timing-and-nmi.md) (EXT UART and /NMI; impact medium — capture the wire, strobes and /NMI at all four baud settings, and run the framing-error sweep around $04 reads)
+
 ## Neo Geo Pocket (`ngp`)
 
 - [U-1346 — PSG port latch](U-1346-t6w28-port-latch.md), [U-1347 — oscillator timing and reset](U-1347-t6w28-oscillator-timing.md) and [U-1348 — sound bus gates](U-1348-ngp-sound-bus-gates.md). Use one synthetic cartridge to drive both CPU ports and capture gate transitions and native waveforms on NGP and NGPC.
