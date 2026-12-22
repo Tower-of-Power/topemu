@@ -172,7 +172,7 @@ Verified against `all_exported_options_carry_expected_enhancement_class` (`crate
 
 | Option key | Class in schema | Values (default bolded) | Disallowed pattern | Source definition |
 |---|---|---|---|---|
-| `HACK-0021` (`SVP_CLOCK_KEY`) | `MachineAltering` | **`1`**, `1.5`, `2`, `3`, `4` | `"!1"` | `crates/top-host-api/src/lib.rs:24`, `crates/top-session/src/settings.rs:183-199` |
+| `HACK-0021` (`SVP_CLOCK_KEY`) | `MachineAltering` | **`1`**, `1.5`, `2`, `3`, `4` | `"!1"` | `crates/top-host-api/src/lib.rs:27`, `crates/top-session/src/settings.rs:183-199` |
 | `HACK-0027` (`X32_FAST_CARTRIDGE_ROM_KEY`) | `MachineAltering` | **`off`**, `on` | `"on"` | `crates/top-host-api/src/lib.rs:25`, `crates/top-session/src/settings.rs:123-127,584-600` |
 | `sms_enhanced_psg` (`ENHANCED_PSG_KEY`) | `MachineAltering` | **`game`**, `on`, `off` | `"!off"` (strict; `"game"` may resolve to on) | `crates/top-host-api/src/lib.rs:27,41-45`, `crates/top-libretro/src/ffi/options.rs:199-235` |
 | `sms_enhanced_psg_game` | `MachineAltering` | **`saved`**, `off`, `on` | `"!off"` (strict; `"saved"` may resolve to on) | `crates/top-libretro/src/ffi/options.rs:197,205-235` |
