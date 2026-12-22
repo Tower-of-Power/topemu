@@ -989,6 +989,25 @@ pod_struct!(AnticState {
 });
 
 impl AnticState {
+    /// Physical beam saved by this continuation.
+    #[must_use]
+    pub const fn beam(&self) -> Beam {
+        Beam {
+            line: self.line,
+            cycle: self.cycle,
+        }
+    }
+
+    /// Whether this snapshot matches a board cut before the slot's CPU phase,
+    /// or between the odd colour clock and the following slot opening.
+    #[must_use]
+    pub const fn valid_board_cut(&self, cpu_phase_due: bool) -> bool {
+        matches!(
+            (self.active.phase, cpu_phase_due),
+            (Phase::Transfer, true) | (Phase::Closed, false)
+        )
+    }
+
     /// Cold register and pipeline values, also suitable as a decode destination.
     #[must_use]
     pub const fn cold() -> Self {
@@ -1086,10 +1105,14 @@ impl Antic {
     /// Current physical raster position.
     #[must_use]
     pub const fn beam(&self) -> Beam {
-        Beam {
-            line: self.s.line,
-            cycle: self.s.cycle,
-        }
+        self.s.beam()
+    }
+
+    /// Captured name or bitmap bytes in line-buffer order. Entries which the
+    /// current line has yet to fetch can still belong to an earlier line.
+    #[must_use]
+    pub const fn line_buffer(&self) -> &[u8; 48] {
+        &self.s.buffer
     }
 
     /// Machine cycles to the next (248,0) edge, strictly after the current slot.
@@ -1108,21 +1131,25 @@ impl Antic {
     #[must_use]
     pub fn read(&self, address: u16) -> u8 {
         match address & 0x0f {
-            0x0b => {
-                let next = self.s.line + 1;
-                let counter_line = match self.s.cycle {
-                    0..=110 => self.s.line,
-                    112.. if next == self.timing.lines => 0,
-                    _ => next,
-                };
-                let half_line = counter_line >> 1;
-                half_line.to_le_bytes()[0]
-            }
+            0x0b => self.vcount_at(self.beam()),
             0x0c => self.s.penh,
             0x0d => self.s.penv,
             0x0f => self.s.nmist,
             _ => 0xff,
         }
+    }
+
+    /// VCOUNT at a physical beam position. Boards which resolve the last
+    /// read at the odd colour clock can also inspect the remainder of that slot.
+    #[must_use]
+    pub const fn vcount_at(&self, beam: Beam) -> u8 {
+        let next = beam.line.wrapping_add(1);
+        let counter_line = match beam.cycle {
+            0..=110 => beam.line,
+            112.. if next == self.timing.lines => 0,
+            _ => next,
+        };
+        (counter_line >> 1).to_le_bytes()[0]
     }
 
     /// Commit a register write. In a running slot call this after the pre-CPU

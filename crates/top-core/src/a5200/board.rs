@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use alloc::boxed::Box;
+use core::num::NonZeroU64;
+
+use sha1::{Digest, Sha1};
+use top_6502::{Cpu, Registers, Sally};
+use top_antic::{Antic, Timing};
+use top_cart::a5200::{Cartridge, CartridgeError, Scheme};
+use top_gtia::Gtia;
+use top_pokey::{Pokey, PotInput};
+use top_state::{MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
+use top_time::Time;
+
+use super::gtia::NTSC_GTIA;
+use super::state::{BoardState, Parameters, StampedInput};
+use super::{A5200, Controller, DOMAIN, SLOT_TICKS};
+use crate::System;
+
+pub(super) const DRAM: MemId = MemId {
+    path: [0; 4],
+    key: 1,
+};
+const DRAM_LEN: usize = 0x4000;
+const BIOS_LEN: usize = 0x0800;
+const STOCK_BIOS: [[u8; 20]; 2] = [
+    [
+        0x6a, 0xd7, 0xa1, 0xe8, 0xc9, 0xfa, 0xd4, 0x86, 0xfb, 0xec, 0x94, 0x98, 0xcb, 0x48, 0xbf,
+        0x5b, 0xc3, 0xad, 0xc5, 0x30,
+    ],
+    [
+        0x1d, 0x2a, 0x3f, 0x00, 0x10, 0x9d, 0x75, 0xd2, 0xd7, 0x9f, 0xec, 0xb5, 0x65, 0x77, 0x5e,
+        0xb9, 0x5b, 0x7d, 0x04, 0xd5,
+    ],
+];
+
+// Nominal three-line sync interval. See U-1959 for the unresolved board edges.
+pub(super) const NTSC_SYNC: core::ops::Range<u16> = 251..254;
+
+/// The physical 5200 board. Firmware revision is selected independently.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Model {
+    OriginalFourPort,
+    #[default]
+    UniversalFourPort,
+    UniversalTwoPort,
+}
+
+impl Model {
+    pub(super) const fn ports(self) -> usize {
+        match self {
+            Self::OriginalFourPort | Self::UniversalFourPort => 4,
+            Self::UniversalTwoPort => 2,
+        }
+    }
+}
+
+/// Firmware role selected by the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FirmwareRole {
+    Stock,
+    Testboot,
+}
+
+/// Cold-entry options. Installed jacks are wired for CX52 input in CORE1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Config {
+    pub model: Model,
+    pub power: PowerOn,
+}
+
+/// Rejection at the board construction or timestamped input boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    MissingFirmware,
+    FirmwareLength,
+    UnknownStockFirmware,
+    Cartridge(CartridgeError),
+    InputTime,
+    ControllerPort,
+    QueueFull,
+    State(StateError),
+}
+
+/// Controller wiring admitted at a timestamp, or the physical reset line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Controller(Controller),
+    WarmReset,
+}
+
+/// Live Atari 5200 composition. Use [`System<A5200>`] for execution and state.
+pub struct Machine {
+    pub(super) params: Parameters,
+    pub(super) cpu: Cpu<Sally>,
+    pub(super) antic: Antic,
+    pub(super) pokey: Pokey,
+    pub(super) gtia: Gtia,
+    pub(super) board: BoardState,
+    pub(super) dram: MemBlock,
+    pub(super) cart: Cartridge,
+    bios: Box<[u8]>,
+    #[cfg(test)]
+    pub(super) probe: Pins,
+}
+
+/// Test capture of the pins already emitted at the current cut.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Pins {
+    pub(super) slot: Option<top_antic::SlotStart>,
+    pub(super) pm: Option<top_antic::PmDelivery>,
+    pub(super) an: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Select {
+    Dram,
+    Cart,
+    Gtia,
+    Antic,
+    Pokey,
+    Bios,
+    Undriven,
+}
+
+pub(super) const fn select(address: u16) -> Select {
+    match address {
+        0x0000..=0x3fff => Select::Dram,
+        0x4000..=0xbfff => Select::Cart,
+        0xc000..=0xcfff => Select::Gtia,
+        0xd400..=0xd4ff => Select::Antic,
+        0xe800..=0xefff => Select::Pokey,
+        0xf000..=0xffff => Select::Bios,
+        _ => Select::Undriven,
+    }
+}
+
+impl Machine {
+    pub(super) fn bus_read(&mut self, address: u16) -> Option<u8> {
+        match select(address) {
+            Select::Cart => self.cart.read(address),
+            selected => self.peek_selected(selected, address),
+        }
+    }
+
+    pub(super) fn bus_peek(&self, address: u16) -> Option<u8> {
+        self.peek_selected(select(address), address)
+    }
+
+    fn peek_selected(&self, selected: Select, address: u16) -> Option<u8> {
+        let [lo, _] = address.to_le_bytes();
+        match selected {
+            Select::Dram => self.dram.get(usize::from(address)),
+            Select::Cart => self.cart.peek(address),
+            Select::Gtia => Some(self.gtia.read(address)),
+            Select::Antic => Some(self.antic.read(address)),
+            Select::Pokey => Some(self.pokey.read(lo & 0x0f)),
+            Select::Bios => self
+                .bios
+                .get(usize::from(address) & (BIOS_LEN - 1))
+                .copied(),
+            Select::Undriven => None,
+        }
+    }
+
+    pub(super) fn bus_write(&mut self, address: u16, value: u8) {
+        let [lo, _] = address.to_le_bytes();
+        match select(address) {
+            Select::Dram => {
+                let written = self.dram.set(usize::from(address), value);
+                debug_assert!(written);
+            }
+            Select::Gtia => self.gtia_write(address, value),
+            Select::Antic => self.antic.write(address, value),
+            Select::Pokey => self.pokey.write(lo & 0x0f, value),
+            Select::Cart => self.cart.write(address, value),
+            Select::Bios | Select::Undriven => (),
+        }
+    }
+
+    pub(super) fn update_pots(&mut self) {
+        let mut inputs = [PotInput::Open; 8];
+        if self.board.consol.unwrap_or(0) & 4 != 0 {
+            for (dst, pad) in inputs[..2 * self.params.config.model.ports()]
+                .chunks_exact_mut(2)
+                .zip(self.board.pads)
+            {
+                for (input, axis) in dst.iter_mut().zip(pad.axes) {
+                    let count = 1 + (u32::from(axis) * 226 + 127) / 255;
+                    *input = PotInput::from_position(count * 65536);
+                }
+            }
+        }
+        self.pokey.set_pot_inputs(inputs);
+    }
+
+    pub(super) fn clock_pokey(&mut self) {
+        let port = usize::from(self.board.consol.unwrap_or(0) & 3)
+            & (self.params.config.model.ports() - 1);
+        let pad = self.board.pads[port];
+        self.pokey.clock_half(|code| {
+            let key = (code >> 1) & 15;
+            (
+                key != 0 && pad.keys & (1 << (15 - key)) != 0,
+                pad.upper_fire,
+            )
+        });
+    }
+}
+
+impl System<A5200> {
+    /// Cold start with a normalized linear cartridge and explicit firmware.
+    ///
+    /// # Errors
+    /// Rejects missing or invalid stock firmware, bad fixed geometry and invalid state layouts.
+    pub fn a5200_power_on(
+        config: Config,
+        scheme: Scheme,
+        cart: &[u8],
+        role: FirmwareRole,
+        firmware: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, Error> {
+        let bios = firmware.ok_or(Error::MissingFirmware)?;
+        if bios.len() != BIOS_LEN {
+            return Err(Error::FirmwareLength);
+        }
+        if role == FirmwareRole::Stock && !STOCK_BIOS.contains(&Sha1::digest(bios).into()) {
+            return Err(Error::UnknownStockFirmware);
+        }
+        let mut cart = Cartridge::new(scheme, cart.into()).map_err(Error::Cartridge)?;
+        cart.power_on();
+        let params = Parameters::new(config, &cart, role, bios);
+        let power = config.power;
+        let mut dram = MemBlock::new(DRAM, MemClass::Volatile, DRAM_LEN);
+        for offset in 0..DRAM_LEN {
+            let byte = power.byte(DRAM.path, 0, u16::from(DRAM.key), offset as u64);
+            let written = dram.set(offset, byte);
+            debug_assert!(written);
+        }
+        let scalar = |offset| power.byte([1, 0, 0, 0], 2, 1, offset);
+        let mut cpu = Cpu::new(Registers {
+            pc: u16::from_le_bytes([scalar(0), scalar(1)]),
+            a: scalar(2),
+            x: scalar(3),
+            y: scalar(4),
+            s: scalar(5),
+            p: scalar(6),
+        });
+        cpu.reset(true);
+        cpu.reset(false);
+        let mut pokey = Pokey::new();
+        pokey.set_serial_inputs(true, false);
+        let bus = power.byte(DRAM.path, 2, 1, 0);
+        let board = BoardState {
+            cpu_bus: bus,
+            shared_bus: bus,
+            ..BoardState::COLD
+        };
+        let identity = params.machine_identity();
+        let machine = Machine {
+            params,
+            dram,
+            cpu,
+            antic: Antic::new(Timing::ntsc(NTSC_SYNC)),
+            pokey,
+            gtia: Gtia::power_on(NTSC_GTIA),
+            board,
+            #[cfg(test)]
+            probe: Pins::default(),
+            cart,
+            bios: bios.into(),
+        };
+        let mut machine = Synced::new(machine, instance, &identity).map_err(Error::State)?;
+        machine.set_cut(Time::md(0));
+        Ok(Self::new(machine))
+    }
+
+    /// Queue a host input on the NTSC grid in acceptance order at equal ticks.
+    ///
+    /// CORE1 charges the pots on POKEY input clocks. An axis change between
+    /// those clocks supplies the rate for the next integration step. Fractional
+    /// charge integration at input timestamps is tracked in #502.
+    ///
+    /// # Errors
+    /// Rejects past or foreign ticks, absent jacks, reserved bits and a full queue.
+    pub fn a5200_input(&mut self, at: Option<Time>, input: Input) -> Result<(), Error> {
+        let cut = self.cut();
+        let time = at.unwrap_or(cut);
+        if time.domain != DOMAIN || time.edge < cut.edge || time.edge > u64::MAX - SLOT_TICKS {
+            return Err(Error::InputTime);
+        }
+        let machine = &mut self.machine.sys;
+        if let Input::Controller(pad) = input
+            && (usize::from(pad.port) >= machine.params.config.model.ports()
+                || pad.keys & 0x8000 != 0)
+        {
+            return Err(Error::ControllerPort);
+        }
+        machine
+            .board
+            .push_input(StampedInput::new(time.edge, input))?;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// A side-effect-free inspect read using the CPU bus retain latch.
+    #[must_use]
+    pub fn a5200_peek(&self, address: u16) -> u8 {
+        let machine = &self.machine.sys;
+        if select(address) == Select::Antic && address & 0x0f == 0x0b {
+            return machine.antic.vcount_at(self.a5200_beam());
+        }
+        machine.bus_peek(address).unwrap_or(machine.board.cpu_bus)
+    }
+
+    #[must_use]
+    pub fn a5200_registers(&self) -> Registers {
+        self.machine.sys.cpu.registers()
+    }
+}
