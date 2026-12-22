@@ -839,6 +839,11 @@ fn debugger_steps_source_and_binds_an_image_bank_independently_of_the_mpr_page()
         session.location(PCE_CPU_SOURCE).unwrap().label.unwrap().0,
         "loop"
     );
+    assert_eq!(
+        session.symbol_at(PCE_CPU_SOURCE, 0x4000, Some(1)),
+        Some(("loop".into(), 0)),
+    );
+    assert_eq!(session.symbol_at(PCE_CPU_SOURCE, 0x4000, Some(0)), None);
     let Some(SourceView::Excerpt {
         lines,
         current_line,

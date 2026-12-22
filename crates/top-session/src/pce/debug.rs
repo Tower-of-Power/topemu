@@ -470,20 +470,15 @@ impl Probe for PceSession {
         bank: Option<u16>,
     ) -> Option<(alloc::string::String, u32)> {
         check_source(master).ok()?;
-        let mut address = PceCodeAddress::from_pc(pc)?;
-        if let (PceCodeAddress::Logical(pc), Some(bank)) = (address, bank) {
-            address = PceCodeAddress::Physical(PceBankAddress::new(
-                u8::try_from(bank).ok()?,
-                pc & 0x1fff,
-            )?);
-            return self
-                .debugger
-                .exec
-                .obs
-                .symbols
-                .resolve(address)
-                .map(|(name, distance)| (name.into(), distance));
-        }
+        let address = match (PceCodeAddress::from_pc(pc)?, bank) {
+            (PceCodeAddress::Logical(pc), Some(bank)) => {
+                let offset = u32::from(bank) * 0x2000 + u32::from(pc & 0x1fff);
+                let address = PceCodeAddress::Rom(offset);
+                symbols::check_rom(&self.system, address).ok()?;
+                address
+            }
+            (address, _) => address,
+        };
         symbols::label(&self.system, &self.debugger.exec.obs.symbols, address)
     }
 
