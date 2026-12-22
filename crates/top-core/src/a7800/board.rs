@@ -469,7 +469,7 @@ impl Bios {
             .unwrap_or(0xff)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-bench"))]
     pub(super) fn synthetic(bytes: &[u8]) -> Self {
         Self(Box::from(bytes))
     }

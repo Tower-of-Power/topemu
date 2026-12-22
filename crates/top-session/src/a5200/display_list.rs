@@ -74,9 +74,7 @@ fn decode(events: &[A5200VideoEvent]) -> (Vec<A5200DisplayInstruction>, Vec<u16>
         };
         match owner {
             A5200SlotOwner::DisplayList if event.position.cycle == 1 => {
-                if let Some(row) = rows.last_mut()
-                    && row.opcode & 15 != 1
-                {
+                if let Some(row) = rows.last_mut() {
                     row.lines.end = line.max(row.lines.end);
                 }
                 low = None;
@@ -84,7 +82,7 @@ fn decode(events: &[A5200VideoEvent]) -> (Vec<A5200DisplayInstruction>, Vec<u16>
                     address,
                     opcode: value,
                     operand: None,
-                    lines: line..line + u16::from(value & 15 != 1),
+                    lines: line..line + 1,
                     memory: (value & 15 >= 2 && value & 0x40 == 0)
                         .then_some(memory)
                         .flatten(),
@@ -119,7 +117,6 @@ fn decode(events: &[A5200VideoEvent]) -> (Vec<A5200DisplayInstruction>, Vec<u16>
         }
     }
     if let Some(row) = rows.last_mut()
-        && row.opcode & 15 != 1
         && let Some(last) = events.last()
     {
         row.lines.end = (last.position.scanline + 1).min(248).max(row.lines.end);
@@ -163,6 +160,6 @@ mod tests {
         assert_eq!(rows[1].lines, 16..24);
         assert_eq!(rows[1].memory, Some(0));
         assert_eq!(rows[2].operand, Some(0x1020));
-        assert_eq!(rows[2].lines, 24..24);
+        assert_eq!(rows[2].lines, 24..25);
     }
 }
