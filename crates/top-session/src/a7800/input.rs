@@ -35,7 +35,7 @@ pub(super) fn attached(code: u8) -> Option<Controller> {
 }
 
 fn attach_code(controller: Controller) -> Option<u8> {
-    (0..)
+    (0_u8..)
         .zip(ATTACH_CODES)
         .find_map(|(code, candidate)| (candidate == controller).then_some(code))
 }

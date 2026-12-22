@@ -214,8 +214,8 @@ pub(super) struct InputEdge {
 }
 
 impl InputEdge {
-    /// The jack this edge samples or attaches; the console switches have none.
-    fn jack(self) -> Option<usize> {
+    /// The port this edge samples or attaches; the console switches have none.
+    fn port(self) -> Option<usize> {
         match self.target {
             SWITCHES | PAUSE => None,
             target => Some(usize::from(target & 1)),
@@ -727,16 +727,22 @@ impl System<A7800> {
         }
         let queue = &mut self.machine.sys.board.inputs;
         if let Some((port, _)) = edge.attaches() {
-            // What is still queued past the swap belonged to the unplugged
-            // device.
+            // Past this swap and up to the jack's next one, what is queued
+            // for the jack belonged to the unplugged device.
+            let mut swapped_again = false;
             let mut kept = 0;
             for index in 0..HOST_SLOTS {
-                if let Some(queued) = queue[index]
-                    && !(queued.at > edge.at && queued.jack() == Some(port))
-                {
-                    queue[kept] = Some(queued);
-                    kept += 1;
+                let Some(queued) = queue[index] else {
+                    continue;
+                };
+                if queued.at > edge.at && queued.port() == Some(port) {
+                    swapped_again |= queued.attaches().is_some();
+                    if !swapped_again {
+                        continue;
+                    }
                 }
+                queue[kept] = Some(queued);
+                kept += 1;
             }
             queue[kept..].fill(None);
         }

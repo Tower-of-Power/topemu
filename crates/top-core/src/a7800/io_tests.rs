@@ -628,3 +628,25 @@ fn the_save_device_needs_its_memory_from_power_on() {
     run(&mut fitted, 200);
     assert_eq!(fitted.a7800_controllers()[1], Controller::AtariVox);
 }
+
+#[test]
+fn a_swap_queued_earlier_keeps_the_next_one_and_its_samples() {
+    let attach = |controller| Input::Attach {
+        port: 0,
+        controller,
+    };
+    let mut system = machine([Controller::ProLine; 2], IDLE);
+    submit(&mut system, 200, attach(Controller::Keypad));
+    submit(
+        &mut system,
+        201,
+        Input::Keypad {
+            port: 0,
+            rows: [1, 0, 0, 0],
+        },
+    );
+    submit(&mut system, 100, attach(Controller::Driving));
+    assert_eq!(system.a7800_controllers()[0], Controller::Keypad);
+    run(&mut system, 300);
+    assert_eq!(system.a7800_controllers()[0], Controller::Keypad);
+}
