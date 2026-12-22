@@ -248,7 +248,7 @@
 //! 8. **Colour, intensity and Z arithmetic** (official, single-source
 //!    VJ for stage order and mux priority) \[1\]\[3\]\[4\].
 //!    For each bit let `i = 2*S_bit + D_bit`. LFU emits
-//!    `(`B_CMD` >> (21+i)) & 1`; for example nibble C copies S, A copies
+//!    `(B_CMD >> (21+i)) & 1`; for example nibble C copies S, A copies
 //!    D, and 6 XORs. Choose ADDDSEL before PATDSEL before LFU in VJ.
 //!    MAME chooses PATDSEL before ADDDSEL. GOURD changes the pattern
 //!    accumulator, so select PATDSEL to output its sampled value.

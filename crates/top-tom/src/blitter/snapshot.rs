@@ -107,9 +107,9 @@ impl Blitter {
 }
 
 fn store(words: &mut [u32], value: u64) {
-    let [a, b, c, d, e, f, g, h] = value.to_be_bytes();
-    words[0] = u32::from_be_bytes([a, b, c, d]);
-    words[1] = u32::from_be_bytes([e, f, g, h]);
+    let bytes = value.to_be_bytes();
+    words[0] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    words[1] = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
 }
 
 fn load(words: &[u32]) -> u64 {
