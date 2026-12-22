@@ -406,7 +406,8 @@ impl SoundState {
         published == edge.saturating_sub(1) / GbaTimebase::AUDIO_SAMPLE
             && psg.contains(&self.psg_ticks)
             && (tick..=tick.saturating_add(FIRST_LATCH)).contains(&self.next_latch)
-            && self.at <= edge / GbaTimebase::MASTER_CYCLE
+            // Debugger MMIO names the next oscillator period at a sub-cycle cut.
+            && self.at <= edge.div_ceil(GbaTimebase::MASTER_CYCLE)
             && self.stopped == power.waiting()
             && if self.stopped {
                 self.offset <= power.offset / GbaTimebase::MASTER_CYCLE
