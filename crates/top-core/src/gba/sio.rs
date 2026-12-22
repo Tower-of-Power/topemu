@@ -333,6 +333,14 @@ impl Sio {
         }
     }
 
+    const fn control_mask(control: u16) -> u16 {
+        match control & 0x3000 {
+            0x2000 => 0x7f03,
+            0x3000 => CONTROL,
+            _ => 0x7f0b,
+        }
+    }
+
     const fn internal(&self) -> bool {
         self.control & 1 != 0
     }
@@ -540,7 +548,7 @@ impl Sio {
                 let internal = self.internal();
                 let busy = self.remaining != 0 || self.multi_busy();
                 let next = merge(self.control | (u16::from(busy) * START));
-                self.control = next & CONTROL;
+                self.control = next & Self::control_mask(next);
                 if self.mode() != mode || (mode.width() != 0 && self.internal() != internal) {
                     self.cancel();
                 }
@@ -570,7 +578,7 @@ impl Sio {
     pub(super) fn valid(&self, tick: u64) -> bool {
         let active = self.remaining != 0;
         let timed = active && self.internal();
-        self.control & !CONTROL == 0
+        self.control & !Self::control_mask(self.control) == 0
             && self.rcnt & !RCNT == 0
             && self.pins_low < 16
             && self.external_low < 16
