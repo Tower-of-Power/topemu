@@ -64,7 +64,7 @@ pub(in crate::jag) struct Request {
 }
 
 impl Request {
-    fn cpu(req: CycleReq) -> Self {
+    pub(in crate::jag) fn cpu(req: CycleReq) -> Self {
         Self {
             owner: CPU,
             seq: req.seq,
@@ -484,6 +484,47 @@ impl Arbiter {
             },
             deadline(at, extra + cost, self.period),
         )
+    }
+
+    pub fn cpu_in_flight(&self) -> bool {
+        self.state
+            .active
+            .is_some_and(|grant| grant.req.owner == CPU)
+            || self.state.pending[usize::from(CPU)].is_some()
+            || self.state.receipts[usize::from(CPU)].is_some()
+    }
+
+    /// Perform the same physical beats inline and return their occupancy in
+    /// system clocks. Only the exact schedule creates grants and receipts.
+    pub fn play_transfer(
+        &mut self,
+        req: Request,
+        board: &mut Board,
+        at: u64,
+        mut source: Option<&mut top_jrisc::Cpu>,
+    ) -> (u64, CycleStatus, u64) {
+        let (mut offset, mut data, mut clocks) = (0, 0, 0);
+        let mut status = CycleStatus::Ok;
+        while offset < req.width {
+            let pause = u64::from(offset != 0 && req.owner == DSP);
+            let (beat, end) = self.beat(req, offset, 0, pause, board, &mut ());
+            clocks += end / self.period;
+            let (part, outcome) =
+                board.effect_from(beat, req.owner, req.kind, at, self, source.as_deref_mut());
+            data = if beat.len == 8 {
+                part
+            } else {
+                data << (8 * beat.len) | part
+            };
+            if outcome != CycleStatus::Ok {
+                status = outcome;
+                if outcome == CycleStatus::BusError {
+                    break;
+                }
+            }
+            offset += beat.len;
+        }
+        (data, status, clocks)
     }
 
     #[cfg(test)]
@@ -942,31 +983,45 @@ pub(in crate::jag) struct RiscPort<'a, F> {
     pub device: F,
 }
 
+pub(in crate::jag) fn local_beats(
+    address: u32,
+    width: u8,
+    write: bool,
+    value: u64,
+    mut device: impl FnMut(Beat, bool) -> Option<u64>,
+) -> u64 {
+    let bytes = value.to_be_bytes();
+    let (mut offset, mut value) = (0, 0);
+    while offset < width {
+        let addr = address + u32::from(offset);
+        let len = (width - offset).min(if addr & 1 == 0 { 2 } else { 1 });
+        let mut data = [0; 8];
+        let from = usize::from(8 - width + offset);
+        data[..usize::from(len)].copy_from_slice(&bytes[from..from + usize::from(len)]);
+        let beat = Beat {
+            target: Target::Asic,
+            addr,
+            len,
+            data,
+            byte_enable: u8::MAX,
+            ..Beat::default()
+        };
+        let part = device(beat, write).unwrap_or_else(|| undriven(len));
+        value = value << (8 * len) | part;
+        offset += len;
+    }
+    value
+}
+
 impl<F: FnMut(Beat, bool) -> Option<u64>> top_jrisc::Bus for RiscPort<'_, F> {
     fn local(&mut self, _: u64, r: top_jrisc::Request) -> u64 {
-        let width = r.width as u8;
-        let bytes = r.data.to_be_bytes();
-        let (mut offset, mut value) = (0, 0);
-        while offset < width {
-            let addr = r.address + u32::from(offset);
-            let len = (width - offset).min(if addr & 1 == 0 { 2 } else { 1 });
-            let mut data = [0; 8];
-            let from = usize::from(8 - width + offset);
-            data[..usize::from(len)].copy_from_slice(&bytes[from..from + usize::from(len)]);
-            let beat = Beat {
-                target: Target::Asic,
-                addr,
-                len,
-                data,
-                byte_enable: u8::MAX,
-                ..Beat::default()
-            };
-            let part = (self.device)(beat, r.kind == top_jrisc::Kind::Write)
-                .unwrap_or_else(|| undriven(len));
-            value = value << (8 * len) | part;
-            offset += len;
-        }
-        value
+        local_beats(
+            r.address,
+            r.width as u8,
+            r.kind == top_jrisc::Kind::Write,
+            r.data,
+            &mut self.device,
+        )
     }
 
     fn access(&mut self, _: u64, r: top_jrisc::Request) -> Option<u64> {

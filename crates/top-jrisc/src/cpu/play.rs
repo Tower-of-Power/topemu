@@ -39,7 +39,7 @@ pub struct PlayReply {
 
 /// Memory and device effects for the instruction interpreter.
 pub trait PlayMemory {
-    fn transfer(&mut self, at: u64, access: PlayAccess) -> PlayReply;
+    fn transfer(&mut self, source: &mut Cpu, access: PlayAccess) -> PlayReply;
 
     /// A native row written by the core. The board may mirror it for saves.
     fn sram_write(&mut self, _address: u32, _value: u32) {}
@@ -71,6 +71,13 @@ impl Cpu {
             && self.st.local.is_none()
             && self.st.external.iter().all(Option::is_none)
             && self.st.gateway.is_none()
+    }
+
+    /// Rebase a drained core to the board's absolute instruction clock.
+    /// A later frontier already charged by an instruction stays in place.
+    pub fn align_play_clock(&mut self, clock: u64) {
+        debug_assert!(self.play_ready());
+        self.st.now = self.st.now.max(clock);
     }
 
     /// Retire an instruction, taken branch pair, or interrupt entry. Board
@@ -114,24 +121,22 @@ impl Cpu {
         PlayStep::Retired { clocks }
     }
 
-    fn play_fetch(&self, bus: &mut impl PlayMemory, pc: u32) -> (u16, u64) {
+    fn play_fetch(&mut self, bus: &mut impl PlayMemory, pc: u32) -> (u16, u64) {
         let address = self.debug_fetch_address(pc);
         if self.own_sram(address) {
             let row = self.read_local(address).unwrap_or_default().to_be_bytes();
             let half = (address & 2) as usize;
             (u16::from_be_bytes([row[half], row[half + 1]]), 0)
         } else {
-            let reply = bus.transfer(
-                self.now(),
-                PlayAccess {
-                    variant: self.variant(),
-                    kind: Kind::Fetch,
-                    width: Width::Word,
-                    address,
-                    data: 0,
-                    local_device: false,
-                },
-            );
+            let access = PlayAccess {
+                variant: self.variant(),
+                kind: Kind::Fetch,
+                width: Width::Word,
+                address,
+                data: 0,
+                local_device: false,
+            };
+            let reply = bus.transfer(self, access);
             let [a, b, ..] = reply.data.to_le_bytes();
             (u16::from_le_bytes([a, b]), reply.clocks)
         }
@@ -346,17 +351,15 @@ impl Cpu {
             return (data, 0, false);
         }
         let local_device = self.local_device(memory.address);
-        let reply = bus.transfer(
-            self.now(),
-            PlayAccess {
-                variant: self.variant(),
-                kind: memory.kind,
-                width: memory.width,
-                address: memory.address,
-                data: memory.data,
-                local_device,
-            },
-        );
+        let access = PlayAccess {
+            variant: self.variant(),
+            kind: memory.kind,
+            width: memory.width,
+            address: memory.address,
+            data: memory.data,
+            local_device,
+        };
+        let reply = bus.transfer(self, access);
         let mask = match memory.width {
             Width::Byte => 0xff,
             Width::Word => 0xffff,

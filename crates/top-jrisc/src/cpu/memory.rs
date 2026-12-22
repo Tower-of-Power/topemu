@@ -251,12 +251,15 @@ impl Cpu {
         request
     }
 
-    fn start_gateway(&mut self) -> Option<Gateway> {
+    fn start_gateway<const DRAIN: bool>(&mut self) -> Option<Gateway> {
         let operand = self.st.external[0].filter(|m| m.ready <= self.now() && !m.late_read);
         let request = if let Some(m) = operand {
             self.st.external = [self.st.external[1], None];
             self.request(m.address, m.kind, m.width, m.data)
         } else {
+            if DRAIN && !self.owes_instruction_word() {
+                return None;
+            }
             let address = self.fetch_address().filter(|a| !self.own_sram(*a))?;
             self.request(address & !3, Kind::Fetch, Width::Long, 0)
         };
@@ -354,14 +357,18 @@ impl Cpu {
         clippy::cast_possible_truncation,
         reason = "paired instruction data occupies the low 32 bits"
     )]
-    pub(super) fn advance_memory<const DEBUG: bool>(
+    pub(super) fn advance_memory<const DEBUG: bool, const DRAIN: bool>(
         &mut self,
         bus: &mut impl Bus,
         host_busy: bool,
         tick: &mut Tick,
         debug: Option<&mut DebugTick>,
     ) -> bool {
-        let gateway = self.st.gateway.take().or_else(|| self.start_gateway());
+        let gateway = self
+            .st
+            .gateway
+            .take()
+            .or_else(|| self.start_gateway::<DRAIN>());
         if let Some(mut gateway) = gateway {
             gateway.response = gateway
                 .response

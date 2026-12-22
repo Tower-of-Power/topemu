@@ -64,7 +64,7 @@ pub(super) struct Board {
     pub wave: Image,
     pub cart: Cart,
     pub cd: Option<CdUnit>,
-    pub gpu: Cpu,
+    pub gpu: alloc::boxed::Box<Cpu>,
     pub tom: Tom,
     pub op: ObjectProcessor,
     pub blitter: Blitter,
@@ -116,7 +116,7 @@ impl Board {
                     firmware.cd_eeprom_seed.as_ref(),
                 )
             }),
-            gpu: Cpu::new(Variant::Gpu),
+            gpu: alloc::boxed::Box::new(Cpu::new(Variant::Gpu)),
             tom: Tom::new(firmware.profile.region, grid),
             op: ObjectProcessor::default(),
             blitter: Blitter::default(),
@@ -135,7 +135,7 @@ impl Board {
             next_system,
             ..BoardState::default()
         };
-        self.gpu = Cpu::new(Variant::Gpu);
+        *self.gpu = Cpu::new(Variant::Gpu);
         let written = self.gpu_ram.write(0, &[0; 0x1000]);
         debug_assert!(written);
         self.tom.reset_at(at);
@@ -294,11 +294,23 @@ impl Board {
 
     pub fn effect(
         &mut self,
+        beat: Beat,
+        owner: u8,
+        kind: CycleKind,
+        at: u64,
+        arbiter: &mut Arbiter,
+    ) -> (u64, CycleStatus) {
+        self.effect_from(beat, owner, kind, at, arbiter, None)
+    }
+
+    pub fn effect_from(
+        &mut self,
         mut beat: Beat,
         owner: u8,
         kind: CycleKind,
         at: u64,
         arbiter: &mut Arbiter,
+        source: Option<&mut Cpu>,
     ) -> (u64, CycleStatus) {
         let write = kind.is_write();
         let data = match beat.target {
@@ -356,7 +368,7 @@ impl Board {
                 .unwrap_or_else(|| undriven(beat.len)),
             Target::Asic => {
                 beat.addr = 0xe0_0000 | beat.addr & 0x1f_ffff;
-                self.asic(beat, owner, write, at, arbiter)
+                self.asic(beat, owner, write, at, arbiter, source)
                     .unwrap_or_else(|| undriven(beat.len))
             }
             Target::Hole => return (undriven(beat.len), CycleStatus::OpenBus),
@@ -375,6 +387,7 @@ impl Board {
         write: bool,
         at: u64,
         arbiter: &mut Arbiter,
+        source: Option<&mut Cpu>,
     ) -> Option<u64> {
         match beat.addr {
             0xf0_0000..=0xf0_0003 => {
@@ -408,9 +421,12 @@ impl Board {
                 None
             }
             a if gpu::selected(a) => {
-                let result = gpu::host(&mut self.gpu, beat, write);
-                if write {
-                    self.sync_gpu_word(a & !0x8000);
+                let cpu = source
+                    .filter(|core| core.variant() == Variant::Gpu)
+                    .unwrap_or(&mut self.gpu);
+                let result = gpu::host(cpu, beat, write);
+                if write && let Some(word) = cpu.read_local(a & !0x8000) {
+                    Self::mirror_gpu(&mut self.gpu_ram, a & !0x8000, word);
                 }
                 result
             }
@@ -431,7 +447,9 @@ impl Board {
                     }
                     Some(ChipSelect::Gpio(0..=2)) => self.cart.mmio(beat, write, at),
                     Some(ChipSelect::Gpio(_)) => None,
-                    None => self.jerry.mmio(beat, owner, write, at, arbiter.period),
+                    None => self
+                        .jerry
+                        .mmio(beat, owner, write, at, arbiter.period, source),
                 }
             }
             _ => None,
@@ -439,13 +457,15 @@ impl Board {
     }
 
     pub fn sync_gpu_word(&mut self, addr: u32) {
+        if let Some(word) = self.gpu.read_local(addr) {
+            Self::mirror_gpu(&mut self.gpu_ram, addr, word);
+        }
+    }
+
+    pub fn mirror_gpu(ram: &mut MemBlock, addr: u32, word: u32) {
         if (0xf0_3000..=0xf0_3fff).contains(&addr) {
-            if let Some(word) = self.gpu.read_local(addr) {
-                let written = self
-                    .gpu_ram
-                    .write((addr as usize & 0x0fff) & !3, &word.to_be_bytes());
-                debug_assert!(written);
-            }
+            let written = ram.write((addr as usize & 0x0fff) & !3, &word.to_be_bytes());
+            debug_assert!(written);
         }
     }
 
