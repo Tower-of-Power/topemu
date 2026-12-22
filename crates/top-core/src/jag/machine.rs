@@ -29,8 +29,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-12/tie-1";
-pub const EPOCH: u32 = 12;
+pub(super) const POLICY: &[u8] = b"jag/epoch-13/tie-1";
+pub const EPOCH: u32 = 13;
 
 crate::exec::register_masters!(Slot {
     Cpu,

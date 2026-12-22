@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 12);
+    assert_eq!(BEHAVIOUR_EPOCH, 13);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 2));
     assert_eq!(
         DEVICE_CHUNKS,
