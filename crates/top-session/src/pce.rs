@@ -200,6 +200,7 @@ impl PceSession {
         let saves =
             PceSaveStore::ALL.map(|store| system.pce_save_image(store).map(save::Store::new));
         let states = state::States::new(&system);
+        let (device, label) = port_device(system.pce_profile().controller);
         Self {
             system,
             saves,
@@ -224,8 +225,8 @@ impl PceSession {
             debugger: debug::Debugger::new(),
             cheats: Patches::default(),
             devices: [PortDevice {
-                id: port_device(profile.controller).0,
-                label: port_device(profile.controller).1.into(),
+                id: device,
+                label: label.into(),
             }],
             switches: PcePadSwitches::default(),
             info: CoreInfo {
