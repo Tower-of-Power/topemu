@@ -9,7 +9,7 @@ use top_huc6280::{Access, Cpu, Io, Lines, Phase, Read, Registers, Snapshot, Spee
 use top_hucpsg::ChannelView;
 use top_state::{Pod, Put};
 
-use super::{Pce, PceSpace, decode::PortRead, video};
+use super::{Pce, PceSpace, decode::PortRead, mapper::arcade, video};
 use crate::System;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -347,6 +347,9 @@ impl System<Pce> {
                 video_space(PceSpace::VpcRegisters, "VPC registers", 8),
             ]);
         }
+        if self.pce_arcade().is_some() {
+            spaces.extend(arcade_spaces());
+        }
         spaces
     }
 
@@ -448,6 +451,23 @@ impl System<Pce> {
         });
         Some(PceVideoByte { value, storage })
     }
+}
+
+fn arcade_spaces() -> [PceSpaceInfo; 2] {
+    [
+        PceSpaceInfo {
+            id: PceSpace::ArcadeRam,
+            name: "Arcade Card RAM",
+            len: u32::try_from(arcade::RAM_LEN).unwrap_or_default(),
+            writable: true,
+        },
+        PceSpaceInfo {
+            id: PceSpace::ArcadePorts,
+            name: "Arcade Card ports",
+            len: arcade::REGISTERS_LEN,
+            writable: true,
+        },
+    ]
 }
 
 fn video_space(id: PceSpace, name: &'static str, words: usize) -> PceSpaceInfo {
