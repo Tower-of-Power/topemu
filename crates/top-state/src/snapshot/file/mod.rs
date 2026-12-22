@@ -713,6 +713,7 @@ pub fn decode<S: FileMachine>(
     machine.sys.save_scalars(&mut scratch.0);
     machine.sys.visit_configured(&mut scratch.0, &mut r)?;
     S::validate_image(&scratch.0, machine.sys.config(), cut)?;
+    machine.sys.validate_attachments(&scratch.0)?;
     let unavailable = S::unavailable(&scratch.0, machine.sys.config());
     if let Some(index) = unavailable {
         if index >= id.manifest.len() || policy == MediaPolicy::Require {
