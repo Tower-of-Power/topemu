@@ -63,11 +63,11 @@
 //! ## Behaviour and quirks
 //!
 //! 1. **Register side effects and ordering.** Read BUTCH as the low enable
-//!    bits ORed with live status. Only the enable bits are stored on a
+//!    bits combined with live status by bitwise OR. Only the enable bits are stored on a
 //!    low-word write. The BIOS does read/modify/write to service/rearm
 //!    Butch, so a held cause may produce a fresh service edge after the
 //!    write. Status bits are read-only. Consume a DSA receive word via
-//!    DS_DATA and drain FIFO data via the FIFO ports. A DSCNTRL read
+//!    `DS_DATA` and drain FIFO data via the FIFO ports. A DSCNTRL read
 //!    acknowledges the DSA latch. It must leave an unread reply available
 //!    to the handler, which may read DSCNTRL before inspecting RX-full.
 //!    Present subsequent words at their own serial turnaround. Treat an
@@ -78,7 +78,7 @@
 //!
 //! 2. **Mechanism command transactions.** DSA uses data, strobe and
 //!    acknowledge signals, independently of the I²S clock. The command
-//!    byte is the high byte of the 16-bit DS_DATA word and its operand is
+//!    byte is the high byte of the 16-bit `DS_DATA` word and its operand is
 //!    the low byte. Firmware polls TX-empty to pace writes and RX-full
 //!    to receive replies. A command and each reply have a turnaround even
 //!    when the main IRQ is masked. Retain the order of outstanding replies
@@ -182,20 +182,20 @@
 //!    Tom's DSP/Jerry interrupt mask. BIOS data transfer typically leaves
 //!    the 68000 delivery gated and its GPU ISR services the source. It reads
 //!    DSA first when pending, then enables FIFO feed after seek completion.
-//!    With a CD_init GPU handler installed, any other source enabled in
+//!    With a `CD_init` GPU handler installed, any other source enabled in
 //!    JINTCTRL may be mistaken for CD. The manual allows about 54 µs of
 //!    service latency at 2× after interrupt overhead. (**official** for
 //!    routing and latency \[1], **single-source (Virtual Jaguar)** for
 //!    vector, gates and rearming order \[4])
 //!
-//! 6. **Optional DSP and audio paths.** CD_jeri selects the Butch-to-Jerry
+//! 6. **Optional DSP and audio paths.** `CD_jeri` selects the Butch-to-Jerry
 //!    serial route without a GPU FIFO copy into DRAM. For the documented
 //!    DSP handler, set SMODE at `$F1A154` to `$14`. Jerry receives the
 //!    drive's bit and word clocks in this mode. Its serial sample IRQ
 //!    goes to DSP SSI (IRQ1, vector `$F1B010`), independent of GPU IRQ1.
 //!    A guest DSP handler can read LRXD/RRXD and copy to DRAM or write
 //!    LTXD/RTXD for audio. For Red Book audio Atari documents a just-seek
-//!    followed by CD_ack with this serial route and a sample-forwarding
+//!    followed by `CD_ack` with this serial route and a sample-forwarding
 //!    handler. Normal CD-DA feeds 44.1 kHz stereo. When the firmware
 //!    restores SMODE `$15`, Jerry supplies the internal bit clock
 //!    `system clock / (2 × (SCLK + 1))`. The reference models external
@@ -239,11 +239,11 @@
 //!    lid closing empty, and closing with media as separate inputs. Invalidate
 //!    the old TOC and buffered stream on removal, stop delivery from the
 //!    old medium and make the replacement TOC available only after the new
-//!    disc is ready. Atari's CD_switch in BIOS 4.0+ waits for lid open and
+//!    disc is ready. Atari's `CD_switch` in BIOS 4.0+ waits for lid open and
 //!    close with a readable disc, rebuilds the TOC at `$2C00`, and returns
 //!    without resetting the system. Virtual Jaguar models a frontend eject
 //!    flag and reloads the system on close. That reload is outside the
-//!    hardware contract. (**official** for the wiring and CD_switch \[1]\[2],
+//!    hardware contract. (**official** for the wiring and `CD_switch` \[1]\[2],
 //!    **single-source (Virtual Jaguar)** for the reset baseline \[4]\[5],
 //!    selector divergence \[4]\[7])
 //!
@@ -264,7 +264,7 @@
 //!    the boot track through the guest, as in note 7. A normal music disc
 //!    can enter the BIOS player. (**official** for handoff and layout
 //!    \[1]\[2]\[8], **consensus** for cart-window mapping \[5]\[6],
-//!    **single-source (BigPEmu)** for material pregap data, corroborated
+//!    **single-source (`BigPEmu`)** for material pregap data, corroborated
 //!    as a media-preservation requirement in Virtual Jaguar \[5]\[14])
 //!
 //!    For Atari's development setup the development tool loads the CD
@@ -315,7 +315,7 @@
 //!
 //! 11. **Memory Track cartridge and real save routines.** The accessory
 //!     plugs into the CD pass-through port. It has 128 KiB of 8-bit flash,
-//!     with Atmel AT29C010 and AMD Am29F010 command sets. The real flash
+//!     with Atmel AT29C010 and AMD `Am29F010` command sets. The real flash
 //!     probe uses the cartridge-space lane in the upper 16-bit word of
 //!     each longword. Word writes carry command/data in the low byte of
 //!     that word. Chip offset `n` maps to `$800000 + 4n` in the legacy
@@ -378,7 +378,7 @@
 //!     an audio track to unmute. The other subcode channels and event
 //!     timing are U-2862. (**official** for the player \[15], **single-source
 //!     (Virtual Jaguar)** for the recovered subcode contract \[4]\[5],
-//!     **single-source (BigPEmu)** for end-to-end feature support \[14])
+//!     **single-source (`BigPEmu`)** for end-to-end feature support \[14])
 //!
 //! ## Known unknowns
 //!
@@ -432,7 +432,7 @@
 //! 10. Atmel, *AT29C010: 1-Megabit (128K × 8) 5-Volt Only CMOS Flash
 //!     Memory*, device operation, program timing and software commands,
 //!     <https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/1126/AT29C010.pdf>.
-//! 11. AMD, *Am29F010*, publication 16736 rev G/+2, March 1998,
+//! 11. AMD, *`Am29F010`*, publication 16736 rev G/+2, March 1998,
 //!     command definitions, write status and §Erase and Programming Performance,
 //!     <https://www.backoldgaming.com/data/medias/files/29f010/29F010.pdf>.
 //! 12. Atari Corp., *Non Volatile Memory — Bios calls*, preliminary
@@ -443,8 +443,15 @@
 //! 13. Virtual Jaguar libretro, historical physical flash model at
 //!     `4fcf9582c60f932fad3565440b039804f7a04606`,
 //!     [`src/core/memtrack.c:69–145`](https://github.com/libretro/virtualjaguar-libretro/blob/4fcf9582c60f932fad3565440b039804f7a04606/src/core/memtrack.c#L69-L145).
-//! 14. Rich Whitehouse, BigPEmu public [CD feature description](https://www.richwhitehouse.com/jaguar/)
+//! 14. Rich Whitehouse, `BigPEmu` public [CD feature description](https://www.richwhitehouse.com/jaguar/)
 //!     and [pregap FAQ](https://www.richwhitehouse.com/jaguar/index.php?content=faq).
 //!     Black-box product documentation only.
 //! 15. Atari Corp., *Jaguar CD Multimedia Player User's Guide*, VLM
 //!     and audio-player sections; public [manual index](https://wiki.retrotechcollection.com/Atari_Jaguar_Documentation).
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+mod controller;
+
+pub use controller::Butch;

@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 9);
+    assert_eq!(BEHAVIOUR_EPOCH, 10);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -183,6 +183,8 @@ fn jaguar_core_state_identity() {
         (*b"JJRY", 0x408a_cc79_17d9_7298),
         (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
         (*b"JCRT", 0xe203_d0cd_ca61_0512),
+        (*b"JBUT", 0xcdf4_8465_1ace_ed44),
+        (*b"JDRV", 0x454b_1395_c5ac_3be4),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }

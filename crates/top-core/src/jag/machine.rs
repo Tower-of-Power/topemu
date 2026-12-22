@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Jaguar grid scheduler. Each deadline runs the ADR-0035 phases once.
 
+use alloc::sync::Arc;
 use core::num::NonZeroU64;
 
 use top_bus::{
@@ -23,12 +24,12 @@ use super::{
     state::{JagScalars, Parameters},
 };
 use crate::{
-    System,
+    CdMedia, System,
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-9/tie-1";
-pub const EPOCH: u32 = 9;
+pub(super) const POLICY: &[u8] = b"jag/epoch-10/tie-1";
+pub const EPOCH: u32 = 10;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -100,6 +101,7 @@ pub struct JagMachine {
 #[derive(Debug)]
 pub enum JagBootError {
     CartridgeLength(usize),
+    CdMedia,
     State(StateError),
 }
 
@@ -107,6 +109,7 @@ impl core::fmt::Display for JagBootError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::CartridgeLength(len) => write!(f, "unsupported Jaguar cartridge size {len}"),
+            Self::CdMedia => f.write_str("unsupported Jaguar CD media set"),
             Self::State(err) => write!(f, "Jaguar state allocation: {err:?}"),
         }
     }
@@ -345,13 +348,41 @@ impl System<Jag> {
         seed: u64,
         instance: NonZeroU64,
     ) -> Result<Self, JagBootError> {
-        let params = Parameters::new(&firmware, cartridge.as_ref(), seed, TABLE.fingerprint());
+        Self::jag_power_on_with_discs(firmware, cartridge, Arc::from([]), seed, instance)
+    }
+
+    /// Start with an ordered set of admitted discs. The first disc is in the
+    /// closed tray. An empty set starts the expansion with a closed empty tray.
+    ///
+    /// # Errors
+    /// Refuses discs on the cartridge profile, invalid media geometry or
+    /// a failed state allocation.
+    pub fn jag_power_on_with_discs(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        discs: Arc<[CdMedia]>,
+        seed: u64,
+        instance: NonZeroU64,
+    ) -> Result<Self, JagBootError> {
+        if discs.len() > usize::from(u16::MAX) - 4
+            || (firmware.expansion.is_none() && !discs.is_empty())
+            || discs.iter().any(|disc| disc.tracks().is_empty())
+        {
+            return Err(JagBootError::CdMedia);
+        }
+        let params = Parameters::new(
+            &firmware,
+            cartridge.as_ref(),
+            discs.clone(),
+            seed,
+            TABLE.fingerprint(),
+        );
         let fingerprint = params.fingerprint();
         let grid = params.grid;
         let mut synced = Synced::new(
             JagMachine {
                 params,
-                board: Board::new(firmware, cartridge),
+                board: Board::new(firmware, cartridge, discs),
                 bus: Arbiter::new(grid.system_period().get()),
                 av: AvCapture::default(),
                 cpu: M68000::power_on(cpu_config(grid), crate::md::initial_main(), 0),
@@ -430,6 +461,31 @@ impl System<Jag> {
             return false;
         }
         self.machine.sys.board.state.reset = Some(at.edge);
+        true
+    }
+
+    /// Return the lid state and any selected disc in the admitted set.
+    #[must_use]
+    pub fn jag_cd_tray(&self) -> Option<(bool, Option<u16>)> {
+        let state = &self.machine.sys.board.cd.as_ref()?.drive.state;
+        Some((state.open, state.disc))
+    }
+
+    /// Apply a lid or media change at the current exclusive cut. An open
+    /// tray may retain a selected disc for subsequent insertion.
+    pub fn jag_set_cd_tray(&mut self, open: bool, disc: Option<u16>) -> bool {
+        let at = self.cut().edge;
+        let board = &mut self.machine.sys.board;
+        let Some(cd) = &mut board.cd else {
+            return false;
+        };
+        let reset = open && !cd.drive.state.open && cd.chip.lid_reset();
+        if !cd.set_tray(open, disc, at) {
+            return false;
+        }
+        if reset && board.state.reset.is_none_or(|pending| at < pending) {
+            board.state.reset = Some(at);
+        }
         true
     }
 
