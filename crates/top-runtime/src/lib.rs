@@ -67,7 +67,10 @@ pub use pacing::vsync_interval;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
-pub use top_session::pce::{PceSession, PceViewport, pce_option_schema};
+pub use top_core::pce::PceAccessories;
+pub use top_session::pce::{
+    PceSaveDetach, PceSaveDetachReason, PceSaveStore, PceSession, PceViewport, pce_option_schema,
+};
 pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
@@ -577,6 +580,26 @@ impl Runtime {
                 .boot(std::num::NonZeroU64::MIN)
                 .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))
         })
+    }
+
+    /// Start a resolved PC Engine session with locked, shared physical save files.
+    /// Use the same directory for `HuCard` and CD launches on the same hardware.
+    ///
+    /// # Errors
+    /// Reports session construction, invalid save images and host I/O errors.
+    pub fn spawn_pce_with_saves(
+        clock: impl Clock + Send + 'static,
+        save_dir: PathBuf,
+        options: RuntimeOptions,
+        create: impl FnOnce() -> io::Result<PceSession> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_with_auxiliary(
+            clock,
+            Some(driver::SavePath::PceDirectory(save_dir)),
+            None,
+            options,
+            move |_, _| create(),
+        )
     }
 
     /// Load a trusted libretro core on the core thread and start paused.

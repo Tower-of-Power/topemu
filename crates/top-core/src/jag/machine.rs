@@ -16,8 +16,9 @@ use super::{
     av::AvCapture,
     board::Board,
     bus::{Arbiter, Port, RiscPort, deadline},
+    cart::{Cartridge, CartridgeFormat},
     device::{Device, Signals},
-    firmware::{Firmware, Image},
+    firmware::Firmware,
     ports::Pad,
     state::{JagScalars, Parameters},
 };
@@ -26,8 +27,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-7/tie-1";
-pub const EPOCH: u32 = 7;
+pub(super) const POLICY: &[u8] = b"jag/epoch-8/tie-1";
+pub const EPOCH: u32 = 8;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -328,12 +329,22 @@ impl System<Jag> {
         seed: u64,
         instance: NonZeroU64,
     ) -> Result<Self, JagBootError> {
-        if let Some(bytes) = cartridge {
-            if bytes.is_empty() || bytes.len() > 0x5f_ff00 {
-                return Err(JagBootError::CartridgeLength(bytes.len()));
-            }
-        }
-        let cartridge = cartridge.map(Image::new);
+        let cartridge = cartridge
+            .map(|bytes| Cartridge::parse(bytes, CartridgeFormat::Raw))
+            .transpose()?;
+        Self::jag_power_on_cartridge(firmware, cartridge, seed, instance)
+    }
+
+    /// Start with explicitly resolved retail cartridge media.
+    ///
+    /// # Errors
+    /// Internal state allocation failed.
+    pub fn jag_power_on_cartridge(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        seed: u64,
+        instance: NonZeroU64,
+    ) -> Result<Self, JagBootError> {
         let params = Parameters::new(&firmware, cartridge.as_ref(), seed, TABLE.fingerprint());
         let fingerprint = params.fingerprint();
         let grid = params.grid;

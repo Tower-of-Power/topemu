@@ -9,12 +9,15 @@ extern crate alloc;
 
 mod absolute;
 mod activision;
+mod bankset;
 mod flat;
 mod ram;
+mod souper;
 mod supergame;
 
 use alloc::boxed::Box;
 
+pub use bankset::BankSet;
 pub use ram::RamDecode;
 
 const BANK: usize = 0x4000;
@@ -26,13 +29,13 @@ pub enum BusMaster {
     Maria,
 }
 
-/// ROM selected in SuperGame's low window when RAM or an external device
-/// does not claim it.
+/// SuperGame low-window wiring relevant to the ROM and RAM latches.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LowRom {
     Unclaimed,
     Extra,
     Penultimate,
+    LatchSelectedRam,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,14 +44,22 @@ pub enum Scheme {
     SuperGame(LowRom),
     Absolute,
     Activision,
+    BankSet(BankSet),
+    Souper,
 }
 
-/// Passive ROM and its bank latch. RAM and external device priority are
+/// Saved mapper latches in wire order: ROM bank, EXRAM/X2 page, Souper
+/// character A and B, Souper mode, and Souper EXRAM pages A and B.
+pub type Latches = [u8; 7];
+
+/// Passive ROM and its mapper latches. RAM storage and external device priority are
 /// supplied by the slot.
 pub struct Rom {
     bytes: Box<[u8]>,
     scheme: Scheme,
     bank: u8,
+    ram_page: u8,
+    souper: souper::Registers,
 }
 
 impl Rom {
@@ -61,11 +72,15 @@ impl Rom {
             Scheme::SuperGame(low) => supergame::valid_len(low, bytes.len()),
             Scheme::Absolute => bytes.len() == 0x1_0000,
             Scheme::Activision => bytes.len() == 0x2_0000,
+            Scheme::BankSet(map) => bankset::valid_len(map, bytes.len()),
+            Scheme::Souper => bytes.len() == souper::BANKS * BANK,
         };
         valid.then(|| Self {
             bytes: Box::from(bytes),
             scheme,
             bank: 0,
+            ram_page: 0,
+            souper: souper::Registers::default(),
         })
     }
 
@@ -73,7 +88,7 @@ impl Rom {
     #[must_use]
     pub const fn selected_bank(&self) -> Option<u8> {
         match self.scheme {
-            Scheme::Flat => None,
+            Scheme::Flat | Scheme::BankSet(BankSet::Linear) => None,
             _ => Some(self.bank),
         }
     }
@@ -86,6 +101,8 @@ impl Rom {
             Scheme::SuperGame(low) => supergame::offset(master, address, self.bank, low, len),
             Scheme::Absolute => absolute::offset(master, address, self.bank),
             Scheme::Activision => activision::offset(master, address, self.bank),
+            Scheme::BankSet(map) => bankset::offset(map, master, address, self.bank, len),
+            Scheme::Souper => self.souper.rom_offset(master, address, self.bank),
         }
     }
 
@@ -97,40 +114,112 @@ impl Rom {
     /// Apply a granted SALLY write.
     pub fn write(&mut self, address: u16, data: u8) {
         let bank = match self.scheme {
-            Scheme::Flat => None,
+            Scheme::Flat | Scheme::BankSet(BankSet::Linear) => None,
             Scheme::SuperGame(low) => supergame::select(address, data, low, self.bytes.len()),
             Scheme::Absolute => absolute::select(address, data),
             Scheme::Activision => activision::select(address),
+            Scheme::BankSet(BankSet::SuperGame(low)) => {
+                supergame::select(address, data, low, self.bytes.len() / 2)
+            }
+            Scheme::Souper => {
+                self.souper.write(address, data);
+                (address == 0x8000).then_some(data & 0x1f)
+            }
         };
         if let Some(bank) = bank {
             self.bank = bank;
+            if has_ram_latch(self.scheme) {
+                self.ram_page = data >> 5 & 1;
+            }
         }
     }
 
-    /// Validate a saved bank before restoring it.
+    /// Cartridge RAM selected by a read from either master.
     #[must_use]
-    pub fn valid_bank(&self, bank: u8) -> bool {
-        valid_bank(self.scheme, self.bytes.len(), bank)
+    pub fn ram_read_offset(
+        &self,
+        decode: RamDecode,
+        master: BusMaster,
+        address: u16,
+    ) -> Option<usize> {
+        match decode {
+            RamDecode::MasterSelected => bankset::ram_read_offset(master, address),
+            RamDecode::LatchSelected => RamDecode::Full
+                .offset(address)
+                .map(|offset| usize::from(self.ram_page) * BANK + offset),
+            RamDecode::SouperPaged => self.souper.ram_offset(master, address),
+            _ => decode.offset(address),
+        }
     }
 
-    /// Restore a latch from a validated continuation.
+    /// Cartridge RAM selected by a granted SALLY write.
     #[must_use]
-    pub fn restore_bank(&mut self, bank: u8) -> bool {
-        if !self.valid_bank(bank) {
+    pub fn ram_write_offset(&self, decode: RamDecode, address: u16) -> Option<usize> {
+        if decode == RamDecode::MasterSelected {
+            bankset::ram_write_offset(address)
+        } else {
+            self.ram_read_offset(decode, BusMaster::Sally, address)
+        }
+    }
+
+    #[must_use]
+    pub const fn latches(&self) -> Latches {
+        let [a, b] = self.souper.characters;
+        let [page_a, page_b] = self.souper.pages;
+        [
+            self.bank,
+            self.ram_page,
+            a,
+            b,
+            self.souper.mode,
+            page_a,
+            page_b,
+        ]
+    }
+
+    /// Restore mapper state after checking all latches against the fitted board.
+    #[must_use]
+    pub fn restore_latches(&mut self, latches: Latches) -> bool {
+        if !valid_latches(self.scheme, self.bytes.len(), latches) {
             return false;
         }
+        let [bank, ram_page, a, b, mode, page_a, page_b] = latches;
         self.bank = bank;
+        self.ram_page = ram_page;
+        self.souper = souper::Registers {
+            characters: [a, b],
+            mode,
+            pages: [page_a, page_b],
+        };
         true
     }
 }
 
-/// Check the latch against immutable mapper geometry.
+const fn has_ram_latch(scheme: Scheme) -> bool {
+    matches!(
+        scheme,
+        Scheme::SuperGame(LowRom::LatchSelectedRam)
+            | Scheme::BankSet(BankSet::SuperGame(LowRom::LatchSelectedRam))
+    )
+}
+
+/// Check the latches against immutable mapper geometry.
 #[must_use]
-pub const fn valid_bank(scheme: Scheme, len: usize, bank: u8) -> bool {
-    match scheme {
-        Scheme::Flat => bank == 0,
-        Scheme::SuperGame(_) => (bank as usize) < len / BANK,
+pub fn valid_latches(scheme: Scheme, len: usize, latches: Latches) -> bool {
+    let [bank, ram_page, a, b, mode, page_a, page_b] = latches;
+    let valid_bank = match scheme {
+        Scheme::Flat | Scheme::BankSet(BankSet::Linear) => bank == 0,
+        Scheme::SuperGame(_) => usize::from(bank) < len / BANK,
+        Scheme::BankSet(BankSet::SuperGame(_)) => usize::from(bank) < len / 2 / BANK,
         Scheme::Absolute => bank < 2,
         Scheme::Activision => bank < 8,
-    }
+        Scheme::Souper => usize::from(bank) < souper::BANKS,
+    };
+    valid_bank
+        && (ram_page == 0 || (has_ram_latch(scheme) && ram_page == 1))
+        && if scheme == Scheme::Souper {
+            page_a < 8 && page_b < 8
+        } else {
+            [a, b, mode, page_a, page_b] == [0; 5]
+        }
 }

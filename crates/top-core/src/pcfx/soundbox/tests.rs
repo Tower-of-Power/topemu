@@ -398,3 +398,42 @@ fn invalid_states_are_rejected() {
     };
     assert_eq!(mixer.validate(), Err(StateError::InvalidScalar));
 }
+
+/// Behaviour 5: one unity DDA voice, one ADPCM channel and the CD-DA line.
+#[test]
+fn psg_adpcm_and_line_add_without_clipping_and_mute_apart() {
+    let mut voice = super::psg();
+    for (register, data) in [(0, 0), (1, 0xFF), (5, 0xFF), (4, 0xDF), (6, 0x1F)] {
+        voice.write(register, data);
+    }
+    // trunc(31 * 255 * 128 * 8 * 681 / (6 * 1000 * 255))
+    let level = psg_level(&voice, AudioMix::ALL.psg);
+    assert_eq!(level, [3602; 2]);
+    assert_eq!(psg_level(&voice, 0), [0; 2]);
+
+    let mut chip = SoundBox::new();
+    for port in [0x122, 0x124, 0x12A, 0x12C] {
+        chip.write(port, 0x3F);
+    }
+    let mut stream = Stream::new(0x7777);
+    stream.looped = true;
+    for _ in 0..64 {
+        stream.tick(&mut chip, 0);
+    }
+    chip.set_line([12_000, -4_616]);
+    let adpcm = chip.view().channels[0].level.map(i32::from);
+    assert!(adpcm[0] > 0);
+    let line = [1_536_000, -590_848];
+    assert_eq!(
+        chip.levels(level),
+        core::array::from_fn(|side| (3602 + adpcm[side]) * 256 + line[side])
+    );
+    let mix = AudioMix {
+        adpcm: 0,
+        ..AudioMix::ALL
+    };
+    assert_eq!(
+        chip.levels_masked(level, mix),
+        core::array::from_fn(|side| 3602 * 256 + line[side])
+    );
+}
