@@ -48,9 +48,13 @@ A `top-machine-<family>` crate declares `layer = "machine"` under
 and any hardware dependencies beyond the default foundation. Machines may
 name chip and family crates, `top-audio` and `top-sio`.
 
-Consumers migrating to the assembly facade use the Cargo dependency alias
-below. The key preserves Rust imports such as `top_core::System` and feature
-references such as `top-core/identify`.
+Every crate above the machine layer (session, runtime, UI, app, content,
+front-ends and tools) depends on the assembly facade `top-systems`, never on
+`top-core` directly. Use the Cargo dependency alias below, also for
+dev-dependencies. The key preserves Rust imports such as `top_core::System` and
+feature references such as `top-core/identify`. A new `top-core` feature that a
+consumer enables needs a forwarding line in `crates/top-systems/Cargo.toml`.
+`tools/arch_lint.py` rejects a direct `top-core` edge.
 
 ```toml
 top-core = { package = "top-systems", path = "../top-systems" }

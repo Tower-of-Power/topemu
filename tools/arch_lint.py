@@ -26,6 +26,7 @@ Crate rules (the effective core layer and workspace edges are derived per run):
     library root may consist entirely of module docs until implementation.
   * The facade may depend on the foundation, top-core and declared
     machines. Crates at or below top-core cannot name the facade or machines.
+    Crates above the machine layer name the facade, never top-core itself.
   * The pure frontend crates use no_std, deny float arithmetic, and may
     not resolve a std feature or an unapproved non-workspace dependency.
     The check covers what links into them: it stops at a proc-macro and
@@ -196,16 +197,16 @@ TEST_ONLY_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Dev-only test edges of the composition crate (sound-rig conformance,
     # synth/music render fixtures); none of them ship in the core layer.
     "top-core": {"top-sound-rig", "top-mmi-synth", "top-music"},
-    "top-ui": {"top-core", "top-session", "top-test-pattern"},
+    "top-ui": {"top-systems", "top-session", "top-test-pattern"},
     "top-gfx-sdl": {"top-ui"},
     "top-libretro": {"top-test-pattern"},
-    "top-libretro-host": {"top-content", "top-core", "top-session"},
+    "top-libretro-host": {"top-content", "top-systems", "top-session"},
     "top-gfx-gl": {"top-ui"},
-    "top-app": {"top-core", "top-mmi-synth"},
+    "top-app": {"top-systems", "top-mmi-synth"},
     # top-cart/top-io/top-music are dev-dependencies of the runtime (tests
-    # and fixtures); top-content/top-core ship and are allowed edges below.
+    # and fixtures); top-content/top-systems ship and are allowed edges below.
     "top-runtime": {"top-cart", "top-io", "top-music", "top-test-pattern", "top-mmi-synth"},
-    "top-platform-sdl": {"top-host-api", "top-test-pattern", "top-core", "top-session",
+    "top-platform-sdl": {"top-host-api", "top-test-pattern", "top-systems", "top-session",
                          "top-sound-rig"},
 }
 
@@ -246,30 +247,30 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Host-side table generator (ADR-0004 section 5.2): in the workspace
     # under tools/tablegen, outside CORE_LAYER, no top-* dependencies.
     "tablegen": set(),
-    "md-bench": {"top-core", "top-host-api", "top-probe", "top-session", "top-state",
+    "md-bench": {"top-systems", "top-host-api", "top-probe", "top-session", "top-state",
                  "top-runtime", "top-gfx"},
     "join-bench": set(),
     # Host bench tool: loads media through top-content like the desktop does.
-    "top-bench": {"top-core", "top-runtime", "top-session", "top-host-api", "top-content"},
+    "top-bench": {"top-systems", "top-runtime", "top-session", "top-host-api", "top-content"},
     # Shared audio options and firmware lookup. The Atari 2600 runner drives
     # the session through the host API and decodes cheat codes.
     "top-run": {
         "top-cheats",
         "top-content",
-        "top-core",
+        "top-systems",
         "top-host-api",
         "top-runtime",
         "top-session",
     },
     # Headless sweep tool driving cartridge systems through core/session.
-    "compat-sweep": {"top-core", "top-session", "top-cart", "top-host-api"},
+    "compat-sweep": {"top-systems", "top-session", "top-cart", "top-host-api"},
     "top-tablegen": set(),
     # Pure-logic session/media layer (ADR-0001 layer 2).
-    "top-media": FOUNDATION | {"top-core"},
+    "top-media": FOUNDATION | {"top-systems"},
     # V810 listings share the CPU decoder before the PC-FX board exists.
     # CDL and symbol exports share the host API's no_std address types.
-    "top-probe": FOUNDATION | {"top-core", "top-v810", "top-host-api"},
-    "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api", "top-enhance"},
+    "top-probe": FOUNDATION | {"top-systems", "top-v810", "top-host-api"},
+    "top-session": FOUNDATION | {"top-systems", "top-media", "top-probe", "top-host-api", "top-enhance"},
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},
     "top-rcheevos": set(),
@@ -282,7 +283,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # The disc importer produces the core's normalized media types
     # (ADR-0016: a typed media interface carries the normalized frame to
     # the board; the core never depends on top-content).
-    "top-content": {"top-cart", "top-core", "top-music"},
+    "top-content": {"top-cart", "top-systems", "top-music"},
     "top-mmi-synth": set(),
     # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
@@ -295,7 +296,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # top-runtime owns the worker and the run driver above the session).
     "top-runtime": FOUNDATION | {
         "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
-        "top-sound-rig", "top-content", "top-core", "top-libretro-host",
+        "top-sound-rig", "top-content", "top-systems", "top-libretro-host",
     },
     # Debugger panels (ADR-0013/0014) read probe listings/symbols; the
     # Music mode module edits the top-music model (ADR-0018 D1).
@@ -304,18 +305,18 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # only top-ui and top-app may name it.
     "top-i18n": set(),
     "top-ffi": FOUNDATION | {
-        "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
         "top-runtime",
     },
     # Front-ends sit on the session layer, never on top-runtime.
     "top-libretro": FOUNDATION | {
-        "top-cart", "top-host-api", "top-libretro-abi", "top-core", "top-media", "top-probe", "top-session", "top-enhance", "top-gfx",
+        "top-cart", "top-host-api", "top-libretro-abi", "top-systems", "top-media", "top-probe", "top-session", "top-enhance", "top-gfx",
     },
     "top-cli": FOUNDATION | {
-        "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
     },
     "top-mcp": FOUNDATION | {
-        "top-host-api", "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-host-api", "top-systems", "top-media", "top-probe", "top-session", "top-enhance",
     },
 }
 
