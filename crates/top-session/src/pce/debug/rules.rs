@@ -30,7 +30,7 @@ use top_probe::{
 
 use super::super::video_debug::RasterCapture;
 use super::timing::Timing;
-use crate::debug::pce_code::PceCode;
+use crate::debug::{pce_code::PceCode, pce_events::EventCapture};
 
 pub(super) struct RuleEntry {
     pub rule: Rule,
@@ -381,6 +381,8 @@ pub(super) struct Watch {
     pub code: Option<Box<PceCode>>,
     /// The raster log while it records (#597).
     pub raster: RasterCapture,
+    /// The line × dot event capture (#603).
+    pub events: EventCapture,
     pub capture_only: bool,
     pub hits: VecDeque<RuleHit>,
     transitions: Vec<Transition>,
@@ -505,6 +507,7 @@ impl Watch {
         self.step = None;
         self.capture_gap();
         self.raster.clear();
+        self.events.clear();
         self.reported.clear();
         if let Some(console) = &mut self.console {
             console.clear();
@@ -573,6 +576,7 @@ impl Observer for Watch {
         self.timing.as_ref().is_some_and(|timing| timing.recording)
             || self.code.as_ref().is_some_and(|code| code.active())
             || self.raster.recording()
+            || self.events.recording()
     }
 
     fn wants_pce_detail(&self, detail: PceCaptureDetail) -> bool {
@@ -581,6 +585,7 @@ impl Observer for Watch {
             PceCaptureDetail::Timing => timing,
             PceCaptureDetail::Instruction => {
                 timing
+                    || self.events.recording()
                     || self
                         .code
                         .as_ref()
@@ -594,6 +599,7 @@ impl Observer for Watch {
 
     fn pce_capture(&mut self, _: u8, observation: PceObservation) {
         self.raster.observe(observation);
+        self.events.observe(observation);
         if let Some(code) = &mut self.code
             && code.active()
         {

@@ -472,6 +472,7 @@ impl GbaLinkMachine {
                 combine(input[i], combine(round[i], scheduled[i])),
                 cart_irqs[i],
                 &mut None,
+                None,
             ));
             if seat.board.fields != field {
                 out.field(seat_id(i), GbaCut::new(edge), seat.board.fields);

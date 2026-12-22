@@ -207,6 +207,26 @@ impl Raster {
         true
     }
 
+    /// A programmed video register from VMODE to BG by MMIO offset, including
+    /// the ones the CPU cannot read back. For read-only observation.
+    #[must_use]
+    pub fn register(&self, offset: u16) -> Option<u16> {
+        (matches!(offset, VMODE..=0x58) && offset != 0x56 && offset & 1 == 0)
+            .then(|| self.reg(offset))
+    }
+
+    /// One physical line buffer.
+    #[must_use]
+    pub fn line_buffer(&self, bank: Bank) -> &[u16] {
+        &self.buffers[bank as usize]
+    }
+
+    /// The bank video is scanning out.
+    #[must_use]
+    pub fn scan_bank(&self) -> Bank {
+        if self.scan_b { Bank::B } else { Bank::A }
+    }
+
     #[must_use]
     pub fn clut(&self, index: u8) -> u16 {
         self.clut[usize::from(index)]

@@ -136,11 +136,26 @@ impl CoreSession for GbaSession {
             let strength = self.rumble_strength(start, on_before);
             self.set_rumble_level(strength);
         }
+        let monitor = complete
+            && ctl.phase == ExecutionPhase::Retained
+            && self.debugger.as_mut().is_some_and(|mux| {
+                if !mux.monitor.active() {
+                    return false;
+                }
+                self.capture.monitor_pcm.clone_from(&self.capture.pcm);
+                mux.monitor
+                    .overlay(self.capture.first_pcm, &mut self.capture.monitor_pcm);
+                true
+            });
         if !failed && ctl.audio && complete && !self.capture.pcm.is_empty() {
             out.audio.push(PcmBatch {
                 first: self.capture.first_pcm,
                 rate: PCM_RATE,
-                frames: &self.capture.pcm,
+                frames: if monitor {
+                    &self.capture.monitor_pcm
+                } else {
+                    &self.capture.pcm
+                },
             });
         }
         let predicted = complete

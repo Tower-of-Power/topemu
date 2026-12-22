@@ -8,6 +8,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use top_content::{Source, firmware::Slot};
@@ -21,6 +22,7 @@ use top_runtime::{
         GbaLaunchParams,
     },
 };
+use top_session::gba_symbols::GbaSymbols;
 use top_ui::settings::DataFolder;
 
 use super::{BoardStatus, Launch, Refusal, Staged, system_status};
@@ -36,6 +38,8 @@ pub(crate) struct GbaStart {
     save_path: Option<PathBuf>,
     rtc_path: Option<PathBuf>,
     sensors: GbaSensors,
+    pub(super) symbols: Arc<GbaSymbols>,
+    pub(super) symbol_diagnostics: Vec<String>,
 }
 
 impl GbaStart {
@@ -68,12 +72,19 @@ impl GbaStart {
             }
         }
         let params = self.params.clone();
+        let symbols = self.symbols.clone();
         Runtime::spawn_gba(
             clock,
             self.save_path.clone(),
             self.rtc_path.clone(),
             options,
-            move |save, rtc| GbaDesktop::open(params, bytes, save, rtc),
+            move |save, rtc| {
+                let mut desktop = GbaDesktop::open(params, bytes, save, rtc)?;
+                desktop
+                    .session_mut()
+                    .set_symbols(Arc::unwrap_or_clone(symbols));
+                Ok(desktop)
+            },
         )
     }
 }
@@ -180,6 +191,24 @@ fn slot_paths(states_dir: &Path, key: &str) -> [PathBuf; 10] {
     std::array::from_fn(|i| states_dir.join(format!("gba-{key}.slot{}.state", i + 1)))
 }
 
+fn symbol_sidecars(image: &Path) -> (GbaSymbols, Vec<String>) {
+    let Some(name) = image.file_name().and_then(std::ffi::OsStr::to_str) else {
+        return (GbaSymbols::default(), Vec::new());
+    };
+    GbaSymbols::load(
+        name,
+        |name, limit| {
+            let path = image.with_file_name(name);
+            match super::read_sidecar(&path, limit) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.to_string()),
+            }
+        },
+        super::source::reader(image),
+    )
+}
+
 /// Stage a GBA cartridge before touching any running game.
 pub(super) fn stage(
     config: &Config,
@@ -236,11 +265,18 @@ pub(super) fn stage(
     };
     let board = build_board_status(resolution, &cartridge, params.bios.is_open());
     let save_enabled = save_path.is_some();
+    let (symbols, symbol_diagnostics) = if source.member.is_none() {
+        symbol_sidecars(&source.path)
+    } else {
+        (GbaSymbols::default(), Vec::new())
+    };
     let start = GbaStart {
         params,
         save_path,
         rtc_path,
         sensors: cartridge.profile.sensors,
+        symbols: Arc::new(symbols),
+        symbol_diagnostics,
     };
 
     Ok(Staged {
@@ -340,6 +376,8 @@ pub(crate) fn headless(
         save_path,
         rtc_path,
         sensors: cartridge.profile.sensors,
+        symbols: Arc::default(),
+        symbol_diagnostics: Vec::new(),
     }
     .spawn(
         top_runtime::MonotonicClock::default(),
@@ -401,6 +439,30 @@ mod tests {
                 .ends_with("-s0-sram32k.sav")
         );
         assert!(staged.files.slots[0].ends_with("gba-key.slot1.state"));
+    }
+
+    #[test]
+    fn loose_cartridge_stages_sidecar_names_and_import_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("cart.elf"), b"broken file").unwrap();
+        fs::write(
+            dir.path().join("cart.gba.sym"),
+            b"08000100 g 00000008 synthetic_label\n",
+        )
+        .unwrap();
+        let mut config = Config::default();
+        config.options.insert(GBA_RTC_KEY.into(), "fixed".into());
+        let Ok(staged) = staged(&config, dir.path()) else {
+            panic!("symbol diagnostics must not refuse launch");
+        };
+        let (symbols, diagnostics) = staged.gba_symbols().unwrap();
+        assert_eq!(symbols.lookup("synthetic_label"), Some(0x0800_0100));
+        assert_eq!(
+            symbols.entries().next(),
+            Some(("synthetic_label", 0x0800_0100, "cart.gba.sym")),
+        );
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].starts_with("cart.elf:"));
     }
 
     #[test]

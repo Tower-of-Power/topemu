@@ -700,6 +700,7 @@ struct Running {
     palette_capture: bool,
     a5200_video_capture: bool,
     a7800_display_list_capture: bool,
+    a7800_cpu_bus_capture: bool,
     a7800_memory_capture: bool,
     a7800_dma_budget_capture: bool,
     a7800_guest_capture: bool,

@@ -35,6 +35,7 @@ impl ReturnSite {
 }
 
 struct Frame {
+    target: u32,
     site: ReturnSite,
     swi: Option<u64>,
     entered: bool,
@@ -74,6 +75,13 @@ impl Flow {
         self.frames.last().map(|frame| frame.site)
     }
 
+    pub fn entries(&self) -> impl Iterator<Item = u32> + '_ {
+        self.frames
+            .iter()
+            .filter(|frame| frame.entered)
+            .map(|frame| frame.target)
+    }
+
     pub fn history(&self) -> CallHistory {
         CallHistory {
             events: self.transfers.iter().copied().collect(),
@@ -95,7 +103,7 @@ impl Flow {
                 target,
                 return_pc,
             } => {
-                self.enter(caller, return_pc, None, false);
+                self.enter(caller, target, return_pc, None, false);
                 let caller = level(caller);
                 self.transfer(
                     at,
@@ -130,7 +138,7 @@ impl Flow {
                     ));
                     id
                 });
-                self.enter(caller, return_pc, id, true);
+                self.enter(caller, vector, return_pc, id, true);
                 let caller = level(caller);
                 let (flow, interrupt_frame) = if vector == 0x18 {
                     (StackFlow::Interrupt, Some((return_pc, caller)))
@@ -151,12 +159,20 @@ impl Flow {
         }
     }
 
-    fn enter(&mut self, caller: ArmDebugContext, return_pc: u32, swi: Option<u64>, entered: bool) {
+    fn enter(
+        &mut self,
+        caller: ArmDebugContext,
+        target: u32,
+        return_pc: u32,
+        swi: Option<u64>,
+        entered: bool,
+    ) {
         if self.frames.len() == HISTORY_LEN {
             self.frames.remove(0);
             self.incomplete = true;
         }
         self.frames.push(Frame {
+            target,
             site: ReturnSite::from_caller(caller, return_pc),
             swi,
             entered,

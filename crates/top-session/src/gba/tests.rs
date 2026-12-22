@@ -531,6 +531,162 @@ fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
 }
 
 #[test]
+fn workspace_captures_hblank_and_admits_palette_edits_at_the_stopped_cut() {
+    use top_host_api::{GbaGraphicsRequest, GbaRasterEventKind, Probe, WorkspaceCommand};
+
+    let mut session = launch(1);
+    WorkspaceCommand::GbaEvents(true)
+        .apply(&mut session)
+        .unwrap();
+    assert_eq!(run(&mut session, true).0, RunOutcome::FrameDone);
+    let view = session.gba_events_view().unwrap();
+    assert!(
+        view.fields
+            .iter()
+            .flat_map(|field| &field.events)
+            .any(|event| {
+                event.line == 0 && event.cycle == 1007 && event.kind == GbaRasterEventKind::HBlank
+            })
+    );
+    assert!(
+        WorkspaceCommand::GbaEditPalette {
+            index: 512,
+            value: 0
+        }
+        .apply(&mut session)
+        .is_err()
+    );
+    session.pause().unwrap();
+    WorkspaceCommand::GbaEditPalette {
+        index: 257,
+        value: 0x83e0,
+    }
+    .apply(&mut session)
+    .unwrap();
+    let patch = |session: &GbaSession| {
+        session
+            .gba_graphics_view(GbaGraphicsRequest::Palettes)
+            .unwrap()
+            .image
+            .unwrap()
+            .colors[257]
+    };
+    assert_eq!(patch(&session), Some(0));
+    assert_eq!(run(&mut session, true).0, RunOutcome::FrameDone);
+    assert_eq!(patch(&session), Some(0x83e0));
+    WorkspaceCommand::ClearGbaEvents
+        .apply(&mut session)
+        .unwrap();
+    assert!(session.gba_events_view().unwrap().fields.is_empty());
+}
+
+#[test]
+fn workspace_video_edits_validate_alignment_and_use_the_effect_edge() {
+    use top_host_api::{DebugError, GbaVideoRegion, Probe, WorkspaceCommand};
+
+    let mut session = launch(1);
+    let command = |region, offset| WorkspaceCommand::GbaEditVideo {
+        region,
+        offset,
+        value: 0x1234,
+    };
+    assert_eq!(
+        command(GbaVideoRegion::Oam, 0x400).apply(&mut session),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        command(GbaVideoRegion::Vram, 1).apply(&mut session),
+        Err(DebugError::InvalidTarget)
+    );
+    session.pause().unwrap();
+    let cut = session.cut();
+    command(GbaVideoRegion::Vram, 0x17ffe)
+        .apply(&mut session)
+        .unwrap();
+    assert_eq!(session.debug_peek(cut, 0x0601_7ffe, Size::Word).unwrap(), 0);
+    run(&mut session, true);
+    assert_eq!(
+        session
+            .debug_peek(session.cut(), 0x0601_7ffe, Size::Word)
+            .unwrap(),
+        0x1234
+    );
+}
+
+#[test]
+fn gba_workspace_retains_arm_trace_writer_search_and_console() {
+    use top_host_api::{
+        GBA_ARM, GBA_ARM_BUS, LastWriter, MemorySearchEndian, MemorySearchFormat,
+        MemorySearchInitial, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth, Probe,
+        WriterOrigin,
+    };
+
+    let mut session = debugger_fixture(&[
+        0xe3a0_0402, // mov r0, #0x02000000
+        0xe3a0_1041, // mov r1, #'A'
+        0xe5c0_1004, // strb r1, [r0, #4]
+        0xeaff_fffe, // b .
+    ]);
+    session
+        .set_trace_logging(session.default_trace_config())
+        .unwrap();
+    session.set_last_writer_tracking(true).unwrap();
+    session.set_profiler(true).unwrap();
+    session.set_guest_console(Some(0x0200_0004)).unwrap();
+    session.advance_debugger().unwrap();
+
+    let trace = session.trace_log().unwrap();
+    assert_eq!(trace.entries[2].instruction_bytes(), &[4, 0x10, 0xc0, 0xe5]);
+    assert!(
+        matches!(session.last_writer(GBA_ARM_BUS, 0x0200_0004).unwrap(),
+        LastWriter::Covered { write, .. } if write.value == 0x41
+            && matches!(write.origin, WriterOrigin::Instruction { .. }))
+    );
+    assert_eq!(
+        session
+            .evaluate_console(GBA_ARM, "eval peek8(arm, r0 + 4)")
+            .unwrap(),
+        0x41
+    );
+    assert_eq!(&*session.kdebug_console().unwrap().lines[0].text, "A");
+
+    let (space, _) = session
+        .last_writer_storage(GBA_ARM_BUS, 0x0200_0004)
+        .unwrap();
+    let result = session
+        .memory_search_start(MemorySearchRequest {
+            space,
+            address: 0,
+            len: 8,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Little,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Exact(0x41),
+        })
+        .unwrap();
+    assert_eq!(result.total, 1);
+    assert_eq!(session.memory_search_page(0, 1).unwrap().rows[0].address, 4);
+    let freeze = session
+        .freeze_memory_search_result(&result.revision, 4)
+        .unwrap();
+    assert_eq!(session.freezes()[0].bytes, [0x41]);
+    session.remove_freeze(freeze).unwrap();
+
+    assert!(
+        session
+            .profiler_view()
+            .unwrap()
+            .cpu(GBA_ARM)
+            .unwrap()
+            .total
+            .ticks
+            > 0
+    );
+}
+
+#[test]
 fn sensor_events_reach_a_rumble_board_and_report_a_level() {
     let (boot, bytes) =
         resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();

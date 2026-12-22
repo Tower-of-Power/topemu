@@ -13,6 +13,8 @@ pub enum WorkspaceCommand {
     ClearRaster,
     PceRaster(bool),
     ClearPceRaster,
+    PceEvents(bool),
+    ClearPceEvents,
     NeoBus(bool),
     JagLoad(bool),
     StopJagCapture,
@@ -25,6 +27,8 @@ pub enum WorkspaceCommand {
     ClearPcfxEvents,
     SnesEvents(bool),
     ClearSnesEvents,
+    JagVideo(bool),
+    ClearJagVideo,
     A2600Events(bool),
     ClearA2600Events,
     A5200Faults(bool),
@@ -63,6 +67,10 @@ pub enum WorkspaceCommand {
     A7800Capture(super::A7800Page, bool),
     /// Host-only YM2610 presentation mute/solo selection (T-NEO-DBG5).
     Ym2610Mix(super::Ym2610MixControl),
+    /// GTIA debug render options.
+    GtiaRender(super::GtiaRenderOptions),
+    /// Change the POKEY host playback mix.
+    PokeyMix(super::PokeyMix),
     /// Change the Game Boy presentation mix.
     GbApuMix(super::GbApuMix),
     /// Enable or disable the Game Boy oscilloscope.
@@ -103,6 +111,21 @@ pub enum WorkspaceCommand {
     /// Pocket BIOS system-call log.
     GbaSwi(bool),
     ClearGbaSwi,
+    GbaEvents(bool),
+    ClearGbaEvents,
+    GbaEditPalette {
+        index: u16,
+        value: u16,
+    },
+    GbaEditVideo {
+        region: super::GbaVideoRegion,
+        offset: u32,
+        value: u16,
+    },
+    GbaAudioMix {
+        muted: u8,
+        solo: u8,
+    },
     GbaExceptionStops {
         irq: bool,
         exception: bool,
@@ -150,6 +173,8 @@ impl WorkspaceCommand {
                 | Self::Refine(_)
                 | Self::NeoSystemDebugDips(_)
                 | Self::SnesPpuEditCgram { .. }
+                | Self::GbaEditPalette { .. }
+                | Self::GbaEditVideo { .. }
         )
     }
 
@@ -188,6 +213,15 @@ impl WorkspaceCommand {
             Self::NgpIterations(on) => probe.set_ngp_iterations(on),
             Self::GbaSwi(on) => probe.set_gba_swi_tracking(on),
             Self::ClearGbaSwi => probe.clear_gba_swi_log(),
+            Self::GbaEvents(on) => probe.set_gba_events(on),
+            Self::ClearGbaEvents => probe.clear_gba_events(),
+            Self::GbaEditPalette { index, value } => probe.gba_edit_palette(index, value),
+            Self::GbaEditVideo {
+                region,
+                offset,
+                value,
+            } => probe.gba_edit_video(region, offset, value),
+            Self::GbaAudioMix { muted, solo } => probe.set_gba_audio_mix(muted, solo),
             Self::GbaExceptionStops { irq, exception } => {
                 probe.set_gba_exception_stops(irq, exception)
             }
@@ -197,6 +231,8 @@ impl WorkspaceCommand {
             Self::ClearRaster => probe.clear_vdp_raster_history(),
             Self::PceRaster(on) => probe.set_pce_raster_tracking(on),
             Self::ClearPceRaster => probe.clear_pce_raster_history(),
+            Self::PceEvents(on) => probe.set_pce_events(on),
+            Self::ClearPceEvents => probe.clear_pce_events(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::JagLoad(on) => probe.set_jag_load(on),
             Self::StopJagCapture => {
@@ -212,6 +248,8 @@ impl WorkspaceCommand {
             Self::ClearPcfxEvents => probe.clear_pcfx_events(),
             Self::SnesEvents(on) => probe.set_snes_events(on),
             Self::ClearSnesEvents => probe.clear_snes_events(),
+            Self::JagVideo(on) => probe.set_jag_video(on),
+            Self::ClearJagVideo => probe.clear_jag_video(),
             Self::A2600Events(on) => probe.set_a2600_events(on),
             Self::ClearA2600Events => probe.clear_a2600_events(),
             Self::GbEvents(on) => probe.set_gb_events(on),
@@ -251,6 +289,8 @@ impl WorkspaceCommand {
             Self::A7800OpenDebugger => probe.open_a7800_debugger(),
             Self::A7800Capture(page, enabled) => probe.set_a7800_capture(page, enabled),
             Self::Ym2610Mix(mix) => probe.set_ym2610_mix(mix),
+            Self::GtiaRender(options) => probe.set_gtia_render(options),
+            Self::PokeyMix(mix) => probe.set_pokey_mix(mix),
             Self::GbApuMix(mix) => probe.set_gb_apu_mix(mix),
             Self::GbApuScope(enabled) => probe.set_gb_apu_scope(enabled),
             Self::LynxAudioPanel(enabled) => probe.set_lynx_audio_panel(enabled),

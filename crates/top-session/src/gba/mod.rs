@@ -148,6 +148,9 @@ pub struct GbaSession {
     levels: Vec<Level>,
     stats: GbaFieldEvidence,
     debugger: Option<GbaDebugMux>,
+    freezes: alloc::vec::Vec<top_host_api::FreezeEntry>,
+    next_freeze: u64,
+    symbols: alloc::sync::Arc<top_probe::symbols::gba::GbaSymbols>,
     debug_state: Option<top_core::gba::GbaRunState>,
     recording: Option<GbaMovie>,
     replay: Option<movie::Playback>,
@@ -229,6 +232,9 @@ impl GbaSession {
             levels: Vec::new(),
             stats: GbaFieldEvidence::default(),
             debugger: None,
+            freezes: alloc::vec::Vec::new(),
+            next_freeze: 0,
+            symbols: alloc::sync::Arc::default(),
             debug_state: None,
             recording: None,
             replay: None,
@@ -507,6 +513,7 @@ struct Capture {
     arena: GbaVideoArena,
     prefix: Option<av::FieldPrefix>,
     pcm: Vec<[i16; 2]>,
+    monitor_pcm: Vec<[i16; 2]>,
     first_pcm: u64,
 }
 

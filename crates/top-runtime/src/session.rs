@@ -1135,6 +1135,10 @@ impl RuntimeRewind for top_session::A2600Session {
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }
@@ -1176,7 +1180,10 @@ impl RuntimeSession for top_session::A7800Session {
         top_session::A7800Session::set_integrity_mode(self, enabled)
     }
     fn debugger_status(&mut self) -> (bool, bool) {
-        (self.active_integrity_claim().is_some(), false)
+        (
+            self.active_integrity_claim().is_some(),
+            self.outside_writes() != 0,
+        )
     }
     fn a7800_hsc_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let (write, base) = self.hsc_write()?;
