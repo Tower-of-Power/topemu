@@ -559,7 +559,7 @@ use top_ngp::rtc;
 pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc};
 pub use top_ngp::shutdown::Shutdown;
 use top_ngp::shutdown::{Off, OffState};
-use top_state::{MachineIdentity, MemBlock, StateError, Synced, xxh64};
+use top_state::{MachineIdentity, MemBlock, StateError, Synced};
 use top_time::{DomainId, Time};
 use top_tlcs900::{Cpu, Stop};
 pub use top_tlcs900::{DebugPokeError, DebugRegister};
@@ -1139,12 +1139,7 @@ impl System<Ngp> {
             tables: TABLE.fingerprint(),
             continuations: &[
                 Cpu::continuation_digest(),
-                top_z80::ENTRIES.iter().fold(0, |seed, entry| {
-                    xxh64(
-                        xxh64(seed, &entry.id.to_le_bytes()),
-                        &entry.continuation.to_le_bytes(),
-                    )
-                }),
+                crate::md::continuation_identity()[1],
             ],
             host_event_capacity: u16::try_from(CAPACITY).map_err(|_| StateError::Layout)?,
         };
