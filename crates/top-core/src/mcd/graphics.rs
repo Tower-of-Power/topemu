@@ -413,7 +413,7 @@
 use super::{CLOCK, CdPlayView, WordRamProfile, cd, gate::Unknown};
 use crate::{Composition, Exec, Execution};
 use core::num::NonZeroU64;
-use top_bus::{CycleReq, Size};
+use top_bus::{CycleReq, Observer as _, Size};
 use top_state::{MemBlock, pod_enum, pod_struct};
 use top_time::{DomainTimebase, Time, Timebase};
 
@@ -652,6 +652,41 @@ impl Graphics {
             diagnostics.push(crate::DiagnosticEvent::Stamp { active: false });
         }
         Ok(effect)
+    }
+
+    /// The operation that owns the next beat, when that beat is its first
+    /// vector read (`false`) or can be its last write (`true`).
+    fn boundary(self) -> Option<bool> {
+        let job = self.job?;
+        if job.phase == Phase::Vector && job.vector_word == 0 && job.row == 0 {
+            Some(false)
+        } else {
+            (job.phase == Phase::Store && self.remaining == 1 && job.dot + 1 == self.width)
+                .then_some(true)
+        }
+    }
+
+    /// Presentation record of the operation, taken before its boundary beat.
+    fn observed_job(
+        self,
+        finished: bool,
+        priority: u8,
+        word_ram: &[u8],
+    ) -> top_bus::av::md_layers::StampJob<'_> {
+        let (row, trace) = self.job.map_or((0, 0), |j| (j.row, j.trace));
+        top_bus::av::md_layers::StampJob {
+            finished,
+            size: self.size,
+            map: u32::from(self.map_base & self.map_mask()) * 4,
+            image: u32::from(self.image_base) * 4,
+            cells: self.cells + 1,
+            offset: [self.offset % 8, self.offset / 8],
+            width: self.width,
+            lines: row + self.remaining,
+            trace: trace.wrapping_sub(u32::from(row) * 8) & MASK,
+            priority,
+            word_ram,
+        }
     }
 
     #[allow(clippy::too_many_lines)] // One transition per stamp sequencer phase.
@@ -893,12 +928,29 @@ impl CdPlayView<'_> {
         exec: &mut Execution<'_, X>,
         edge: u64,
     ) -> Result<(), Unknown> {
+        let priority = self.c.gate.word.stamp_priority();
+        let before = self.c.gate.graphics;
+        let boundary = if X::Obs::MCD_STAMPS {
+            before.boundary()
+        } else {
+            None
+        };
+        if boundary == Some(false)
+            && let Some(obs) = exec.exec.observer()
+        {
+            obs.mcd_stamp(before.observed_job(false, priority, self.c.word.bytes()));
+        }
         let result = self.c.gate.graphics.effect_diagnostic(
             &mut self.c.word,
-            self.c.gate.word.stamp_priority(),
+            priority,
             self.config.strict,
             &mut self.c.diagnostics,
         )?;
+        if boundary == Some(true)
+            && let Some(obs) = exec.exec.observer()
+        {
+            obs.mcd_stamp(before.observed_job(true, priority, self.c.word.bytes()));
+        }
         if result.finished {
             self.c.gate.stamp_done();
         }
