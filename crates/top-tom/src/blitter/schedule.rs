@@ -38,7 +38,7 @@ pub struct Transfer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Idle,
-    /// An active command awaiting a B_STOP strobe. It has no scheduled work.
+    /// An active command awaiting a `B_STOP` strobe. It has no scheduled work.
     Stopped,
     Transfer(Transfer),
     /// A one-Tom-tick internal slot with no external bus effect.
@@ -172,7 +172,7 @@ impl Operation {
         };
         if phrase && self.has(BCOMPEN) {
             let low = if bpp < 8 { 0 } else { dst & (64 / bpp - 1) };
-            self.shift = (self.shift & 56) | low.to_le_bytes()[0];
+            self.shift = (self.shift & 0x38) | low.to_le_bytes()[0];
         }
         self.inner = halves(self.regs.0[B_COUNT]).1;
         self.source_clip = src;

@@ -38,11 +38,10 @@ pub(super) fn compare_inhibit(
     let matches = |value, key| value == key || (source && matches!(bpp, 8 | 16) && value == 0);
     if bpp == 16 {
         lanes(operand, |value, shift| {
-            let key = (pattern >> shift) as u16;
             let hit = value
                 .to_le_bytes()
                 .into_iter()
-                .zip(key.to_le_bytes())
+                .zip((pattern >> shift).to_le_bytes())
                 .all(|(value, key)| matches(value, key));
             u16::from(hit).wrapping_neg()
         })

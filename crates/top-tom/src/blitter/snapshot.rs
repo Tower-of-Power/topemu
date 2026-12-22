@@ -63,82 +63,7 @@ impl Blitter {
             }
             None
         } else {
-            let phase = match words[70] >> 8 {
-                1 => Phase::ExtraSource,
-                2 => Phase::Source,
-                3 => Phase::Destination,
-                4 => Phase::Turnaround,
-                5 => Phase::Colour,
-                6 => Phase::A1Fraction,
-                7 => Phase::A1Integer,
-                8 => Phase::A2Integer,
-                9 => Phase::ExtraSourceDepth,
-                10 => Phase::SourceDepth,
-                11 => Phase::DestinationDepth,
-                12 => Phase::DepthWrite,
-                13 => Phase::Stopped,
-                14 => Phase::ResumeColour,
-                _ => return None,
-            };
-            let mut regs = Registers::default();
-            regs.0.copy_from_slice(&words[31..62]);
-            let features = unsupported(&regs);
-            let command = features.command;
-            if command & NOGO != 0
-                || features.invalid_a1_flags
-                || features.invalid_a2_flags
-                || regs.0[B_STOP] & !STOPEN != 0
-                || words[70] & 0xff > 63
-            {
-                return None;
-            }
-            let source = command & SRCEN != 0 || command & (SRCENX | SRCENZ) == SRCENX | SRCENZ;
-            let phase_enabled = match phase {
-                Phase::ExtraSource => command & SRCENX != 0,
-                Phase::Source => source,
-                Phase::ExtraSourceDepth => command & (SRCENX | SRCENZ) == SRCENX | SRCENZ,
-                Phase::SourceDepth => source && command & SRCENZ != 0,
-                Phase::DestinationDepth => command & DSTENZ != 0,
-                Phase::DepthWrite => command & DSTWRZ != 0,
-                Phase::A1Fraction => command & UPDA1F != 0,
-                Phase::A1Integer => command & (UPDA1 | UPDA1F) != 0,
-                Phase::A2Integer => command & UPDA2 != 0,
-                _ => true,
-            };
-            if !phase_enabled {
-                return None;
-            }
-            let op = Operation {
-                regs,
-                previous: load(&words[62..64]),
-                current: load(&words[64..66]),
-                destination: load(&words[66..68]),
-                source_clip: words[68],
-                inner: halves(words[69]).1,
-                outer: halves(words[69]).0,
-                shift: words[70].to_le_bytes()[0],
-                phase,
-                pending_depth: PendingDepth {
-                    data: (depth_flags & 2 != 0).then_some(depth_data),
-                    end: depth_flags & 1 != 0,
-                },
-            };
-            let (bpp, phrase, _) = op.format();
-            let shift_mask = match (op.has(SRCEN), op.has(BCOMPEN) && phrase) {
-                (true, true) => 56 | if bpp < 8 { 0 } else { (64 / bpp - 1) as u8 },
-                (false, true) if bpp >= 8 => (64 / bpp - 1) as u8,
-                (true, false) if phrase => 63,
-                (true, false) => 7,
-                _ => 0,
-            };
-            if op.shift & !shift_mask != 0
-                || (!phrase && depth_data > 0xffff)
-                || (phase == Phase::DepthWrite && op.inner == 0 && !op.pending_depth.end)
-                || (matches!(phase, Phase::Stopped | Phase::ResumeColour) && !op.collision())
-            {
-                return None;
-            }
-            Some(op)
+            Some(active_from_image(words, depth_flags, depth_data)?)
         };
         let diagnostic = match words[72] {
             0 if words[71] == 0 => None,
@@ -158,6 +83,91 @@ impl Blitter {
             diagnostic,
         })
     }
+}
+
+fn active_from_image(words: &Image, depth_flags: u32, depth_data: u64) -> Option<Operation> {
+    let phase = match words[70] >> 8 {
+        1 => Phase::ExtraSource,
+        2 => Phase::Source,
+        3 => Phase::Destination,
+        4 => Phase::Turnaround,
+        5 => Phase::Colour,
+        6 => Phase::A1Fraction,
+        7 => Phase::A1Integer,
+        8 => Phase::A2Integer,
+        9 => Phase::ExtraSourceDepth,
+        10 => Phase::SourceDepth,
+        11 => Phase::DestinationDepth,
+        12 => Phase::DepthWrite,
+        13 => Phase::Stopped,
+        14 => Phase::ResumeColour,
+        _ => return None,
+    };
+    let mut regs = Registers::default();
+    regs.0.copy_from_slice(&words[31..62]);
+    let features = unsupported(&regs);
+    let command = features.command;
+    if command & NOGO != 0
+        || features.invalid_a1_flags
+        || features.invalid_a2_flags
+        || regs.0[B_STOP] & !STOPEN != 0
+        || words[70] & 0xff > 63
+    {
+        return None;
+    }
+    let source = command & SRCEN != 0 || command & (SRCENX | SRCENZ) == SRCENX | SRCENZ;
+    let phase_enabled = match phase {
+        Phase::ExtraSource => command & SRCENX != 0,
+        Phase::Source => source,
+        Phase::ExtraSourceDepth => command & (SRCENX | SRCENZ) == SRCENX | SRCENZ,
+        Phase::SourceDepth => source && command & SRCENZ != 0,
+        Phase::DestinationDepth => command & DSTENZ != 0,
+        Phase::DepthWrite => command & DSTWRZ != 0,
+        Phase::A1Fraction => command & UPDA1F != 0,
+        Phase::A1Integer => command & (UPDA1 | UPDA1F) != 0,
+        Phase::A2Integer => command & UPDA2 != 0,
+        _ => true,
+    };
+    if !phase_enabled {
+        return None;
+    }
+    let op = Operation {
+        regs,
+        previous: load(&words[62..64]),
+        current: load(&words[64..66]),
+        destination: load(&words[66..68]),
+        source_clip: words[68],
+        inner: halves(words[69]).1,
+        outer: halves(words[69]).0,
+        shift: words[70].to_le_bytes()[0],
+        phase,
+        pending_depth: PendingDepth {
+            data: (depth_flags & 2 != 0).then_some(depth_data),
+            end: depth_flags & 1 != 0,
+        },
+    };
+    let (bpp, is_phrase, _) = op.format();
+    let font = op.has(BCOMPEN) && is_phrase;
+    let font_low = if bpp < 8 {
+        0
+    } else {
+        (64 / bpp - 1).to_le_bytes()[0]
+    };
+    let shift_mask = match (op.has(SRCEN), font) {
+        (true, true) => 0x38 | font_low,
+        (false, true) => font_low,
+        (true, false) if is_phrase => 0x3f,
+        (true, false) => 7,
+        (false, false) => 0,
+    };
+    if op.shift & !shift_mask != 0
+        || (!is_phrase && depth_data > 0xffff)
+        || (phase == Phase::DepthWrite && op.inner == 0 && !op.pending_depth.end)
+        || (matches!(phase, Phase::Stopped | Phase::ResumeColour) && !op.collision())
+    {
+        return None;
+    }
+    Some(op)
 }
 
 fn store(words: &mut [u32], value: u64) {

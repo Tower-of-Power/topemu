@@ -998,6 +998,8 @@ fn blitter_collision_cut_restores_paused_bus_and_resumes_once() {
 
 #[test]
 fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
+    use super::device::Device;
+
     let (mut board, mut bus) = effects();
     bus.state.memcon2 = 0x1004; // 16-bit DRAM, big-endian lane order.
     board.state.unlocked = true;
@@ -1015,9 +1017,9 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
         (0x38, 0x2401_0004), // High-priority font prefetch.
         (0x38, 0x0001_0000), // Program a normal priority fill while active.
     ] {
-        for (i, chunk) in data.to_be_bytes().chunks_exact(2).enumerate() {
+        for (delta, chunk) in [0, 2].into_iter().zip(data.to_be_bytes().chunks_exact(2)) {
             let beat = Beat {
-                addr: 0xf0_2200 + offset + if i == 0 { 0 } else { 2 },
+                addr: 0xf0_2200 + offset + delta,
                 len: 2,
                 data: [chunk[0], chunk[1], 0, 0, 0, 0, 0, 0],
                 byte_enable: u8::MAX,
