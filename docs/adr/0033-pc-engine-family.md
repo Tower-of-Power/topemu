@@ -445,7 +445,7 @@ saved.
 | `PCAD` v1 | `ADPC` | ADPCM control/rate/addresses/counters, slot deadlines, nibble/decoder state, buffer and DMA/ACK transfer progress. Key 1 sample RAM. |
 | `PCSR` v1 | `SUPR` | Resolved Super RAM provider state. Key 1 192 KiB aperture storage. |
 | `PCAE` v1 | `ARCD` | Arcade indirect-port register/ALU state. Key 1 2 MiB DRAM. |
-| `PCLD` | `LD00` | Reserved PAC transport path. The LD cut supplies version, protocol, transport/canonical stream identity and block layouts with its profile. |
+| `PCLD` v1 | `LD00` | NEC PAC input and output latches, shared pickup and seek, picture/field continuation and analog audio controls. Ordered LD side identities bind all three streams. CD bus and RAM retain the existing paths. |
 
 `Slot` keeps same-lineage scalars and page stamps at an exclusive cut.
 `Positional` is fixed-size for the resolved topology and requires an

@@ -49,6 +49,7 @@ pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
+pub(crate) mod pceld;
 pub(crate) mod pcfx;
 mod pcfx_symbols;
 pub(crate) mod snes;
@@ -851,6 +852,11 @@ pub(crate) fn stage_game_traced(
 ) -> Result<Staged, Refusal> {
     let paired = mode1::saved_at_source(config, source).is_some();
     if source.member.is_none() && mld::is_mmi(&source.path) {
+        if let Ok(info) = top_content::mmi::MediaInfo::probe(&source.path)
+            && info.system == top_content::mmi::LdSystem::LdRom2
+        {
+            return pceld::stage(config, folders, source, trace, &info);
+        }
         return mld::stage(config, folders, source, None, trace);
     }
     if source.member.is_none() && pcfx::is_huexe(&source.path) {
