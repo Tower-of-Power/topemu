@@ -329,7 +329,7 @@ fn fractional_horizontal_phase_crosses_pitch_firstpix_and_clipping() {
     ] {
         let mut sys = fixture();
         let attrs = attributes(x, 4, 2, 3) | firstpix << 49;
-        scaled(&mut sys, attrs, 1, 0x202000 | hscale);
+        scaled(&mut sys, attrs, 1, 0x20_2000 | hscale);
         phrase(&mut sys, DATA, 0x1000_1001_1002_1003);
         phrase(&mut sys, DATA + 8, u64::MAX);
         phrase(&mut sys, DATA + 16, 0x1004_1005_1006_1007);
