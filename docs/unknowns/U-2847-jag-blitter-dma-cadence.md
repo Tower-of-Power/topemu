@@ -23,3 +23,8 @@ with an enabled write. Merge the sampled background into the requested
 transfer width. An inhibited colour slot takes one internal tick and issues
 no write. Local turnaround and outer steps leave the arbiter open to other
 requesters.
+
+The Z path dispatches the enabled source and destination depth reads and the
+destination depth write through the same arbiter. A suppressed depth write
+retires in one internal tick. Phrase Z comparisons with BKGWREN clear use
+the colour background from an explicit or implicit destination read.

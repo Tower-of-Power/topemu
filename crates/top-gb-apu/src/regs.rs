@@ -165,7 +165,8 @@ impl Apu {
             if ch < 2 {
                 self.pulses[ch].remaining = 0;
             }
-        } else if self.voices[ch].active {
+        } else if self.voices[ch].active && self.variant != Variant::AgbNative {
+            // Native writes only change the envelope parameters (U-2654).
             self.envelopes[index].write_live(old, new, self.variant.early_envelope());
         }
     }

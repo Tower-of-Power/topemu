@@ -429,7 +429,7 @@ use top_state::Pod;
 use top_tia::{TimingShell, TriggerInputs, audio::Audio};
 use top_time::A7800TimingProfile;
 
-use super::{BiosRole, PowerOnError, cart::Flat, decode::Control, ports::Ports};
+use super::{BiosRole, PowerOnError, cart::Slot, decode::Control, ports::Ports};
 
 pub(super) struct Bios(Box<[u8]>);
 
@@ -521,11 +521,34 @@ pub(super) struct Bus {
     pub(super) riot: Riot,
     pub(super) tia: Tia,
     pub(super) ports: Ports,
-    pub(super) cart: Flat,
+    pub(super) cart: Slot,
     pub(super) bios: Bios,
+    #[cfg(test)]
+    pub(super) test_pokey: Option<(top_pokey::Pokey, bool)>,
 }
 
 impl Bus {
+    // #679 installs the cart POKEY here. The board visits both edges in
+    // every slot, including HALT and RDY, while the 7800 slot is selected.
+    pub(super) fn clock_connector_half(&mut self) {
+        let selected = !self.control.fallback();
+        #[cfg(test)]
+        if selected && let Some((pokey, _)) = &mut self.test_pokey {
+            pokey.clock_half(|_| (false, false));
+        }
+        #[cfg(not(test))]
+        let _ = selected;
+    }
+
+    #[cfg(test)]
+    pub(super) fn connector_irq(&self) -> bool {
+        let asserted = self
+            .test_pokey
+            .as_ref()
+            .is_some_and(|(pokey, connected)| *connected && pokey.irq_asserted());
+        self.control.maria() && asserted
+    }
+
     pub(super) fn publish_triggers(&mut self) {
         self.tia.trigger.publish(
             self.ports

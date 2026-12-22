@@ -61,7 +61,7 @@ U-1724 through U-1735 were filed from the [KING specification](../../crates/top-
 
 U-1700 through U-1711 were filed from the [V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643).
 
-U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722..U-1723 stay free for board implementation questions.
+U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722 covers the VDC port and DMA service phase (#682); U-1723 remains free for board implementation questions.
 
 U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21.
 
@@ -87,7 +87,7 @@ U-1854 through U-1859 were filed from the [YM2151 OPM specification](../../crate
 
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
 
-U-1905 through U-1917 were filed from the [ANTIC specification](../../crates/top-antic/src/lib.rs) for #450. U-1918 through U-1924 remain available for ANTIC implementation questions.
+U-1905 through U-1917 were filed from the [ANTIC specification](../../crates/top-antic/src/lib.rs) for #450. U-1918 records board audio coupling. U-1919 through U-1924 remain available.
 
 U-1945..U-1954 were filed from the [5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466). U-1955..U-1957 were filed from the [open BIOS contract](../../firmware/a5200-open/README.md) (#469). U-1958 was filed from the [5200 symbol importers](../../crates/top-probe/src/a5200/mod.rs) (#556). [U-1959](U-1959-a5200-nominal-sync.md) tracks nominal vertical sync.
 
@@ -1002,6 +1002,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1719](U-1719-pcfx-reset-scope.md) | pcfx | reset | What does a reset clear? | low |
 | [U-1720](U-1720-pcfx-fx-scsi-expansion-boot.md) | pcfx | expansion boot | What is the FX-SCSI adapter ROM and how does the firmware use it? | low |
 | [U-1721](U-1721-pcfx-boot-record-selection.md) | pcfx | disc boot record | How does the console BIOS pick the boot track and which record values does it refuse? | medium |
+| [U-1722](U-1722-pcfx-vdc-port-quantum.md) | pcfx | VDC ports and DMA | Which dots admit a CPU or DMA memory beat, including across a dot-clock change? | medium — VRAM visibility and completion IRQ timing. |
 | [U-1724](U-1724-pcfx-register-readback.md) | pcfx | KING register readback | Which unassigned indices and byte or upper-halfword accesses drive data, and what survives a hardware reset? | medium — Firmware and probes can branch on readback before setting every control. |
 | [U-1725](U-1725-pcfx-irq-acknowledge.md) | pcfx | KING IRQ acknowledgement | Which low and high status strobes clear subcode and raster, and which flags are visible when DMA END and phase mismatch coincide? | medium — The shared IRQ can retrigger indefinitely or lose the next transfer event. |
 | [U-1726](U-1726-pcfx-kbus-timing.md) | pcfx | KING K-BUS timing | What is the exact request-to-grant, visibility and CPU WAIT timing for each KRAM client? | high — Read-after-write, mixed graphics and streaming transfers can encounter different memory contents within one raster. |
@@ -1072,7 +1073,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1832](U-1832-a7800-cart-battery-ram.md) | a7800 | Inline battery RAM metadata and wiring | Which specific 8 KiB and 16 KiB cartridge variants have battery-backed RAM, how are their chips decoded, and is there a producer-defined A78 v3/v4 extension that announces it? | medium |
 | [U-1833](U-1833-a7800-souper-hardware.md) | a7800 | Souper board and BupChip hardware boundaries | What are the measured Souper cold-start and reset values, undocumented register aliases and timing at the independent BupChip interface? | medium |
 | [U-1834](U-1834-a7800-development-monitor-media.md) | a7800 | Development and monitor media revisions | Which exact PCB and monitor revision matches the 8 KiB program dump 1cddbc51c924f38ee7f7587bc608aaa71bb16c24, and which host-link and decode features are required to run the Atari Dev Card dump? | medium |
-| [U-1835](U-1835-a7800-cart-catalogue-and-raw-probe.md) | a7800 | Catalogue gaps and raw BIN collisions | Which unreviewed No-Intro payloads can be matched to evidenced boards, and how often can a plausible 7800 footer and geometry occur in MD and 2600 binaries? | low |
+| [U-1835](U-1835-a7800-cart-catalogue-and-raw-probe.md) | a7800 | Catalogue evidence gaps and raw BIN collisions | Which catalogue rows can move from header claims or single-source records to board evidence, and how often can a plausible 7800 footer and geometry occur in MD and 2600 binaries? | low |
 | [U-1836](U-1836-a7800-cart-audio-level.md) | a7800 | Cartridge audio level and polarity against the TIA | How large is a cartridge POKEY against the TIA at the console audio node, with which polarity and frequency response? | medium |
 | [U-1837](U-1837-a7800-cart-phi2.md) | a7800 | Connector Φ2 through slow cycles and HALT | Does connector pin 32 keep pulsing while MARIA holds SALLY halted, and how is its phase aligned on resume? | medium |
 | [U-1838](U-1838-a7800-pokey-apertures.md) | a7800 | POKEY apertures on untraced boards | How wide are the `$0440`, `$0450` and `$0800` apertures, and which `$4000` boards are write-only? | low |
@@ -1114,6 +1115,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1915](U-1915-antic-early-abnormal-collisions.md) | a5200 | ANTIC abnormal DMA in special slots | Map early abnormal read collisions and hidden cursor effects. | medium — corrupted list control flow. |
 | [U-1916](U-1916-antic-power-on-reset.md) | a5200 | ANTIC power-on and reset state | Measure cold bias and warm retention for each board reset path. | low — startup phase and diagnostic software. |
 | [U-1917](U-1917-antic-console-lp-rnmi-routing.md) | a5200 | ANTIC light-pen and RNMI inputs on the 5200 | Trace LP/RNMI input paths on the three 5200 boards. | low — optional input and reset paths. |
+| [U-1918](U-1918-a5200-audio-coupling.md) | a5200 | Board audio coupling and capture calibration | Measure the POKEY-pin to TV-audio transfer function and align the reference PCM. | low — bass response and gain. |
 | [U-1925](U-1925-midline-write-alignment.md) | a5200 | GTIA write timing | On which colour clock does a CPU write to each GTIA register first change the output? | medium — one or two colour clocks on raster effects and on collision reads near a write |
 | [U-1926](U-1926-5200-consol-bit3-audio.md) | a5200 | 5200 console audio | Does the GTIA speaker pin reach the 5200 audio output? | low — a title that toggles bit 3 is either silent or clicks |
 | [U-1927](U-1927-consol-power-on.md) | a5200 | CONSOL power-on | Which levels do the console output pins drive at power-on, and which controller port and pot power state does that give a 5200? | low — only the time before software writes `CONSOL` |
@@ -1399,8 +1401,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2817](U-2817-jag-op-preemption-and-jerry-grant-errata.md) | jaguar | Bus errata | Which named retail Tom/Jerry revisions exhibit the documented OP preemption or short-grant errata? | medium — revision-specific failures under mixed-priority traffic. |
 | [U-2818](U-2818-jag-timing-fit-across-boards.md) | jaguar | Timing comparison | How closely do the fitted 68000 and contention costs agree across PAL and additional NTSC boards? | medium — portable timing validation across retail revisions. |
 | [U-2819](U-2819-jag-asic-effect-cost.md) | jaguar | Bus timing | How long do internal Tom and Jerry register beats take after select? | medium — ASIC effect and CPU wait placement. |
-| U-2835 | jaguar | OP timing | Where are bus grants, the pass deadline and GPU release sampled? | high — trace DRAM strobes, GPU IRQ3 and OBF against both display-start edges. |
-| U-2836 | jaguar | OP malformed lists | How do invalid type/depth, null or cyclic links, and misaligned headers behave? | medium — observe the last fetched phrase, writes and IRQ on synthetic malformed lists. |
+| [U-2835](U-2835-jag-op-bus-and-pass-deadline.md) | jaguar | OP timing | Where are bus grants, the pass deadline and GPU release sampled? | high — trace DRAM strobes, GPU IRQ3 and OBF against both display-start edges. |
+| [U-2836](U-2836-jag-op-malformed-lists.md) | jaguar | OP malformed lists | How do invalid type/depth, null or cyclic links, and misaligned headers behave? | medium — observe the last fetched phrase, writes and IRQ on synthetic malformed lists. |
 | U-2837 | jaguar | OP scaling | Which FIRSTPIX and remainder phases apply at clipping, zero scale and scaled RGB24? | medium — compare striped source pixels, line-buffer results and header writeback. |
 | [U-2838](U-2838-jag-tom-line-buffer-edges.md) | jaguar | Tom line buffers | When do buffer aliases, 32-bit writes and BGEN clear take effect around HDB? | medium — write tagged words around each swap and capture fixed aliases and scanout. |
 | [U-2839](U-2839-jag-tom-raster-edges.md) | jaguar | Tom raster | What are the exact edge rules for VDE, VI, HDB2 and odd fields? | high — correlate field/halfline counters, IRQs, RGB and sync on NTSC and PAL. |

@@ -18,6 +18,7 @@ use super::{
     bus::{Arbiter, Port, RiscPort, deadline},
     device::{Device, Signals},
     firmware::{Firmware, Image},
+    ports::Pad,
     state::{JagScalars, Parameters},
 };
 use crate::{
@@ -25,8 +26,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-4/tie-1";
-pub const EPOCH: u32 = 4;
+pub(super) const POLICY: &[u8] = b"jag/epoch-6/tie-1";
+pub const EPOCH: u32 = 6;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -133,7 +134,6 @@ impl JagMachine {
         d.include(self.bus.effect_deadline());
         d.include(self.bus.refresh_deadline());
         d.include(board.tom.deadline());
-        d.include(board.op.deadline());
         d.include(board.blitter.deadline());
         d.include(Some(
             board.jerry.deadline(self.params.grid.audio_48k_period()),
@@ -172,8 +172,10 @@ impl JagMachine {
         let mut signals = Signals::default();
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
+            board
+                .op
+                .sample_video(at, &board.tom.raster, board.state.unlocked, &mut self.bus);
         }
-        board.op.sample(at, &mut signals);
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
         }
@@ -187,7 +189,12 @@ impl JagMachine {
         self.bus.effect(at, board, run);
         board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
-        board.op.effects(at, &mut signals);
+        if board.state.next_system == at {
+            board.op.engine.tick_pixels(&mut board.tom.raster, at);
+        }
+        board
+            .op
+            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals);
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
         if let Some(cd) = &mut board.cd {
@@ -221,6 +228,11 @@ impl JagMachine {
         if !system_edge {
             return;
         }
+        self.tick_cpu(at, &inputs);
+        self.post_and_grant(at);
+    }
+
+    fn tick_cpu(&mut self, at: u64, inputs: &Inputs) {
         let until = at.saturating_add(1);
         if self.cpu.now() <= at {
             let mut port = Port {
@@ -229,7 +241,7 @@ impl JagMachine {
             };
             let stop = self.cpu.run(
                 &mut port,
-                &inputs,
+                inputs,
                 Limit {
                     until,
                     steps: u32::MAX,
@@ -246,8 +258,6 @@ impl JagMachine {
                 }
             }
         }
-
-        self.post_and_grant(at);
     }
 
     fn post_and_grant(&mut self, at: u64) {
@@ -357,6 +367,46 @@ impl System<Jag> {
     #[must_use]
     pub fn jag_timebase(&self) -> JagTimebase {
         self.machine.sys.params.grid
+    }
+
+    /// Nominal host pacing before Tom can report a programmed field.
+    #[must_use]
+    pub fn jag_nominal_field_ticks(&self) -> u64 {
+        let grid = self.jag_timebase();
+        match self.jag_profile().region {
+            super::JagStandard::Ntsc => grid.ticks_per_second() / 60,
+            super::JagStandard::Pal => grid.ticks_per_second() / 50,
+        }
+    }
+
+    /// The next candidate exclusive field cut under the current Tom timing.
+    #[must_use]
+    pub fn jag_field_candidate(&self) -> Time {
+        let cut = self.cut();
+        self.machine.sys.board.tom.field_timing(cut).map_or_else(
+            || {
+                let period = self.jag_nominal_field_ticks();
+                Time::jag((cut.edge - cut.edge % period).saturating_add(period))
+            },
+            |(candidate, _)| candidate,
+        )
+    }
+
+    /// Number of field boundaries reached, including nominal pacing cuts
+    /// on the timing stub.
+    #[must_use]
+    pub fn jag_fields_completed(&self) -> u64 {
+        let cut = self.cut();
+        self.machine.sys.board.tom.field_timing(cut).map_or_else(
+            || cut.edge / self.jag_nominal_field_ticks(),
+            |(_, complete)| complete,
+        )
+    }
+
+    /// Apply a standard pad sample at the current exclusive cut. During
+    /// reset the port adapter is responsible for preserving held switches.
+    pub fn jag_set_pad(&mut self, port: u8, pad: Pad) {
+        self.machine.sys.board.ports.set_pad(port, pad);
     }
 
     /// Schedule one reset before any other work at that reference tick.

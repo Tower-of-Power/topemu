@@ -20,8 +20,8 @@ use super::{
     PceController,
     board::{self, MASTER, Machine, Pce, PceError, PceHostInput, QUEUE},
     cd::{
-        self, CdBoard,
-        board::{BRAM_CHUNK, BRAM_PATH, BramState},
+        self, AdpcmView, CdBoard, adpcm,
+        board::{BRAM_CHUNK, BRAM_PATH, BramState, SUPER_CHUNK, SUPER_PATH, SUPER_RAM, SuperState},
     },
     debug::cpu_timing,
     expansion::{CdState, Expansion},
@@ -39,6 +39,8 @@ const VERSION: u16 = 1;
 /// `PCIO` for every topology but the CORE1 pad.
 const PORT_VERSION: u16 = 2;
 const EPOCH: u32 = 1;
+const CD_EPOCH: u32 = 2;
+const CD_POLICY: &[u8] = b"PCE CD data and audio v2";
 // HuC6280 action lock and XXH64 of current continuation digests in form order.
 const CPU_BEHAVIOUR: u64 = 0x426c_f053_f184_8316;
 const CPU_CONTRACT: u64 = 0xf7d3_bc49_7674_f6e7;
@@ -89,6 +91,10 @@ impl Parameters {
         PceMixer::power_on(sound::revision(self.profile), path)
     }
 
+    fn has_super_ram(&self) -> bool {
+        self.cd.and_then(CdBoard::super_provider).is_some()
+    }
+
     fn parts(&self) -> [u8; 9] {
         let mut parts = self.profile.identity();
         if let Some(cd) = self.cd {
@@ -114,7 +120,7 @@ impl Parameters {
         digest.update(medium.hash);
         digest.update(medium.len.to_be_bytes());
         if self.cd.is_some() {
-            digest.update(b"PCE CD transport v1");
+            digest.update(CD_POLICY);
             for disc in &self.media[1..] {
                 digest.update(disc.hash);
                 digest.update(disc.len.to_be_bytes());
@@ -128,7 +134,7 @@ impl Parameters {
     pub(super) fn machine_identity(&self) -> MachineIdentity<'static> {
         MachineIdentity {
             fingerprint: self.fingerprint(),
-            behaviour_epoch: EPOCH,
+            behaviour_epoch: if self.cd.is_some() { CD_EPOCH } else { EPOCH },
             tables: u64::from_be_bytes(self.table),
             continuations: &[CPU_CONTRACT],
             host_event_capacity: QUEUE,
@@ -168,7 +174,11 @@ impl Parameters {
                     name: "HuC6280 continuation policy",
                     bytes: &CPU_CONTRACT.to_be_bytes(),
                 },
-            ],
+                IdentityField {
+                    name: "CD behaviour",
+                    bytes: CD_POLICY,
+                },
+            ][..6 + usize::from(self.cd.is_some())],
             manifest: &self.media,
         })
     }
@@ -334,14 +344,19 @@ pub struct PceScalars {
     #[id(10)]
     psg: PsgScalars,
     #[id(11)]
+    adpcm: AdpcmView,
+    #[id(12)]
+    super_ram: SuperState,
+    #[id(13)]
     port: PortState,
 }
 
 // Instance-path order. The socket's chunk is `PCIO` v1 for the CORE1 pad and
 // v2 for a port topology. Exactly one of the two is present.
 macro_rules! instances {
-    ($visit:ident, $configured:expr, $digital:expr) => {
+    ($visit:ident, $configured:expr, $super_ram:expr, $digital:expr) => {
         if $configured {
+            $visit!(adpcm, AdpcmView, adpcm::PATH, adpcm::CHUNK, VERSION);
             $visit!(bram, BramState, BRAM_PATH, BRAM_CHUNK, VERSION);
         }
         $visit!(
@@ -363,6 +378,9 @@ macro_rules! instances {
         $visit!(mix, SoundState, sound::PATH, sound::CHUNK, sound::VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
         $visit!(psg, PsgScalars, Psg::PATH, Psg::CHUNK, Psg::VERSION);
+        if $super_ram {
+            $visit!(super_ram, SuperState, SUPER_PATH, SUPER_CHUNK, VERSION);
+        }
         $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
     };
 }
@@ -374,6 +392,10 @@ impl Machine {
         PceScalars {
             cd: cd.map(super::expansion::CdExpansion::save),
             bram: cd.map_or_else(BramState::default, |cd| cd.gate),
+            adpcm: cd.map_or_else(AdpcmView::default, |cd| cd.adpcm.state),
+            super_ram: cd
+                .and_then(|cd| cd.super_ram.as_ref())
+                .map_or_else(SuperState::default, |ram| ram.state),
             card: self.devices.card.save(),
             cpu: self.cpu.snapshot(),
             input,
@@ -406,7 +428,12 @@ impl Stateful for Machine {
         self.devices.input.load(s.input, &s.port);
         self.devices.sound.load(s.mix, &s.psg);
         if let Expansion::Cd(cd) = &mut self.devices.expansion {
-            cd.restore(s.cd.as_ref().expect("validated CD state"), s.bram);
+            cd.restore(
+                s.cd.as_ref().expect("validated CD state"),
+                s.bram,
+                s.adpcm,
+                s.super_ram,
+            );
         }
         self.devices.video = Video::Blank(s.video);
         self.board = s.board;
@@ -425,6 +452,7 @@ impl Stateful for Machine {
         if !s.card.fits(config.profile.mapper)
             || !socket
             || s.cd.is_some() != config.cd.is_some()
+            || !s.super_ram.valid(config.cd)
             || s.board.irq > 1
             || s.cd.is_none() && (s.board.irq != 0 || s.board.irq_since != 0)
         {
@@ -457,16 +485,19 @@ impl Stateful for Machine {
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         const _: () = assert!(
             MemId::ordered(&[
+                adpcm::RAM,
                 cd::board::BRAM,
                 mapper::RAM,
                 cd::board::WORK,
                 cd::board::STAGED,
                 board::WRAM,
                 sound::WAVE,
+                SUPER_RAM,
             ]),
             "unordered memory block IDs"
         );
         if let Expansion::Cd(cd) = &self.devices.expansion {
+            f(&cd.adpcm.ram);
             f(&cd.bram);
         }
         if let Some(ram) = self.devices.card.ram() {
@@ -477,11 +508,20 @@ impl Stateful for Machine {
             f(&cd.drive.staged);
         }
         f(&self.devices.wram);
-        self.devices.sound.psg().blocks(f);
+        self.devices.sound.psg().blocks(&mut f);
+        if let Some(ram) = self
+            .devices
+            .expansion
+            .installed_cd()
+            .and_then(|cd| cd.super_ram.as_ref())
+        {
+            f(&ram.ram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         if let Expansion::Cd(cd) = &mut self.devices.expansion {
+            f(&mut cd.adpcm.ram);
             f(&mut cd.bram);
         }
         if let Some(ram) = self.devices.card.ram_mut() {
@@ -492,7 +532,12 @@ impl Stateful for Machine {
             f(&mut cd.drive.staged);
         }
         f(&mut self.devices.wram);
-        self.devices.sound.psg_mut().blocks_mut(f);
+        self.devices.sound.psg_mut().blocks_mut(&mut f);
+        if let Expansion::Cd(cd) = &mut self.devices.expansion
+            && let Some(ram) = &mut cd.super_ram
+        {
+            f(&mut ram.ram);
+        }
     }
 
     fn validate_block_wire(
@@ -513,7 +558,7 @@ impl Stateful for Machine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe_instances(w, false, true);
+        describe_instances(w, false, false, true);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
@@ -521,6 +566,7 @@ impl Stateful for Machine {
         describe_instances(
             w,
             self.params.cd.is_some(),
+            self.params.has_super_ram(),
             self.params.profile.controller.is_digital(),
         );
     }
@@ -535,6 +581,7 @@ impl Stateful for Machine {
         instances!(
             count,
             self.params.cd.is_some(),
+            self.params.has_super_ram(),
             self.params.profile.controller.is_digital()
         );
         len
@@ -552,6 +599,7 @@ impl Stateful for Machine {
         instances!(
             put,
             self.params.cd.is_some(),
+            self.params.has_super_ram(),
             self.params.profile.controller.is_digital()
         );
     }
@@ -576,6 +624,7 @@ impl Stateful for Machine {
         instances!(
             get,
             self.params.cd.is_some(),
+            self.params.has_super_ram(),
             self.params.profile.controller.is_digital()
         );
         Ok(())
@@ -594,11 +643,16 @@ impl Stateful for Machine {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
-        instances!(hash, s.cd.is_some(), s.port.topology == 0);
+        instances!(
+            hash,
+            s.cd.is_some(),
+            s.super_ram.present(),
+            s.port.topology == 0
+        );
     }
 }
 
-fn describe_instances<W: Put>(w: &mut W, configured: bool, digital: bool) {
+fn describe_instances<W: Put>(w: &mut W, configured: bool, super_ram: bool, digital: bool) {
     macro_rules! describe {
         ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
             w.put(&$path);
@@ -607,7 +661,7 @@ fn describe_instances<W: Put>(w: &mut W, configured: bool, digital: bool) {
             <$ty>::describe(w);
         };
     }
-    instances!(describe, configured, digital);
+    instances!(describe, configured, super_ram, digital);
 }
 
 impl PceScalars {
@@ -616,7 +670,8 @@ impl PceScalars {
             return true;
         };
         let board = &self.board;
-        cd.valid(edge, config.disc_count(), board.ordinal)
+        self.adpcm.valid(edge)
+            && cd.valid(edge, config.disc_count(), board.ordinal)
             && cd.queued().len() + board.queued() <= usize::from(QUEUE)
             && cd.queued().iter().all(|e| {
                 board.queue[..board.queued()]
@@ -707,7 +762,7 @@ impl FileMachine for Machine {
     }
 
     fn visit<V: Visitor>(s: &mut PceScalars, visitor: &mut V) -> Result<(), Error> {
-        visit_instances(s, visitor, false)
+        visit_instances(s, visitor, false, false)
     }
 
     fn visit_configured<V: Visitor>(
@@ -715,7 +770,12 @@ impl FileMachine for Machine {
         s: &mut PceScalars,
         visitor: &mut V,
     ) -> Result<(), Error> {
-        visit_instances(s, visitor, self.params.cd.is_some())
+        visit_instances(
+            s,
+            visitor,
+            self.params.cd.is_some(),
+            self.params.has_super_ram(),
+        )
     }
 }
 
@@ -723,6 +783,7 @@ fn visit_instances<V: Visitor>(
     s: &mut PceScalars,
     visitor: &mut V,
     configured: bool,
+    super_ram: bool,
 ) -> Result<(), Error> {
     macro_rules! visit {
         (card, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
@@ -752,7 +813,7 @@ fn visit_instances<V: Visitor>(
             )?;
         };
     }
-    instances!(visit, configured, s.port.topology == 0);
+    instances!(visit, configured, super_ram, s.port.topology == 0);
     Ok(())
 }
 

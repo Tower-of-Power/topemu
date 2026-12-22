@@ -3,7 +3,8 @@
 
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
-use top_maria::{LINE_CELLS, Maria};
+use top_cart::a7800::Window;
+use top_maria::{DmaBus, LINE_CELLS, Maria};
 use top_state::{
     Form, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -18,9 +19,10 @@ use super::{
     POSITIONAL_REVISION, System, TIE_REVISION,
     audio::Mixer,
     board::{Bios, Tia, maria_region},
+    cart::{self, CART_PATH, CartridgeInspect},
     decode::{Control, Decode},
     ports::Ports,
-    slots::BoardState,
+    slots::{BoardState, CpuWait},
     video::FrameEnd,
 };
 
@@ -40,29 +42,33 @@ pub struct Parameters {
     pub(super) timebase: A7800Timebase,
     config: Config,
     media: [Medium; 2],
+    initial_battery: [u8; 40],
 }
 
 impl Parameters {
-    pub(super) fn new(config: Config, bios: &Bios, payload: &[u8]) -> Self {
+    pub(super) fn new(config: Config, bios: &Bios, payload: &[u8], battery: Option<&[u8]>) -> Self {
+        let mut initial_battery = [0; 40];
+        if let Some(bytes) = battery {
+            initial_battery[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+            initial_battery[8..].copy_from_slice(&Sha256::digest(bytes));
+        }
         Self {
-            timebase: A7800Timebase::new(config.region),
+            timebase: A7800Timebase::new(config.timing()),
             config,
             media: [bios.bytes(), payload].map(|bytes| Medium {
                 hash: Sha256::digest(bytes).into(),
                 len: bytes.len() as u64,
             }),
+            initial_battery,
         }
     }
 
     pub(super) fn power(&self) -> PowerOn {
-        PowerOn {
-            seed: self.config.seed,
-            ..PowerOn::default()
-        }
+        self.config.power()
     }
 
     fn hardware(&self) -> [u8; 4] {
-        let region = match self.config.region {
+        let region = match self.config.timing() {
             A7800TimingProfile::Ntsc => 0,
             A7800TimingProfile::Pal => 1,
         };
@@ -74,6 +80,47 @@ impl Parameters {
         ]
     }
 
+    fn cartridge_hardware(&self) -> [u8; 15] {
+        let cart = self.config.cartridge;
+        let mut bytes = [
+            cart.mapper as u8,
+            0, // Low-window selection.
+            0, // RAM decode.
+            0,
+            0,
+            0,
+            0, // Physical RAM capacity.
+            0, // Battery backing.
+            u8::from(cart.bankset),
+            cart.pokey as u8,
+            u8::from(cart.ym2151),
+            u8::from(cart.irq.pokey_1)
+                | (u8::from(cart.irq.pokey_2) << 1)
+                | (u8::from(cart.irq.ym2151) << 2),
+            cart.expansion as u8,
+            cart.controllers[0] as u8,
+            cart.controllers[1] as u8,
+        ];
+        bytes[1] = match cart.window {
+            Window::Unclaimed => 0,
+            Window::ExRom => 1,
+            Window::ExFix => 2,
+            Window::Ram(ram) => {
+                bytes[2] = ram.decode as u8;
+                bytes[3..7].copy_from_slice(&ram.capacity.to_le_bytes());
+                bytes[7] = u8::from(ram.battery);
+                3
+            }
+        };
+        bytes
+    }
+
+    fn valid_bank(&self, bank: u8) -> bool {
+        let len = usize::try_from(self.media[1].len).unwrap_or_default();
+        cart::scheme(self.config.cartridge, len)
+            .is_some_and(|scheme| top_a7800::valid_bank(scheme, len, bank))
+    }
+
     pub(super) fn fingerprint(&self) -> [u8; 16] {
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
@@ -82,6 +129,8 @@ impl Parameters {
         hash.update(POSITIONAL_REVISION.to_le_bytes());
         hash.update(FRAME_CUT_REVISION.to_le_bytes());
         hash.update(self.hardware());
+        hash.update(self.cartridge_hardware());
+        hash.update(self.initial_battery);
         hash.update(self.config.seed.to_le_bytes());
         for medium in &self.media {
             hash.update(medium.hash);
@@ -110,6 +159,14 @@ impl Parameters {
                     name: "hardware",
                     bytes: &self.hardware(),
                 },
+                IdentityField {
+                    name: "cartridge hardware",
+                    bytes: &self.cartridge_hardware(),
+                },
+                IdentityField {
+                    name: "initial cartridge battery",
+                    bytes: &self.initial_battery,
+                },
             ],
             manifest: &self.media,
         })
@@ -119,6 +176,7 @@ impl Parameters {
         Self {
             timebase: self.timebase,
             config: self.config,
+            initial_battery: self.initial_battery,
             media: self.media.each_ref().map(|m| Medium {
                 hash: m.hash,
                 len: m.len,
@@ -153,58 +211,62 @@ pub struct Scalars {
     ports: Ports,
     #[id(7)]
     mixer: Mixer,
+    #[id(8)]
+    cart_bank: u8,
 }
 
 // Single instance list for File traversal, Positional descriptors and scalar
-// hashes. The flat cartridge has no mutable state; its bytes are in identity.
+// hashes. Immutable ROM is bound by the media identity.
 macro_rules! instances {
     ($action:ident $(, $arg:ident)*) => {
         $action! {
             ($($arg),*);
-            board: Board, BOARD_PATH, b"A7BD";
-            cpu: Snapshot, CPU_PATH, b"A7CP";
-            maria: Maria, MARIA_PATH, b"A7MA";
-            tia: Tia, TIA_PATH, b"A7TI";
-            riot: top_riot::Registers, RIOT_PATH, b"A7RI";
-            ports: Ports, IO_PATH, b"A7IO";
-            mixer: Mixer, AUDIO_PATH, b"A7AU";
+            board: Board, BOARD_PATH, b"A7BD", 2;
+            cpu: Snapshot, CPU_PATH, b"A7CP", 1;
+            maria: Maria, MARIA_PATH, b"A7MA", 1;
+            tia: Tia, TIA_PATH, b"A7TI", 1;
+            riot: top_riot::Registers, RIOT_PATH, b"A7RI", 1;
+            ports: Ports, IO_PATH, b"A7IO", 1;
+            mixer: Mixer, AUDIO_PATH, b"A7AU", 1;
+            cart_bank: u8, CART_PATH, b"A7CT", 1;
         }
     };
 }
 
 macro_rules! describe {
-    (($w:ident); $($field:ident: $ty:path, $path:ident, $tag:literal;)*) => {{
+    (($w:ident); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal;)*) => {{
         $(
             $w.put(&$path);
             $w.put($tag);
-            1u16.put($w);
+            let version: u16 = $version;
+            version.put($w);
             <$ty>::describe($w);
         )*
     }};
 }
 
 macro_rules! hashes {
-    (($s:ident, $f:ident); $($field:ident: $ty:path, $path:ident, $tag:literal;)*) => {{
+    (($s:ident, $f:ident); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal;)*) => {{
         $($f($path, *$tag, top_state::scalar_hash($path, *$tag, &$s.$field));)*
     }};
 }
 
 macro_rules! visit {
-    (($s:ident, $v:ident); $($field:ident: $ty:path, $path:ident, $tag:literal;)*) => {{
-        $($v.instance($path, &Schema { tag: *$tag, version: 1, previous: None }, &mut $s.$field)?;)*
+    (($s:ident, $v:ident); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal;)*) => {{
+        $($v.instance($path, &Schema { tag: *$tag, version: $version, previous: None }, &mut $s.$field)?;)*
         Ok(())
     }};
 }
 
 macro_rules! layouts {
-    ((); $($field:ident: $ty:path, $path:ident, $tag:literal;)*) => {
-        [$((*$tag, 1, file::layout::<$ty>())),*]
+    ((); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal;)*) => {
+        [$((*$tag, $version, file::layout::<$ty>())),*]
     };
 }
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 7] {
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 8] {
     instances!(layouts)
 }
 
@@ -222,6 +284,7 @@ impl Machine {
             riot: self.bus.riot.registers,
             ports: self.bus.ports,
             mixer: self.mixer,
+            cart_bank: self.bus.cart.selected_bank().unwrap_or_default(),
         }
     }
 }
@@ -230,7 +293,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Parameters;
     const CHUNK: [u8; 4] = *b"A7BD";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Parameters {
         &self.parameters
@@ -250,17 +313,17 @@ impl Stateful for Machine {
         self.bus.riot.registers = s.riot;
         self.bus.ports = s.ports;
         self.mixer = s.mixer;
+        self.bus.cart.restore_bank(s.cart_bank);
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
         Cpu::<Sally>::validate(&s.cpu, &())?;
         let control = s.board.control;
         let mut maria = s.maria;
-        maria.set_board_enabled(control.maria());
+        maria.set_board_enabled(control.dma_allowed());
         if !valid_control(control)
             || maria != s.maria
-            || maria.dma_bus() != top_maria::DmaBus::Idle
-            || maria.region() != maria_region(parameters.config.region)
+            || maria.region() != maria_region(parameters.config.timing())
             || !maria.valid(&[[0; LINE_CELLS]; 2])
             || !s.riot.valid()
             || !s.tia.audio.valid()
@@ -271,6 +334,7 @@ impl Stateful for Machine {
                 register != 1 && !top_tia::audio::Audio::decodes(register)
             })
             || !s.ports.valid()
+            || !parameters.valid_bank(s.cart_bank)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -279,17 +343,22 @@ impl Stateful for Machine {
 
     fn validate_cut(s: &Scalars, parameters: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, parameters)?;
+        let partial = s.maria.dma_bus() == DmaBus::Granted;
+        let consumed_through = cut.edge.saturating_add(u64::from(partial));
         if !A7800Timebase::is_live(cut)
-            || s.maria.next_dot() != cut.edge.div_ceil(A7800Timebase::MARIA_DOT)
+            || s.maria.next_dot() != consumed_through.div_ceil(A7800Timebase::MARIA_DOT)
             || !s.mixer.valid(
                 parameters.timebase.ticks_per_second(),
                 cut.edge,
+                consumed_through,
                 s.tia.audio.level(),
             )
             || u64::from(s.tia.audio.phase())
-                != cut.edge.div_ceil(A7800Timebase::TIA_COLOUR) % u64::from(top_tia::LINE_CLOCKS)
-            || !s.valid_calendar(parameters.timebase, cut.edge)
-            || !s.valid_slot(cut.edge)
+                != consumed_through.div_ceil(A7800Timebase::TIA_COLOUR)
+                    % u64::from(top_tia::LINE_CLOCKS)
+            || !s.valid_calendar(parameters.timebase, cut.edge, consumed_through)
+            || !s.valid_dma(cut.edge)
+            || !s.valid_slot(cut.edge, partial)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -300,12 +369,18 @@ impl Stateful for Machine {
         f(&self.bus.ram);
         f(&self.line_ram);
         f(&self.bus.riot.ram);
+        if let Some(ram) = self.bus.cart.memory() {
+            f(ram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.bus.ram);
         f(&mut self.line_ram);
         f(&mut self.bus.riot.ram);
+        if let Some(ram) = self.bus.cart.memory_mut() {
+            f(ram);
+        }
     }
 
     fn validate_block_wire(
@@ -335,7 +410,7 @@ const fn valid_control(control: Control) -> bool {
 }
 
 impl Scalars {
-    fn valid_calendar(&self, timebase: A7800Timebase, cut: u64) -> bool {
+    fn valid_calendar(&self, timebase: A7800Timebase, cut: u64, consumed_through: u64) -> bool {
         let board = self.board.calendar;
         let field = timebase.maria_field();
         let fallback = self.board.control.fallback();
@@ -355,7 +430,7 @@ impl Scalars {
                     }
                 }
         });
-        let mut previous = Some(cut);
+        let mut previous = Some(consumed_through);
         let ordered = board.inputs.iter().all(|edge| {
             if let Some(edge) = edge {
                 let valid = edge.valid() && previous.is_some_and(|prior| prior <= edge.at);
@@ -371,7 +446,42 @@ impl Scalars {
             && (fallback || !self.board.control.tia_video() || board.tia_selected)
     }
 
-    fn valid_slot(&self, cut: u64) -> bool {
+    fn valid_dma(&self, cut: u64) -> bool {
+        let calendar = self.board.calendar;
+        if calendar.nmi_edge && !self.board.control.dma_allowed() {
+            return false;
+        }
+        let request = self
+            .maria
+            .dma_request_dot()
+            .map(|dot| dot * A7800Timebase::MARIA_DOT);
+        match (self.maria.dma_bus(), request, calendar.dma_grant) {
+            (DmaBus::Idle, None, None) => true,
+            (DmaBus::Requested, Some(request), None) => {
+                calendar.slot.is_some_and(|slot| slot.grant < request)
+            }
+            (DmaBus::Granted | DmaBus::Holding, Some(request), Some(grant)) => {
+                let granted = self.maria.dma_bus() == DmaBus::Granted;
+                let slot_matches = calendar
+                    .slot
+                    .is_some_and(|slot| slot.wait == Some(CpuWait::Halt) && slot.grant == grant);
+                request <= grant
+                    && grant - request < A7800Timebase::CPU_SLOW
+                    && grant % A7800Timebase::TIA_COLOUR == 0
+                    && if granted {
+                        grant == cut && slot_matches
+                    } else {
+                        grant < cut
+                            && calendar.slot.is_some_and(|slot| {
+                                slot.wait == Some(CpuWait::Halt) && slot.grant >= grant
+                            })
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    fn valid_slot(&self, cut: u64, partial: bool) -> bool {
         let mut cpu = Cpu::<Sally>::new(Registers::ZERO);
         cpu.load_scalars(&self.cpu);
         let Some(slot) = self.board.calendar.slot else {
@@ -379,8 +489,24 @@ impl Scalars {
                 && cpu.proposal().is_some()
                 && self.board.control == Control::default();
         };
-        let Some((proposal, granted, timing)) = cpu.in_flight() else {
-            return false;
+        let (proposal, receipt) = if let Some(wait) = slot.wait {
+            let Some(proposal) = cpu.proposal() else {
+                return false;
+            };
+            if (wait == CpuWait::Rdy && (!slot.control.maria() || !proposal.would_read_now()))
+                || (wait == CpuWait::Halt && !slot.control.dma_allowed())
+                || slot.captured.is_some()
+                || self.board.calendar.nmi_edge
+                || self.board.control != slot.control
+            {
+                return false;
+            }
+            (proposal, None)
+        } else {
+            let Some((proposal, grant, timing)) = cpu.in_flight() else {
+                return false;
+            };
+            (proposal, Some((grant, timing)))
         };
         let expected = Decode::new(
             slot.control,
@@ -388,16 +514,26 @@ impl Scalars {
             BusMaster::Sally,
             proposal.direction == Direction::Read,
         );
+        let period = if slot.wait == Some(CpuWait::Halt) {
+            A7800Timebase::CPU_FAST
+        } else {
+            expected.period(slot.control)
+        };
         if !valid_control(slot.control)
             || slot.decode != expected
-            || granted != slot.grant
-            || granted % A7800Timebase::MASTER_PERIOD != 0
-            || granted >= cut
+            || slot.grant % A7800Timebase::TIA_COLOUR != 0
+            || slot.grant > cut
+            || (!partial && slot.grant == cut)
             || slot.end < cut
             || slot.end == u64::MAX
-            || granted.checked_add(expected.period(slot.control)) != Some(slot.end)
-            || slot.timing() != timing
+            || slot.grant.checked_add(period) != Some(slot.end)
         {
+            return false;
+        }
+        let Some((granted, timing)) = receipt else {
+            return !self.board.control.fallback();
+        };
+        if slot.grant != granted || slot.timing() != timing {
             return false;
         }
         let sampled = slot.effect() < cut;

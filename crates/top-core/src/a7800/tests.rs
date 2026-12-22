@@ -6,27 +6,37 @@ use top_6502::Direction;
 use top_time::{A7800Timebase, Time};
 
 use super::{
-    A7800, A7800TimingProfile, BiosRole, BusMaster, Config, FrameEnd, PowerOnError, RunError, Stop,
-    System,
+    A7800, A7800TimingProfile, BiosRole, BoardConfig, BusMaster, Config, FrameEnd, PowerOnError,
+    RunError, Stop, System,
     board::Bios,
     decode::{Control, Decode, Target},
 };
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
+fn config(region: A7800TimingProfile) -> Config {
+    Config {
+        cartridge: BoardConfig {
+            region: match region {
+                A7800TimingProfile::Ntsc => top_cart::a7800::Region::Ntsc,
+                A7800TimingProfile::Pal => top_cart::a7800::Region::Pal,
+            },
+            ..BoardConfig::default()
+        },
+        ..Config::default()
+    }
+}
+
 // Authored reset programs, with the reset vector pointing into the test BIOS.
-fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A7800> {
+pub(super) fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A7800> {
     let len = BiosRole::for_region(region).len();
     let mut image = vec![0xea; len];
     image[..program.len()].copy_from_slice(program);
     let [lo, hi] = (u16::MAX - u16::try_from(len - 1).unwrap()).to_le_bytes();
     image[len - 4..len - 2].copy_from_slice(&[lo, hi]);
-    let config = Config {
-        region,
-        ..Config::default()
-    };
+    let config = config(region);
     let payload = vec![0x5a; 0x8000];
-    System::<A7800>::power_on(config, &payload, Bios::synthetic(&image), INSTANCE).unwrap()
+    System::<A7800>::power_on(config, &payload, Bios::synthetic(&image), INSTANCE, None).unwrap()
 }
 
 fn run(machine: &mut System<A7800>, edge: u64) {
@@ -127,10 +137,7 @@ fn overlay_rom_and_open_bus_follow_latch() {
 #[test]
 fn bios_resolution_requires_the_region_hash() {
     for region in [A7800TimingProfile::Ntsc, A7800TimingProfile::Pal] {
-        let config = Config {
-            region,
-            ..Config::default()
-        };
+        let config = config(region);
         let role = BiosRole::for_region(region);
         assert!(matches!(System::a7800_power_on(config, &[], &[], INSTANCE),
             Err(PowerOnError::BiosMissing(actual)) if actual == role));
@@ -263,8 +270,14 @@ fn bus_trace_switches_speed_on_the_next_grant_and_resolves_sram_aliases() {
             0,
             4000,
             None,
-            Some(&mut |s| {
-                strobes.push((s.at, s.proposal.pin_address, s.proposal.direction, s.data));
+            Some(&mut |event| {
+                if let super::BoardEvent::CpuStrobe {
+                    at, proposal, data, ..
+                } = event
+                {
+                    strobes.push((at, proposal.pin_address, proposal.direction, data));
+                }
+                core::ops::ControlFlow::Continue(())
             }),
         )
         .unwrap();

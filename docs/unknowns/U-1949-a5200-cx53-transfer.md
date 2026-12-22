@@ -26,4 +26,7 @@ calibration gating on each console variant.
 ## Current implementation choice
 
 Use the Altirra center and target range through the same POKEY charge model as the
-stick. Use the center target while calibration gates out motion.
+stick. Use the center target while calibration gates out motion. One unit of guest
+motion (+X right, +Y down) moves the slow-scan target one count from 114, clamped to
+38–189. A motion report holds until the next one, with no decay, coalescing or jitter.
+Analog and digital host devices both produce these reports.

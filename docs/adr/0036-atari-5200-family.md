@@ -317,8 +317,9 @@ for its own jack. CONSOL[2] powers CX52 pots and gates CX53 calibration
 as in [board] notes 8–9. Disconnected pots use zero rate and POKEY's
 228 slow / 229 fast timeout. GTIA's internal latch starts at `$F`,
 so the four undriven CONSOL input bits read zero. The board starts
-with jack 1 selected, pots off and bit-3 mix
-zero until GTIA reports a changed latch (U-1927). Reset on the keypad
+with jack 1 selected and pots off until GTIA reports a changed latch
+(U-1927). The separate bit-3 mix starts at zero and follows CONSOL writes
+as in §5. Reset on the keypad
 is a key input. The apparent repeat of a held keypad key with
 debounce off comes from duplicate matrix codes reaching the scanner
 32 taps apart. POKEY adds no independent typematic timer. Host mappings
@@ -327,8 +328,10 @@ identity. Pin the guest device profile per jack and model for the session.
 
 ## 7. Power-on and state
 
-Use machine tag `A520`, behaviour epoch **1**, tie revision **1** and
-initial positional schema revision **1**. The fingerprint includes the
+Use machine tag `A520` and tie revision **1**. The initial board used
+behaviour epoch and positional schema revision **1**. Controller support
+(#502) advanced both to **2**. Native GTIA and board PCM output advance both
+to **3** and add the `A5AV` continuation chunk. The fingerprint includes the
 static composition and boot identity. Bind normalized media SHA-256,
 resolved mapper and geometry, actual BIOS SHA-256 and role, board model,
 guest device profiles, NTSC timing, power-on profile and seed, plus

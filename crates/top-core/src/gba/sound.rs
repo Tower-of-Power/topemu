@@ -152,6 +152,13 @@
 //!    This is digital box integration with fixed midpoint; any analog
 //!    filtering or host resampler belongs to presentation (U-2652).
 //!
+//! 8. **Register lanes and levels.** The holes `066–067`, `06A–06B`,
+//!    `06E–06F`, `076–077`, `07A–07B`, `07E–07F`, `086–087` and `08A–08B`
+//!    read zero, and `08C–08F` and the FIFO ports are not decoded, following
+//!    the board table [6]. CH3 gain applies to the latched nibble as soon as
+//!    it is written; CH3 is silent until its first fetch after power-on and
+//!    CH4 until its first LFSR clock (U-2653, U-2654).
+//!
 //! # Independent test vectors
 //!
 //! Expected values are arithmetic/protocol vectors for the stated contract.
@@ -234,3 +241,660 @@
 //!    `src/gba/audio.c:306–339,351–399` (pre-pop threshold and gain).
 //! 5. Tower of Power, #462 in `crates/top-gb-apu/src/lib.rs`,
 //!    `top_audio::grid_tick`, ADR-0002 and ADR-0005.
+//! 6. Tower of Power, `crates/top-core/src/gba/board.rs`, I/O register map and
+//!    quirk 3.
+
+use top_agb_ppu::ports::{Mmio, MmioReply};
+use top_audio::grid_tick;
+use top_bus::Size;
+use top_gb_apu::{AgbApu, PsgStems};
+use top_state::{MemBlock, StateError, Stateful, pod_struct};
+use top_time::gba::{GbaCut, GbaTimebase, MasterCycle};
+
+use super::ports::{FifoRequests, TimerId};
+
+/// Master-cycle rate, for the 48 kHz window boundaries `B(n)`.
+const MASTER_HZ: u64 = 16_777_216;
+/// Master cycles per PSG tick.
+const APU_TICK: u64 = 8;
+const FIRST_LATCH: u64 = 512;
+const BIAS_RESET: u16 = 0x0200;
+const BIAS_MASK: u16 = 0xc3fe;
+const CNT_H_MASK: u16 = 0x770f;
+const FIFO_WORDS: u8 = 7;
+const FIFO_A: u16 = 0xa0;
+const FIFO_END: u16 = 0xa8;
+
+/// One Direct Sound stream: seven writable words and the playback word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DirectFifo {
+    words: [u32; 7],
+    read: u8,
+    count: u8,
+    /// Unplayed bytes of the playback word, the next one lowest.
+    pipe: u32,
+    pipe_bytes: u8,
+    sample: i8,
+}
+
+pod_struct!(DirectFifo {
+    1 => words: [u32; 7], 2 => read: u8, 3 => count: u8, 4 => pipe: u32,
+    5 => pipe_bytes: u8, 6 => sample: i8,
+});
+
+impl DirectFifo {
+    /// Words waiting behind the playback word.
+    #[must_use]
+    pub const fn queued_words(&self) -> u8 {
+        self.count
+    }
+
+    #[must_use]
+    pub const fn pipe_bytes(&self) -> u8 {
+        self.pipe_bytes
+    }
+
+    /// The held PCM value.
+    #[must_use]
+    pub const fn sample(&self) -> i8 {
+        self.sample
+    }
+
+    fn clear(&mut self) {
+        self.words = [0; 7];
+        self.read = 0;
+        self.count = 0;
+    }
+
+    /// Commit one word, replacing the `mask` lanes of the next write slot.
+    fn write(&mut self, value: u32, mask: u32) {
+        if self.count == FIFO_WORDS {
+            self.clear();
+            return;
+        }
+        let slot = &mut self.words[usize::from((self.read + self.count) % FIFO_WORDS)];
+        *slot = (*slot & !mask) | (value & mask);
+        self.count += 1;
+    }
+
+    /// Consume one sample. Returns the refill request, judged before the pop.
+    fn pop(&mut self) -> bool {
+        let request = self.count <= 3;
+        if self.pipe_bytes == 0 && self.count != 0 {
+            self.pipe = self.words[usize::from(self.read)];
+            self.pipe_bytes = 4;
+            self.read = (self.read + 1) % FIFO_WORDS;
+            self.count -= 1;
+        }
+        if self.pipe_bytes == 0 {
+            self.sample = 0;
+        } else {
+            self.sample = i8::from_le_bytes([self.pipe.to_le_bytes()[0]]);
+            self.pipe >>= 8;
+            self.pipe_bytes -= 1;
+        }
+        request
+    }
+
+    const fn valid(&self) -> bool {
+        self.read < FIFO_WORDS && self.count <= FIFO_WORDS && self.pipe_bytes <= 3
+    }
+}
+
+/// Everything in the `GBAS` chunk. The PSG is the separate `AGBP` chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundState {
+    cnt_h: u16,
+    bias: u16,
+    fifos: [DirectFifo; 2],
+    /// PSG ticks already run; tick `k` is at master cycle `8k`.
+    psg_ticks: u64,
+    /// Oscillator cycle of the pending PWM latch.
+    next_latch: u64,
+    /// Signed PCM level of the last PWM latch, left then right.
+    hold: [i16; 2],
+    /// Reference master periods minus oscillator cycles (time spent in STOP).
+    offset: u64,
+    stopped: bool,
+    /// Reference master period up to which `area` is integrated.
+    at: u64,
+    /// Closed 48 kHz windows.
+    index: u64,
+    area: [i64; 2],
+    /// Window `index` is closed and waits for its emission edge.
+    pending: bool,
+    frame: [i16; 2],
+}
+
+pod_struct!(SoundState {
+    1 => cnt_h: u16, 2 => bias: u16, 3 => fifos: [DirectFifo; 2], 4 => psg_ticks: u64,
+    5 => next_latch: u64, 6 => hold: [i16; 2], 7 => offset: u64, 8 => stopped: bool,
+    9 => at: u64, 10 => index: u64, 11 => area: [i64; 2], 12 => pending: bool,
+    13 => frame: [i16; 2],
+});
+
+impl SoundState {
+    pub(super) const COLD: Self = Self {
+        cnt_h: 0,
+        bias: BIAS_RESET,
+        fifos: [DirectFifo {
+            words: [0; 7],
+            read: 0,
+            count: 0,
+            pipe: 0,
+            pipe_bytes: 0,
+            sample: 0,
+        }; 2],
+        psg_ticks: 0,
+        next_latch: FIRST_LATCH,
+        hold: [0; 2],
+        offset: 0,
+        stopped: false,
+        at: 0,
+        index: 0,
+        area: [0; 2],
+        pending: false,
+        frame: [0; 2],
+    };
+
+    /// Whether this state can sit at a board cut, where `tick` is the next
+    /// oscillator cycle and `edge` the exclusive reference edge: every earlier
+    /// sample and latch is done and none of the later ones.
+    pub(super) fn valid_at(&self, tick: u64, edge: u64, power: super::power::Power) -> bool {
+        let published = self.index.saturating_sub(u64::from(self.pending));
+        let psg = tick.saturating_sub(1) / APU_TICK..=tick / APU_TICK;
+        published == edge.saturating_sub(1) / GbaTimebase::AUDIO_SAMPLE
+            && psg.contains(&self.psg_ticks)
+            && (tick..=tick.saturating_add(FIRST_LATCH)).contains(&self.next_latch)
+            // Debugger MMIO names the next oscillator period at a sub-cycle cut.
+            && self.at <= edge.div_ceil(GbaTimebase::MASTER_CYCLE)
+            && self.stopped == power.waiting()
+            && if self.stopped {
+                self.offset <= power.offset / GbaTimebase::MASTER_CYCLE
+            } else {
+                self.offset == power.offset / GbaTimebase::MASTER_CYCLE
+            }
+    }
+}
+
+/// A canonical 48 kHz pair. `index` is zero-based (ADR-0025).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcmSample {
+    pub index: u64,
+    pub frame: [i16; 2],
+}
+
+/// Per-source levels for the audio panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoundStems {
+    /// Native signed PSG levels before routing, CH1 to CH4.
+    pub psg: [i16; 4],
+    /// Held Direct Sound samples A and B.
+    pub direct: [i8; 2],
+    /// Routed, scaled share of each of the six sources in the left and right
+    /// mix, in 1/32 of a mix unit. CH1 to CH4, then A and B.
+    pub routed: [[i32; 2]; 6],
+}
+
+/// PSG ratio of `SOUNDCNT_H[1:0]`, in quarters.
+const fn psg_ratio(cnt_h: u16) -> i32 {
+    [1, 2, 4, 0][(cnt_h & 3) as usize]
+}
+
+/// Each source's share of the mix in 1/32 units, PSG first.
+fn routed_shares(stems: &PsgStems, cnt_h: u16, pcm: [i8; 2]) -> [[i32; 2]; 6] {
+    let ratio = psg_ratio(cnt_h);
+    core::array::from_fn(|source| {
+        core::array::from_fn(|side| {
+            if let Some(channel) = stems.channels.get(source) {
+                let bit = if side == 0 { source + 4 } else { source };
+                if stems.routing & (1 << bit) == 0 {
+                    0
+                } else {
+                    i32::from(channel[side]) * i32::from(stems.volumes[side]) * ratio
+                }
+            } else {
+                let fifo = source - 4;
+                // A uses bits 9 (left), 8 (right) and 2 (gain); B 13, 12 and 3.
+                let routed = cnt_h & (1 << (9 - side + 4 * fifo)) != 0;
+                let gain = if cnt_h & (4 << fifo) != 0 { 4 } else { 2 };
+                if routed {
+                    32 * gain * i32::from(pcm[fifo])
+                } else {
+                    0
+                }
+            }
+        })
+    })
+}
+
+/// The signed stereo mix in 10-bit units, before bias. The PSG sum is floored
+/// once per side.
+fn mix(stems: &PsgStems, cnt_h: u16, pcm: [i8; 2]) -> [i32; 2] {
+    let shares = routed_shares(stems, cnt_h, pcm);
+    core::array::from_fn(|side| {
+        let psg: i32 = shares[..4].iter().map(|share| share[side]).sum();
+        let direct: i32 = shares[4..].iter().map(|share| share[side]).sum();
+        (psg >> 5) + (direct >> 5)
+    })
+}
+
+/// Bias, clamp, PWM duty code and the signed PCM level it holds.
+fn pwm_level(mix: i32, bias: u16) -> i16 {
+    let shift = u32::from(bias >> 14) + 1;
+    let duty = (mix + i32::from(bias & 0x03fe)).clamp(0, 1023) >> shift;
+    // In range: the duty code spans 0..=1023 >> shift.
+    i16::try_from(((duty << shift) - 512) * 64).unwrap_or(0)
+}
+
+const fn latch_period(bias: u16) -> u64 {
+    512 >> (bias >> 14)
+}
+
+/// `B(n)`, the end of window `n` in reference master periods.
+fn boundary(index: u64) -> u64 {
+    grid_tick(index, MASTER_HZ)
+}
+
+/// The FIFO behind an MMIO offset.
+const fn fifo_of(offset: u16) -> Option<usize> {
+    if offset >= FIFO_A && offset < FIFO_END {
+        Some(((offset - FIFO_A) / 4) as usize)
+    } else {
+        None
+    }
+}
+
+/// Board sound: the native PSG, Direct Sound, the PWM mixer and the 48 kHz
+/// integrator. The caller delivers edges in the ADR-0034 same-edge order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sound {
+    psg: AgbApu,
+    state: SoundState,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self::power_on()
+    }
+}
+
+impl Sound {
+    #[must_use]
+    pub fn power_on() -> Self {
+        Self {
+            psg: AgbApu::power_on([[0; 16]; 2]),
+            state: SoundState::COLD,
+        }
+    }
+
+    /// In-run reset. The 48 kHz grid, the open window, pending sample and Wave
+    /// RAM survive.
+    pub fn reset(&mut self, at: MasterCycle) {
+        self.reset_period(at, self.reference(at));
+    }
+
+    pub(super) fn reset_at(&mut self, at: MasterCycle, cut: GbaCut) {
+        self.reset_period(at, cut.edge() / GbaTimebase::MASTER_CYCLE);
+    }
+
+    fn reset_period(&mut self, at: MasterCycle, period: u64) {
+        self.integrate(period);
+        let banks = *self.psg.wave_banks();
+        self.psg = AgbApu::power_on(banks);
+        let old = self.state;
+        self.state = SoundState {
+            psg_ticks: at.0 / APU_TICK,
+            next_latch: (at.0 / FIRST_LATCH + 1) * FIRST_LATCH,
+            offset: old.offset,
+            stopped: old.stopped,
+            at: old.at,
+            index: old.index,
+            area: old.area,
+            pending: old.pending,
+            frame: old.frame,
+            ..SoundState::COLD
+        };
+    }
+
+    /// The `AGBP` component.
+    #[must_use]
+    pub const fn psg(&self) -> &AgbApu {
+        &self.psg
+    }
+
+    /// State restore of the `AGBP` component.
+    pub const fn psg_mut(&mut self) -> &mut AgbApu {
+        &mut self.psg
+    }
+
+    /// Direct Sound A (0) or B (1).
+    #[must_use]
+    pub const fn fifo(&self, channel: usize) -> &DirectFifo {
+        &self.state.fifos[channel]
+    }
+
+    /// The next PWM latch.
+    #[must_use]
+    pub const fn next_deadline(&self) -> Option<MasterCycle> {
+        Some(MasterCycle(self.state.next_latch))
+    }
+
+    /// Run the PSG up to and including the tick at `at`.
+    pub fn clock_psg(&mut self, at: MasterCycle) {
+        let ticks = at.0 / APU_TICK;
+        if ticks > self.state.psg_ticks {
+            self.psg.advance(ticks - self.state.psg_ticks);
+            self.state.psg_ticks = ticks;
+        }
+    }
+
+    /// A timer overflow after its reload and IRQ request: A pops, then B.
+    pub fn timer_overflow(&mut self, _at: MasterCycle, timer: TimerId) -> FifoRequests {
+        let mut requests = FifoRequests::default();
+        if !self.psg.enabled() {
+            return requests;
+        }
+        let cnt_h = self.state.cnt_h;
+        let timer = timer as u16;
+        // H[10] selects the timer of A, H[14] that of B.
+        if (cnt_h >> 10) & 1 == timer {
+            requests.a = self.state.fifos[0].pop();
+        }
+        if (cnt_h >> 14) & 1 == timer {
+            requests.b = self.state.fifos[1].pop();
+        }
+        requests
+    }
+
+    /// The pending PWM latch, at `at == next_deadline()`. Returns the level
+    /// held until the next one.
+    pub fn latch_pwm(&mut self, at: MasterCycle) -> [i16; 2] {
+        debug_assert_eq!(at.0, self.state.next_latch);
+        self.clock_psg(at);
+        self.integrate(self.reference(at));
+        let hold = if self.psg.enabled() {
+            let samples = self.state.fifos.map(|fifo| fifo.sample);
+            mix(&self.psg.current_stems(), self.state.cnt_h, samples)
+                .map(|level| pwm_level(level, self.state.bias))
+        } else {
+            [0; 2]
+        };
+        self.state.hold = hold;
+        let period = latch_period(self.state.bias);
+        self.state.next_latch = (at.0 / period + 1) * period;
+        hold
+    }
+
+    /// A CPU or DMA access, offsets from `0x0400_0000`. Writes commit lanes in
+    /// increasing address order; a FIFO store commits one word at once.
+    pub fn mmio(&mut self, at: MasterCycle, op: Mmio) -> MmioReply {
+        match op {
+            Mmio::Read { offset, size } => {
+                self.clock_psg(at);
+                self.view(&self.psg, offset, size)
+            }
+            Mmio::Write {
+                offset,
+                size,
+                value,
+            } => {
+                self.clock_psg(at);
+                if let Some(channel) = fifo_of(offset) {
+                    self.write_fifo(channel, offset, size, value);
+                } else {
+                    for (lane, byte) in (0..size as u16).zip(value.to_le_bytes()) {
+                        self.write_byte(at, offset + lane, byte);
+                    }
+                }
+                MmioReply::default()
+            }
+        }
+    }
+
+    /// The read `mmio` would return at `at`, without changing anything.
+    #[must_use]
+    pub fn peek(&self, at: MasterCycle, offset: u16, size: Size) -> MmioReply {
+        let mut psg = self.psg;
+        psg.advance((at.0 / APU_TICK).saturating_sub(self.state.psg_ticks));
+        self.view(&psg, offset, size)
+    }
+
+    fn view(&self, psg: &AgbApu, offset: u16, size: Size) -> MmioReply {
+        let mut reply = MmioReply::default();
+        for lane in 0..size as u16 {
+            let address = offset + lane;
+            let byte = match address {
+                0x82 => self.state.cnt_h.to_le_bytes()[0],
+                0x83 => self.state.cnt_h.to_le_bytes()[1],
+                0x88 => self.state.bias.to_le_bytes()[0],
+                0x89 => self.state.bias.to_le_bytes()[1],
+                0x86 | 0x87 | 0x8a | 0x8b => 0,
+                0x60..=0x85 | 0x90..=0x9f => psg.peek_reg(address.to_le_bytes()[0]),
+                _ => continue,
+            };
+            reply.value |= u32::from(byte) << (8 * lane);
+            reply.decoded_lanes |= 1 << lane;
+        }
+        reply
+    }
+
+    fn write_fifo(&mut self, channel: usize, offset: u16, size: Size, value: u32) {
+        if !self.psg.enabled() {
+            return;
+        }
+        let (value, mask) = match size {
+            Size::Long => (value, u32::MAX),
+            // A halfword store keeps its low byte and zeroes the other (U-2646).
+            Size::Word => {
+                let shift = 8 * u32::from(offset & 2);
+                ((value & 0xff) << shift, 0xffff << shift)
+            }
+            Size::Byte => {
+                let shift = 8 * u32::from(offset & 3);
+                ((value & 0xff) << shift, 0xff << shift)
+            }
+        };
+        self.state.fifos[channel].write(value, mask);
+    }
+
+    fn write_byte(&mut self, at: MasterCycle, offset: u16, value: u8) {
+        let [cnt_low, cnt_high] = self.state.cnt_h.to_le_bytes();
+        let [bias_low, bias_high] = self.state.bias.to_le_bytes();
+        let [mask_low, mask_high] = CNT_H_MASK.to_le_bytes();
+        let [bias_mask_low, bias_mask_high] = BIAS_MASK.to_le_bytes();
+        match offset {
+            0x82 => self.state.cnt_h = u16::from_le_bytes([value & mask_low, cnt_high]),
+            0x83 => {
+                self.state.cnt_h = u16::from_le_bytes([cnt_low, value & mask_high]);
+                if value & 0x08 != 0 {
+                    self.state.fifos[0].clear();
+                }
+                if value & 0x80 != 0 {
+                    self.state.fifos[1].clear();
+                }
+            }
+            0x84 => self.write_master(at, value),
+            0x88 => self.state.bias = u16::from_le_bytes([value & bias_mask_low, bias_high]),
+            0x89 => self.state.bias = u16::from_le_bytes([bias_low, value & bias_mask_high]),
+            0x60..=0x81 | 0x90..=0x9f => self.psg.write_reg(offset.to_le_bytes()[0], value),
+            _ => {}
+        }
+    }
+
+    fn write_master(&mut self, at: MasterCycle, value: u8) {
+        let was_enabled = self.psg.enabled();
+        self.psg.write_reg(0x84, value);
+        if was_enabled && !self.psg.enabled() {
+            // Silence starts at this edge; the pipe and held sample freeze.
+            self.integrate(self.reference(at));
+            self.state.hold = [0; 2];
+            for fifo in &mut self.state.fifos {
+                fifo.clear();
+            }
+            self.state.cnt_h &= 0xff00;
+        }
+    }
+
+    fn reference(&self, at: MasterCycle) -> u64 {
+        self.state.offset.saturating_add(at.0)
+    }
+
+    /// Integrate the held level over `[at, to)`, closing windows on the way.
+    fn integrate(&mut self, to: u64) {
+        let state = &mut self.state;
+        while state.at < to {
+            let start = boundary(state.index);
+            let end = boundary(state.index + 1);
+            let next = to.min(end);
+            if !state.stopped {
+                // A span never exceeds one window.
+                let span = i64::try_from(next - state.at).unwrap_or(0);
+                for (area, level) in state.area.iter_mut().zip(state.hold) {
+                    *area += i64::from(level) * span;
+                }
+            }
+            state.at = next;
+            if next == end {
+                debug_assert!(!state.pending, "publish the pending sample first");
+                let width = i64::try_from(end - start).unwrap_or(1);
+                state.frame = state.area.map(|area| {
+                    let mean = (area / width).clamp(i16::MIN.into(), i16::MAX.into());
+                    i16::try_from(mean).unwrap_or(0)
+                });
+                state.area = [0; 2];
+                state.index += 1;
+                state.pending = true;
+            }
+        }
+    }
+
+    pub(super) fn next_area_edge(&self) -> GbaCut {
+        GbaCut::new(if self.state.pending {
+            u64::MAX
+        } else {
+            super::board::reference(boundary(self.state.index + 1))
+        })
+    }
+
+    pub(super) fn close_area(&mut self, at: GbaCut) {
+        if self.next_area_edge() == at {
+            self.integrate(at.edge() / GbaTimebase::MASTER_CYCLE);
+        }
+    }
+
+    /// Reference edge of the next sample to publish.
+    #[must_use]
+    pub const fn next_sample_edge(&self) -> GbaCut {
+        let number = self.state.index + !self.state.pending as u64;
+        GbaCut::new(number.saturating_mul(GbaTimebase::AUDIO_SAMPLE))
+    }
+
+    /// Publish the sample due at or before `at`: sample `n` (one-based) leaves
+    /// at edge `n * 131_072`. Also runs while stopped.
+    pub fn publish_sample(&mut self, at: GbaCut) -> Option<PcmSample> {
+        if !self.state.pending {
+            let end = boundary(self.state.index + 1);
+            self.integrate(end.min(at.edge() / GbaTimebase::MASTER_CYCLE));
+        }
+        if !self.state.pending || at < self.pending_edge() {
+            return None;
+        }
+        self.state.pending = false;
+        Some(PcmSample {
+            index: self.state.index - 1,
+            frame: self.state.frame,
+        })
+    }
+
+    const fn pending_edge(&self) -> GbaCut {
+        GbaCut::new(self.state.index.saturating_mul(GbaTimebase::AUDIO_SAMPLE))
+    }
+
+    /// The oscillator stops at `at`: PSG and PWM freeze with it and the sample
+    /// grid carries silence.
+    pub fn enter_stop(&mut self, at: MasterCycle) {
+        self.stop_period(self.reference(at));
+    }
+
+    pub(super) fn enter_stop_at(&mut self, at: GbaCut) {
+        self.stop_period(at.edge() / GbaTimebase::MASTER_CYCLE);
+    }
+
+    fn stop_period(&mut self, period: u64) {
+        self.integrate(period);
+        self.state.stopped = true;
+    }
+
+    /// Oscillator cycle `at` resumes on the reference edge `resumed`, which
+    /// lies on the 375-edge grid. Publish the samples due before it first.
+    pub fn leave_stop(&mut self, at: MasterCycle, resumed: GbaCut) {
+        debug_assert!(self.state.stopped);
+        debug_assert_eq!(resumed.edge() % GbaTimebase::MASTER_CYCLE, 0);
+        let unit = resumed.edge() / GbaTimebase::MASTER_CYCLE;
+        self.integrate(unit);
+        self.state.offset = unit.saturating_sub(at.0);
+        self.state.stopped = false;
+    }
+
+    /// Current per-source levels. All zero while the master enable is off.
+    #[must_use]
+    pub fn stems(&self) -> SoundStems {
+        if !self.psg.enabled() {
+            return SoundStems::default();
+        }
+        let psg = self.psg.current_stems();
+        let direct = self.state.fifos.map(|fifo| fifo.sample);
+        SoundStems {
+            psg: self.psg.stem_levels(),
+            direct,
+            routed: routed_shares(&psg, self.state.cnt_h, direct),
+        }
+    }
+}
+
+impl Stateful for Sound {
+    type Scalars = SoundState;
+    type Config = ();
+    const CHUNK: [u8; 4] = *b"GBAS";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &() {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut SoundState) {
+        *out = self.state;
+    }
+
+    fn load_scalars(&mut self, src: &SoundState) {
+        self.state = *src;
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+
+    fn validate(s: &SoundState, (): &()) -> Result<(), StateError> {
+        let window = boundary(s.index)..boundary(s.index.saturating_add(1));
+        let valid = s.cnt_h & !CNT_H_MASK == 0
+            && s.bias & !BIAS_MASK == 0
+            && s.fifos.iter().all(DirectFifo::valid)
+            && s.next_latch != 0
+            && s.next_latch % 64 == 0
+            && s.hold.iter().all(|&level| level % 64 == 0)
+            && window.contains(&s.at)
+            && s.area
+                .iter()
+                .all(|&area| area.unsigned_abs() <= 32_768 * 350)
+            && (!s.pending || s.index != 0);
+        if valid {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

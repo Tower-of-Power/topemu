@@ -22,8 +22,7 @@ mod video;
 #[cfg(test)]
 mod tests;
 
-use alloc::boxed::Box;
-use core::{fmt, num::NonZeroU64};
+use core::{fmt, num::NonZeroU64, ops::ControlFlow};
 
 use top_6502::{Cpu, Direction, Registers, Sally};
 use top_bus::{Apply, Class, CycleStatus, Observer, SourceId, av::FrameSink};
@@ -39,20 +38,23 @@ use board::{Bios, Bus};
 use decode::Decode;
 use state::Parameters;
 
+pub use cart::{CartridgeInspect, cartridge_battery_key};
 pub use ports::Input;
+pub use slots::{BoardEvent, CpuWait};
 pub use state::{A7800FileTools, a7800_file_layouts};
+pub use top_a7800::BusMaster;
+pub use top_cart::a7800::BoardConfig;
 pub use top_time::A7800TimingProfile;
 pub use video::{FrameBoundary, FrameEnd};
 
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
 pub const BEHAVIOUR_EPOCH: u32 = 1;
 pub const TIE_REVISION: u16 = 1;
-pub const POSITIONAL_REVISION: u16 = 1;
+pub const POSITIONAL_REVISION: u16 = 2;
 pub const FRAME_CUT_REVISION: u16 = 3;
 
-const POLICY: &[u8] = b"A780/flat-v1/tie-v1/inptctrl-v1/pcm-v1/frame-cut-v3";
+const POLICY: &[u8] = b"A780/cart-v1/tie-v1/inptctrl-v1/pcm-v1/frame-cut-v3";
 const SRAM_LEN: usize = 4096;
-const MAX_CART: usize = 48 * 1024;
 
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -65,18 +67,11 @@ static AUDIT: ResourceTable = ResourceTable {
 
 pub enum A7800 {}
 
-/// The passive cartridge slot can distinguish SALLY from MARIA by HALT.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BusMaster {
-    Sally,
-    Maria,
-}
-
-/// Minimal board input until #664's resolved cartridge configuration is
-/// wired here. The payload is header-stripped, with no fitted expansions.
+/// Cold board configuration. Cartridge hardware and region come from the
+/// resolved, header-stripped media configuration.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    pub region: A7800TimingProfile,
+    pub cartridge: BoardConfig,
     pub seed: u64,
     pub left_difficulty_a: bool,
     pub right_difficulty_a: bool,
@@ -85,10 +80,26 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            region: A7800TimingProfile::Ntsc,
+            cartridge: BoardConfig::default(),
             seed: PowerOn::default().seed,
             left_difficulty_a: false,
             right_difficulty_a: false,
+        }
+    }
+}
+
+impl Config {
+    const fn timing(self) -> A7800TimingProfile {
+        match self.cartridge.region {
+            top_cart::a7800::Region::Ntsc => A7800TimingProfile::Ntsc,
+            top_cart::a7800::Region::Pal => A7800TimingProfile::Pal,
+        }
+    }
+
+    fn power(self) -> PowerOn {
+        PowerOn {
+            seed: self.seed,
+            ..PowerOn::default()
         }
     }
 }
@@ -142,7 +153,12 @@ pub enum PowerOnError {
     BiosMissing(BiosRole),
     BiosWrong(BiosRole),
     BiosAmbiguous(BiosRole),
-    FlatSize(usize),
+    UnsupportedScheme(BoardConfig),
+    CartConfiguration(top_cart::a7800::Malformed),
+    BatterySize {
+        expected: Option<usize>,
+        actual: usize,
+    },
     State(StateError),
 }
 
@@ -156,7 +172,16 @@ impl fmt::Display for PowerOnError {
                 role.slot()
             ),
             Self::BiosAmbiguous(role) => write!(f, "multiple candidates match {}", role.slot()),
-            Self::FlatSize(len) => write!(f, "unsupported flat cartridge size {len}"),
+            Self::UnsupportedScheme(config) => {
+                write!(f, "unsupported Atari 7800 cartridge scheme: {config:?}")
+            }
+            Self::CartConfiguration(error) => {
+                write!(f, "invalid Atari 7800 cartridge configuration: {error:?}")
+            }
+            Self::BatterySize { expected, actual } => write!(
+                f,
+                "cartridge battery image has {actual} bytes, expected {expected:?}"
+            ),
             Self::State(error) => write!(f, "Atari 7800 state setup failed: {error:?}"),
         }
     }
@@ -170,6 +195,8 @@ pub enum Stop {
     Atari2600Mode,
     TiaVideo,
     TimeExhausted,
+    /// An observer stopped after consuming one ordered read at the grant edge.
+    MariaDmaRead,
 }
 
 impl Stop {
@@ -178,6 +205,7 @@ impl Stop {
             Self::Atari2600Mode => "Atari 7800 locked into Atari 2600 mode",
             Self::TiaVideo => "Atari 7800 selected TIA video",
             Self::TimeExhausted => "Atari 7800 reference time exhausted",
+            Self::MariaDmaRead => "Atari 7800 stopped between MARIA DMA reads",
         }
     }
 }
@@ -234,24 +262,33 @@ impl Composition for A7800 {
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
         let limit = exec.stop_at;
-        let mut trace = |strobe: slots::Strobe| {
-            let (class, written) = match strobe.proposal.direction {
-                Direction::Read => (Class::Sample, 0),
-                Direction::Write(data) => (Class::Change, u32::from(data)),
-            };
-            exec.apply(
-                strobe.target as u16,
-                &Apply {
-                    source: SourceId::Master(0),
-                    class,
-                    at: Time::a7800(strobe.at),
-                    order: 0,
-                    addr: u32::from(strobe.proposal.pin_address),
-                    written,
-                    sampled: u32::from(strobe.data),
-                    status: CycleStatus::Ok,
-                },
-            );
+        let mut trace = |event| {
+            if let BoardEvent::CpuStrobe {
+                at,
+                proposal,
+                data,
+                target,
+            } = event
+            {
+                let (class, written) = match proposal.direction {
+                    Direction::Read => (Class::Sample, 0),
+                    Direction::Write(data) => (Class::Change, u32::from(data)),
+                };
+                exec.apply(
+                    target,
+                    &Apply {
+                        source: SourceId::Master(0),
+                        class,
+                        at: Time::a7800(at),
+                        order: 0,
+                        addr: u32::from(proposal.pin_address),
+                        written,
+                        sampled: u32::from(data),
+                        status: CycleStatus::Ok,
+                    },
+                );
+            }
+            ControlFlow::Continue(())
         };
         let observe = X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS;
         machine
@@ -262,22 +299,39 @@ impl Composition for A7800 {
 
 impl System<A7800> {
     /// Resolve a stock BIOS by role, length and catalogue SHA-1, and power on
-    /// with a flat payload. An empty payload denotes an empty slot.
+    /// with a stripped payload and the resolved cartridge configuration.
+    /// An empty flat payload denotes an empty slot.
     ///
     /// # Errors
-    /// Refuses missing, wrong or ambiguous BIOS media, oversized flat
-    /// payloads and invalid state geometry.
+    /// Refuses invalid BIOS media, cartridge configurations and state geometry.
     pub fn a7800_power_on(
         config: Config,
         payload: &[u8],
         bios_candidates: &[&[u8]],
         instance: NonZeroU64,
     ) -> Result<Self, PowerOnError> {
+        Self::a7800_power_on_with_battery(config, payload, bios_candidates, instance, None)
+    }
+
+    /// Power on with an optional host image for guest-visible battery RAM.
+    /// A missing image starts erased.
+    ///
+    /// # Errors
+    /// Refuses invalid BIOS media, cartridge configurations, battery image
+    /// geometry and state geometry.
+    pub fn a7800_power_on_with_battery(
+        config: Config,
+        payload: &[u8],
+        bios_candidates: &[&[u8]],
+        instance: NonZeroU64,
+        battery: Option<&[u8]>,
+    ) -> Result<Self, PowerOnError> {
         Self::power_on(
             config,
             payload,
-            Bios::resolve(config.region, bios_candidates)?,
+            Bios::resolve(config.timing(), bios_candidates)?,
             instance,
+            battery,
         )
     }
 
@@ -286,11 +340,11 @@ impl System<A7800> {
         payload: &[u8],
         bios: Bios,
         instance: NonZeroU64,
+        battery: Option<&[u8]>,
     ) -> Result<Self, PowerOnError> {
-        if payload.len() > MAX_CART {
-            return Err(PowerOnError::FlatSize(payload.len()));
-        }
-        let parameters = Parameters::new(config, &bios, payload);
+        let power = config.power();
+        let cart = cart::Slot::new(config.cartridge, payload, power, battery)?;
+        let parameters = Parameters::new(config, &bios, payload, cart.battery());
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
             behaviour_epoch: BEHAVIOUR_EPOCH,
@@ -298,7 +352,6 @@ impl System<A7800> {
             continuations: &[],
             host_event_capacity: u16::try_from(ports::HOST_SLOTS).unwrap_or_default(),
         };
-        let power = parameters.power();
         let byte = |field, offset| power.byte(state::CPU_PATH, 2, field, offset);
         let mut cpu = Cpu::<Sally>::new(Registers {
             pc: u16::from_be_bytes([byte(1, 0), byte(1, 1)]),
@@ -310,7 +363,7 @@ impl System<A7800> {
         });
         cpu.reset(true);
         cpu.reset(false);
-        let mut maria = Maria::new(board::maria_region(config.region));
+        let mut maria = Maria::new(board::maria_region(config.timing()));
         maria.set_board_enabled(false);
         let mut ram = MemBlock::new(
             MemId {
@@ -330,8 +383,10 @@ impl System<A7800> {
             riot: top_riot::Riot::power_on(state::RIOT_PATH, power),
             tia: board::Tia::COLD,
             ports: ports::Ports::cold(config.left_difficulty_a, config.right_difficulty_a),
-            cart: cart::Flat(Box::from(payload)),
+            cart,
             bios,
+            #[cfg(test)]
+            test_pokey: None,
         };
         let machine = Machine {
             parameters,
@@ -371,6 +426,32 @@ impl System<A7800> {
         &self.machine.sys.maria
     }
 
+    /// Grant timestamp of the active MARIA pass, including its charged hold.
+    #[must_use]
+    pub fn a7800_dma_grant(&self) -> Option<Time> {
+        self.machine.sys.board.dma_grant.map(Time::a7800)
+    }
+
+    /// Current denied CPU slot, which can extend past a logical pin release.
+    #[must_use]
+    pub fn a7800_cpu_wait(&self) -> Option<(CpuWait, Time)> {
+        let slot = self.machine.sys.board.slot?;
+        Some((slot.wait?, Time::a7800(slot.end)))
+    }
+
+    /// Inspect cartridge wiring and mapping without issuing a bus strobe.
+    #[must_use]
+    pub fn a7800_cartridge(&self) -> &dyn CartridgeInspect {
+        &self.machine.sys.bus.cart
+    }
+
+    /// Battery RAM working bytes at the current cut. The session writer
+    /// consumes these only at confirmed, retained frame ends.
+    #[must_use]
+    pub fn a7800_cartridge_battery(&self) -> Option<&[u8]> {
+        self.machine.sys.bus.cart.battery()
+    }
+
     /// Inspect the current selected target without strobing it or changing residue.
     #[must_use]
     pub fn a7800_peek(&self, master: BusMaster, address: u16) -> u8 {
@@ -400,7 +481,7 @@ impl System<A7800> {
     /// Refuses invalid target times or provisional state, and returns a
     /// typed stop on fallback or time exhaustion.
     pub fn a7800_run_until(&mut self, target: Time) -> Result<Time, RunError> {
-        self.run_board(target, None)
+        self.run_board(target, None, None)
     }
 
     /// Advance the board and stream native MARIA spans and indexed PCM.
@@ -413,21 +494,40 @@ impl System<A7800> {
         target: Time,
         output: &mut dyn FrameSink,
     ) -> Result<Time, RunError> {
-        self.run_board(target, Some(output))
+        self.run_board(target, Some(output), None)
+    }
+
+    /// Stream ordered board events with optional native video and PCM.
+    ///
+    /// A break returned on a DMA read leaves an in-grant debugger cut with
+    /// that read consumed. Later ordinals resume before time advances.
+    /// Breaks on other events have no effect. Exact target cuts are exclusive.
+    ///
+    /// # Errors
+    /// Returns typed board stops, including `MariaDmaRead`, or refuses
+    /// invalid target times or provisional state.
+    pub fn a7800_run_observed(
+        &mut self,
+        target: Time,
+        output: Option<&mut dyn FrameSink>,
+        observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
+    ) -> Result<Time, RunError> {
+        self.run_board(target, output, Some(observe))
     }
 
     fn run_board(
         &mut self,
         target: Time,
         output: Option<&mut dyn FrameSink>,
+        trace: Option<&mut dyn FnMut(BoardEvent) -> ControlFlow<()>>,
     ) -> Result<Time, RunError> {
-        let present_video = output.is_some();
+        let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let from = self.cut();
         A7800::reference_bounds(&self.machine.sys, from, target).ok_or(RunError::InvalidTarget)?;
         self.machine.canonical().map_err(RunError::State)?;
         self.machine.begin_provisional();
         let m = &mut self.machine.sys;
-        let (cut, stop) = match m.advance(from.edge, target.edge, output, None) {
+        let (cut, stop) = match m.advance(from.edge, target.edge, output, trace) {
             Ok(()) if m.bus.control.fallback() => (target, Some(Stop::Atari2600Mode)),
             Ok(()) if present_video && m.bus.control.tia_video() => (target, Some(Stop::TiaVideo)),
             Ok(()) => (target, None),
