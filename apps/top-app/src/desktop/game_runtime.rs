@@ -650,6 +650,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         top_content::Family::S32x
                             | top_content::Family::Atari5200
                             | top_content::Family::Lynx
+                            | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes
                             | top_content::Family::Nes
                             | top_content::Family::Fds
