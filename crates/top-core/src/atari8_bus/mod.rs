@@ -528,7 +528,8 @@ impl<B: Board> Arbiter<'_, B> {
             if let Some(address) = start.special_address {
                 self.dma_read(run, at, address, opening, output);
             }
-            let pre = self.board.antic().complete_pre_cpu(self.board.shared_bus());
+            let bus = self.board.shared_bus();
+            let pre = self.board.antic().complete_pre_cpu(bus);
             (start, pre, opening)
         };
         self.board.capture_opening(start, pre.pm);
