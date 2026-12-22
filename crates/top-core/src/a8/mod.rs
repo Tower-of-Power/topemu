@@ -32,19 +32,21 @@
 //! XL-style OS windows at `$C000–CFFF` and `$D800–FFFF`, BASIC at
 //! `$A000–BFFF`, and self-test at `$5000–57FF`. `G` adds the XEGS game at
 //! `$A000–BFFF`. The table lists RAM where no higher-priority mapping
-//! responds. Every profile has I/O at `$D000–D7FF`. The 800 figure is the
-//! stock-profile choice for a fully populated set of 16 KiB cards.
+//! responds. The 64 KiB profiles have RAM beneath the ROM overlays where
+//! listed. Every profile has I/O at `$D000–D7FF`. On unexpanded 400/800
+//! boards `$C000–CFFF` is undriven. The 800 figure is the stock-profile
+//! choice for a fully populated set of 16 KiB cards. (Manual/reference \[1]\[3].)
 //!
 //! | Model | RAM decode | ROM and cartridge decode | Controller wiring | Undriven reads | Evidence and confidence |
 //! |---|---|---|---|---|---|
 //! | 400 | 16 KiB at `$0000–3FFF` | L, one cartridge slot | 4 ports, PORTA/B | Main bus | RAM and wiring consensus \[1]\[3]\[5]\[6], bus single-source (Altirra) \[1]\[3] |
 //! | 800 | 48 KiB at `$0000–BFFF`, module-dependent | L, left and right slots | 4 ports, PORTA/B | Main and separate I/O bus | RAM and wiring consensus \[1]\[3]\[5]\[6]\[7], split bus single-source (Altirra) \[1]\[3] |
-//! | 600XL | 16 KiB at `$0000–3FFF` | X, one slot | 2 ports, PORTA | `$FF` | Decode consensus \[1]\[3]\[5]\[6]\[9] |
-//! | 800XL | 64 KiB fitted, visible at `$0000–CFFF` and `$D800–FFFF` | X, one slot | 2 ports, PORTA | `$FF` | Decode consensus \[1]\[3]\[5]\[6]\[9] |
-//! | 65XE | 64 KiB fitted, visible at `$0000–CFFF` and `$D800–FFFF` | X, one slot | 2 ports, PORTA | Main bus in the XE profile | Decode consensus \[1]\[3]\[5]\[6], pull-ups provisional (U-3301) |
-//! | 800XE | 64 KiB fitted, visible at `$0000–CFFF` and `$D800–FFFF` | X, one slot | 2 ports, PORTA | Main bus in the XE profile | Decode consensus \[1]\[3]\[5]\[6], pull-ups provisional (U-3301) |
-//! | 130XE | Same base decode as 800XL, plus four 16 KiB banks at `$4000–7FFF` | X, one slot | 2 ports, PORTA | Main bus | Base decode consensus \[1]\[3]\[5]\[6], undriven bus single-source (Altirra) \[1]\[3] |
-//! | XEGS | 64 KiB fitted, visible at `$0000–CFFF` and `$D800–FFFF` | X + G, one slot | 2 ports, PORTA | Main bus | Decode consensus \[1]\[3]\[5]\[6], undriven bus single-source (Altirra) \[3] |
+//! | 600XL | 16 KiB at `$0000–3FFF` | X, one slot | 2 ports, PORTA | `$FF` | Decode consensus \[1]\[3]\[5]\[6]\[9], bus pull-ups \[1]\[3] |
+//! | 800XL | 64 KiB fitted, underlying RAM at `$0000–CFFF` and `$D800–FFFF` | X, one slot | 2 ports, PORTA | `$FF` | Decode consensus \[1]\[3]\[5]\[6]\[9], bus pull-ups \[1]\[3] |
+//! | 65XE | 64 KiB fitted, underlying RAM at `$0000–CFFF` and `$D800–FFFF` | X, one slot | 2 ports, PORTA | Main bus in the XE profile | Decode consensus \[1]\[3]\[5]\[6], pull-ups provisional (U-3301) |
+//! | 800XE | 64 KiB fitted, underlying RAM at `$0000–CFFF` and `$D800–FFFF` | X, one slot | 2 ports, PORTA | Main bus in the XE profile | Decode consensus \[1]\[3]\[5]\[6], pull-ups provisional (U-3301) |
+//! | 130XE | Same base RAM addresses as 800XL, plus four 16 KiB banks at `$4000–7FFF` | X, one slot | 2 ports, PORTA | Main bus | Base decode consensus \[1]\[3]\[5]\[6], undriven bus single-source (Altirra) \[1]\[3] |
+//! | XEGS | 64 KiB fitted, underlying RAM at `$0000–CFFF` and `$D800–FFFF` | X + G, one slot | 2 ports, PORTA | Main bus | Decode consensus \[1]\[3]\[5]\[6], undriven bus single-source (Altirra) \[3] |
 //!
 //! Early 400 systems shipped with less RAM. The 800 takes 8 or 16 KiB RAM
 //! cards up to 48 KiB, and its OS uses RAM contiguous from zero. For an
@@ -97,7 +99,7 @@
 //! | 320 KiB RAMBO | 64 + 256 (16 banks) | 2, 3, 5, 6 | b4=0 | b4=0 | Self-test overlays selected RAM when enabled | Consensus \[1]\[4]\[5] |
 //! | 320 KiB COMPY | 64 + 256 (16 banks) | 2, 3, 6, 7 | b4=0 | b5=0 | Self-test suppressed for both masters | Consensus \[1]\[4]\[5] |
 //! | 576 KiB RAMBO | 64 + 512 (32 banks) | 2, 3, 5, 6, 1 | b4=0 | b4=0 | Self-test overlays selected RAM when enabled, BASIC suppressed | Consensus on enable and selection bits \[1]\[4]\[5], Altirra bank order \[4] |
-//! | 576 KiB COMPY | 64 + 512 (32 banks) | 2, 3, 6, 7, 1 | b4=0 | b5=0 | BASIC and self-test suppressed for both masters | Single-source (Altirra) \[1]\[4] |
+//! | 576 KiB COMPY | 64 + 512 (32 banks) | 2, 3, 6, 7, 1 | b4=0 | b5=0 | BASIC and self-test suppressed for both masters | Single-source (Altirra) \[4] |
 //! | 1088 KiB RAMBO | 64 + 1024 (64 banks) | 2, 3, 5, 6, 1, 7 | b4=0 | b4=0 | BASIC and self-test suppressed | Consensus on selection bits and enables \[1]\[4]\[5], Altirra bank order \[4] |
 //!
 //! Suppression is global in the split-enable cases, even when the querying
@@ -120,7 +122,9 @@
 //!    `$8000–9FFF`, RD5 at `$A000–BFFF`). Then choose enabled built-in
 //!    BASIC, then the enabled XEGS game, then RAM where fitted. In the OS
 //!    windows the enabled OS wins. At `$5000–57FF` enabled self-test takes
-//!    precedence over the current RAM selection, for both CPU and ANTIC.
+//!    precedence over the current RAM selection for both masters. Apply
+//!    the extended RAM table's ROM suppression before this priority
+//!    check, both for BASIC and for self-test.
 //!    A ROM-selected CPU write leaves underlying RAM intact. Cartridge
 //!    writes still reach the selected hardware per #1813. Changes take
 //!    effect on subsequent accesses and apply to both bus masters except
@@ -152,8 +156,9 @@
 //!    corresponding GTIA trigger (port 1 to TRIG0), with 0 pressed and
 //!    1 released. Two paddle potentiometer lines per port go to consecutive
 //!    POKEY POT inputs starting with POT0 for port 1. Stock XL/XE/XEGS
-//!    have no external POT4–7. POT4 is the board's self-test jumper sense
-//!    in Altirra and normally reads the grounded state, as do POT5–7.
+//!    have no external POT4–7. Use the grounded state for all four inputs
+//!    on these stock profiles. Altirra's optional forced self-test setting
+//!    changes POT4 to emulate a jumper used on the 1200XL.
 //!    (Official joystick wiring \[8], consensus \[1]\[2]\[6] and
 //!    single-source (Altirra) for unused POT defaults \[3].)
 //!    On stock XL and 64 KiB XE boards b2–b6 of PORTB can float. On a
@@ -188,9 +193,10 @@
 //!    On the 400/800, System Reset requests ANTIC's active-low RNMI.
 //!    The reference schedules it at the next vertical blank boundary
 //!    (Altirra internal line 248, machine cycle 7, deferring by a field
-//!    if the request arrives at or after that position). ANTIC sets NMIST bit 5 and signals the
-//!    CPU NMI independently of NMIEN. Ordinary VBI status is set by its
-//!    own timing. The OS reset handler takes priority over VBI. The
+//!    if the request arrives at or after that position). ANTIC sets NMIST
+//!    bit 5 and signals the CPU NMI independently of NMIEN. Ordinary VBI
+//!    status is set by its own timing. The OS NMI handler checks the reset
+//!    condition before servicing VBI. The
 //!    button itself preserves RAM and chip state. Atari800 dispatches
 //!    the NMI immediately and MAME omits RNMI in its early machine
 //!    driver. Use Altirra timing for an accepted reset request. See
@@ -203,11 +209,13 @@
 //!    mapping pins see their pull-ups, so OS ROM is back and BASIC,
 //!    self-test, extended memory and game are off before the CPU
 //!    fetches `$FFFC–FFFD`. Preserve RAM, GTIA, POKEY and cartridge state
-//!    across the button reset. ANTIC's RNMI status may already be set
-//!    until cleared, independently of whether RNMI is wired. The OS uses
-//!    the RAM power-up signature and its startup checks to decide whether
-//!    to resume or cold-start. (Consensus \[1]\[2]\[3]\[5] and firmware
-//!    \[9]\[12].)
+//!    across the button reset. Altirra initializes NMIST to `$7F` at
+//!    power-on. On XL/XE/XEGS, bit 5 therefore reads 1 until software
+//!    writes NMIRES. A button reset preserves bit 5, so it remains 0
+//!    after that write. The OS uses its RAM power-up signature and
+//!    startup checks to decide whether to resume or cold-start.
+//!    (Reset routing consensus \[1]\[2]\[3]\[5], Altirra NMIST
+//!    initialization \[3], firmware \[9]\[12].)
 //!
 //! 6. **External HALT on 400/800.** On early 6502B CPU cards, a flip-flop
 //!    and gates handle clock and read/write control, and two tri-state
@@ -228,8 +236,9 @@
 //!    Shift and Break are sampled at scan codes `$00`, `$10` and `$30`.
 //!    Two physical Shift keys close the same logical contact. The
 //!    diode-less switches can link rows and columns through other
-//!    closures, including via KR2. For example L + J + V can make the
-//!    sense path for Help. Resolve switch connectivity at scan time.
+//!    closures, including via KR2. The reference manual illustrates this
+//!    with L + J + V forming the sense path for Help on an XE keyboard.
+//!    Resolve switch connectivity at scan time.
 //!    The POKEY scanner still owns debounce, IRQs, status and KBCODE
 //!    (including Shift in bit 6 and Control in bit 7). Break goes to
 //!    the dedicated IRQ path and has no ordinary KBCODE entry. The
@@ -273,17 +282,19 @@
 //!    | XEGS OS rev. 4 | Retains the XL/XE boot machinery. With no external boot target or Option override, a connected keyboard gives BASIC by default and holding Select requests Missile Command. Without a keyboard the Select choice is reversed. The OS samples TRIG2 and uses PORTB to select the built-in window. Option can reach self-test. | Official \[10], consensus \[3]\[6]\[11] |
 //!    | BASIC A/B/C | Starts via its cartridge-style vectors after OS setup, provides the interpreter and READY prompt when selected, and uses the OS device routines. Rev. A is the original 400/800 cartridge, rev. B is found in early XL boards, and rev. C in late XL, XE and XEGS. Revision changes do not change the board decode. | Official cartridge flow \[8], firmware evidence \[9]\[11] |
 //!
-//!    A mounted cartridge or SIO medium is not a substitute for the OS.
-//!    A normal launch needs a recognized OS for the model. A session can
-//!    boot with BASIC intentionally disabled using the same Option line
-//!    as hardware. If the requested built-in BASIC or game image is
-//!    unavailable, report the missing firmware for that boot choice.
-//!    XEGS disk/cartridge and BASIC boot can use a separate user-supplied
-//!    OS and the images those choices require. D4's default BASIC-off
-//!    800XL uses a held Option input during the firmware sample, so the
-//!    ROM decides the result and normal later PORTB writes still control
-//!    the hardware. This is separate from changing the physical ROM
-//!    wiring. Disk and cassette boot take place through SIO (#1811).
+//!    Normal launch requires an eligible user-supplied OS identified by
+//!    hash, both for cartridge and SIO boot. On an XEGS, an identified
+//!    standalone OS image is eligible as well as the OS in a recognized
+//!    combined image. Built-in boot choices also require the selected
+//!    BASIC or game image. Report missing firmware for the requested
+//!    boot and stop before CPU execution when the OS is absent. The
+//!    reset vector lives in the OS map and there is no firmware bootstrap
+//!    without it.
+//!    The project's default profile (decision D4 \[0]) is a 64 KiB 800XL
+//!    with BASIC disabled at boot. Hold Option during the firmware
+//!    sample so the ROM selects the boot behavior. Subsequent PORTB
+//!    writes still control the physical ROM mapping. Disk and cassette
+//!    boot take place through SIO (#1811).
 //!    (Project policy \[0] and reference boot inputs \[3]\[8]\[9]\[10].)
 //!
 //!    Reference image identities for these boot paths (SHA-1, \[5]\[6]\[11]):
@@ -332,7 +343,7 @@
 //!    (bus, ROMs, board inputs and reset), `h/memorymanager.h:110–125,189–190`
 //!    and `source/memorymanager.cpp:575–603,1465–1520` (priority/float),
 //!    `source/pia.cpp:515–548,946–988` (unused inputs),
-//!    `source/antic.cpp:135–217,588–666,3118–3122` (reset),
+//!    `source/antic.cpp:81–217,588–666,1691–1722,1861–1867,3118–3122` (reset),
 //!    `source/gtia.cpp:1237–1247,3049–3087,3197–3209` (console), and
 //!    `source/cartridge.cpp:3405–3466` (secondary-bus cartridge traffic).
 //!    Under `src/ATAudio/`: `source/pokey.cpp:665–687,815–827,1460–1509,3669–3707`
