@@ -226,6 +226,7 @@ pub(super) const fn owner(kind: DmaKind) -> Owner {
         DmaKind::Lms => Owner::Lms,
         DmaKind::CharacterName => Owner::CharacterName,
         DmaKind::CharacterData => Owner::CharacterData,
+        DmaKind::CharacterNameAndData => Owner::CharacterNameAndData,
         DmaKind::Playfield => Owner::Playfield,
         DmaKind::PlayerMissile => Owner::PlayerMissile,
     }

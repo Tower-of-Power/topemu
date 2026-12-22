@@ -19,6 +19,8 @@ pub enum Owner {
     Lms,
     CharacterName,
     CharacterData,
+    /// Both character phases share one strobe and one address on the bus.
+    CharacterNameAndData,
     Playfield,
     PlayerMissile,
     Wsync,

@@ -766,6 +766,7 @@ pub enum DmaKind {
     Lms,
     CharacterName,
     CharacterData,
+    CharacterNameAndData,
     Playfield,
     PlayerMissile,
 }
@@ -1291,13 +1292,11 @@ impl Antic {
     /// Classify a real transfer on the second half of the same slot.
     #[must_use]
     pub const fn transfer_dma(&self) -> DmaKind {
-        let plan = self.s.active.playfield;
-        if plan & NAME != 0 {
-            DmaKind::CharacterName
-        } else if plan & GLYPH != 0 {
-            DmaKind::CharacterData
-        } else {
-            DmaKind::Playfield
+        match self.s.active.playfield & (NAME | GLYPH) {
+            0 => DmaKind::Playfield,
+            NAME => DmaKind::CharacterName,
+            GLYPH => DmaKind::CharacterData,
+            _ => DmaKind::CharacterNameAndData,
         }
     }
 
