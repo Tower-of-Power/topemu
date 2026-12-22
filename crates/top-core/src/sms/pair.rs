@@ -15,9 +15,9 @@ use crate::{
 };
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
-use top_bus::{Apply, Class, CycleKind, CycleStatus, Event, HackId, SourceId};
+use top_bus::{Apply, Class, CycleStatus, Event, HackId, SourceId};
 use top_cart::sms::PayloadIdentity;
-use top_sms::link::{Cable, GG_LINK_MODEL_REVISION, GgLinkOptions, GgRxErrorClear};
+use top_sms::link::{Cable, GG_LINK_MODEL_REVISION, GgLinkOptions};
 use top_state::{MachineIdentity, Synced};
 use top_time::DomainId;
 
@@ -373,7 +373,7 @@ impl GgPairMachine {
                 break;
             }
             debug_assert!(at >= from);
-            if let Some(evidence) = strict_stop(&m.cable, [&a.bus, &b.bus], at) {
+            if let Some(evidence) = strict_stop(m.cable.options, [&a.bus, &b.bus], at) {
                 return Err((Time::md(at), evidence));
             }
             apply_pad_inputs::<_, { GgSeat::A as u8 }>(a, at, exec);
@@ -467,32 +467,23 @@ fn apply_pad_inputs<X: Exec, const SEAT: u8>(
     }
 }
 
-fn strict_stop(cable: &Cable, boards: [&super::BusState; 2], at: u64) -> Option<&'static str> {
-    let options = cable.options;
-    if options.cable_model && options.rx_error_clear != GgRxErrorClear::Strict {
+fn strict_stop(
+    options: GgLinkOptions,
+    boards: [&super::BusState; 2],
+    at: u64,
+) -> Option<&'static str> {
+    if options.cable_model {
         return None;
     }
-    let mut model = [false; 2];
-    let mut read = [false; 2];
-    for (i, board) in boards.into_iter().enumerate() {
+    let due = boards.map(|board| {
         let tx = &board.transaction;
-        let req = tx.req();
-        if tx.pending_effect() == Some(at) && bus::linked_strobe(req) {
-            model[i] = !options.cable_model;
-            read[i] = options.rx_error_clear == GgRxErrorClear::Strict
-                && req.kind == CycleKind::IoRead
-                && req.addr.to_le_bytes()[0] == 4
-                && cable.endpoints[i].error();
-        }
-    }
-    match (model, read) {
-        ([true, true], _) => Some("GG seats A and B require HACK-0015 (U-0444)"),
-        ([true, false], _) => Some("GG seat A requires HACK-0015 (U-0444)"),
-        ([false, true], _) => Some("GG seat B requires HACK-0015 (U-0444)"),
-        (_, [true, true]) => Some("GG seats A and B require HACK-0014 (U-0444)"),
-        (_, [true, false]) => Some("GG seat A requires HACK-0014 (U-0444)"),
-        (_, [false, true]) => Some("GG seat B requires HACK-0014 (U-0444)"),
-        _ => None,
+        tx.pending_effect() == Some(at) && bus::linked_strobe(tx.req())
+    });
+    match due {
+        [true, true] => Some("GG seats A and B require HACK-0015 (U-0444)"),
+        [true, false] => Some("GG seat A requires HACK-0015 (U-0444)"),
+        [false, true] => Some("GG seat B requires HACK-0015 (U-0444)"),
+        [false, false] => None,
     }
 }
 

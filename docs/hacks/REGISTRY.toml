@@ -122,10 +122,10 @@ default = true
 [[hacks]]
 id = "HACK-0014"
 title = "Consuming GG RX data clears framing error"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
 issue = 524
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0015"

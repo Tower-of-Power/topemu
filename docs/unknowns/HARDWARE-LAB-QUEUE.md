@@ -265,6 +265,10 @@ Only the items below are triaged here so far. The other Neo Geo CD unknowns
 - [U-0730 — CPU VRAM access slots](U-0730-lspc-vram-access-slots.md) (NEO-GRC / NEO-GRZ VRAM ports; impact medium — replaces HACK-0024. Synthetic CD-R program that sweeps address-to-read, data-to-data, data-to-address, data-to-read and data-to-modulo intervals in both VRAM zones, during active display and blanking, and reads back marker words. Logic analyser on the 68000 bus, the LSPC strobes, the master clock and sync. Outcome counts in backup RAM are the self-measuring fallback. Use a cartridge LSPC2-A2 board as a control, and settle the CD part of [U-2438](U-2438-neogeo-vram-access-interval-measurement.md) from the same capture)
 - [U-0734 — CD palette byte lanes and output arbitration](U-0734-lspc-palette-bus.md) (LSPC palette bus; impact medium — confirms the replicated byte write that replaced HACK-0025. Self-measuring CD-R program: write one byte at each of four consecutive palette addresses over a known fill and print the words, on a GRC top-loader, a GRZ top-loader and a CDZ. Then capture RGB and sync while moving palette strobes across active display)
 
+## Game Gear (`gg`)
+
+- [U-0444 — EXT timing and NMI](U-0444-gg-link-port-serial-timing-and-nmi.md) (EXT UART and /NMI; impact medium — capture the wire, strobes and /NMI at all four baud settings, and run the framing-error sweep around $04 reads)
+
 ## Neo Geo Pocket (`ngp`)
 
 - [U-1346 — PSG port latch](U-1346-t6w28-port-latch.md), [U-1347 — oscillator timing and reset](U-1347-t6w28-oscillator-timing.md) and [U-1348 — sound bus gates](U-1348-ngp-sound-bus-gates.md). Use one synthetic cartridge to drive both CPU ports and capture gate transitions and native waveforms on NGP and NGPC.
