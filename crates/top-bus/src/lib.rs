@@ -35,6 +35,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod a5200;
 pub mod a7800;
 pub mod arbitration;
@@ -49,6 +51,7 @@ pub mod pcfx_events;
 mod record;
 pub mod sync;
 pub mod tdo_observe;
+pub mod telemetry;
 
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
 pub use record::{Cost, RecordPhase, Transaction};

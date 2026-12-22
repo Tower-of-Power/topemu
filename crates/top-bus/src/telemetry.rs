@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Bounded, opt-in observations of committed device work. These buffers are
-//! outside the machine state and independent of the execution/trace policy.
+//! Bounded, opt-in observations of committed device work, shared by the devices
+//! that report them and the machines that drain them. These buffers are outside
+//! the machine state and independent of the execution/trace policy.
 use alloc::{boxed::Box, collections::VecDeque};
 
 const CAPACITY: usize = 128;
@@ -112,11 +113,13 @@ pub enum DiagnosticEvent {
     RvToggles(u32),
 }
 
+/// Opt-in event queue. Disabled by default, when every call is a no-op.
 #[derive(Default)]
-pub(crate) struct Ring(Option<Box<Buffer>>);
+pub struct Ring(Option<Box<Buffer>>);
 
+/// Level reported only when it changes.
 #[derive(Clone, Copy)]
-pub(crate) enum Signal {
+pub enum Signal {
     Vdp,
     Tmss,
     SubCpu,
@@ -152,7 +155,7 @@ struct Buffer {
 }
 
 impl Ring {
-    pub(crate) fn enable(&mut self, enabled: bool) {
+    pub fn enable(&mut self, enabled: bool) {
         if enabled && self.0.is_none() {
             self.0 = Some(Box::new(Buffer {
                 events: VecDeque::with_capacity(CAPACITY),
@@ -171,7 +174,7 @@ impl Ring {
         }
     }
 
-    pub(crate) fn suspend(&mut self, suspended: bool) {
+    pub fn suspend(&mut self, suspended: bool) {
         if let Some(buffer) = &mut self.0 {
             buffer.suspended = suspended;
         }
@@ -181,7 +184,7 @@ impl Ring {
         self.0.as_deref_mut().filter(|buffer| !buffer.suspended)
     }
 
-    pub(crate) fn restored(&mut self) {
+    pub fn restored(&mut self) {
         if let Some(buffer) = self.active() {
             buffer.events.clear();
             buffer.irq = [0; 2];
@@ -194,11 +197,12 @@ impl Ring {
         }
     }
 
-    pub(crate) fn enabled(&self) -> bool {
+    #[must_use]
+    pub fn enabled(&self) -> bool {
         self.0.as_deref().is_some_and(|buffer| !buffer.suspended)
     }
 
-    pub(crate) fn push(&mut self, event: DiagnosticEvent) {
+    pub fn push(&mut self, event: DiagnosticEvent) {
         if let Some(buffer) = self.active() {
             if buffer.events.len() == CAPACITY {
                 buffer.events.pop_front();
@@ -208,7 +212,7 @@ impl Ring {
         }
     }
 
-    pub(crate) fn changed(&mut self, signal: Signal, event: DiagnosticEvent) {
+    pub fn changed(&mut self, signal: Signal, event: DiagnosticEvent) {
         if let Some(buffer) = self.active() {
             let previous = buffer.signals.values[signal as usize].replace(event);
             if previous != Some(event) {
@@ -217,7 +221,7 @@ impl Ring {
         }
     }
 
-    pub(crate) fn drive_changed(&mut self, status: DriveStatus) {
+    pub fn drive_changed(&mut self, status: DriveStatus) {
         if let Some(buffer) = self.active() {
             let previous = buffer.signals.drive.replace(status);
             if previous.is_none_or(|old| {
@@ -230,7 +234,7 @@ impl Ring {
         }
     }
 
-    pub(crate) fn drive_command(
+    pub fn drive_command(
         &mut self,
         event: DiagnosticEvent,
         command: [u8; 10],
@@ -254,7 +258,7 @@ impl Ring {
         self.push(event);
     }
 
-    pub(crate) fn sub_iack(&mut self, level: u8) {
+    pub fn sub_iack(&mut self, level: u8) {
         if let Some(buffer) = self.active()
             && let Some(n) = buffer.irq.get_mut(usize::from(level.wrapping_sub(1)))
         {
@@ -262,19 +266,21 @@ impl Ring {
         }
     }
 
-    pub(crate) fn framebuffer_swap(&mut self) {
+    pub fn framebuffer_swap(&mut self) {
         if let Some(buffer) = self.active() {
             buffer.swaps = buffer.swaps.saturating_add(1);
         }
     }
 
-    pub(crate) fn rv_toggle(&mut self) {
+    pub fn rv_toggle(&mut self) {
         if let Some(buffer) = self.active() {
             buffer.rv_toggles = buffer.rv_toggles.saturating_add(1);
         }
     }
 
-    pub(crate) fn drain(&mut self, sink: &mut dyn FnMut(DiagnosticEvent)) -> u64 {
+    /// Hand over the queued events and return how many were dropped since the
+    /// last call.
+    pub fn drain(&mut self, sink: &mut dyn FnMut(DiagnosticEvent)) -> u64 {
         let Some(buffer) = self.active() else {
             return 0;
         };
@@ -319,7 +325,9 @@ pub trait DiagnosticMachine {
     }
 }
 
-pub(crate) fn lba(frame: u32) -> i32 {
+/// Logical block address of an absolute disc frame.
+#[must_use]
+pub fn lba(frame: u32) -> i32 {
     i32::try_from(frame).unwrap_or(i32::MAX) - 150
 }
 
