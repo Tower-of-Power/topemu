@@ -162,7 +162,7 @@ U-3300..U-3379 are reserved for M-A8 (Atari 400/800, XL, XE and XEGS, epic #1805
 | U-3365..U-3374 | Computer and PAL deltas for ANTIC, GTIA and POKEY |
 | U-3375..U-3379 | Spare |
 
-U-3320 through U-3329 were filed from the [Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22.
+U-3320 through U-3330 were filed from the [Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22.
 
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
@@ -1600,6 +1600,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-3327](U-3327-sio-format-behaviour.md) | a8 | Format timing and empty drive | How long is format and how does it fail? | low |
 | [U-3328](U-3328-sio-generic-drive-profile.md) | a8 | Generic double density drive | Which hardware does the generic profile stand for? | low |
 | [U-3329](U-3329-sio-ack-reference-edge.md) | a8 | ACK delay reference edge | Does the ACK delay end at the start or end of the byte? | medium |
+| [U-3330](U-3330-sio-printer-timing.md) | a8 | Printer response timing | How fast does a printer answer, and does it NAK unknown commands? | low |
 
 ## Reading notes
 

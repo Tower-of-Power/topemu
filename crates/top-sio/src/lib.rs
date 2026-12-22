@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Atari 8-bit SIO bus, 810/1050/XF551 disk drives and 410/1010 program recorder
+//! # Atari 8-bit SIO bus, 810/1050/XF551 drives, 410/1010 recorder and `P1:` printer
 //!
 //! # Used in
 //!
 //! Atari 400, 800, 600XL, 800XL, 65XE, 800XE, 130XE and XEGS, NTSC and PAL.
 //! Drives: Atari 810, Atari 1050 and a generic double-density drive (first
 //! milestone); US Doubler and XF551 high speed (later). Recorder: Atari
-//! 410/1010, reading (writing later). This header owns the wire protocol, the
-//! drive and recorder behaviour and their timing. Image file layouts (ATR,
-//! XFD, ATX, CAS, XEX) belong to the media module. Printers, modems, the 850,
-//! drive CPUs, uploaded drive code and `SIOV` patches are out of scope.
+//! 410/1010, reading (writing later). Printer: capture of what the computer
+//! sends to `P1:` (later). This header owns the wire protocol, the behaviour of
+//! these devices and their timing. Image file layouts (ATR, XFD, ATX, CAS,
+//! XEX) belong to the media module. Printer mechanisms and fonts (820, 1025,
+//! 1029), modems, the 850, drive CPUs, uploaded drive code and `SIOV` patches
+//! are out of scope.
 //!
 //! # Overview
 //!
@@ -391,6 +393,29 @@
 //!     releases `DATA IN` to 1. A restart continues from the held position and
 //!     level.
 //!
+//! ## Printer capture
+//!
+//! 42. **Device.** A printer answers device id `$40` (`P1:`) at standard speed
+//!     with two commands: `$53` status and `$57` write. It stays silent for any
+//!     other command, unlike a drive \[2 `printer.cpp:253-292`] (U-3330).
+//! 43. **Timing.** `T` is 93 and `B` 932 cycles. The command `ACK` or `NAK` slot
+//!     starts at `t0`. After a status `ACK`, the `C` slot starts 450 cycles
+//!     after that slot ends and four bytes and a checksum follow. The status of
+//!     the generic printer is `00 00 10 00` \[2 `siomanager.cpp:522-535`,
+//!     `1214-1220`, `printer.cpp:351-357`] (single-source, U-3330).
+//! 44. **Write.** `AUX1` is the orientation: `$4E` normal, 40 bytes, or `$53`
+//!     sideways, 29 bytes; anything else is NAKed \[1 p.229]
+//!     \[2 `printer.cpp:747-754`]. The data frame follows quirk 8, and the `C`
+//!     slot starts 450 cycles after the data ACK slot ends. The printer is never
+//!     busy and never reports `E`.
+//! 45. **Capture.** The device hands the host the raw payload up to and
+//!     including the first `$9B`, or all of it when there is none (a partial
+//!     line), with the orientation byte. Turning those bytes into text or a
+//!     picture is host presentation; the reference drops bit 7 and other control
+//!     codes and turns `$9B` into a newline \[2 `printer.cpp:759-840`]. Real
+//!     models differ: the 820 reports `80`, its last `AUX1`, `06`, `00` as
+//!     status \[2 `printer.cpp:881-890`].
+//!
 //! # Test vectors
 //!
 //! Checksums (command frames, then data):
@@ -468,6 +493,15 @@
 //! motor off at p=120          DATA IN 1; position stays at 120
 //! ```
 //!
+//! Printer, `t0 = 0`:
+//!
+//! ```text
+//! command 40 53 00 00 -> 93      command 40 57 4E 00 -> E5      40 57 53 00 -> EA
+//! status reply 00 00 10 00, checksum 10
+//! status slots: ACK 0, C 1382, data 2314 3246 4178 5110 6042, idle 6974
+//! write payload 41 9B 20 20 ... (40 bytes) is captured as 41 9B
+//! ```
+//!
 //! # Known unknowns
 //!
 //! - U-3320: drive mechanics on the computer's clock in PAL.
@@ -480,14 +514,15 @@
 //! - U-3327: format duration and format without a disk.
 //! - U-3328: identity of the generic double-density drive.
 //! - U-3329: which edge of the ACK byte the measured ACK delay refers to.
+//! - U-3330: printer response delays and unsupported commands.
 //!
 //! # References
 //!
 //! 1. Avery Lee, *Altirra Hardware Reference Manual*, 2026-01-02 edition,
 //!    chapters 9 and 10 and appendix C, cited by printed page.
 //!    <https://virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf>
-//! 2. Altirra 4.40 source, `src/Altirra/source/`: `disk.cpp`, `siomanager.cpp`
-//!    (behaviour read only). <https://virtualdub.org/altirra.html>
+//! 2. Altirra 4.40 source, `src/Altirra/source/`: `disk.cpp`, `siomanager.cpp`,
+//!    `printer.cpp` (behaviour read only). <https://virtualdub.org/altirra.html>
 //! 3. Altirra 4.40, `src/Altirra/source/diskprofile.cpp:135-311`, the profile
 //!    columns.
 //! 4. Altirra 4.40, `src/ATIO/source/diskimage.cpp`, default interleave.
