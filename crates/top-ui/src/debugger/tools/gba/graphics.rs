@@ -130,24 +130,7 @@ impl Viewer {
                 .map(|color| color.map_or(Color32::TRANSPARENT, bgr555_to_color32))
                 .collect(),
         );
-        let name = match request {
-            Request::Layers(_) => "gba-scanline".to_owned(),
-            Request::Tiles {
-                block,
-                depth8,
-                obj,
-                bank,
-            } => format!(
-                "gba-tiles-{}-{block}-{}-{bank}",
-                if obj { "obj" } else { "bg" },
-                if depth8 { 8 } else { 4 }
-            ),
-            Request::Map(bg) => format!("gba-map-bg{bg}"),
-            Request::Bitmap(page) => format!("gba-bitmap-{page}"),
-            Request::Sprite { index, .. } => format!("gba-obj-{index}"),
-            Request::Palettes => "gba-palettes".to_owned(),
-            Request::Windows => "gba-windows".to_owned(),
-        };
+        let name = image_name(request);
         let save = ui
             .button(t!("debug-gba-save"))
             .clicked()
@@ -264,6 +247,10 @@ impl Viewer {
                 ui.label(t!("debug-gba-window-preview"));
             }
         });
+        self.preview_details(ui, view);
+    }
+
+    fn preview_details(&self, ui: &mut Ui, view: &GbaGraphicsView) {
         if self.page == Page::Windows {
             super::io::windows(ui, &view.registers);
             ui.horizontal_wrapped(|ui| {
@@ -325,6 +312,27 @@ impl Viewer {
             }
         })
         .inner
+    }
+}
+
+fn image_name(request: Request) -> String {
+    match request {
+        Request::Layers(_) => "gba-scanline".to_owned(),
+        Request::Tiles {
+            block,
+            depth8,
+            obj,
+            bank,
+        } => format!(
+            "gba-tiles-{}-{block}-{}-{bank}",
+            if obj { "obj" } else { "bg" },
+            if depth8 { 8 } else { 4 }
+        ),
+        Request::Map(bg) => format!("gba-map-bg{bg}"),
+        Request::Bitmap(page) => format!("gba-bitmap-{page}"),
+        Request::Sprite { index, .. } => format!("gba-obj-{index}"),
+        Request::Palettes => "gba-palettes".to_owned(),
+        Request::Windows => "gba-windows".to_owned(),
     }
 }
 

@@ -2,7 +2,8 @@
 
 use egui::{Color32, ComboBox, ScrollArea, Ui};
 use top_host_api::{
-    GbaEventsView, GbaRasterEvent, GbaRasterEventKind as Kind, WorkspaceCommand as Action,
+    GbaEventsView, GbaRasterEvent, GbaRasterEventKind as Kind, GbaRasterField,
+    WorkspaceCommand as Action,
 };
 use top_i18n::t;
 
@@ -97,6 +98,15 @@ impl Viewer {
             });
         self.filter_controls(ui);
         let field = select(self.field);
+        (action, self.field_view(ui, view.epoch, field))
+    }
+
+    fn field_view(
+        &mut self,
+        ui: &mut Ui,
+        epoch: u64,
+        field: &GbaRasterField,
+    ) -> Option<Destination> {
         let visible: Vec<_> = field
             .events
             .iter()
@@ -115,7 +125,7 @@ impl Viewer {
                 line: u64::from(event.line),
                 x: u64::from(event.cycle / 4),
                 color: CATEGORIES[category(event.kind)].1,
-                selected: self.selected == Some((view.epoch, field.number, *index)),
+                selected: self.selected == Some((epoch, field.number, *index)),
             })
             .collect();
         let name = t!("debug-gba-events");
@@ -135,13 +145,15 @@ impl Viewer {
         );
         if let Some(&(index, event)) = plot.hit.and_then(|hit| visible.get(hit)) {
             if plot.clicked {
-                self.selected = Some((view.epoch, field.number, index));
+                self.selected = Some((epoch, field.number, index));
             }
             plot.response.on_hover_text(detail(event));
         }
         let destination = self
             .selected
-            .filter(|(epoch, number, _)| (*epoch, *number) == (view.epoch, field.number))
+            .filter(|(selected_epoch, number, _)| {
+                (*selected_epoch, *number) == (epoch, field.number)
+            })
             .and_then(|(_, _, index)| field.events.get(index))
             .filter(|event| self.matches(event.kind))
             .and_then(|event| open(ui, event));
@@ -149,7 +161,7 @@ impl Viewer {
             .max_height(210.)
             .show_rows(ui, 20., visible.len(), |ui, rows| {
                 for &(index, event) in &visible[rows] {
-                    let key = (view.epoch, field.number, index);
+                    let key = (epoch, field.number, index);
                     if ui
                         .selectable_label(self.selected == Some(key), detail(event))
                         .clicked()
@@ -158,7 +170,7 @@ impl Viewer {
                     }
                 }
             });
-        (action, destination)
+        destination
     }
 
     fn matches(&self, kind: Kind) -> bool {

@@ -217,8 +217,11 @@ impl AudioMonitor {
             .is_some_and(|sample| sample.index < end)
         {
             if let Some(sample) = self.samples.pop_front()
-                && let Some(offset) = sample.index.checked_sub(first)
-                && let Some(frame) = pcm.get_mut(offset as usize)
+                && let Some(offset) = sample
+                    .index
+                    .checked_sub(first)
+                    .and_then(|offset| usize::try_from(offset).ok())
+                && let Some(frame) = pcm.get_mut(offset)
             {
                 *frame = sample.frame;
             }

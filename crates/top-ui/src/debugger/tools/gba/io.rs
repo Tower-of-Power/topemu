@@ -137,6 +137,12 @@ fn display(ui: &mut Ui, r: &[u16; 43], line: u8) {
 }
 
 pub(in crate::debugger) fn windows(ui: &mut Ui, r: &[u16; 43]) {
+    const BLEND: [&str; 4] = [
+        "debug-gba-blend-none",
+        "debug-gba-blend-alpha",
+        "debug-gba-blend-light",
+        "debug-gba-blend-dark",
+    ];
     ui.horizontal_wrapped(|ui| {
         for (name, value) in ["WIN0H", "WIN1H", "WIN0V", "WIN1V"]
             .into_iter()
@@ -184,12 +190,6 @@ pub(in crate::debugger) fn windows(ui: &mut Ui, r: &[u16; 43]) {
             ("BD₂", 13, 1),
         ],
     );
-    const BLEND: [&str; 4] = [
-        "debug-gba-blend-none",
-        "debug-gba-blend-alpha",
-        "debug-gba-blend-light",
-        "debug-gba-blend-dark",
-    ];
     ui.label(t!(BLEND[usize::from((r[40] >> 6) & 3)]));
     let [a, b] = r[41].to_le_bytes().map(|n| (n & 31).min(16));
     let y = (r[42] & 31).min(16);
