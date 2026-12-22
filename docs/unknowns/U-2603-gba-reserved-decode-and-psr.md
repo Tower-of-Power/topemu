@@ -30,4 +30,4 @@ Use a synthetic handler that logs UND and returns, sweep the disputed bit patter
 
 ## Current implementation choice
 
-The shared core retains its current policy. The GBA target uses the pinned G1 defaults in GBA-1 and GBA-6.
+The shared core retains its current policy. The GBA target uses the pinned G1 defaults in GBA-1 and GBA-6. Thumb BX with bit 7 set (0x4780-0x47FF) branches like BX, as the `SingleStepTests` vectors and all references but mGBA do. No hardware result confirms it.

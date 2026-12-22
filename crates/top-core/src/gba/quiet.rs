@@ -146,7 +146,7 @@ impl Machine {
             if io_write {
                 let edge = self.firmware.power.edge(self.board.tick);
                 let wire = self.devices.sio.resolve_detached(false);
-                self.post_sio(edge, wire, true);
+                self.post_sio(edge, wire, phase.oscillator);
             }
             self.finish_edge(&phase, &mut None);
             if io_write || !self.stays_quiet(deadline) {
@@ -566,6 +566,8 @@ impl MemoryPort<'_> {
     }
 
     /// Complete a granted transfer at `end`, or leave everything as it was.
+    ///
+    /// Its arms mirror `effect` in `board.rs`; change both together.
     fn complete(&mut self, tx: &mut Transfer, end: u64) -> Option<u32> {
         let size = tx.req.size;
         let addr = aligned(tx.req.addr, size);

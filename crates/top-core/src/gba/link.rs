@@ -547,8 +547,8 @@ impl GbaLinkMachine {
         let round = self.bus_wires(edge);
         let writes = self.resolve::<false>(edge, false);
         for (i, seat) in self.seats.iter_mut().enumerate() {
-            seat.post_sio(edge, combine(round[i], writes[i]), true);
             if let Some(phase) = &phases[i] {
+                seat.post_sio(edge, combine(round[i], writes[i]), phase.oscillator);
                 seat.finish_edge(phase, &mut None);
             }
         }

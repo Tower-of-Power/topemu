@@ -501,4 +501,17 @@ mod tests {
             assert_eq!(sum, clocks, "{first:08x}");
         }
     }
+
+    /// The same rule for a fixed source, which no test ROM measures (U-2617).
+    #[test]
+    fn a_fixed_source_on_the_last_word_of_a_block_is_always_n() {
+        for (source, n) in [(0x0801_fffc, true), (0x0802_0000, false)] {
+            let channel = Channel {
+                control: 0x8500,
+                source,
+                ..Channel::default()
+            };
+            assert_eq!(channel.follows_block_end(0x0d00_0020), n, "{source:08x}");
+        }
+    }
 }

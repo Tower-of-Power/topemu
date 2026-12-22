@@ -2049,6 +2049,8 @@ impl Machine {
         Some((tx, tx.data))
     }
 
+    /// `MemoryPort::complete` in `quiet.rs` mirrors the memory arms for quiet
+    /// stretches; change both together.
     fn effect(&mut self, at: u64, tx: &mut Transfer) -> u32 {
         if tx.prefetch {
             return if tx.buffered {
