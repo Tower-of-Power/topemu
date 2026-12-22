@@ -152,7 +152,9 @@ impl Jerry {
         let mut port = RiscPort { bus, at };
         let busy = core::mem::take(&mut self.host_busy);
         let tick = if D::ENABLED {
-            let (tick, trace) = self.dsp.tick_debug(&mut port, busy);
+            let (tick, trace) = self
+                .dsp
+                .tick_debug_faults(&mut port, busy, debug.faults_enabled());
             observe_risc(debug, Variant::Dsp, tick, trace);
             tick
         } else {

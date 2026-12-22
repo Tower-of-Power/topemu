@@ -615,6 +615,23 @@ impl Blitter {
         if offset & 2 == 0 { high } else { low }
     }
 
+    /// Whether a programming change targets an owned blit (note 3).
+    /// `B_STOP` is a live control and unimplemented offsets are ignored.
+    #[must_use]
+    pub fn debug_active_write(&self, offset: u32, data: u16, mask: u16) -> bool {
+        let index = (offset / 4) as usize;
+        if self.active.is_none() || mask == 0 || index == B_STOP || index > 38 {
+            return false;
+        }
+        if offset == 0x3a && mask == 0xffff {
+            let high = self.programmed.read(index) & 0xffff_0000;
+            return (high | u32::from(data)) & NOGO == 0;
+        }
+        let (high, low) = halves(self.programmed.read(index));
+        let current = if offset & 2 == 0 { high } else { low };
+        (data ^ current) & mask != 0
+    }
+
     /// Update the enabled bytes of one big-endian MMIO word. Only a
     /// fully strobed low `B_CMD` word can start an operation.
     pub fn write_word(&mut self, offset: u32, data: u16, mask: u16) {
@@ -705,5 +722,21 @@ pub(super) fn unsupported(regs: &Registers) -> Unsupported {
         command,
         invalid_a1_flags: log_bpp(a1) > 5,
         invalid_a2_flags: log_bpp(a2) > 5 || x_add(a2) == 3,
+    }
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+
+    #[test]
+    fn active_blitter_programming_excludes_live_control_and_ignored_lanes() {
+        let mut blitter = Blitter::default();
+        assert!(!blitter.debug_active_write(0, 0x1000, 0xffff));
+        blitter.write_word(0x3a, 0, 0xffff);
+        assert!(blitter.debug_active_write(0, 0x1000, 0xffff));
+        assert!(blitter.debug_active_write(0x3a, 0, 0xffff));
+        assert!(!blitter.debug_active_write(0x7a, 1, 0xffff));
+        assert!(!blitter.debug_active_write(0, 0x1000, 0x00ff));
     }
 }

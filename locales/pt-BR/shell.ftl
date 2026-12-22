@@ -1990,3 +1990,23 @@ debug-jag-bus-writer-missing = Nenhuma escrita registrada para este byte desde o
 
 debug-a7800-ym-status = Estado
 debug-a7800-ym-key-on = Operadores com tecla ativa
+
+debug-jag-fault-start = Iniciar detectores
+debug-jag-fault-stop = Parar detectores
+debug-jag-fault-again = Relatar novamente
+debug-jag-fault-coverage = Até quatro avisos por regra. Parar os detectores limpa os resultados.
+debug-jag-fault-empty = Nenhuma ocorrência até agora.
+debug-jag-fault-at = { $cpu } em { $address }.
+debug-jag-fault-pc = Instrução em { $pc }.
+debug-jag-fault-jag-external-branch = Um salto a partir da memória externa pode corromper instruções pré-carregadas. Mova o salto para a SRAM local.
+debug-jag-fault-jag-slot-branch = Um salto ocupou o slot de atraso de um salto tomado. Mova o segundo salto para fora do slot.
+debug-jag-fault-jag-slot-move = MOVEI ou MOVE PC ocupou o slot de atraso de um salto tomado. Mova a instrução para fora do slot.
+debug-jag-fault-jag-step-movei = Executar um MOVEI externo passo a passo pode esvaziar a fila de pré-busca. Use uma cópia na SRAM local.
+debug-jag-fault-jag-operand-alignment = Um operando RISC estava desalinhado. Use o alinhamento natural.
+debug-jag-fault-jag-indexed-store = Uma gravação indexada leu um resultado pendente. Force antes uma dependência de leitura.
+debug-jag-fault-jag-load-overwrite = Uma leitura externa pendente tinha o mesmo destino. Insira uma dependência de leitura antes de sobrescrever o registrador.
+debug-jag-fault-jag-dsp-dma-store = O DSP gravou uma palavra longa na DRAM com DMAEN ativo. Desative DMAEN antes dos acessos externos.
+debug-jag-fault-jag-active-blitter-write = Registradores do blitter mudaram durante uma operação. Aguarde IDLE antes de programá-los.
+debug-jag-fault-jag-object-alignment = O cabeçalho de um bitmap ativo estava desalinhado. Alinhe cabeçalhos fixos a 16 bytes e escalados a 32 bytes.
+debug-jag-fault-jag-object-no-stop = A lista de objetos terminou sem STOP. Termine a lista percorrida com um objeto STOP do tipo 4.
+debug-jag-fault-jag-eeprom-protected = Um comando de programação chegou a uma EEPROM protegida. Envie EWEN antes de programá-la.

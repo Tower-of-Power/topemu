@@ -1990,3 +1990,23 @@ debug-jag-bus-writer-missing = Seit Takt { $from } wurde kein Schreibzugriff auf
 
 debug-a7800-ym-status = Status
 debug-a7800-ym-key-on = Aktive Operatoren
+
+debug-jag-fault-start = Detektoren starten
+debug-jag-fault-stop = Detektoren stoppen
+debug-jag-fault-again = Erneut melden
+debug-jag-fault-coverage = Bis zu vier Meldungen pro Regel. Beim Stoppen werden die Ergebnisse gelöscht.
+debug-jag-fault-empty = Noch keine Befunde.
+debug-jag-fault-at = { $cpu } bei { $address }.
+debug-jag-fault-pc = Anweisung bei { $pc }.
+debug-jag-fault-jag-external-branch = Ein Sprung aus externem Speicher kann vorausgeladene Anweisungen beschädigen. Verschiebe den Sprung ins lokale SRAM.
+debug-jag-fault-jag-slot-branch = Ein Sprung steht im Verzögerungsslot eines ausgeführten Sprungs. Verschiebe den zweiten Sprung aus dem Slot.
+debug-jag-fault-jag-slot-move = MOVEI oder MOVE PC steht im Verzögerungsslot eines ausgeführten Sprungs. Verschiebe die Anweisung aus dem Slot.
+debug-jag-fault-jag-step-movei = Ein Einzelschritt in ein externes MOVEI kann die Prefetch-Warteschlange leeren. Führe eine Kopie im lokalen SRAM aus.
+debug-jag-fault-jag-operand-alignment = Ein RISC-Operand war falsch ausgerichtet. Verwende die natürliche Ausrichtung.
+debug-jag-fault-jag-indexed-store = Ein indexierter Schreibzugriff las ein ausstehendes Ergebnis. Erzwinge zuerst eine Leseabhängigkeit.
+debug-jag-fault-jag-load-overwrite = Ein ausstehender externer Lesezugriff zielte auf dasselbe Register. Füge vor dem Überschreiben eine Leseabhängigkeit ein.
+debug-jag-fault-jag-dsp-dma-store = Der DSP schrieb bei gesetztem DMAEN ein Langwort ins DRAM. Lösche DMAEN vor externen Zugriffen.
+debug-jag-fault-jag-active-blitter-write = Blitter-Register wurden während eines Blits geändert. Warte vor dem Programmieren auf IDLE.
+debug-jag-fault-jag-object-alignment = Ein aktiver Bitmap-Header war falsch ausgerichtet. Richte feste Header an 16 und skalierte an 32 Bytes aus.
+debug-jag-fault-jag-object-no-stop = Die Objektliste endete ohne STOP. Beende die durchlaufene Liste mit einem STOP-Objekt vom Typ 4.
+debug-jag-fault-jag-eeprom-protected = Ein Programmierbefehl erreichte ein schreibgeschütztes EEPROM. Sende vorher EWEN.
