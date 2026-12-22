@@ -1189,7 +1189,9 @@ impl Machine {
         self.publish_audio(edge, out);
         let sio_irq = self.apply_inputs(edge);
         let was_stopped = self.firmware.power.stopped;
-        if edge != self.firmware.power.next(at) {
+        if edge == self.firmware.power.next(at) {
+            self.step_oscillator(edge, at, sio_irq, out, trace);
+        } else {
             let cart_irq = self.cart_edge(edge);
             if self.firmware.power.waiting() {
                 let sources = self.board.irq.take_key_compare() | cart_irq | sio_irq;
@@ -1200,8 +1202,6 @@ impl Machine {
                 self.board.irq.request(cart_irq | sio_irq);
             }
             self.mutate(edge, at, &mut trace);
-        } else {
-            self.step_oscillator(edge, at, sio_irq, out, trace);
         }
         if !was_stopped && self.firmware.power.stopped {
             self.devices.sound.enter_stop_at(GbaCut::new(edge));
