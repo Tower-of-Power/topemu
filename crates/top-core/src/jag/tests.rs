@@ -366,68 +366,22 @@ fn idle_spans_match_plain_ticks_across_cuts_and_restores() {
 
     fn make(video: bool) -> System<Jag> {
         let mut fitted = firmware(Profile::default());
-        let program = [
-            0x33,
-            0xfc,
-            0x00,
-            0x19,
-            0x00,
-            0xf0,
-            0x00,
-            0x00, // ROMHI
-            0x33,
-            0xfc,
-            0x11,
-            0x0c,
-            0x00,
-            0xf0,
-            0x00,
-            0x02, // REFRATE 1
-            0x33,
-            0xfc,
-            0x00,
-            0x3f,
-            0x00,
-            0xf0,
-            0x00,
-            0x52, // PIT divider
-            0x33,
-            0xfc,
-            0x00,
-            0x1f,
-            0x00,
-            0xf0,
-            0x00,
-            0x50, // PIT every 2048 clocks
-            0x33,
-            0xfc,
-            0x00,
-            0x08,
-            0x00,
-            0xf0,
-            0x00,
-            0xe0, // route PIT to IPL2
-            0x33,
-            0xfc,
-            0x0e,
-            u8::from(video),
-            0x00,
-            0xf0,
-            0x00,
-            0x28, // VMODE
-            0x33,
-            0xfc,
-            0x58,
-            0x07,
-            0x00,
-            0x00,
-            0x10,
-            0x00, // mailbox
-            0x4e,
-            0x72,
-            0x27,
-            0x00, // STOP with IPL2 masked
+        let writes = [
+            (0xf0_0000_u32, 0x0019_u16), // ROMHI
+            (0xf0_0002, 0x110c),         // REFRATE 1
+            (0xf0_0052, 0x003f),         // PIT divider
+            (0xf0_0050, 0x001f),         // PIT every 2048 clocks
+            (0xf0_00e0, 0x0008),         // route PIT to IPL2
+            (0xf0_0028, 0x0e00 | u16::from(video)),
+            (0x00_1000, 0x5807), // mailbox
         ];
+        let mut program = Vec::new();
+        for (addr, word) in writes {
+            program.extend_from_slice(&[0x33, 0xfc]); // MOVE.W #imm,(abs.l)
+            program.extend_from_slice(&word.to_be_bytes());
+            program.extend_from_slice(&addr.to_be_bytes());
+        }
+        program.extend_from_slice(&[0x4e, 0x72, 0x27, 0x00]); // STOP with IPL2 masked
         fitted.console.bytes[0x100..0x100 + program.len()].copy_from_slice(&program);
         fitted.console = Image::new(&fitted.console.bytes);
         System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap()
@@ -479,6 +433,7 @@ fn idle_spans_match_plain_ticks_across_cuts_and_restores() {
 
         assert_eq!(file(&mut fast), file(&mut plain));
         let end = 5500 * p;
+        let trace_start = exact.obs.0.len();
         let expected = capture(&mut plain, &mut exact, end);
         let (spans, pcm) = &expected;
         assert_eq!(!spans.0.is_empty(), video);
@@ -487,6 +442,9 @@ fn idle_spans_match_plain_ticks_across_cuts_and_restores() {
             assert_eq!(capture(sys, &mut Play, end), expected);
             assert_eq!(position(sys), position(&plain));
         });
+        let mut resumed = Inspect::trace(Trace::default(), TableKind::Exact);
+        assert_eq!(capture(&mut fast, &mut resumed, end), expected);
+        assert_eq!(resumed.obs.0, exact.obs.0[trace_start..]);
         assert_eq!(&plain.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
         assert!(exact.obs.0.iter().any(|&(master, _)| master == REFRESH));
     }
