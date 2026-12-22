@@ -20,6 +20,7 @@ pub mod nes;
 mod newcc65;
 mod sdcc;
 mod source;
+pub mod v810;
 mod vasm;
 mod z80;
 pub use source::SourceLines;

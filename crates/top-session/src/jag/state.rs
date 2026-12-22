@@ -16,8 +16,8 @@ const KEY: Key = Key {
 const MAGIC: &[u8; 4] = b"JHS1";
 const EVENT_SIZE: usize = 11;
 /// Journal port byte of the first pad's keypad; 0 and 1 are the pads'
-/// buttons and 2 is reset.
-const KEYPAD_PORT: u8 = 3;
+/// buttons, 2 is reset, 3 the CD tray and 4 the selected disc.
+const KEYPAD_PORT: u8 = 5;
 
 fn file(context: StateContext) -> Result<bool, StateError> {
     match context {
@@ -190,7 +190,14 @@ impl JagSession {
         let (journal, tail) = bytes
             .split_at_checked(count * EVENT_SIZE)
             .ok_or(StateError::Invalid)?;
-        Ok((decode_events(journal)?, tail))
+        Ok((
+            decode_events(
+                journal,
+                self.system.jag_cd_tray().is_some(),
+                self.disc_count,
+            )?,
+            tail,
+        ))
     }
 }
 
@@ -209,6 +216,8 @@ fn encode_events(events: &InputQueue, bytes: &mut Vec<u8>) {
             Input::Pad { port, buttons } => (port, buttons),
             Input::Reset => (2, 0),
             Input::Keypad { port, keys } => (KEYPAD_PORT + port, keys),
+            Input::Tray(open) => (3, u16::from(open)),
+            Input::Disc(disc) => (4, disc.unwrap_or(u16::MAX)),
         };
         bytes.extend_from_slice(&at.edge.to_le_bytes());
         bytes.push(port);
@@ -216,7 +225,7 @@ fn encode_events(events: &InputQueue, bytes: &mut Vec<u8>) {
     }
 }
 
-fn decode_events(bytes: &[u8]) -> Result<InputQueue, StateError> {
+fn decode_events(bytes: &[u8], cd: bool, disc_count: u32) -> Result<InputQueue, StateError> {
     let mut pending = VecDeque::new();
     for record in bytes.chunks_exact(EVENT_SIZE) {
         let (edge, rest) = record.split_first_chunk().ok_or(StateError::Invalid)?;
@@ -233,7 +242,10 @@ fn decode_events(bytes: &[u8]) -> Result<InputQueue, StateError> {
         let event = match port {
             0 | 1 => Input::Pad { port, buttons },
             2 if buttons == 0 => Input::Reset,
-            3 | 4 if buttons < 0x1000 => Input::Keypad {
+            3 if cd && buttons <= 1 => Input::Tray(buttons == 1),
+            4 if cd && buttons == u16::MAX => Input::Disc(None),
+            4 if cd && u32::from(buttons) < disc_count => Input::Disc(Some(buttons)),
+            5 | 6 if buttons < 0x1000 => Input::Keypad {
                 port: port - KEYPAD_PORT,
                 keys: buttons,
             },
@@ -257,9 +269,9 @@ mod tests {
         // keys on both, then a release that leaves the other group held.
         let records: [(u64, u8, u16); 6] = [
             (8, 0, 0x0118),
-            (8, 3, 0x0001),
+            (8, 5, 0x0001),
             (16, 1, 0x0007),
-            (24, 4, 0x0800),
+            (24, 6, 0x0800),
             (32, 0, 0),
             (40, 2, 0),
         ];
@@ -269,7 +281,7 @@ mod tests {
             journal.push(port);
             journal.extend_from_slice(&levels.to_le_bytes());
         }
-        let events = decode_events(&journal).unwrap();
+        let events = decode_events(&journal, false, 0).unwrap();
         let mut encoded = Vec::new();
         encode_events(&events, &mut encoded);
         assert_eq!(encoded, journal);
@@ -285,7 +297,7 @@ mod tests {
                     let pad = &mut pads[usize::from(port)];
                     *pad = input::with_keypad(*pad, keys);
                 }
-                Input::Reset => {}
+                Input::Reset | Input::Tray(_) | Input::Disc(_) => {}
             }
         }
         // Port 1 keeps keypad 1 (J11, row 1). Port 2 holds B, C, Option
@@ -299,6 +311,6 @@ mod tests {
         let mut journal = 8_u64.to_le_bytes().to_vec();
         journal.push(KEYPAD_PORT);
         journal.extend_from_slice(&0x1000_u16.to_le_bytes());
-        assert_eq!(decode_events(&journal), Err(StateError::Invalid));
+        assert_eq!(decode_events(&journal, false, 0), Err(StateError::Invalid));
     }
 }
