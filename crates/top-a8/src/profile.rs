@@ -238,7 +238,7 @@ impl BoardProfile {
         })
     }
 
-    /// The fitted upgrade. Two schemes share a size, so boot identity needs
+    /// The fitted upgrade. Two schemes share a size, so boot identity will need
     /// this value as well as [`Self::ram_kib`].
     #[must_use]
     pub const fn expansion(self) -> Option<Expansion> {
