@@ -3,7 +3,7 @@
 
 use std::{io, num::NonZeroU64, path::PathBuf};
 use top_core::jag::{Firmware, SaveKind};
-use top_host_api::{CoreSession, PortSet, Time};
+use top_host_api::{CoreSession, PortSet, StateError, Time};
 use top_session::{PauseHandle, WriteAck, jag::JagSession};
 
 use crate::{
@@ -135,6 +135,14 @@ impl RuntimeSession for JagRuntime {
 
     fn pause_handle(&mut self) -> Option<PauseHandle> {
         Some(self.session.pause_handle())
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.session.slot_ready()
+    }
+
+    fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        self.session.save_named_slot(label)
     }
 
     fn port_one_device(&self) -> Option<u32> {
