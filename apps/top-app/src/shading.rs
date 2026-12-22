@@ -57,6 +57,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Snes => "shader.nintendo.snes",
         System::Lynx => "shader.atari.lynx",
         System::PcEngine => "shader.nec.pce",
+        System::PcEngineCd => "shader.nec.pcecd",
         System::SuperGrafx => "shader.nec.sgx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
@@ -293,6 +294,7 @@ pub(crate) struct DesktopOptions {
     snes: VideoOptions,
     nes: VideoOptions,
     pce: VideoOptions,
+    pce_cd: VideoOptions,
     guest_diagnostics: OptionDef,
 }
 
@@ -378,6 +380,7 @@ impl Default for DesktopOptions {
         let snes = snes_options(&shader, video_category.clone());
         let nes = nes_options(&shader);
         let pce = pce_options(&shader);
+        let pce_cd = pce_cd_options(&shader);
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -438,6 +441,7 @@ impl Default for DesktopOptions {
             snes,
             nes,
             pce,
+            pce_cd,
             guest_diagnostics,
         }
     }
@@ -553,6 +557,18 @@ fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
 /// filter, aspect ratio, expansion-audio mod, and shader preset.
 fn nes_options(shader: &OptionDef) -> VideoOptions {
     let (categories, mut rows) = top_session::nes_option_schema();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// PC Engine CD settings: the parts of the machine, display area, run-ahead,
+/// the GT screen and the shader preset.
+fn pce_cd_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = crate::launch::pce::disc_options();
     rows.push(shader.clone());
     VideoOptions {
         rows,
@@ -726,6 +742,7 @@ impl DesktopOptions {
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
+            System::PcEngineCd => (&self.pce_cd, Layout::PcEngine, None, None, false),
             System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (
