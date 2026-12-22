@@ -707,3 +707,171 @@
 //! original wording. No vendor implementation, game media, emulator code,
 //! or executable trace was incorporated. No emulator or target software
 //! was run during this task.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+#[cfg(test)]
+extern crate std;
+
+mod command;
+mod fifo;
+mod geometry;
+mod light;
+pub mod pixel;
+mod regs;
+pub mod sprite;
+mod state;
+mod timing;
+mod transform;
+mod video;
+
+pub use pixel::{
+    ColorSource, DisplayControl, ImageOp, PixelEngine, PixelState, SUBPIXEL_BITS, Source,
+    SwapTrigger, TextureMemory, Vertex, Work,
+};
+pub use sprite::{SpriteEngine, SpriteFlags, SpriteState};
+pub use state::{AuroraState, CHUNK, SCHEMA, VERSION};
+
+use state::FrontState;
+use top_state::{MemBlock, StateError};
+
+fn signed(word: u16) -> i16 {
+    i16::from_ne_bytes(word.to_ne_bytes())
+}
+
+/// Number of populated texture banks. Each bank holds 65,536 texels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextureBanks {
+    /// Eight banks.
+    Eight,
+    /// Sixteen banks, the nominal manual configuration.
+    #[default]
+    Sixteen,
+    /// Thirty-two banks.
+    ThirtyTwo,
+}
+
+/// Board and chip straps visible through the configuration register.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Straps {
+    /// False for 9-bit texels, true for 12-bit texels.
+    pub wide_texels: bool,
+    /// Physical texture storage, which wraps at the populated bank count.
+    pub banks: TextureBanks,
+    /// Low four bits of the silicon revision.
+    pub revision: u8,
+}
+
+impl Straps {
+    /// Configuration value returned by a halfword read of offset 0x2E.
+    #[must_use]
+    pub fn bits(self) -> u16 {
+        let banks = match self.banks {
+            TextureBanks::Eight => 0,
+            TextureBanks::Sixteen => 1,
+            TextureBanks::ThirtyTwo => 2,
+        };
+        (u16::from(self.wide_texels) << 10) | (banks << 8) | u16::from(self.revision & 15)
+    }
+
+    /// Number of texels addressable by the configured board.
+    #[must_use]
+    pub const fn texel_count(self) -> u32 {
+        match self.banks {
+            TextureBanks::Eight => 8 * 65536,
+            TextureBanks::Sixteen => 16 * 65536,
+            TextureBanks::ThirtyTwo => 32 * 65536,
+        }
+    }
+
+    const fn address_mask(self) -> u32 {
+        self.texel_count() - 1
+    }
+}
+
+/// Aurora command processor, texture store, and drawing engines.
+pub struct HuC6273 {
+    front: FrontState,
+    texture: TextureMemory,
+    pixel: PixelEngine,
+    sprite: SpriteEngine,
+    straps: Straps,
+}
+
+impl HuC6273 {
+    /// Create a chip with power-on state and the selected board straps.
+    #[must_use]
+    pub fn new(straps: Straps) -> Self {
+        let banks = match straps.banks {
+            TextureBanks::Eight => 8,
+            TextureBanks::Sixteen => 16,
+            TextureBanks::ThirtyTwo => 32,
+        };
+        let texel_bits = if straps.wide_texels { 12 } else { 9 };
+        Self {
+            front: FrontState::default(),
+            texture: TextureMemory::new(banks, texel_bits),
+            pixel: PixelEngine::new(),
+            sprite: SpriteEngine::new(),
+            straps,
+        }
+    }
+
+    /// Take a scalar snapshot of all engines and their in-progress work.
+    #[must_use]
+    pub fn state(&self) -> AuroraState {
+        AuroraState {
+            front: self.front,
+            pixel: *self.pixel.state(),
+            sprite: *self.sprite.state(),
+        }
+    }
+
+    /// Restore a scalar snapshot. Restore the four volatile memory blocks
+    /// at the same machine time, into a chip with the same board straps.
+    ///
+    /// # Errors
+    /// Rejects inconsistent engine state.
+    pub fn load_state(&mut self, state: &AuroraState) -> Result<(), StateError> {
+        state.front.validate()?;
+        state.pixel.validate()?;
+        state.sprite.validate()?;
+        self.pixel.load_state(state.pixel)?;
+        self.sprite.load_state(state.sprite)?;
+        self.front = state.front;
+        Ok(())
+    }
+
+    /// Texture RAM, display buffer 0, display buffer 1 and Z in state-ID order.
+    #[must_use]
+    pub fn memory(&self) -> [&MemBlock; 4] {
+        let [zero, one, depth] = self.pixel.memory();
+        [self.texture.memory(), zero, one, depth]
+    }
+
+    /// The chip's four volatile blocks for the state visitor.
+    pub fn memory_mut(&mut self) -> [&mut MemBlock; 4] {
+        let [zero, one, depth] = self.pixel.memory_mut();
+        [self.texture.memory_mut(), zero, one, depth]
+    }
+
+    /// Current level sent to the board interrupt controller.
+    #[must_use]
+    pub fn irq_line(&self) -> bool {
+        self.front.regs.irq_status & self.front.regs.irq_mask & !1 != 0
+    }
+
+    /// The SEL pin selecting Aurora in place of the lower `HuC6270`.
+    #[must_use]
+    pub fn video_selected(&self) -> bool {
+        self.front.regs.mode & regs::SEL != 0
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod drawing_tests;

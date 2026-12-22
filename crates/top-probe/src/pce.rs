@@ -7,7 +7,9 @@ use top_core::{
     pce::{PceFact, PceObservation, StorageByte, TransferPhase},
 };
 
-pub use top_core::pce::{PceRasterView, PceSpace, PceVideoByte, PceVideoView, VideoOwner};
+pub use top_core::pce::{
+    PceRasterView, PceSpace, PceVideoByte, PceVideoView, PceVpcView, VideoOwner,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VideoWrite {

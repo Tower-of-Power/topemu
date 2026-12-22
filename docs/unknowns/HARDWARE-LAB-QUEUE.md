@@ -357,10 +357,10 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 
 - **Blocked** — [U-2800, Board open bus and absent DRAM](U-2800-jag-open-bus-and-absent-dram.md). Read empty board apertures after driving known bus values.
 - **Blocked** — [U-2801, Physical console ROM mirrors](U-2801-jag-console-rom-mirrors.md). Compare ROM select and address strobes across K and M boards.
-- **Blocked** — [U-2802, Reset interlock and first coprocessor bus cycle](U-2802-jag-reset-lock-and-first-bus-cycle.md). Trace first coprocessor bus activity during ordinary retail startup.
+- **Blocked** — [U-2802, First coprocessor bus cycle after reset](U-2802-jag-reset-lock-and-first-bus-cycle.md). Trace first coprocessor bus activity during ordinary retail startup.
 - **Blocked** — [U-2803, Retail startup timing and handoff state](U-2803-jag-retail-boot-handoff.md). Capture ordinary startup and first game fetch with the same retail cartridge.
 - **Blocked** — [U-2805, IPL1 and interrupt acknowledge timing](U-2805-jag-ipl1-iack-pending-sources.md). Capture IPL1, IACK and INT1/INT2 with two pending sources.
-- **Blocked** — [U-2806, GPU bootstrap completion](U-2806-jag-gpu-bootstrap-completion.md). Passively observe the ordinary stock startup transition.
+- **Blocked** — [U-2806, GPU reset lock](U-2806-jag-gpu-bootstrap-completion.md). Passively observe the first host access to the GPU during an ordinary stock startup.
 - **Blocked** — [U-2807, Cartridge rejection observation](U-2807-jag-cart-rejection-observation.md). Compare retained retail startup traces with the visible rejection screen.
 - **Blocked** — [U-2808, Cartridge ROM decode](U-2808-jag-cart-rom-decode.md). Capture upper ROM1 reads on physical cartridge boards.
 - **Blocked** — [U-2819, Internal ASIC register effect cost](U-2819-jag-asic-effect-cost.md). Measure register strobes and CPU waits on Tom and Jerry.

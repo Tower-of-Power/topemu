@@ -98,3 +98,37 @@ in the [Atari 2600 debugger guide](debug-atari-2600.md).
 See the [Game Boy and Game Boy Color debugger guide](debug-game-boy.md) for the SM83 workspace and homebrew workflows.
 
 See the [Atari Lynx debugger guide](debug-atari-lynx.md) for the 65SC02, Suzy, Mikey, event viewer, audio, symbol and guest-fault workflows.
+
+## PC-FX
+
+Select **V810** for the 32-bit memory map and disassembly, the general and
+system registers, and the floating-point status bits from PSW. Floating-point
+instructions use the same general registers for their 32-bit operands and
+results. The listing reads storage through side-effect-free peeks. It can
+differ from an instruction already fetched or held in the guest cache.
+
+In **Memory and I/O rules**, select the address space, access and phase.
+Addresses match the start of each physical bus beat, so a word split across
+the 16-bit bus can match two addresses. Lane bits refer to byte positions
+within the aligned 32-bit word. Before rules stop at the edge before issue.
+After rules include the observed status and value and stop at the exclusive
+cut after the effect. Execute rules stop before the instruction starts.
+Use `v810.r0` through `v810.r31`, `v810.PSW`, `v810.TKCW`, PSW flag names
+such as `v810.FIV`, `pc`, and `tick` in conditions. Access conditions also
+receive `address`, `lanes`, `value` when available, and `status` after the
+effect. `peek8(v810, address)` and `peek16le(io, address)` read without port
+side effects.
+
+**Step** stops after a retirement. **Over** follows a retired JAL to its
+fall-through address at the original stack pointer. **Out** follows calls
+and the conventional `JMP [r31]` link return. It can also follow RETI out of
+an exception handler. Run to Address and other pending navigation survive
+an intervening user breakpoint. Navigation expires after 60 field ends.
+
+Select a physical RAM or backup view to search, edit or freeze bytes.
+Edits and freeze reassertions go into the undo transcript. Register edits
+require an instruction boundary. Explicit edits to a backup store keep
+that store private to the session. **Track last writer** attributes applied
+guest writes to the issuing instruction, including writes through backup
+mirrors. Inspection, stops and last-writer capture preserve the board's
+schedule and retained A/V prefix.

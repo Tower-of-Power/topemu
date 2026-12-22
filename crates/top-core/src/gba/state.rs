@@ -6,7 +6,7 @@ use top_agb_ppu::{AgbPpu, AgbPpuState};
 use top_arm::gba::{GbaCpu, GbaState};
 use top_gb_apu::AgbApu;
 use top_state::{
-    Form, MemBlock, Pod, Put, Scratch, Slot, StateError, Stateful,
+    Form, Get, MemBlock, Pod, Put, Scratch, Slot, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Schema, Visitor,
@@ -18,7 +18,7 @@ use top_time::Time;
 use super::{
     BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, MasterCycle, System,
     board::{ARM, Board, Machine},
-    cart::{CartScalars, Cartridge},
+    cart::{CartScalars, Cartridge, VideoPakState},
     dma::Dma,
     firmware::Firmware,
     sio::Sio,
@@ -35,6 +35,10 @@ const TIMER: [u8; 4] = *b"GBAT";
 const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
 const FIRMWARE: [u8; 4] = *b"GBAF";
 const SERIAL: [u8; 4] = *b"GBAI";
+/// Present only on boards with the Video Pak mapper, so other machines keep
+/// their layout and identity.
+const VIDEO_PAK: [u8; 4] = *b"GBAX";
+const VIDEO_PAK_VERSION: u16 = 1;
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
@@ -66,6 +70,8 @@ pub struct Scalars {
     firmware: Firmware,
     #[id(10)]
     pub(super) sio: Sio,
+    #[id(11)]
+    video_pak: Option<VideoPakState>,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
@@ -87,6 +93,17 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 10] {
         (FIRMWARE, 1, file::layout::<Firmware>()),
         (SERIAL, 1, file::layout::<Sio>()),
     ]
+}
+
+/// The optional mapper instance. It is outside [`layout_identity`] because the
+/// board wiring already separates the machines that carry it.
+#[must_use]
+pub fn gba_video_pak_layout() -> ([u8; 4], u16, u64) {
+    (
+        VIDEO_PAK,
+        VIDEO_PAK_VERSION,
+        file::layout::<VideoPakState>(),
+    )
 }
 
 #[must_use]
@@ -131,6 +148,7 @@ impl Machine {
             cart: self.devices.cart.scalars(),
             firmware: self.firmware,
             sio: self.devices.sio,
+            video_pak: self.devices.cart.video_pak().copied(),
         }
     }
 }
@@ -221,6 +239,9 @@ impl Stateful for Machine {
         self.dma = src.dma;
         self.timers = src.timers;
         self.devices.cart.load_scalars(&src.cart);
+        if let Some(mapper) = &src.video_pak {
+            self.devices.cart.load_video_pak(mapper);
+        }
         self.mutation_admitted = false;
     }
 
@@ -252,6 +273,56 @@ impl Stateful for Machine {
         descriptor::<Sio, W>(SERIAL, 1, w);
     }
 
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        Self::describe_instances(w);
+        if self.devices.cart.video_pak().is_some() {
+            descriptor::<VideoPakState, W>(VIDEO_PAK, VIDEO_PAK_VERSION, w);
+        }
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        let base = Scalars::WIRE_LEN - <Option<VideoPakState>>::WIRE_LEN;
+        base + self
+            .devices
+            .cart
+            .video_pak()
+            .map_or(0, |_| VideoPakState::WIRE_LEN)
+    }
+
+    fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
+        s.cpu.put(w);
+        s.board.put(w);
+        s.dma.put(w);
+        s.timers.put(w);
+        s.ppu.put(w);
+        s.sound.put(w);
+        s.psg.put(w);
+        s.cart.put(w);
+        s.firmware.put(w);
+        s.sio.put(w);
+        if let Some(mapper) = &s.video_pak {
+            mapper.put(w);
+        }
+    }
+
+    fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
+        s.cpu.get(r)?;
+        s.board.get(r)?;
+        s.dma.get(r)?;
+        s.timers.get(r)?;
+        s.ppu.get(r)?;
+        s.sound.get(r)?;
+        s.psg.get(r)?;
+        s.cart.get(r)?;
+        s.firmware.get(r)?;
+        s.sio.get(r)?;
+        s.video_pak = self.devices.cart.video_pak().copied();
+        if let Some(mapper) = &mut s.video_pak {
+            mapper.get(r)?;
+        }
+        Ok(())
+    }
+
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         f(
             GbaCpu::CHUNK,
@@ -280,6 +351,13 @@ impl Stateful for Machine {
             scalar_hash(FIRMWARE, FIRMWARE, &s.firmware),
         );
         f(SERIAL, SERIAL, scalar_hash(SERIAL, SERIAL, &s.sio));
+        if let Some(mapper) = &s.video_pak {
+            f(
+                VIDEO_PAK,
+                VIDEO_PAK,
+                scalar_hash(VIDEO_PAK, VIDEO_PAK, mapper),
+            );
+        }
     }
 
     fn validate(s: &Scalars, config: &GbaIdentity) -> Result<(), StateError> {
@@ -288,6 +366,9 @@ impl Stateful for Machine {
         Sound::validate(&s.sound, &())?;
         AgbApu::validate(&s.psg, &())?;
         s.cart.validate(config.save_hardware)?;
+        if s.video_pak.is_some_and(|mapper| !mapper.valid()) {
+            return Err(StateError::InvalidScalar);
+        }
         if !matches!(config.content, GbaContent::Cartridge(_))
             && s.cart != CartScalars::empty_slot()
         {
@@ -333,7 +414,11 @@ impl FileMachine for Machine {
         instance(v, AgbApu::CHUNK, AgbApu::VERSION, &mut s.psg)?;
         instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)?;
         instance(v, FIRMWARE, 1, &mut s.firmware)?;
-        instance(v, SERIAL, 1, &mut s.sio)
+        instance(v, SERIAL, 1, &mut s.sio)?;
+        if let Some(mapper) = &mut s.video_pak {
+            instance(v, VIDEO_PAK, VIDEO_PAK_VERSION, mapper)?;
+        }
+        Ok(())
     }
 }
 

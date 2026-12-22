@@ -88,6 +88,8 @@ pub enum PceFact {
     },
     /// VDC status bits newly latched since the preceding master edge.
     VideoStatus(u8),
+    /// Newly set status bits on the second VDC.
+    VideoStatus1(u8),
     /// Clock select and colorburst control after a VCE control strobe.
     VceControl(u8),
     ControllerPins(u8),
