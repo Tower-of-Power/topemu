@@ -357,7 +357,7 @@ impl Row {
             self.ahead = Some(phrase);
         } else {
             let bit = if self.fetched == 0 {
-                ((self.attributes >> 49) as u8) & FIRSTPIX_MASKS[usize::from(self.depth())]
+                (self.attributes >> 49).to_le_bytes()[0] & FIRSTPIX_MASKS[usize::from(self.depth())]
             } else {
                 0
             };
@@ -374,9 +374,9 @@ impl Row {
         let bits = 1 << depth;
         let samples = if depth == 5 { 1 } else { 2 };
         for _ in 0..samples {
-            let pixel = ((plot.phrase >> (64 - bits - plot.bit)) & ((1 << bits) - 1)) as u32;
+            let pixel = (plot.phrase >> (64 - bits - plot.bit)) & ((1 << bits) - 1);
             if let Ok(word) = usize::try_from(self.x) {
-                let [a, b, c, d] = pixel.to_be_bytes();
+                let [_, _, _, _, a, b, c, d] = pixel.to_be_bytes();
                 if depth == 5 {
                     raster.write_pass(
                         pass,
@@ -386,7 +386,7 @@ impl Row {
                     );
                 } else {
                     let native = if depth < 4 {
-                        let mask = ((1_u16 << bits) - 1) as u8;
+                        let mask = u8::MAX >> (8 - bits);
                         let base = ((((self.attributes >> 38) & 0x7f) as u8) << 1) & !mask;
                         raster.clut(base | d)
                     } else {
