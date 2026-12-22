@@ -3,14 +3,15 @@
 use alloc::vec;
 use core::num::NonZeroU64;
 use top_core::gba::{
-    KeyMask, SioPins, Size,
+    GbaEntry, GbaFirmwareSource, KeyMask, SioPins, Size,
     cart::{Overrides, SaveHardware},
     link::GbaLinkTopology,
+    resolve_gba_firmware,
 };
 
 use super::*;
 use crate::gba::{
-    GbaGamePak,
+    GbaFirmware, GbaGamePak,
     link::{GbaLinkSeatBoot, tests::boot},
 };
 
@@ -74,7 +75,7 @@ fn keys(seat: u8, mask: u16) -> GbaLinkNetplayInput {
 }
 
 #[test]
-fn handshake_refuses_other_seat_order_topology_cold_evidence_and_distributed_sio() {
+fn handshake_binds_version_order_topology_boot_and_cold_evidence() {
     let mut session_a = session(1, [5, 9]);
     let identity = session_a.netplay_identity().unwrap();
     assert!(matches!(
@@ -82,7 +83,31 @@ fn handshake_refuses_other_seat_order_topology_cold_evidence_and_distributed_sio
         Err(Error::Incompatible)
     ));
 
+    let mut child = link_program(9, false);
+    let (boot, bytes) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::Intro, None).unwrap();
+    child.firmware = GbaFirmware { boot, bytes };
+    let mut other_boot = GbaLinkSession::launch(
+        NonZeroU64::MIN,
+        GbaLinkTopology::Crossed,
+        vec![link_program(5, true), child],
+    )
+    .unwrap();
+    let other_identity = other_boot.netplay_identity().unwrap();
+    assert_eq!(other_identity.manifest.cold, identity.manifest.cold);
+    assert_ne!(other_identity.manifest.machine, identity.manifest.machine);
+    assert!(matches!(
+        GbaLinkNetplay::new(other_boot, &identity, GbaNetplayPolicy::default()),
+        Err(Error::Incompatible)
+    ));
+
     let mut remote = identity.clone();
+    remote.version += 1;
+    assert!(matches!(
+        GbaLinkNetplay::new(session(2, [5, 9]), &remote, GbaNetplayPolicy::default()),
+        Err(Error::Incompatible)
+    ));
+    remote = identity.clone();
     remote.manifest.topology = GbaLinkTopology::Chain;
     assert!(matches!(
         GbaLinkNetplay::new(session(2, [5, 9]), &remote, GbaNetplayPolicy::default()),
@@ -100,7 +125,12 @@ fn handshake_refuses_other_seat_order_topology_cold_evidence_and_distributed_sio
         GbaLinkNetplay::new(session(2, [5, 9]), &remote, GbaNetplayPolicy::default()),
         Err(Error::Incompatible)
     ));
-    remote = identity;
+}
+
+#[test]
+fn distributed_sio_is_refused_at_handshake_input_and_resync() {
+    let mut session_a = session(1, [5, 9]);
+    let mut remote = session_a.netplay_identity().unwrap();
     remote.mode = GbaLinkNetplayMode::DistributedSio;
     assert!(matches!(
         GbaLinkNetplay::new(session_a, &remote, GbaNetplayPolicy::default()),
@@ -118,7 +148,32 @@ fn handshake_refuses_other_seat_order_topology_cold_evidence_and_distributed_sio
         }),
     };
     assert_eq!(player.advance(&[pulse], true), Err(Error::DistributedSio));
+    let mut snapshot = player.resync_snapshot();
+    snapshot.identity.mode = GbaLinkNetplayMode::DistributedSio;
+    player.request_resync();
+    assert_eq!(player.install_resync(snapshot), Err(Error::DistributedSio));
     assert_eq!(player.simulated_cut().edge(), 0);
+}
+
+#[test]
+fn input_order_and_seat_are_checked_and_ties_preserve_list_order() {
+    let mut player = peer(1);
+    assert_eq!(
+        player.advance(&[keys(1, 1), keys(0, 1)], true),
+        Err(Error::Input(InputError::OutOfOrder))
+    );
+    assert_eq!(
+        player.advance(&[keys(2, 1)], true),
+        Err(Error::Input(InputError::WrongSeat))
+    );
+    assert_eq!(player.receive(1, &[]), Err(Error::InvalidSlice));
+    assert_eq!(player.simulated_cut().edge(), 0);
+
+    player.advance(&[keys(0, 1), keys(0, 2)], true).unwrap();
+    assert_eq!(
+        player.session.system.gba_link_peek(SeatId(0), KEYS, Size::Word),
+        Some(0x03fd)
+    );
 }
 
 #[test]
@@ -253,6 +308,10 @@ fn resync_validates_the_whole_image_before_discarding_prediction() {
     );
     assert_eq!(
         follower.receive(0, &[keys(0, 1)]).unwrap(),
+        GbaNetplayOutcome::ResyncRequired,
+    );
+    assert_eq!(
+        follower.receive(1, &second).unwrap(),
         GbaNetplayOutcome::ResyncRequired,
     );
     assert_eq!(follower.install_resync(altered), Err(Error::InvalidSlice));

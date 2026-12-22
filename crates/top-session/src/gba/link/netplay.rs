@@ -11,9 +11,8 @@ use top_core::gba::{GbaCut, GbaInput, InputError, SeatId, cart::RtcSeed};
 use top_host_api::{StateContext, StateError};
 use top_state::StateHash;
 
-pub use super::super::{GbaNetplayOutcome, GbaNetplayPolicy};
 use super::{
-    super::{GbaRunError, saves::GbaSaveKey},
+    super::{GbaNetplayOutcome, GbaNetplayPolicy, GbaRunError, saves::GbaSaveKey},
     GbaLinkCheckpoint, GbaLinkMovieManifest, GbaLinkSession, GbaLinkSliceOutput,
 };
 
@@ -36,8 +35,8 @@ pub struct GbaLinkPeerIdentity {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GbaLinkNetplayInput {
     /// Reference edges from the opening cut of the named slice. Replaying a
-    /// shifted slice applies its inputs with the same offsets. The offset
-    /// must fall strictly inside the slice's exclusive end.
+    /// shifted slice applies its inputs with the same offsets. Zero is valid,
+    /// and the offset must be less than the slice duration.
     pub offset: u64,
     pub seat: SeatId,
     pub input: GbaInput,

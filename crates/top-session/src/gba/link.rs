@@ -23,13 +23,13 @@ use super::{
 use crate::{rewind::Ring, state::file_error};
 
 mod movie;
-pub mod netplay;
+mod netplay;
 mod output;
 mod state;
 
 pub use movie::{GbaLinkMovie, GbaLinkMovieEvent, GbaLinkMovieManifest};
 pub use netplay::{
-    GbaLinkConfirmedSlice, GbaLinkFrontier, GbaLinkNetplay, GbaLinkNetplayError,
+    GBA_LINK_NETPLAY_VERSION, GbaLinkConfirmedSlice, GbaLinkFrontier, GbaLinkNetplay, GbaLinkNetplayError,
     GbaLinkNetplayInput, GbaLinkNetplayMode, GbaLinkNetplaySave, GbaLinkPeerIdentity,
     GbaLinkResync,
 };
