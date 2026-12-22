@@ -106,7 +106,9 @@ impl CoreSession for GbaSession {
                     Err(_) => failed = true,
                 }
             } else {
-                failed = self.run_unobserved(None).is_err();
+                failed = self
+                    .run_prefix(None, ctl.phase == ExecutionPhase::Retained)
+                    .is_err();
             }
             !failed && self.adopt_field().is_some()
         };
@@ -173,6 +175,12 @@ impl CoreSession for GbaSession {
             at: None,
             kind: HostEventKind::Reset(kind),
         })
+    }
+
+    fn take_guest_diagnostics(&mut self) -> alloc::vec::Vec<top_host_api::guest::GuestDiagnostic> {
+        self.faults
+            .as_mut()
+            .map_or_else(alloc::vec::Vec::new, super::faults::Faults::drain)
     }
 
     fn integrity(&self) -> IntegrityReport {

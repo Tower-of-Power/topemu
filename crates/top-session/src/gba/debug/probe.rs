@@ -661,6 +661,9 @@ impl Probe for GbaSession {
             .ok_or(DebugError::QueueFull)?;
         self.debugger().map_err(|_| DebugError::Refused)?;
         self.next_freeze = id;
+        if let Some(faults) = &mut self.faults {
+            faults.invalidate_wram();
+        }
         self.freezes.push(FreezeEntry {
             id,
             space,

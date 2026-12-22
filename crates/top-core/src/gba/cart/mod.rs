@@ -531,7 +531,7 @@ impl Cartridge {
         self.advance(at)
     }
 
-    fn eeprom_selected(&self, offset: u32) -> bool {
+    pub(super) fn eeprom_selected(&self, offset: u32) -> bool {
         let first = if self.rom.len() > EEPROM_SMALL_ROM_MAX {
             0x01ff_ff00
         } else {

@@ -247,11 +247,41 @@ pub enum GuestDiagnosticKind {
     A5200Jam = 92,
     /// An indexed store or dummy write changed the mapped cartridge bank.
     A5200HotspotWrite = 93,
+    /// An OAM byte write was ignored.
+    GbaOamByteWrite = 94,
+    /// An OBJ VRAM byte write was ignored.
+    GbaObjVramByteWrite = 95,
+    /// A BG VRAM byte was driven onto both halfword lanes.
+    GbaBgVramByteWrite = 96,
+    /// A palette byte was driven onto both halfword lanes.
+    GbaPaletteByteWrite = 97,
+    /// A wide SRAM access reached the byte-wide bus.
+    GbaWideSram = 98,
+    /// A CPU data read received the protected BIOS latch.
+    GbaProtectedBiosRead = 99,
+    /// A DMA read from BIOS returned the DMA latch.
+    GbaDmaBiosRead = 100,
+    /// An EEPROM command burst does not fit the wired chip.
+    GbaEepromDmaLength = 101,
+    /// A configured save chip has no SDK identification marker.
+    GbaMissingSaveMarker = 102,
+    /// Guest code consumed WRAM before writing it.
+    GbaUninitialisedRam = 103,
+    /// An ARM word transfer used a misaligned address.
+    GbaMisalignedWord = 104,
+    /// A timer equality loop saw its target with prefetch and skipped it without.
+    GbaPrefetchSensitiveWait = 105,
 }
 
-const _: () = assert!((GuestDiagnosticKind::A5200HotspotWrite as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::GbaPrefetchSensitiveWait as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
+    /// Whether this rule belongs to the Game Boy Advance detector set.
+    #[must_use]
+    pub const fn is_gba(self) -> bool {
+        matches!(self as u8, 94..=105)
+    }
+
     /// Whether this rule belongs to the Atari 5200 detector set.
     #[must_use]
     pub const fn is_a5200(self) -> bool {
@@ -492,6 +522,18 @@ impl GuestDiagnosticKind {
             Self::A5200StackOverflow => "a5200-stack-overflow",
             Self::A5200Jam => "a5200-jam",
             Self::A5200HotspotWrite => "a5200-hotspot-write",
+            Self::GbaOamByteWrite => "gba-oam-byte-write",
+            Self::GbaObjVramByteWrite => "gba-obj-vram-byte-write",
+            Self::GbaBgVramByteWrite => "gba-bg-vram-byte-write",
+            Self::GbaPaletteByteWrite => "gba-palette-byte-write",
+            Self::GbaWideSram => "gba-wide-sram",
+            Self::GbaProtectedBiosRead => "gba-protected-bios-read",
+            Self::GbaDmaBiosRead => "gba-dma-bios-read",
+            Self::GbaEepromDmaLength => "gba-eeprom-dma-length",
+            Self::GbaMissingSaveMarker => "gba-missing-save-marker",
+            Self::GbaUninitialisedRam => "gba-uninitialised-ram",
+            Self::GbaMisalignedWord => "gba-misaligned-word",
+            Self::GbaPrefetchSensitiveWait => "gba-prefetch-sensitive-wait",
         }
     }
 
@@ -587,6 +629,24 @@ pub struct GuestDiagnostic {
     pub detail: GuestDetail,
 }
 
+/// Retained-only GBA evidence destined for the debugger's host collector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GbaGuestFact {
+    Diagnostic(GuestDiagnostic),
+    /// An applied WRAM beat. The offset includes the physical bank, so CPU
+    /// aliases and DMA share the same initialization history.
+    Wram {
+        offset: usize,
+        diagnostic: GuestDiagnostic,
+    },
+    TimerPoll {
+        diagnostic: GuestDiagnostic,
+        target: u16,
+        control: u16,
+        prefetch: bool,
+    },
+}
+
 /// SNES engine that generated a physical access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnesFaultSource {
@@ -673,6 +733,13 @@ pub enum GuestDetail {
         frame: u64,
         line: u16,
         slot: u8,
+    },
+    /// ARM instruction and committed bus evidence from the GBA.
+    Gba {
+        pc: Option<u32>,
+        value: u32,
+        width: u8,
+        dma: Option<u8>,
     },
     /// ECR cause of a fatal V810 exception.
     PcfxFatal { code: u16 },

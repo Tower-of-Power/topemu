@@ -394,6 +394,9 @@ use top_bus::{
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::{DomainId, Time};
 
+#[path = "guest.rs"]
+mod guest;
+
 use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
     MasterCycle, SaveHardware, SeatId, SioSignals,
@@ -1512,7 +1515,7 @@ impl Machine {
         }
         self.mutate(edge, at, trace);
 
-        self.apply_held(at, trace)
+        self.apply_held(at, out, trace)
     }
 
     pub(super) fn finish_edge(
@@ -1947,6 +1950,7 @@ impl Machine {
     fn apply_held(
         &mut self,
         at: u64,
+        out: &mut dyn FrameSink,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) -> Option<(Transfer, u32)> {
         let mut tx = self.board.held.filter(|tx| tx.due == at)?;
@@ -1981,6 +1985,9 @@ impl Machine {
             });
         }
         let data = self.effect(at, &mut tx);
+        if out.wants_gba_guest_facts() && !tx.prefetch {
+            self.observe_guest_access(at, tx, data, out);
+        }
         if tx.prefetch {
             emit(trace, || GbaEvent::PrefetchDemand {
                 at: GbaCut::new(self.firmware.power.edge(at)),
