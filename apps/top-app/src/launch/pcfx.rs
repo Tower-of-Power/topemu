@@ -310,11 +310,7 @@ impl Media {
             .ok_or_else(|| io::Error::other("The PC-FX backup file has no folder."))?;
         std::fs::create_dir_all(directory)?;
         let launch = PcfxLaunch {
-            boot: PcfxBoot {
-                bios: self.console()?,
-                fxbmp: self.fxbmp,
-                discs: self.discs.clone(),
-            },
+            boot: PcfxBoot::disc(self.console()?, self.fxbmp, self.discs.clone()),
             instance: NonZeroU64::MIN,
         };
         let ports = self.ports;
@@ -498,6 +494,7 @@ pub(crate) fn stage(
                 PcfxBiosRevision::Synthetic => "test BIOS",
                 PcfxBiosRevision::V100 => "BIOS 1.00",
                 PcfxBiosRevision::V101 => "BIOS 1.01",
+                PcfxBiosRevision::Fxga => "PC-FXGA BIOS",
             });
     let short = version.map_or_else(|| NAME.to_owned(), str::to_owned);
     let mut detail = format!("{NAME} · {short}");
