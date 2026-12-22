@@ -185,7 +185,6 @@ mod tests {
     use top_nes::game_genie::intercept_cpu_read;
     use top_time::Time;
 
-    use super::*;
     use crate::{
         Play, System,
         nes::{Nes, NesConfig, NromPrgRamPolicy},
