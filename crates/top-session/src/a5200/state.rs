@@ -108,6 +108,26 @@ impl A5200Session {
         }
     }
 
+    /// Fields a rewind can step back from the present cut.
+    #[must_use]
+    pub fn rewind_available(&self) -> usize {
+        let current = self.cut();
+        let ring = &self.staging.rewind;
+        ring.len().saturating_sub(usize::from(
+            ring.back().is_some_and(|(cut, _)| *cut == current),
+        ))
+    }
+
+    /// Retained rewind points and the bytes they hold.
+    #[must_use]
+    pub fn rewind_storage(&self) -> (usize, usize) {
+        let cuts = self.staging.rewind.len();
+        (
+            cuts,
+            cuts.saturating_mul(self.system.a5200_positional_len()),
+        )
+    }
+
     /// Rewind by retained fields. From a partial field, one step returns
     /// to the last retained boundary.
     ///

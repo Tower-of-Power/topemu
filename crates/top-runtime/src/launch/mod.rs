@@ -2,6 +2,8 @@
 //! Host-side cartridge launch helpers and typed firmware diagnostics.
 
 pub mod a5200;
+/// The Atari 5200 cold-entry types its hosts name.
+pub use top_core::a5200 as a5200_board;
 pub mod gb;
 pub mod jag;
 pub mod lynx;

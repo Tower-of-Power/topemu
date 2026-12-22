@@ -3,11 +3,11 @@ use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
 };
-use top_runtime::input::{Button, Control, ControlChange, InputProvider, TrackballInput};
+use top_runtime::input::{Button, Control, ControlChange, InputProvider, Sticks, TrackballInput};
 
 use sdl3::{
     GamepadSubsystem,
-    gamepad::{Button as SdlButton, Gamepad},
+    gamepad::{Axis, Button as SdlButton, Gamepad},
     joystick::JoystickId,
     keyboard::{Mod, Scancode},
 };
@@ -32,6 +32,9 @@ struct Levels {
     keyboard_held: BTreeSet<Control>,
     keyboard_sent: BTreeSet<Control>,
     suspended: bool,
+    sticks: Sticks,
+    /// The sticks even while the UI has the pads, for calibration.
+    raw_sticks: Sticks,
 }
 
 impl Levels {
@@ -173,6 +176,20 @@ impl InputProvider for SdlInput {
         }
     }
 
+    fn sticks(&mut self) -> Sticks {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sticks
+    }
+
+    fn raw_sticks(&mut self) -> Sticks {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .raw_sticks
+    }
+
     fn gun(&mut self) -> Option<top_runtime::input::GunInput> {
         self.gun
             .lock()
@@ -265,6 +282,9 @@ pub(crate) struct Controls {
     gun: Arc<Mutex<GunState>>,
     trackball: Trackball,
     mouse: Trackball,
+    /// The sticks as the controllers report them, and whether the UI has them.
+    sticks: Sticks,
+    sticks_blocked: bool,
 }
 
 impl Controls {
@@ -284,6 +304,12 @@ impl Controls {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         levels.held.clone_from(&self.held);
+        levels.sticks = if self.sticks_blocked {
+            Sticks::default()
+        } else {
+            self.sticks
+        };
+        levels.raw_sticks = self.sticks;
         levels.sc_capture = self.sc_capture();
         if levels.suspended {
             self.pad_presses.clear();
@@ -477,8 +503,34 @@ impl Controls {
         u8::try_from(slot).ok()
     }
 
+    /// Record one stick axis of an open pad. Only the first four controller
+    /// numbers have sticks a game can use.
+    pub fn pad_axis(&mut self, id: JoystickId, axis: Axis, value: i16) {
+        let index = match axis {
+            Axis::LeftX => 0,
+            Axis::LeftY => 1,
+            Axis::RightX => 2,
+            Axis::RightY => 3,
+            Axis::TriggerLeft | Axis::TriggerRight => return,
+        };
+        if let Some(stick) = self
+            .slot(id)
+            .and_then(|slot| self.sticks.get_mut(usize::from(slot)))
+        {
+            stick[index] = value;
+        }
+    }
+
+    /// While the UI has the pads, the game sees centred sticks.
+    pub fn set_sticks_blocked(&mut self, blocked: bool) {
+        self.sticks_blocked = blocked;
+    }
+
     pub fn remove_pad(&mut self, id: JoystickId) {
         if let Some(slot) = self.slot(id) {
+            if let Some(stick) = self.sticks.get_mut(usize::from(slot)) {
+                *stick = [0; 4];
+            }
             self.slots[usize::from(slot)] = None;
             self.release_controls(
                 |control| !matches!(control, Control::Gamepad(s, _) if *s == slot),
