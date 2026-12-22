@@ -158,6 +158,7 @@ mod board;
 mod eeprom;
 mod flash;
 pub mod gb;
+pub mod gba;
 #[cfg(feature = "identify")]
 pub mod identify;
 mod image;

@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use top_bus::av::{
+    AudioSink, AvSink, Field, FieldWriter, PcmBatch, PixelCode, SourceLine, SourceSpan,
+};
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Pcm(Vec<(u64, [i16; 2])>);
+
+impl AudioSink for Pcm {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, 48_000);
+        for (index, frame) in (batch.first..).zip(batch.frames.iter().copied()) {
+            assert_eq!(frame[0], frame[1]);
+            assert!(self.0.last().is_none_or(|(last, _)| index == last + 1));
+            self.0.push((index, frame));
+        }
+    }
+}
+
+fn capture<X: crate::Exec>(
+    system: &mut System<A5200>,
+    exec: &mut X,
+    edge: u64,
+    writer: &mut impl top_bus::av::FrameSink,
+) where
+    X::Obs: Rewind,
+{
+    let mut recovery = system.slot();
+    assert!(matches!(
+        system.run_a5200_with_output(exec, Time::md(edge), &mut recovery, writer),
+        RunOutcome::Reached(cut) if cut.edge == edge
+    ));
+}
+
+struct Raster {
+    lines: Vec<SourceLine>,
+    spans: Vec<SourceSpan>,
+    codes: Vec<PixelCode>,
+}
+
+impl Raster {
+    fn new() -> Self {
+        Self {
+            lines: vec![SourceLine::default(); 262],
+            spans: vec![SourceSpan::default(); 262],
+            codes: vec![PixelCode(0); 262 * 228],
+        }
+    }
+
+    fn writer(&mut self) -> FieldWriter<'_> {
+        FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes)
+    }
+}
+
+fn word(field: &Field<'_>, raster: u16, clock: usize) -> PixelCode {
+    let line = field
+        .lines
+        .iter()
+        .find(|line| line.raster == raster)
+        .unwrap();
+    let span = field.spans[line.first_span as usize];
+    field.codes[span.first as usize + clock]
+}
+
+#[test]
+fn a5200_native_field_keeps_odd_scroll_hires_and_mode9_context_across_cuts() {
+    let exercise = |split: bool, restore: bool| {
+        let mut sys = boot(Config::default());
+        let mut raster = Raster::new();
+        let mut writer = raster.writer();
+        let field = sys.a5200_predict_field().unwrap();
+        mode_e(&mut sys, 0x22);
+        let machine = &mut sys.machine.sys;
+        assert!(machine.dram.set(0x1100, 0x5f)); // Mode F LMS with HSCROL
+        assert!(machine.dram.fill(0x1000, 48, 0x55));
+        machine.bus_write(0xd404, 1);
+        machine.bus_write(0xc017, 0x0c);
+        machine.bus_write(0xc018, 0x42);
+        machine.bus_write(0xc01a, 0x24);
+        machine.bus_write(0xc000, 60);
+        machine.bus_write(0xc00d, 0x80);
+        machine.bus_write(0xc01d, 2);
+        // The PRIOR write uses the free slot between two mode F bitmap reads.
+        // At x203 and x204 the shifted 0x55 pattern yields AN data 1 and 1.
+        let slot = g(8, 101);
+        let x = 203;
+        let odd = slot + COLOUR_TICKS;
+        capture(&mut sys, &mut Play, slot, &mut writer);
+        arm_store(&mut sys, 0xc01b, 0x40);
+        assert!(
+            sys.machine
+                .sys
+                .dram
+                .write(usize::from(RAM_CODE + 3), &[0xad, 0x04, 0xc0])
+        );
+        if split {
+            for edge in [
+                odd - 23,
+                odd - 22,
+                odd,
+                odd + 1,
+                odd + 22,
+                odd + 23,
+                odd + 45,
+                odd + 46,
+            ] {
+                capture(&mut sys, &mut Play, edge, &mut writer);
+                if (odd..=odd + COLOUR_TICKS).contains(&edge) {
+                    assert!(writer.prefix().codes() <= 8 * 228 + x);
+                }
+                if edge == odd + 23 {
+                    assert_eq!(
+                        sys.machine.sys.gtia.held_clock(),
+                        Some(u8::try_from(x).unwrap())
+                    );
+                    assert_eq!(writer.prefix().codes(), 8 * 228 + x);
+                    if restore {
+                        let prefix = writer.prefix();
+                        let mut saved = vec![0; sys.a5200_positional_len()];
+                        let mut scratch = sys.state_scratch();
+                        sys.a5200_encode(&mut saved, &mut scratch).unwrap();
+                        let mut resumed = boot(Config::default());
+                        resumed.a5200_decode(&saved, &mut scratch).unwrap();
+                        sys = resumed;
+                        writer = raster.writer();
+                        writer.resume(prefix);
+                    }
+                }
+            }
+        }
+        let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+        capture(&mut sys, &mut trace, field.target.edge, &mut writer);
+        let picture = sys.a5200_finish_field(field, writer).unwrap();
+        assert_eq!(picture.codes.len(), 248 * 228);
+        assert_eq!(picture.lines[8].origin, g(8, 0));
+        assert_eq!(picture.spans[8].period, COLOUR_TICKS);
+        assert_eq!(word(&picture, 8, 0).0, 0x1404_0000);
+        // W = 4*1 + 1. Its bit 2 selects COLPF1 for the right half.
+        assert_eq!(word(&picture, 8, x).0, 0x1400_02d5);
+        assert!(
+            picture.codes[8 * 228 + 55..8 * 228 + 120]
+                .iter()
+                .any(|code| { code.0 & 0x0fff == 0x04c2 || code.0 & 0x0fff == 0x042c })
+        );
+        let collision = trace.obs.events.iter().find_map(|event| match event {
+            ProbeEvent::After {
+                addr: 0xc004,
+                data,
+                kind: CycleKind::Read,
+                ..
+            } => Some(*data),
+            _ => None,
+        });
+        assert_eq!(collision.map(|value| value & 4), Some(4));
+        (
+            picture.digest().unwrap(),
+            picture.codes.to_vec(),
+            hash(&mut sys),
+        )
+    };
+    let whole = exercise(false, false);
+    assert_eq!(exercise(true, false), whole);
+    assert_eq!(exercise(true, true), whole);
+}
+
+#[test]
+fn a5200_native_field_rejects_short_arenas_and_missing_prefix() {
+    let mut sys = boot(Config::default());
+    let field = sys.a5200_predict_field().unwrap();
+    let mut lines = [SourceLine::default(); 1];
+    let mut spans = [SourceSpan::default(); 1];
+    let mut codes = [PixelCode(0); 1];
+    let mut short = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+    capture(&mut sys, &mut Play, field.target.edge, &mut short);
+    assert!(
+        sys.a5200_finish_field(field, short)
+            .unwrap()
+            .digest()
+            .is_none()
+    );
+
+    let field = sys.a5200_predict_field().unwrap();
+    run(&mut sys, field.start.edge + 6 * COLOUR_TICKS);
+    let mut raster = Raster::new();
+    let mut suffix = raster.writer();
+    capture(&mut sys, &mut Play, field.target.edge, &mut suffix);
+    let picture = sys.a5200_finish_field(field, suffix).unwrap();
+    assert_eq!(picture.lines[0].origin, field.start.edge);
+    assert_eq!(picture.spans[0].start, 6 * COLOUR_TICKS);
+    assert!(!picture.info.complete);
+    assert_eq!(picture.digest(), None);
+}
+
+#[test]
+fn a5200_pcm_and_random_match_with_trace_split_and_restore() {
+    let execute = |split: bool, restore: bool, trace_on: bool, pixels: bool| {
+        let mut sys = boot(Config::default());
+        // Read RANDOM both canonically and via bus inspection. Flip CONSOL
+        // while the volume and timer are live, and run a continuous tone.
+        program_at(
+            &mut sys,
+            &[
+                0xa9, 0x03, 0x8d, 0x0f, 0xe8, // Enable POKEY clocks
+                0xa9, 0x02, 0x8d, 0x00, 0xe8, // AUDF1
+                0xa9, 0xaf, 0x8d, 0x01, 0xe8, // AUDC1
+                0xad, 0x0a, 0xe8, 0x85, 0x81, // LDA RANDOM / STA $81
+                0xa9, 0x08, 0x8d, 0x1f, 0xc0, 0xad, 0x0a, 0xe8, 0x85, 0x82, 0xa9, 0x00, 0x8d, 0x1f,
+                0xc0, 0x4c, 0x0f, 0x06,
+            ],
+        );
+        let mut pcm = Pcm::default();
+        let mut raster = Raster::new();
+        let mut writer = raster.writer();
+        let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+        let mut sink = ();
+        let field = sys.a5200_predict_field().unwrap();
+        let edges = if split {
+            &[
+                1,
+                45,
+                46,
+                1_845,
+                1_846,
+                3_355,
+                3_356,
+                3_357,
+                field.target.edge,
+            ][..]
+        } else {
+            &[field.target.edge][..]
+        };
+        for &edge in edges {
+            let video: &mut dyn top_bus::av::FrameSink =
+                if pixels { &mut writer } else { &mut sink };
+            let mut output = AvSink {
+                video,
+                audio: &mut pcm,
+            };
+            if trace_on {
+                capture(&mut sys, &mut trace, edge, &mut output);
+            } else {
+                capture(&mut sys, &mut Play, edge, &mut output);
+            }
+            if restore && edge == 1_846 {
+                let mut saved = vec![0; sys.a5200_positional_len()];
+                let mut scratch = sys.state_scratch();
+                sys.a5200_encode(&mut saved, &mut scratch).unwrap();
+                sys = boot(Config::default());
+                sys.a5200_decode(&saved, &mut scratch).unwrap();
+            }
+        }
+        let random = [
+            sys.a5200_peek(0x81),
+            sys.a5200_peek(0x82),
+            sys.a5200_peek(0xe80a),
+        ];
+        assert_eq!(pcm.0.first(), Some(&(0, [0; 2])));
+        assert!(pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+        assert_eq!(
+            pcm.0.len() as u128,
+            (u128::from(field.target.edge) * 48_000).div_ceil(u128::from(TICKS_PER_SECOND))
+        );
+        (pcm, random, hash(&mut sys))
+    };
+    let whole = execute(false, false, false, true);
+    assert_eq!(execute(true, false, true, false), whole);
+    assert_eq!(execute(true, true, true, true), whole);
+    assert_eq!(execute(true, true, false, false), whole);
+}
+
+#[test]
+fn a5200_consol_bit3_stays_out_of_pokey() {
+    for tone in [false, true] {
+        let setup = || {
+            let mut sys = boot(Config::default());
+            let m = &mut sys.machine.sys;
+            m.bus_write(0xe80f, 3);
+            if tone {
+                m.bus_write(0xe808, 0x40); // Clock channel 1 at the fast rate.
+                m.bus_write(0xe800, 2);
+                m.bus_write(0xe801, 0xaf);
+            }
+            sys
+        };
+        // Choose a real POKEY output edge to coincide with the CONSOL write.
+        let first = if tone {
+            let mut witness = setup();
+            (10..128)
+                .map(|cycle| cycle * SLOT_TICKS)
+                .find(|&slot| {
+                    let edge = slot + COLOUR_TICKS;
+                    run(&mut witness, edge);
+                    let before = witness.machine.sys.pokey.audio().mixed;
+                    run(&mut witness, edge + 1);
+                    witness.machine.sys.pokey.audio().mixed != before
+                })
+                .expect("fast tone must change at phi2")
+        } else {
+            10 * SLOT_TICKS
+        };
+        let exercise = |speaker: bool, split: bool| {
+            let mut sys = setup();
+            let mut pcm = Pcm::default();
+            let mut output = AvSink {
+                video: &mut (),
+                audio: &mut pcm,
+            };
+            let mut pins = Vec::new();
+            for (slot, enabled) in [(first, true), (first + 160 * SLOT_TICKS, false)] {
+                capture(&mut sys, &mut Play, slot, &mut output);
+                // Isolated audio also exercises the first write of the
+                // chip's unchanged power-on latch value.
+                let on = if tone { 8 } else { 15 };
+                arm_store(&mut sys, 0xc01f, if speaker && enabled { on } else { 0 });
+                let edge = slot + COLOUR_TICKS;
+                if split {
+                    capture(&mut sys, &mut Play, edge, &mut output);
+                }
+                capture(&mut sys, &mut Play, edge + 1, &mut output);
+                pins.push(sys.machine.sys.pokey.audio());
+                capture(&mut sys, &mut Play, edge + 7_000, &mut output);
+            }
+            (pcm, pins, sys.a5200_peek(0xe80a))
+        };
+        let enabled = exercise(true, false);
+        assert_eq!(exercise(true, true), enabled);
+        let disabled = exercise(false, false);
+        assert_eq!(enabled.1, disabled.1);
+        assert_eq!(enabled.2, disabled.2);
+        assert_ne!(enabled.0, disabled.0);
+        if !tone {
+            assert!(disabled.0.0.iter().all(|(_, frame)| *frame == [0; 2]));
+        }
+    }
+}
+
+fn stock_bios() -> Option<Vec<u8>> {
+    let bios = fs::read(env::var_os(BIOS_GATE)?).unwrap();
+    assert_eq!(
+        format!("{:x}", Sha1::digest(&bios)),
+        "6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530"
+    );
+    Some(bios)
+}
+
+fn stock_logo(bios: &[u8], cart: &[u8]) -> System<A5200> {
+    System::a5200_power_on(
+        Config::default(),
+        Scheme::Linear4,
+        cart,
+        FirmwareRole::Stock,
+        Some(bios),
+        INSTANCE,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a5200_stock_bios_captures_the_cartridge_title() {
+    let Some(bios) = stock_bios() else {
+        return;
+    };
+    let cart = hello();
+    let mut blank = cart;
+    blank[0xfe8..0xffc].fill(0);
+    let mut logo = stock_logo(&bios, &cart);
+    let mut blank_logo = stock_logo(&bios, &blank);
+    let mut logo_raster = Raster::new();
+    let mut blank_raster = Raster::new();
+    let acquire = |sys: &mut System<A5200>, raster: &mut Raster| {
+        run(sys, FIRST_FIELD_CUT + 10 * FIELD_TICKS);
+        let field = sys.a5200_predict_field().unwrap();
+        let mut writer = raster.writer();
+        capture(sys, &mut Play, field.target.edge, &mut writer);
+        sys.a5200_finish_field(field, writer)
+            .unwrap()
+            .digest()
+            .unwrap()
+    };
+    assert_ne!(
+        acquire(&mut logo, &mut logo_raster),
+        acquire(&mut blank_logo, &mut blank_raster)
+    );
+    let ram: Vec<_> = (0..0x4000)
+        .map(|address| logo.a5200_peek(address))
+        .collect();
+    assert!(ram.windows(20).any(|bytes| bytes == &cart[0xfe8..0xffc]));
+    let different_rows = logo_raster
+        .codes
+        .chunks_exact(228)
+        .zip(blank_raster.codes.chunks_exact(228))
+        .filter(|(visible, blank)| visible != blank)
+        .count();
+    // An ANTIC mode 7 title occupies one 16-scanline row.
+    assert!((1..=16).contains(&different_rows));
+}
+
+fn oracle_probe(bios: &[u8]) -> (PathBuf, System<A5200>) {
+    let directory = PathBuf::from(
+        env::var_os("TOPEMU_A5200_ORACLE_DIR").expect("directory with verified ORACLE0 evidence"),
+    );
+    let cart = fs::read(directory.join("probe.a52")).unwrap();
+    assert_eq!(
+        format!("{:x}", Sha1::digest(&cart)),
+        "fc1f729143c98c6236b2d87be9f4e6fceffe1bf5"
+    );
+    let sys = System::a5200_power_on(
+        Config::default(),
+        Scheme::Linear16TwoChip,
+        &cart,
+        FirmwareRole::Stock,
+        Some(bios),
+        INSTANCE,
+    )
+    .unwrap();
+    (directory, sys)
+}
+
+fn oracle_coordinates<const N: usize>(directory: &std::path::Path, name: &str) -> [usize; N] {
+    let coordinates = fs::read_to_string(directory.join(name)).unwrap();
+    coordinates
+        .split_ascii_whitespace()
+        .map(|value| value.parse::<usize>().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
+// Single-source (MAME). The ORACLE0 capture supplies two palette indices.
+// A research-side mapping must identify its crop in the native half grid.
+#[test]
+#[ignore = "M-A52 general check: fill golden"]
+fn a5200_oracle0_gtia_crop_digest() {
+    let Some(bios) = stock_bios() else {
+        return;
+    };
+    let (directory, mut sys) = oracle_probe(&bios);
+    let oracle = fs::read(directory.join("gtia-codes.u8")).unwrap();
+    let expected_hash = "7779143abe1f8c1d14b296f59812a49789434e58b74073b4dcb2d2606af9620f";
+    assert_eq!(format!("{:x}", Sha256::digest(&oracle)), expected_hash);
+    assert_eq!(oracle.len(), 335 * 232);
+    let [field_index, first_line, first_half_clock] =
+        oracle_coordinates(&directory, "gtia-origin.txt");
+    assert!(field_index >= 1);
+    assert!(first_line <= 262 - 232 && first_half_clock <= 2 * 228 - 335);
+    run(
+        &mut sys,
+        FIRST_FIELD_CUT + (field_index as u64 - 1) * FIELD_TICKS,
+    );
+    let field = sys.a5200_predict_field().unwrap();
+    let mut raster = Raster::new();
+    let mut writer = raster.writer();
+    capture(&mut sys, &mut Play, field.target.edge, &mut writer);
+    let picture = sys.a5200_finish_field(field, writer).unwrap();
+    assert!(picture.digest().is_some());
+    let mut codes = Vec::with_capacity(335 * 232);
+    for line in first_line..first_line + 232 {
+        for half in first_half_clock..first_half_clock + 335 {
+            let code = word(&picture, u16::try_from(line).unwrap(), half / 2);
+            assert!(!code.is_blank(picture.source));
+            let [lumas, hue, _, _] = code.0.to_le_bytes();
+            let luma = (lumas >> (4 * (half % 2))) & 0x0f;
+            codes.push(hue << 4 | luma);
+        }
+    }
+    assert_eq!(format!("{:x}", Sha256::digest(&codes)), expected_hash);
+}
+
+// Single-source (MAME board mix). ORACLE0 does not specify a signed
+// PCM tolerance or where its recorder starts on the native sample grid.
+#[test]
+#[ignore = "M-A52 general check: fill golden"]
+fn a5200_oracle0_board_pcm() {
+    let Some(bios) = stock_bios() else {
+        return;
+    };
+    let (directory, mut sys) = oracle_probe(&bios);
+    let oracle = fs::read(directory.join("pokey.s16le")).unwrap();
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&oracle)),
+        "46238529dadba91a87948540ed90c5bdcf9e1dd1f2c517b3768c77c130680f8c"
+    );
+    assert_eq!(oracle.len(), 9_601 * 2);
+    let [first_core, first_oracle, count, tolerance] =
+        oracle_coordinates(&directory, "pokey-fit.txt");
+    assert!(count >= 800 && tolerance < 32768);
+    let end = (u64::try_from(first_core + count - 1).unwrap() * TICKS_PER_SECOND / 48_000) + 1;
+    let mut pcm = Pcm::default();
+    capture(
+        &mut sys,
+        &mut Play,
+        end,
+        &mut AvSink {
+            video: &mut (),
+            audio: &mut pcm,
+        },
+    );
+    let expected = oracle[2 * first_oracle..2 * (first_oracle + count)].chunks_exact(2);
+    for ((index, [actual, _]), expected) in
+        pcm.0[first_core..first_core + count].iter().zip(expected)
+    {
+        let expected = i16::from_le_bytes(expected.try_into().unwrap());
+        assert!(
+            usize::from(actual.abs_diff(expected)) <= tolerance,
+            "PCM sample {index}: {actual}, oracle {expected}"
+        );
+    }
+}
+
+#[test]
+fn a5200_debug_replay_commits_one_av_prefix() {
+    let run_field = |stop| {
+        let mut sys = boot(Config::default());
+        let field = sys.a5200_predict_field().unwrap();
+        let mut pcm = Pcm::default();
+        let mut raster = Raster::new();
+        let mut writer = raster.writer();
+        let mut output = AvSink {
+            video: &mut writer,
+            audio: &mut pcm,
+        };
+        let mut recovery = sys.slot();
+        let mut endpoint = sys.slot();
+        if stop {
+            let mut inspect = Inspect::trace(
+                BusTrace {
+                    stop: Some((0x80, CycleKind::Write)),
+                    ..BusTrace::default()
+                },
+                TableKind::Exact,
+            );
+            inspect.stopping = true;
+            let RunOutcome::Stopped { cut, .. } = sys.run_a5200_stoppable_with_output(
+                &mut inspect,
+                field.target,
+                &mut recovery,
+                &mut endpoint,
+                &mut output,
+            ) else {
+                panic!("expected mailbox stop");
+            };
+            assert!(cut.edge < field.target.edge);
+            inspect.obs.stop = None;
+            assert!(matches!(
+                sys.run_a5200_stoppable_with_output(
+                    &mut inspect,
+                    field.target,
+                    &mut recovery,
+                    &mut endpoint,
+                    &mut output,
+                ),
+                RunOutcome::Reached(reached) if reached == field.target
+            ));
+        } else {
+            capture(&mut sys, &mut Play, field.target.edge, &mut output);
+        }
+        let picture = sys.a5200_finish_field(field, writer).unwrap();
+        (picture.digest().unwrap(), pcm, hash(&mut sys))
+    };
+    assert_eq!(run_field(true), run_field(false));
+}
