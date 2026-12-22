@@ -14,8 +14,10 @@ use super::{
 };
 use crate::{
     Composition, DebugRegisterChange, DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError,
-    DebugWriteMemoryError, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
-    exec::{DebugHistory, Pass, RunMark, flatten, match_announced, site_order, take_ties},
+    DebugWriteMemoryError, Exec, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
+    exec::{
+        Boundary, DebugHistory, Pass, RunMark, flatten, match_announced, site_order, take_ties,
+    },
 };
 use alloc::vec::Vec;
 use top_bus::Observer;
@@ -248,6 +250,21 @@ pub struct NeoGeoSystemSnapshot {
     pub cart_link_status: Option<u8>,
     pub debug_dip_ptr: Option<u32>,
     pub debug_dips: Option<[u8; 2]>,
+}
+
+pub(super) fn retain_boundary<X: Exec>(
+    exec: &mut Execution<'_, X>,
+    master: u8,
+    at: u64,
+    handler_pc: Option<u32>,
+) {
+    let index = usize::from(master) * 2 + usize::from(handler_pc.is_some());
+    exec.boundaries[index] = Some(Boundary::with_time(
+        master,
+        exec.time(at),
+        handler_pc,
+        exec.irq_at[usize::from(master)],
+    ));
 }
 
 impl System<NeoGeo> {
