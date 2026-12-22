@@ -1731,3 +1731,90 @@ shell-debugger-pce-save-png = Guardar PNG…
 shell-debugger-pce-copy-image = Copiar imagen
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Guardar imagen…
+
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU y bus
+debug-a7800-step-zone = Siguiente zona
+debug-a7800-next-dli = Siguiente DLI
+debug-a7800-bus-events = Eventos del bus
+debug-a7800-instructions = Instrucciones
+debug-a7800-cpu-bus-waiting = Reanuda para capturar la actividad de la CPU y del bus.
+debug-a7800-bus-coverage = Captura desde el ciclo { $since } · { $dropped } descartados
+debug-a7800-bytes-unavailable = Bytes de instrucción no disponibles
+debug-a7800-grant = concesión
+debug-a7800-hold = { $pin } retiene ${ $address } hasta el ciclo { $until }
+debug-a7800-bus-release = MARIA libera el bus
+debug-a7800-dli-delivered = DLI entregada
+debug-a7800-interrupt-latency = Entrada de { $pin } · { $ticks } ciclos
+debug-a7800-interrupt-unavailable = Entrada de { $pin } · latencia no disponible
+debug-a7800-gdb-client = Conecta con un cliente GDB local compatible con MOS 6502.
+
+debug-a7800-dasm-copy = Copiar código fuente DASM
+debug-a7800-dasm-copied = Se copió el desensamblado del cartucho al portapapeles.
+debug-a7800-dasm-error = No se pudo exportar el desensamblado del cartucho.
+
+debug-a7800-score-editor = Editor de récords
+debug-a7800-score-sram = Los juegos comparten este guardado. Los cambios del depurador se quedan en esta sesión.
+debug-a7800-pause-to-edit = Pausa para editar o congelar bytes.
+debug-a7800-select-to-edit = Selecciona un byte de la cuadrícula para editar o congelar un intervalo.
+debug-a7800-edit-bytes = Bytes hexadecimales
+debug-a7800-write-bytes = Escribir bytes
+debug-a7800-freeze-length = Bytes para congelar
+debug-a7800-freeze-bytes = Congelar bytes actuales
+debug-a7800-unfreeze = Descongelar
+
+## Atari Jaguar video viewers
+
+debug-jag-video-objects = Objetos
+debug-jag-video-line-buffers = Búferes de línea
+debug-jag-video-clut = CLUT
+debug-jag-video-timing = Temporización de vídeo
+debug-jag-video-unavailable = Los visores de vídeo no están disponibles en este punto.
+debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · { $lines } líneas grabadas
+debug-jag-video-no-pass = Aún no hay ninguna pasada de objetos. Ejecuta el juego o avanza paso a paso.
+debug-jag-video-start-frame = Inicia la captura y ejecuta un fotograma.
+debug-jag-video-click-pixel = Haz clic en un píxel para encontrar el objeto que lo dibujó. Una fila por línea grabada.
+debug-jag-video-save-png = Guardar PNG…
+debug-jag-video-line-cost = Coste por línea (ticks del sistema)
+debug-jag-video-line-row = VC { $vc } · { $objects } objetos · { $phrases } frases · { $ticks } ticks
+debug-jag-video-line-running = en curso
+debug-jag-video-line-cut-off = interrumpida
+debug-jag-video-list-at = Lista de objetos en VC { $vc }
+debug-jag-video-omitted = { $count } objetos más sin mostrar.
+debug-jag-video-col-address = Dirección
+debug-jag-video-col-type = Tipo
+debug-jag-video-col-height = Altura
+debug-jag-video-col-depth = Profundidad
+debug-jag-video-col-scale = Escala
+debug-jag-video-col-flags = Indicadores
+debug-jag-video-col-words = Palabras
+debug-jag-video-col-ticks = Ticks
+debug-jag-video-col-branch = Salto
+debug-jag-video-second-half = 2.ª mitad
+debug-jag-video-never = nunca
+debug-jag-video-taken = { $condition } → ${ $target } tomado
+debug-jag-video-not-taken = { $condition } → ${ $target } no tomado
+debug-jag-video-object-head = { $kind } en ${ $address } · cabecera ${ $header } · enlace ${ $link }
+debug-jag-video-object-data = Datos ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+debug-jag-video-no-rows = El OP no llegó a las filas de este objeto.
+debug-jag-video-no-bitmap = Sin vista previa del mapa de bits.
+debug-jag-video-bitmap = Mapa de bits { $width }×{ $height } de la memoria actual
+debug-jag-video-pick-object = VC { $vc } palabra { $word }: objeto { $index }, { $kind } en ${ $address }
+debug-jag-video-pick-past = VC { $vc } palabra { $word }: dibujada por un objeto fuera del límite de la lista
+debug-jag-video-pick-none = VC { $vc } palabra { $word }: ningún objeto la escribió
+debug-jag-video-lines-help = 720 palabras cada uno, decodificadas con el VMODE actual. Haz clic en una palabra.
+debug-jag-video-buffer-scan = Búfer { $name } · en barrido
+debug-jag-video-buffer-write = Búfer { $name } · búfer de escritura del OP
+debug-jag-video-word = Palabra { $word } · A ${ $a } · B ${ $b }
+debug-jag-video-entry = Entrada { $index } · ${ $value }
+debug-jag-video-beam = Haz: HC { $hc } (mitad { $half }) · VC { $vc } (campo { $field })
+debug-jag-video-irq-at = en: HC { $hc } (mitad { $half }) · VC { $vc } (campo { $field })
+debug-jag-video-int-enabled = INT1 habilitadas: { $sources }
+debug-jag-video-int-pending = INT1 pendientes: { $sources }
+debug-jag-video-source-video = Vídeo
+debug-jag-video-source-op-stop = Parada del OP
+debug-jag-video-none = ninguna
+debug-jag-video-irqs = Interrupciones generadas, las más recientes primero
+debug-jag-video-irqs-empty = Ninguna grabada.
+debug-jag-video-irqs-start = Inicia la captura para grabarlas.

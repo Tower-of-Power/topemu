@@ -164,6 +164,7 @@ macro_rules! collectors {
             pub(super) fn record(&mut self, event: BoardEvent) {
                 if matches!(event, BoardEvent::Guest { .. }) {
                     self.guest.record(event);
+                    self.cpu_bus.record(event);
                     return;
                 }
                 $(self.$module.record(event);)+

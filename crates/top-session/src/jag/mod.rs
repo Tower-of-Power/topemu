@@ -30,6 +30,7 @@ mod presentation;
 mod saves;
 mod state;
 mod stops;
+mod video_debug;
 
 pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE};
 

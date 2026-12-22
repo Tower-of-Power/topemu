@@ -12,6 +12,7 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod a5200;
+mod a7800_cpu;
 mod a7800_display_list;
 mod a7800_dma;
 mod a7800_graphics;
@@ -25,6 +26,7 @@ mod gba;
 mod gtia;
 mod huc6270;
 mod jag_load;
+mod jag_video;
 mod lspc;
 mod lynx_audio;
 mod lynx_buffers;
@@ -59,6 +61,7 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use a5200::*;
+pub use a7800_cpu::*;
 pub use a7800_display_list::*;
 pub use a7800_dma::*;
 pub use a7800_graphics::*;
@@ -72,6 +75,7 @@ pub use gba::*;
 pub use gtia::*;
 pub use huc6270::*;
 pub use jag_load::*;
+pub use jag_video::*;
 pub use lspc::*;
 pub use lynx_audio::*;
 pub use lynx_buffers::*;
@@ -1535,14 +1539,21 @@ impl From<A7800Device> for SourceId {
 
 pub trait Probe {
     /// Passive audio snapshot at the current cut.
+    ///
+    /// # Errors
+    /// Refuses unsupported or inaccessible sessions.
     fn a7800_audio(&self) -> Result<A7800AudioView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Refuses unsupported or inaccessible sessions.
     fn set_a7800_audio_panel(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Refuses unsupported or inaccessible sessions.
     fn set_a7800_audio_mix(&mut self, _mix: A7800AudioMix) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
@@ -1631,6 +1642,11 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// The journaled edit space for an installed physical Atari 7800 region.
+    fn a7800_memory_edit_space(&self, _region: A7800MemoryRegion) -> Option<AddressSpace> {
+        None
+    }
+
     /// Last covered writer to a physical Atari 7800 byte.
     fn a7800_physical_writer(&self, _address: A7800MemoryAddress) -> Option<LastWriter> {
         None
@@ -1644,6 +1660,11 @@ pub trait Probe {
         None
     }
 
+    /// DASM source generated from the active Atari 7800 Memory capture.
+    fn a7800_disassembly_export(&self) -> Result<A7800DisassemblyExport, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     fn a7800_memory_profile(
         &self,
     ) -> Option<A7800MemoryEvidence<(A7800ProfilePc, A7800ProfileRow)>> {
@@ -1653,6 +1674,11 @@ pub trait Probe {
     /// Recent SALLY opcode addresses with their physical cartridge offsets.
     fn a7800_opcode_fetches(&self) -> Vec<(u16, Option<usize>)> {
         Vec::new()
+    }
+
+    /// Retained SALLY instructions and bus activity, if subscribed.
+    fn a7800_cpu_bus(&self) -> Option<A7800CpuBusView> {
+        None
     }
 
     /// The retained MARIA frame and display lists, when the page is subscribed.
@@ -2542,6 +2568,34 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
     /// `Unavailable` when the capture is disabled.
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// `None` when the probe has no Jaguar video viewers; otherwise whether
+    /// passes are being recorded.
+    fn jag_video_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Start or stop recording OP passes and Tom interrupts. Stopping drops
+    /// the record. Never changes emulation.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn set_jag_video(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Drop the record without stopping.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Unavailable` when stopped.
+    fn clear_jag_video(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned snapshot of the video hardware and the record. Every read is a
+    /// peek, taken only while a viewer is open.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn jag_video_view(&self, _request: JagVideoRequest) -> Result<JagVideoView, DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Whether this probe has an LSPC the viewer can read. This does not copy VRAM.

@@ -1728,3 +1728,90 @@ shell-debugger-pce-save-png = PNG を保存…
 shell-debugger-pce-copy-image = 画像をコピー
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = 画像を保存…
+
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU とバス
+debug-a7800-step-zone = 次のゾーン
+debug-a7800-next-dli = 次の DLI
+debug-a7800-bus-events = バスイベント
+debug-a7800-instructions = 命令
+debug-a7800-cpu-bus-waiting = 実行を再開すると CPU とバスの動作を記録します。
+debug-a7800-bus-coverage = 記録開始 { $since } ティック · { $dropped } 件破棄
+debug-a7800-bytes-unavailable = 命令バイトを取得できません
+debug-a7800-grant = 許可
+debug-a7800-hold = { $pin } が ${ $address } を { $until } ティックまで保持
+debug-a7800-bus-release = MARIA がバスを解放
+debug-a7800-dli-delivered = DLI を通知
+debug-a7800-interrupt-latency = { $pin } 開始 · { $ticks } ティック
+debug-a7800-interrupt-unavailable = { $pin } 開始 · 遅延不明
+debug-a7800-gdb-client = MOS 6502 に対応するローカルの GDB クライアントで接続します。
+
+debug-a7800-dasm-copy = DASM ソースをコピー
+debug-a7800-dasm-copied = カートリッジの逆アセンブリをクリップボードにコピーしました。
+debug-a7800-dasm-error = カートリッジの逆アセンブリをエクスポートできませんでした。
+
+debug-a7800-score-editor = ハイスコアエディター
+debug-a7800-score-sram = このセーブはゲーム間で共有されます。デバッガーでの変更はこのセッション内に限られます。
+debug-a7800-pause-to-edit = バイトを編集または固定するには一時停止してください。
+debug-a7800-select-to-edit = 編集または固定する範囲の先頭バイトを選択してください。
+debug-a7800-edit-bytes = 16 進バイト列
+debug-a7800-write-bytes = バイトを書き込む
+debug-a7800-freeze-length = 固定するバイト数
+debug-a7800-freeze-bytes = 現在の値を固定
+debug-a7800-unfreeze = 固定を解除
+
+## Atari Jaguar video viewers
+
+debug-jag-video-objects = オブジェクト
+debug-jag-video-line-buffers = ラインバッファ
+debug-jag-video-clut = CLUT
+debug-jag-video-timing = ビデオタイミング
+debug-jag-video-unavailable = この停止位置ではビデオビューアを使用できません。
+debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · 記録したライン { $lines }
+debug-jag-video-no-pass = オブジェクトの処理はまだありません。ゲームを実行するかステップ実行してください。
+debug-jag-video-start-frame = キャプチャを開始してから 1 フレーム実行してください。
+debug-jag-video-click-pixel = ピクセルをクリックすると描画したオブジェクトがわかります。記録したラインごとに 1 行です。
+debug-jag-video-save-png = PNG を保存…
+debug-jag-video-line-cost = ラインごとのコスト（システムティック）
+debug-jag-video-line-row = VC { $vc } · オブジェクト { $objects } · フレーズ { $phrases } · { $ticks } ティック
+debug-jag-video-line-running = 処理中
+debug-jag-video-line-cut-off = 打ち切り
+debug-jag-video-list-at = VC { $vc } のオブジェクトリスト
+debug-jag-video-omitted = ほかに { $count } 個のオブジェクトは表示されていません。
+debug-jag-video-col-address = アドレス
+debug-jag-video-col-type = 種類
+debug-jag-video-col-height = 高さ
+debug-jag-video-col-depth = 色深度
+debug-jag-video-col-scale = スケール
+debug-jag-video-col-flags = フラグ
+debug-jag-video-col-words = ワード
+debug-jag-video-col-ticks = ティック
+debug-jag-video-col-branch = 分岐
+debug-jag-video-second-half = 後半
+debug-jag-video-never = なし
+debug-jag-video-taken = { $condition } → ${ $target } 分岐した
+debug-jag-video-not-taken = { $condition } → ${ $target } 分岐しない
+debug-jag-video-object-head = { $kind }（${ $address }）· ヘッダー ${ $header } · リンク ${ $link }
+debug-jag-video-object-data = データ ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+debug-jag-video-no-rows = OP はこのオブジェクトの行に到達していません。
+debug-jag-video-no-bitmap = ビットマップのプレビューはありません。
+debug-jag-video-bitmap = 現在のメモリから読んだビットマップ { $width }×{ $height }
+debug-jag-video-pick-object = VC { $vc } ワード { $word }: オブジェクト { $index }、{ $kind }（${ $address }）
+debug-jag-video-pick-past = VC { $vc } ワード { $word }: リスト上限を超えたオブジェクトが描画
+debug-jag-video-pick-none = VC { $vc } ワード { $word }: 書き込んだオブジェクトはありません
+debug-jag-video-lines-help = 各 720 ワードを現在の VMODE でデコードしています。ワードをクリックしてください。
+debug-jag-video-buffer-scan = バッファ { $name } · 出力中
+debug-jag-video-buffer-write = バッファ { $name } · OP 書き込みバッファ
+debug-jag-video-word = ワード { $word } · A ${ $a } · B ${ $b }
+debug-jag-video-entry = エントリ { $index } · ${ $value }
+debug-jag-video-beam = ビーム: HC { $hc }（{ $half } 半分目）· VC { $vc }（フィールド { $field }）
+debug-jag-video-irq-at = 位置: HC { $hc }（{ $half } 半分目）· VC { $vc }（フィールド { $field }）
+debug-jag-video-int-enabled = INT1 有効: { $sources }
+debug-jag-video-int-pending = INT1 保留中: { $sources }
+debug-jag-video-source-video = ビデオ
+debug-jag-video-source-op-stop = OP 停止
+debug-jag-video-none = なし
+debug-jag-video-irqs = 発生した割り込み（新しい順）
+debug-jag-video-irqs-empty = 記録はありません。
+debug-jag-video-irqs-start = 記録するにはキャプチャを開始してください。
