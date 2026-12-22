@@ -544,12 +544,12 @@ fn pcfx_profiler_charges_the_callee_and_returns_to_the_caller() {
             .unwrap()
     };
     let caller = function(BASE);
-    let callee = function(BASE + 8);
+    let subroutine = function(BASE + 8);
     assert_eq!(caller.self_cost.executions, 2);
     assert_eq!(caller.inclusive_cost.executions, 4);
-    assert_eq!(callee.entries, 1);
-    assert_eq!(callee.self_cost.executions, 2);
-    assert_eq!(callee.self_cost, callee.inclusive_cost);
+    assert_eq!(subroutine.entries, 1);
+    assert_eq!(subroutine.self_cost.executions, 2);
+    assert_eq!(subroutine.self_cost, subroutine.inclusive_cost);
 }
 
 #[test]

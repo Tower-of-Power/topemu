@@ -77,7 +77,7 @@ impl SnesTrace {
             && let Some(entry) = self.entry_mut(seq)
             && let Some(detail) = &mut entry.snes
         {
-            detail.ticks = Some(cost(entry.cut, at));
+            detail.ticks = Some(at.edge.saturating_sub(entry.cut.edge).saturating_add(1));
         }
     }
 

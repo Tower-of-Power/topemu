@@ -290,17 +290,22 @@ impl PcfxSession {
             let (recovery, endpoint) = debug
                 .slots
                 .get_or_insert_with(|| (self.system.slot(), self.system.slot()));
-            self.system.run_pcfx_field_stoppable(
+            Ok(self.system.run_pcfx_field_stoppable(
                 &mut debug.exec,
                 field,
                 recovery,
                 endpoint,
                 &mut output,
-            )
+            ))
         } else {
             // Passive collection needs one retained pass and no snapshots.
-            self.system
+            match self
+                .system
                 .run_pcfx_field(&mut debug.exec, field, &mut output)
+            {
+                top_core::RunOutcome::Reached(cut) => Ok(top_core::RunOutcome::Reached(cut)),
+                outcome => Err(outcome),
+            }
         };
         self.capture.prefix = Some(output.video.prefix());
         let cut = self.cut();
@@ -313,6 +318,10 @@ impl PcfxSession {
             debug.pending_hits.clear();
             debug.journal.mark_historical();
         }
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(outcome) => return cd_outcome(outcome, cut, target, 0).map(|()| None),
+        };
         let mut reason = stopped(cut, target);
         match outcome {
             top_core::RunOutcome::Reached(_) => Ok(None),

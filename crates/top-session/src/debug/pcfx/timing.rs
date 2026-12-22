@@ -126,7 +126,7 @@ impl Timing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_core::{Apply, Class, CycleStatus, Reservation, SourceId};
+    use top_core::{Apply, ApplyClass, CycleStatus, Reservation, SourceId};
 
     #[test]
     fn timing_uses_actual_effect_and_does_not_reuse_an_irq_assertion() {
@@ -142,7 +142,7 @@ mod tests {
         });
         let mut effect = Apply {
             source: SourceId::Master(0),
-            class: Class::Sample,
+            class: ApplyClass::Sample,
             at: Time::pcfx(24),
             order: 0,
             addr: 0,
