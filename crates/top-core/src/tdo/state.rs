@@ -18,9 +18,9 @@ use top_state::{
     },
 };
 use top_time::{TdoStandard, TdoTimebase, Time};
+use top_tdo::audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState};
 
 use super::{
-    audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState},
     bus::{self, TdoBoardState},
     config::{ROM_LEN, TdoConfig, TdoFirmware},
     machine::{BEHAVIOUR_EPOCH, POLICY, Tdo, TdoMachine},

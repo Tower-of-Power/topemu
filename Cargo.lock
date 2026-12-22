@@ -3389,8 +3389,8 @@ dependencies = [
  "top-state",
  "top-suzy",
  "top-svp",
- "top-tia",
  "top-tdo",
+ "top-tia",
  "top-time",
  "top-tlcs900",
  "top-tom",
@@ -4056,21 +4056,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "top-test-pattern"
-version = "0.1.0"
-dependencies = [
- "top-host-api",
-]
-
-[[package]]
-name = "top-tia"
-version = "0.1.0"
-dependencies = [
- "top-bus",
- "top-state",
-]
-
-[[package]]
 name = "top-systems"
 version = "0.1.0"
 dependencies = [
@@ -4086,6 +4071,21 @@ dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-test-pattern"
+version = "0.1.0"
+dependencies = [
+ "top-host-api",
+]
+
+[[package]]
+name = "top-tia"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
 ]
 
 [[package]]
