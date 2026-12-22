@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 use top_core::{
     Apply, CycleKind, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RunOutcome, System,
     TableKind, Time,
-    a2600::{A2600, Config, FrameWorkspace, VideoStandard},
+    a2600::{A2600, A2600Ext, Config, FrameWorkspace, VideoStandard},
     av::{AudioSink, PcmBatch},
 };
 use top_music::{

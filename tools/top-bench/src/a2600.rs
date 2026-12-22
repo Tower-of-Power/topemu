@@ -34,7 +34,7 @@ use std::{
 };
 use top_core::{
     Play, RunOutcome, System, Time,
-    a2600::{A2600, Config, FrameWorkspace, MAX_FIELD_TICKS},
+    a2600::{A2600, A2600Ext, A2600StateExt, Config, FrameWorkspace, MAX_FIELD_TICKS},
     av::{FieldWriter, PixelCode, SourceLine, SourceSpan},
 };
 use top_runtime::performance::{self, Stage};

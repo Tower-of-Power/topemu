@@ -9,8 +9,8 @@
 use top_core::{
     System,
     a2600::{
-        A2600, BallView, COLOUR_TICKS, MissileView, ObjectView, PlayerView, QueuedWrite, RiotView,
-        TiaView,
+        A2600, A2600Ext, BallView, COLOUR_TICKS, MissileView, ObjectView, PlayerView, QueuedWrite,
+        RiotView, TiaView,
     },
 };
 use top_host_api::{

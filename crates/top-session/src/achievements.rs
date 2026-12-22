@@ -97,7 +97,8 @@
 //! 8. `crates/top-cart/src/sms/mod.rs:150-172` (`SgWiring::ram` decode).
 
 use top_core::{
-    Md, MdCd, MdMemoryRegion, S32xCd, S32xProfile, cartridge::sms::Mapper, sms::GgSeat,
+    Md, MdCd, MdMemoryRegion, S32xCd, S32xProfile, a2600::A2600Ext, cartridge::sms::Mapper,
+    sms::GgSeat,
 };
 use top_host_api::{AchievementConsole, AchievementMemory, MemoryMap};
 

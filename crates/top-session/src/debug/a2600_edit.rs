@@ -30,7 +30,7 @@ use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use top_core::{
     System,
     a2600::{
-        A2600, A2600Memory, A2600MemoryChange, A2600MemoryWrite, A2600MutationError,
+        A2600, A2600DebugExt, A2600Memory, A2600MemoryChange, A2600MemoryWrite, A2600MutationError,
         A2600RegisterChange, DebugRegister, RAM_LEN,
     },
 };

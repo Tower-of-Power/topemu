@@ -111,6 +111,15 @@ fn frame(machine: &mut System<A2600>, to: u64) -> FrameRun<Infallible> {
     machine.run_frame_bounded(&mut Play, Time::md(to), &mut workspace)
 }
 
+/// Edit the machine behind its bus, at the current cut.
+pub(super) fn tamper(system: &mut System<A2600>, op: impl FnOnce(&mut Machine)) {
+    let cut = system.cut();
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    op(pass.machine_mut());
+    pass.commit(cut);
+}
+
 pub(super) fn positional(machine: &System<A2600>) -> Vec<u8> {
     let mut out = vec![0; machine.a2600_positional_len()];
     machine
@@ -359,7 +368,7 @@ fn a2600_switch_timestamps_and_state_identity() {
     let state = file(&machine);
     play(&mut machine, edge.edge + 1);
     assert_eq!(machine.a2600_peek(0xfe2), 0xfd);
-    assert_eq!(machine.machine.sys.board.events[0].at, None);
+    assert_eq!(machine.machine().board.events[0].at, None);
     let mut other = boot(
         Config {
             seed: 7,
@@ -368,8 +377,8 @@ fn a2600_switch_timestamps_and_state_identity() {
         &rom,
     );
     assert_ne!(
-        other.machine.sys.riot.ram.bytes(),
-        machine.machine.sys.riot.ram.bytes()
+        other.machine().riot.ram.bytes(),
+        machine.machine().riot.ram.bytes()
     );
     let before = positional(&other);
     assert!(
@@ -427,7 +436,9 @@ fn a2600_cartridge_address_and_data_snoop() {
     let before = positional(&machine);
     assert_eq!(machine.a2600_peek(0xf000), 0x02);
     assert_eq!(positional(&machine), before);
-    let m = &mut machine.machine.sys;
+    let mut access = machine.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let m = pass.machine_mut();
     let mut cart = Snooper::default();
     for (id, (logical_address, direction, kind, expected)) in [
         (0x2180, Direction::Write(0xa6), AccessKind::DummyWrite, 0xa6),
@@ -473,7 +484,7 @@ fn check_timer_fixture(rom: &[u8]) {
     let mut machine = boot(Config::default(), rom);
     play(&mut machine, 100 * CPU_TICKS);
     assert_eq!(
-        &machine.machine.sys.riot.ram.bytes()[..8],
+        &machine.machine().riot.ram.bytes()[..8],
         [0, 0x80, 0xff, 0x80, 0xfe, 0, 0x80, 0x4a]
     );
 }
@@ -567,7 +578,7 @@ fn a2600_ca65_roms() {
     let mut machine = boot(config, &mirrors);
     play(&mut machine, 100 * CPU_TICKS);
     assert_eq!(
-        &machine.machine.sys.riot.ram.bytes()[1..8],
+        &machine.machine().riot.ram.bytes()[1..8],
         [0x5a, 0x5a, 0xff, 0x5a, 0x2e, 0x8c, 0x36]
     );
 
@@ -600,7 +611,7 @@ fn check_tier2_boards(root: &std::path::Path) {
         };
         let mut machine = boot(config, &rom);
         play(&mut machine, cycles * CPU_TICKS);
-        let ram = machine.machine.sys.riot.ram.bytes();
+        let ram = machine.machine().riot.ram.bytes();
         assert_eq!(&ram[..expected.len()], expected, "{name}");
         if cycles < 1000 {
             check_splits(
@@ -639,7 +650,7 @@ fn a2600_tier2_ca65_boot_fixtures() {
         };
         let mut machine = boot(config, &rom);
         play(&mut machine, 200 * CPU_TICKS);
-        let ram = machine.machine.sys.riot.ram.bytes();
+        let ram = machine.machine().riot.ram.bytes();
         assert_eq!(&ram[first..expected.len()], &expected[first..], "{name}");
         check_splits(
             config,
@@ -663,7 +674,7 @@ fn a2600_tier2_ca65_boot_fixtures() {
         );
         play(&mut machine, 200 * CPU_TICKS);
         assert_eq!(
-            &machine.machine.sys.riot.ram.bytes()[..expected.len()],
+            &machine.machine().riot.ram.bytes()[..expected.len()],
             expected,
             "{name}"
         );
@@ -1010,6 +1021,7 @@ fn a2600_dpc_music_level_reaches_the_tia_volume_register() {
 }
 
 mod audio;
+mod ownership;
 mod video;
 
 #[test]
