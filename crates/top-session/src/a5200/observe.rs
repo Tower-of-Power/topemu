@@ -56,6 +56,7 @@ pub struct A5200SharedObserver {
     pub(super) hits: VecDeque<RuleHit>,
     pub(super) nmi: Option<Interrupt>,
     pub(super) accepted_nmi: Option<Interrupt>,
+    pub(super) memory: super::memory::Observation,
 }
 
 pub struct A5200Mark {
@@ -63,6 +64,7 @@ pub struct A5200Mark {
     events: usize,
     nmi: Option<Interrupt>,
     accepted_nmi: Option<Interrupt>,
+    memory: super::memory::Mark,
     statuses: BTreeMap<RuleId, RuleStatus>,
     hits: VecDeque<RuleHit>,
 }
@@ -86,6 +88,7 @@ impl A5200SharedObserver {
 
     pub(super) fn enabled(&self) -> bool {
         self.collect
+            || self.memory.enabled()
             || self.stopping()
             || self.rules.iter().any(|(id, rule)| {
                 rule.action() == top_host_api::RuleAction::Mark
@@ -127,6 +130,7 @@ impl Rewind for A5200SharedObserver {
             events: self.events.len(),
             nmi: self.nmi,
             accepted_nmi: self.accepted_nmi,
+            memory: self.memory.mark(),
             statuses: self.statuses.clone(),
             hits: self.hits.clone(),
         }
@@ -137,6 +141,7 @@ impl Rewind for A5200SharedObserver {
         self.events.truncate(mark.events);
         self.nmi = mark.nmi;
         self.accepted_nmi = mark.accepted_nmi;
+        self.memory.rewind(&mark.memory);
         self.statuses.clone_from(&mark.statuses);
         self.hits.clone_from(&mark.hits);
     }
@@ -166,6 +171,9 @@ impl Observer for A5200SharedObserver {
             }
             Detail::Reset => self.invalidate_pins(),
             _ => {}
+        }
+        if self.memory.enabled() {
+            self.memory.event(event);
         }
         if self.collect && self.events.len() < MAX_EVENTS {
             self.events.push(event);
@@ -204,6 +212,9 @@ impl Observer for A5200SharedObserver {
         waived: &[u64],
     ) -> Flow<Self::Reason> {
         self.keep_probe(event);
+        if self.memory.enabled() {
+            self.memory.probe(event, ctx);
+        }
         let Some(sample) =
             rules::Sample::new(event, ctx.interrupt.map(|kind| self.interrupt_source(kind)))
         else {

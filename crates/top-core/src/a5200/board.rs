@@ -23,7 +23,7 @@ pub(super) const DRAM: MemId = MemId {
     key: 1,
 };
 const DRAM_LEN: usize = 0x4000;
-const BIOS_LEN: usize = 0x0800;
+pub(super) const BIOS_LEN: usize = 0x0800;
 const STOCK_BIOS: [[u8; 20]; 2] = [
     [
         0x6a, 0xd7, 0xa1, 0xe8, 0xc9, 0xfa, 0xd4, 0x86, 0xfb, 0xec, 0x94, 0x98, 0xcb, 0x48, 0xbf,
@@ -113,7 +113,7 @@ pub struct Machine {
     pub(super) audio: top_audio::a5200::Mixer,
     pub(super) dram: MemBlock,
     pub(super) cart: Cartridge,
-    bios: Box<[u8]>,
+    pub(super) bios: Box<[u8]>,
     #[cfg(test)]
     pub(super) probe: Pins,
 }

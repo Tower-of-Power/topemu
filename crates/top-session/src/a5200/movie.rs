@@ -332,6 +332,7 @@ impl A5200Session {
         self.staging.rewind_capacity = 0;
         self.staging.playback = Some(Playback { movie, cursor: 0 });
         if verify {
+            self.staging.memory.clear_freezes();
             self.integrity_gate.enter(IntegrityClaim::Verify);
         }
         Ok(())

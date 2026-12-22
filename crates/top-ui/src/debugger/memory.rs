@@ -468,7 +468,7 @@ fn memory_label(name: &'static str) -> egui::WidgetText {
     match name {
         ARCADE_RAM => top_i18n::t!("shell-pce-arcade-ram").into(),
         ARCADE_PORTS => top_i18n::t!("shell-pce-arcade-ports").into(),
-        _ => name.into(),
+        _ => super::tools::a5200_shadow_label(name).map_or_else(|| name.into(), Into::into),
     }
 }
 

@@ -2,6 +2,7 @@
 //! Atari 5200 rule event selectors shared by debugger clients.
 
 use super::RuleTrigger;
+pub use top_bus::a5200::Interrupt as A5200Interrupt;
 
 pub const A5200_NMI_DLI: u16 = 0x5200;
 pub const A5200_NMI_VBI: u16 = 0x5201;
@@ -39,3 +40,12 @@ pub const A5200_INTERRUPTS: &[(&str, RuleTrigger)] = &[
         },
     ),
 ];
+
+/// Retained costs for one interrupt source and handler address in its mapped bank.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct A5200InterruptProfile {
+    pub source: A5200Interrupt,
+    pub entry: super::ProfileAddress,
+    pub entries: u64,
+    pub inclusive: super::ProfileCost,
+}

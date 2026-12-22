@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Immutable debugger operands and typed observation delivery for the 5200 board.
 
-use top_6502::{Direction, Proposal};
+use top_6502::{AccessKind, Direction, Proposal};
 use top_antic::{Beam, DmaKind};
-use top_bus::Size;
-use top_bus::a5200::{Chip, Context, Detail, Event, Interrupt, Owner, Position};
+use top_bus::a5200::{
+    BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position, RAM_BACKING,
+    ROM_BACKING,
+};
+use top_bus::{CycleBacking, CycleRole, Size};
+use top_cart::a5200::{Introspect, Window};
 use top_time::Time;
 
-use super::board::{Select, select};
+use super::board::{BIOS_LEN, Select, select};
 use super::{
     A5200, Machine,
     run::{SALLY, cycle_kind},
@@ -124,7 +128,7 @@ impl Machine {
         beam: Beam,
         request: Proposal,
         byte: u8,
-        banks: [u8; 2],
+        (banks, cart_window): ([u8; 2], Option<Window>),
     ) {
         if !X::OBSERVED {
             return;
@@ -144,7 +148,7 @@ impl Machine {
         };
         self.observe(run, at, beam, detail);
         self.observe_bank(run, at, beam, address, banks);
-        self.debug_probe(
+        self.debug_probe_with_cycle(
             run,
             ProbeEvent::After {
                 master: SALLY,
@@ -158,7 +162,51 @@ impl Machine {
             beam,
             None,
             false,
+            Some((
+                cycle_role(request.kind),
+                self.cycle_backing(request, cart_window),
+            )),
         );
+    }
+
+    pub(super) fn debug_cart_window(&self, request: Proposal) -> Option<Window> {
+        (request.direction == Direction::Read
+            && select(request.pin_address) == Select::Cart
+            && !self.cart.reads_from_switched_bank())
+        .then(|| self.cart.window(request.pin_address))
+        .flatten()
+    }
+
+    fn cycle_backing(
+        &self,
+        request: Proposal,
+        cart_window: Option<Window>,
+    ) -> Option<CycleBacking> {
+        let address = request.pin_address;
+        let (space, offset, bank) = match select(address) {
+            Select::Dram => (RAM_BACKING, u32::from(address), 0),
+            Select::Cart if request.direction == Direction::Read => {
+                let window = if self.cart.reads_from_switched_bank() {
+                    self.cart.window(address)
+                } else {
+                    cart_window
+                }?;
+                (
+                    ROM_BACKING,
+                    u32::try_from(window.offset).ok()?,
+                    u16::from(window.bank),
+                )
+            }
+            Select::Bios if request.direction == Direction::Read => {
+                (BIOS_BACKING, u32::from(address) & (BIOS_LEN as u32 - 1), 0)
+            }
+            _ => return None,
+        };
+        Some(CycleBacking {
+            space,
+            offset,
+            bank,
+        })
     }
 
     pub(super) fn observe_bank<X: Exec>(
@@ -192,6 +240,18 @@ impl Machine {
         interrupt: Option<Interrupt>,
         returning: bool,
     ) {
+        self.debug_probe_with_cycle(run, event, beam, interrupt, returning, None);
+    }
+
+    fn debug_probe_with_cycle<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        event: ProbeEvent,
+        beam: Beam,
+        interrupt: Option<Interrupt>,
+        returning: bool,
+        cycle: Option<(CycleRole, Option<CycleBacking>)>,
+    ) {
         let r = self.cpu.registers();
         run.a5200_probe(
             &event,
@@ -214,8 +274,24 @@ impl Machine {
                 },
                 interrupt,
                 returning,
+                cycle,
             },
         );
+    }
+}
+
+const fn cycle_role(kind: AccessKind) -> CycleRole {
+    match kind {
+        AccessKind::Opcode => CycleRole::Opcode,
+        AccessKind::Operand => CycleRole::Operand,
+        AccessKind::DataRead
+        | AccessKind::DataWrite
+        | AccessKind::StackPush
+        | AccessKind::StackPull
+        | AccessKind::Vector => CycleRole::Data,
+        AccessKind::DiscardedOpcode | AccessKind::DummyRead | AccessKind::DummyWrite => {
+            CycleRole::Dummy
+        }
     }
 }
 

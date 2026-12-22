@@ -2514,6 +2514,15 @@ pub trait Probe {
     fn clear_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Interrupt handler costs from the Atari 5200 profiler.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` for another family, `Refused` under a claim,
+    /// or `Unavailable` until profiling is enabled.
+    fn a5200_interrupt_profile(&self) -> Result<Vec<A5200InterruptProfile>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe supports the two-CPU (68000 and Z80) profiler and whether it is
     /// enabled. Stand-alone MD and the Neo Geo family (T-NEO-DBG7) share this view.
     fn md_profiler_enabled(&self) -> Option<bool> {

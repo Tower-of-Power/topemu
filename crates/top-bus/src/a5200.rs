@@ -3,6 +3,13 @@
 
 use top_time::Time;
 
+use crate::{CycleBacking, CycleRole};
+
+/// Backing tags use the shared 6502 logger's ROM, secondary storage and RAM order.
+pub const ROM_BACKING: u8 = 0;
+pub const BIOS_BACKING: u8 = 1;
+pub const RAM_BACKING: u8 = 2;
+
 /// A physical ANTIC coordinate in CPU slots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Position {
@@ -27,7 +34,7 @@ pub enum Owner {
     Idle,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Interrupt {
     Dli,
     Vbi,
@@ -92,4 +99,6 @@ pub struct Context<P> {
     /// Vector actually taken on a handler-entry probe. BRK/reset do not set it.
     pub interrupt: Option<Interrupt>,
     pub returning: bool,
+    /// Role and physical backing of the completed CPU transfer, on an After probe.
+    pub cycle: Option<(CycleRole, Option<CycleBacking>)>,
 }

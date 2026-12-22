@@ -459,3 +459,5 @@ fn full_input_queue_refuses_trackball_motion_and_fire_as_one_report() {
 }
 
 mod debugger;
+
+mod memory_tools;

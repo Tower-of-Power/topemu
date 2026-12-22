@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sample just the selected debugger tool, on the core thread.
 mod a2600;
+mod a5200;
+pub(super) use a5200::memory::shadow_label as a5200_shadow_label;
 mod beam;
 mod faults;
 mod gb_apu;
@@ -129,7 +131,11 @@ pub(super) enum Data {
     Bus(Option<Box<BusIrqView>>),
     Raster(Option<VdpRasterView>),
     Profile(Option<Box<top_host_api::MdProfilerView>>),
-    GenericProfile(Option<Box<top_host_api::ProfilerView>>, ProfileSymbols),
+    GenericProfile(
+        Option<Box<top_host_api::ProfilerView>>,
+        ProfileSymbols,
+        Option<Vec<top_host_api::A5200InterruptProfile>>,
+    ),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
     GbPpu(Result<Box<top_host_api::GbPpuView>, DebugError>),
@@ -408,7 +414,7 @@ impl Request {
                         }
                     }
                 }
-                Data::GenericProfile(view, symbols)
+                Data::GenericProfile(view, symbols, probe.a5200_interrupt_profile().ok())
             }
             Panel::Profile if probe.ngp_profiler_enabled().is_some() => {
                 Data::NgpProfile(probe.ngp_profiler_view().ok().map(Box::new))
@@ -836,10 +842,14 @@ impl Tools {
                 }
                 cmd
             }
-            (Panel::Profile, Data::GenericProfile(view, symbols)) => {
+            (Panel::Profile, Data::GenericProfile(view, symbols, handlers)) => {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
                 if let Some(view) = view {
                     profile::show_generic(ui, probe, cpu, view, symbols, &mut self.hot_pcs);
+                    if let (Some(cpu), Some(handlers)) = (view.cpu(cpu.source), handlers.as_deref())
+                    {
+                        a5200::memory::profile(ui, cpu, handlers);
+                    }
                 }
                 cmd
             }
