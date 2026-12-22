@@ -10,7 +10,11 @@ use super::{
     board::QUEUE,
     cd::{
         self, CdBoard, CdBoot, CdView, Drive, DriveState, TrayEvent,
-        board::{BramState, STAGED, WORK, new_bram, peek_ram, write_ram},
+        adpcm::{Adpcm, AdpcmView},
+        board::{
+            BramState, STAGED, SUPER_END, SUPER_SIG, SUPER_START, SuperRam, SuperState, WORK,
+            new_bram, peek_ram, write_ram,
+        },
     },
     decode::{PortRead, PortWrite},
 };
@@ -18,6 +22,7 @@ use crate::pce::board::Machine;
 
 const WORK_START: u32 = 0x10_0000;
 const BRAM_START: u32 = 0x1e_e000;
+const SUPER_SIG_END: u32 = SUPER_SIG + 7;
 const PORT_START: u32 = 0x1f_f800;
 pub(super) const FADER_PORT: u32 = PORT_START + 15;
 
@@ -80,6 +85,8 @@ pub(super) struct CdExpansion {
     pub(super) work: MemBlock,
     pub(super) bram: MemBlock,
     pub(super) gate: BramState,
+    pub(super) adpcm: Adpcm,
+    pub(super) super_ram: Option<SuperRam>,
     tray_queue_len: u8,
     tray_queue: [TrayEvent; QUEUE as usize],
 }
@@ -93,11 +100,21 @@ impl CdExpansion {
         }
     }
 
-    pub(super) fn restore(&mut self, state: &CdState, gate: BramState) {
+    pub(super) fn restore(
+        &mut self,
+        state: &CdState,
+        gate: BramState,
+        adpcm: AdpcmView,
+        super_state: SuperState,
+    ) {
         self.drive.restore(&state.drive);
         self.tray_queue_len = state.tray_queue_len;
         self.tray_queue = state.tray_queue;
         self.gate = gate;
+        self.adpcm.state = adpcm;
+        if let Some(ram) = &mut self.super_ram {
+            ram.state = super_state;
+        }
     }
 
     pub(super) fn enqueue(&mut self, e: TrayEvent) {
@@ -120,6 +137,7 @@ impl CdExpansion {
         let len = self.queued();
         let event = self.tray_queue[0];
         let changed = self.drive.change_tray(event.open, event.disc);
+        self.adpcm.sync_dma(&self.drive, event.at);
         self.tray_queue.copy_within(1..len, 0);
         self.tray_queue[len - 1] = TrayEvent::default();
         self.tray_queue_len -= 1;
@@ -127,16 +145,36 @@ impl CdExpansion {
     }
 
     pub(super) fn view(&self) -> CdView {
-        self.drive.view(self.gate.locked)
+        let mut view = self.drive.view(self.gate.locked);
+        view.registers[3] |= self.adpcm.state.flags;
+        for port in 9..=14 {
+            view.registers[usize::from(port)] = self.adpcm.peek(port);
+        }
+        view
     }
 
     fn peek(&self, address: u32) -> PortRead {
         match address {
+            SUPER_START..=SUPER_END => self
+                .super_ram
+                .as_ref()
+                .filter(|super_ram| super_ram.state.enabled())
+                .map_or(PortRead::OPEN, |super_ram| {
+                    peek_ram(&super_ram.ram, address - SUPER_START)
+                }),
+            SUPER_SIG..=SUPER_SIG_END => SuperRam::signature(self.board, address - SUPER_SIG),
             WORK_START..=0x10_ffff => peek_ram(&self.work, address - WORK_START),
             BRAM_START..=0x1e_e7ff if !self.gate.locked => {
                 peek_ram(&self.bram, address - BRAM_START)
             }
-            PORT_START..=FADER_PORT => PortRead::driven(self.drive.peek(port_index(address))),
+            PORT_START..=FADER_PORT => {
+                let port = port_index(address);
+                PortRead::driven(match port {
+                    3 => self.drive.peek(port) | self.adpcm.state.flags,
+                    9..=14 => self.adpcm.peek(port),
+                    _ => self.drive.peek(port),
+                })
+            }
             _ => PortRead::OPEN,
         }
     }
@@ -147,13 +185,33 @@ impl CdExpansion {
             if port == 3 {
                 self.gate.locked = true;
             }
-            return PortRead::driven(self.drive.read(port, at));
+            let value = match port {
+                3 => self.drive.peek(port) | self.adpcm.state.flags,
+                10 => self.adpcm.read(at),
+                9 | 11..=14 => self.adpcm.peek(port),
+                _ => self.drive.read(port, at),
+            };
+            self.adpcm.sync_dma(&self.drive, at);
+            return PortRead::driven(value);
         }
         self.peek(address)
     }
 
     fn write(&mut self, address: u32, data: u8, at: u64) -> PortWrite {
         match address {
+            SUPER_START..=SUPER_END => self
+                .super_ram
+                .as_mut()
+                .filter(|super_ram| super_ram.state.enabled())
+                .map_or(PortWrite::IGNORED, |super_ram| {
+                    write_ram(&mut super_ram.ram, address - SUPER_START, data)
+                }),
+            SUPER_SIG => {
+                if let Some(ram) = &mut self.super_ram {
+                    ram.state.write_key(data);
+                }
+                PortWrite::IGNORED
+            }
             WORK_START..=0x10_ffff => write_ram(&mut self.work, address - WORK_START, data),
             BRAM_START..=0x1e_e7ff if !self.gate.locked => {
                 write_ram(&mut self.bram, address - BRAM_START, data)
@@ -163,7 +221,12 @@ impl CdExpansion {
                 if port == 7 {
                     self.gate.locked = data & 0x80 == 0;
                 }
-                self.drive.write(port, data, at);
+                if (8..=14).contains(&port) {
+                    self.adpcm.write(port, data, at, &self.drive);
+                } else {
+                    self.drive.write(port, data, at);
+                }
+                self.adpcm.sync_dma(&self.drive, at);
                 PortWrite::IGNORED
             }
             _ => PortWrite::IGNORED,
@@ -198,6 +261,8 @@ impl Expansion {
             work: MemBlock::new(WORK, MemClass::Volatile, 0x1_0000),
             bram: new_bram(boot.bram),
             gate: BramState::default(),
+            adpcm: Adpcm::new(),
+            super_ram: SuperRam::new(boot.board),
             tray_queue_len: 0,
             tray_queue: [TrayEvent::default(); QUEUE as usize],
         }))
@@ -210,41 +275,47 @@ impl Expansion {
     pub fn irq_level(&self) -> bool {
         match self {
             Self::Absent => false,
-            Self::Cd(cd) => cd.drive.state.irq_level(),
+            Self::Cd(cd) => cd.drive.state.irq_level_with(cd.adpcm.state.flags),
         }
     }
 
     pub fn next_edge(&self) -> Option<u64> {
         match self {
             Self::Absent => None,
-            Self::Cd(cd) => cd.drive.next_edge(),
+            Self::Cd(cd) => cd
+                .drive
+                .next_edge()
+                .into_iter()
+                .chain(cd.adpcm.next_edge())
+                .min(),
         }
     }
 
-    pub fn service(&mut self, at: u64) -> Option<[i16; 2]> {
+    pub fn service(&mut self, at: u64) -> (Option<i16>, Option<[i16; 2]>) {
+        let Self::Cd(cd) = self else {
+            return (None, None);
+        };
+        cd.drive.service_bus(at);
+        let adpcm = cd.adpcm.service(at);
+        cd.adpcm.service_dma(&mut cd.drive, at);
+        let cdda = cd.drive.service_audio(at).then(|| cd.drive.state.sample());
+        (adpcm, cdda)
+    }
+
+    pub fn dma_edge(&self, _channel: DmaChannel<cd::Channel>) -> Option<u64> {
         match self {
             Self::Absent => None,
-            Self::Cd(cd) => cd.drive.service(at).then(|| cd.drive.state.sample()),
-        }
-    }
-
-    pub const fn dma_edge(&self, _channel: DmaChannel<cd::Channel>) -> Option<u64> {
-        // The ADPCM transfer channel is connected by #560.
-        match self {
-            Self::Absent | Self::Cd(_) => None,
+            Self::Cd(cd) => cd.adpcm.state.dma_at,
         }
     }
 
     pub fn claims_slot_page(&self, address: u32) -> bool {
         match self {
             Self::Absent => false,
-            Self::Cd(cd) => cd.board.claims_slot_page(address),
-        }
-    }
-
-    pub fn service_dma(&mut self, _channel: DmaChannel<cd::Channel>, _at: u64) {
-        match self {
-            Self::Absent | Self::Cd(_) => {}
+            Self::Cd(cd) => {
+                cd.super_ram.is_some() && (SUPER_START..=SUPER_END).contains(&address)
+                    || cd.board.claims_slot_page(address)
+            }
         }
     }
 
@@ -272,6 +343,11 @@ impl Expansion {
     pub fn reset(&mut self, at: u64) {
         if let Self::Cd(cd) = self {
             cd.drive.reset(at);
+            cd.adpcm.state = AdpcmView::default();
+            if let Some(super_ram) = &mut cd.super_ram {
+                let len = super_ram.ram.bytes().len();
+                assert!(super_ram.ram.fill(0, len, 0));
+            }
         }
     }
 }

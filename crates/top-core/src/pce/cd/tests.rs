@@ -53,6 +53,50 @@ fn disc() -> CdMedia {
         .unwrap()
 }
 
+#[test]
+fn read6_zero_count_transfers_all_256_sectors() {
+    let tracks = Box::new([CdTrack {
+        start: 0,
+        index_one: 150,
+        data: true,
+    }]);
+    let mut sectors = vec![
+        CdSector {
+            raw: [0; 2352],
+            subcode: [0; 96]
+        };
+        406
+    ];
+    for (index, sector) in sectors[150..].iter_mut().enumerate() {
+        sector.raw[16] = u8::try_from(index).unwrap();
+    }
+    // Ordinary licensed boot record in the second data sector.
+    sectors[151].raw[16..20].copy_from_slice(&[2, 0, 0, 1]);
+    sectors[151].raw[48..71].copy_from_slice(b"PC Engine CD-ROM SYSTEM");
+    let disc = CdMedia::new(tracks, 406)
+        .unwrap()
+        .with_sectors(sectors.into_boxed_slice())
+        .unwrap();
+    let mut w = Witness::with_disc(disc);
+    w.command(&[8, 0, 0, 0, 0, 0]);
+    for index in 0..=u8::MAX {
+        while w.port(0) & 0x40 == 0 {
+            assert_eq!(w.phase(), BusPhase::DataIn);
+            assert!(w.at < 5 * 1000 * Grid::MILLISECOND);
+            w.next(w.drive.next_edge().unwrap());
+        }
+        let payload = w.read_payload::<2048>();
+        if index == 1 {
+            assert_eq!(&payload[..4], &[2, 0, 0, 1]);
+            assert_eq!(&payload[32..55], b"PC Engine CD-ROM SYSTEM");
+        } else {
+            assert_eq!(payload[0], index);
+        }
+    }
+    w.after(1000);
+    w.finish(0);
+}
+
 struct Witness {
     drive: Drive,
     at: u64,
@@ -60,9 +104,13 @@ struct Witness {
 
 impl Witness {
     fn new() -> Self {
+        Self::with_disc(disc())
+    }
+
+    fn with_disc(disc: CdMedia) -> Self {
         Self {
             drive: Drive::new(
-                Box::new([disc()]),
+                Box::new([disc]),
                 MemBlock::new(STAGED, MemClass::Volatile, 2048),
             ),
             at: 0,
@@ -407,6 +455,17 @@ fn board_fader_write_restarts_selected_stem() {
     let after = mixer.cdda_stem();
     assert_eq!(after, [10000, -10000]);
     assert_eq!(dev.expansion.peek(0x1f_f80f).value, Read::Driven(0x0c));
+    let dev = &mut sys.machine.sys.devices;
+    dev.sound.set_adpcm(later, 5000);
+    dev.write(0x1f_f80f, 0x0e, later);
+    for at in (later + Grid::PCM..=2 * later).step_by(usize::try_from(Grid::PCM).unwrap()) {
+        dev.sound.close_output(at, &mut pcm);
+    }
+    let crate::pce::sound::Sound::Cd(mixer) = &dev.sound else {
+        unreachable!();
+    };
+    assert!(mixer.adpcm_stem() < 5000);
+    assert_eq!(mixer.cdda_stem(), [10000, -10000]);
 }
 
 #[test]
@@ -464,4 +523,287 @@ fn file_and_positional_restore_the_latched_byte_fifo_and_auto_ack() {
     sys.pce_decode(&positional, &mut scratch).unwrap();
     run(&mut sys, after_ack);
     assert_eq!(sys.pce_cd_view().unwrap(), next);
+}
+
+const PORT: u32 = 0x1f_f800;
+
+fn run_through(sys: &mut System<Pce>, at: u64) {
+    let target = Time::pce(at + 1);
+    assert_eq!(
+        sys.run_pce(&mut Play, target, &mut ()),
+        crate::RunOutcome::Reached(target)
+    );
+}
+
+#[test]
+fn adpcm_ports_latch_pointers_and_schedule_ram_accesses() {
+    let mut sys = machine(None);
+    let dev = &mut sys.machine.sys.devices;
+    dev.write(PORT + 13, 0x0a, 0); // Both strobes, with -1 bias.
+    let s = sys.pce_adpcm_view().unwrap();
+    assert_eq!((s.read_pointer, s.write_pointer), (0xffff, 0xffff));
+    let dev = &mut sys.machine.sys.devices;
+    dev.write(PORT + 8, 2, 0);
+    dev.write(PORT + 13, 0x0f, 0); // Strobes still high.
+    let s = sys.pce_adpcm_view().unwrap();
+    assert_eq!((s.read_pointer, s.write_pointer), (0xffff, 0xffff));
+    let dev = &mut sys.machine.sys.devices;
+    dev.write(PORT + 10, 0x39, 0);
+    dev.write(PORT + 10, 0x71, 0); // Replaces the pending write.
+    assert_eq!(sys.pce_peek_physical(PORT + 12).value, Read::Driven(4));
+    let at = 18 * Grid::MASTER;
+    run_through(&mut sys, at);
+    assert_eq!(sys.pce_adpcm_ram().unwrap()[65535], 0x71);
+    assert_eq!(sys.pce_adpcm_view().unwrap().write_pointer, 0);
+    let dev = &mut sys.machine.sys.devices;
+    assert_eq!(dev.read(PORT + 10, at).value, Read::Driven(0));
+    assert_eq!(sys.pce_peek_physical(PORT + 10).value, Read::Driven(0));
+    assert_eq!(
+        sys.pce_adpcm_view().unwrap().read_at,
+        Some(54 * Grid::MASTER)
+    );
+    run_through(&mut sys, 54 * Grid::MASTER);
+    assert_eq!(sys.pce_peek_physical(PORT + 10).value, Read::Driven(0x71));
+    let s = sys.pce_adpcm_view().unwrap();
+    assert_eq!(s.read_pointer, 0);
+    assert_eq!(s.read_at, None);
+    let dev = &mut sys.machine.sys.devices;
+    dev.write(PORT + 13, 0x10, 54 * Grid::MASTER);
+    dev.write(PORT + 9, 0x80, 54 * Grid::MASTER);
+    dev.write(PORT + 13, 0x0f, 54 * Grid::MASTER);
+    let s = sys.pce_adpcm_view().unwrap();
+    assert_eq!(
+        (s.address, s.read_pointer, s.write_pointer, s.length),
+        (0x8002, 0x8002, 0x8002, 0x8002)
+    );
+    assert_eq!(s.flags & 8, 0);
+}
+
+#[test]
+fn adpcm_playback_changes_divider_decodes_high_first_and_drives_both_irqs() {
+    // Primary profile's count threshold, decode and phase policy (CD spec §8).
+    let mut sys = machine(None);
+    let dev = &mut sys.machine.sys.devices;
+    dev.write(PORT + 13, 3, 0);
+    dev.write(PORT + 10, 0x78, 0);
+    run_through(&mut sys, 18 * Grid::MASTER);
+    let at = 21 * Grid::MASTER;
+    let dev = &mut sys.machine.sys.devices;
+    dev.write(PORT + 2, 4, at);
+    dev.write(PORT + 13, 0x0c, at);
+    dev.write(PORT + 8, 1, at);
+    dev.write(PORT + 13, 0x10, at);
+    dev.write(PORT + 14, 14, at); // Divider 2.
+    dev.write(PORT + 13, 0x60, at);
+    let service = Grid::CD_SERVICE;
+    let change = at + 300 * service;
+    run_through(&mut sys, change);
+    assert!(!sys.pce_adpcm_view().unwrap().playing);
+    sys.machine.sys.devices.write(PORT + 14, 0xaf, change);
+    run_through(&mut sys, change + service);
+    let s = sys.pce_adpcm_view().unwrap();
+    assert_eq!(
+        (s.predictor, s.step_index, s.read_pointer, s.low_nibble),
+        (30, 8, 0, true)
+    );
+    assert_eq!(s.rate, 0xaf);
+    assert_eq!(s.phase, 301 * service - 826_875);
+    assert!(sys.pce_cpu().irq_pins.irq2);
+    assert_eq!(sys.pce_peek_physical(PORT + 3).value, Read::Driven(6));
+
+    let next = at + (2 * 826_875_u64).div_ceil(service) * service;
+    let dev = &mut sys.machine.sys.devices;
+    dev.write(PORT + 2, 8, change + service);
+    assert!(!dev.lines().irq2);
+    run_through(&mut sys, next);
+    let s = sys.pce_adpcm_view().unwrap();
+    assert_eq!(
+        (s.predictor, s.step_index, s.read_pointer, s.length),
+        (26, 7, 1, 0)
+    );
+    assert!(sys.pce_cpu().irq_pins.irq2);
+    assert_eq!(sys.pce_peek_physical(PORT + 12).value, Read::Driven(9));
+    run_through(&mut sys, at + (3 * 826_875_u64).div_ceil(service) * service);
+    assert!(!sys.pce_adpcm_view().unwrap().playing);
+    assert!(sys.pce_cpu().irq_pins.irq2);
+}
+
+#[test]
+fn adpcm_half_irq_uses_the_inclusive_playback_boundary() {
+    let mut sys = machine(None);
+    let dev = &mut sys.machine.sys.devices;
+    dev.write(PORT + 2, 4, 0);
+    dev.write(PORT + 8, 1, 0);
+    dev.write(PORT + 9, 0x80, 0);
+    dev.write(PORT + 13, 0x10, 0);
+    dev.write(PORT + 13, 0x20, 0);
+    let service = Grid::CD_SERVICE;
+    let first = Grid::ADPCM_UNIT.div_ceil(service) * service;
+    let second = (2 * Grid::ADPCM_UNIT).div_ceil(service) * service;
+    run_through(&mut sys, first);
+    assert_eq!(sys.pce_adpcm_view().unwrap().length, 0x8001);
+    assert!(!sys.pce_cpu().irq_pins.irq2);
+    run_through(&mut sys, second);
+    assert_eq!(sys.pce_adpcm_view().unwrap().length, 0x8000);
+    assert!(sys.pce_cpu().irq_pins.irq2);
+}
+
+#[test]
+fn adpcm_dma_restores_during_ack_and_before_the_ram_commit() {
+    let mut sys = machine(None);
+    let dev = &mut sys.machine.sys.devices;
+    dev.write(PORT + 13, 3, 0);
+    dev.write(PORT + 11, 3, 0); // Block bit cannot arm on an empty queue.
+    assert_eq!(sys.pce_peek_physical(PORT + 11).value, Read::Driven(2));
+    let service = Grid::CD_SERVICE;
+    let mut at = service;
+    run_through(&mut sys, at);
+    sys.machine.sys.devices.write(PORT, 0, at);
+    at += 25_001 * service;
+    for byte in [8, 0, 0, 0, 1, 0] {
+        run_through(&mut sys, at);
+        let dev = &mut sys.machine.sys.devices;
+        dev.write(PORT + 1, byte, at);
+        dev.write(PORT + 2, 0x80, at);
+        dev.write(PORT + 2, 0, at);
+        at += 1_001 * service;
+    }
+    let ready = super::transport::service_edge(
+        at - 1_001 * service + super::playback::millis(150) + Grid::DATA_SECTOR,
+    );
+    run_through(&mut sys, ready);
+    assert_eq!(
+        sys.pce_adpcm_view().unwrap().dma_at,
+        Some(ready + 20 * service)
+    );
+    sys.machine.sys.devices.write(PORT + 11, 3, ready);
+    run_through(&mut sys, ready + 20 * service);
+    let inflight = sys.pce_adpcm_view().unwrap();
+    assert_eq!(inflight.write_buffer, 1);
+    assert_eq!(sys.pce_adpcm_ram().unwrap()[0], 0);
+    assert_eq!(sys.pce_cd_view().unwrap().registers[2], 0x80);
+
+    let mut scratch = sys.state_scratch();
+    let mut positional = vec![0; sys.pce_positional_len()];
+    sys.pce_encode(&mut positional, &mut scratch).unwrap();
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let end = ready + 120 * service;
+    run_through(&mut sys, end);
+    let finished = sys.pce_adpcm_view().unwrap();
+    assert_eq!(&sys.pce_adpcm_ram().unwrap()[..4], &[1, 0x7f, 0x80, 0xfe]);
+    let expected = sys.pce_cd_view().unwrap();
+    sys.pce_decode(&positional, &mut scratch).unwrap();
+    assert_eq!(sys.pce_adpcm_view().unwrap(), inflight);
+    assert_eq!(sys.pce_adpcm_ram().unwrap()[0], 0);
+    run_through(&mut sys, end);
+    assert_eq!(sys.pce_adpcm_view().unwrap(), finished);
+    assert_eq!(sys.pce_cd_view().unwrap(), expected);
+    sys.pce_load_file(&file[..len], &mut tools).unwrap();
+    assert_eq!(sys.pce_adpcm_view().unwrap(), inflight);
+    run_through(&mut sys, end);
+    assert_eq!(sys.pce_adpcm_view().unwrap(), finished);
+    assert_eq!(sys.pce_cd_view().unwrap(), expected);
+    assert_eq!(&sys.pce_adpcm_ram().unwrap()[..4], &[1, 0x7f, 0x80, 0xfe]);
+
+    run_through(&mut sys, ready + 60_000 * service);
+    assert_eq!(sys.pce_adpcm_view().unwrap().write_pointer, 2048);
+    assert_eq!(sys.pce_adpcm_view().unwrap().dma_control, 2);
+}
+
+#[test]
+fn each_super_provider_boots_and_maps_192_kib_with_its_own_signature() {
+    for (unit, firmware, signature_offset, signature) in [
+        (
+            CdUnit::Ifu30,
+            FirmwareRole::System30Jp,
+            4,
+            [0, 0xaa, 0x55, 3],
+        ),
+        (
+            CdUnit::TurboGrafxCd,
+            FirmwareRole::System30Us,
+            4,
+            [0, 0x55, 0xaa, 3],
+        ),
+        (
+            CdUnit::SuperCd,
+            FirmwareRole::IntegratedSystem3,
+            0,
+            [0, 0xaa, 0x55, 3],
+        ),
+        (
+            CdUnit::Duo,
+            FirmwareRole::IntegratedSystem3,
+            0,
+            [0, 0xaa, 0x55, 3],
+        ),
+    ] {
+        let mut rom = vec![0; 0x4_0000];
+        // Map WRAM into MPR1, write a sentinel, and loop in firmware.
+        rom[..12].copy_from_slice(&[
+            0xa9, 0xf8, 0x53, 2, 0xa9, 0x42, 0x8d, 0x00, 0x20, 0x4c, 9, 0xe0,
+        ]);
+        rom[8190..8192].copy_from_slice(&0xe000u16.to_le_bytes());
+        let mut sys = System::new_pce_cd(
+            PceProfile::default(),
+            CdBoot {
+                board: CdBoard { unit, firmware },
+                firmware: &rom,
+                discs: Box::new([disc()]),
+                bram: None,
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        run_through(&mut sys, 400 * Grid::MASTER);
+        assert_eq!(sys.pce_peek_physical(0x1f_0000).value, Read::Driven(0x42));
+        let base = 0x1f_f8c0;
+        for i in 0..8 {
+            let expected = if (signature_offset..signature_offset + 4).contains(&i) {
+                Read::Driven(signature[(i - signature_offset) as usize])
+            } else {
+                Read::OpenBus(0xff)
+            };
+            assert_eq!(sys.pce_peek_physical(base + i).value, expected);
+        }
+        let start = 0x0d_0000;
+        let at = 400 * Grid::MASTER;
+        if signature_offset == 0 {
+            let dev = &mut sys.machine.sys.devices;
+            assert_eq!(dev.read(start, at).value, Read::OpenBus(0xff));
+            dev.write(base, 0x55, at);
+            dev.write(start, 0xff, at);
+            assert_eq!(dev.read(start, at).value, Read::OpenBus(0xff));
+            dev.write(base, 0xaa, at);
+
+            // The first half of the onboard key is part of PCSR.
+            let mut tools = sys.pce_file_tools().unwrap();
+            let mut file = vec![0; tools.bound];
+            let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+            sys.machine.sys.devices.write(base, 0, at);
+            sys.pce_load_file(&file[..len], &mut tools).unwrap();
+            sys.machine.sys.devices.write(base, 0x55, at);
+        }
+        assert_eq!(sys.pce_super_ram().unwrap().len(), 192 * 1024);
+        let dev = &mut sys.machine.sys.devices;
+        for bank in 0..24u8 {
+            let addr = start + u32::from(bank) * 0x2000;
+            dev.write(addr, bank + 1, at);
+            dev.write(addr + 0x1fff, bank + 25, at);
+        }
+        let ram = sys.pce_super_ram().unwrap();
+        for (bank, bytes) in (0..24u8).zip(ram.chunks_exact(0x2000)) {
+            assert_eq!((bytes[0], bytes[0x1fff]), (bank + 1, bank + 25));
+        }
+        assert_eq!(sys.pce_peek_physical(0x10_0000).value, Read::Driven(0));
+        assert_eq!(sys.pce_peek_physical(0x0f_ffff).value, Read::Driven(48));
+        let mut scratch = sys.state_scratch();
+        let mut positional = vec![0; sys.pce_positional_len()];
+        sys.pce_encode(&mut positional, &mut scratch).unwrap();
+        sys.machine.sys.devices.write(0x0f_ffff, 0, at);
+        sys.pce_decode(&positional, &mut scratch).unwrap();
+        assert_eq!(sys.pce_peek_physical(0x0f_ffff).value, Read::Driven(48));
+    }
 }

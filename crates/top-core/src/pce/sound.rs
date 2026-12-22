@@ -126,6 +126,14 @@ impl Sound {
         }
     }
 
+    pub fn set_adpcm(&mut self, at: u64, sample: i16) {
+        if let Self::Cd(mixer) = self {
+            mixer
+                .set_adpcm(at, sample, |_, _| {})
+                .expect("output closed before ADPCM update");
+        }
+    }
+
     pub fn write_fader(&mut self, at: u64, value: u8) {
         if let Self::Cd(mixer) = self {
             mixer
