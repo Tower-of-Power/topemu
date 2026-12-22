@@ -506,6 +506,7 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         (System::Lynx, Kind::Rom) => decode_lynx_rom(code),
         (
             System::Atari2600
+            | System::Atari5200
             | System::NeoGeo
             | System::NeoGeoPocket
             | System::Lynx
