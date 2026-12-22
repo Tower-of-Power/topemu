@@ -16,8 +16,8 @@
 //! ## Faults
 //!
 //! - **DLI / VBI.** An asserted DLI edge while a DLI frame is still on the
-//!   CPU stack, or a VBI handler still on the stack at the next (248,0)
-//!   field cut. An RTI restoring that frame's S ends the handler, including
+//!   CPU stack, or a VBI handler still on the stack at the first event
+//!   in the next field, which begins at (248,0). An RTI restoring that frame's S ends the handler, including
 //!   when other interrupts are nested. RTS does not end an interrupt.
 //! - **Vectors.** During hardware interrupt service, an executed JMP
 //!   indirect through a BIOS vector at $0200–$021B reads a byte that has
@@ -241,6 +241,7 @@ impl Capture {
                 self.pc = None;
                 self.opcode = None;
                 self.depth = 0;
+                // The console reset reaches SALLY and ANTIC, leaving POKEY IRQEN intact.
                 self.irq_streak = [0; 8];
                 self.guest_potgo = false;
                 self.list = None;
