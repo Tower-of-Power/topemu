@@ -91,7 +91,7 @@ fn adpcm(ui: &mut Ui, view: &PceAdpcmView) {
                 view.address, view.read_pointer, view.write_pointer
             ),
         );
-        row(ui, t!("shell-pce-length"), view.length);
+        row(ui, t!("shell-pce-length"), view.length.to_string());
         row(
             ui,
             "CTRL / RATE / DIV / STAT",
@@ -134,7 +134,7 @@ fn adpcm(ui: &mut Ui, view: &PceAdpcmView) {
                 tick(view.phase_at)
             ),
         );
-        row(ui, t!("shell-pce-adpcm-phase"), view.phase);
+        row(ui, t!("shell-pce-adpcm-phase"), view.phase.to_string());
     });
 }
 
@@ -215,7 +215,7 @@ pub(super) fn cd(ui: &mut Ui, view: &PceCdView) -> Option<WorkspaceCommand> {
 
 fn drive(ui: &mut Ui, view: &PceCdView) {
     Grid::new("pce-cd").show(ui, |ui| {
-        row(ui, t!("shell-pce-tick"), view.cut.edge);
+        row(ui, t!("shell-pce-tick"), view.cut.edge.to_string());
         row(ui, t!("shell-pce-phase"), phase_name(view.phase));
         row(
             ui,
@@ -344,9 +344,9 @@ fn tick(at: Option<u64>) -> String {
     at.map_or_else(|| "—".into(), |at| at.to_string())
 }
 
-fn row(ui: &mut Ui, label: impl Into<egui::WidgetText>, value: impl ToString) {
+fn row(ui: &mut Ui, label: impl Into<egui::WidgetText>, value: String) {
     ui.label(label);
-    ui.monospace(value.to_string());
+    ui.monospace(value);
     ui.end_row();
 }
 

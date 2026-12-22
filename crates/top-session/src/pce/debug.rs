@@ -19,7 +19,7 @@ use top_host_api::{
 };
 use top_probe::{huc6280, listing::pce::physical_text};
 
-use super::PceSession;
+use super::{PceSession, inspection_pair};
 use crate::system::stopped;
 
 mod memory;
@@ -247,8 +247,6 @@ impl PceSession {
     ///
     /// # Errors
     /// The stop, when a rule or a step ends the run before the field does.
-    // The same boxed pair of slots as `inspect_to`.
-    #[allow(clippy::large_stack_arrays)]
     pub(super) fn run_armed(&mut self, predicted: Time) -> Result<Option<StopReason>, StopReason> {
         loop {
             let from = self.cut();
@@ -257,7 +255,7 @@ impl PceSession {
             };
             let [recovery, endpoint] = self
                 .inspection_slots
-                .get_or_insert_with(|| Box::new([self.system.slot(), self.system.slot()]))
+                .get_or_insert_with(|| inspection_pair(&self.system))
                 .as_mut();
             self.debugger.exec.stopping = true;
             let outcome = self.system.run_pce_field_stoppable(

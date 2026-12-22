@@ -304,7 +304,7 @@ impl PceSession {
         let mut capture = self.take_capture().ok_or(EventError::Unsupported)?;
         let [recovery, endpoint] = self
             .inspection_slots
-            .get_or_insert_with(|| Box::new([self.system.slot(), self.system.slot()]))
+            .get_or_insert_with(|| inspection_pair(&self.system))
             .as_mut();
         let outcome =
             self.system
@@ -342,6 +342,23 @@ impl PceSession {
             let cut = self.cut();
             Some(Capture::new(cut, self.system.pce_field_info(cut)?.start))
         })
+    }
+
+    fn capture_frame(
+        &mut self,
+        phase: ExecutionPhase,
+        target: Time,
+        profiling: Option<Callbacks>,
+    ) -> Result<(Time, Option<top_host_api::StopReason>), top_host_api::StopReason> {
+        if phase == ExecutionPhase::Retained && self.debugger.armed() {
+            // A stop exactly at the rollover is published after the field.
+            let boundary_stop = self.run_armed(target)?;
+            Ok((self.cut(), boundary_stop))
+        } else {
+            self.run_capture(None, profiling)
+                .map(|end| (end, None))
+                .ok_or_else(|| stopped(self.cut(), target))
+        }
     }
 
     fn run_to(&mut self, target: Time, profiling: Option<Callbacks>) -> Option<()> {
@@ -394,6 +411,13 @@ impl PceSession {
             })
         })?
     }
+}
+
+fn inspection_pair(system: &System<Pce>) -> Box<[Slot<Machine>; 2]> {
+    vec![system.slot(), system.slot()]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("exactly two inspection slots"))
 }
 
 struct WorkRam<'a>(&'a mut System<Pce>);
@@ -627,19 +651,9 @@ impl CoreSession for PceSession {
         let profiling = self
             .profiling
             .filter(|_| ctl.phase == ExecutionPhase::Retained);
-        // A stop that lands on the rollover itself: the field is delivered first.
-        let mut boundary_stop = None;
-        let end = if ctl.phase == ExecutionPhase::Retained && self.debugger.armed() {
-            match self.run_armed(target) {
-                Ok(stop) => boundary_stop = stop,
-                Err(reason) => return RunOutcome::Stopped(reason),
-            }
-            self.cut()
-        } else {
-            let Some(end) = self.run_capture(None, profiling) else {
-                return RunOutcome::Stopped(stopped(self.cut(), target));
-            };
-            end
+        let (end, boundary_stop) = match self.capture_frame(ctl.phase, target, profiling) {
+            Ok(result) => result,
+            Err(reason) => return RunOutcome::Stopped(reason),
         };
         let capture = self.capture.take().expect("field prefix just recorded");
         let Some(info) = self.system.pce_field_info(capture.prefix) else {
