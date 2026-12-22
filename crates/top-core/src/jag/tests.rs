@@ -1322,3 +1322,6 @@ mod cd {
         assert_eq!(position(&restored), position(&exact));
     }
 }
+
+#[path = "op_tests.rs"]
+mod op_tests;

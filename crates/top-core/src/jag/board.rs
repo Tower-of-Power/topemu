@@ -94,7 +94,7 @@ impl Board {
             cd: firmware.expansion.map(|rom| CdUnit::new(rom, discs, grid)),
             gpu: Cpu::new(Variant::Gpu),
             tom: Tom::new(firmware.profile.region, grid),
-            op: ObjectProcessor,
+            op: ObjectProcessor::default(),
             blitter: Blitter::default(),
             jerry: Jerry::new(),
             ports: Ports::default(),

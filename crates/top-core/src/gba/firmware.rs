@@ -115,3 +115,150 @@
 //!    BIOS latch, and `src/nba/src/bus/serialization.cc:11,53` for state.
 //! 5. NanoBoyAdvance 55b5cf0ae3d9, `src/nba/src/bus/io.cc:546-560`;
 //!    POSTFLG/HALTCNT write gating.
+
+use alloc::boxed::Box;
+use sha2::{Digest, Sha256 as Hasher};
+use top_arm::{State, gba::GbaCpu};
+use top_state::Pod;
+
+use super::{BiosImage, GbaBoot, Sha256, board::ARM, openbios};
+
+pub const BIOS_LEN: usize = 0x4000;
+pub const OPEN_BIOS_SHA256: Sha256 = [
+    0x61, 0x96, 0x00, 0x8f, 0x6d, 0x2d, 0x3c, 0x9d, 0x41, 0x0f, 0x19, 0x43, 0xee, 0xff, 0x48, 0x76,
+    0x01, 0x55, 0x80, 0xea, 0xad, 0xbe, 0x41, 0x63, 0x58, 0x39, 0xbb, 0x55, 0xa8, 0xe0, 0xcd, 0xeb,
+];
+/// Retail world BIOS, identified by SHA-1 in docs/compatibility/gba-oracle.md.
+pub const STOCK_BIOS_SHA256: Sha256 = [
+    0xfd, 0x25, 0x47, 0x72, 0x4b, 0x50, 0x5f, 0x48, 0x7e, 0x6d, 0xcb, 0x29, 0xec, 0x2e, 0xcf, 0xf3,
+    0xaf, 0x35, 0xa8, 0x41, 0xa7, 0x7a, 0xb2, 0xe8, 0x5f, 0xd8, 0x73, 0x50, 0xab, 0xd3, 0x65, 0x70,
+];
+pub const DIRECT_PRESET_REV: u16 = 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GbaFirmwareSource {
+    #[default]
+    Auto,
+    Stock,
+    Open,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GbaEntry {
+    #[default]
+    Intro,
+    DirectCart,
+    DirectMultiboot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GbaFirmwareError {
+    MissingStock,
+    InvalidStock,
+}
+
+/// Select the exception image and entry preset before constructing the board.
+/// The returned bytes and identity can be used as `GbaConfig::bios` and
+/// `GbaIdentity::boot`.
+///
+/// # Errors
+/// Explicit stock selection rejects a missing image or an unapproved digest.
+pub fn resolve_gba_firmware(
+    source: GbaFirmwareSource,
+    entry: GbaEntry,
+    stock: Option<&[u8]>,
+) -> Result<(GbaBoot, Box<[u8]>), GbaFirmwareError> {
+    let (image, bytes) = match (source, stock) {
+        (GbaFirmwareSource::Stock | GbaFirmwareSource::Auto, Some(bytes))
+            if verifies(bytes, STOCK_BIOS_SHA256) =>
+        {
+            (BiosImage::Stock(STOCK_BIOS_SHA256), bytes)
+        }
+        (GbaFirmwareSource::Stock, None) => return Err(GbaFirmwareError::MissingStock),
+        (GbaFirmwareSource::Stock, Some(_)) => return Err(GbaFirmwareError::InvalidStock),
+        _ => (
+            BiosImage::Open(OPEN_BIOS_SHA256),
+            open_gba_bios().as_slice(),
+        ),
+    };
+    let boot = match (entry, image) {
+        (GbaEntry::Intro, BiosImage::Stock(hash)) => GbaBoot::StockIntro(hash),
+        (GbaEntry::Intro, BiosImage::Open(hash)) => GbaBoot::OpenIntro(hash),
+        (GbaEntry::DirectCart, _) => GbaBoot::DirectCart {
+            vectors: image,
+            preset_rev: DIRECT_PRESET_REV,
+        },
+        (GbaEntry::DirectMultiboot, _) => GbaBoot::DirectMultiboot {
+            vectors: image,
+            preset_rev: DIRECT_PRESET_REV,
+        },
+    };
+    Ok((boot, bytes.into()))
+}
+
+#[must_use]
+pub const fn open_gba_bios() -> &'static [u8; BIOS_LEN] {
+    &openbios::IMAGE
+}
+
+pub(super) fn verifies(bytes: &[u8], hash: Sha256) -> bool {
+    bytes.len() == BIOS_LEN && <Sha256>::from(Hasher::digest(bytes)) == hash
+}
+
+impl GbaBoot {
+    /// The exception image used for this boot policy.
+    #[must_use]
+    pub const fn image(self) -> BiosImage {
+        match self {
+            Self::StockIntro(hash) => BiosImage::Stock(hash),
+            Self::OpenIntro(hash) => BiosImage::Open(hash),
+            Self::DirectCart { vectors, .. } | Self::DirectMultiboot { vectors, .. } => vectors,
+        }
+    }
+
+    pub(super) const fn entry(self) -> Option<(u32, u16)> {
+        match self {
+            Self::StockIntro(_) | Self::OpenIntro(_) => None,
+            Self::DirectCart { preset_rev, .. } => Some((0x0800_0000, preset_rev)),
+            Self::DirectMultiboot { preset_rev, .. } => Some((0x0200_00c0, preset_rev)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct Firmware {
+    #[id(1)]
+    pub(super) protected_word: u32,
+    #[id(2)]
+    pub(super) post: bool,
+    #[id(3)]
+    pub(super) power: super::power::Power,
+}
+
+impl Firmware {
+    pub(super) fn boot(boot: GbaBoot, at: u64) -> (Self, GbaCpu) {
+        let Some((entry, _)) = boot.entry() else {
+            return (Self::default(), GbaCpu::new(ARM, at));
+        };
+        let mut regs = State::reset();
+        regs.slot = 0;
+        regs.cpsr = 0x1f;
+        regs.r[13] = 0x0300_7f00;
+        regs.r[14] = entry;
+        regs.bank = [
+            [0x0300_7f00, entry],
+            [0x0300_7ff0, 0],
+            [0x0300_7fa0, 0],
+            [0x0300_7fe0, 0],
+            [0x0300_7ff0, 0],
+            [0x0300_7ff0, 0],
+        ];
+        (
+            Self {
+                post: true,
+                ..Self::default()
+            },
+            GbaCpu::boot(ARM, at, entry, regs),
+        )
+    }
+}
