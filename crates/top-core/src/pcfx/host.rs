@@ -221,7 +221,7 @@ impl System<Pcfx> {
     #[must_use]
     pub fn pcfx_port_device(&self, port: u8, at: Time) -> Option<PcfxPortDevice> {
         let ports = &self.machine.sys.bus.kport.ports;
-        let mounted = ports.iter().nth(usize::from(port))?.device;
+        let mounted = ports.as_slice().get(usize::from(port))?.device;
         Some(
             self.machine
                 .sys

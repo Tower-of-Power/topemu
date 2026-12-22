@@ -50,6 +50,7 @@ pub const PCFX_FXBMP_KEY: &str = "pcfx_fxbmp";
 
 /// Fields of 263 lines: the console's power-on timing.
 const NOMINAL_TICKS: u64 = 263 * PcfxTimebase::LINE;
+const TICKS_PER_SECOND: NonZeroU64 = NonZeroU64::new(PcfxTimebase::RATE).unwrap();
 
 const CAPS: SessionCaps = SessionCaps {
     probe: false,
@@ -214,7 +215,7 @@ impl PcfxSession {
         system.pcfx_carry_backups(&self.system);
         self.system = system;
         self.instance = instance;
-        self.states = Box::new(state::Tools::new(&self.system));
+        *self.states = state::Tools::new(&self.system);
         self.slots.clear();
         self.history.clear();
         self.predictor = None;
@@ -232,7 +233,7 @@ impl PcfxSession {
 
     #[must_use]
     pub const fn ticks_per_second() -> NonZeroU64 {
-        NonZeroU64::new(PcfxTimebase::RATE).unwrap()
+        TICKS_PER_SECOND
     }
 
     /// Ticks of the last complete field, 262 or 263 lines.
@@ -784,7 +785,7 @@ impl MemoryMap for PcfxSession {
 }
 
 /// Main RAM and the compact backup images, one address space each.
-const fn region(space: u16, len: usize) -> MemoryDescriptor {
+const fn region(space: u32, len: usize) -> MemoryDescriptor {
     MemoryDescriptor {
         space: AddressSpace(space),
         start: 0,
