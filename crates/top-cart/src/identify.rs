@@ -590,46 +590,19 @@ impl FamilyCandidates {
                     resolved.family.label(),
                 )));
             }
-            if self.extension == Some(Family::Atari7800) {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Atari7800.label(),
-                )));
-            }
-            if self.has_lynx_header() {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Lynx.label(),
-                )));
-            }
-            if self.a7800.is_some() {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Atari7800.label(),
-                )));
-            }
-            if self.atari == AtariEvidence::Catalogue {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Atari2600.label(),
-                )));
-            }
-            if self.known_md_board {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem("Mega Drive")));
-            }
-            if self.ngp.is_some() {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::NeoGeoPocket.label(),
-                )));
-            }
-            if let Some(gb) = self.gb_header {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(gb.label())));
-            }
-            if self.nes_header {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Nes.label(),
-                )));
-            }
-            if self.fds_header {
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    Family::Fds.label(),
-                )));
+            let foreign = [
+                (self.extension == Some(Family::Atari7800)).then_some(Family::Atari7800),
+                self.has_lynx_header().then_some(Family::Lynx),
+                self.a7800.map(|_| Family::Atari7800),
+                (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600),
+                self.known_md_board.then_some(Family::MegaDrive),
+                self.ngp.map(|_| Family::NeoGeoPocket),
+                self.gb_header,
+                self.nes_header.then_some(Family::Nes),
+                self.fds_header.then_some(Family::Fds),
+            ];
+            if let Some(family) = foreign.into_iter().flatten().next() {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(family.label())));
             }
             if self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x))
                 || self.extension == Some(Family::S32x)
@@ -855,7 +828,7 @@ impl FamilyCandidates {
                 (_, _, Some(family)) if family == a8 => (family, FamilyProvenance::Declaration),
                 _ => return Ok(None),
             },
-            _ => return Ok(None),
+            FamilyChoice::Explicit(_) => return Ok(None),
         };
         let mut conflicts = [
             self.atari8_header,
