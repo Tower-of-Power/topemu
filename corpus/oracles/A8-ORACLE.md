@@ -50,7 +50,10 @@ Identify raw inputs by SHA-1. See the [media inventory](A8.md) for other images.
 | Patched NTSC OS-B dump, excluded | 10,240 | `f1f0741b1d34fb4350cf7cb8ab3b6ea11cdd8174` |
 
 The [preparation script](scripts/a8/prepare.py) verifies the three original
-images and builds a rompath in scratch. MAME 0.289 labels the two PAL OS-A
+images and builds a rompath in scratch. It stages the XL OS in both the
+`a800xl` parent and the `a130xe` set. MAME's installed `-listxml` identifies
+`a800xl` as the ROM parent of `a130xe` and lists that OS as a merged member.
+MAME 0.289 labels the two PAL OS-A
 halves as needing redumps even when their hashes match its ROM table
 (`1bd746ea798b723bfb18495a7facca113183d713` and
 `d88afae49b08e75943d0258cb580e5d34756414a`). The whole image matches the
@@ -123,7 +126,10 @@ enables only the tracer and drops Atari800's default `-Werror` so its
 `ULONG` macro redefinition warning does not stop the pinned build. Atari800
 has no display or sound-device frontend in this target. The MAME wrapper
 uses the null video and sound providers, SDL dummy backends, and an
-emulated-time cap of three seconds. `MAME_BIN` selects the executable.
+emulated-time cap of three seconds. On the pinned package, `-sound none`
+disables the host output and `-wavwrite` still records the emulated mixer.
+Both MAME runs produced repeatable, nonconstant mono PCM. Set `MAME_BIN`
+to the packaged executable.
 
 Raw debugger text includes firmware disassembly. Keep that text, staged
 firmware, generated media and captures in the private directory and delete
@@ -142,8 +148,12 @@ normalization.
   and `src/sio.c`. Research consulted the library, monitor and serial
   interfaces. The capture frontend uses these hooks and the guest probe is
   project-authored.
-- MAME `0.289 (mame0289-dirty)`, executable SHA-256
+- MAME from [Arch Linux's x86_64 package `mame 0.289-1`](https://archlinux.org/packages/extra/x86_64/mame/),
+  reporting `0.289 (mame0289-dirty)`, executable SHA-256
   `fcb54790e1837ed653020dc25a4e51d9ba7288d789cf556299d5d4d2cf2f3bc1`.
-  Firmware identities come from that executable's `-listxml`; media support
-  comes from `-listmedia`; the [pinned driver source](https://github.com/mamedev/mame/blob/83e7f7b5b91124bb5ce351468b944e8415277726/src/mame/atari/atari400.cpp#L2042-L2054)
+  The distribution's [tagged build recipe](https://gitlab.archlinux.org/archlinux/packaging/packages/mame/-/blob/0.289-1/PKGBUILD)
+  applies system-library and build-path edits plus its Lua 5.5 compatibility
+  patch to the upstream `mame0289` tag. The sample hashes qualify that
+  package. Firmware identities come from its `-listxml` and media support
+  comes from its `-listmedia`. The [pinned driver source](https://github.com/mamedev/mame/blob/83e7f7b5b91124bb5ce351468b944e8415277726/src/mame/atari/atari400.cpp#L2042-L2054)
   was used for comparison. [Debugger docs](https://docs.mamedev.org/debugger/).

@@ -49,6 +49,7 @@ _G.a8_frames = emu.add_machine_frame_notifier(function()
         local output = assert(io.open("frame.rgb", "wb"))
         output:write(("%dx%d\n"):format(width, height))
         for offset = 1, #pixels, 4 do
+            -- MAME returns native-endian packed color integers.
             local pixel = string.unpack("I4", pixels, offset)
             output:write(string.char((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255))
         end

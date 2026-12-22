@@ -10,4 +10,5 @@ case "$3" in
 esac
 timeout -k 2s 30s nice -n 15 "$1" -config "$2" "${profile[@]}" \
     -nobasic -nopatchall -no-autosave-config -sound -audio16 -dsprate 48000 "$4"
+test -s frame.u8 && test -s audio-1ch.s16le || exit 1
 python3 -B "$scripts/normalize.py" atari800

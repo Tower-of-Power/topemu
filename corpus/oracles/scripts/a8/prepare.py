@@ -31,6 +31,7 @@ def main():
     xe = Path("roms/a130xe")
     xe.mkdir()
     (xe / "co24947a.rom").write_bytes(basic)
+    (xe / "co61598b.rom").write_bytes(xl_rom)
 
     Path("atari800.cfg").write_text(
         f"Atari800 configuration file\nROM_OS_A_PAL={os_a}\n"

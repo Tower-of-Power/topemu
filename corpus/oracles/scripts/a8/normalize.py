@@ -35,12 +35,12 @@ def normalize_mame_sio():
 
 def normalize_mame_audio():
     with wave.open("tone.wav", "rb") as wav:
-        if wav.getsampwidth() != 2 or wav.getframerate() != 48000:
+        if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 48000):
             raise SystemExit(f"Unexpected MAME WAV format: {wav.getparams()}")
         pcm = wav.readframes(wav.getnframes())
-        if not pcm or not any(pcm):
-            raise SystemExit("Missing non-silent PCM")
-        Path(f"audio-{wav.getnchannels()}ch.s16le").write_bytes(pcm)
+        if not pcm or pcm == pcm[:2] * (len(pcm) // 2):
+            raise SystemExit("Missing varying PCM samples")
+        Path("audio-1ch.s16le").write_bytes(pcm)
 
 
 if __name__ == "__main__":
