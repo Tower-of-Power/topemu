@@ -221,6 +221,8 @@ pub trait Seat {
     fn turn(&mut self, bound: TurnBound, out: &mut dyn SeatSink) -> TurnOutcome;
     fn checkpoint(&mut self) -> Result<SeatImage, StateError>;
     fn restore(&mut self, image: &SeatImage) -> Result<(), StateError>;
+    /// Arm a stop again that a taken-back run used up (C6).
+    fn rearm(&mut self, stop: &StopReason);
     /// The link end with this connector name, which is opaque to the bench.
     /// `None` for a seat without it (§2.7).
     fn link_end(&mut self, name: ConnectorName) -> Option<&mut dyn LinkEnd>;
@@ -348,7 +350,8 @@ sees only the connector's pins or bytes.
   (`crates/top-core/src/gba/link.rs:212`, `:445`). Nothing that a speculative
   turn emitted (picture, sound, effects, save requests) may reach the host
   before the speculation is confirmed, and a taken-back turn leaves no trace
-  in any sink. `SeatSink::mark` and `take_back` serve this rule.
+  in any sink. `SeatSink::mark` and `take_back` serve this rule, and
+  `Seat::rearm` keeps a one-shot stop that only a taken-back run met.
 - C7. **Fitting or removing a cable is a bench event**, logged like input
   and applied at a bench cut. The first cable work supports power-on only.
   A family whose fused model already changes attachment while running

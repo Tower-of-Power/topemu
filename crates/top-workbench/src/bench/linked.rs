@@ -86,32 +86,34 @@ impl Progress {
     }
 }
 
-/// Hand a seat its arrivals of these ticks. `false` if it has lost a
-/// connector.
+/// Hand a seat its arrivals of these ticks, in order of time over all of its
+/// connectors. `false` if it has lost a connector.
 fn hand_over<S: Seat>(
     seat: &mut S,
     cables: &[Fitted],
     link: &Link,
     index: SeatIndex,
-    ticks: Range<u64>,
+    ticks: &Range<u64>,
     edge: impl Fn(u64) -> Time,
 ) -> bool {
+    let mut due = Vec::new();
     for &cable in &link.cables {
         let Fitted { ends, arrivals, .. } = &cables[cable];
         for arrival in arrivals.iter().filter(|other| ticks.contains(&other.at)) {
             match ends[usize::from(arrival.end)] {
-                CableEnd::Seat {
-                    seat: to,
-                    connector,
-                } if to == index => {
-                    let Some(end) = seat.link_end(connector) else {
-                        return false;
-                    };
-                    end.deliver(edge(arrival.at), arrival.value);
+                CableEnd::Seat { seat, connector } if seat == index => {
+                    due.push((arrival.at, cable, arrival.end, connector, arrival.value));
                 }
                 _ => {}
             }
         }
+    }
+    due.sort_unstable_by_key(|&(at, cable, end, ..)| (at, cable, end));
+    for (at, _, _, connector, value) in due {
+        let Some(end) = seat.link_end(connector) else {
+            return false;
+        };
+        end.deliver(edge(at), value);
     }
     true
 }
@@ -322,9 +324,8 @@ impl<S: Seat> Bench<S> {
         let target = link
             .cables
             .iter()
-            .map(|&cable| bound(self.cables[cable].cable.slice()))
+            .filter_map(|&cable| bound(self.cables[cable].cable.slice()))
             .min()
-            .flatten()
             .filter(|target| {
                 link.seats.iter().all(|&seat| {
                     let ticks = self.slots[usize::from(seat.0)].at.ticks();
@@ -464,11 +465,15 @@ impl<S: Seat> Bench<S> {
                     self.take_back(link, progress, which, from, start, host)?;
                 }
                 while progress.places[which].done < end && progress.places[which].given <= end {
-                    if self.run_seat(link, progress, which, end, host).is_err() {
+                    if let Err((halted, cause)) = self.run_seat(link, progress, which, end, host) {
                         // Another seat might have changed what led here, so
                         // only lockstep may report it.
                         for (which, start) in kept.iter().enumerate() {
                             self.take_back(link, progress, which, from, start, host)?;
+                        }
+                        if let (TurnEnd::Stopped(stop), Some(seat)) = (cause, self.seat_mut(halted))
+                        {
+                            seat.rearm(&stop);
                         }
                         return Ok(false);
                     }
@@ -553,6 +558,8 @@ impl<S: Seat> Bench<S> {
                         // Nobody listens there yet (C9).
                         Some(CableEnd::Outside { .. }) => {}
                         Some(CableEnd::Seat { seat, .. }) => {
+                            // `given` is never behind `done`: a seat would
+                            // miss a value it has been handed past.
                             let late = link
                                 .seats
                                 .iter()
@@ -603,7 +610,7 @@ impl<S: Seat> Bench<S> {
             edge: start.edge + (at - from),
         };
 
-        if !hand_over(seat, &self.cables, link, index, place.given..goal, edge) {
+        if !hand_over(seat, &self.cables, link, index, &(place.given..goal), edge) {
             return fail(SeatFault::Contract);
         }
         place.given = place.given.max(goal);
