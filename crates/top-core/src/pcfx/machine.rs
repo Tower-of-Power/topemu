@@ -949,46 +949,51 @@ impl PcfxMachine {
                         debug::retired(run, retirement, self.cpu.registers()[3], at);
                     }
                 }
-                Event::Exception(exception) => {
-                    if exception.kind == ExceptionKind::Reset {
-                        self.clock.reset = false;
-                        self.clock.receipt = None;
-                        self.clock.locked = false;
-                        self.bus.reset(at);
-                        if X::OBSERVED
-                            && let Some(obs) =
-                                run.exec.observer().filter(|obs| obs.wants_pcfx_events())
-                        {
-                            events::emit(obs, at, self.bus.event_beam(at), PcfxEventKind::Reset);
-                        }
-                        self.interrupts(run, at, 8);
-                    }
-                    self.clock.handler = exception.handler;
-                    if X::OBSERVED {
-                        debug::exception(run, exception, at);
-                        if matches!(
-                            exception.kind,
-                            ExceptionKind::Interrupt | ExceptionKind::Nmi
-                        ) && let Some(obs) =
-                            run.exec.observer().filter(|obs| obs.wants_pcfx_events())
-                        {
-                            events::emit(
-                                obs,
-                                at,
-                                self.bus.event_beam(at),
-                                PcfxEventKind::IrqAccepted {
-                                    code: exception.code,
-                                    pc: exception.return_pc,
-                                },
-                            );
-                        }
-                    }
-                }
+                Event::Exception(exception) => self.cpu_exception(run, at, exception),
                 Event::StringProgress => {
                     if X::OBSERVED {
                         debug::progress(run, at);
                     }
                 }
+            }
+        }
+    }
+
+    fn cpu_exception<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        exception: top_v810::Exception,
+    ) {
+        if exception.kind == ExceptionKind::Reset {
+            self.clock.reset = false;
+            self.clock.receipt = None;
+            self.clock.locked = false;
+            self.bus.reset(at);
+            if X::OBSERVED
+                && let Some(obs) = run.exec.observer().filter(|obs| obs.wants_pcfx_events())
+            {
+                events::emit(obs, at, self.bus.event_beam(at), PcfxEventKind::Reset);
+            }
+            self.interrupts(run, at, 8);
+        }
+        self.clock.handler = exception.handler;
+        if X::OBSERVED {
+            debug::exception(run, exception, at);
+            if matches!(
+                exception.kind,
+                ExceptionKind::Interrupt | ExceptionKind::Nmi
+            ) && let Some(obs) = run.exec.observer().filter(|obs| obs.wants_pcfx_events())
+            {
+                events::emit(
+                    obs,
+                    at,
+                    self.bus.event_beam(at),
+                    PcfxEventKind::IrqAccepted {
+                        code: exception.code,
+                        pc: exception.return_pc,
+                    },
+                );
             }
         }
     }
