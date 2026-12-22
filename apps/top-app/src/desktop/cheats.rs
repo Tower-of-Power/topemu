@@ -55,7 +55,7 @@ fn cheat_system(family: Family) -> Option<System> {
 fn kind_label(system: Option<System>, kind: Kind) -> &'static str {
     match kind {
         Kind::GameGenie => "Game Genie",
-        Kind::Par if system == Some(System::GameBoyAdvance) => "GameShark / Action Replay",
+        Kind::Par if system == Some(System::GameBoyAdvance) => "GameShark / CodeBreaker (auto)",
         Kind::Par => "Pro Action Replay",
         Kind::Ram => "RAM code",
         Kind::Rom => "ROM patch",
@@ -219,7 +219,7 @@ impl State {
     /// cannot apply ROM patches.
     fn entry_error(&self, kind_key: &str, codes: &[&str]) -> Option<String> {
         let system = self.system?;
-        let Some(kind) = Kind::from_key(kind_key) else {
+        let Some(kind) = Kind::from_index_key(system, kind_key) else {
             return Some(format!("Unknown code type '{kind_key}'."));
         };
         if codes.is_empty() {
@@ -280,7 +280,9 @@ impl State {
             .iter()
             .zip(&self.index_enabled)
             .map(|(cheat, on)| {
-                let kind = Kind::from_key(&cheat.kind);
+                let kind = self
+                    .system
+                    .and_then(|system| Kind::from_index_key(system, &cheat.kind));
                 let codes: Vec<&str> = cheat.codes.iter().map(String::as_str).collect();
                 Entry {
                     name: cheat.name.clone(),
@@ -326,7 +328,10 @@ impl State {
             .iter()
             .zip(&self.index_enabled)
             .filter(|(_, on)| **on)
-            .filter_map(|(cheat, _)| Some((Kind::from_key(&cheat.kind)?, cheat.codes.join("\n"))));
+            .filter_map(|(cheat, _)| {
+                let kind = Kind::from_index_key(System::GameBoyAdvance, &cheat.kind)?;
+                Some((kind, cheat.codes.join("\n")))
+            });
         let user = self
             .user
             .iter()
@@ -594,6 +599,23 @@ mod tests {
         assert!(entries[1].error.as_ref().unwrap().starts_with("Line 2:"));
         // The second entry is refused whole, so only three patches remain.
         assert_eq!(state.gba_program().operations().len(), 3);
+    }
+
+    #[test]
+    fn a_gba_auto_index_entry_installs() {
+        let state = State {
+            system: Some(System::GameBoyAdvance),
+            index: vec![GameCheat {
+                name: "Synthetic".into(),
+                kind: "auto".into(),
+                // A plain 12-digit byte write, detected as CodeBreaker.
+                codes: vec!["32000000 0001".into()],
+            }],
+            index_enabled: vec![true],
+            ..State::default()
+        };
+        assert_eq!(state.entries()[0].error, None);
+        assert_eq!(state.gba_program().operations().len(), 1);
     }
 
     #[test]

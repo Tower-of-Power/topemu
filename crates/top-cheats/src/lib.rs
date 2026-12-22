@@ -406,6 +406,17 @@ impl Kind {
             _ => gba::DeviceFormat::from_key(key).map(Self::Device),
         }
     }
+
+    /// Parse the kind of a games-index entry for `system`. A Game Boy Advance
+    /// entry may also say `auto`, which detects the device format as `par` does.
+    #[must_use]
+    pub fn from_index_key(system: System, key: &str) -> Option<Self> {
+        if system == System::GameBoyAdvance && key == "auto" {
+            Some(Self::Par)
+        } else {
+            Self::from_key(key)
+        }
+    }
 }
 
 /// One decoded patch.
@@ -1645,12 +1656,9 @@ pub fn admit_gba_index_entry(
     if entry.codes.is_empty() {
         return Err(AdmitError::NoCodes);
     }
-    let kind = match entry.kind {
-        "auto" => Kind::Par,
-        key => match Kind::from_key(key) {
-            Some(Kind::GameGenie) | None => return Err(AdmitError::UnknownKind),
-            Some(kind) => kind,
-        },
+    let kind = match Kind::from_index_key(System::GameBoyAdvance, entry.kind) {
+        Some(Kind::GameGenie) | None => return Err(AdmitError::UnknownKind),
+        Some(kind) => kind,
     };
     gba::decode_list(kind, &entry.codes.join("\n")).map_err(AdmitError::GbaList)
 }
