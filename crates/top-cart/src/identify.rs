@@ -1790,7 +1790,7 @@ mod tests {
 
     #[test]
     fn pce_name_is_recognised_without_taking_other_systems_files() {
-        use super::{FamilyChoice, FamilyError, FileName, Foreign, HEAD, identify_family};
+        use super::{FamilyChoice, FamilyError, FileName, HEAD, identify_family};
         let resolve = |extension, image: &[u8], choice| {
             let name = FileName {
                 base: None,
