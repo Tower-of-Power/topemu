@@ -189,7 +189,7 @@ impl Raster {
     }
 
     /// First scheduled raster edge at or after `now`.
-    pub(super) fn next_event(&self, now: u64) -> u64 {
+    pub(super) fn next_event_from(&self, now: u64) -> u64 {
         [
             self.h_edge,
             self.byr_at,
@@ -201,6 +201,42 @@ impl Raster {
         .into_iter()
         .filter(|&at| at >= now)
         .fold(NEVER, u64::min)
+    }
+
+    pub(super) const fn synced(&self) -> bool {
+        self.synced
+    }
+
+    /// Earliest pending raster event, `NEVER` if none.
+    pub(super) fn next_event(&self) -> u64 {
+        self.h_edge
+            .min(self.byr_at)
+            .min(self.bxr_at)
+            .min(self.irq_at)
+            .min(self.render_at)
+            .min(self.rcr_at)
+    }
+
+    /// Earliest event that can raise an interrupt or schedule one that does.
+    pub(super) fn next_interrupt(&self) -> u64 {
+        self.h_edge.min(self.irq_at).min(self.rcr_at)
+    }
+
+    pub(super) const fn picture_started(&self) -> bool {
+        self.h_phase == HDW && self.picture
+    }
+
+    pub(super) fn follow_to(&mut self, first: RasterTick, offset: u16) {
+        self.now = first.master + u64::from(offset);
+        self.h = first.h + offset;
+        self.line = first.line;
+        self.divider = first.divider;
+    }
+
+    pub(super) fn follow(&mut self, edges: u16, divider: u8) {
+        self.now += u64::from(edges);
+        self.h += edges;
+        self.divider = divider;
     }
 
     pub(super) const fn relative(&self) -> u16 {
@@ -599,7 +635,7 @@ impl Vdc {
 
     pub(super) fn dot(&mut self) -> Pixel {
         let r = &mut self.s.raster;
-        if r.h_phase != HDW || !r.picture {
+        if !r.picture_started() {
             return Pixel::BORDER;
         }
         let x = r.x;

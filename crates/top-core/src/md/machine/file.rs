@@ -749,7 +749,7 @@ impl System<Md> {
             let epoch = file::image_epoch(input)?;
             if epoch != pbc::BEHAVIOUR_EPOCH
                 && epoch != pbc::PROFILE_EPOCH
-                && epoch != pbc::PRIOR_EPOCH
+                && !pbc::PRIOR_EPOCHS.contains(&epoch)
             {
                 return Err(Error::Identity("MD/PBC behaviour epoch"));
             }

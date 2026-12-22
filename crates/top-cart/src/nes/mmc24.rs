@@ -50,6 +50,7 @@ pub enum Mmc24Variant {
 }
 
 impl Mmc24Variant {
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
     pub(super) const fn from_mapper(mapper: u16) -> Option<Self> {
         match mapper {
             9 => Some(Self::Mmc2),

@@ -60,8 +60,8 @@ impl Vdc {
             let event = self
                 .s
                 .raster
-                .next_event(now)
-                .min(self.s.render.next_event(now));
+                .next_event_from(now)
+                .min(self.s.render.next_event_from(now));
             // Dots with no memory service only shift pixels out.
             if !self.s.transfer.busy() && !self.s.transfer.dma() {
                 let stop = event.min(end);
