@@ -288,7 +288,7 @@ fn rows(text: &str) -> impl Iterator<Item = (usize, &str)> {
 
 fn parse_labels(
     text: &str,
-    parse: impl Fn(&str, &str) -> Option<PceCodeAddress>,
+    parse: impl Fn(&str, &str) -> Result<Option<PceCodeAddress>, &'static str>,
 ) -> Result<Labels, String> {
     let mut labels = Vec::new();
     let mut global = "";
@@ -305,8 +305,11 @@ fn parse_labels(
         ) {
             continue;
         }
-        let address =
-            parse(first, second).ok_or_else(|| format!("invalid address at line {line}"))?;
+        let Some(address) =
+            parse(first, second).map_err(|error| format!("{error} at line {line}"))?
+        else {
+            continue;
+        };
         if labels.len() == MAX_SYMBOLS {
             return Err("too many PC Engine symbols".into());
         }
@@ -329,34 +332,43 @@ fn banked(bank: u8, address: u16) -> PceCodeAddress {
     PceCodeAddress::Physical(PceBankAddress::new(bank, address & 0x1fff).expect("13-bit offset"))
 }
 
-fn map_label(tag: &str, address: &str) -> Option<PceCodeAddress> {
-    if !tag.eq_ignore_ascii_case("huc6280") {
-        return None;
-    }
-    let (bank, address) = address.split_once(':')?;
-    Some(banked(u8::try_from(hex16(bank)?).ok()?, hex16(address)?))
-}
-
-fn pceas_label(bank: &str, address: &str, rom_len: u32) -> Option<PceCodeAddress> {
-    let address = hex16(address)?;
-    if bank == "-" {
-        return Some(PceCodeAddress::Logical(address));
-    }
-    if let Some((overlay, bank)) = bank.split_once(':') {
-        let overlay = u32::from(hex16(overlay)?);
-        let bank = u32::from(hex16(bank)?);
-        if !(1..=4).contains(&overlay) || !(0x40..=0x7f).contains(&bank) {
+fn map_label(tag: &str, address: &str) -> Result<Option<PceCodeAddress>, &'static str> {
+    let parse = || {
+        if !tag.eq_ignore_ascii_case("huc6280") {
             return None;
         }
-        return Some(PceCodeAddress::Rom(
-            (bank + overlay * 0x40) * PAGE + u32::from(address & 0x1fff),
-        ));
+        let (bank, address) = address.split_once(':')?;
+        Some(banked(u8::try_from(hex16(bank)?).ok()?, hex16(address)?))
+    };
+    parse().map(Some).ok_or("invalid HuC6280 map entry")
+}
+
+fn pceas_label(
+    bank: &str,
+    address: &str,
+    rom_len: u32,
+) -> Result<Option<PceCodeAddress>, &'static str> {
+    let value = parse_pce_hex(address).ok_or("invalid PCEAS address")?;
+    let Ok(address) = u16::try_from(value) else {
+        return Ok(None);
+    };
+    if bank == "-" || bank.eq_ignore_ascii_case("f0") {
+        return Ok(Some(PceCodeAddress::Logical(address)));
     }
-    Some(pceas_bank(
-        u8::try_from(hex16(bank)?).ok()?,
-        address,
-        rom_len,
-    ))
+    if let Some((overlay, bank)) = bank.split_once(':') {
+        let overlay = u32::from(hex16(overlay).ok_or("invalid PCEAS overlay")?);
+        let bank = u32::from(hex16(bank).ok_or("invalid PCEAS bank")?);
+        if !(1..=4).contains(&overlay) || !(0x40..=0x7f).contains(&bank) {
+            return Err("invalid PCEAS bank or overlay");
+        }
+        return Ok(Some(PceCodeAddress::Rom(
+            (bank + overlay * 0x40) * PAGE + u32::from(address & 0x1fff),
+        )));
+    }
+    let bank = hex16(bank)
+        .and_then(|bank| u8::try_from(bank).ok())
+        .ok_or("invalid PCEAS bank")?;
+    Ok(Some(pceas_bank(bank, address, rom_len)))
 }
 
 fn pceas_bank(bank: u8, address: u16, rom_len: u32) -> PceCodeAddress {
@@ -582,8 +594,7 @@ mod tests {
     #[test]
     fn imports_precedence_and_banked_cc65_lines() {
         let map = "huc6280 01:4000 entry\n";
-        let sym =
-            "Bank Addr Label\n---- ---- -----\n00 E004 reset\n00 E005 .idle\n- 2200 mailbox\n";
+        let sym = "Bank Addr Label\n---- ---- -----\n00 E004 reset\n00 E005 .idle\n- 2200 mailbox\nF0 10000 wide\nF0 0012 legacy\n";
         let wla = "[labels]\n00:4004 wla_entry\n";
         let (symbols, diagnostics) = PceSymbols::import(
             vec![
@@ -604,6 +615,8 @@ mod tests {
             Some(PceCodeAddress::Logical(0x2200))
         );
         assert_eq!(symbols.named("wla_entry"), Some(PceCodeAddress::Rom(4)));
+        assert_eq!(symbols.named("legacy"), Some(PceCodeAddress::Logical(0x12)));
+        assert_eq!(symbols.named("wide"), None);
         let table = symbols.source();
         let pc = |offset| PceCodeAddress::Rom(offset).pc();
         assert_eq!(table.line_for(pc(0)), Some(("main.c", 3)));
