@@ -85,9 +85,9 @@ impl Channel {
 
 /// Decode channel `index` (0..=3) from the written registers.
 #[must_use]
-pub fn channel(audf: [u8; 4], audc: [u8; 4], audctl: u8, index: usize) -> Channel {
+pub fn channel(reload: [u8; 4], control: [u8; 4], audctl: u8, index: usize) -> Channel {
     let index = index & 3;
-    let control = audc[index];
+    let control = control[index];
     let gated = control & 0x80 == 0;
     let distortion = match (control & 0x20 != 0, control & 0x40 != 0) {
         (true, _) if gated => Distortion::GatedTone,
@@ -107,7 +107,7 @@ pub fn channel(audf: [u8; 4], audc: [u8; 4], audctl: u8, index: usize) -> Channe
     let (clock, period) = match (linked, low) {
         (true, true) => (if fast { DividerClock::Input } else { slow }, None),
         (true, false) => {
-            let pair_value = u32::from(audf[index - 1]) | u32::from(audf[index]) << 8;
+            let pair_value = u32::from(reload[index - 1]) | u32::from(reload[index]) << 8;
             let period = if fast {
                 pair_value + 7
             } else {
@@ -115,8 +115,8 @@ pub fn channel(audf: [u8; 4], audc: [u8; 4], audctl: u8, index: usize) -> Channe
             };
             (DividerClock::Linked, Some(period))
         }
-        (false, true) if fast => (DividerClock::Input, Some(u32::from(audf[index]) + 4)),
-        (false, _) => (slow, Some((u32::from(audf[index]) + 1) * divisor)),
+        (false, true) if fast => (DividerClock::Input, Some(u32::from(reload[index]) + 4)),
+        (false, _) => (slow, Some((u32::from(reload[index]) + 1) * divisor)),
     };
     Channel {
         distortion,
@@ -160,11 +160,20 @@ mod tests {
     fn unlinked_periods_follow_the_selected_clock() {
         let audf = [0x3F, 0, 0x10, 0xFF];
         let slow = channel(audf, [0xA8; 4], 0, 0);
-        assert_eq!((slow.clock, slow.period), (DividerClock::Div28, Some(64 * 28)));
+        assert_eq!(
+            (slow.clock, slow.period),
+            (DividerClock::Div28, Some(64 * 28))
+        );
         let wide = channel(audf, [0xA8; 4], 1, 3);
-        assert_eq!((wide.clock, wide.period), (DividerClock::Div114, Some(256 * 114)));
+        assert_eq!(
+            (wide.clock, wide.period),
+            (DividerClock::Div114, Some(256 * 114))
+        );
         let fast = channel(audf, [0xA8; 4], 0x40, 0);
-        assert_eq!((fast.clock, fast.period), (DividerClock::Input, Some(0x3F + 4)));
+        assert_eq!(
+            (fast.clock, fast.period),
+            (DividerClock::Input, Some(0x3F + 4))
+        );
         assert_eq!(slow.pitch_millihz(1_789_772), Some(499_377));
     }
 
@@ -175,7 +184,10 @@ mod tests {
         assert!(low.low_of_pair);
         assert_eq!(low.period, None);
         let high = channel(audf, [0xA0; 4], 0x50, 1);
-        assert_eq!((high.clock, high.period), (DividerClock::Linked, Some(0x140 + 7)));
+        assert_eq!(
+            (high.clock, high.period),
+            (DividerClock::Linked, Some(0x140 + 7))
+        );
         let slow = channel(audf, [0xA0; 4], 0x10, 1);
         assert_eq!(slow.period, Some(0x141 * 28));
     }

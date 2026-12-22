@@ -90,21 +90,21 @@ impl Render {
             open = self.grid();
             &open
         };
-        let (x, y) = if self.options.raw {
+        let (columns, lines) = if self.options.raw {
             (0..WIDTH, 0..HEIGHT)
         } else {
             (WINDOW_X, WINDOW_Y)
         };
-        let mut pixels = Vec::with_capacity(x.len() * y.len());
-        for line in y.clone() {
-            pixels.extend(x.clone().map(|column| {
-                let [r, g, b] = paint(grid[line * WIDTH + column], self.options.visible);
-                u32::from_be_bytes([0, r, g, b])
+        let mut pixels = Vec::with_capacity(columns.len() * lines.len());
+        for line in lines.clone() {
+            pixels.extend(columns.clone().map(|column| {
+                let [red, green, blue] = paint(grid[line * WIDTH + column], self.options.visible);
+                u32::from_be_bytes([0, red, green, blue])
             }));
         }
         Some(GtiaRenderFrame {
-            width: u32::try_from(x.len()).unwrap_or_default(),
-            height: u32::try_from(y.len()).unwrap_or_default(),
+            width: u32::try_from(columns.len()).unwrap_or_default(),
+            height: u32::try_from(lines.len()).unwrap_or_default(),
             pixels,
         })
     }

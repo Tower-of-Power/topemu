@@ -139,9 +139,7 @@ impl Signals {
     #[must_use]
     pub fn winner(self, visible: [bool; Layer::COUNT]) -> Option<Layer> {
         let shown = |first: usize, mask: u8| {
-            (0..4).fold(0, |out, n| {
-                out | (u8::from(visible[first + n]) << n) & mask
-            })
+            (0..4).fold(0, |out, n| out | (u8::from(visible[first + n]) << n) & mask)
         };
         let players = shown(Layer::Player0 as usize, self.players);
         let missiles = shown(Layer::Missile0 as usize, self.missiles);

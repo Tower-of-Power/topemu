@@ -34,11 +34,10 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    GbApuView, GbEventsView, GbMapperDebug, GuestFaultsView, LspcView, LynxEventsView,
-    MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, SnesEventsView, SourceId,
-    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
-    Ym2610VgmCapture,
-    GtiaRenderFrame, GtiaRenderOptions, GtiaView, PokeyView,
+    GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
+    GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
+    NeoSystemDebug, PokeyView, Probe, SnesEventsView, SourceId, TraceLogView, TranscriptView,
+    VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,7 +3,7 @@
 
 use egui::{Color32, ColorImage, Grid, ScrollArea, Sense, TextureHandle, TextureOptions, Ui, vec2};
 use top_host_api::{
-    GTIA_LAYERS, GTIA_RENDER_BLANK, GTIA_RENDER_COLOURS, GTIA_RENDER_CONFLICT, GtiaRenderFrame,
+    GTIA_RENDER_BLANK, GTIA_RENDER_COLOURS, GTIA_RENDER_CONFLICT, GtiaRenderFrame,
     GtiaRenderOptions, GtiaView, WorkspaceCommand as Action,
 };
 use top_i18n::t;
@@ -102,9 +102,7 @@ impl Page {
             .id_salt("gtia-render")
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.add(
-                    egui::Image::new((texture.id(), shape)).alt_text(t!("shell-gtia-render")),
-                );
+                ui.add(egui::Image::new((texture.id(), shape)).alt_text(t!("shell-gtia-render")));
             });
     }
 }
@@ -130,10 +128,14 @@ fn layer_name(index: usize) -> String {
 
 fn layers(ui: &mut Ui, options: &mut GtiaRenderOptions) {
     ui.horizontal_wrapped(|ui| {
-        for index in 0..GTIA_LAYERS {
-            let [r, g, b] = GTIA_RENDER_COLOURS[index];
+        for (index, (visible, [r, g, b])) in options
+            .visible
+            .iter_mut()
+            .zip(GTIA_RENDER_COLOURS)
+            .enumerate()
+        {
             swatch(ui, Color32::from_rgb(r, g, b));
-            ui.checkbox(&mut options.visible[index], layer_name(index));
+            ui.checkbox(visible, layer_name(index));
         }
     });
     ui.horizontal_wrapped(|ui| {

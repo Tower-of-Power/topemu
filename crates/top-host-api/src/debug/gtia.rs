@@ -26,9 +26,9 @@ pub struct GtiaView {
     pub prior: u8,
     pub vdelay: u8,
     pub gractl: u8,
-    /// Rows are M0..M3; bit n is PFn.
+    /// Rows are M0..M3; bit n is `PFn`.
     pub missile_playfield: [u8; 4],
-    /// Rows are P0..P3; bit n is PFn.
+    /// Rows are P0..P3; bit n is `PFn`.
     pub player_playfield: [u8; 4],
     /// Rows are M0..M3; bit n is player n.
     pub missile_player: [u8; 4],

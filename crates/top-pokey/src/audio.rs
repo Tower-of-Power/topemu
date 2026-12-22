@@ -219,9 +219,8 @@ impl Audio {
 /// it to hear a subset of the channels without touching the chip.
 #[must_use]
 pub fn mix_level(stems: [u8; 4]) -> i16 {
-    let counts: [usize; 4] = core::array::from_fn(|bit| {
-        stems.iter().filter(|&&code| code & (1 << bit) != 0).count()
-    });
+    let counts: [usize; 4] =
+        core::array::from_fn(|bit| stems.iter().filter(|&&code| code & (1 << bit) != 0).count());
     let [n0, n1, n2, n3] = counts;
     DAC[n2 + 2 * n3][n1 * 5 + n0]
 }
