@@ -1797,12 +1797,12 @@ pub trait Probe {
         0xff
     }
 
-    /// Whether the probe accepts native access expressions and hit policies.
     /// Interrupt-entry selectors offered by this CPU.
     fn interrupt_breaks(&self, _master: SourceId) -> &'static [(&'static str, RuleTrigger)] {
         &[]
     }
 
+    /// Whether the probe accepts native access expressions and hit policies.
     fn supports_conditional_access(&self, _master: SourceId) -> bool {
         false
     }

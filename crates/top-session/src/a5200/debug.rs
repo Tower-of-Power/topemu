@@ -410,6 +410,10 @@ impl Probe for A5200Session {
         self.native_field()
     }
 
+    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<top_host_api::LastWriter, DebugError> {
         Err(DebugError::Unsupported)
     }
