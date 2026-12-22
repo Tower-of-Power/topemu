@@ -2429,7 +2429,11 @@ impl Probe for DebugSession {
         let master = match unit {
             StepUnit::Instruction { master } => Some(slot(master)?),
             StepUnit::Field => None,
-            StepUnit::Line | StepUnit::Beam(_) | StepUnit::Source { .. } => {
+            StepUnit::Line
+            | StepUnit::Beam(_)
+            | StepUnit::Source { .. }
+            | StepUnit::MariaZone
+            | StepUnit::MariaDli => {
                 return Err(DebugError::Unsupported);
             }
             _ if self.is_pbc() => return Err(DebugError::Unsupported),

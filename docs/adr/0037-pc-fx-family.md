@@ -201,9 +201,9 @@ A stage runs only when due. VDC-A precedes VDC-B wherever both are due.
 | 9. Finish | Arm deadlines; emit probes in stage order. |
 
 Revision 2, introduced by the KING/CD board composition, keeps the stage
-order above. Timed debugger writes and disc changes are admitted as host
-events and applied at stage 8 ahead of CPU effects. IRQ lines are resampled
-after those writes. A media-provider fault stops at the exclusive edge
+order above. Timed debugger writes apply at stage 8 ahead of CPU effects.
+IRQ lines are resampled after those writes. Disc changes take effect at
+admission and cancel pending target reads. A media-provider fault stops at the exclusive edge
 before it can publish audio, video or bus effects.
 
 The board evaluates both video readers and the SoundBox word before the

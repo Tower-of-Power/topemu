@@ -250,10 +250,10 @@ impl System<Pcfx> {
         if time.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        if let PcfxHostEvent::Disc(Some(disc)) = input {
-            if usize::from(disc) >= self.machine.sys.bus.drive.discs.len() {
-                return Err(SubmitError::Invalid);
-            }
+        if let PcfxHostEvent::Disc(Some(disc)) = input
+            && usize::from(disc) >= self.machine.sys.bus.drive.discs.len()
+        {
+            return Err(SubmitError::Invalid);
         }
         let state = &mut self.machine.sys.clock;
         let ordinal = state.host_ordinal;

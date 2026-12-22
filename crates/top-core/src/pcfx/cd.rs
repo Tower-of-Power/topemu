@@ -26,8 +26,12 @@ impl Drive {
         }
     }
 
+    pub fn selection_changes(&self, disc: Option<u8>) -> bool {
+        self.mounted != disc || self.chip.state().tray_open() != disc.is_none()
+    }
+
     pub fn select(&mut self, disc: Option<u8>) -> bool {
-        if self.mounted != disc || self.chip.state().tray_open() != disc.is_none() {
+        if self.selection_changes(disc) {
             self.mounted = disc;
             self.chip.media_changed(disc.is_none());
             return true;

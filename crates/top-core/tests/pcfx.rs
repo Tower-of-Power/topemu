@@ -585,3 +585,38 @@ fn cpu_king_read_wait_keeps_one_receipt_and_steps_the_pointer_once() {
         core.load(&mut slot).unwrap();
     }
 }
+
+#[test]
+fn eject_recovers_at_the_faulting_sector_edge() {
+    use top_core::{CdMedia, CdTrack};
+
+    // The TOC is present but its sector provider is unavailable.
+    let disc = CdMedia::try_new(
+        Box::new([CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        }]),
+        151,
+    )
+    .unwrap();
+    let bios = PcfxBios::synthetic(fixture::mailbox_image().into_boxed_slice()).unwrap();
+    let mut core = System::pcfx_power_on_with_discs(
+        PcfxProfile::console(&bios, false),
+        bios,
+        NonZeroU64::MIN,
+        Box::new([disc]),
+    )
+    .unwrap();
+    let cmd = scsi_command(&mut core, 1, &[8, 0, 0, 0, 1, 0]);
+    let sector = cmd + u64::from(top_huc6272::scsi::SECTOR_CLOCKS);
+    let at = Time::pcfx(sector * Q);
+    assert!(matches!(
+        core.run_pcfx_with_output(&mut Play, Time::pcfx(at.edge + 1), &mut ()),
+        RunOutcome::MediaFault { cut, fault } if cut == at && fault.frame == 150
+    ));
+    assert_eq!(core.cut(), at);
+    core.submit_pcfx(at, PcfxHostEvent::Disc(None)).unwrap();
+    run_clock(&mut core, sector);
+    assert_eq!(core.pcfx_drive().0, None);
+}

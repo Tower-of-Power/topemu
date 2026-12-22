@@ -371,8 +371,23 @@ impl PcfxMachine {
             if at >= run.stop_at {
                 return Ok(());
             }
-            // The drive's only fallible work is a media read. Run it before
-            // publishing this tick, holding its effects until stage 5.
+            // A tray change cancels pending target work at admission, even
+            // when the previous attempt at this edge reported a media fault.
+            let tray_change = self
+                .clock
+                .host
+                .iter()
+                .map_while(|event| *event)
+                .take_while(|event| event.at == at)
+                .any(|event| {
+                    matches!(event.decode(), super::PcfxHostEvent::Disc(disc)
+                    if self.bus.drive.selection_changes(disc))
+                });
+            if tray_change {
+                self.admit(at);
+            }
+            // Read media before publishing this edge. Bus and PCM effects
+            // are visible only when the drive stage runs.
             let drive = if at == self.clock.king_at {
                 Some(
                     self.bus
@@ -383,7 +398,9 @@ impl PcfxMachine {
             } else {
                 None
             };
-            self.admit(at);
+            if !tray_change {
+                self.admit(at);
+            }
             self.devices(run, at, drive, sink);
             self.interrupts(run, at, 7);
             if self.clock.host[0].is_some_and(|event| event.at == at) {
@@ -509,10 +526,10 @@ impl PcfxMachine {
                     debug::dma(run, at, event);
                 }
             });
-        if let Some(event) = bus.king.service_scsi_dma(&mut target) {
-            if X::OBSERVED {
-                debug::dma(run, at, event);
-            }
+        if let Some(event) = bus.king.service_scsi_dma(&mut target)
+            && X::OBSERVED
+        {
+            debug::dma(run, at, event);
         }
     }
 
@@ -543,10 +560,7 @@ impl PcfxMachine {
             .filter(|e| e.at == at)
         {
             let event = event.decode();
-            if matches!(
-                event,
-                super::PcfxHostEvent::Write { .. } | super::PcfxHostEvent::Disc(_)
-            ) {
+            if matches!(event, super::PcfxHostEvent::Write { .. }) {
                 index += 1;
                 continue;
             }
@@ -576,9 +590,12 @@ impl PcfxMachine {
                 } => {
                     self.bus.kport.ports[usize::from(port)].mouse(u16::from(buttons), dx, dy);
                 }
-                super::PcfxHostEvent::Write { .. } | super::PcfxHostEvent::Disc(_) => {
-                    unreachable!()
+                super::PcfxHostEvent::Disc(disc) => {
+                    if self.bus.drive.select(disc) {
+                        self.bus.sound.set_line([0; 2]);
+                    }
                 }
+                super::PcfxHostEvent::Write { .. } => unreachable!(),
             }
         }
     }
@@ -592,12 +609,6 @@ impl PcfxMachine {
         use super::PcfxHostEvent;
         while let Some(mut event) = self.clock.host[0].filter(|event| event.at == at) {
             match event.decode() {
-                PcfxHostEvent::Disc(disc) => {
-                    if self.bus.drive.select(disc) {
-                        self.bus.settle_scsi();
-                        self.bus.sound.set_line([0; 2]);
-                    }
-                }
                 PcfxHostEvent::Write {
                     space,
                     address,
