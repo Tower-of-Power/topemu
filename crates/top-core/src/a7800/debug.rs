@@ -89,7 +89,10 @@ impl top_bus::a7800::A7800Probe for EventInspection<'_> {
                     bus.cart.read(super::BusMaster::Sally, address)
                 }
             }
-            A7800Device::Expansion => bus.hsc.as_ref()?.read(address),
+            A7800Device::Expansion => match &bus.xm {
+                Some(xm) => xm.read(bus.hsc.as_ref()?, address, super::BusMaster::Sally),
+                None => bus.hsc.as_ref()?.read(address),
+            },
             A7800Device::Tia | A7800Device::Riot => None,
         }
     }

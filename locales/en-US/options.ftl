@@ -876,7 +876,7 @@ option-a7800-port-1-none = Nothing
 
 # Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
 option-a7800-port-2 = Right jack
-    .help = What is plugged into this jack.
+    .help = What is plugged into this jack. A SaveKey or AtariVox chosen for a game that started without one applies at the next start.
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-auto = From the game
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
@@ -958,15 +958,17 @@ option-a7800-sound-pokey-0800 = POKEY at $0800
 # Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
 option-a7800-sound-pokey-4000 = POKEY at $4000
 
-# Context: Atari 7800 General tab, the High Score Cartridge, a product name: an add-on that keeps games' scores. Room: ~24 characters.
-option-a7800-hsc = High Score Cartridge
-    .help = Plug the High Score Cartridge under the game, so that games that support it keep their scores. From the game follows its header or the cartridge database. It needs the cartridge's ROM.
-# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+# Context: Atari 7800 General tab, the expansion under the game cartridge. Room: ~24 characters.
+option-a7800-hsc = Cartridge expansion
+    .help = Choose the expansion plugged in under the game. From the game follows its header or the cartridge database.
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
 option-a7800-hsc-auto = From the game
-# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
-option-a7800-hsc-on = On
-# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
+option-a7800-hsc-on = High Score Cartridge
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
 option-a7800-hsc-off = Off
+# Context: Choice of the Atari 7800 cartridge expansion option. XM is a product name. Room: ~28 characters.
+option-a7800-hsc-xm = XM
 
 # Context: Atari 7800 Video tab, the color table. Room: ~24 characters.
 option-a7800-palette = Palette
@@ -977,6 +979,15 @@ option-a7800-palette-auto = Console standard
 option-a7800-palette-ntsc = NTSC
 # Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
 option-a7800-palette-pal = PAL
+# Context: Atari 7800 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a7800-artifact = Artifact colors
+    .help = Adds the extra colors some games relied on with an old TV. NTSC consoles only.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-off = Off
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-normal = On
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a7800-artifact-reversed = On, colors swapped
 
 ## PC-FX settings and Controls tab.
 

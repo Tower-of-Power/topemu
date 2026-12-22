@@ -11,8 +11,8 @@
 //!
 //!
 //! The console switches follow the machine: Reset, Select and Pause are held
-//! while the left jack's pad or a console command asks for them (a SNES2Atari
-//! adapter there keeps its own Start and Select), and the difficulty
+//! while either jack's pad or a console command asks for them (a SNES2Atari
+//! adapter keeps its own Start, Select and X), and the difficulty
 //! switches flip from the level the machine reports, so a loaded state or a
 //! rewind never leaves the desktop out of step.
 //!
@@ -161,10 +161,13 @@ impl Input {
         };
         let observed = self.a7800.observed;
         if let Some(Observed { console: seen, .. }) = observed {
-            // Only the left jack's pad works the console, and not through a
-            // SNES2Atari adapter, whose Start and Select belong to the game.
-            let works_console = devices[0] != Some(A7800_SNES2ATARI);
-            let held = |button: Button| works_console && masks[0] & (1 << button as u8) != 0;
+            // Either jack's pad works the console, except through a SNES2Atari
+            // adapter, whose Start, Select and X belong to the game.
+            let held = |button: Button| {
+                devices.iter().zip(masks).any(|(&device, mask)| {
+                    device != Some(A7800_SNES2ATARI) && mask & (1 << button as u8) != 0
+                })
+            };
             let [flip_left, flip_right] = std::mem::take(&mut self.a7800.flips);
             let taps = self.a7800.taps;
             let want = ConsoleState {
@@ -379,6 +382,44 @@ fn gun_sample(aim: Option<GunInput>, picture_top: u16, fire: bool) -> GunInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::{Binding, Control, ControlChange, InputProvider, Layout, Port};
+
+    /// Holds one key down.
+    struct Held(u16);
+
+    impl InputProvider for Held {
+        fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
+            change(ControlChange {
+                control: Control::Key(self.0),
+                pressed: true,
+            });
+        }
+    }
+
+    #[test]
+    fn either_pad_works_the_console_but_an_adapter_keeps_its_start() {
+        let paused = |right: u32| {
+            let key = 0x13;
+            let bindings = vec![Binding::new(Control::Key(key), Port::Two, Button::Start)];
+            let mut input = Input::for_layout(Held(key), bindings, Layout::Atari7800);
+            input.observe_a7800(Some(Observed::default()));
+            let mut pressed = false;
+            input
+                .latch(
+                    1,
+                    Time::a7800(1),
+                    [Some(A7800_PROLINE), Some(right)],
+                    |event| {
+                        pressed |= event.kind == HostEventKind::AtariPause { pressed: true };
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            pressed
+        };
+        assert!(paused(A7800_PROLINE));
+        assert!(!paused(A7800_SNES2ATARI));
+    }
 
     #[test]
     fn gun_aim_moves_to_the_native_line_and_keeps_only_the_trigger() {
