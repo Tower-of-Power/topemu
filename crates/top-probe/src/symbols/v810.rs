@@ -36,7 +36,7 @@ use super::{
     SourceLines, compressed_dwarf_section, discarded_dwarf_address, dwarf_symbols, message,
 };
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     format,
     string::{String, ToString},
     vec::Vec,
@@ -312,8 +312,8 @@ impl V810Symbols {
     fn insert(&mut self, address: u32, name: &str, origin: &str) {
         self.labels.entry(address).or_insert_with(|| name.into());
         let addresses = self.names.entry(name.into()).or_default();
-        if !addresses.contains_key(&address) {
-            addresses.insert(address, origin.into());
+        if let Entry::Vacant(entry) = addresses.entry(address) {
+            entry.insert(origin.into());
             self.count += 1;
         }
     }
@@ -322,14 +322,13 @@ impl V810Symbols {
 /// Whether the first line that is not blank or a comment carries the map tag.
 fn is_text_map(text: &str) -> bool {
     text.lines()
-        .filter_map(|line| {
+        .find_map(|line| {
             line.split('#')
                 .next()
                 .unwrap_or("")
                 .split_whitespace()
                 .next()
         })
-        .next()
         .is_none_or(|tag| tag == "v810")
 }
 
