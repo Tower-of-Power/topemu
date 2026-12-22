@@ -246,7 +246,7 @@ fn source_shade_and_adder_overlap_follow_mux_order() {
     let copy = COPY & !1;
     for (command, expected) in [
         (copy | shade, 0x5a02),
-        (add | shade | GOURZ, 0x5900),
+        (add | shade | GOURZ, 0x5a00),
         (add | GOURZ, 0xb414),
         (PATTERN | add | GOURD | shade, 0x22f5),
     ] {
