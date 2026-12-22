@@ -1,3 +1,10 @@
+---
+system: md
+component: "PSG debug clock selection and volume override"
+question: "Which VDP/ASIC revisions expose the alternate PSG clock and what is their override gain and switching phase?"
+impact: medium
+impact_note: "measure clock-switch transients and selected DAC amplitude"
+---
 # U-0133 — PSG debug clock selection and volume override
 
 - System: `md`

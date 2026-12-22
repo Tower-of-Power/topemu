@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Cx4 board latches, reset and IRQ acknowledgement"
+question: "Does the dual-ROM board switch mask-ROM selects, and what are the reset and IRQ acknowledgement edges?"
+impact: medium
+impact_note: "affects X2 bank reads and IRQ delivery."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3034 — Cx4 board latches, reset and IRQ acknowledgement
 

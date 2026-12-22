@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "LC89513 extended registers"
+question: "Which LC89513 extended registers hold CDIF0/1 and speed, and how do CTRL2, AR wrap and reset differ?"
+impact: medium
+impact_note: register walks and soft reset
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0720 — decoder indexed controls and reset
 

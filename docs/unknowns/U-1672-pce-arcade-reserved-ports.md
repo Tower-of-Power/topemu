@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Arcade Card"
+question: "Do Pro and Duo differ in control D2, unused port reads, version-low bytes, shift/rotate readback and manual offset addition?"
+impact: medium
+impact_note: "register probes and address sequences."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1672: Arcade Card reserved bits and ALU readback
 
 ## Question

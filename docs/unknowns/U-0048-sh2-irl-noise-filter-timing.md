@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 interrupts (IRL)"
+question: "What is the SH-2 IRL input noise-filter timing: how long must a level persist to be sampled?"
+impact: low
+impact_note: "sub-instruction interrupt edges only"
+---
 # U-0048 — IRL noise-filter timing
 
 - System: `32x`

@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD reset scope and watchdog threshold"
+question: "Which state survives power, watchdog, reset pin and firmware restart, and what is the fitted watchdog threshold and reset-pulse duration?"
+impact: medium
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0706 — Neo Geo CD reset scope and watchdog threshold
 

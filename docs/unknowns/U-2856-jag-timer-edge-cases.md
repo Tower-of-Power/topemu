@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Jerry: timers"
+question: "Is a timer with N = M = 0 stopped, does writing one register restart both stages, and what do the readback registers show mid-period?"
+impact: low
+impact_note: programs use nonzero values
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2856 — Timer zero values, restart and readback phase
 

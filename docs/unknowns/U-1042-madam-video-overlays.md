@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CLIO overlays"
+question: "What drives the bypass PRNG, and how do overlay, key and absent inputs affect the emitted color?"
+impact: medium
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1042 — Bypass PRNG and SlipStream/key behavior
 
 - **Question** — What drives the bypass PRNG, and how do overlay, key and absent inputs affect the emitted color?

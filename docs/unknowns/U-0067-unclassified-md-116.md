@@ -1,3 +1,10 @@
+---
+system: md
+component: "Unclassified (known-bugs MD-116)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Freeze in the BlastEm libretro bu..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0067 — Undiagnosed divergence: Decap Attack [MD-116]
 
 - System: `md`

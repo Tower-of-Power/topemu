@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Reserved decode and background control"
+question: "How do reserved addresses and undocumented background control modes behave?"
+impact: medium
+impact_note: background output and probes
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1345 · Reserved decode and background control
 

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X reset domains"
+question: "What each reset event clears or retains, per interface ASIC"
+impact: medium
+impact_note: "hot-restart paths"
+---
 # U-0205 — 32X reset domains: what each reset clears or retains
 
 - System: `32x`

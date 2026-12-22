@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Family BASIC Data Recorder (`HVC-008`)"
+question: "What are the exact analog HPF/LPF corners and comparator hysteresis through `HVC-007`, and does `OUT2 = 0` mute `$4016` D1 playback while keeping `OUT0` record live?"
+impact: medium
+impact_note: "real `.wav` tape import fidelity and keyboard/tape isolation"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1177 — Family BASIC Data Recorder (`HVC-008`) analog filter thresholds and `OUT2` gating
 

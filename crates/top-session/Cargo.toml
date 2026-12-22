@@ -20,6 +20,7 @@ sha2 = { version = "0.10", default-features = false }
 top-probe = { path = "../top-probe" }
 top-cheats = { path = "../top-cheats" }
 top-core = { path = "../top-core", features = ["identify"] }
+top-enhance = { path = "../top-enhance" }
 top-host-api = { path = "../top-host-api" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }

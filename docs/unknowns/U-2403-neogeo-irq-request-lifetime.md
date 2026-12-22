@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Interrupt request lifetime and the power-on level-3 request"
+question: "Does the 68000's interrupt acknowledge cycle clear any request, is the power-on level-3 request raised again on a soft or watchdog reset, can a request be set while..."
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2403 — Interrupt request lifetime and the power-on level-3 request
 

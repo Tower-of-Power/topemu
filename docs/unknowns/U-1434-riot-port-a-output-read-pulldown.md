@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "RIOT port A"
+question: "Does an output-configured port A bit with latch 1 read back 0 when the peripheral holds the pin low (wired-AND), or always read the latch?"
+impact: medium
+impact_note: "keypad/SaveKey-class peripherals that contest output lines"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1434 — Port A output-bit readback against a peripheral holding the pin low
 

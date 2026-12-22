@@ -100,6 +100,13 @@ impl<'a> LibretroMemoryRegions<'a> {
     pub fn read(&self, address: u32, out: &mut [u8]) -> u32 {
         self.raw.read(address, out)
     }
+
+    /// Iterates the resolved `rc_libretro` region blocks in flattened
+    /// `RetroAchievements` address order. Each item is `(size, Option<&[u8]>)`,
+    /// where `None` denotes an unmapped / null-filler gap of `size` bytes.
+    pub fn blocks(&self) -> impl Iterator<Item = (usize, Option<&[u8]>)> + '_ {
+        (0..self.raw.block_count()).filter_map(|index| self.raw.block(index))
+    }
 }
 
 /// One `(setting, value_pattern)` entry from `rcheevos`'s disallowed-settings

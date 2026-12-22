@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Reserved PSG gain setting"
+question: "What digital PSG gain does SOUNDCNT_H[1:0] = 3 select on AGB hardware?"
+impact: unrated
+filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+---
 # U-2650 — Reserved PSG gain setting
 
 **Question.** What digital PSG gain does SOUNDCNT_H[1:0] = 3 select on AGB hardware?

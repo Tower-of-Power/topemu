@@ -1,3 +1,11 @@
+---
+system: a5200 / a7800
+component: "POKEY serial mode handoff"
+question: "How do shifter, clock and two-tone phases interact across mode changes?"
+impact: medium
+impact_note: "serial pin and IRQ timing"
+filed_from: "POKEY chip implementation (#673)"
+---
 # U-1840 — POKEY serial clock and shifter handoff
 
 **Question** — What happens to an in-flight serial edge when the clock source

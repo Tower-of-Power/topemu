@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CPU and DMA bus"
+question: "Which cycles of an instruction can the CGB general-purpose and H-blank DMA hold, how does OAM DMA change what the CPU reads and writes outside HRAM, and how do these..."
+impact: medium
+impact_note: "Games run code from HRAM during OAM DMA; HDMA timing affects tile streaming; a wrong hold shifts every..."
+filed_from: "[SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2008 — CPU-side DMA conflicts and holds
 

@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING Rainbow transfer"
+question: "When are REQR, prefetch, block stop, and register relatch visible on the K-R bus?"
+impact: medium
+impact_note: "Short blocks, split-screen playback and transfers crossing field boundaries can reveal stale stream bytes."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1731 — KING Rainbow transfer
 
 **Question**

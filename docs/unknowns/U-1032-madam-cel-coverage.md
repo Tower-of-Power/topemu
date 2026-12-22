@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CEL raster"
+question: "How does hardware round edges and order writes when projected source samples share pixels?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1032 — CEL corner precision, clipping and write ties
 
 - **Question** — How does hardware round edges and order writes when projected source samples share pixels?

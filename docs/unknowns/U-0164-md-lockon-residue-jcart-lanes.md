@@ -1,3 +1,10 @@
+---
+system: md
+component: "Lock-on and J-Cart"
+question: "What drives an empty lock-on slot, which byte lane sets J-Cart TH, and what maps do Game Genie and Action Replay use?"
+impact: medium
+impact_note: "Sonic 3 saves, extra pads, cheat carts"
+---
 # U-0164 — Lock-on residue, J-Cart lanes, Game Genie and Action Replay
 
 - System: `md`

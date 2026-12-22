@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP (die-model results)"
+question: "Do consoles reproduce the 2026-11-30 Nuked-MD simulation results the spec now relies on?"
+impact: medium
+impact_note: "claims 34–46 of crates/top-vdp/src/lib.rs rest on the die model"
+filed_from: "VDP implementation questions (VDP-Q, prior discussion and reference 164) on 2026-11-30"
+---
 # U-0303 — Console confirmation of the VDP-Q die-model results
 
 - System: `md`

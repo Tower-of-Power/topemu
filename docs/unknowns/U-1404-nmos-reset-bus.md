@@ -1,3 +1,10 @@
+---
+system: a2600, nes
+component: "NMOS reset bus"
+question: "Which pre-entry RES reads reach external devices?"
+impact: medium
+impact_note: may affect bank selection before the vector fetch
+---
 # U-1404 — NMOS bus visibility before reset entry
 
 **Question** — Which reads during asserted RES and the delay from release

@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND modem idle"
+question: "Which reset and configuration responses are needed beyond the translated HACK-0022 bits?"
+impact: high
+impact_note: offline boot and dial timeout
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3064 — Which disconnected Rockwell responses let SNES firmware boot?
 

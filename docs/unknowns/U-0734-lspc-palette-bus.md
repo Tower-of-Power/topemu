@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "CD palette byte lanes and output arbitration"
+question: "Which lanes commit on a CD palette byte write, and at which pixel does a palette read, write, or bank switch affect output on GRC or GRZ?"
+impact: medium
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0734 — CD palette byte lanes and output arbitration
 

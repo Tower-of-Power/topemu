@@ -1,3 +1,9 @@
+---
+system: sg1000 / sc3000
+component: "SG cartridge and RAM enables"
+question: "Which chip enables win on overlapping cartridge and board RAM or ROM?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0523 · Which chip enables win on overlapping cartridge and board RAM or ROM?
 

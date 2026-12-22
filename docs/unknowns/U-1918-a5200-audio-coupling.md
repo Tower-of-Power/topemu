@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "Board audio coupling and capture calibration"
+question: "Measure the POKEY-pin to TV-audio transfer function and align the reference PCM."
+impact: low
+impact_note: "bass response and gain."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1918 — Atari 5200 board audio coupling and capture calibration
 

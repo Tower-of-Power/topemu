@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Banked fix layer"
+question: "What bank does the cartridge chip hold before the first switch of a field, when does it latch the VRAM words at $7500-$75DF relative to the fix fetch of a line, how..."
+impact: medium
+impact_note: "cartridges with more than 128 KiB of S data (Garou, Metal Slug 3 and 4, the later King of Fighters titles and similar)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2466 — Banked fix layer
 

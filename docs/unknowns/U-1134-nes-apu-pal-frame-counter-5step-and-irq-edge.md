@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Frame counter timing"
+question: "Is the PAL RP2A07 5-step wrap 41,565/41,566 or 41,571/41,572 CPU cycles, does NTSC `/IRQ` assert at cycle 29,828 or 29,829, and what gates the `$4017` lockout window?"
+impact: medium
+impact_note: "PAL 5-step drift and single-cycle frame-IRQ timing tests"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1134 — PAL RP2A07 5-step frame counter period, NTSC cycle-29828 `/IRQ` edge, and `$4017` tick lockout
 

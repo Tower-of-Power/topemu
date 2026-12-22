@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SA-1 variable-length bit decoder"
+question: "Does `$2258 = $80` shift 16 or 0 bits, which memory regions can `VDA` fetch from, and what reload cycles or ROM contention occur on VBD reads?"
+impact: low
+impact_note: "*Jumpin' Derby* and homebrew bitstream decoders"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3006 — VBD $2258 = $80 shift width, VBR bus reach, and reload cycle penalties
 

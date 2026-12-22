@@ -1,3 +1,11 @@
+---
+system: gb
+component: "TAMA5/TAMA6 MCU"
+question: "What is the exact program of the undumped 2 KiB `TAMA6` (`TMP47C243M`) MCU ROM: mode `$2` subcommands, `$0A` ready timing, `TC8521AM` page rules, and buzzer behaviour?"
+impact: medium
+impact_note: "*Tamagotchi Osutchi to Mesutchi* depends on TAMA6 HLE for saving and RTC progression."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2061 — Bandai TAMA5/TAMA6 undumped 2 KiB MCU ROM, command set and `TC8521AM` timing
 

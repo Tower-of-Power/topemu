@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Volume envelope"
+question: "What exact volume counter and lock transitions occur on every live NRx2 \"zombie mode\" write on DMG, MGB, CGB-0..E and AGB, and which pre-CGB cases are non-deterministic?"
+impact: medium
+impact_note: "commercial and homebrew drivers using zombie mode for pop-free volume updates"
+filed_from: "[Game Boy APU spec and M-GB × M-GBA cross-plan contract](../../crates/top-gb-apu/src/lib.rs) (issues #759 and #462) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2032 — Volume envelope "zombie mode" mutations across silicon revisions
 

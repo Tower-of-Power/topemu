@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "CD audio gain and response"
+question: "What is the RCA transfer per source from DAC or SSG level to volts, including SSG DC removal, low-pass response, analog headroom and per-revision gain?"
+impact: medium
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0750 — Neo Geo CD board gain and analogue response
 
 - **Question** — What is the RCA transfer per source from DAC or SSG level to volts, including SSG DC removal, low-pass response, analog headroom and per-revision gain?

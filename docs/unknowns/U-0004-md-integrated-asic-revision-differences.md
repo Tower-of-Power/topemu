@@ -1,3 +1,10 @@
+---
+system: md
+component: "MD ASIC revisions"
+question: "What are the observable behavioural differences (shadow/highlight, PAL behaviour, timing) between FC1004, FF1004, the Toshiba T9N13BF/TC6158AF part..."
+impact: high
+impact_note: homebrew must run on every board revision
+---
 # U-0004 — Behavioural differences between integrated MD ASICs
 
 - System: `md`

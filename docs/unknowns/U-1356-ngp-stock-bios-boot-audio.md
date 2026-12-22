@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Stock BIOS boot audio"
+question: "What do the stock BIOS images sound like from a virgin profile and where is the start-up jingle?"
+impact: medium
+impact_note: pinned digests prove stability, not correctness
+---
 # U-1356 — Stock BIOS boot audio
 
 - System: `ngp`

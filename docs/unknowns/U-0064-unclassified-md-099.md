@@ -1,3 +1,10 @@
+---
+system: md
+component: "Unclassified (known-bugs MD-099)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Character selection screen corrup..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0064 — Undiagnosed divergence: Dragon Ball: Final Bout (unlicensed) [MD-099]
 
 - System: `md`

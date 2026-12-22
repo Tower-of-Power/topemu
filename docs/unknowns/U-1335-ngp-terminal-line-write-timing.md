@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Terminal line"
+question: "Which mode can change the raster terminal line, when does the write take effect and what happens below line 152?"
+impact: medium
+impact_note: refresh and raster edges
+---
 # U-1335 — Terminal line
 
 ## Question

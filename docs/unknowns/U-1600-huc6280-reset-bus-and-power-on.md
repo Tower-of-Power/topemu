@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "What bus cycles are visible around /RESET, and which unspecified registers retain a value after a warm reset?"
+impact: low
+impact_note: "reset traces and cold-start diagnostics."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1600 — HuC6280 reset bus and power on
 
 ## Question

@@ -1,3 +1,10 @@
+---
+system: pce
+component: "VDC DMA overlap and interruption"
+question: "Does an overlong VRAM DMA resume next blank, and exactly how do SATB arbitration, mid-transfer writes and boundary-dot pauses work?"
+impact: high
+impact_note: "large copies and SATB coherency."
+---
 # U-1629 — VDC DMA overlap and interruption
 
 ## Question

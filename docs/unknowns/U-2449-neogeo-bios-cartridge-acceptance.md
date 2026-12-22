@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "BIOS cartridge acceptance"
+question: "Which header bytes and checks make the MVS and AES BIOS call the cartridge entry points, given that the synthetic cartridge with a `NEO-GEO` tag and entry jumps is never started?"
+impact: low
+impact_note: "settled for the fixture: the BIOS compares a 122-byte vendor block at the `$182` pointer; the harness fills it at run time and it stays out of the repository"
+filed_from: "oracle qualification ([`neogeo_oracle.rs`](../../crates/top-content/tests/neogeo_oracle.rs), issue #831) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2449 — What the BIOS requires of a cartridge header before it starts the game
 

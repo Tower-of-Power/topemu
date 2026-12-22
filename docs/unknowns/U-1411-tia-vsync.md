@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA frame boundary"
+question: "How short a VSYNC pulse locks a receiver at each horizontal phase?"
+impact: high
+impact_note: a misplaced frame cut changes when input is sampled and audio is split
+---
 # U-1411 — TIA frame boundary
 
 **Question** — How short a VSYNC pulse locks a receiver at each horizontal phase?

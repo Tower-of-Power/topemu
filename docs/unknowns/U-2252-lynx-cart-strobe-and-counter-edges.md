@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Cartridge shifter / counter"
+question: "Does `SYSCTL1.0 = 1` hold the ripple counter cleared regardless of `IODAT.1`, and does `IODIR.1` gate shift-register serial input?"
+impact: low
+impact_note: "edge-case loaders; Gearlynx holds counter at 0 while strobe high, latches `IODAT.1` unconditionally"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2252 — Strobe-high counter hold and `IODIR` bit-1 gating of shift-register data
 

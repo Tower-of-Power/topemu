@@ -1,3 +1,10 @@
+---
+system: gba
+component: "DMA3 capture and DRQ"
+question: "When exactly does video capture arm across frames, and what clocks and limits apply to pin-driven DRQ?"
+impact: medium
+impact_note: "Capture accessories and cartridges with external requests depend on the allowed window."
+---
 # U-2620 — DMA3 capture and DRQ
 
 **Question.** When exactly does video capture arm across frames, and what clocks and limits

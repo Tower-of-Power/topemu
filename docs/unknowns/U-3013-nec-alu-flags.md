@@ -1,3 +1,10 @@
+---
+system: snes
+component: "NEC carry input and auxiliary flag edge cases"
+question: "Which carry/borrow and S1/OV1 values survive boundary arithmetic and logical operations on silicon?"
+impact: medium
+impact_note: "Flag-controlled branches and SGN can expose differences even when the 16-bit arithmetic result agrees."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3013 — NEC carry input and auxiliary flag edge cases
 

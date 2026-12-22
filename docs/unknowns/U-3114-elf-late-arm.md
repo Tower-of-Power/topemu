@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF late Arm and queue limits"
+question: "What does the 6507 read when the Arm is too slow to supply the next byte, and which run-ahead, back-pressure and coalescing constants are observable?"
+impact: medium
+impact_note: "what the 6507 sees when the Arm is late."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3114 — ELF late Arm and queue limits
 

@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Fader"
+question: "How do $180F target selection, restart, recovery and attenuation curves vary between original and integrated CD boards?"
+impact: medium
+impact_note: "fade and cutscene transitions."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1667: Fader source routing and attenuation curve
 
 ## Question

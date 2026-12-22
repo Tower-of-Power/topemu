@@ -1,3 +1,9 @@
+---
+system: md / pbc
+component: "PBC bus waits and regional timing"
+question: "Does the host stretch Z80 cartridge, WRAM or VDP cycles? What happens on overlapping VDP requests, and does a PAL PBC follow the nominal H32 frame schedule? These affect polling loops and raster effects."
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0503 — PBC bus waits and regional timing
 

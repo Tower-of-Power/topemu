@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "LPC2103 MAM"
+question: "Is the MAM line 16 bytes (128 bits) with a hit decided per line, as Gopher2600 does, or does the line behave like the 128-byte mask Stella applies?"
+impact: high
+impact_note: "hit rates decide the wait states of every ARM instruction fetched from flash."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1470 — MAM line size and hit rule
 

@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Next-line latches and micro-DMA"
+question: "Where are the next-line latches relative to CPU and micro-DMA writes?"
+impact: high
+impact_note: line placement of raster effects
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1336 · Next-line latches and micro-DMA
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "Unclassified (known-bugs MD-098)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Video freezes after holding input..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0063 — Undiagnosed divergence: Judge Dredd [MD-098]
 
 - System: `md`

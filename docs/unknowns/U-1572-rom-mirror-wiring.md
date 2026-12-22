@@ -1,3 +1,10 @@
+---
+system: snes
+component: "LoROM select and irregular mirrors"
+question: "How do less common LoROM board revisions qualify lower ROM selects, and how do unusual multi-chip extents fold?"
+impact: medium
+impact_note: "An electrically unselected window differs from a ROM mirror even when reads coincide on an ordinary cartridge."
+---
 # U-1572 — LoROM select and irregular mirrors
 
 ## Question

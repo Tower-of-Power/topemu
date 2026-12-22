@@ -1,3 +1,11 @@
+---
+system: gb
+component: "MBC7 accelerometer & EEPROM"
+question: "On MBC7 boards, does ROM bank `$00` map bank `0` or `1`, what do `$Ax8x` bits `5..2` read, how does `HALT` within 1.2 ms affect latch, and should `.sav` be LE16 or BE16?"
+impact: medium
+impact_note: "Affects *Kirby Tilt 'n' Tumble*, *Korokoro Kirby*, and *Command Master* save portability."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2057 — MBC7 ROM bank 0, `$Ax8x` unused bits, 1.2 ms `PHI` noise and `.sav` word endianness
 

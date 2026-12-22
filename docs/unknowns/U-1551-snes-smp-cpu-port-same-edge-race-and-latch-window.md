@@ -1,3 +1,11 @@
+---
+system: snes
+component: "S-SMP I/O ports"
+question: "What is the exact silicon latching window and bus arbitration when an S-CPU port write ($2140–$2143) or $F1 clear lands on the same edge as an S-SMP read ($F4–$F7)?"
+impact: high
+impact_note: "gates tight boot handshakes (Kishin Douji Zenki, Kawasaki Superbike)."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1551 — S-CPU ($2140–$2143) to S-SMP ($00F4–$00F7) same-edge race and latch window
 

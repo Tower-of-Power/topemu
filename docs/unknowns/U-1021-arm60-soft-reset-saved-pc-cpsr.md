@@ -1,3 +1,10 @@
+---
+system: 3do
+component: "ARM60 soft reset"
+question: "What exact `R14_svc` PC offset and `SPSR_svc` value does ARM60 latch across MADAM's 4-`MCLK` `CPURES#` pulse during CLIO soft/DIPIR reset?"
+impact: medium
+impact_note: "Portfolio DIPIR return context"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1021 — ARM60 R14_svc and SPSR_svc state across CLIO soft and DIPIR reset
 

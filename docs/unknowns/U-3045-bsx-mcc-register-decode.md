@@ -1,3 +1,10 @@
+---
+system: snes
+component: "BS-X MCC register decode and interrupt latches"
+question: "Which offsets mirror each MCC register, what bits does a read drive, what commits pending writes, and what do $00, $01 and $0F do at reset and on access?"
+impact: medium
+impact_note: "Register probes, unusual mapper writes and ready interrupts can observe different results when the active map or bus latch changes."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3045 — BS-X MCC register decode and interrupt latches
 

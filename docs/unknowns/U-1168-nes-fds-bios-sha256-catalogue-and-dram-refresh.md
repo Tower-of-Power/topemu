@@ -1,3 +1,11 @@
+---
+system: nes
+component: "FDS BIOS SHA-256 & DRAM refresh"
+question: "What are owner-verified SHA-256 digests for `RP2C33-01` and `RP2C33A-02`, and does any title hit early `M5M4416P` DRAM-refresh watchdog differences?"
+impact: low
+impact_note: "uniform SHA-256 `Slot::FdsBios` catalogue and early-board refresh fidelity"
+filed_from: "Famicom Disk System research (#853)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1168 — FDS BIOS SHA-256 catalogue (`RP2C33-01` / `RP2C33A-02`) and early `RP2C33` DRAM-refresh differences
 

@@ -1,3 +1,11 @@
+---
+system: pico
+component: "Keyboard Pico"
+question: "How does the Storyware connector map to the nibble register, and which regional sets shipped?"
+impact: low
+impact_note: "Pico typing software"
+filed_from: "MD keyboard survey on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0596 — Keyboard Pico connector and cartridge interface
 

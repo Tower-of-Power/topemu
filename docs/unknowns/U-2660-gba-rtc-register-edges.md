@@ -1,3 +1,10 @@
+---
+system: gba
+component: "S-3511A RTC register and serial edges"
+question: "What are the exact hour flags, data writes, reset, NVRAM-loss and minute IRQ behavior on each RTC batch?"
+impact: unrated
+filed_from: "S-GBA-CART (#471)"
+---
 # U-2660 — GBA S-3511A RTC register and serial edges
 
 **Question.** What are the exact hour flags, data writes, reset, NVRAM-loss and minute IRQ behavior on each RTC batch?

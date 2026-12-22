@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "NTSC palette"
+question: "Which hue start, hue step, saturation and luminance levels does a factory-adjusted 5200 produce?"
+impact: low
+impact_note: "presentation only; video codes are unaffected"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1928 — Measured NTSC colour calibration of a 5200
 

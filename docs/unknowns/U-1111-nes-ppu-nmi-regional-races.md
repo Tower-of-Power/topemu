@@ -1,3 +1,11 @@
+---
+system: nes
+component: "PAL and Dendy VBlank/NMI sampling"
+question: "For RP2C07 and UA6538, which CPU/PPU phases around VBlank dots 0–2 suppress the VBlank flag or prevent the CPU from capturing the /NMI pulse, including $2000 toggles near pre-render?"
+impact: high
+impact_note: "a different phase window changes whether a poll sees VBlank or the CPU sees an interrupt"
+filed_from: "NES PPU research (#499)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1111 — PAL and Dendy VBlank/NMI sampling
 

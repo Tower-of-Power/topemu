@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "SALLY slow-clock transitions"
+question: "Which PHI2 half-periods stretch when entering or leaving a run of slow accesses?"
+impact: medium
+impact_note: "The phase of an I/O access affects beam-relative timing."
+filed_from: "[Atari 7800 SALLY clock specification](../../crates/top-6502/src/lib.rs) (issue #569)"
+---
 # U-1800 — 7800 slow-clock transitions
 
 **Question** — At fast-to-slow and slow-to-fast transitions, which PHI2 half-periods stretch on production NTSC and PAL boards?

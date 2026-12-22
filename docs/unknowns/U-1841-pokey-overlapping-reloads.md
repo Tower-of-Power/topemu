@@ -1,3 +1,11 @@
+---
+system: a5200 / a7800
+component: "POKEY overlapping reloads"
+question: "Which stages win coincident STIMER and two-tone reloads or successive fast-pot changes?"
+impact: medium
+impact_note: "closely timed IRQ and pot reads"
+filed_from: "POKEY chip implementation (#673)"
+---
 # U-1841 — POKEY coincident reload and mode-change stages
 
 **Question** — Which reload wins if STIMER and two-tone resync mature at

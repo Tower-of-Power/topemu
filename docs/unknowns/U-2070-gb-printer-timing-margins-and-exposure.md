@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Game Boy Printer (`MGB-007`)"
+question: "What are the physical `MGB-007` print duration formula, margin-unit pixel scale and thermal exposure reflectance curve across `$00..$7F`?"
+impact: low
+impact_note: "Printer busy polling timeouts and presentation-layer thermal rendering"
+filed_from: "[Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2070 — Game Boy Printer physical print duration, margin feed scale and thermal exposure curve
 

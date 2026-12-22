@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Satellaview alternate pack types and wiring"
+question: "Which alternate flash or RAM pack profiles existed, which are retail, and how do bus width and identification distinguish them from Type 1 flash and fixed ROM?"
+impact: medium
+impact_note: "A misclassified read-only or volatile expansion changes identification and persistence behavior and can prevent a compatible slotted game recognizing it."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3052 — Satellaview alternate pack types and wiring
 
