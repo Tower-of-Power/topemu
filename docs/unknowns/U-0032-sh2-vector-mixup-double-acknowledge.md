@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X interrupt encoder"
+question: "What mechanism causes the documented external/on-chip interrupt-vector mis-recognition and Bulletin #27's double acknowledge of the same interrupt:..."
+impact: high
+impact_note: "every 32X interrupt handler is written around it"
+---
 # U-0032 — Mechanism of external/on-chip vector mix-up and double acknowledge
 
 - System: `32x`

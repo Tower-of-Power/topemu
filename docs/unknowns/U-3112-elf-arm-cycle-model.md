@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF Arm cycle costs"
+question: "What are the real Arm cycle costs of an instruction on the STM32F407 including flash wait states, the prefetch accelerator and bus contention, and what does a vcsLib call cost the program beyond its own instructions?"
+impact: medium
+impact_note: "when queued bytes are due."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3112 — ELF Arm cycle costs
 

@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Inactive-channel clocks"
+question: "Do all pre-CGB revisions keep CH1/CH2 frequency clocks running after length/sweep expiry and fetch the wave bus after pulsing CH3, and what drives AGB's CH3 length-expiry latch at countdown 9?"
+impact: low
+impact_note: "phase continuity after length expiry on DMG and CH3 residual buffer on AGB"
+filed_from: "[Game Boy APU spec and M-GB × M-GBA cross-plan contract](../../crates/top-gb-apu/src/lib.rs) (issues #759 and #462) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2037 — DMG inactive-channel clocking and AGB CH3 length-expiry sample latch
 

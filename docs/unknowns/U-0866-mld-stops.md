@@ -1,3 +1,11 @@
+---
+system: mld
+component: "Stop precedence"
+question: "Which picture and field remain visible, and which comparator survives a simultaneous stop?"
+impact: high
+impact_note: a missed stop can skip an input window
+filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0866 — Mega LD Stop precedence
 

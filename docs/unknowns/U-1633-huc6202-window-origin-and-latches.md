@@ -1,3 +1,10 @@
+---
+system: pce
+component: "VPC window origin and latches"
+question: "What is the physical origin of the window compare, the minimum width, and when do width writes update a window already in progress?"
+impact: medium
+impact_note: "SuperGrafx window boundaries."
+---
 # U-1633 — VPC window origin and latches
 
 ## Question

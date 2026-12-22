@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Packed double-density boot sectors in ATR"
+question: "Which byte windows identify an ATR whose three boot sectors are stored back to back?"
+impact: low
+impact_note: "a few badly built 256-byte ATR images"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3340 — Packed double-density boot sectors in ATR
 

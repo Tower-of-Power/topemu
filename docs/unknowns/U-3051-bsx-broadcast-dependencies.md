@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Satellaview per-edition broadcast dependencies"
+question: "For each stock edition and event, which missing data are required for code progress, which provide contemporaneous cues or audio, and which were preserved in the pack?"
+impact: high
+impact_note: "The launcher needs to distinguish an offline-startable image from a complete original session and diagnose missing data without promising playability."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3051 — Satellaview per-edition broadcast dependencies
 

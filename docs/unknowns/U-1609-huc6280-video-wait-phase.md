@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "What is the exact master-clock phase and duration of VDC/VCE WAIT, including block transfers and VRAM contention?"
+impact: high
+impact_note: "VDC/VCE streaming and IRQ phase."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1609 — HuC6280 video wait phase
 
 ## Question

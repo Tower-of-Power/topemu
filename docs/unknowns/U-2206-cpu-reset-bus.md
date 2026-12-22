@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "CPU reset"
+question: "What bus cycles precede the reset-vector reads in Mikey, and what CPU state is stable across power-on and reset with the retail boot ROM?"
+impact: low
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2206 — Reset phase and pre-vector bus cycles
 

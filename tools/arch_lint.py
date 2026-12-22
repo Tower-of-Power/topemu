@@ -88,6 +88,11 @@ Hack-registry rule:
     docs/hacks/HACK-NNNN-*.md file, and every such file (except
     TEMPLATE.md) is registered. An empty registry passes.
 
+Unknowns-ledger rule (docs/unknowns/README.md, tools/unknowns_index.py):
+  * Every docs/unknowns/U-NNNN-*.md file has a valid metadata header and a
+    unique number inside a range of docs/unknowns/RANGES.md whose systems
+    include its own. The generated INDEX.md is not checked.
+
 Rules whose target code does not exist yet pass vacuously: a rule scans
 only the crates and files that are present. tools/tests/ holds fixture
 tests (failing and passing trees) for every rule.
@@ -107,6 +112,9 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import unknowns_index  # noqa: E402  (sibling tool, not a package)
 
 # --------------------------------------------------------------------------
 # Data-driven rule tables. Extend these when a crate is created; do not
@@ -2236,6 +2244,7 @@ def main() -> int:
     check_upc_assignments(root, errors)
     check_inspect_mux(root, errors)
     check_hacks(root, errors)
+    unknowns_index.check(root, errors)
 
     if errors:
         print("arch-lint: FAIL")
@@ -2243,7 +2252,7 @@ def main() -> int:
             print(f"  - {error}")
         return 1
     crates = ", ".join(sorted(graph)) or "none"
-    print(f"arch-lint: OK (crates checked: {crates}; hack registry consistent)")
+    print(f"arch-lint: OK (crates checked: {crates}; hack registry and unknowns ledger consistent)")
     return 0
 
 

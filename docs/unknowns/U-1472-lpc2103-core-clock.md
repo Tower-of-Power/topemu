@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "LPC2103 clock"
+question: "Is the ARM clock exactly 70 MHz on Harmony and Melody (crystal and PLL setting), and what do Harmony Encore and LPC213x-class boards use?"
+impact: medium
+impact_note: "the clock sets the ratio of ARM clocks to 6507 cycles."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1472 — Core clock of Harmony, Melody and the larger parts
 

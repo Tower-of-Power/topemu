@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "Harmony time"
+question: "Does the board stall the 6507 by feeding NOP opcodes and finishing with a JMP back, as Gopher2600 does, with which quantisation, and is any effect visible to the 6507 or the cartridge besides the duration?"
+impact: high
+impact_note: "it fixes the cycle count after every call."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1480 — How the board stalls the 6507 during ARM execution
 

@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "LSPC-A0"
+question: "Does the first-generation LSPC-A0 chipset (with PRO-B0 and PRO-C0) differ from the LSPC2-A2 with NEO-B1 in any software-visible way: register read-back, the timer,..."
+impact: low
+impact_note: "first-generation boards (first AES revision, MV1, MV2, MV4, MV6)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2468 — LSPC-A0
 

@@ -1,3 +1,10 @@
+---
+system: snes
+component: "MSU-1 resume cursor"
+question: "How far does a real FXPAK resume position differ from the last audible sample, and when does short reset clear the resume entry?"
+impact: medium
+impact_note: "Buffered file offsets and audible frame positions can diverge, particularly when stopping near a block boundary."
+---
 # U-1581 — MSU-1 resume cursor
 
 ## Question

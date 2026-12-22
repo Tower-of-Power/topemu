@@ -1,3 +1,10 @@
+---
+system: pce
+component: "VDC sprite fetch and overflow"
+question: "What are the exact SATB search and pattern read strobes and overflow edge when HBlank is too short to fetch all selected cells?"
+impact: high
+impact_note: "sprite visibility, collision and overflow."
+---
 # U-1627 — VDC sprite fetch and overflow
 
 ## Question

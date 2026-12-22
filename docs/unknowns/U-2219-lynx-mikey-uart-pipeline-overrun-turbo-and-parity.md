@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey ComLynx UART"
+question: "What exact pipeline produces the `TXRDY`/`TXEMPTY` bit delays, ~800 µs RX overrun hold threshold, `MTEST0.4` 1 MHz turbo clock, `TXOPEN = 0` behavior, and documented parity silicon bug?"
+impact: high
+impact_note: "ComLynx multiplayer, self-echo (`uart`–`uart4`), and turbo links"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2219 — ComLynx UART pipeline delays, ~800 µs RX hold threshold, MTEST0 turbo, and parity silicon bug
 

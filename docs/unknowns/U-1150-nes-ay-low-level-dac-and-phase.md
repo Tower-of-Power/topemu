@@ -1,3 +1,10 @@
+---
+system: nes
+component: "AY-3-8910 / YM2149F / 5B"
+question: "How do AY and YM DAC steps depend on load, and which startup phase, noise seed and zero-period cases differ across AY-3-8910, YM2149F and 5B?"
+impact: medium
+impact_note: "Low envelope codes and zero-period behavior affect transients, and saved divider phase affects repeatable output."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1150 — AY-family loaded DAC curves and reset phase
 

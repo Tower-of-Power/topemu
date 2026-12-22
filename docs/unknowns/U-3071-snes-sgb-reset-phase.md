@@ -1,3 +1,10 @@
+---
+system: snes
+component: "ICD2 reset and phase"
+question: "Which bridge state survives each reset, and what phase does a divider update retain?"
+impact: medium
+impact_note: "reset and speed-switch timing"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3071 — ICD2 reset retention and divider phase
 

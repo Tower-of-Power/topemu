@@ -1,3 +1,10 @@
+---
+system: pce
+component: "VDC CPU wait and open bus"
+question: "When does a CPU VRAM request take ownership, what happens at a read/write turnaround, and what drives reads from unpopulated upper VRAM?"
+impact: high
+impact_note: "VRAM I/O values and CPU stall timing."
+---
 # U-1628 — VDC CPU wait and open bus
 
 ## Question

@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY DAC load"
+question: "How do chip revision and load change the four DAC weights and compression?"
+impact: medium
+impact_note: "multi-channel audio levels"
+---
 # U-1944 — POKEY DAC transfer across output loads
 
 **Question** — How much do the four DAC weights and the static compression

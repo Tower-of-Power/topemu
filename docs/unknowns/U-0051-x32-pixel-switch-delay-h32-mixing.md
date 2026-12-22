@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X/MD video mixing"
+question: "What is the exact MD/32X pixel-switch delay and H32 horizontal alignment between the base VDP and the 32X VDP, and how do priority/backdrop modes m..."
+impact: high
+impact_note: "visible seam on every 32X title"
+---
 # U-0051 — MD-to-32X pixel-switch delay, H32 centring, and layer mixing
 
 - System: `32x`

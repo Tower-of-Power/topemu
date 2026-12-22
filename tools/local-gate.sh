@@ -93,6 +93,7 @@ select_changed() {
             docs/*|README.md|CONTRIBUTING.md|corpus/README.md)
                 mark "$path" docs
                 [[ $path != docs/specs/* ]] || mark "$path" specs
+                [[ $path != docs/unknowns/* ]] || mark "$path" unknowns
                 continue
                 ;;
         esac
@@ -128,7 +129,7 @@ select_changed() {
             crates/top-psg/*|corpus/oracles/psg.sha256|corpus/oracles/scripts/psg/*) mark "$path" psg ;;
             crates/top-opn2/*|corpus/oracles/opn2.sha256|corpus/oracles/scripts/opn2/*) mark "$path" opn2 ;;
             tools/local-gate.sh) mark "$path" gate_script ;;
-            tools/arch_lint.py) mark "$path" arch tools_tests ;;
+            tools/arch_lint.py|tools/unknowns_index.py) mark "$path" arch tools_tests ;;
             tools/tests/*) mark "$path" tools_tests ;;
             tools/check-targets.txt) mark "$path" dependencies ;;
             Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|NOTICE|LICENSE|*/options.rs|*/hack_registry.rs) ;;
@@ -326,6 +327,7 @@ fi
 gate_step wasm "pure frontend crates for bare Wasm"      bare_wasm
 gate_step +docs "documentation diff"                    git diff --check "$merge_base" HEAD --
 gate_step +specs "spec extracts"                         python3 tools/spec_extract_check.py
+gate_step unknowns "unknowns ledger"                     python3 tools/unknowns_index.py --check
 gate_step +gate_script "local gate Bash syntax"          bash -n tools/local-gate.sh
 
 ((!list)) || exit 0

@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Shared sound RAM"
+question: "Which transfer wins a TLCS/Z80 collision and how many cycles does the other CPU lose?"
+impact: medium
+impact_note: "sound driver timing and DMA"
+---
 # U-1327 — Shared sound RAM
 
 ## Question

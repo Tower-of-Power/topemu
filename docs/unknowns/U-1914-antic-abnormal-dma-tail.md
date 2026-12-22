@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC residual DMA pulses at mode changes"
+question: "Measure late ring capture after an already disrupted line."
+impact: medium
+impact_note: "abnormal DMA kernels."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1914 — ANTIC residual DMA pulses at mode changes
 
 ## Question

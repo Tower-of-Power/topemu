@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6271 (RAINBOW)"
+question: "Does a header of type FF with a zero or negative size (for example 0x8FFF) load the 128 bytes that follow as quantiser tables, and do rescale codes after column 15 take effect for the next strip?"
+impact: medium
+impact_note: one known title each
+filed_from: "[HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1738 — Table-only headers and trailing rescale codes
 

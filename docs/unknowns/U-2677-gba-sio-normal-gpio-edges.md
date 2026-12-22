@@ -1,3 +1,9 @@
+---
+system: gba
+component: "GBA Normal and GPIO exact line edges"
+question: "What are the first Normal edge relative to the MMIO write, the GPIO synchronization delay, and active mode/data write behavior?"
+impact: medium
+---
 # U-2677 — GBA Normal and GPIO exact line edges
 
 ## Question

@@ -1,3 +1,10 @@
+---
+system: snes
+component: "ST018 host bus & /IRQ"
+question: "What exact $3800 aperture does U4 (74LS139A) decode, what do $3802/$3806 and empty mailbox reads return, and does STAT.2 drive SNES cartridge /IRQ via pin 12?"
+impact: low
+impact_note: "resolves open-bus/$00/$FF divergences and confirms whether STAT.2 can raise S-CPU IRQ."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3059 — ST018 S-CPU address decode aperture, empty-mailbox/unmapped reads, and `/IRQ` pin wiring
 

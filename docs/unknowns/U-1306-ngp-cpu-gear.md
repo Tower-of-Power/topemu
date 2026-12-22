@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "TLCS-900/H clock gear"
+question: "How many SNK ticks make one state and when does a gear write take effect?"
+impact: high
+impact_note: "affects all cross-device synchronization"
+---
 # U-1306 — TLCS-900/H clock gear
 
 ## Question

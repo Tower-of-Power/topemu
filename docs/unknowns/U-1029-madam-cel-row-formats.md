@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CEL source rows"
+question: "How do the row length, EOL, SKIPX and LRFORM interact across all source depths?"
+impact: medium
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1029 — Packed row boundaries and low-depth LRFORM
 
 - **Question** — How do the row length, EOL, SKIPX and LRFORM interact across all source depths?

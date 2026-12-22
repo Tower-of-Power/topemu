@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 cache"
+question: "Does a cache-through write (TAS through the alias included) whose tag matches a valid line rewrite the LRU as a write hit?"
+impact: low
+impact_note: eviction order only
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0336 — Whether a cache-through write that matches a tag updates LRU
 

@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD sound-mailbox edge and Z80 RAM protection"
+question: "Does a masked or bus-held command remain pending, what clears it, and can executing Z80 code write all 64 KiB?"
+impact: medium
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0707 — Neo Geo CD sound-mailbox edge and Z80 RAM protection
 

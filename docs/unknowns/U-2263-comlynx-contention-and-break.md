@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "ComLynx receive contention"
+question: "Which bytes and receive flags result from overlapped frames and different break lengths?"
+impact: medium
+impact_note: collision recovery and receiver timing
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2263 — ComLynx collision sampling and break threshold
 

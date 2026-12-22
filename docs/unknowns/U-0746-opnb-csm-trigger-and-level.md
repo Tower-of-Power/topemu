@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "OPNB CSM trigger"
+question: "Which synchronized Timer A load edges pulse CSM on YM2610, how long is a pulse, and when does it capture or inject TL with manual key already high?"
+impact: low
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0746 — OPNB CSM trigger edges and level latch
 
 - **Question** — Which synchronized Timer A load edges pulse CSM on YM2610, how long is a pulse, and when does it capture or inject TL with manual key already high?

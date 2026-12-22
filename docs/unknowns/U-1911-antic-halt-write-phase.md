@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC HALT and the physical CPU write phase"
+question: "Resolve subcycle HALT behavior on offered CPU writes."
+impact: medium
+impact_note: "system arbitration."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1911 — ANTIC HALT and the physical CPU write phase
 
 ## Question

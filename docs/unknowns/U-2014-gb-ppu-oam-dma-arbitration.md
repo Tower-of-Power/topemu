@@ -1,3 +1,11 @@
+---
+system: gb
+component: "OAM DMA restart, bus drive and PPU sampling"
+question: "What drives cartridge, WRAM, VRAM and OAM at each startup/restart subphase, and which read, aliased write or DMA byte appears during a conflict?"
+impact: high
+impact_note: "Code running from HRAM can poll or restart FF46"
+filed_from: "[DMG/CGB PPU spec](../../crates/top-gb-ppu/src/lib.rs) (issue #755)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2014 — OAM DMA restart, bus drive and PPU sampling
 

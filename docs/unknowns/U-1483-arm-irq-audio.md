@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "Harmony audio"
+question: "What does a call with function 254 or $FE do to the TIA volume register during the ARM run, and how many writes does it make?"
+impact: medium
+impact_note: "audio on titles that run long ARM kernels."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1483 — IRQ-driven audio calls
 

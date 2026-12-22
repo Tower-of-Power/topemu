@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF relocation coverage"
+question: "Which relocation types and container forms must the loader accept: `MOVW`/`MOVT`, `THM_JUMP19`, `THM_JUMP11`, `REL` against `RELA`, a non-relocatable `ET_EXEC`, ELF embedded in an ACE file?"
+impact: low
+impact_note: "images from other launchers only."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3118 — ELF relocation coverage
 

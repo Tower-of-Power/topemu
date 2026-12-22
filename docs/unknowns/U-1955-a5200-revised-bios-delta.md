@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "What C019156A changes"
+question: "What does the revised monitor's region check refuse, and which addresses move?"
+impact: low
+impact_note: "the open BIOS follows C019156"
+filed_from: "[open BIOS contract](../../firmware/a5200-open/README.md) (#469)"
+---
 # U-1955 — what C019156A changes
 
 ## Question

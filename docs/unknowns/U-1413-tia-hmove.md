@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA motion clocks"
+question: "Which chip revisions lose a visible clock or miss a motion stop on a late HMxx write?"
+impact: high
+impact_note: late motion writes can shift objects or leave them moving on later lines
+---
 # U-1413 — TIA motion clocks
 
 **Question** — Which chip revisions lose a visible clock or miss a motion stop on a late HMxx write?

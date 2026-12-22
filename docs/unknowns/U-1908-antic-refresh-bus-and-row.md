@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC refresh bus and row address"
+question: "Measure refresh row phase and floating-bus behavior by board."
+impact: low
+impact_note: "virtual samples and diagnostic traces."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1908 — ANTIC refresh bus and row address
 
 ## Question

@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Retail FIQ assertion and acknowledgment"
+question: "What is the retail pin/sample edge for each source and when does an asserted level reappear after acknowledgment?"
+impact: high
+impact_note: "interrupt ordering affects exception vectors, timer-driven scheduling and DSPP refill"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1010 — Retail FIQ assertion and acknowledgment
 

@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Pair timing (`System<GbPair>`)"
+question: "Does any linked title or symmetric 2-player IR handshake rely on crystal drift (±20–50 ppm) to break exact-step symmetry, and is the 1-tick causal propagation delay observable?"
+impact: low
+impact_note: "Deterministic replay and tight 2-player-init IR handshakes"
+filed_from: "[Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2071 — Two-console crystal drift, symmetric IR lockstep and 1-tick causal wire delay
 

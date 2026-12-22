@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Jerry: audio output"
+question: "On a retail console, is the word written to `$F1A148` heard on the left or the right?"
+impact: high
+impact_note: a wrong choice swaps stereo in every game
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2852 — Which speaker `$F1A148` drives
 

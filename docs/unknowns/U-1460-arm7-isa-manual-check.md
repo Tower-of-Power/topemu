@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ARM7TDMI ISA and cycles"
+question: "Do the cycle table, the multiplier operand used for Thumb MUL early termination, and the empty-list block-transfer statements in the ARM header match the ARM7TDMI manuals read first-hand?"
+impact: medium
+impact_note: "every ARM call total and so every stall duration rests on the table."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1460 — ARM7TDMI statements to verify first-hand
 
