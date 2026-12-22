@@ -469,6 +469,7 @@ pub struct MdCdStaging {
     pub(crate) media: MountedMedia,
     pub(crate) partial: Option<(FieldInterval, top_core::av::FieldPrefix)>,
     pub(crate) missing_prefix: bool,
+    pub(crate) hd: Option<alloc::boxed::Box<crate::hd::Hd>>,
 }
 
 impl SessionSystem for System<MdCd> {
@@ -547,6 +548,7 @@ impl SessionSystem for System<MdCd> {
                 && self
                     .predict_field()
                     .is_some_and(|p| !p.starts_at_field_edge()),
+            hd: None,
         }
     }
 
@@ -569,10 +571,19 @@ impl SessionSystem for System<MdCd> {
                 )
             };
         }
-        let outcome = if let Some(hooks) = staging.profiling {
-            profiled_play!(hooks, |exec| run!(exec))
-        } else {
-            run!(&mut Play)
+        let outcome = match (staging.hd.as_deref_mut(), staging.profiling) {
+            (Some(hd), Some(hooks)) => profile_hooks!(hooks, |hooks| {
+                run!(&mut top_core::Tapped {
+                    obs: hd.tap(),
+                    hooks,
+                })
+            }),
+            (Some(hd), None) => run!(&mut top_core::Tapped {
+                obs: hd.tap(),
+                hooks: (),
+            }),
+            (None, Some(hooks)) => profiled_play!(hooks, |exec| run!(exec)),
+            (None, None) => run!(&mut Play),
         };
         let firings = self.take_video_hack_firings();
         if firings.reset {

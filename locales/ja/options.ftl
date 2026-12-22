@@ -185,6 +185,16 @@ option-md-aperture-active = 有効領域
 # Context: Video area choice. Room: ~32 characters.
 option-md-aperture-aperture = 全領域
 
+# Context: Mega Drive Video tab, finer rendering of the pictures the Mega CD graphics chip rotates and scales. Room: ~24 characters.
+option-mcd-internal-resolution = Mega CDの拡縮精細度
+    .help = Mega CDが回転・拡大縮小する画像をより細かく描画します。CPU負荷が増えます。実機とは異なります。整合性モード中は停止します。カートリッジや32X CDのゲームには影響しません。
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-native = ネイティブ
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-2x = 2×
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-4x = 4×
+
 ## Mega Drive family: audio.
 
 # Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.

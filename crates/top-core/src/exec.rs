@@ -669,6 +669,49 @@ impl<H: crate::profile::Hooks> Exec for ProfiledPlay<H> {
     }
 }
 
+/// Fast execution that lends its MD device passes to a presentation observer
+/// (ADR-0005 §7.2). The scheduler makes the same decisions as in [`Play`]:
+/// the observer gets the device telemetry it subscribes to, and no bus
+/// record, probe or stop. It must keep a rewindable journal, as a device stop
+/// repeats the pass.
+pub struct Tapped<O, H = ()> {
+    pub obs: O,
+    pub hooks: H,
+}
+
+impl<O: Observer, H: crate::profile::Hooks> Exec for Tapped<O, H> {
+    fn hooks(&self) -> impl crate::profile::Hooks + use<O, H> {
+        self.hooks
+    }
+    fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        CaptureHooks(&self.obs, ())
+    }
+    fn md_hooks(
+        &self,
+        _: impl FnOnce() -> top_bus::observe::Cause,
+    ) -> impl crate::profile::Hooks + '_ {
+        CaptureHooks(&self.obs, ())
+    }
+    type Obs = O;
+    const OBSERVED: bool = false;
+    const STEPPED: bool = false;
+    fn observer(&mut self) -> Option<&mut O> {
+        Some(&mut self.obs)
+    }
+    fn table_kind(&self) -> TableKind {
+        TableKind::Fast
+    }
+    fn steps(&self) -> NonZeroU32 {
+        PLAY_STEPS
+    }
+    fn stopping(&self) -> bool {
+        false
+    }
+    fn resumed(&self, _: &ProbeEvent) -> bool {
+        false
+    }
+}
+
 /// Deterministic instrumentation for the runs made by one `Inspect`.
 /// Counters accumulate across cuts and are outside the machine image.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -869,6 +912,10 @@ impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O,
     }
     fn vdp_raster(self, event: top_bus::av::md_raster::MdRasterEvent) {
         self.0.md_vdp_raster(event);
+    }
+    const VDP_LAYERS: bool = O::ENABLED && O::VDP_LAYERS;
+    fn vdp_layer(self, event: top_bus::av::md_layers::MdLayerEvent<'_>) {
+        self.0.md_vdp_layer(event);
     }
     fn scope(self, _: crate::profile::Stage) {}
     fn cause(self) -> top_bus::observe::Cause {
