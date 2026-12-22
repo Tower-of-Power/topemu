@@ -249,10 +249,11 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 
 ## Neo Geo CD (`ngcd`)
 
-Only the DMA timing item is triaged here so far. The other Neo Geo CD unknowns
+Only the items below are triaged here so far. The other Neo Geo CD unknowns
 (U-0700..U-0759) are not yet queued.
 
 - [U-0709 — DMA bus ownership, cycle cost and completion edge](U-0709-ngcd-dma-bus-timing.md) (LC8953 / LC98000 DMA; impact medium — replaces HACK-0023 and decides the qualified CD speeds. Synthetic CD-R program with one-word and sector-length transfers, narrow destinations, a coincident VBlank and a decoder transfer end, on one board of each controller family. Logic analyser on BR, BG, BGACK, AS, UDS, LDS, DTACK and IPL. An LSPC line-counter delta is a coarse self-measuring check of the sector-length hold. Batch with [U-0708](U-0708-ngcd-dma-program-semantics.md) operand cases, [U-0722](U-0722-decoder-irq-lifetime.md) decoder IRQ phasing and [U-0737](U-0737-ngcd-graphics-bus-ownership.md) DMA uploads, and record [U-0700](U-0700-ngcd-board-and-late-top-firmware.md) board markings)
+- [U-0730 — CPU VRAM access slots](U-0730-lspc-vram-access-slots.md) (NEO-GRC / NEO-GRZ VRAM ports; impact medium — replaces HACK-0024. Synthetic CD-R program that sweeps address-to-read, data-to-data, data-to-address, data-to-read and data-to-modulo intervals in both VRAM zones, during active display and blanking, and reads back marker words. Logic analyser on the 68000 bus, the LSPC strobes, the master clock and sync. Outcome counts in backup RAM are the self-measuring fallback. Use a cartridge LSPC2-A2 board as a control, and settle the CD part of [U-2438](U-2438-neogeo-vram-access-interval-measurement.md) from the same capture)
 
 ## Neo Geo Pocket (`ngp`)
 
