@@ -259,6 +259,17 @@ pce-save-import-integrity = Save memory cannot be imported in Hardcore mode.
 pce-save-export-live = That is the file the running game saves to. Choose another name or folder.
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = The file is { $actual } bytes; this save memory is { $expected } bytes.
+# Context: Short notice after card strips were sent to the e-Reader; $count is the number of strips.
+ereader-card-queued = { $count ->
+    [one] Card strip ready. Scan it in the e-Reader.
+   *[other] { $count } card strips ready. Scan them in order in the e-Reader.
+}
+# Context: Error when the chosen file is not an e-Reader card image.
+ereader-card-invalid = This is not a usable e-Reader card file.
+# Context: Error when the running session does not accept a card.
+ereader-card-refused = The card was not scanned. Cards cannot be scanned in Hardcore mode or while a movie plays.
+# Context: Error when the e-Reader has no room for more card strips.
+ereader-card-queue-full = The e-Reader already holds as many strips as it can. Scan some of them first.
 jaguar-cd-speed-unqualified = Fixed CD speeds require a qualified Jaguar CD firmware row. Select native CD speed to continue.
 jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar firmware, board and machine options.
 jaguar-claim-cd-speed = Integrity claims require guest-controlled Jaguar CD data speed.
@@ -291,3 +302,16 @@ error-gba-bios-wrong-length = The file selected for { $slot } is { $found } byte
 error-gba-bios-unknown = The file selected for { $slot } does not match a known SHA-1 digest. Choose a verified image in Settings → BIOS.
 # Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
 error-gba-bios-unreadable = { -product-name } could not read { $slot }. Check the file in Settings → BIOS. { $detail }
+# Context: Under a GBA cheat in the cheats panel: how many code lines it has.
+cheats-gba-lines = { $count ->
+    [one] { $count } line
+   *[other] { $count } lines
+}
+# Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
+cheats-gba-note = Line { $line }: { $note }
+# Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.
+cheats-gba-refused = The codes were not applied: { $reason }
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-too-many = too many codes are enabled.
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-session = the running session does not accept cheats (Hardcore mode or a movie).

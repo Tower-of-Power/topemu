@@ -34,9 +34,25 @@ pub(crate) struct GbaStart {
     params: GbaLaunchParams,
     save_path: Option<PathBuf>,
     rtc_path: Option<PathBuf>,
+    ereader: bool,
+    game_id: Option<u32>,
+    /// Why this machine can never hold an integrity claim.
+    claim_refusal: Option<&'static str>,
 }
 
 impl GbaStart {
+    pub(super) const fn claim_refusal(&self) -> Option<&'static str> {
+        self.claim_refusal
+    }
+
+    pub(super) const fn has_ereader(&self) -> bool {
+        self.ereader
+    }
+
+    pub(super) const fn game_id(&self) -> Option<u32> {
+        self.game_id
+    }
+
     pub(super) fn diagnostic_firmware(&self) -> crate::diagnostic_log::Firmware {
         match &self.params.bios.path {
             Some(path) => {
@@ -203,7 +219,7 @@ pub(super) fn stage(
         .map_err(|error| file_error(&error, rtc_path.as_deref().unwrap_or(&source.path)))?;
 
     // Preflight power-on and the stored files before touching a running session.
-    GbaDesktop::open(
+    let preflight = GbaDesktop::open(
         params.clone(),
         bytes.clone(),
         save.as_deref(),
@@ -215,6 +231,7 @@ pub(super) fn stage(
             "Game Boy Advance preflight",
         ))
     })?;
+    let claim_refusal = preflight.session().claim_refusal();
 
     folders
         .game(config, &key, Some(&source.title()))
@@ -233,6 +250,10 @@ pub(super) fn stage(
         params,
         save_path,
         rtc_path,
+        ereader: cartridge.profile.ereader.is_some(),
+        game_id: top_content::gba::header(&bytes)
+            .map(|header| u32::from_le_bytes(header.game_code)),
+        claim_refusal,
     };
 
     Ok(Staged {

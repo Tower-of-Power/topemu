@@ -247,6 +247,17 @@ pce-save-import-integrity = Im Hardcore-Modus kann kein Speicher importiert werd
 pce-save-export-live = In diese Datei speichert das laufende Spiel. Wähle einen anderen Namen oder Ordner.
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = Die Datei hat { $actual } Bytes; dieser Speicher hat { $expected } Bytes.
+# Context: Short notice after card strips were sent to the e-Reader; $count is the number of strips.
+ereader-card-queued = { $count ->
+    [one] Kartenstreifen bereit. Lies ihn im e-Reader ein.
+   *[other] { $count } Kartenstreifen bereit. Lies sie im e-Reader der Reihe nach ein.
+}
+# Context: Error when the chosen file is not an e-Reader card image.
+ereader-card-invalid = Das ist keine verwendbare e-Reader-Kartendatei.
+# Context: Error when the running session does not accept a card.
+ereader-card-refused = Die Karte wurde nicht eingelesen. Im Hardcore-Modus und während eines Films können keine Karten eingelesen werden.
+# Context: Error when the e-Reader has no room for more card strips.
+ereader-card-queue-full = Im e-Reader warten schon so viele Streifen wie möglich. Lies zuerst einige davon ein.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -273,3 +284,16 @@ error-gba-bios-wrong-length = Die für { $slot } gewählte Datei hat { $found } 
 error-gba-bios-unknown = Die für { $slot } gewählte Datei stimmt mit keinem bekannten SHA-1-Digest überein. Wählen Sie ein verifiziertes Abbild unter Einstellungen → BIOS.
 # Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
 error-gba-bios-unreadable = { -product-name } konnte { $slot } nicht lesen. Prüfen Sie die Datei unter Einstellungen → BIOS. { $detail }
+# Context: Under a GBA cheat in the cheats panel: how many code lines it has.
+cheats-gba-lines = { $count ->
+    [one] { $count } Zeile
+   *[other] { $count } Zeilen
+}
+# Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
+cheats-gba-note = Zeile { $line }: { $note }
+# Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.
+cheats-gba-refused = Die Codes wurden nicht angewendet: { $reason }
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-too-many = zu viele Codes sind aktiviert.
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-session = die laufende Sitzung nimmt keine Cheats an (Hardcore-Modus oder ein Film).

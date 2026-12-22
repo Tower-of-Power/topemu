@@ -272,6 +272,8 @@ shell-menu-export-tennokoe-bank = 天の声バンクを書き出す…
 shell-menu-import-memory-base = メモリーベース128を読み込む…
 # Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
 shell-menu-export-memory-base = メモリーベース128を書き出す…
+# Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
+shell-menu-scan-ereader-card = カードeのカードを読み込む…
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -867,6 +869,22 @@ shell-cheats-kind-game-genie = Game Genie
 shell-cheats-kind-par = Pro Action Replay
 # Context: Cheat code format: a code that writes the console's RAM. Room: ~20 characters.
 shell-cheats-kind-ram = RAM コード
+# Context: Cheats panel code format for Game Boy Advance: the device is detected from the code. Room: ~32 characters.
+shell-cheats-kind-gba-auto = GameShark / CodeBreaker (自動)
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-code-breaker = CodeBreaker
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1 = Action Replay v1/v2
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3 = Action Replay v3
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1-raw = Action Replay v1/v2 (生コード)
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3-raw = Action Replay v3 (生コード)
+# Context: Cheats panel code format: a raw cartridge patch. Room: ~24 characters.
+shell-cheats-kind-rom = ROM パッチ
+# Context: Placeholder of the multi-line code box for Game Boy Advance. Room: ~32 characters.
+shell-cheats-list-hint = 1 行に 1 コード
 # Context: Cheats panel button that adds the code typed above. Room: ~16 characters.
 shell-cheats-add = コードを追加
 # Context: Cheats panel, quiet line at the bottom. SHA-1 is a checksum's name. Room: two lines.

@@ -305,6 +305,30 @@ pub trait RuntimeSession {
         top_cheats::Support::NONE
     }
 
+    /// Replace the enabled GBA cheat list. An empty list removes every code.
+    ///
+    /// # Errors
+    /// Refuses a list the cartridge does not take and a session whose
+    /// inputs are claimed.
+    fn set_gba_cheats(
+        &mut self,
+        _program: &top_cheats::gba::Program,
+    ) -> Result<(), top_host_api::DebugError> {
+        Err(top_host_api::DebugError::Unsupported)
+    }
+
+    /// Queue card strips on the cartridge reader at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a machine without a reader, a full queue and a session whose
+    /// inputs are claimed.
+    fn swipe_gba_cards(
+        &mut self,
+        _cards: &[top_session::gba::cards::Swipe],
+    ) -> Result<(), top_host_api::DebugError> {
+        Err(top_host_api::DebugError::Unsupported)
+    }
+
     /// # Errors
     /// The session may not support palette edits.
     fn edit_palette(
