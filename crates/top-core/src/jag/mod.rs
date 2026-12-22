@@ -273,6 +273,7 @@ mod save;
 mod state;
 mod tom;
 
+pub use cart::{Cartridge, CartridgeFormat, CartridgeProfile};
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
 pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use ports::Pad;
