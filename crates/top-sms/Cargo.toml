@@ -21,3 +21,8 @@ top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 top-vdp = { path = "../top-vdp" }
 top-z80 = { path = "../top-z80" }
+
+[package.metadata.top-arch]
+layer = "family"
+foundation = ["top-bus", "top-state", "top-time"]
+deps = ["top-audio", "top-cart", "top-io", "top-psg", "top-vdp", "top-z80"]

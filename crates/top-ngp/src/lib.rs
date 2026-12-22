@@ -2,13 +2,14 @@
 //! Neo Geo Pocket and Pocket Color family devices (ADR-0019).
 //!
 //! The family crate owns the Pocket tick rate, the battery calendar
-//! ([`rtc`]), the optional HLE BIOS support ([`hle`]) and the durable save
+//! ([`rtc`]), the shutdown tracker ([`shutdown`]), the optional HLE BIOS support
+//! ([`hle`]) and the durable save
 //! protocol ([`persist`]: sealed formats, the transactional store, the
 //! publication fence and the writer, all without I/O).
-//! The `System<Ngp>` composition, the TMP95C061 peripherals, the cartridge
-//! flash and every integration point stay in `top-core::ngp`, which
-//! re-exports these items so existing paths keep working. This crate must not
-//! depend on `top-core` or `top-content`.
+//! The `System<Ngp>` composition and the TMP95C061 peripherals live in
+//! `top-core::ngp`, which re-exports family items to preserve their public paths.
+//! Cartridge flash lives in `top-cart::ngp`. This crate is independent of
+//! `top-core` and `top-content`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -19,6 +20,7 @@ extern crate alloc;
 pub mod hle;
 pub mod persist;
 pub mod rtc;
+pub mod shutdown;
 pub mod sound;
 
 /// Scheduler ticks per second on the Pocket grid: one tick is 1/12,288,000 s

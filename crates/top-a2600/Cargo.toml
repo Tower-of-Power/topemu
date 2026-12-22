@@ -18,3 +18,7 @@ top-bus = { path = "../top-bus" }
 top-cortexm = { path = "../top-cortexm" }
 top-cart = { path = "../top-cart", default-features = false }
 top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-6502", "top-arm", "top-cart", "top-cortexm"]
