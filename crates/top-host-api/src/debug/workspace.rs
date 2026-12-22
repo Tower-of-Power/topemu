@@ -61,7 +61,7 @@ pub enum WorkspaceCommand {
     LynxAudioMix(super::LynxAudioMix),
     /// Set host-only PC Engine PSG mute.
     PcePsgMute([bool; 6]),
-    /// Select which SoundBox PSG voices are muted in host playback.
+    /// Select which `SoundBox` PSG voices are muted in host playback.
     PcfxPsgMute([bool; 6]),
     /// Capture PC Engine CD bus phases and data sectors.
     PceCdTrace(bool),

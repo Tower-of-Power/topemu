@@ -30,6 +30,7 @@ fn soundbox_and_king_views_preserve_guest_state() {
 
     session.set_pcfx_audio_cd_tracking(false).unwrap();
     assert_eq!(session.pcfx_cd_view().unwrap().counters, None);
+    assert_eq!(session.pcfx_audio_view().unwrap().psg.muted, [false; 6]);
     session.set_ejected(true).unwrap();
     field(&mut session);
     let cd = session.pcfx_cd_view().unwrap();

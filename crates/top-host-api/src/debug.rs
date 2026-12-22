@@ -1574,12 +1574,12 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Whether passive SoundBox and KING views are available.
+    /// Whether passive `SoundBox` and KING views are available.
     fn pcfx_audio_cd_supported(&self) -> bool {
         false
     }
 
-    /// Inspect the SoundBox at the current cut.
+    /// Inspect the `SoundBox` at the current cut.
     ///
     /// # Errors
     /// Unsupported on other families. Refused in integrity mode.
@@ -1603,7 +1603,8 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Enable PC-FX audio/CD counters for the lifetime of the visible panel.
+    /// Enable PC-FX audio/CD counters while a monitor panel is visible.
+    /// Disabling the monitor also clears its PSG mutes.
     ///
     /// # Errors
     /// Unsupported on other families. Refused in integrity mode.

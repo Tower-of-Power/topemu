@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Passive snapshots of the PC-FX SoundBox and KING CD interface.
+//! Passive snapshots of the PC-FX `SoundBox` and KING CD interface.
 
 use alloc::vec::Vec;
 

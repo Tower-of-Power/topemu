@@ -23,7 +23,7 @@ pub struct ViewRequest {
 }
 
 impl ViewRequest {
-    /// Whether a SoundBox or KING CD panel is selected in this request.
+    /// Whether a `SoundBox` or KING CD panel is selected in this request.
     #[must_use]
     pub fn pcfx_audio_cd_open(&self) -> bool {
         self.tools

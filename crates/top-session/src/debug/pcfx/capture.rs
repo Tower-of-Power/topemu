@@ -601,7 +601,7 @@ impl Capture {
 
     pub(crate) fn set_audio_cd_tracking(&mut self, enabled: bool) {
         if enabled {
-            self.live.audio_cd.get_or_insert_with(Default::default);
+            self.live.audio_cd.get_or_insert_default();
         } else {
             self.live.audio_cd = None;
         }

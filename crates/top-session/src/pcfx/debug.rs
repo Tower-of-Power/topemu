@@ -455,8 +455,15 @@ impl Probe for PcfxSession {
     fn set_pcfx_audio_cd_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
         if enabled {
             self.capture_mut()?.set_audio_cd_tracking(true);
-        } else if let Some(debug) = self.debug.as_deref_mut() {
-            debug.exec.obs.capture.set_audio_cd_tracking(false);
+        } else {
+            if let Some(debug) = self.debug.as_deref_mut() {
+                debug.exec.obs.capture.set_audio_cd_tracking(false);
+            }
+            let mut mix = self.system.pcfx_audio_mix();
+            if mix.psg != top_core::pcfx::soundbox::AudioMix::ALL.psg {
+                mix.psg = top_core::pcfx::soundbox::AudioMix::ALL.psg;
+                self.system.set_pcfx_audio_mix(mix);
+            }
         }
         Ok(())
     }

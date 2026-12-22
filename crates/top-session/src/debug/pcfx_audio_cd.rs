@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Project passive SoundBox and KING snapshots into the shared audio/CD UI.
+//! Project passive `SoundBox` and KING snapshots into the shared audio/CD UI.
 
 use top_core::{
     System,
