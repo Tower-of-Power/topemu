@@ -2025,3 +2025,84 @@ debug-jag-fault-jag-active-blitter-write = 転送中にブリッターのレジ�
 debug-jag-fault-jag-object-alignment = 処理対象のビットマップヘッダーが境界に揃っていません。固定ヘッダーは16バイト、拡縮ヘッダーは32バイト境界に揃えてください。
 debug-jag-fault-jag-object-no-stop = オブジェクトリストが STOP なしで終了しました。走査経路の末尾にタイプ4の STOP オブジェクトを置いてください。
 debug-jag-fault-jag-eeprom-protected = 書き込み保護中の EEPROM にプログラム命令が送られました。先に EWEN を送ってください。
+
+## Game Boy Advance link desk (ADR-0034 D14).
+
+# Context: Library button: opens the desk that links two to four Game Boy Advances.
+gba-link-open = ゲームボーイアドバンスを通信接続…
+# Context: Heading of the Game Boy Advance link desk.
+gba-link-title = ゲームボーイアドバンス通信
+# Context: Button: leave the link desk.
+gba-link-back = ライブラリに戻る
+# Context: Button: pause the linked consoles.
+gba-link-pause = 一時停止
+# Context: Button: continue the paused consoles.
+gba-link-resume = 再開
+# Context: Button: power off every linked console.
+gba-link-end = 通信を終了
+# Context: Label of the console count selector.
+gba-link-consoles = 本体の数
+# Context: Name of one linked console; $number is 1 to 4.
+gba-link-console = 本体{ $number }
+# Context: Title over the screen of the console that is heard; $number is 1 to 4.
+gba-link-console-sound = 本体{ $number } · 音声
+# Context: Label of the choice between one window and a window per console.
+gba-link-screens = 画面
+# Context: Choice: every console in one window.
+gba-link-one-window = 1つのウィンドウ
+# Context: Choice: each console in a window of its own.
+gba-link-windows = 本体ごとのウィンドウ
+# Context: Checkbox: the console whose window is active is the one heard.
+gba-link-follow-focus = 選択中のウィンドウの音を出す
+# Context: Label of the choice of which console is heard; F6 and Alt are key names.
+gba-link-sound = 音声 (F6 または Alt+1–4)
+# Context: Title of one console's window; $number is 1 to 4.
+gba-link-window-title = ゲームボーイアドバンス — 本体{ $number }
+# Context: Title of the window of the console that is heard.
+gba-link-window-title-sound = ゲームボーイアドバンス — 本体{ $number }（音声）
+# Context: Notice after the player closed one console's window.
+gba-link-window-closed = 本体のウィンドウが閉じられたため、すべての本体をここに表示します。
+# Context: Error for a console window; $reason is English text from the system.
+gba-link-window-failed = 本体のウィンドウを表示できません: { $reason }
+# Context: Notice: the linked consoles stopped on an error.
+gba-link-stopped = 通信セッションが停止しました。
+# Context: Notice: a command was not accepted; $reason is English text from the program.
+gba-link-refused = 通信セッションがコマンドを拒否しました: { $reason }
+# Context: Notice: the session started without sound; $reason is English text from the system.
+gba-link-no-audio = オーディオデバイスがありません: { $reason }
+# Context: Button: put the cartridge of the first console in every console.
+gba-link-copy-cartridge = 本体1のカートリッジを全部に使う
+# Context: Button on a console: opens the file picker.
+gba-link-choose-cartridge = カートリッジを選ぶ…
+# Context: Button on a console: empty its cartridge slot.
+gba-link-remove-cartridge = 取り外す
+# Context: Under a console without a cartridge. Single-Pak is Nintendo's name for one-cartridge multiplayer.
+gba-link-empty-slot = スロットは空：1カートリッジ通信の受信を待ちます。
+# Context: Explains the empty cartridge slot, in the setup of the link.
+gba-link-download-hint = カートリッジのない本体はBIOSから起動し、他の本体からゲームを受信できます。
+# Context: Shown instead of the start button while every slot is empty.
+gba-link-need-cartridge = 少なくとも1台にカートリッジを選んでください。
+# Context: Error: a multiboot (.mb) program was chosen as a cartridge.
+gba-link-multiboot = マルチブートプログラムはカートリッジではありません。ライブラリから起動してください。
+# Context: Button: power on every console on the cable.
+gba-link-start = 通信を開始
+# Context: Shown until the first picture of the linked consoles.
+gba-link-starting = 本体を起動中…
+# Context: Shown in the main window while each console has its own.
+gba-link-windows-live = 各本体は専用のウィンドウに表示されています。
+# Context: Label before the controller assigned to one console.
+gba-link-controls = 操作:
+# Context: Controller choice: a gamepad; $number is 1 to 4.
+gba-link-pad = ゲームパッド{ $number }
+# Context: Controller choice: a keyboard layout; $number is 1 to 3.
+gba-link-keys = キーボード{ $number }
+# Context: Controller choice: a gamepad and a keyboard layout together.
+gba-link-pad-keys = ゲームパッド{ $pad } + キーボード{ $keyboard }
+# Context: Controller choice: nothing drives this console.
+gba-link-unassigned = 割り当てなし
+# Context: Keys of keyboard 1, in the order: directions, B A, L R, Select, Start.
+gba-link-keys-hint-first = 矢印 · Z X · A S · Backspace · Enter
+# Context: Keys of keyboard 2, in the order: directions, B A, L R, Select, Start.
+gba-link-keys-hint-second = I J K L · N M · U O · H · P
+# Context: Keys of keyboard 3 (numeric keypad), in the order: directions, B A, L R, Select, Start.
+gba-link-keys-hint-third = テンキー 8 4 6 2 · 0 . · 7 9 · + · Enter
