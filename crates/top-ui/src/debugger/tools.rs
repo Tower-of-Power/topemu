@@ -19,6 +19,7 @@ mod neo_events;
 pub(super) mod neo_system;
 mod ngp;
 mod pce_audio_cd;
+mod pce_faults;
 mod pce_timing;
 mod pcfx_audio_cd;
 mod pcfx_events;
@@ -76,6 +77,8 @@ pub(super) enum Panel {
     A5200Dma,
     /// The Neo Geo family bus and interrupt telemetry.
     NeoBus,
+    PcfxAudio,
+    PcfxCd,
     PcfxTiming,
     /// The Neo Geo family line × dot event viewer.
     NeoEvents,
@@ -92,8 +95,7 @@ pub(super) enum Panel {
     PceAudio,
     PceCd,
     PceTiming,
-    PcfxAudio,
-    PcfxCd,
+    PceFaults,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
     /// Guest-fault detectors for Atari 2600 and Game Boy.
@@ -119,6 +121,7 @@ pub(super) struct Request {
     panel: Panel,
     offset: usize,
     cdl: Option<(Option<AddressSpace>, u64)>,
+    pce_cdl_export: bool,
     lspc_sprite: u32,
     lspc_fix: u16,
     lspc_fix_bank: u8,
@@ -141,7 +144,11 @@ pub(super) enum Data {
     Search(usize, Option<top_host_api::MemorySearchPage>),
     Edits(TranscriptView, Vec<FreezeEntry>),
     Trace(TraceLogView, TraceMeta),
-    Cdl(CdlSummary, Option<CdlPage>),
+    Cdl(
+        CdlSummary,
+        Option<CdlPage>,
+        Option<Result<String, DebugError>>,
+    ),
     Dma(Option<DmaFifoView>),
     Bus(Option<Box<BusIrqView>>),
     Raster(Option<VdpRasterView>),
@@ -166,6 +173,8 @@ pub(super) enum Data {
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
     A2600(Result<Box<A2600Debug>, DebugError>),
+    PcfxAudio(Box<top_host_api::PcfxAudioView>),
+    PcfxCd(Box<top_host_api::PcfxCdView>),
     PcfxTiming {
         on: bool,
         view: Option<Box<top_host_api::pcfx_timing::PcfxTimingView>>,
@@ -201,8 +210,7 @@ pub(super) enum Data {
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
     PceTiming(Box<top_host_api::PceTimingView>),
-    PcfxAudio(Box<top_host_api::PcfxAudioView>),
-    PcfxCd(Box<top_host_api::PcfxCdView>),
+    PceFaults(Option<Box<top_host_api::PceFaultsView>>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,
@@ -341,6 +349,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.pce_audio_supported() {
         panels.push(Panel::PceAudio);
     }
+    if probe.pce_faults_tracking().is_some() {
+        panels.push(Panel::PceFaults);
+    }
     if probe.pce_timing_supported() {
         panels.push(Panel::PceTiming);
     }
@@ -450,7 +461,8 @@ impl Request {
                         .collect();
                     Some((space, address, flags, symbols))
                 });
-                Data::Cdl(summary, page)
+                let export = self.pce_cdl_export.then(|| probe.cdl_export_source());
+                Data::Cdl(summary, page, export)
             }
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
             Panel::Bus => Data::Bus(probe.bus_irq_view().ok().map(Box::new)),
@@ -506,6 +518,8 @@ impl Request {
             }
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
+            Panel::PcfxAudio => Data::PcfxAudio(Box::new(probe.pcfx_audio_view().ok()?)),
+            Panel::PcfxCd => Data::PcfxCd(Box::new(probe.pcfx_cd_view().ok()?)),
             Panel::PcfxTiming => Data::PcfxTiming {
                 on: probe.pcfx_timing_tracking()?,
                 view: probe.pcfx_timing_view().ok().map(Box::new),
@@ -564,8 +578,7 @@ impl Request {
             Panel::PceAudio => Data::PceAudio(Box::new(probe.pce_audio_view().ok()?)),
             Panel::PceCd => Data::PceCd(Box::new(probe.pce_cd_debug().ok()?)),
             Panel::PceTiming => Data::PceTiming(Box::new(probe.pce_timing()?)),
-            Panel::PcfxAudio => Data::PcfxAudio(Box::new(probe.pcfx_audio_view().ok()?)),
-            Panel::PcfxCd => Data::PcfxCd(Box::new(probe.pcfx_cd_view().ok()?)),
+            Panel::PceFaults => Data::PceFaults(probe.pce_faults_view().ok().map(Box::new)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Ym2610 => {
@@ -791,6 +804,7 @@ impl Tools {
             cdl: (self.panel == Panel::Cdl)
                 .then(|| self.inspection.cdl_request())
                 .flatten(),
+            pce_cdl_export: self.panel == Panel::Cdl && self.inspection.pce_cdl_export_requested(),
             lspc_sprite,
             lspc_fix,
             lspc_fix_bank,
@@ -839,7 +853,12 @@ impl Tools {
                 (Panel::Sound, "TIA sound"),
                 (Panel::Riot, "RIOT"),
                 (Panel::NeoBus, "Bus / IRQ"),
-                (Panel::PcfxTiming, "Bus / Cache / IRQ"),
+                (Panel::PcfxAudio, Data::PcfxAudio(view)) => pcfx_audio_cd::audio(ui, view),
+            (Panel::PcfxCd, Data::PcfxCd(view)) => {
+                pcfx_audio_cd::cd(ui, view);
+                None
+            }
+            (Panel::PcfxTiming, "Bus / Cache / IRQ"),
                 (Panel::NeoEvents, "Events"),
                 (Panel::SnesEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
@@ -903,6 +922,13 @@ impl Tools {
                     &mut self.panel,
                     Panel::PceAudio,
                     top_i18n::t!("shell-pce-audio"),
+                );
+            }
+            if self.panels.contains(&Panel::PceFaults) {
+                ui.selectable_value(
+                    &mut self.panel,
+                    Panel::PceFaults,
+                    top_i18n::t!("shell-pce-faults"),
                 );
             }
             if self.panels.contains(&Panel::PceTiming) {
@@ -1069,7 +1095,8 @@ impl Tools {
                 self.inspection.edits(ui, probe, cpu, running, log, freezes)
             }
             (Panel::Trace, Data::Trace(log, meta)) => self.inspection.trace(ui, probe, log, meta),
-            (Panel::Cdl, Data::Cdl(summary, page)) => {
+            (Panel::Cdl, Data::Cdl(summary, page, export)) => {
+                self.inspection.pce_cdl_export_result(ui, export.as_ref());
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui),
@@ -1148,11 +1175,7 @@ impl Tools {
             (Panel::PceAudio, Data::PceAudio(view)) => pce_audio_cd::audio(ui, view),
             (Panel::PceCd, Data::PceCd(view)) => pce_audio_cd::cd(ui, view),
             (Panel::PceTiming, Data::PceTiming(view)) => pce_timing::show(ui, view),
-            (Panel::PcfxAudio, Data::PcfxAudio(view)) => pcfx_audio_cd::audio(ui, view),
-            (Panel::PcfxCd, Data::PcfxCd(view)) => {
-                pcfx_audio_cd::cd(ui, view);
-                None
-            }
+            (Panel::PceFaults, Data::PceFaults(view)) => pce_faults::show(ui, view.as_deref()),
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {

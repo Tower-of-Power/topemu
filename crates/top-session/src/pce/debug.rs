@@ -251,6 +251,14 @@ impl PceSession {
             .instruction(storage)
     }
 
+    fn pce_code(&mut self, enable: bool) -> Option<&mut crate::debug::pce_code::PceCode> {
+        let slot = &mut self.debugger.exec.obs.code;
+        if slot.is_none() && enable {
+            *slot = Some(Box::new(crate::debug::pce_code::PceCode::new(&self.system)));
+        }
+        slot.as_deref_mut()
+    }
+
     /// Reuse the armed observer's scheduler instantiation for capture-only runs.
     pub(super) fn run_observed(
         &mut self,
@@ -269,6 +277,7 @@ impl PceSession {
         exec.obs.capture_only = false;
         self.capture = Some(capture);
         if let Core::Reached(cut) = outcome {
+            exec.obs.capture_retained(cut);
             Some(cut)
         } else {
             self.debugger.capture_gap();
@@ -343,6 +352,194 @@ impl PceSession {
 }
 
 impl Probe for PceSession {
+    fn trace_cpus(&self) -> top_host_api::TraceCpuMask {
+        top_host_api::PCE_TRACE_CPU
+    }
+
+    fn trace_config(&self) -> Option<top_host_api::TraceConfig> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .and_then(|code| code.trace_config())
+    }
+
+    fn set_trace_logging(
+        &mut self,
+        config: Option<top_host_api::TraceConfig>,
+    ) -> Result<(), DebugError> {
+        if config.is_some_and(|cfg| !cfg.is_valid_for(top_host_api::PCE_TRACE_CPU)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if let Some(code) = self.pce_code(config.is_some()) {
+            code.set_trace(config);
+        }
+        Ok(())
+    }
+
+    fn trace_log(&self) -> Result<top_host_api::TraceLogView, DebugError> {
+        Ok(self
+            .debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .map_or_else(top_host_api::TraceLogView::default, |code| code.trace()))
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.pce_code(false)
+            .ok_or(DebugError::Unavailable)?
+            .clear_trace()
+    }
+
+    fn disassemble_trace(&self, entry: &top_host_api::TraceEntry) -> Option<alloc::string::String> {
+        check_source(entry.source).ok()?;
+        let pc = u16::try_from(entry.pc).ok()?;
+        let mut mpr = match entry.registers {
+            Some(top_host_api::TraceRegisters::Huc6280 { mpr, .. }) => mpr,
+            _ => [0; 8],
+        };
+        mpr[usize::from(pc >> 13)] = entry.bank.unwrap_or_default().to_le_bytes()[0];
+        Some(huc6280::decode(pc, entry.instruction_bytes(), &mpr)?.text)
+    }
+
+    fn cdl_config(&self) -> Option<top_host_api::CdlConfig> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .and_then(|code| code.cdl_config())
+    }
+
+    fn set_cdl_logging(
+        &mut self,
+        config: Option<top_host_api::CdlConfig>,
+    ) -> Result<(), DebugError> {
+        if config.is_some_and(|cfg| !cfg.cpus.is_valid_for(top_host_api::PCE_TRACE_CPU)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let slot = &mut self.debugger.exec.obs.code;
+        if config.is_some() && slot.is_none() {
+            *slot = Some(Box::new(crate::debug::pce_code::PceCode::new(&self.system)));
+        }
+        if let Some(code) = slot {
+            code.set_cdl(&self.system, config);
+        }
+        Ok(())
+    }
+
+    fn cdl_summary(&self) -> Result<top_host_api::CdlSummary, DebugError> {
+        Ok(self
+            .debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .map_or_else(top_host_api::CdlSummary::default, |code| code.cdl_summary()))
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<top_host_api::CdlFlags>, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .cdl_read(space, offset, len)
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.pce_code(false)
+            .ok_or(DebugError::Unavailable)?
+            .clear_cdl()
+    }
+
+    fn cdl_export_source(&self) -> Result<alloc::string::String, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .export(&self.system)
+    }
+
+    fn profiler_enabled(&self) -> Option<bool> {
+        Some(
+            self.debugger
+                .exec
+                .obs
+                .code
+                .as_ref()
+                .is_some_and(|code| code.profiling()),
+        )
+    }
+
+    fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if let Some(code) = self.pce_code(enabled) {
+            code.set_profiler(enabled);
+        }
+        Ok(())
+    }
+
+    fn profiler_view(&self) -> Result<top_host_api::ProfilerView, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .profile()
+    }
+
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        self.pce_code(false)
+            .ok_or(DebugError::Unavailable)?
+            .clear_profile()
+    }
+
+    fn pce_faults_tracking(&self) -> Option<bool> {
+        Some(
+            self.debugger
+                .exec
+                .obs
+                .code
+                .as_ref()
+                .is_some_and(|code| code.finding_faults()),
+        )
+    }
+
+    fn set_pce_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if let Some(code) = self.pce_code(enabled) {
+            code.set_faults(enabled);
+        }
+        Ok(())
+    }
+
+    fn pce_faults_view(&self) -> Result<top_host_api::PceFaultsView, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .faults()
+    }
+
+    fn clear_pce_faults(&mut self) -> Result<(), DebugError> {
+        self.pce_code(false)
+            .ok_or(DebugError::Unavailable)?
+            .clear_faults()
+    }
+
     fn pce_timing_supported(&self) -> bool {
         true
     }
