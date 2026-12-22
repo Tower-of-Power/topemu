@@ -278,7 +278,14 @@ impl Context<'_> {
         let Self::A7800(probe) = self else {
             return Err(Unavailable::WrongCpu);
         };
+        if matches!(position, A7800Position::Frame) {
+            return probe
+                .frame()
+                .and_then(|frame| i64::try_from(frame).ok())
+                .ok_or(Unavailable::NotCaptured);
+        }
         let value = match position {
+            A7800Position::Frame => None,
             A7800Position::BeamX => probe.beam().map(|(x, _)| x),
             A7800Position::BeamY => probe.beam().map(|(_, y)| y),
             A7800Position::Zone => probe.zone(),

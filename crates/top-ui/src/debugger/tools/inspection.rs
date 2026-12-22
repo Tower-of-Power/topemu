@@ -47,7 +47,7 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, width: f32) {
     .labelled_by(title.id);
 }
 
-fn bytes(text: &str) -> Option<Vec<u8>> {
+pub(super) fn bytes(text: &str) -> Option<Vec<u8>> {
     let digits: Vec<_> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if digits.is_empty() || digits.len() > 8192 || !digits.len().is_multiple_of(2) {
         return None;

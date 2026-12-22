@@ -1732,6 +1732,38 @@ shell-debugger-pce-copy-image = Copiar imagen
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Guardar imagen…
 
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU y bus
+debug-a7800-step-zone = Siguiente zona
+debug-a7800-next-dli = Siguiente DLI
+debug-a7800-bus-events = Eventos del bus
+debug-a7800-instructions = Instrucciones
+debug-a7800-cpu-bus-waiting = Reanuda para capturar la actividad de la CPU y del bus.
+debug-a7800-bus-coverage = Captura desde el ciclo { $since } · { $dropped } descartados
+debug-a7800-bytes-unavailable = Bytes de instrucción no disponibles
+debug-a7800-grant = concesión
+debug-a7800-hold = { $pin } retiene ${ $address } hasta el ciclo { $until }
+debug-a7800-bus-release = MARIA libera el bus
+debug-a7800-dli-delivered = DLI entregada
+debug-a7800-interrupt-latency = Entrada de { $pin } · { $ticks } ciclos
+debug-a7800-interrupt-unavailable = Entrada de { $pin } · latencia no disponible
+debug-a7800-gdb-client = Conecta con un cliente GDB local compatible con MOS 6502.
+
+debug-a7800-dasm-copy = Copiar código fuente DASM
+debug-a7800-dasm-copied = Se copió el desensamblado del cartucho al portapapeles.
+debug-a7800-dasm-error = No se pudo exportar el desensamblado del cartucho.
+
+debug-a7800-score-editor = Editor de récords
+debug-a7800-score-sram = Los juegos comparten este guardado. Los cambios del depurador se quedan en esta sesión.
+debug-a7800-pause-to-edit = Pausa para editar o congelar bytes.
+debug-a7800-select-to-edit = Selecciona un byte de la cuadrícula para editar o congelar un intervalo.
+debug-a7800-edit-bytes = Bytes hexadecimales
+debug-a7800-write-bytes = Escribir bytes
+debug-a7800-freeze-length = Bytes para congelar
+debug-a7800-freeze-bytes = Congelar bytes actuales
+debug-a7800-unfreeze = Descongelar
+
 ## Atari Jaguar video viewers
 
 debug-jag-video-objects = Objetos

@@ -38,6 +38,17 @@ pub(super) fn physical(space: AddressSpace) -> Result<A7800Memory, DebugError> {
     }
 }
 
+pub(super) fn region_space(region: top_host_api::A7800MemoryRegion) -> Option<AddressSpace> {
+    use top_host_api::A7800MemoryRegion;
+    match region {
+        A7800MemoryRegion::ConsoleRam => Some(BASE_RAM),
+        A7800MemoryRegion::RiotRam => Some(RIOT_RAM),
+        A7800MemoryRegion::CartridgeRam => Some(CART_RAM),
+        A7800MemoryRegion::HscSram => Some(HSC_SRAM),
+        _ => None,
+    }
+}
+
 fn address_space(space: A7800Memory) -> AddressSpace {
     match space {
         A7800Memory::BaseRam => BASE_RAM,

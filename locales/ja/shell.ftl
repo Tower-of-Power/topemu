@@ -1729,6 +1729,38 @@ shell-debugger-pce-copy-image = 画像をコピー
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = 画像を保存…
 
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU とバス
+debug-a7800-step-zone = 次のゾーン
+debug-a7800-next-dli = 次の DLI
+debug-a7800-bus-events = バスイベント
+debug-a7800-instructions = 命令
+debug-a7800-cpu-bus-waiting = 実行を再開すると CPU とバスの動作を記録します。
+debug-a7800-bus-coverage = 記録開始 { $since } ティック · { $dropped } 件破棄
+debug-a7800-bytes-unavailable = 命令バイトを取得できません
+debug-a7800-grant = 許可
+debug-a7800-hold = { $pin } が ${ $address } を { $until } ティックまで保持
+debug-a7800-bus-release = MARIA がバスを解放
+debug-a7800-dli-delivered = DLI を通知
+debug-a7800-interrupt-latency = { $pin } 開始 · { $ticks } ティック
+debug-a7800-interrupt-unavailable = { $pin } 開始 · 遅延不明
+debug-a7800-gdb-client = MOS 6502 に対応するローカルの GDB クライアントで接続します。
+
+debug-a7800-dasm-copy = DASM ソースをコピー
+debug-a7800-dasm-copied = カートリッジの逆アセンブリをクリップボードにコピーしました。
+debug-a7800-dasm-error = カートリッジの逆アセンブリをエクスポートできませんでした。
+
+debug-a7800-score-editor = ハイスコアエディター
+debug-a7800-score-sram = このセーブはゲーム間で共有されます。デバッガーでの変更はこのセッション内に限られます。
+debug-a7800-pause-to-edit = バイトを編集または固定するには一時停止してください。
+debug-a7800-select-to-edit = 編集または固定する範囲の先頭バイトを選択してください。
+debug-a7800-edit-bytes = 16 進バイト列
+debug-a7800-write-bytes = バイトを書き込む
+debug-a7800-freeze-length = 固定するバイト数
+debug-a7800-freeze-bytes = 現在の値を固定
+debug-a7800-unfreeze = 固定を解除
+
 ## Atari Jaguar video viewers
 
 debug-jag-video-objects = オブジェクト
