@@ -142,7 +142,7 @@ fn condition_suffix(op: u32) -> &'static str {
 }
 
 /// ARM7TDMI instructions in ARM state, using the GBA execution decoder for
-/// encodings that differ from ARMv3.
+/// encodings that differ from `ARMv3`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Arm7Instruction {
     pub opcode: u32,
