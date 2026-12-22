@@ -439,8 +439,12 @@ fields if it cannot find one. Starting outside mapped source steps once.
 A native CD session can bind linked offsets to a known physical payload
 range with `ImageLayout::CdPayload` and `PceSession::set_pce_symbols`.
 For the synthetic `testroms/pce` cooked image, the payload at offset `4096`
-is 2048 bytes long and loads at `80:0000`. Desktop CD launch is tracked
-separately.
+is 2048 bytes long and loads at `80:0000`.
+
+Desktop CD launch loads the sidecars beside the disc image when the boot
+information block places the program in MPR2 to MPR6. Linked offsets count
+from the start of the first data track, and only the part of the program in
+consecutive banks is bound. Overlays the program loads later are not placed.
 
 ## Guest console
 

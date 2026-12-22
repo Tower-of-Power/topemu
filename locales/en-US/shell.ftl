@@ -1564,3 +1564,72 @@ shell-debugger-pce-save-png = Save PNG…
 shell-debugger-pce-copy-image = Copy image
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Save image…
+
+## PC Engine event viewer (#603).
+
+# Context: Debugger tab: timeline of hardware events of the PC Engine. Room: ~14 characters.
+shell-debugger-pce-events-tab = PCE events
+# Context: Button that begins recording events. Room: ~20 characters.
+shell-debugger-pce-events-start = Start capture
+# Context: Button that stops recording events. Room: ~20 characters.
+shell-debugger-pce-events-stop = Stop capture
+# Context: Button that empties the recorded history. Room: ~20 characters.
+shell-debugger-pce-events-clear = Clear history
+# Context: Shown while the event capture is off. Room: ~70 characters.
+shell-debugger-pce-events-hint = Start the capture, then run or step the game to collect events.
+# Context: Shown while the recorded events are being fetched. Room: ~30 characters.
+shell-debugger-pce-events-reading = Reading session…
+# Context: Shown when the capture is on and nothing was recorded yet. Room: ~50 characters.
+shell-debugger-pce-events-empty = No events yet. Run or step the game.
+# Context: List entry that always shows the newest video field. Room: ~30 characters.
+shell-debugger-pce-events-latest = Latest complete field
+# Context: Label of the list of video fields. Room: ~12 characters.
+shell-debugger-pce-events-field-picker = Field
+# Context: One video field, numbered. Room: ~20 characters.
+shell-debugger-pce-events-field = Field { $field }
+# Context: Mark on a video field recorded only in part. Room: ~12 characters.
+shell-debugger-pce-events-partial = Partial
+# Context: Warning: events beyond the limit were not kept. Room: ~50 characters.
+shell-debugger-pce-events-lost = { $count } events exceeded the field limit
+# Context: Number of events listed below. Room: ~30 characters.
+shell-debugger-pce-events-count = { $count } events shown
+# Context: Accessible name of the plot of events by scanline and position. Room: ~40 characters.
+shell-debugger-pce-events-map = PC Engine field event grid
+# Context: Caption of the plot: rows are scanlines, columns are master clocks. Room: ~40 characters.
+shell-debugger-pce-events-axes = Line ↓ · Master clock →
+# Context: Which CPU instruction was running when the event happened. Room: ~40 characters.
+shell-debugger-pce-events-during = During the instruction at { $address }
+# Context: Button that opens the disassembly at that instruction. Room: ~24 characters.
+shell-debugger-pce-events-listing = Show in listing
+# Context: Filter checkbox: CPU writes to the video display controller. Room: ~16 characters.
+shell-debugger-pce-events-vdc = VDC writes
+# Context: Filter checkbox: CPU writes to the color encoder. Room: ~16 characters.
+shell-debugger-pce-events-vce = VCE writes
+# Context: Filter checkbox: CPU writes to the sound generator. Room: ~16 characters.
+shell-debugger-pce-events-psg = PSG writes
+# Context: Filter checkbox: interrupt activity. Room: ~16 characters.
+shell-debugger-pce-events-irq = Interrupts
+# Context: Filter checkbox: direct memory transfers. Room: ~16 characters.
+shell-debugger-pce-events-dma = DMA
+# Context: Filter checkbox: CD sectors delivered by the drive. Room: ~16 characters.
+shell-debugger-pce-events-cd = CD sectors
+# Context: Filter checkbox: 4-bit samples of the ADPCM decoder. Room: ~16 characters.
+shell-debugger-pce-events-adpcm = ADPCM nibbles
+# Context: Event: the video controller raised status bits. Room: ~30 characters.
+shell-debugger-pce-events-status = { $chip } status { $bits }
+# Context: Event: an interrupt input became active. Room: ~30 characters.
+shell-debugger-pce-events-asserted = { $line } asserted
+# Context: Event: an interrupt input became inactive. Room: ~30 characters.
+shell-debugger-pce-events-released = { $line } released
+# Context: Event: the timer asked for an interrupt. Room: ~30 characters.
+shell-debugger-pce-events-timer-set = Timer request set
+# Context: Event: the timer interrupt request was cleared. Room: ~30 characters.
+shell-debugger-pce-events-timer-clear = Timer request cleared
+# Context: Event: the CPU read an interrupt vector. Room: ~40 characters.
+shell-debugger-pce-events-handler = Interrupt vector { $vector } → { $target }
+# Context: Event: the drive delivered a data sector. Room: ~30 characters.
+shell-debugger-pce-events-data-sector = Data sector { $lba }
+# Context: Event: playback reached an audio sector. Room: ~30 characters.
+shell-debugger-pce-events-audio-sector = CD-DA sector { $lba }
+# Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
+shell-debugger-pce-events-nibble = ADPCM nibble { $value } from { $address }

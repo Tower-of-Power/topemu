@@ -1509,3 +1509,72 @@ shell-debugger-pce-save-png = PNG を保存…
 shell-debugger-pce-copy-image = 画像をコピー
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = 画像を保存…
+
+## PC Engine event viewer (#603).
+
+# Context: Debugger tab: timeline of hardware events of the PC Engine. Room: ~14 characters.
+shell-debugger-pce-events-tab = PCE イベント
+# Context: Button that begins recording events. Room: ~20 characters.
+shell-debugger-pce-events-start = キャプチャ開始
+# Context: Button that stops recording events. Room: ~20 characters.
+shell-debugger-pce-events-stop = キャプチャ停止
+# Context: Button that empties the recorded history. Room: ~20 characters.
+shell-debugger-pce-events-clear = 履歴を消去
+# Context: Shown while the event capture is off. Room: ~70 characters.
+shell-debugger-pce-events-hint = キャプチャを開始してから、ゲームを実行またはステップしてください。
+# Context: Shown while the recorded events are being fetched. Room: ~30 characters.
+shell-debugger-pce-events-reading = セッションを読み込み中…
+# Context: Shown when the capture is on and nothing was recorded yet. Room: ~50 characters.
+shell-debugger-pce-events-empty = イベントはまだありません。ゲームを実行してください。
+# Context: List entry that always shows the newest video field. Room: ~30 characters.
+shell-debugger-pce-events-latest = 最新の完全なフィールド
+# Context: Label of the list of video fields. Room: ~12 characters.
+shell-debugger-pce-events-field-picker = フィールド
+# Context: One video field, numbered. Room: ~20 characters.
+shell-debugger-pce-events-field = フィールド { $field }
+# Context: Mark on a video field recorded only in part. Room: ~12 characters.
+shell-debugger-pce-events-partial = 一部
+# Context: Warning: events beyond the limit were not kept. Room: ~50 characters.
+shell-debugger-pce-events-lost = { $count } 件がフィールドの上限を超えました
+# Context: Number of events listed below. Room: ~30 characters.
+shell-debugger-pce-events-count = { $count } 件を表示
+# Context: Accessible name of the plot of events by scanline and position. Room: ~40 characters.
+shell-debugger-pce-events-map = PC Engine フィールドのイベント図
+# Context: Caption of the plot: rows are scanlines, columns are master clocks. Room: ~40 characters.
+shell-debugger-pce-events-axes = ライン ↓ · マスタークロック →
+# Context: Which CPU instruction was running when the event happened. Room: ~40 characters.
+shell-debugger-pce-events-during = { $address } の命令の実行中
+# Context: Button that opens the disassembly at that instruction. Room: ~24 characters.
+shell-debugger-pce-events-listing = リストで表示
+# Context: Filter checkbox: CPU writes to the video display controller. Room: ~16 characters.
+shell-debugger-pce-events-vdc = VDC 書き込み
+# Context: Filter checkbox: CPU writes to the color encoder. Room: ~16 characters.
+shell-debugger-pce-events-vce = VCE 書き込み
+# Context: Filter checkbox: CPU writes to the sound generator. Room: ~16 characters.
+shell-debugger-pce-events-psg = PSG 書き込み
+# Context: Filter checkbox: interrupt activity. Room: ~16 characters.
+shell-debugger-pce-events-irq = 割り込み
+# Context: Filter checkbox: direct memory transfers. Room: ~16 characters.
+shell-debugger-pce-events-dma = DMA
+# Context: Filter checkbox: CD sectors delivered by the drive. Room: ~16 characters.
+shell-debugger-pce-events-cd = CD セクタ
+# Context: Filter checkbox: 4-bit samples of the ADPCM decoder. Room: ~16 characters.
+shell-debugger-pce-events-adpcm = ADPCM ニブル
+# Context: Event: the video controller raised status bits. Room: ~30 characters.
+shell-debugger-pce-events-status = { $chip } ステータス { $bits }
+# Context: Event: an interrupt input became active. Room: ~30 characters.
+shell-debugger-pce-events-asserted = { $line } アサート
+# Context: Event: an interrupt input became inactive. Room: ~30 characters.
+shell-debugger-pce-events-released = { $line } 解除
+# Context: Event: the timer asked for an interrupt. Room: ~30 characters.
+shell-debugger-pce-events-timer-set = タイマー要求セット
+# Context: Event: the timer interrupt request was cleared. Room: ~30 characters.
+shell-debugger-pce-events-timer-clear = タイマー要求クリア
+# Context: Event: the CPU read an interrupt vector. Room: ~40 characters.
+shell-debugger-pce-events-handler = 割り込みベクタ { $vector } → { $target }
+# Context: Event: the drive delivered a data sector. Room: ~30 characters.
+shell-debugger-pce-events-data-sector = データセクタ { $lba }
+# Context: Event: playback reached an audio sector. Room: ~30 characters.
+shell-debugger-pce-events-audio-sector = CD-DA セクタ { $lba }
+# Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
+shell-debugger-pce-events-nibble = ADPCM ニブル { $value }({ $address })

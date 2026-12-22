@@ -34,6 +34,7 @@ mod neo_system;
 mod ngp;
 mod pce;
 mod pce_audio_cd;
+mod pce_events;
 mod pce_faults;
 mod pce_timing;
 mod pce_video;
@@ -75,6 +76,7 @@ pub use neo_system::*;
 pub use ngp::*;
 pub use pce::*;
 pub use pce_audio_cd::*;
+pub use pce_events::*;
 pub use pce_faults::*;
 pub use pce_timing::*;
 pub use pce_video::*;
@@ -1692,6 +1694,35 @@ pub trait Probe {
     }
 
     /// Whether this session provides PC Engine bus and IRQ timing.
+    /// The armed state of the PC Engine event viewer, if the probe has one.
+    fn pce_events_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop the passive PC Engine event capture.
+    ///
+    /// # Errors
+    /// The probe has no PC Engine event viewer.
+    fn set_pce_events(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Drop the retained PC Engine events and start a new history.
+    ///
+    /// # Errors
+    /// The probe has no PC Engine event viewer.
+    fn clear_pce_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The retained PC Engine events.
+    ///
+    /// # Errors
+    /// The capture is off, or the probe has no PC Engine event viewer.
+    fn pce_events_view(&self) -> Result<PceEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     fn pce_timing_supported(&self) -> bool {
         false
     }

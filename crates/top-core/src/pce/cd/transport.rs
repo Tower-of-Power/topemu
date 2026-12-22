@@ -272,6 +272,11 @@ impl Drive {
         }
     }
 
+    /// The CD-DA sector the last audio tick started to play.
+    pub fn audio_sector_started(&self) -> Option<u32> {
+        self.state.audio.sector_started()
+    }
+
     pub const fn transfer(&self) -> TransferView {
         let d = self.state.data;
         TransferView {

@@ -148,6 +148,12 @@ impl AudioState {
         self.current_q[self.symbol as usize]
     }
 
+    /// The sector whose first sample pair the last tick consumed.
+    pub fn sector_started(&self) -> Option<u32> {
+        (self.mode == PlayState::Playing && self.seek_until.is_none() && self.frame == 1)
+            .then_some(self.lba)
+    }
+
     pub fn start(&mut self, at: u64, lba: u32, end: u32, play: bool, seek: u64) {
         self.next_pair = at + Grid::CDDA_PAIR;
         self.seek_until = Some(at.saturating_add(seek));
