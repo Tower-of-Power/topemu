@@ -12,14 +12,17 @@ use std::{
 };
 
 use sha1::{Digest, Sha1};
-use top_content::{ImportOptions, StreamOptions, firmware::pcfx, stream_disc};
+use top_content::{ImportOptions, PcfxBoard, StreamOptions, firmware, pcfx, stream_disc};
 use top_core::{
     Apply, ApplyClass, CdMedia, CdSector, CdTrack, CycleStatus, Event, Flow, Inspect, Observer,
     Play, ProbeEvent, RunOutcome, System, TableKind, Time,
     av::{FrameSink, Parity, PcmBatch, PixelCode, Span, pcfx::PcfxSample},
     pcfx::{
         Pcfx, PcfxBios, PcfxHostEvent, PcfxPortDevice, PcfxProfile, PcfxSaveStore, PcfxSpace,
-        PcfxTimebase, PcfxWidth, board::PCFX_BIOS_SHA1, debug, huc6261::Yuv,
+        PcfxTimebase, PcfxWidth,
+        board::{PCFX_BIOS_SHA1, PCFX_FXGA_BIOS_SHA1},
+        debug,
+        huc6261::Yuv,
     },
 };
 
@@ -37,6 +40,8 @@ enum Mode {
     Audio,
     Synthetic,
     Disc,
+    FxgaDisc,
+    HuExe,
 }
 
 struct Options {
@@ -55,6 +60,8 @@ impl Options {
             "audio" => Mode::Audio,
             "synthetic" => Mode::Synthetic,
             "disc" => Mode::Disc,
+            "fxga-disc" => Mode::FxgaDisc,
+            "huexe" => Mode::HuExe,
             value => panic!("unknown PCFX_PROBE {value:?}"),
         };
         let frames = number("PCFX_FRAMES", 300);
@@ -96,7 +103,7 @@ fn number(name: &str, default: u64) -> u64 {
     })
 }
 
-fn bios(mode: Mode) -> Option<PcfxBios> {
+fn bios(mode: Mode, board: PcfxBoard) -> Option<PcfxBios> {
     if mode == Mode::Audio {
         let mut program = fixture::Asm::new();
         program.op16(0x1a, 0, 0); // HALT; the test drives the KING ports.
@@ -105,7 +112,10 @@ fn bios(mode: Mode) -> Option<PcfxBios> {
                 .expect("audio witness firmware"),
         );
     }
-    let sha1 = PCFX_BIOS_SHA1[0];
+    let sha1 = match board {
+        PcfxBoard::Console => PCFX_BIOS_SHA1[0],
+        PcfxBoard::Fxga => PCFX_FXGA_BIOS_SHA1,
+    };
     let path = env::var_os("PCFX_BIOS").map(PathBuf::from).or_else(|| {
         let directory = PathBuf::from(env::var_os("PCFX_BIOS_DIR")?);
         [directory.join(format!("{sha1}.bin")), directory.join(sha1)]
@@ -116,7 +126,10 @@ fn bios(mode: Mode) -> Option<PcfxBios> {
         eprintln!("SKIP PC-FX: provide BIOS SHA-1 {sha1} via PCFX_BIOS_DIR or PCFX_BIOS");
         return None;
     };
-    Some(pcfx::load(Some(&path)).unwrap_or_else(|error| panic!("{error}")))
+    Some(
+        firmware::pcfx::load_for_board(board, Some(&path))
+            .unwrap_or_else(|error| panic!("{error}")),
+    )
 }
 
 fn synthetic_disc(audio: bool) -> CdMedia {
@@ -169,12 +182,14 @@ fn synthetic_disc(audio: bool) -> CdMedia {
     .unwrap()
 }
 
-fn disc(mode: Mode) -> Option<Box<[CdMedia]>> {
+fn disc(mode: Mode) -> Option<(Box<[CdMedia]>, PcfxBoard)> {
+    let mut board = PcfxBoard::Console;
     let disc = match mode {
-        Mode::Menu => return Some(Box::default()),
+        Mode::Menu => return Some((Box::default(), board)),
+        Mode::HuExe => return Some((Box::default(), PcfxBoard::Fxga)),
         Mode::Audio => synthetic_disc(true),
         Mode::Synthetic => synthetic_disc(false),
-        Mode::Disc => {
+        Mode::Disc | Mode::FxgaDisc => {
             let path = env::var_os("PCFX_DISC")
                 .map(PathBuf::from)
                 .filter(|path| path.exists());
@@ -182,10 +197,13 @@ fn disc(mode: Mode) -> Option<Box<[CdMedia]>> {
                 eprintln!("SKIP PC-FX: provide a CHD or CUE via PCFX_DISC");
                 return None;
             };
-            stream_disc(&path, &ImportOptions::new(), &StreamOptions::default())
-                .unwrap_or_else(|error| panic!("disc import failed: {error}"))
-                .into_parts()
-                .0
+            let imported = stream_disc(&path, &ImportOptions::new(), &StreamOptions::default())
+                .unwrap_or_else(|error| panic!("disc import failed: {error}"));
+            board = pcfx::disc_board(Some(&imported)).expect("disc board evidence");
+            if mode == Mode::FxgaDisc {
+                assert_eq!(board, PcfxBoard::Fxga, "expected a catalogued FXGA disc");
+            }
+            imported.into_parts().0
         }
     };
     let digest = disc
@@ -193,7 +211,7 @@ fn disc(mode: Mode) -> Option<Box<[CdMedia]>> {
         .map(|byte| format!("{byte:02x}"))
         .join("");
     println!("disc normalized SHA-256={digest}");
-    Some(Box::new([disc]))
+    Some((Box::new([disc]), board))
 }
 
 fn write_io(core: &mut System<Pcfx>, clock: u64, writes: &[(u32, u32)]) {
@@ -252,6 +270,7 @@ fn start_audio(core: &mut System<Pcfx>) {
 struct Trace {
     pc: BTreeSet<u32>,
     instructions: u64,
+    entry: Option<u32>,
     entered_payload: bool,
     io: BTreeMap<&'static str, [u64; 2]>,
     signals: BTreeMap<u16, u64>,
@@ -264,7 +283,7 @@ struct Trace {
 fn device(resource: u16, address: u32, write: bool) -> &'static str {
     let chips = ["HuC6261", "VDC-A", "VDC-B", "KING"];
     let port = if resource == debug::IO {
-        address
+        address & 0x7fff_ffff
     } else {
         match address {
             0..=0x001f_ffff => return "DRAM",
@@ -277,6 +296,9 @@ fn device(resource: u16, address: u32, write: bool) -> &'static str {
             _ => return "memory hole",
         }
     };
+    if (0x0050_0000..=0x005f_ffff).contains(&port) {
+        return "HuC6273";
+    }
     match port >> 8 {
         0 => "K-port",
         1 => "SoundBox",
@@ -332,7 +354,7 @@ impl Observer for Trace {
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<()> {
         if let ProbeEvent::Insn { pc, .. } = *event {
             self.instructions += 1;
-            self.entered_payload |= pc == LOAD;
+            self.entered_payload |= Some(pc) == self.entry;
             if self.pc.len() <= LOOP_PCS {
                 self.pc.insert(pc);
             }
@@ -473,19 +495,48 @@ impl LoopWatch {
     }
 }
 
+fn boot_board(options: &Options) -> Option<(System<Pcfx>, Option<u32>)> {
+    let (discs, board) = disc(options.mode)?;
+    let bios = bios(options.mode, board)?;
+    let profile = match board {
+        PcfxBoard::Console => PcfxProfile::console(&bios, options.fxbmp),
+        PcfxBoard::Fxga => PcfxProfile::fxga(&bios, options.fxbmp),
+    };
+    println!(
+        "board={board:?} BIOS={:?} FX-BMP={}",
+        profile.bios(),
+        profile.fxbmp()
+    );
+    let boot = if options.mode == Mode::HuExe {
+        let Some(paths) = env::var_os("PCFX_HUEXE") else {
+            eprintln!("SKIP PC-FXGA: provide an ordered path list via PCFX_HUEXE");
+            return None;
+        };
+        let paths: Vec<_> = env::split_paths(&paths).collect();
+        let program = pcfx::load_huexe(&paths).expect("HuEXE upload");
+        let entry = program.entry();
+        println!("HuEXE images={} entry={entry:08x}", paths.len());
+        (
+            System::pcfx_power_on_with_program(profile, bios, NonZeroU64::MIN, &program).unwrap(),
+            Some(entry),
+        )
+    } else {
+        let entry = (options.mode == Mode::Synthetic).then_some(LOAD);
+        (
+            System::pcfx_power_on_with_discs(profile, bios, NonZeroU64::MIN, discs).unwrap(),
+            entry,
+        )
+    };
+    Some(boot)
+}
+
 #[test]
 #[ignore = "maintainer PC-FX media acceptance probe"]
 fn pcfx_acceptance() {
     let options = Options::read();
-    let Some(bios) = bios(options.mode) else {
+    let Some((mut core, entry)) = boot_board(&options) else {
         return;
     };
-    let Some(discs) = disc(options.mode) else {
-        return;
-    };
-    let profile = PcfxProfile::console(&bios, options.fxbmp);
-    println!("BIOS {:?} FX-BMP={}", profile.bios(), profile.fxbmp());
-    let mut core = System::pcfx_power_on_with_discs(profile, bios, NonZeroU64::MIN, discs).unwrap();
     core.submit_pcfx(
         Time::pcfx(0),
         PcfxHostEvent::Device {
@@ -498,7 +549,13 @@ fn pcfx_acceptance() {
         start_audio(&mut core);
     }
 
-    let mut exec = Inspect::trace(Trace::default(), TableKind::Exact);
+    let mut exec = Inspect::trace(
+        Trace {
+            entry,
+            ..Trace::default()
+        },
+        TableKind::Exact,
+    );
     let mut capture = Capture {
         rgb: Vec::new(),
         samples: 0,
@@ -570,7 +627,11 @@ fn pcfx_acceptance() {
                 "the disc program did not write the DRAM mailbox"
             );
         }
-        Mode::Menu | Mode::Disc => {}
+        Mode::HuExe => assert!(
+            exec.obs.entered_payload,
+            "the V810 did not execute the HuEXE entry"
+        ),
+        Mode::Menu | Mode::Disc | Mode::FxgaDisc => {}
     }
 }
 
