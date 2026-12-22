@@ -277,20 +277,9 @@ impl PcfxSession {
                 &mut output,
             )
         } else {
-            // Last writer alone needs one retained pass and no snapshots.
-            let outcome = self
-                .system
-                .run_pcfx_field(&mut debug.exec, field, &mut output);
-            match outcome {
-                top_core::RunOutcome::Reached(cut) => top_core::RunOutcome::Reached(cut),
-                outcome => {
-                    self.capture.prefix = Some(output.video.prefix());
-                    if let Some(capture) = debug.exec.obs.events.as_deref_mut() {
-                        capture.finish(self.system.cut(), self.system.pcfx_event_field());
-                    }
-                    return self.debugger_unexpected(outcome, from, target);
-                }
-            }
+            // Passive collection needs one retained pass.
+            self.system
+                .run_pcfx_field(&mut debug.exec, field, &mut output)
         };
         self.capture.prefix = Some(output.video.prefix());
         let cut = self.cut();
@@ -308,7 +297,7 @@ impl PcfxSession {
         let mut reason = stopped(cut, target);
         match outcome {
             top_core::RunOutcome::Reached(_) => Ok(None),
-            top_core::RunOutcome::Stopped { stops, .. } => {
+            top_core::RunOutcome::Stopped { stops, .. } if debug.exec.stopping => {
                 debug.exec.resume.replace(&stops);
                 reason.step_pending = debug
                     .exec
@@ -352,23 +341,6 @@ impl PcfxSession {
             }
             outcome => cd_outcome(outcome, cut, target, 0).map(|()| None),
         }
-    }
-
-    fn debugger_unexpected(
-        &mut self,
-        outcome: top_core::RunOutcome<Vec<top_core::RuleMatch<Match>>>,
-        from: Time,
-        target: Time,
-    ) -> Result<Option<StopReason>, StopReason> {
-        let cut = self.cut();
-        if let Some(debug) = self.debug.as_deref_mut() {
-            debug.advance_writers(cut);
-            if cut != from {
-                debug.journal.mark_historical();
-                debug.pending_hits.clear();
-            }
-        }
-        cd_outcome(outcome, cut, target, 0).map(|()| None)
     }
 
     pub(super) fn debugger_field_end(&mut self, target: Time, report: &mut Option<StopReason>) {
