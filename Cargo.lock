@@ -3186,6 +3186,7 @@ dependencies = [
  "top-host-api",
  "top-i18n",
  "top-libretro-host",
+ "top-mcp",
  "top-mmi-synth",
  "top-music",
  "top-platform-sdl",
@@ -3639,6 +3640,18 @@ name = "top-maria"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-mcp"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "png",
+ "serde_json",
+ "sha2 0.10.9",
+ "top-host-api",
+ "top-probe",
 ]
 
 [[package]]
