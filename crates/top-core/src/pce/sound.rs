@@ -12,6 +12,8 @@
 //! The fitted CD interface selects the mixer's output path and feeds CD-DA
 //! and the `$180F` fader. A card-only board has neither.
 
+use alloc::boxed::Box;
+
 use top_audio::pce::{PceMixState, PceMixer};
 use top_bus::{
     av::{FrameSink, PcmBatch},
@@ -98,7 +100,14 @@ fn published(_: u64, _: [i16; 2]) {
     debug_assert!(false, "a PCM boundary was passed without closing it");
 }
 
+/// Derived host audio, excluded from every state codec.
+pub(super) struct Listening {
+    audible: u8,
+    mixer: PceMixer,
+}
+
 pub(super) struct Sound {
+    pub listening: Option<Box<Listening>>,
     psg: Psg,
     mix: PceMixer,
     ticks: u64,
@@ -111,6 +120,7 @@ impl Sound {
         let psg = Psg::new(revision(profile), Psg::PATH);
         let due = u64::from(psg.ticks_to_event()) - 1;
         Self {
+            listening: None,
             psg,
             mix,
             ticks: 0,
@@ -148,11 +158,32 @@ impl Sound {
 
     /// Install validated state.
     pub fn load(&mut self, state: SoundState, psg: &PsgScalars) {
+        self.listening = None;
         self.psg.load_scalars(psg);
         let restored = self.mix.restore(state.mix);
         debug_assert!(restored.is_ok(), "state is validated before loading");
         self.ticks = state.ticks;
         self.schedule();
+    }
+
+    pub fn listen(&mut self, audible: u8, cut: u64) {
+        if audible == 0x3f {
+            self.listening = None;
+        } else if self
+            .listening
+            .as_ref()
+            .is_none_or(|old| old.audible != audible)
+        {
+            let mut mixer = self.mix;
+            // A cut is exclusive. A PCM boundary exactly at the cut is
+            // still owned by the scheduler.
+            let at = cut
+                .min(mixer.next_deadline().saturating_sub(1))
+                .max(mixer.at());
+            let applied = mixer.set_psg(at, self.psg.level_masked(audible), published);
+            debug_assert!(applied.is_ok());
+            self.listening = Some(Box::new(Listening { audible, mixer }));
+        }
     }
 
     fn schedule(&mut self) {
@@ -170,6 +201,13 @@ impl Sound {
     fn update_level(&mut self, at: u64) {
         let applied = self.mix.set_psg(at, self.psg.level(), published);
         debug_assert!(applied.is_ok(), "the board runs forward");
+        if let Some(listening) = &mut self.listening {
+            let applied =
+                listening
+                    .mixer
+                    .set_psg(at, self.psg.level_masked(listening.audible), published);
+            debug_assert!(applied.is_ok());
+        }
     }
 
     /// PSG registers are write only; reads return the CPU's I/O latch.
@@ -198,6 +236,10 @@ impl Sound {
         self.psg.reset();
         self.ticks = at.div_ceil(Grid::PSG);
         self.schedule();
+        if let Some(listening) = &mut self.listening {
+            let applied = listening.mixer.reset(at, published);
+            debug_assert!(applied.is_ok());
+        }
         let applied = self.mix.reset(at, published);
         debug_assert!(applied.is_ok(), "the board runs forward");
     }
@@ -209,12 +251,24 @@ impl Sound {
     pub fn close_output(&mut self, at: u64, sink: &mut dyn FrameSink) -> bool {
         let due = self.next_edge() == at;
         if due {
+            let mut listening_pair = None;
+            if let Some(listening) = &mut self.listening {
+                let applied = listening
+                    .mixer
+                    .advance(at, |_, frame| listening_pair = Some(frame));
+                debug_assert!(applied.is_ok());
+            }
             let applied = self.mix.advance(at, |first, frame| {
-                sink.pcm(PcmBatch {
+                let canonical = PcmBatch {
                     first,
                     rate: 48_000,
                     frames: &[frame],
-                });
+                };
+                if let Some(pair) = listening_pair {
+                    sink.pce_pcm(canonical, pair);
+                } else {
+                    sink.pcm(canonical);
+                }
             });
             debug_assert!(applied.is_ok(), "the board runs forward");
         }
@@ -222,16 +276,28 @@ impl Sound {
     }
 
     pub fn set_cdda(&mut self, at: u64, sample: [i16; 2]) {
+        if let Some(listening) = &mut self.listening {
+            let applied = listening.mixer.set_cdda(at, sample, published);
+            debug_assert!(applied.is_ok());
+        }
         let applied = self.mix.set_cdda(at, sample, published);
         debug_assert!(applied.is_ok(), "output is closed before a CD-DA update");
     }
 
     pub fn set_adpcm(&mut self, at: u64, predictor: u16) {
+        if let Some(listening) = &mut self.listening {
+            let applied = listening.mixer.set_adpcm(at, Some(predictor), published);
+            debug_assert!(applied.is_ok());
+        }
         let applied = self.mix.set_adpcm(at, Some(predictor), published);
         debug_assert!(applied.is_ok(), "the board runs forward");
     }
 
     pub fn write_fader(&mut self, at: u64, value: u8) {
+        if let Some(listening) = &mut self.listening {
+            let applied = listening.mixer.write_fader(at, value, published);
+            debug_assert!(applied.is_ok());
+        }
         let applied = self.mix.write_fader(at, value, published);
         debug_assert!(applied.is_ok(), "output is closed before a fader write");
     }

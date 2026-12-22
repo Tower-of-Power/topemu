@@ -715,6 +715,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.nes_board_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(key) = refusal.pce_order.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for a HuCard bit order: {}",
+                refusal.source.path.display()
+            ));
+            self.pce_order_prompt = Some((*refusal.source, key));
+            return;
+        }
         let bios = refusal.problem.firmware;
         let bios_system = refusal
             .problem
@@ -770,6 +778,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
         self.nes_board_prompt = None;
+        self.pce_order_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;

@@ -8,7 +8,8 @@ pub mod cd;
 pub mod ld;
 
 pub use top_huc6280::{
-    Mode as CpuMode, Opcode as CpuOpcode, opcode as cpu_opcode, translate as cpu_translate,
+    Mode as CpuMode, Opcode as CpuOpcode, Read as PceRead, opcode as cpu_opcode,
+    translate as cpu_translate,
 };
 pub use top_hucpsg::{ChannelView as PcePsgChannel, NoiseView as PcePsgNoise};
 
