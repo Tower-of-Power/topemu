@@ -39,8 +39,8 @@ mod tests;
 pub use claims::{A7800ClaimIdentity, A7800Sealed};
 pub use durable::{battery_filename, eeprom_filename, hsc_filename};
 pub use movie::{A7800Movie, MovieEvent};
-pub use options::{CROP_KEY, PALETTE_KEY, RUN_AHEAD_KEY};
-pub use presentation::{Crop, Presentation};
+pub use options::{ARTIFACT_KEY, CROP_KEY, PALETTE_KEY, RUN_AHEAD_KEY};
+pub use presentation::{A7800Artifact, Crop, Presentation};
 pub use state::A7800Checkpoint;
 
 pub const FRAME_CUT: u8 = 3;

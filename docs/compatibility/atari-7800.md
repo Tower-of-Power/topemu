@@ -35,11 +35,11 @@ compatibility sweep has been run.
   takes a SaveKey or AtariVox, which saves to one store per TV standard; its speech is
   not reproduced. A change applies the next time the game starts.
 - **Settings.** TV standard, the jacks, the difficulty switches at power-on, run-ahead,
-  the palette, the visible picture and the shader.
+  the palette, artifact colors on NTSC (an approximation, U-1819), the visible picture and
+  the shader.
 
 ## Not yet covered
 
-- The composite artifact filter.
 - AtariVox speech.
 - Cheats and achievements.
 

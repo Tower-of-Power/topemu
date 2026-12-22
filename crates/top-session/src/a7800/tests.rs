@@ -160,6 +160,21 @@ fn the_palette_option_is_read_back_and_leaves_the_machine_alone() {
 }
 
 #[test]
+fn the_artifact_option_is_read_back_and_leaves_the_machine_alone() {
+    let mut stock = fixture(|_| {});
+    let mut chosen = fixture(|_| {});
+    assert_eq!(chosen.value(ARTIFACT_KEY), Some("off"));
+    for value in ["normal", "off", "reversed"] {
+        chosen.set_option(ARTIFACT_KEY, value).unwrap();
+        assert_eq!(chosen.value(ARTIFACT_KEY), Some(value));
+    }
+    assert_eq!(stock.replay_identity(), chosen.replay_identity());
+    // The frame digests cover native codes, never the presented surface.
+    assert_eq!(run(&mut stock), run(&mut chosen));
+    assert_eq!(stock.state_hash(), chosen.state_hash());
+}
+
+#[test]
 fn restore_detaches_only_a_divergent_battery_branch() {
     use top_core::cartridge::a7800::{Ram, RamDecode, Window};
 

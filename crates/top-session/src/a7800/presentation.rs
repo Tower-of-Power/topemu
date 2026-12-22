@@ -32,7 +32,24 @@ pub enum Crop {
     Full,
 }
 
-/// The palette and framing have no effect on native codes or optical input.
+/// Composite artifact colours, mostly seen in MARIA's 320 modes, where a dot
+/// is half a colour clock. The strength and phase are an approximation, not a
+/// measurement (U-1819).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum A7800Artifact {
+    #[default]
+    Off,
+    Normal,
+    /// The two tints exchanged.
+    Reversed,
+}
+
+/// Red chroma of a full luminance swing inside one colour clock: the largest
+/// the Atari 5200's model adds (U-1819).
+const ARTIFACT_STRENGTH: i32 = 429;
+
+/// The palette, framing and artifact colours have no effect on native codes or
+/// optical input.
 #[derive(Clone, Debug, Default)]
 pub struct Presentation {
     pub crop: Crop,
@@ -41,6 +58,8 @@ pub struct Presentation {
     /// The region whose built-in colors to show, when there is no explicit
     /// palette; `None` follows the console's.
     pub palette_region: Option<A7800TimingProfile>,
+    /// Applied on an NTSC console only, whatever colors are chosen.
+    pub artifact: A7800Artifact,
 }
 
 impl Presentation {
@@ -414,20 +433,45 @@ impl Picture {
             calibration = core::array::from_fn(|code| display_rgb(colours, code.to_le_bytes()[0]));
             &calibration
         };
+        let artifact = match (region, settings.artifact) {
+            (A7800TimingProfile::Pal, _) | (_, A7800Artifact::Off) => 0,
+            (A7800TimingProfile::Ntsc, A7800Artifact::Normal) => 1,
+            (A7800TimingProfile::Ntsc, A7800Artifact::Reversed) => -1,
+        };
         for row in y..y + height {
             for col in x..x + width {
-                let rgb = self.codes.get(row * WIDTH + col).map_or([0; 3], |code| {
+                let at = row * WIDTH + col;
+                let rgb = self.codes.get(at).map_or([0; 3], |code| {
                     let dac = code.0.to_le_bytes()[0];
                     if code.0 & PixelCode::SOURCE_BLANK != 0 {
                         return [0; 3];
                     }
-                    palette[usize::from(dac)]
+                    let base = palette[usize::from(dac)];
+                    if artifact == 0 {
+                        base
+                    } else {
+                        tint(base, artifact * self.swing(at))
+                    }
                 });
                 let [red, green, blue] = rgb;
                 self.surface
                     .extend_from_slice(&u32::from_be_bytes([0, red, green, blue]).to_ne_bytes());
             }
         }
+    }
+
+    /// The left dot's luminance less the right dot's, in the colour clock
+    /// that holds `at`. Colour clocks start on even dots, as the cells of the
+    /// 160 modes do, so equal cell halves give zero.
+    fn swing(&self, at: usize) -> i32 {
+        let luma = |at: usize| {
+            self.codes
+                .get(at)
+                .filter(|code| code.0 & PixelCode::SOURCE_BLANK == 0)
+                .map_or(0, |code| i32::from(code.0.to_le_bytes()[0] & 15))
+        };
+        // A line is an even number of dots, so both stay on it.
+        luma(at & !1) - luma(at | 1)
     }
 
     pub(super) const fn stamp(&mut self, info: FieldInfo) {
@@ -452,6 +496,20 @@ impl Picture {
     }
 }
 
+/// Adds the chroma of a luminance swing, in the proportions of the Atari
+/// 5200's model. A zero swing returns `base`.
+fn tint(base: [u8; 3], swing: i32) -> [u8; 3] {
+    let chroma = swing * ARTIFACT_STRENGTH / 15;
+    let channel = |value: u8, add: i32| {
+        u8::try_from((i32::from(value) + add).clamp(0, 255)).expect("clamped channel")
+    };
+    [
+        channel(base[0], chroma),
+        channel(base[1], -chroma / 3),
+        channel(base[2], -chroma),
+    ]
+}
+
 // Use the repository's regional Atari presentation palettes as endpoints
 // and interpolate the 7800's 16 luminance steps within each hue.
 pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
@@ -466,4 +524,79 @@ pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
         let mixed = (usize::from(a[i]) * (15 - weight) + usize::from(b[i]) * weight + 7) / 15;
         mixed.to_le_bytes()[0]
     })
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+
+    const GREY: u32 = 0x08;
+
+    /// The XRGB words of the first `dots` of a line holding `codes`.
+    fn line(codes: &[u32], artifact: A7800Artifact, region: A7800TimingProfile) -> Vec<[u8; 3]> {
+        let mut picture = Picture {
+            codes: vec![PixelCode(PixelCode::SOURCE_BLANK); WIDTH * MAX_HEIGHT],
+            ..Picture::default()
+        };
+        for (dot, &code) in codes.iter().enumerate() {
+            picture.codes[dot] = PixelCode(code);
+        }
+        let settings = Presentation {
+            crop: Crop::Full,
+            artifact,
+            ..Presentation::default()
+        };
+        picture.render(&settings, region);
+        picture
+            .surface
+            .chunks_exact(4)
+            .take(codes.len())
+            .map(|pixel| {
+                let [_, red, green, blue] =
+                    u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
+                [red, green, blue]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn equal_cell_halves_keep_their_colour_across_an_edge() {
+        use A7800TimingProfile::Ntsc;
+        let cells = [0x0f, 0x0f, 0x00, 0x00, 0x36, 0x36, GREY, GREY];
+        let off = line(&cells, A7800Artifact::Off, Ntsc);
+        assert_eq!(line(&cells, A7800Artifact::Normal, Ntsc), off);
+        assert_eq!(line(&cells, A7800Artifact::Reversed, Ntsc), off);
+    }
+
+    #[test]
+    fn unequal_dots_of_a_colour_clock_gain_opposite_tints() {
+        use A7800TimingProfile::Ntsc;
+        let codes = [0x0c, 0x04];
+        let off = line(&codes, A7800Artifact::Off, Ntsc);
+        let normal = line(&codes, A7800Artifact::Normal, Ntsc);
+        let reversed = line(&codes, A7800Artifact::Reversed, Ntsc);
+        for dot in 0..codes.len() {
+            assert!(normal[dot][2] < off[dot][2] || off[dot][2] == 0);
+            assert!(normal[dot][0] >= off[dot][0]);
+            assert!(reversed[dot][0] < off[dot][0] || off[dot][0] == 0);
+            assert!(reversed[dot][2] >= off[dot][2]);
+        }
+        // Exchanging the two dots is the other phase.
+        assert_eq!(
+            tint(off[0], -8),
+            line(&[0x04, 0x0c], A7800Artifact::Normal, Ntsc)[1]
+        );
+    }
+
+    #[test]
+    fn a_pal_console_and_blank_dots_are_left_alone() {
+        use A7800TimingProfile::{Ntsc, Pal};
+        let codes = [0x0f, 0x00];
+        assert_eq!(
+            line(&codes, A7800Artifact::Normal, Pal),
+            line(&codes, A7800Artifact::Off, Pal)
+        );
+        let blank = [0x0f, PixelCode::SOURCE_BLANK];
+        assert_eq!(line(&blank, A7800Artifact::Normal, Ntsc)[1], [0; 3]);
+    }
 }

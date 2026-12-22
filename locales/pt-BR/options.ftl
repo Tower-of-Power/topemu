@@ -831,6 +831,15 @@ option-a7800-palette-auto = Padrão do console
 option-a7800-palette-ntsc = NTSC
 # Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
 option-a7800-palette-pal = PAL
+# Context: Atari 7800 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a7800-artifact = Cores de artefato
+    .help = Adiciona as cores extras que alguns jogos aproveitavam nas TVs antigas. Só em consoles NTSC.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-off = Desligadas
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-normal = Ligadas
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a7800-artifact-reversed = Ligadas, cores trocadas
 
 ## PC Engine controller port (#568).
 

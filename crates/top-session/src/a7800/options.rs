@@ -8,11 +8,12 @@ use top_host_api::{
     EnhancementClass, EventError, OptionCategory, OptionDef, OptionSet, OptionValue,
 };
 
-use super::{A7800Session, Crop, Presentation};
+use super::{A7800Artifact, A7800Session, Crop, Presentation};
 
 pub const CROP_KEY: &str = "a7800_crop";
 pub const RUN_AHEAD_KEY: &str = "a7800_run_ahead";
 pub const PALETTE_KEY: &str = "a7800_palette";
+pub const ARTIFACT_KEY: &str = "a7800_artifact";
 
 pub(super) fn schema() -> Vec<OptionDef> {
     let option = |key: &str, label: &str, values: &[(&str, &str)], enhancement| OptionDef {
@@ -39,6 +40,16 @@ pub(super) fn schema() -> Vec<OptionDef> {
                 ("auto", "Console standard"),
                 ("ntsc", "NTSC"),
                 ("pal", "PAL"),
+            ],
+            EnhancementClass::FinalPresentation,
+        ),
+        option(
+            ARTIFACT_KEY,
+            "Artifact colors",
+            &[
+                ("off", "Off"),
+                ("normal", "On"),
+                ("reversed", "On, colors swapped"),
             ],
             EnhancementClass::FinalPresentation,
         ),
@@ -98,6 +109,15 @@ impl A7800Session {
                 };
                 self.set_presentation(settings);
             }
+            (ARTIFACT_KEY, "off" | "normal" | "reversed") => {
+                let mut settings = self.presentation.clone();
+                settings.artifact = match value {
+                    "normal" => A7800Artifact::Normal,
+                    "reversed" => A7800Artifact::Reversed,
+                    _ => A7800Artifact::Off,
+                };
+                self.set_presentation(settings);
+            }
             (RUN_AHEAD_KEY, "1" | "2") if !self.can_predict() => {
                 return Err(EventError::Refused);
             }
@@ -128,6 +148,11 @@ impl OptionSet for A7800Session {
                 None => "auto",
                 Some(A7800TimingProfile::Ntsc) => "ntsc",
                 Some(A7800TimingProfile::Pal) => "pal",
+            }),
+            ARTIFACT_KEY => Some(match self.presentation.artifact {
+                A7800Artifact::Off => "off",
+                A7800Artifact::Normal => "normal",
+                A7800Artifact::Reversed => "reversed",
             }),
             RUN_AHEAD_KEY => match self.run_ahead.map(NonZeroU8::get) {
                 None => Some("0"),

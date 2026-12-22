@@ -24,7 +24,9 @@ pub use top_core::cartridge::a7800::{
     BoardChoice, BoardConfig, Controller, Expansion, Image, Mapper, Pokey, Ram, RamDecode, Region,
     Resolution, ResolveError, Window, resolve, resolve_with_expansion,
 };
-pub use top_session::a7800::{CROP_KEY, Crop, LaunchError, PALETTE_KEY, PowerOn, RUN_AHEAD_KEY};
+pub use top_session::a7800::{
+    A7800Artifact, ARTIFACT_KEY, CROP_KEY, Crop, LaunchError, PALETTE_KEY, PowerOn, RUN_AHEAD_KEY,
+};
 
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
@@ -326,6 +328,11 @@ impl Settings {
                     Some("pal") => Some(A7800TimingProfile::Pal),
                     _ => None,
                 },
+                artifact: match option(ARTIFACT_KEY) {
+                    Some("normal") => A7800Artifact::Normal,
+                    Some("reversed") => A7800Artifact::Reversed,
+                    _ => A7800Artifact::Off,
+                },
                 ..Presentation::default()
             },
             run_ahead: option(RUN_AHEAD_KEY)
@@ -507,6 +514,18 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             ("auto", "Console standard"),
             ("ntsc", "NTSC"),
             ("pal", "PAL"),
+        ],
+        EnhancementClass::FinalPresentation,
+    ));
+    rows.push(def(
+        "video",
+        ARTIFACT_KEY,
+        "Artifact colors",
+        "Adds the extra colors some games relied on with an old TV. NTSC consoles only.",
+        &[
+            ("off", "Off"),
+            ("normal", "On"),
+            ("reversed", "On, colors swapped"),
         ],
         EnhancementClass::FinalPresentation,
     ));
@@ -832,11 +851,13 @@ mod tests {
         let settings = Settings::read(|key| match key {
             "a7800_difficulty_left" => Some("a"),
             CROP_KEY => Some("safe"),
+            ARTIFACT_KEY => Some("reversed"),
             RUN_AHEAD_KEY => Some("2"),
             _ => None,
         });
         assert_eq!(settings.power.difficulty_a, [true, false]);
         assert_eq!(settings.presentation.crop, Crop::SafeTv);
+        assert_eq!(settings.presentation.artifact, A7800Artifact::Reversed);
         assert_eq!(settings.run_ahead, NonZeroU8::new(2));
     }
 }
