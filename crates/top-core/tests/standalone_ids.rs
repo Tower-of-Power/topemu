@@ -1783,3 +1783,14 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     );
     assert_eq!(other.cut(), Time::pcfx(0));
 }
+
+#[test]
+fn atari_7800_shared_registration() {
+    use top_core::a7800::{MARIA_SOURCE, REFERENCE_DOMAIN};
+    use top_time::{DomainId, Time};
+
+    assert_eq!(REFERENCE_DOMAIN, DomainId::A7800);
+    assert_eq!(REFERENCE_DOMAIN as u8, 17);
+    assert_eq!(Time::a7800(4).domain, REFERENCE_DOMAIN);
+    assert_eq!(MARIA_SOURCE as u8, 22);
+}
