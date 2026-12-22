@@ -60,10 +60,15 @@ pub enum Stage {
     PcfxVideo,
     PcfxKing,
     PcfxAudio,
+    Sally,
+    MariaDma,
+    A7800Raster,
+    A7800Audio,
+    A7800Io,
 }
 
 impl Stage {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 60] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -119,6 +124,11 @@ impl Stage {
         Self::PcfxVideo,
         Self::PcfxKing,
         Self::PcfxAudio,
+        Self::Sally,
+        Self::MariaDma,
+        Self::A7800Raster,
+        Self::A7800Audio,
+        Self::A7800Io,
     ];
 
     #[must_use]
@@ -179,6 +189,11 @@ impl Stage {
             Self::PcfxVideo => "PC-FX video timing",
             Self::PcfxKing => "KING / drive",
             Self::PcfxAudio => "PC-FX audio",
+            Self::Sally => "Sally",
+            Self::MariaDma => "MARIA DMA",
+            Self::A7800Raster => "Atari 7800 raster",
+            Self::A7800Audio => "Atari 7800 audio",
+            Self::A7800Io => "Atari 7800 board I/O",
         }
     }
 
@@ -193,19 +208,24 @@ impl Stage {
             | Self::Tlcs900
             | Self::SnesCpu
             | Self::SnesSmp
-            | Self::PcfxCpu => "instructions",
-            Self::Video | Self::SnesPpu | Self::PceVideo => "dots",
+            | Self::PcfxCpu
+            | Self::Sally => "instructions",
+            Self::Video | Self::SnesPpu | Self::PceVideo | Self::A7800Raster => "dots",
+            Self::MariaDma => "DMA reads",
             Self::Vdp | Self::PcfxVideo | Self::PcfxKing => "device edges",
             Self::Fm => "operator slots",
             Self::Psg => "master ticks",
             Self::PceCpu => "master clocks",
             Self::PceBoard | Self::PceExpansion => "service edges",
-            Self::Mix | Self::NgcdMix | Self::NgpMix | Self::PceSound | Self::PcfxAudio => {
-                "PCM frames"
-            }
+            Self::Mix
+            | Self::NgcdMix
+            | Self::NgpMix
+            | Self::PceSound
+            | Self::PcfxAudio
+            | Self::A7800Audio => "PCM frames",
             Self::LspcRender | Self::K2geRender | Self::NesVideo => "scanlines",
             Self::T6w28 => "PSG visits",
-            Self::NgpMcu => "device updates",
+            Self::NgpMcu | Self::A7800Io => "device updates",
             Self::Svp => "DSP edges",
             Self::SnesDsp => "DSP slots",
             Self::CdDrive => "Sub CDC host reads",
