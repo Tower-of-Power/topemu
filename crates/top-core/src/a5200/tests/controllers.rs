@@ -449,3 +449,107 @@ fn a5200_pot_and_key_transitions_survive_split_and_restore() {
         );
     }
 }
+
+/// Jack 1 powered and scanned once, after one controller report.
+fn scanned(config: Config, input: Controller) -> System<A5200> {
+    let mut sys = boot(config);
+    send(&mut sys, 0, Input::Controller(input));
+    run(&mut sys, 1);
+    poke(&mut sys, 0xe80f, 0x03);
+    poke(&mut sys, 0xc01f, 4);
+    poke(&mut sys, 0xe80b, 0);
+    run(&mut sys, e(232, 0) + 1);
+    sys
+}
+
+fn plugged(device: Device) -> Config {
+    let mut config = Config::default();
+    config.jacks[0] = device;
+    config
+}
+
+#[test]
+fn a5200_adapter_profiles_present_the_stick_signals() {
+    for device in [Device::Cx52, Device::Wico, Device::Masterplay] {
+        for (axes, counts) in [([0, 255], [1, 227]), ([255, 128], [227, 114])] {
+            let input = Controller {
+                axes,
+                lower_fire: true,
+                ..pad(0)
+            };
+            let sys = scanned(plugged(device), input);
+            assert_eq!(pots(&sys)[..2], counts, "{device:?} {axes:?}");
+            assert_eq!(trig(&sys), [0, 1, 1, 1]);
+        }
+    }
+    // Only the analog devices have positions between the ends and the centre.
+    let between = Controller {
+        axes: [128, 64],
+        ..pad(0)
+    };
+    let mut wico = boot(plugged(Device::Wico));
+    send(&mut wico, 0, Input::Controller(between));
+    let mut masterplay = boot(plugged(Device::Masterplay));
+    for axes in [[128, 64], [1, 128], [254, 128]] {
+        assert_eq!(
+            masterplay.a5200_input(
+                Some(Time::md(0)),
+                Input::Controller(Controller { axes, ..pad(0) })
+            ),
+            Err(Error::ControllerPort)
+        );
+    }
+    assert_eq!(
+        masterplay.a5200_input(
+            Some(Time::md(0)),
+            Input::Trackball {
+                port: 0,
+                delta: [1, 1]
+            }
+        ),
+        Err(Error::ControllerPort)
+    );
+}
+
+#[test]
+fn a5200_adapter_profile_is_part_of_the_identity() {
+    let devices = [Device::Cx52, Device::Wico, Device::Masterplay];
+    let fingerprints = devices.map(|device| boot(plugged(device)).a5200_fingerprint());
+    assert_ne!(fingerprints[0], fingerprints[1]);
+    assert_ne!(fingerprints[0], fingerprints[2]);
+    assert_ne!(fingerprints[1], fingerprints[2]);
+
+    let mut wico = boot(plugged(Device::Wico));
+    let mut tools = wico.a5200_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = wico.a5200_save_file(&mut file, &mut tools).unwrap();
+    wico.a5200_load_file(&file[..len], &mut tools).unwrap();
+    for other in [Device::Cx52, Device::Masterplay] {
+        let mut sys = boot(plugged(other));
+        assert!(sys.a5200_load_file(&file[..len], &mut tools).is_err());
+    }
+}
+
+/// The dual-controller holder: two stock controllers in jacks 1 and 2.
+#[test]
+fn a5200_two_sticks_drive_jacks_one_and_two() {
+    for model in [Model::UniversalFourPort, Model::UniversalTwoPort] {
+        let mut sys = boot(Config {
+            model,
+            ..Config::default()
+        });
+        for (port, axes) in [(0, [0, 128]), (1, [128, 255])] {
+            send(
+                &mut sys,
+                0,
+                Input::Controller(Controller { axes, ..pad(port) }),
+            );
+        }
+        run(&mut sys, 1);
+        poke(&mut sys, 0xe80f, 0x03);
+        poke(&mut sys, 0xc01f, 4);
+        poke(&mut sys, 0xe80b, 0);
+        run(&mut sys, e(232, 0) + 1);
+        assert_eq!(pots(&sys)[..4], [1, 114, 114, 227], "{model:?}");
+    }
+}
