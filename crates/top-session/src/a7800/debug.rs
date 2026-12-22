@@ -321,12 +321,12 @@ impl A7800Session {
             )
         } else if debugger.observer.collectors.active() {
             let guest = debugger.observer.guest_evidence();
-            let run = self
-                .capture
-                .run_observed(&mut self.system, target, pixels, guest, &mut |event| {
-                    debugger.observer.collectors.record(event);
-                    ControlFlow::Continue(())
-                });
+            let run =
+                self.capture
+                    .run_observed(&mut self.system, target, pixels, guest, &mut |event| {
+                        debugger.observer.collectors.record(event);
+                        ControlFlow::Continue(())
+                    });
             DebugRun {
                 board: run,
                 hits: Vec::new(),

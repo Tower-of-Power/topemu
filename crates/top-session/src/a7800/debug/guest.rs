@@ -11,15 +11,17 @@ use core::any::Any;
 use top_core::{
     Time,
     a7800::{
-        BoardEvent, GuestBoardEvent, GuestRam, GuestStrobe, MariaCutoff, MariaFetchKind, SallyAccessKind,
-        SallyDirection,
+        BoardEvent, GuestBoardEvent, GuestRam, GuestStrobe, MariaCutoff, MariaFetchKind,
+        SallyAccessKind, SallyDirection,
     },
     cartridge::a7800::{Conflict, Conflicts},
 };
 use top_host_api::{
     A7800Page, A7800Probe, DebugError, GuestFaultsView,
-    guest::{A7800Evidence as Evidence, GuestAccess as Access, GuestCpu as Cpu, GuestDetail,
-        GuestDiagnostic, GuestDiagnosticKind as Kind, GuestLatch},
+    guest::{
+        A7800Evidence as Evidence, GuestAccess as Access, GuestCpu as Cpu, GuestDetail,
+        GuestDiagnostic, GuestDiagnosticKind as Kind, GuestLatch,
+    },
 };
 
 use super::collect::Collector as PageCollector;
@@ -101,14 +103,23 @@ impl PageCollector for Collector {
                     MariaCutoff::None => return,
                 };
                 if let Some(address) = address {
-                    self.report(diagnostic(kind, Cpu::MariaDma, Access::Read, at, address, None,
+                    self.report(diagnostic(
+                        kind,
+                        Cpu::MariaDma,
+                        Access::Read,
+                        at,
+                        address,
+                        None,
                         Evidence::DmaBudget {
                             request_dot: pass.request_dot,
                             charged_dots: pass.charged_dots,
-                        }));
+                        },
+                    ));
                 }
             }
-            BoardEvent::MariaDot { at, sample, .. } if sample.beam.line == 0 && sample.beam.dot == 0 => {
+            BoardEvent::MariaDot { at, sample, .. }
+                if sample.beam.line == 0 && sample.beam.dot == 0 =>
+            {
                 self.pokey_boundary(at);
             }
             _ => {}
@@ -163,21 +174,40 @@ impl Collector {
     fn guest_event(&mut self, at: u64, event: GuestBoardEvent) {
         match event {
             GuestBoardEvent::Cpu(strobe) => self.cpu(at, strobe),
-            GuestBoardEvent::Dma { address, value, ram, mapped_storage, kind } => {
+            GuestBoardEvent::Dma {
+                address,
+                value,
+                ram,
+                mapped_storage,
+                kind,
+            } => {
                 let dll = kind == MariaFetchKind::Dll;
                 if !dll {
                     self.state.last_dma = Some(address);
                 }
                 if (dll || kind == MariaFetchKind::Header) && !mapped_storage {
                     self.report(diagnostic(
-                        Kind::A7800MariaFetchUnmapped, Cpu::MariaDma, Access::Read, at, address, None,
+                        Kind::A7800MariaFetchUnmapped,
+                        Cpu::MariaDma,
+                        Access::Read,
+                        at,
+                        address,
+                        None,
                         Evidence::DmaPointer { dll, value },
                     ));
                 }
-                self.ram_read(ram, diagnostic(
-                    Kind::A7800UninitialisedRam, Cpu::MariaDma, Access::Read, at, address, None,
-                    Evidence::Ram { value },
-                ));
+                self.ram_read(
+                    ram,
+                    diagnostic(
+                        Kind::A7800UninitialisedRam,
+                        Cpu::MariaDma,
+                        Access::Read,
+                        at,
+                        address,
+                        None,
+                        Evidence::Ram { value },
+                    ),
+                );
             }
             GuestBoardEvent::InterruptEntered { nmi } if nmi || self.state.dli_depth != 0 => {
                 self.state.dli_depth = self.state.dli_depth.saturating_add(1);
@@ -185,14 +215,26 @@ impl Collector {
             GuestBoardEvent::InterruptReturned => {
                 self.state.dli_depth = self.state.dli_depth.saturating_sub(1);
             }
-            GuestBoardEvent::Dli { prior_pending } if prior_pending || self.state.dli_depth != 0 => {
+            GuestBoardEvent::Dli { prior_pending }
+                if prior_pending || self.state.dli_depth != 0 =>
+            {
                 self.report(diagnostic(
-                    Kind::A7800DliOverlap, Cpu::Sally, Access::Exception, at, 0xfffa, None,
+                    Kind::A7800DliOverlap,
+                    Cpu::Sally,
+                    Access::Exception,
+                    at,
+                    0xfffa,
+                    None,
                     Evidence::Dli { prior_pending },
                 ));
             }
             GuestBoardEvent::Jam { pc, opcode } => self.report(diagnostic(
-                Kind::A7800SallyJam, Cpu::Sally, Access::Fetch, at, pc, Some(pc),
+                Kind::A7800SallyJam,
+                Cpu::Sally,
+                Access::Fetch,
+                at,
+                pc,
+                Some(pc),
                 Evidence::Jam { opcode },
             )),
             _ => {}
@@ -205,7 +247,10 @@ impl Collector {
         let value = strobe.value;
         match proposal.kind {
             SallyAccessKind::Opcode => {
-                self.state.instruction = Some(Instruction { pc: address, bios: strobe.bios_opcode });
+                self.state.instruction = Some(Instruction {
+                    pc: address,
+                    bios: strobe.bios_opcode,
+                });
             }
             SallyAccessKind::DiscardedOpcode => self.state.instruction = None,
             _ => {}
@@ -216,14 +261,23 @@ impl Collector {
             SallyDirection::Read => Access::Read,
             SallyDirection::Write(_) => Access::Write,
         };
-        let observed = |kind, evidence| diagnostic(kind, Cpu::Sally, access, at, address, pc, evidence);
+        let observed =
+            |kind, evidence| diagnostic(kind, Cpu::Sally, access, at, address, pc, evidence);
 
         if let Some(byte) = strobe.ram.filter(|_| self.ram_armed) {
             match proposal.direction {
                 SallyDirection::Write(_) if self.written.insert(byte) => self.writes.push(byte),
-                SallyDirection::Read if !matches!(
-                    proposal.kind, SallyAccessKind::DummyRead | SallyAccessKind::DiscardedOpcode
-                ) => self.ram_read(Some(byte), observed(Kind::A7800UninitialisedRam, Evidence::Ram { value })),
+                SallyDirection::Read
+                    if !matches!(
+                        proposal.kind,
+                        SallyAccessKind::DummyRead | SallyAccessKind::DiscardedOpcode
+                    ) =>
+                {
+                    self.ram_read(
+                        Some(byte),
+                        observed(Kind::A7800UninitialisedRam, Evidence::Ram { value }),
+                    )
+                }
                 _ => {}
             }
         }
@@ -231,22 +285,41 @@ impl Collector {
         if let Some((old, dma_changed)) = strobe.active_ctrl
             && ((old ^ value) & 3 != 0 || dma_changed)
         {
-            self.report(observed(Kind::A7800ModeChangeDuringDma, Evidence::Ctrl { old, value, dma_changed }));
+            self.report(observed(
+                Kind::A7800ModeChangeDuringDma,
+                Evidence::Ctrl {
+                    old,
+                    value,
+                    dma_changed,
+                },
+            ));
         }
         if let Some(old) = strobe.locked_inptctrl {
-            self.report(observed(Kind::A7800LockedInptctrlWrite, Evidence::Inptctrl { old, value }));
+            self.report(observed(
+                Kind::A7800LockedInptctrlWrite,
+                Evidence::Inptctrl { old, value },
+            ));
         }
         if strobe.ntsc_fallback
-            && self.state.instruction.is_some_and(|instruction| instruction.bios)
+            && self
+                .state
+                .instruction
+                .is_some_and(|instruction| instruction.bios)
         {
-            self.report(observed(Kind::A7800BiosFallback, Evidence::Fallback { value }));
+            self.report(observed(
+                Kind::A7800BiosFallback,
+                Evidence::Fallback { value },
+            ));
         }
 
         let dummy = proposal.kind == SallyAccessKind::DummyWrite;
         if let Some((old, new, indexed)) = strobe.bank
             && (dummy || indexed)
         {
-            self.report(observed(Kind::A7800DummyBankSwitch, Evidence::Bank { old, new, dummy }));
+            self.report(observed(
+                Kind::A7800DummyBankSwitch,
+                Evidence::Bank { old, new, dummy },
+            ));
         }
         if let Some((chip, audc)) = strobe.pokey {
             let pending = &mut self.state.pokey[chip];
@@ -262,7 +335,8 @@ impl Collector {
     }
 
     fn ram_read(&mut self, ram: Option<GuestRam>, fault: GuestDiagnostic) {
-        if self.ram_armed && self.seen.wants(fault.kind)
+        if self.ram_armed
+            && self.seen.wants(fault.kind)
             && ram.is_some_and(|byte| !self.written.contains(&byte))
         {
             self.report(fault);
@@ -273,7 +347,10 @@ impl Collector {
         for chip in 0..self.state.pokey.len() {
             if let Some(pending) = &mut self.state.pokey[chip] {
                 if pending.crossed_boundary {
-                    let fault = GuestDiagnostic { at, ..pending.access };
+                    let fault = GuestDiagnostic {
+                        at,
+                        ..pending.access
+                    };
                     self.report(fault);
                 } else {
                     pending.crossed_boundary = true;
@@ -284,28 +361,59 @@ impl Collector {
 }
 
 fn diagnostic(
-    kind: Kind, cpu: Cpu, access: Access, at: u64, address: u16, pc: Option<u16>, evidence: Evidence,
+    kind: Kind,
+    cpu: Cpu,
+    access: Access,
+    at: u64,
+    address: u16,
+    pc: Option<u16>,
+    evidence: Evidence,
 ) -> GuestDiagnostic {
     GuestDiagnostic {
-        kind, cpu, access, address: u32::from(address), at, cause: None,
+        kind,
+        cpu,
+        access,
+        address: u32::from(address),
+        at,
+        cause: None,
         detail: GuestDetail::A7800 { pc, evidence },
     }
 }
 
 fn header_diagnostic(conflicts: Conflicts) -> Option<GuestDiagnostic> {
-    let fields = [Conflict::Mapper, Conflict::Window, Conflict::Pokey, Conflict::Irq,
-        Conflict::Expansion, Conflict::Port1, Conflict::Port2, Conflict::Region];
-    let mask = fields.into_iter().enumerate().fold(0, |mask, (bit, field)| {
-        mask | (u8::from(conflicts.contains(field)) << bit)
-    });
-    (mask != 0).then(|| diagnostic(
-        Kind::A7800HeaderCatalogueConflict, Cpu::Sally, Access::Read, 0, 0, None,
-        Evidence::Header { conflicts: mask },
-    ))
+    let fields = [
+        Conflict::Mapper,
+        Conflict::Window,
+        Conflict::Pokey,
+        Conflict::Irq,
+        Conflict::Expansion,
+        Conflict::Port1,
+        Conflict::Port2,
+        Conflict::Region,
+    ];
+    let mask = fields
+        .into_iter()
+        .enumerate()
+        .fold(0, |mask, (bit, field)| {
+            mask | (u8::from(conflicts.contains(field)) << bit)
+        });
+    (mask != 0).then(|| {
+        diagnostic(
+            Kind::A7800HeaderCatalogueConflict,
+            Cpu::Sally,
+            Access::Read,
+            0,
+            0,
+            None,
+            Evidence::Header { conflicts: mask },
+        )
+    })
 }
 
 fn faults_view(probe: &dyn A7800Probe, conflicts: Conflicts) -> GuestFaultsView {
-    let collector = probe.page(A7800Page::Guest).and_then(|page| page.downcast_ref::<Collector>());
+    let collector = probe
+        .page(A7800Page::Guest)
+        .and_then(|page| page.downcast_ref::<Collector>());
     let mut found = collector.map_or_else(Vec::new, |collector| collector.found.clone());
     if let Some(header) = header_diagnostic(conflicts) {
         found.insert(0, header);

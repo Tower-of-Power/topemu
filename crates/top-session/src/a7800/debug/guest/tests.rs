@@ -123,9 +123,19 @@ fn guest_dli_ignores_rti_from_nested_irq_until_the_dli_returns() {
     record(110, GuestBoardEvent::InterruptEntered { nmi: true });
     record(120, GuestBoardEvent::InterruptEntered { nmi: false });
     record(130, GuestBoardEvent::InterruptReturned);
-    record(140, GuestBoardEvent::Dli { prior_pending: false });
+    record(
+        140,
+        GuestBoardEvent::Dli {
+            prior_pending: false,
+        },
+    );
     record(150, GuestBoardEvent::InterruptReturned);
-    record(160, GuestBoardEvent::Dli { prior_pending: false });
+    record(
+        160,
+        GuestBoardEvent::Dli {
+            prior_pending: false,
+        },
+    );
     assert_eq!(capture.found.len(), 1);
     assert_eq!(capture.found[0].at, 140);
     assert_eq!(capture.found[0].kind, Kind::A7800DliOverlap);
@@ -135,7 +145,13 @@ fn guest_dli_ignores_rti_from_nested_irq_until_the_dli_returns() {
 fn guest_cpu_rules_require_an_effect_and_pokey_must_remain_in_init() {
     let mut capture = Collector::default();
     capture.set_enabled(true, Time::a7800(100));
-    let store = |address, byte| strobe(address, SallyDirection::Write(byte), SallyAccessKind::DataWrite);
+    let store = |address, byte| {
+        strobe(
+            address,
+            SallyDirection::Write(byte),
+            SallyAccessKind::DataWrite,
+        )
+    };
     let mut ctrl = store(0x3c, 0x41);
     ctrl.active_ctrl = Some((0x40, false));
     cpu(&mut capture, 110, ctrl);
@@ -149,7 +165,10 @@ fn guest_cpu_rules_require_an_effect_and_pokey_must_remain_in_init() {
     cpu(&mut capture, 140, bank);
     capture.record(BoardEvent::Guest {
         at: 150,
-        event: GuestBoardEvent::Jam { pc: 0x8010, opcode: 0x02 },
+        event: GuestBoardEvent::Jam {
+            pc: 0x8010,
+            opcode: 0x02,
+        },
     });
 
     let mut audio = store(0x4001, 0xa2);
@@ -164,13 +183,16 @@ fn guest_cpu_rules_require_an_effect_and_pokey_must_remain_in_init() {
     cpu(&mut capture, 310, audio);
     capture.pokey_boundary(400);
     capture.pokey_boundary(500);
-    assert_eq!(capture.found.iter().map(|d| d.kind).collect::<Vec<_>>(), [
-        Kind::A7800ModeChangeDuringDma,
-        Kind::A7800LockedInptctrlWrite,
-        Kind::A7800DummyBankSwitch,
-        Kind::A7800SallyJam,
-        Kind::A7800PokeyHeldInInit,
-    ]);
+    assert_eq!(
+        capture.found.iter().map(|d| d.kind).collect::<Vec<_>>(),
+        [
+            Kind::A7800ModeChangeDuringDma,
+            Kind::A7800LockedInptctrlWrite,
+            Kind::A7800DummyBankSwitch,
+            Kind::A7800SallyJam,
+            Kind::A7800PokeyHeldInInit,
+        ]
+    );
     assert_eq!(capture.found[2].at, 140);
     assert_eq!(capture.found[4].at, 500);
 }
