@@ -22,6 +22,7 @@ mod host;
 mod integrity;
 pub mod link;
 mod movie;
+mod multiboot;
 mod netplay;
 pub mod saves;
 mod state;
@@ -30,6 +31,7 @@ pub use debug::{GbaDebugMux, GbaDebugRule};
 pub use host::gba_keys_from_host_buttons;
 pub use integrity::{GbaClaimError, GbaClaimEvidence};
 pub use movie::{GbaMovie, GbaMovieError, GbaMovieEvent, GbaMovieManifest, GbaMutation};
+pub use multiboot::{GbaMultibootError, GbaMultibootLaunchError};
 pub use netplay::{
     GbaConfirmedField, GbaNetplay, GbaNetplayError, GbaNetplayOutcome, GbaNetplayPolicy,
     GbaPeerIdentity, GbaResync,
@@ -39,7 +41,10 @@ pub use state::GbaCheckpoint;
 pub use top_cheats::gba::{
     RawPatch as GbaRawPatch, Target as GbaCheatTarget, Width as GbaCheatWidth,
 };
-pub use top_core::gba::{GbaCheatError, RunError as GbaRunError};
+pub use top_core::gba::{
+    GbaCheatError, GbaMultibootImage, GbaMultibootStatus, GbaMultibootTransfer,
+    RunError as GbaRunError,
+};
 
 const WIDTH: usize = top_core::gba::GBA_LCD_WIDTH;
 const HEIGHT: usize = top_core::gba::GBA_LCD_HEIGHT;
@@ -212,7 +217,7 @@ impl GbaSession {
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
                 systems: vec!["Game Boy Advance".into()],
-                content_types: vec!["gba".into(), "agb".into(), "bin".into()],
+                content_types: vec!["gba".into(), "agb".into(), "bin".into(), "mb".into()],
             },
             caps: top_host_api::SessionCaps {
                 timestamped_input: true,

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Effective GBA Game Pak content, shared by file and in-memory hosts.
 
-use std::io;
+use std::{io, path::Path};
 
 use sha2::{Digest, Sha256};
-use top_core::gba::{MediaId, cart::ROM_MAX};
+use top_core::gba::{GBA_MULTIBOOT_IMAGE_MAX, GBA_MULTIBOOT_IMAGE_MIN, MediaId, cart::ROM_MAX};
 
 use crate::{
     Family, FamilyChoice, Source,
@@ -22,7 +22,43 @@ pub struct ContentPatch<'a> {
     pub bytes: &'a [u8],
 }
 
+/// What a GBA file holds, from its name. A multiboot image has no content
+/// signature of its own: it shares the cartridge header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageKind {
+    #[default]
+    Cartridge,
+    /// A `.mb` program for EWRAM, started over the cable or by the direct
+    /// preset.
+    Multiboot,
+}
+
+impl ImageKind {
+    /// `path` is the game's own name, the member name for archived games.
+    #[must_use]
+    pub fn of(path: &Path) -> Self {
+        if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("mb"))
+        {
+            Self::Multiboot
+        } else {
+            Self::Cartridge
+        }
+    }
+
+    /// The library badge of this kind.
+    #[must_use]
+    pub const fn badge(self) -> Option<&'static str> {
+        match self {
+            Self::Cartridge => None,
+            Self::Multiboot => Some("Multiboot"),
+        }
+    }
+}
+
 pub struct Payload {
+    pub kind: ImageKind,
     pub bytes: Box<[u8]>,
     pub id: MediaId,
     pub imported_patch: bool,
@@ -54,16 +90,19 @@ pub fn prepare(mut bytes: Vec<u8>, patch: Option<ContentPatch<'_>>) -> Result<Pa
         sha256: Sha256::digest(&bytes).into(),
     };
     Ok(Payload {
+        kind: ImageKind::Cartridge,
         bytes: bytes.into_boxed_slice(),
         id,
         imported_patch,
     })
 }
 
-/// Read a loose cartridge or archive member, then prepare the effective bytes.
+/// Read a loose cartridge, multiboot image or archive member, then prepare the
+/// effective bytes.
 ///
 /// # Errors
-/// Refuses unresolved and foreign media, invalid archive members and patches.
+/// Refuses unresolved and foreign media, invalid archive members and patches,
+/// and multiboot images outside the transferable sizes.
 pub fn load(
     source: &Source,
     choice: FamilyChoice,
@@ -77,7 +116,14 @@ pub fn load(
     if resolution.family != Family::GameBoyAdvance {
         return Err(LoadError::Family);
     }
-    Ok((prepare(bytes, patch)?, source))
+    let mut payload = prepare(bytes, patch)?;
+    payload.kind = ImageKind::of(source.game_path());
+    if payload.kind == ImageKind::Multiboot
+        && !(GBA_MULTIBOOT_IMAGE_MIN..=GBA_MULTIBOOT_IMAGE_MAX).contains(&payload.bytes.len())
+    {
+        return Err(LoadError::Size);
+    }
+    Ok((payload, source))
 }
 
 #[cfg(test)]
@@ -163,6 +209,40 @@ mod tests {
             system.debug_peek(end, 0x0800_0020, Size::Word).unwrap(),
             0x9142
         );
+    }
+
+    #[test]
+    fn mb_files_resolve_as_multiboot_images_with_a_badge() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = vec![0; 0x200];
+        let loose = dir.path().join("test.MB");
+        fs::write(&loose, &image).unwrap();
+        let archive = dir.path().join("test.zip");
+        let mut zip = ZipWriter::new(File::create(&archive).unwrap());
+        zip.start_file("nested/test.mb", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&image).unwrap();
+        zip.finish().unwrap();
+        for source in [Source::file(loose), Source::file(archive)] {
+            let (payload, _) = load(&source, FamilyChoice::Auto, None).unwrap();
+            assert_eq!(payload.kind, ImageKind::Multiboot);
+            assert_eq!(payload.kind.badge(), Some("Multiboot"));
+            assert_eq!(&*payload.bytes, &image);
+        }
+        // 256 KiB is the last size EWRAM holds; below 200 bytes there is no
+        // entry word.
+        for (len, fits) in [
+            (0xc7, false),
+            (0xc8, true),
+            (0x4_0000, true),
+            (0x4_0001, false),
+        ] {
+            let path = dir.path().join("size.mb");
+            fs::write(&path, vec![0; len]).unwrap();
+            let loaded = load(&Source::file(path), FamilyChoice::Auto, None);
+            assert_eq!(loaded.is_ok(), fits, "{len:#x}");
+        }
+        assert_eq!(ImageKind::of(Path::new("game.gba")).badge(), None);
     }
 
     #[test]

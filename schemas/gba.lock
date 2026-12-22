@@ -25,3 +25,5 @@
 # Cartridge input records and timestamped raw cheats (#503).
 47424142 6 75dec36896ad1687
 47424152 1 2f5dc8043b67c297
+# Multiboot launch record, present only on machines with a payload (#524).
+4742414d 1 92ee1bb53c535c9e
