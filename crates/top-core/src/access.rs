@@ -60,7 +60,8 @@ impl<C: Composition> System<C> {
         &self.machine
     }
 
-    /// Revision of the machine's debugger-visible state.
+    /// Revision of the machine's debugger-visible state. Changing edit
+    /// transactions and user state replacements each advance it once.
     #[inline]
     #[must_use]
     pub const fn debug_epoch(&self) -> u64 {
