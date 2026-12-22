@@ -286,6 +286,7 @@ mod sealed;
 pub use sealed::{SealedField, SealedFieldResolver};
 mod settings;
 mod system;
+mod tia;
 mod video;
 
 pub use board_choice::{

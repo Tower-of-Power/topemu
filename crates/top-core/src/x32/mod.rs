@@ -2062,7 +2062,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 fingerprint: identity,
                 behaviour_epoch,
                 tables: tables[0].fingerprint(),
-                continuations: &md::continuation_identity(),
+                continuations: &crate::cpu_identity::continuation_identity(),
                 host_event_capacity: md::HOST_CAPACITY,
             },
         )
