@@ -5,6 +5,7 @@
 //! are built here.
 
 use top_a8::drive::{DiskMedia, DiskShelf, Drive, DriveModel, DriveState, Phase, TooManyDisks};
+use top_a8::printer::Printer;
 use top_a8::sio_port::{AttachError, InsertError, SioPort, SioUnit};
 use top_sio::bus::{HostLines, Receiver, checksum};
 use top_sio::delta::{Disk, DiskState};
@@ -33,6 +34,8 @@ fn timing(model: DriveModel) -> (u64, u64, u64) {
     match model {
         DriveModel::Atari1050 => (499, 983, 91),
         DriveModel::Atari810 | DriveModel::DoubleDensity => (1052, 949, 93),
+        DriveModel::UsDoubler => (499, 956, 95),
+        DriveModel::Xf551 => (499, 934, 93),
     }
 }
 
@@ -1044,4 +1047,119 @@ fn restore_in_the_middle_of_a_reply() {
         heard.push((rig.take(t0), save(&mut rig.port)));
     }
     assert_eq!(heard[0], heard[1]);
+}
+
+#[test]
+fn the_us_doubler_answers_a_fast_command_at_the_fast_rate() {
+    const FAST: u64 = 34;
+    let mut rig = Rig::new(DriveModel::UsDoubler, 0, Some(mounted(image(720))));
+    rig.ear_cell = FAST;
+    let t0 = 1000 + 50 * FAST + 500;
+    rig.frame(0, frame(b'?', 0), FAST, t0 * SLOT);
+    rig.idle();
+    // ACK, then Complete 450 slots after the ACK slot, then the index.
+    let complete = 499 + 394 + 450;
+    let data = complete + 394 + 132;
+    assert_eq!(
+        rig.take(t0),
+        [
+            (499, ACK),
+            (complete, COMPLETE),
+            (data, 10),
+            (data + 394, 10)
+        ]
+    );
+}
+
+#[test]
+fn the_us_doubler_still_answers_at_the_standard_rate() {
+    let mut rig = Rig::new(DriveModel::UsDoubler, 0, Some(mounted(image(720))));
+    assert_eq!(rig.status(0), [0x00, 0xdf, 0xe0, 0x00]);
+}
+
+#[test]
+fn the_xf551_moves_complete_and_data_to_the_fast_rate_by_bit_7() {
+    let mut rig = Rig::new(DriveModel::Xf551, 0, Some(mounted(image(720))));
+    let t0 = rig.command(0, 0xd3, 0);
+    rig.run_to((t0 + 499 + 934) * SLOT);
+    rig.ear_cell = HIGH_CELL;
+    rig.idle();
+    let complete = 499 + 934 + 1987 - 93;
+    let data = complete + 451 + 2112;
+    let heard = rig.take(t0);
+    assert_eq!(heard[..2], [(499, ACK), (complete, COMPLETE)]);
+    assert_eq!(heard[2], (data, 0x00));
+    let bytes: Vec<u8> = heard[2..].iter().map(|h| h.1).collect();
+    assert_eq!(bytes, [0x00, 0xff, 0xfe, 0x00, 0xfe]);
+}
+
+/// A rig with only the printer on the connector.
+fn printer_rig() -> Rig {
+    let mut rig = Rig::new(DriveModel::Atari810, 0, None);
+    rig.port = SioPort::default();
+    rig.port
+        .attach(SioUnit::Printer(Printer::new(SLOT, *b"P1  ")))
+        .unwrap();
+    rig.ear_cell = 93;
+    rig
+}
+
+fn printer_command(rig: &mut Rig, command: u8, aux1: u8) -> u64 {
+    let t0 = 1000 + 50 * CELL + 500;
+    let bytes = [0x40, command, aux1, 0];
+    let frame = [0x40, command, aux1, 0, checksum(&bytes)];
+    rig.frame(0, frame, CELL, t0 * SLOT);
+    t0
+}
+
+#[test]
+fn printer_status_vector() {
+    let mut rig = printer_rig();
+    let t0 = printer_command(&mut rig, b'S', 0);
+    rig.idle();
+    assert_eq!(
+        rig.take(t0),
+        [
+            (0, ACK),
+            (1382, COMPLETE),
+            (2314, 0x00),
+            (3246, 0x00),
+            (4178, 0x10),
+            (5110, 0x00),
+            (6042, 0x10)
+        ]
+    );
+}
+
+#[test]
+fn printer_captures_a_line_up_to_its_end_once() {
+    let mut rig = printer_rig();
+    let t0 = printer_command(&mut rig, b'W', b'N');
+    rig.run_to((t0 + 2000) * SLOT);
+    assert_eq!(rig.take(t0), [(0, ACK)]);
+    let mut payload = [0x20; 40];
+    payload[0] = 0x41;
+    payload[1] = 0x9b;
+    rig.data(t0 + 2000, &payload, CELL);
+    rig.idle();
+    let heard = rig.take(t0);
+    assert_eq!((heard[0].1, heard[1].1), (ACK, COMPLETE));
+    assert_eq!(heard[1].0 - heard[0].0, 932 + 450);
+    let printer = rig.port.printer_mut().unwrap();
+    let capture = printer.take_capture().unwrap();
+    assert_eq!(capture.orientation, b'N');
+    assert_eq!(capture.bytes, [0x41, 0x9b]);
+    assert!(printer.take_capture().is_none());
+}
+
+#[test]
+fn printer_is_silent_on_unknown_commands_and_naks_a_bad_orientation() {
+    let mut rig = printer_rig();
+    let t0 = printer_command(&mut rig, b'R', 0);
+    rig.idle();
+    assert_eq!(rig.take(t0), []);
+    let mut rig = printer_rig();
+    let t0 = printer_command(&mut rig, b'W', b'X');
+    rig.idle();
+    assert_eq!(rig.take(t0), [(0, NAK)]);
 }

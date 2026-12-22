@@ -6,6 +6,9 @@ use core::ops::RangeInclusive;
 
 use crate::{Field, FieldInfo, SourceId, Time};
 
+mod family;
+pub use family::*;
+use family::{family_accessors, with_families};
 mod workspace;
 pub use workspace::WorkspaceCommand;
 mod a2600;
@@ -1546,6 +1549,9 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    // Per-family accessors. New family methods go in `debug/family/<fam>.rs`, not here.
+    with_families!(family_accessors);
+
     /// Passive audio snapshot at the current cut.
     ///
     /// # Errors

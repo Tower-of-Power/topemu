@@ -12,8 +12,8 @@
 //!
 //! | Scheme | Body before optional flash continuation |
 //! |---|---|
-//! | MaxFlash, SIC! | Optional u8 bank or u8 latch, respectively. |
-//! | MegaMax, Ultracart, Turbosoft | u8 latch, u8 counter or optional u8 bank, respectively. |
+//! | `MaxFlash`, SIC! | Optional u8 bank or u8 latch, respectively. |
+//! | `MegaMax`, Ultracart, Turbosoft | u8 latch, u8 counter or optional u8 bank, respectively. |
 //! | AST | H enable bool, page u8. |
 //! | Corina | u8 latch, SRAM pages, EEPROM pages. |
 //! | RAM-Cart | u8 control, u8 module, battery RAM pages. |
