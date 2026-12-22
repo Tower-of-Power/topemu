@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Sufami Turbo slot apertures and stock empty-slot behavior"
+question: "Which low-address mirrors decode for the two sockets, what capacity does each production SRAM board expose, and what does the stock BIOS display for each empty-slot combination?"
+impact: medium
+impact_note: "A linked title may read the lower half of a bank, and equal ROM bytes with different SRAM layouts need different save bindings."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3053 — Sufami Turbo slot apertures and stock empty-slot behavior
 

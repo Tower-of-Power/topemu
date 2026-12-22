@@ -2,11 +2,13 @@
 //! Membership parsing and hash-bound layout restoration (S-JAG-MEDIA).
 //! See `model.rs` for the format evidence and limits. Catalogue v1 takes signed
 //! LBAs and original track-relative BIN indices. The production catalogue
-//! starts empty. Issue #723 owns the reviewed retail records.
+//! includes the retail Battle Morph and Myst pressings. Each embedded row
+//! cites its Redump DAT, disc page and CUE digest.
 
 use std::{io::Read, path::Path};
 
 use serde::Deserialize;
+use sha1::{Digest, Sha1};
 use top_core::{CdRawStatus, CdSession};
 
 use super::{
@@ -16,7 +18,7 @@ use super::{
 
 const MAX_CATALOGUE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FRAME: u32 = super::LEAD_OUT_LIMIT;
-const EMPTY_CATALOGUE: &[u8] = br#"{"version":1,"layouts":[]}"#;
+const RETAIL_LAYOUTS: &[u8] = include_bytes!("jaguar_layouts.json");
 
 /// Geometry status that accompanies the resolver's family evidence.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -170,7 +172,7 @@ impl SessionCatalogue {
 
     pub(super) fn shipped() -> &'static Self {
         static CATALOGUE: std::sync::OnceLock<SessionCatalogue> = std::sync::OnceLock::new();
-        CATALOGUE.get_or_init(|| Self::load(EMPTY_CATALOGUE).expect("embedded catalogue v1"))
+        CATALOGUE.get_or_init(|| Self::load(RETAIL_LAYOUTS).expect("embedded catalogue v1"))
     }
 
     fn shortlist<'a>(&'a self, built: &BuiltDisc) -> impl Iterator<Item = &'a LayoutRow> {
@@ -321,9 +323,22 @@ fn restore_row(built: &BuiltDisc, row: &LayoutRow, authored_indices: bool) -> Op
         previous_end = lead_out;
     }
     out.lead_out = previous_end;
+    out.jaguar_cd_sha1 = Some(redump_key(&row.tracks));
     out.session_diagnostic = SessionDiagnostic::None;
     out.layout_notes.clone_from(&row.missing_regions);
     Some(out)
+}
+
+// Stable public key shared with the games catalogue. The full ordered
+// Redump identity has already matched before restore_row is called.
+fn redump_key(tracks: &[TrackRow]) -> [u8; 20] {
+    let mut hash = Sha1::new();
+    hash.update(b"TOP-JAGUARCD-REDUMP-v1\0");
+    for track in tracks {
+        hash.update(track.bytes.to_le_bytes());
+        hash.update(track.sha1);
+    }
+    hash.finalize().into()
 }
 
 fn place_track(
@@ -400,4 +415,92 @@ fn place_track(
         CdRawStatus::Synthesized
     };
     Some(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_pressings_restore_only_for_the_complete_redump_track_set() {
+        let catalogue = SessionCatalogue::shipped();
+        for (row, key, session_two) in [
+            (
+                &catalogue.layouts[0],
+                "db62deef7f2b8636b9d984b7085755c8a193aa25",
+                15524,
+            ),
+            (
+                &catalogue.layouts[1],
+                "b48271c4828423a69f22580c9e642687bd9eb417",
+                18517,
+            ),
+        ] {
+            let tracks = row
+                .tracks
+                .iter()
+                .enumerate()
+                .map(|(index, track)| {
+                    let stored_gap = track.indices.last().unwrap().1;
+                    BuiltTrack {
+                        number: u8::try_from(index + 1).unwrap(),
+                        control: 0,
+                        data: false,
+                        start: 0,
+                        index_one: stored_gap,
+                        indices: track
+                            .indices
+                            .iter()
+                            .map(|&(number, absolute)| IndexPoint { number, absolute })
+                            .collect(),
+                        pregap: 0,
+                        declared_pregap: None,
+                        virtual_status: CdRawStatus::Synthesized,
+                        stored_gap,
+                        program: u32::try_from(track.bytes / 2352).unwrap() - stored_gap,
+                        postgap: 0,
+                        file_index: index,
+                        stored_frame: 0,
+                    }
+                })
+                .collect();
+            let original = BuiltDisc {
+                tracks,
+                markers: Some(vec![1, 2]),
+                ..BuiltDisc::default()
+            };
+            let hashes = row
+                .tracks
+                .iter()
+                .map(|track| track.sha1)
+                .collect::<Vec<_>>();
+            let mut wrong = hashes.clone();
+            wrong[1][0] ^= 1;
+            assert!(
+                catalogue
+                    .restore(
+                        Path::new("example.cue"),
+                        &mut original.clone(),
+                        true,
+                        |_| Ok(wrong.clone())
+                    )
+                    .is_err()
+            );
+            for authored_indices in [false, true] {
+                let mut built = original.clone();
+                catalogue
+                    .restore(
+                        Path::new("example.cue"),
+                        &mut built,
+                        authored_indices,
+                        |_| Ok(hashes.clone()),
+                    )
+                    .unwrap();
+                assert_eq!(built.sessions[1].start, session_two + 150);
+                assert_eq!(built.sessions[0].last_track, 1);
+                let actual = sha1::digest::Output::<Sha1>::from(built.jaguar_cd_sha1.unwrap());
+                assert_eq!(format!("{actual:x}"), key);
+            }
+        }
+    }
 }

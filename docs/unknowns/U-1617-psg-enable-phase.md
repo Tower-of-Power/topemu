@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 PSG channels"
+question: "When `ON` changes from 0 to 1, does the wave address advance, and is the frequency counter reloaded? Is the counter reloaded when `DDA` is cleared with `ON` still set?"
+impact: low
+impact_note: "sub-period phase"
+filed_from: "[HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1617 — HuC6280 PSG counter and address at enable and DDA exit
 

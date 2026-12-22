@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey LCD DMA / PBKUP / DISPCTL"
+question: "What are the exact LCD DMA burst offset/duration, `PBKUP` low/high failure mechanism, and `DISPCTL` `COLOR`/`FOURBIT`/mid-line `FLIP` silicon semantics?"
+impact: high
+impact_note: "Raster effects racing DMA, custom refresh rates, and screen flip"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2214 — LCD DMA burst timing, PBKUP failure bounds, and DISPCTL mode bits
 

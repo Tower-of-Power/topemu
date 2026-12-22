@@ -6,6 +6,9 @@
 //! 2 and 4 MiB images by size and otherwise leaves the tail undriven. The
 //! physical decode of trimmed images is open (U-2808). Profile exceptions
 //! are keyed by normalized SHA-1 and require cited evidence (U-2874).
+//! The documented Atari 128-byte PCB profile is the fallback. The board
+//! documentation also lists 2 KiB parts, without binding them to dump hashes.
+//! [Atari Jaguar Developer Reference, EEPROM types](https://asterick.github.io/jag-docs/architecture/cartridges.html#eeprom-types-game-saves).
 //! The board samples DO in the joystick word and schedules busy completion
 //! on the shared device deadline. The cartridge adapter never decides boot
 //! acceptance. A reported red startup screen has a retail firmware diagnostic
@@ -53,6 +56,8 @@ pub struct CartridgeProfile {
     pub eeprom: Option<Part>,
 }
 
+const DEFAULT_EEPROM: Part = Part::C46;
+
 const PROFILES: [([u8; 20], CartridgeProfile); 0] = [];
 
 /// Resolved retail cartridge. The container declaration is excluded from
@@ -65,13 +70,27 @@ pub struct Cartridge {
 }
 
 impl Cartridge {
+    /// Bytes exposed on ROM1 after removing a recognized copier header.
+    #[must_use]
+    pub fn normalized_bytes(bytes: &[u8]) -> &[u8] {
+        if bytes.len() % MIB != 0 && bytes.get(0x600..0x604) == Some(&MARKER) {
+            let payload = &bytes[512..];
+            if payload.len() % MIB == 0
+                || (payload.len() < MIB && bytes.get(0x400..0x404) != Some(&MARKER))
+            {
+                return payload;
+            }
+        }
+        bytes
+    }
+
     /// Resolve a declared retail image, removing a recognized copier header.
     ///
     /// # Errors
     /// The normalized image is empty or larger than the unbanked window.
     pub fn parse(bytes: &[u8], format: CartridgeFormat) -> Result<Self, JagBootError> {
         let bytes = match format {
-            CartridgeFormat::Raw | CartridgeFormat::J64 => normalize(bytes),
+            CartridgeFormat::Raw | CartridgeFormat::J64 => Self::normalized_bytes(bytes),
         };
         if bytes.is_empty() || bytes.len() > MAX_LEN {
             return Err(JagBootError::CartridgeLength(bytes.len()));
@@ -82,7 +101,7 @@ impl Cartridge {
             .find_map(|(hash, profile)| (*hash == sha1).then_some(*profile))
             .unwrap_or(CartridgeProfile {
                 rom_bytes: bytes.len(),
-                eeprom: Some(Part::C46),
+                eeprom: Some(DEFAULT_EEPROM),
             });
         Ok(Self {
             image: Image::new(bytes),
@@ -112,18 +131,6 @@ impl Cartridge {
         let bytes = self.image.bytes.get(0x404..0x408)?;
         Some(u32::from_be_bytes(bytes.try_into().ok()?))
     }
-}
-
-fn normalize(bytes: &[u8]) -> &[u8] {
-    if bytes.len() % MIB != 0 && bytes.get(0x600..0x604) == Some(&MARKER) {
-        let payload = &bytes[512..];
-        if payload.len() % MIB == 0
-            || (payload.len() < MIB && bytes.get(0x400..0x404) != Some(&MARKER))
-        {
-            return payload;
-        }
-    }
-    bytes
 }
 
 impl System<Jag> {
@@ -262,9 +269,9 @@ mod tests {
 
         wrapped.resize(0x900, 0);
         wrapped[0x400..0x404].copy_from_slice(&MARKER);
-        assert_eq!(normalize(&wrapped).len(), 0x900); // ambiguous, retain both markers
+        assert_eq!(Cartridge::normalized_bytes(&wrapped).len(), 0x900); // ambiguous, retain both markers
         wrapped[0x400] = 0;
-        assert_eq!(normalize(&wrapped).len(), 0x700);
+        assert_eq!(Cartridge::normalized_bytes(&wrapped).len(), 0x700);
 
         assert!(Cartridge::parse(&[], CartridgeFormat::J64).is_err());
         let oversize = vec![0xff; MAX_LEN + 1];

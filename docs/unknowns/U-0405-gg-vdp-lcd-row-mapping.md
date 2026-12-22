@@ -1,3 +1,11 @@
+---
+system: gg
+component: "LCD sampling"
+question: "Which source rows and colour channels contribute to each visible LCD pixel in SMS mode, and where does the native 224-line crop begin?"
+impact: medium
+impact_note: scaled display
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0405 — GG LCD source-row selection in SMS mode
 

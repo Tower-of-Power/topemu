@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Unclassified (known-bugs 32X-045)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: PicoDrive: intermittent freeze/ba..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0079 — Undiagnosed divergence: Virtua Fighter (32X) [32X-045]
 
 - System: `32x`

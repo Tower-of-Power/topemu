@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF unsupported host calls"
+question: "What do `vcsPla4Ex`, `vcsPlp4Ex`, `vcsWaitForAddress` and `injectDmaData` do on the hardware, and which titles use them?"
+impact: low
+impact_note: "a few advanced kernels."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3121 — ELF unsupported host calls
 

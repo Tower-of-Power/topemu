@@ -149,6 +149,15 @@ pub trait RuntimeSession {
         None
     }
 
+    /// Count the Jaguar shared bus per master while a monitor panel is open.
+    /// Observation only; other consoles ignore it.
+    fn capture_jag_load(&mut self, _on: bool) {}
+
+    /// The latest completed field of that count.
+    fn jag_load(&self) -> Option<top_host_api::JagLoadView> {
+        None
+    }
+
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         None
     }
@@ -223,6 +232,12 @@ pub trait RuntimeSession {
     /// `None` when the system has no supported console ID (for example Mega LD
     /// or Neo Geo AES/MVS deferred to `#960`).
     fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        None
+    }
+    /// Borrowed zero-copy view of a hosted libretro core's memory
+    /// (`SET_MEMORY_MAPS` + raw `SYSTEM_RAM`/`SAVE_RAM`) at a confirmed cut.
+    /// Native sessions return `None` and expose [`Self::achievement_memory`].
+    fn hosted_achievement_memory(&mut self) -> Option<top_libretro_host::HostedMemoryView<'_>> {
         None
     }
     /// Native sessions can hand the presenter a sealed MD field.

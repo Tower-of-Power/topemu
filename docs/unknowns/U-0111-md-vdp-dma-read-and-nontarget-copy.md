@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP DMA"
+question: "What does a read-code DMA, or a copy aimed at CRAM or VSRAM, actually do?"
+impact: low
+impact_note: a successful result is not defined
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0111 — DMA whose code is a read, or a copy aimed at CRAM or VSRAM
 
 - System: `md`

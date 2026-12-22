@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Unclassified (known-bugs 32X-042)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Stages 2 and 4 crash in PicoDrive..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0077 — Undiagnosed divergence: Kolibri (32X) [32X-042]
 
 - System: `32x`

@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Games Express"
+question: "Which pressings share the strong Games Express signatures, and which combinations of card revision and Super hardware complete boot?"
+impact: medium
+impact_note: "resolver admission and boot combinations."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1673: Games Express pressing coverage and boot
 
 ## Question

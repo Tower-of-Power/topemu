@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "ADPCM-B address latch and tail"
+question: "When does the YM2610 read the ADPCM-B start and end blocks (at the start write or at the first fetch), how many nibbles of a sample play (2M-1, 2M-2 or 2M-3 for M..."
+impact: medium
+impact_note: "every ADPCM-B sample: its length and the time of the first nibble"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2471 — ADPCM-B address latch and tail
 

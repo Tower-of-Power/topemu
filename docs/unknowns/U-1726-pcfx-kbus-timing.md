@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING K-BUS timing"
+question: "What is the exact request-to-grant, visibility and CPU WAIT timing for each KRAM client?"
+impact: high
+impact_note: "Read-after-write, mixed graphics and streaming transfers can encounter different memory contents within one raster."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1726 — KING K-BUS timing
 
 **Question**

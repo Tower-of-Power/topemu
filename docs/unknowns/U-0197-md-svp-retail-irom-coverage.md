@@ -1,3 +1,10 @@
+---
+system: md
+component: "Retail SVP accesses after the internal-ROM bootstrap"
+question: "Do retail Virtua Racing paths outside the traced boot, attract demo and beginner race access IROM for instructions or data? Which documented bootstrap effects would a clean-room firmware-free model need to reproduce?"
+impact: unrated
+impact_note: "retail paths outside the headless trace and SVP homebrew"
+---
 # U-0197 — Retail SVP accesses after the internal-ROM bootstrap
 
 - System — `md`

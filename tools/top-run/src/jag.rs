@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Headless Jaguar and Jaguar CD runs through the desktop's session, with
+//! scripted input, digests and optional pictures, sound and saves.
+
+use std::{
+    ffi::OsString,
+    fs,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use sha2::{Digest as _, Sha256};
+use top_core::{
+    CdMedia, Exec, Inspect, Play, Rewind, Silent, System, TableKind,
+    av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span},
+    jag::{
+        Board, Cartridge, CartridgeFormat, Console, Expansion, Firmware, Jag, JagMachine,
+        JagOptions, JagStandard, MemoryTrack, Profile, SaveKind,
+    },
+};
+use top_host_api::{
+    CoreSession, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, RunControl, RunOutcome,
+    StateContext, StateError, StateSink, StateSource, VideoOut,
+};
+use top_session::jag::JagSession;
+
+use super::pce::{write_output, write_ppm, write_wav};
+
+pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
+
+const KEYS: [(&str, u16); 9] = [
+    ("b", 1),
+    ("c", 1 << 1),
+    ("option", 1 << 2),
+    ("pause", 1 << 3),
+    ("up", 1 << 4),
+    ("down", 1 << 5),
+    ("left", 1 << 6),
+    ("right", 1 << 7),
+    ("a", 1 << 8),
+];
+/// Keypad rows from the top, left column first.
+const KEYPAD: [[&str; 3]; 4] = [
+    ["1", "2", "3"],
+    ["4", "5", "6"],
+    ["7", "8", "9"],
+    ["star", "0", "hash"],
+];
+
+#[derive(Clone, Copy)]
+struct Input {
+    field: u64,
+    buttons: u16,
+    rows: [u8; 4],
+}
+
+impl Input {
+    fn parse(text: &str) -> Option<Self> {
+        let (field, keys) = text.split_once(':')?;
+        let mut input = Self {
+            field: field.parse().ok()?,
+            buttons: 0,
+            rows: [0; 4],
+        };
+        for key in keys.split('+').filter(|key| !key.is_empty()) {
+            if let Some((_, bit)) = KEYS.iter().find(|(name, _)| *name == key) {
+                input.buttons |= bit;
+            } else {
+                let (row, column) = KEYPAD.iter().enumerate().find_map(|(row, names)| {
+                    Some((row, names.iter().position(|name| *name == key)?))
+                })?;
+                input.rows[row] |= 1 << column;
+            }
+        }
+        Some(input)
+    }
+}
+
+#[derive(Default)]
+struct Options {
+    fields: u64,
+    boot: Option<PathBuf>,
+    wave: Option<PathBuf>,
+    cart: Option<PathBuf>,
+    cd_bios: Option<PathBuf>,
+    disc: Option<PathBuf>,
+    memory_track: Option<PathBuf>,
+    console: Option<Console>,
+    developer: bool,
+    pal: bool,
+    inputs: Vec<Input>,
+    shots: Option<PathBuf>,
+    every: Option<u64>,
+    audio: Option<PathBuf>,
+    saves: Option<PathBuf>,
+    reload: Option<u64>,
+    exact: bool,
+}
+
+impl Options {
+    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self, String> {
+        let mut out = Self {
+            fields: args
+                .next()
+                .and_then(|n| n.to_str()?.parse().ok())
+                .filter(|&n| n > 0)
+                .ok_or(USAGE)?,
+            ..Self::default()
+        };
+        while let Some(flag) = args.next() {
+            let flag = flag.to_str().ok_or(USAGE)?;
+            match flag {
+                "--developer" => out.developer = true,
+                "--pal" => out.pal = true,
+                "--exact" => out.exact = true,
+                _ => {
+                    let value = args.next().ok_or(USAGE)?;
+                    let number = || value.to_str()?.parse::<u64>().ok().filter(|&n| n > 0);
+                    match flag {
+                        "--boot" => out.boot = Some(value.into()),
+                        "--wave" => out.wave = Some(value.into()),
+                        "--cart" => out.cart = Some(value.into()),
+                        "--cd-bios" => out.cd_bios = Some(value.into()),
+                        "--disc" => out.disc = Some(value.into()),
+                        "--memory-track" => out.memory_track = Some(value.into()),
+                        "--shots" => out.shots = Some(value.into()),
+                        "--audio-out" => out.audio = Some(value.into()),
+                        "--saves" => out.saves = Some(value.into()),
+                        "--every" => out.every = Some(number().ok_or(USAGE)?),
+                        "--reload" => out.reload = Some(number().ok_or(USAGE)?),
+                        "--pad" => out
+                            .inputs
+                            .push(value.to_str().and_then(Input::parse).ok_or(USAGE)?),
+                        "--model" => {
+                            out.console = Some(match value.to_str() {
+                                Some("k") => Console::SeriesK,
+                                Some("m") => Console::ModelM,
+                                Some("stub93") => Console::Stubulator93,
+                                Some("stub94") => Console::Stubulator94,
+                                _ => return Err(USAGE.into()),
+                            });
+                        }
+                        _ => return Err(USAGE.into()),
+                    }
+                }
+            }
+        }
+        if out.memory_track.is_some() && (out.cart.is_some() || out.cd_bios.is_none())
+            || out.disc.is_some() && out.cd_bios.is_none()
+        {
+            return Err(USAGE.into());
+        }
+        out.inputs.sort_by_key(|input| input.field);
+        Ok(out)
+    }
+
+    fn firmware(&self) -> Result<Firmware, String> {
+        let file = |path: &Option<PathBuf>| path.as_deref().map(read).transpose();
+        let profile = Profile {
+            region: if self.pal {
+                JagStandard::Pal
+            } else {
+                JagStandard::Ntsc
+            },
+            board: if self.cd_bios.is_some() {
+                Board::Cd
+            } else {
+                Board::default()
+            },
+        };
+        let expansion = if self.developer {
+            Expansion::Developer
+        } else {
+            Expansion::Retail
+        };
+        let firmware = Firmware::resolve(
+            profile,
+            self.console.unwrap_or(Console::SeriesK),
+            expansion,
+            file(&self.boot)?.as_deref(),
+            file(&self.wave)?.as_deref(),
+            file(&self.cd_bios)?.as_deref(),
+        )
+        .map_err(|error| format!("Jaguar firmware: {error:?}"))?;
+        Ok(if self.memory_track.is_some() {
+            firmware.with_memory_track(MemoryTrack::At29c010)
+        } else {
+            firmware
+        })
+    }
+
+    fn cartridge(&self) -> Result<Option<Cartridge>, String> {
+        self.cart
+            .as_deref()
+            .or(self.memory_track.as_deref())
+            .map(|path| {
+                Cartridge::parse(&read(path)?, CartridgeFormat::J64)
+                    .map_err(|error| format!("{}: {error:?}", path.display()))
+            })
+            .transpose()
+    }
+
+    fn discs(&self) -> Result<Arc<[CdMedia]>, String> {
+        let Some(path) = &self.disc else {
+            return Ok(Arc::from([]));
+        };
+        let disc = top_content::stream_disc(
+            path,
+            &top_content::ImportOptions::new(),
+            &top_content::StreamOptions::default(),
+        )
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Arc::from([disc.into_parts().0]))
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Everything the guest shows and plays, as one running digest each.
+#[derive(Default)]
+struct Digests {
+    video: Sha256,
+    audio: Sha256,
+}
+
+impl Digests {
+    fn line(&self) -> String {
+        let hex = |hash: &Sha256| format!("{:x}", hash.clone().finalize())[..32].to_owned();
+        format!("video={} audio={}", hex(&self.video), hex(&self.audio))
+    }
+}
+
+#[derive(Default)]
+struct Sound {
+    digest: Sha256,
+    keep: bool,
+    frames: Vec<[i16; 2]>,
+    peak: u16,
+}
+
+impl top_host_api::AudioSink for Sound {
+    fn push(&mut self, batch: top_host_api::PcmBatch<'_>) {
+        for frame in batch.frames {
+            for sample in frame {
+                self.digest.update(sample.to_le_bytes());
+                self.peak = self.peak.max(sample.unsigned_abs());
+            }
+        }
+        if self.keep {
+            self.frames.extend_from_slice(batch.frames);
+        }
+    }
+}
+
+struct Effects;
+impl top_host_api::EffectSink for Effects {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+#[derive(Default)]
+struct Bytes(Vec<u8>);
+impl StateSink for Bytes {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+const fn save_name(kind: SaveKind) -> &'static str {
+    match kind {
+        SaveKind::Cartridge => "cartridge-eeprom.bin",
+        SaveKind::CdUnit => "cd-eeprom.bin",
+        SaveKind::MemoryTrack => "memory-track.bin",
+    }
+}
+
+pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let options = Options::parse(args)?;
+    if options.exact {
+        return compare(&options);
+    }
+    let mut session = JagSession::boot_with_options(
+        options.firmware()?,
+        options.cartridge()?,
+        options.discs()?,
+        0,
+        NonZeroU64::MIN,
+        ("Jaguar", &std::array::from_fn(|_| String::new())),
+        JagOptions::default(),
+    )
+    .map_err(|error| error.to_string())?;
+    if let Some(dir) = &options.saves {
+        for kind in SaveKind::ALL {
+            let path = dir.join(save_name(kind));
+            if session.save_len(kind).is_some() && path.exists() {
+                session
+                    .initialize_save(kind, &read(&path)?)
+                    .map_err(|error| format!("{}: {error:?}", path.display()))?;
+            }
+        }
+    }
+    if let Some(dir) = &options.shots {
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    play(&options, &mut session)?;
+    if let Some(dir) = &options.saves {
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        for kind in SaveKind::ALL {
+            if let Some(image) = session.save_offer(kind) {
+                println!("save {} generation={}", save_name(kind), image.generation);
+                write_output(&dir.join(save_name(kind)), image.bytes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn play(options: &Options, session: &mut JagSession) -> Result<(), String> {
+    let mut inputs = options.inputs.iter().peekable();
+    let mut video = Sha256::new();
+    let mut sound = Sound {
+        keep: options.audio.is_some(),
+        ..Sound::default()
+    };
+    let started = std::time::Instant::now();
+    let every = options.every.unwrap_or(options.fields);
+    for field in 1..=options.fields {
+        while let Some(input) = inputs.next_if(|input| input.field <= field) {
+            for kind in [
+                HostEventKind::Pad {
+                    port: 0,
+                    buttons: input.buttons,
+                },
+                HostEventKind::AtariKeypad {
+                    port: 0,
+                    rows: input.rows,
+                },
+            ] {
+                session
+                    .push_event(HostEvent { at: None, kind })
+                    .map_err(|error| format!("input at field {field}: {error:?}"))?;
+            }
+        }
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut sound,
+            effects: &mut Effects,
+        };
+        let control = RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        };
+        let outcome = session.run_frame(control, &mut out);
+        if let VideoOut::Software(frame) = out.video {
+            video.update(frame.width.to_le_bytes());
+            video.update(frame.height.to_le_bytes());
+            video.update(frame.pixels);
+            if (field % every == 0 || field == options.fields)
+                && let Some(dir) = &options.shots
+            {
+                write_ppm(&dir.join(format!("{field:06}.ppm")), frame)?;
+            }
+        }
+        if outcome != RunOutcome::FrameDone {
+            return Err(format!("stopped in field {field}: {outcome:?}"));
+        }
+        for diagnostic in session.take_guest_diagnostics() {
+            println!("field={field} guest {diagnostic:?}");
+        }
+        if options.reload == Some(field) {
+            reload(session)?;
+            println!("field={field} state saved and reloaded");
+        }
+        if field % every == 0 || field == options.fields {
+            let digests = Digests {
+                video: video.clone(),
+                audio: sound.digest.clone(),
+            };
+            println!(
+                "field={field} cut={} peak={} {}",
+                session.cut().edge,
+                sound.peak,
+                digests.line()
+            );
+            sound.peak = 0;
+        }
+    }
+    let speed = started.elapsed();
+    eprintln!(
+        "{} fields in {:.1} s ({:.1} fields/s)",
+        options.fields,
+        speed.as_secs_f64(),
+        f64::from(u32::try_from(options.fields).unwrap_or(u32::MAX)) / speed.as_secs_f64()
+    );
+    if let Some(path) = &options.audio {
+        write_wav(path, &sound.frames)?;
+    }
+    Ok(())
+}
+
+/// Save a File state, load it back and require the same bytes again.
+fn reload(session: &mut JagSession) -> Result<(), String> {
+    let state = |session: &mut JagSession| {
+        let mut bytes = Bytes::default();
+        session
+            .save_state(StateContext::File, &mut bytes)
+            .map_err(|error| format!("save state: {error:?}"))?;
+        Ok::<_, String>(bytes.0)
+    };
+    let saved = state(session)?;
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&saved))
+        .map_err(|error| format!("load state: {error:?}"))?;
+    if state(session)? == saved {
+        Ok(())
+    } else {
+        Err("the reloaded state differs from the saved one".into())
+    }
+}
+
+/// The native spans and samples of one field, before presentation.
+impl FrameSink for Digests {
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        self.video.update(span.raster.to_le_bytes());
+        self.video.update(span.start.to_le_bytes());
+        self.video.update(span.period.to_le_bytes());
+        for code in codes {
+            self.video.update(code.0.to_le_bytes());
+        }
+    }
+}
+
+#[derive(Default)]
+struct Pcm(Sha256);
+impl AudioSink for Pcm {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        self.0.update(batch.first.to_le_bytes());
+        for sample in batch.frames.iter().flatten() {
+            self.0.update(sample.to_le_bytes());
+        }
+    }
+}
+
+struct Lane {
+    system: System<Jag>,
+    slot: top_core::Slot<JagMachine>,
+    digests: Digests,
+    pcm: Pcm,
+}
+
+impl Lane {
+    fn new(options: &Options) -> Result<Self, String> {
+        let system = System::jag_power_on_with_options(
+            options.firmware()?,
+            options.cartridge()?,
+            options.discs()?,
+            0,
+            NonZeroU64::MIN,
+            JagOptions::default(),
+        )
+        .map_err(|error| format!("{error:?}"))?;
+        Ok(Self {
+            slot: system.slot(),
+            system,
+            digests: Digests::default(),
+            pcm: Pcm::default(),
+        })
+    }
+
+    /// Run one field and describe everything it produced.
+    fn field<X: Exec>(&mut self, exec: &mut X) -> Result<(String, u64), String>
+    where
+        X::Obs: Rewind,
+    {
+        let target = self.system.jag_field_candidate();
+        let outcome = self.system.jag_run_until_av(
+            exec,
+            target,
+            &mut self.slot,
+            &mut self.digests,
+            &mut self.pcm,
+        );
+        if !matches!(outcome, top_core::RunOutcome::Reached(cut) if cut == target) {
+            return Err(format!("the machine stopped before {}", target.edge));
+        }
+        self.digests.audio = self.pcm.0.clone();
+        let (mut scratch, mut cache) = self.system.hash_tools();
+        let state = self
+            .system
+            .state_hash(&mut scratch, &mut cache)
+            .map_err(|error| format!("state hash: {error:?}"))?;
+        Ok((self.digests.line(), state))
+    }
+}
+
+/// Run Play and Exact side by side and stop at the first difference.
+fn compare(options: &Options) -> Result<(), String> {
+    let mut play = Lane::new(options)?;
+    let mut exact = Lane::new(options)?;
+    let mut trace = Inspect::trace(Silent, TableKind::Exact);
+    let mut last = Default::default();
+    for field in 1..=options.fields {
+        last = play.field(&mut Play)?;
+        let reference = exact.field(&mut trace)?;
+        if last != reference {
+            return Err(format!(
+                "Play and Exact differ in field {field}: {last:?} against {reference:?}"
+            ));
+        }
+    }
+    println!(
+        "play=exact fields={} state={:016x} {}",
+        options.fields, last.1, last.0
+    );
+    Ok(())
+}

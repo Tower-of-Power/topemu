@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "CD video gate blanking and buffer recovery"
+question: "What is driven while video or one layer is disabled, which bits decode, and which queued sprite pixels survive disable and re-enable on CD?"
+impact: low
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0738 — CD video gate blanking and buffer recovery
 

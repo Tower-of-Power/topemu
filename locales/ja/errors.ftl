@@ -322,3 +322,129 @@ cheats-gba-refused = コードは適用されませんでした: { $reason }
 cheats-gba-too-many = 有効なコードが多すぎます。
 # Context: Reason completing cheats-gba-refused.
 cheats-gba-session = 現在のセッションはチートを受け付けません (ハードコアモードまたはムービー)。
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Launch-failure reason: no Jaguar boot ROM. Room: a paragraph.
+jaguar-need-boot = Jaguar のブートROMが見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the chosen boot ROM file does not match the Boot ROM setting. Room: a paragraph.
+jaguar-wrong-boot = 設定 → BIOS で Jaguar のブートROMに選んだファイルが「ブートROM」の設定と一致しません。一致する検証済みのイメージを選ぶか、「フォルダーを使う」を押して自動で探してください。
+# Context: Launch-failure reason: no Jaguar DSP wave table ROM. Room: a paragraph.
+jaguar-need-wave = Jaguar の DSP 波形ROMが見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the chosen DSP wave ROM file is another image. Room: a paragraph.
+jaguar-wrong-wave = Jaguar の DSP 波形ROMに選んだファイルは、必要なイメージではありません。設定 → BIOS で検証済みのものを選んでください。
+# Context: Launch-failure reason: no Jaguar CD BIOS. Room: a paragraph.
+jaguar-need-cd-bios = Jaguar CD の BIOS が見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the chosen Jaguar CD BIOS file does not match the CD BIOS setting. Room: a paragraph.
+jaguar-wrong-cd-bios = Jaguar CD の BIOS に選んだファイルが「CD BIOS」の設定と一致しません。設定 → BIOS で検証済みのイメージを選んでください。
+# Context: Launch-failure reason: a developer boot ROM was combined with the retail CD BIOS. Room: a paragraph.
+jaguar-need-developer-bios = 選んだブートROMには開発用 CD BIOS が必要です。このゲームの設定で「CD BIOS」を「開発用」にするか、別のブートROMを選んでください。
+# Context: Status line naming the running console: console name, TV standard, boot ROM. Room: one line.
+jaguar-board-full = { $console } · { $region } · { $boot }
+# Context: Launch-failure reason and settings line: the file is not a Jaguar cartridge image. Room: a paragraph.
+jaguar-cartridge-invalid = このファイルは Jaguar のカートリッジイメージとして使えません。
+# Context: Game settings, cartridge line; $size is a whole number of megabytes. Room: ~32 characters.
+jaguar-cartridge-size = { $size } MB カートリッジ
+# Context: Error when a file is chosen for a Jaguar BIOS slot it does not fit; $role is the slot name. Room: a paragraph.
+jaguar-bios-invalid = このファイルは { $role } として使えません。
+# Context: Launch-failure reason: a firmware file could not be read; $role is the slot name. Room: a paragraph.
+jaguar-bios-unreadable = { -product-name } は { $role } を読み込めませんでした。設定 → BIOS でファイルを確認してください。
+# Context: Error: the chosen path is a folder or a device, not a file. Room: a paragraph.
+jaguar-bios-not-a-file = 選んだパスはファイルではありません。
+# Context: BIOS settings row, description of the console boot ROM. Room: one line.
+jaguar-bios-boot-detail = 本体のブートROM(128 KiB):Series K、Model M、または Stubulator。
+# Context: BIOS settings row, description of the DSP wave table ROM. Room: one line.
+jaguar-bios-wave-detail = DSP の波形テーブルROM(4 KiB)。すべての Jaguar ゲームの起動に必要です。
+# Context: BIOS settings row, description of the retail Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-detail = 市販版 CD ユニットの BIOS(256 KiB)。Jaguar CD のゲームに必要です。
+# Context: BIOS settings row, description of the developer Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-developer-detail = 開発用 CD ユニットの BIOS(256 KiB)。「CD BIOS」が「開発用」のときに使います。
+# Context: BIOS settings row, description of the Memory Track cartridge image. Room: one line.
+jaguar-bios-memory-track-detail = セーブ用カートリッジ Memory Track のプログラム。任意で、Jaguar CD が使います。
+# Context: BIOS settings row status: an optional file that was not chosen. Room: ~28 characters.
+jaguar-bios-optional = 任意 · 未選択
+# Context: BIOS settings row status: a required file that was not found. Room: ~28 characters.
+jaguar-bios-not-found = 見つかりません
+# Context: Launch-failure reason: the disc image lost its session layout. Room: a paragraph.
+jaguar-disc-flattened = このディスクイメージには Jaguar CD の2つのセッションが残っていないため、起動できません。フラット化された CHD で起こります。元の CUE/BIN ダンプを使ってください。
+# Context: Launch-failure reason: the session layout of the disc image is ambiguous. Room: a paragraph.
+jaguar-disc-ambiguous = このディスクイメージのセッション構成は複数の解釈ができます。セッションが記録された CUE/BIN ダンプを使ってください。
+# Context: Launch-failure reason: the session layout of the disc image contradicts its tracks. Room: a paragraph.
+jaguar-disc-contradictory = このディスクイメージのセッション構成はトラックと矛盾しています。検証済みのダンプを使ってください。
+# Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
+jaguar-disc-flattened-hint = Jaguar CD のゲームの場合は、イメージからセッション構成が失われています(フラット化された CHD)。CUE/BIN ダンプを使ってください。
+# Context: System name in launch messages, saved games and the library. A product name.
+jaguar-console = Jaguar
+# Context: System name for a Jaguar with the CD unit. A product name.
+jaguar-cd-console = Jaguar CD
+# Context: Name of the console's own controller in the controller settings.
+jaguar-standard-pad = Jaguar コントローラー
+# Context: Jaguar controller port device list: nothing is plugged in. Room: one line.
+jaguar-port-empty = 未接続
+# Context: Jaguar controller port device list: four-player adapter. Room: one line.
+jaguar-team-tap = Team Tap
+# Context: Jaguar controller port device list: spinner controller. Room: one line.
+jaguar-rotary = ロータリーコントローラー
+# Context: Jaguar controller port device list: spinner controller that games can detect. Room: one line.
+jaguar-rotary-identified = ロータリーコントローラー(識別可能)
+# Context: Jaguar controller port device list: Atari ST computer mouse with its adapter. Room: one line.
+jaguar-mouse-st = Atari ST マウス
+# Context: Jaguar controller port device list: Amiga computer mouse with its adapter. Room: one line.
+jaguar-mouse-amiga = Amiga マウス
+# Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
+jaguar-mouse-amiga-st-adapter = ST アダプター経由の Amiga マウス
+# Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
+jaguar-launch-usage = topemu --jaguar --console ファイル --wave ファイル [--cart ファイル] [--boot k|m|stub93|stub94|open] [--cd ファイル] [--cd-eeprom ファイル] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+# Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
+jaguar-launch-read = { $path } から { $role } を読み込めませんでした。{ $error }
+# Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.
+jaguar-firmware-pairing = { $profile } では、本体ファームウェア { $console } と拡張の選択 { $expansion } を組み合わせられません。
+# Context: First sentence of the two firmware errors below. $role is the ROM's purpose, $image its name, $length its size.
+jaguar-firmware-expected = { $profile } には { $role }({ $image }、{ $length } バイト)が必要です
+# Context: Launch error when a required ROM was not chosen. $expected is the sentence above.
+jaguar-firmware-missing = { $expected }。イメージが指定されていません。
+# Context: Launch error when a ROM file is not the expected one. $expected is the sentence above, $hash a SHA-1.
+jaguar-firmware-mismatch = { $expected }。指定されたイメージは { $length } バイト、SHA-1 は { $hash } です。
+# Context: Launch error for every other reason. $error is a technical text in English.
+jaguar-start-failed = Jaguar を起動できませんでした。{ $error }
+# Context: Launch error when the CD unit's EEPROM file has the wrong size.
+jaguar-cd-eeprom-size = Jaguar CD の EEPROM イメージはちょうど 128 バイトである必要があります。
+# Context: Launch error for a fixed CD speed. Names the option CD data speed and its value Guest-controlled.
+jaguar-cd-speed-unqualified = CD の固定速度には、検証済みの Jaguar CD ファームウェアが必要です。続けるには「CD データ速度」を「ゲーム制御」にしてください。
+# Context: Message when a saved state belongs to another machine setup. $slot is the slot number.
+jaguar-state-machine-mismatch = スロット { $slot } には、保存時と同じ Jaguar の基板、ファームウェア、メディア、マシン設定が必要です。
+# Context: Message when a saved state needs other save files. EEPROM and Memory Track are save devices.
+jaguar-state-save-mismatch = スロット { $slot } には、元のセッション開始時の EEPROM と Memory Track のイメージが必要です。
+# Context: Message when a saved state cannot be read. $slot is the slot number.
+jaguar-state-invalid = スロット { $slot } を読み込めませんでした。Jaguar のステートが無効か破損しています。
+# Context: Reason why a verified run cannot start: the CD data speed option is changed.
+jaguar-claim-cd-speed = 整合性の証明には、CD データ速度がゲーム制御である必要があります。
+# Context: Reason why a verified run cannot start: the console clock option is changed.
+jaguar-claim-clock-scale = 整合性の証明には、Jaguar 本体の標準クロックが必要です。
+# Context: Reason why a verified run cannot start: the idle-loop skip option is on.
+jaguar-claim-idle-loop = 整合性の証明には、Jaguar のアイドルループスキップがオフである必要があります。
+# Context: Reason why a verified run cannot start with this firmware and game.
+jaguar-claim-unqualified = この Jaguar のファームウェアとディスクまたはカートリッジの組み合わせは、整合性の証明についてまだ検証されていません。
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+# Context: Window and library label of a session running an uploaded homebrew program; $console is the console name. Room: one line.
+jaguar-sideload-session = { $console } · 開発用プログラム
+# Context: Launch-failure reason: RetroAchievements Hardcore mode is on. "Hardcore" is that service's mode name. Room: a paragraph.
+jaguar-sideload-integrity = 開発用プログラムは RetroAchievements の Hardcore モードでは実行できません。使うには Hardcore をオフにしてください。
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-too-large = 実行ファイルが大きすぎます。
+# Context: Launch-failure reason. ABS, COFF and JagServer are file format names. Room: a paragraph.
+jaguar-sideload-unrecognized = このファイルは ABS、COFF、JagServer のいずれの実行ファイルでもありません。
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-truncated = 実行ファイルがヘッダーに書かれた長さより短くなっています。
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-layout = この実行ファイルの構成には対応していません。
+# Context: Launch-failure reason. DRAM is the console's main memory. Room: a paragraph.
+jaguar-sideload-range = プログラムが本体の 2 MiB の DRAM に収まりません。
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-entry = プログラムの開始アドレスが奇数か、読み込んだプログラムの外にあります。
+# Context: Launch-failure reason. stub93, stub94 and open are command-line values, never translated. Room: a paragraph.
+jaguar-sideload-firmware = 開発用プログラムには開発用のブートROMが必要です:--boot stub93、stub94、または open。
+# Context: Launch-failure reason. --sideload-ready is a command-line flag, never translated. Room: a paragraph.
+jaguar-sideload-ready-pc = --sideload-ready のアドレスは偶数の 24 ビットアドレスである必要があります。

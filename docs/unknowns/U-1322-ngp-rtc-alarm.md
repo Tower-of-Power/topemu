@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Alarm comparator and release"
+question: "When does alarm matching assert INT0, which fields qualify it and what releases it?"
+impact: high
+impact_note: scheduled wake
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1322 · Alarm comparator and release
 

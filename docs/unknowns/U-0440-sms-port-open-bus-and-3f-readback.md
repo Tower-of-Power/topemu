@@ -1,3 +1,11 @@
+---
+system: sms
+component: "Open bus"
+question: "Which byte does an unclaimed SMS1 I/O read supply for immediate, register-indirect and block input instructions?"
+impact: medium
+impact_note: port probes
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0440 — Unclaimed port reads and $3F readback
 

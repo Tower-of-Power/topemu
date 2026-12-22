@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Controller select and the mahjong key scan"
+question: "What does the mahjong panel return when several row-select bits are set or none, is the port byte ANDed with the edge player byte, what is the select register a..."
+impact: low
+impact_note: "mahjong titles on MVS and anything that writes unusual select values"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2463 — Controller select and the mahjong key scan
 

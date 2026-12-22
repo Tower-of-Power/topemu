@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Sound interrupt latches"
+question: "Does only OUT ($FF) acknowledge the sound IRQ, what lowers INT5, and how are repeated NMIs latched? What byte does the Z80 sample on interrupt acknowledge?"
+impact: medium
+impact_note: "audio IRQ and event delivery"
+---
 # U-1328 — Sound interrupt latches
 
 ## Question

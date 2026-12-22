@@ -1,3 +1,11 @@
+---
+system: md
+component: "Mega Net UART decode"
+question: "Which address lines select the Mega Net UART, what do the even bytes and `$200010–$3FFFFF` return, and which UART part and crystal are fitted?"
+impact: low
+impact_note: one cartridge
+filed_from: "Mega Net spec (meganet.md) on 2026-12-10"
+---
 # U-0590 — Mega Net UART address decode
 
 - System: `md`

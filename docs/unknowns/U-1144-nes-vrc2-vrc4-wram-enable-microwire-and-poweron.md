@@ -1,3 +1,11 @@
+---
+system: nes
+component: "Konami VRC2 / VRC4"
+question: "Does `$9002` bit 0 gate `WRAM /CE` on all VRC4 revisions, does the VRC2 1-bit Microwire latch cover `$6000–$6FFF` or `$6000–$7FFF`, and what are power-on register states?"
+impact: medium
+impact_note: "VRC2 `$6000` probes and VRC4 WRAM protection/boot assumptions"
+filed_from: "NES tier-1 and tier-2 board research (#513)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1144 — Konami VRC2/VRC4 $9002 WRAM enable, VRC2 1-bit latch range, and register power-on state
 

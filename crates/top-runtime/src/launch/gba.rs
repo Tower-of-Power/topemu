@@ -38,12 +38,19 @@ use top_session::{
     gba::{
         GbaCartInputs, GbaClaimError, GbaFirmware, GbaGamePak, GbaMultibootImage, GbaSession,
         cards::Swipe,
-        saves::{GbaSaves, RtcTrailer, rtc_seed},
+        saves::{GbaSaveKey, GbaSaves, RtcTrailer, rtc_seed},
     },
 };
 
 use super::gb::now_unix_seconds;
 use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
+
+mod link;
+
+pub use link::{
+    GBA_LINK_AUDIO_FOCUS_KEY, GBA_LINK_SEATS, GbaLinkDesktop, GbaLinkSeatLaunch,
+    gba_link_picture_size, gba_link_seat_rect,
+};
 
 /// BIOS choice (`auto`, `stock`, `open`).
 pub const GBA_BIOS_KEY: &str = "gba.bios";
@@ -433,6 +440,39 @@ fn resolve_pak(rom: Box<[u8]>, overrides: Overrides) -> io::Result<GbaGamePak> {
     })
 }
 
+/// The cold clock of one board, and whether its record is stored: a board
+/// without a clock and a fixed clock keep nothing.
+fn seed_clock(
+    start: GbaClockStart,
+    has_clock: bool,
+    key: &GbaSaveKey,
+    record: Option<&[u8]>,
+) -> io::Result<(RtcSeed, bool)> {
+    let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+    let GbaClockStart::Host { utc_offset_seconds } = start else {
+        return Ok((RtcSeed::default(), false));
+    };
+    if !has_clock {
+        return Ok((RtcSeed::default(), false));
+    }
+    let stored = record
+        .map(|bytes| {
+            <[u8; RTC_RECORD]>::try_from(bytes)
+                .map(RtcTrailer::decode)
+                .map_err(|_| {
+                    invalid(format!(
+                        "{} is {} bytes; a cartridge clock record is {RTC_RECORD} bytes.",
+                        key.rtc_filename(),
+                        bytes.len()
+                    ))
+                })
+        })
+        .transpose()?;
+    let now = now_unix_seconds().ok_or_else(|| invalid("The host clock is before 1970.".into()))?;
+    let (seed, _) = rtc_seed(stored.as_ref(), now, utc_offset_seconds);
+    Ok((seed, true))
+}
+
 /// Identify the board of an effective (patched) image.
 ///
 /// # Errors
@@ -547,28 +587,8 @@ impl GbaDesktop {
                     .map_err(|error| invalid(format!("Cannot use the save file {name}: {error:?}")))
             })
             .transpose()?;
-        let (clock, clock_record) = match params.clock {
-            GbaClockStart::Host { utc_offset_seconds } if has_clock => {
-                let stored = rtc
-                    .map(|bytes| {
-                        <[u8; RTC_RECORD]>::try_from(bytes)
-                            .map(RtcTrailer::decode)
-                            .map_err(|_| {
-                                invalid(format!(
-                                    "{} is {} bytes; a cartridge clock record is {RTC_RECORD} bytes.",
-                                    key.rtc_filename(),
-                                    bytes.len()
-                                ))
-                            })
-                    })
-                    .transpose()?;
-                let now = now_unix_seconds()
-                    .ok_or_else(|| invalid("The host clock is before 1970.".into()))?;
-                let (seed, _) = rtc_seed(stored.as_ref(), now, utc_offset_seconds);
-                (seed, Some(0))
-            }
-            _ => (RtcSeed::default(), None),
-        };
+        let (clock, stored_clock) = seed_clock(params.clock, has_clock, &key, rtc)?;
+        let clock_record = stored_clock.then_some(0);
         let launch = if params.log_ports {
             GbaSession::launch_with_log_ports
         } else {

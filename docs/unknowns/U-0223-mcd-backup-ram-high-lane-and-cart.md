@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Backup RAM and backup cartridge"
+question: "What does internal backup drive on the high byte, and how do cart ID mirrors, absence and power-on protect read?"
+impact: medium
+impact_note: "save data and unused-byte reads"
+---
 # U-0223 — Mega CD backup RAM high lane and cartridge decode
 
 - System: `mcd`

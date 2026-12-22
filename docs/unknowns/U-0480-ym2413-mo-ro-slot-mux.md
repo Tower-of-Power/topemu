@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 DAC mux"
+question: "While the rhythm-enable byte is only partly filled, which code is on MO and RO, and what circuit sources the idle sign? The steady-state map is specified."
+impact: medium
+impact_note: "mode-change frames and idle slots"
+filed_from: "YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07"
+---
 # U-0480 — YM2413 pin map during a rhythm transition, and the idle sign
 
 - System: `sms`

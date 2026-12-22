@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Interrupt instants and raster timer phase"
+question: "At which master clock after the rising edge of /HSYNC is the VBlank request set, what is the exact period of the raster timer (reload value or reload plus one dots),..."
+impact: high
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2402 — Interrupt instants and raster timer phase
 

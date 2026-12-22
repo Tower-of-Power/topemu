@@ -279,7 +279,7 @@ fn sideload_is_refused_for_retail_roms_and_integrity_mode() {
 fn bootstrap_mailbox_and_exact_play_split_restore() {
     let mut dense = system(0);
     let s = dense.jag_timebase().system_period().get();
-    let end = 320 * s;
+    let end = 640 * s;
     let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
     run(&mut dense, &mut exact, end);
     assert!(dense.jag_video_setup_seen());
@@ -398,7 +398,8 @@ fn bus_tas_hold_and_refresh_grants_round_trip() {
             _ => None,
         })
         .expect("MEMCON2 refresh configuration");
-    // Refresh holds the bus without an ordinary CPU/DMA transfer receipt.
+    // Refresh holds the bus without an ordinary CPU/DMA transfer. The trace
+    // reports it as a cycle of its own master, for the bus timeline.
     let period = baseline.jag_timebase().system_period().get();
     let mut seeking = make();
     let mut recovery = seeking.slot();
@@ -411,8 +412,9 @@ fn bus_tas_hold_and_refresh_grants_round_trip() {
             ));
             let bus = &seeking.machine.sys.bus;
             (bus.release() > at && bus.effect_deadline().is_none()
-            && !exact.obs.0.iter().any(|&(_, event)| {
-                matches!(event, Event::Cycle { grant, end, .. } if grant < at && at < end)
+            && !exact.obs.0.iter().any(|&(master, event)| {
+                master != REFRESH
+                    && matches!(event, Event::Cycle { grant, end, .. } if grant < at && at < end)
             })).then_some(at)
         })
         .expect("refresh release tail");
@@ -478,12 +480,10 @@ fn request(owner: u8, ready: u64) -> Request {
 
 #[test]
 fn all_rank_pairs_ready_before_on_after_a_free_edge() {
-    for higher in [DSP, OP, GPU, BLITTER, CPU] {
-        for lower in [DSP, OP, GPU, BLITTER, CPU]
-            .into_iter()
-            .skip_while(|&m| m != higher)
-            .skip(1)
-        {
+    // Highest first: the normal rows of the bus.rs note 4 rank table.
+    const NORMAL: [u8; 5] = [OP, DSP, GPU, BLITTER, CPU];
+    for higher in NORMAL {
+        for lower in NORMAL.into_iter().skip_while(|&m| m != higher).skip(1) {
             for ready in [9, 10, 11] {
                 let mut bus = Arbiter::new(1);
                 bus.post(request(higher, ready));
@@ -835,7 +835,7 @@ fn int1_iack_and_int2_keep_separate_latches() {
 #[test]
 fn reset_at_or_before_mailbox_cancels_the_uncommitted_effect() {
     let mut first = system(0);
-    let end = first.jag_timebase().system_period().get() * 320;
+    let end = first.jag_timebase().system_period().get() * 640;
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     run(&mut first, &mut trace, end);
     let t = trace
@@ -2077,14 +2077,13 @@ mod cd {
             pair.copy_from_slice(&[0x22, 0x11, 0x44, 0x33]);
         }
         disc.with_sectors(
-            vec![
-                CdSector {
-                    raw,
-                    subcode: [0; 96]
-                };
-                5
-            ]
-            .into_boxed_slice(),
+            // A disc with a layout stores its timeline from frame 0.
+            (0..155)
+                .map(|frame| CdSector {
+                    raw: if frame < 150 { [0; SECTOR_BYTES] } else { raw },
+                    subcode: [0; 96],
+                })
+                .collect(),
         )
         .unwrap()
     }
@@ -2159,14 +2158,14 @@ mod cd {
             raw: [0; SECTOR_BYTES],
             subcode: [0; 96],
         };
-        let mut sectors = vec![empty; usize::try_from(lead_out - sessions[0].start).unwrap()];
+        let mut sectors = vec![empty; usize::try_from(lead_out).unwrap()];
         let mut guest = vec![0x77; 2 * SECTOR_BYTES];
         guest[..60].copy_from_slice(&MARKER.repeat(15)); // One word short of sync.
         guest[60..64].copy_from_slice(&[0x11, 0x22, 0x33, 0x45]);
         let sync = SECTOR_BYTES - 32;
         guest[sync..sync + 64].copy_from_slice(&MARKER.repeat(16));
         guest[sync + 64..sync + 68].copy_from_slice(&[0x12, 0x34, 0xab, 0xcd]);
-        for (sector, bytes) in sectors[4..]
+        for (sector, bytes) in sectors[STORED_GAP as usize..]
             .iter_mut()
             .zip(guest.chunks_exact(SECTOR_BYTES))
         {
@@ -2916,6 +2915,9 @@ mod cd {
         let system = exact.jag_timebase().system_period().get();
         let turn = exact.machine.sys.board.cd.as_ref().unwrap().drive.turn();
         for sys in [&mut exact, &mut play] {
+            // Look at the configured map: until the first MEMCON1 write the
+            // console ROM repeats over the whole space.
+            sys.machine.sys.board.state.overlay_done = true;
             let board = &sys.machine.sys.board;
             assert_eq!(
                 board.decode(0x80_0000, CPU, CycleKind::Read, 5, 1),
@@ -2929,6 +2931,7 @@ mod cd {
                     .decode(0x80_0000, CPU, CycleKind::Read, 5, 1),
                 Target::Cart
             );
+            sys.machine.sys.board.state.overlay_done = false;
             access(sys, 0, Some(1 << 18));
             access(sys, 4, Some(1 << 16));
             access(sys, 8, Some(0x5400));

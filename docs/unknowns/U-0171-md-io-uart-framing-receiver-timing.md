@@ -1,3 +1,10 @@
+---
+system: md
+component: "I/O chip UART"
+question: "Does the UART send 8N1 with bit 7 as written, is TX double-buffered, when does TFUL clear (also with SOUT off), and where does RX sample?"
+impact: medium
+impact_note: "serial homebrew; The Animals! needs TFUL to clear"
+---
 # U-0171 — I/O chip UART framing, holding register and receiver timing
 
 - System: `md`

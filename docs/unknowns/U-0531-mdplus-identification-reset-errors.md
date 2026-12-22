@@ -1,3 +1,10 @@
+---
+system: md
+component: "MegaSD MD+ identification, reset and error details"
+question: "Which owner hacks detect MegaSD and fall back to FM without it? What are the shipping reset values, byte-read lane behavior, command-write behavior while busy, unknown-opcode/invalid-track/missing-media responses, version encoding (binary vs display conventions), serial byte order, and multi-byte parameter endianness? How should the malformed serial endpoint and `$1D` destination byte-range text in the vendor manual be interpreted? What do other values of the `$1D` destination-type byte at `$03F808` mean? D defines only `$00` (\"Transfer to ROM\")."
+impact: medium
+impact_note: device probing, firmware identity and malformed requests
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0531 — MegaSD MD+ identification, reset and error details
 

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 MAC"
+question: "On SH-2, does saturated MAC.W set MACH bit 0, as §6.31 prose says, or skip that write, as the operation marks SH-1 only?"
+impact: medium
+impact_note: "saturated 16×16 accumulate"
+---
 # U-0182 — MAC.W saturation and MACH bit 0 on SH-2
 
 - System: `32x`

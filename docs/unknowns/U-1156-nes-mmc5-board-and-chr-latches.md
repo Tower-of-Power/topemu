@@ -1,3 +1,10 @@
+---
+system: nes
+component: "MMC5 board"
+question: "Which reset values, upper SRAM-select lines and MMC5A registers are wired on each board, and what do retained low CHR bits expose after a CHR mode change?"
+impact: high
+impact_note: "The board identity controls open SRAM windows, reset vectors, revision readback and CHR selection for software that switches bank size."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1156 — MMC5 revision, SRAM and CHR latch edges
 

@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "What value actually enters the VRAM read buffer during display, and on which clocks around V=0, VBlank and force blank can writes reach VRAM?"
+impact: medium
+impact_note: "VRAM edge accesses and diagnostics."
+---
 # U-1522 — VRAM blocked read fill and blanking grants
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

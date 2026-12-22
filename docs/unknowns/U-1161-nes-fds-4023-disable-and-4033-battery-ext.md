@@ -1,3 +1,11 @@
+---
+system: nes
+component: "FDS `$4023.0` / `$4026` / `$4033`"
+question: "Do `$4030–$4033` remain readable when `$4023.0 = 0`, which writes are gated, and how do `$4026` and the battery comparator couple to `$4033`?"
+impact: medium
+impact_note: "diagnostics, BIOS boot checks, and Error `01` battery probes"
+filed_from: "Famicom Disk System research (#853)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1161 — RP2C33 `$4023.0` master I/O disable and `$4026` / `$4033` external connector & battery readback
 

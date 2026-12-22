@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "DSPP audio FIFOs"
+question: "At what occupancy watermarks do EI/EO FIFOs trigger 3-word DMA bursts, how does 1-tick EIRAM refill contend with CPU EI writes, and how does `0x3FD` flush odd sample counts?"
+impact: medium
+impact_note: "pitch-shifted playback and reverb DMA channels"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1055 — DSPP FIFO DMA watermarks, consecutive-tick EI refill hazard, CPU EI queue, and 0x3FD flush
 

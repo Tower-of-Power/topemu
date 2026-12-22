@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod a5200;
 mod a7800;
 mod atari;
+mod jaguar;
 mod profiles;
 pub use a5200::{
     A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks,
@@ -16,6 +17,7 @@ pub use a7800::{
     A7800_TRACKBALL, Observed as A7800Observed,
 };
 pub use atari::ConsoleAction;
+pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use profiles::{Profile, ProfileBindings};
 
 use serde::{Deserialize, Serialize};
@@ -125,10 +127,13 @@ pub enum Layout {
     PcFx,
     /// Atari 5200: stick directions, two fire buttons, Start and Pause.
     Atari5200,
+    /// Atari Jaguar pad: D-pad, C, B, A, Option and Pause. The keypad is a
+    /// device profile.
+    Jaguar,
 }
 
 impl Layout {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -146,6 +151,7 @@ impl Layout {
         Self::Atari7800,
         Self::PcFx,
         Self::Atari5200,
+        Self::Jaguar,
     ];
 
     #[must_use]
@@ -181,6 +187,7 @@ impl Layout {
             Self::PcEngine => ("pce_bindings", "game_pce_bindings"),
             Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
             Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
+            Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
         }
     }
 
@@ -214,6 +221,9 @@ impl Layout {
         }
         if self == Self::Atari5200 {
             return default_a52_bindings();
+        }
+        if self == Self::Jaguar {
+            return default_jag_bindings();
         }
         if self == Self::NeoGeoPocket {
             return default_ngp_bindings();
@@ -361,6 +371,44 @@ pub(crate) fn default_nes_bindings() -> Vec<Binding> {
         Button::X,
     ));
     bindings.push(Binding::new(Control::Key(0x0b), Port::Two, Button::X));
+    bindings
+}
+
+/// Jaguar rows: the D-pad, then A, B and C on the pad's east, south and west
+/// buttons as they sit on the original, Option on Back and Pause on Start.
+/// Port 1 uses the arrows, A, S, D, R and Enter; port 2 I/K/J/L, N, M, comma,
+/// Y and U. The pad bits are libretro ids: A is `A`, B is `B`, C is `Y`,
+/// Option is `Select` and Pause is `Start`.
+pub(crate) fn default_jag_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::A,
+        Button::B,
+        Button::Y,
+        Button::Select,
+        Button::Start,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (
+            0,
+            Port::One,
+            [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16, 0x07, 0x15, 0x28],
+        ),
+        (
+            1,
+            Port::Two,
+            [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10, 0x36, 0x1c, 0x18],
+        ),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+    }
     bindings
 }
 
@@ -1066,6 +1114,7 @@ pub struct Input {
     atari: atari::State,
     a7800: a7800::State,
     a5200: a5200::State,
+    jaguar: jaguar::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1105,6 +1154,7 @@ impl Input {
             atari: atari::State::default(),
             a7800: a7800::State::default(),
             a5200: a5200::State::default(),
+            jaguar: jaguar::State::default(),
         }
     }
 
@@ -1193,6 +1243,7 @@ impl Input {
         self.atari.loaded();
         self.a7800.loaded();
         self.a5200.loaded();
+        self.jaguar.release();
         self.last_field = None;
     }
 
@@ -1268,6 +1319,9 @@ impl Input {
         }
         if self.layout == Layout::Atari5200 {
             return self.latch_a5200(field, cut, push);
+        }
+        if self.layout == Layout::Jaguar {
+            return self.latch_jaguar(field, cut, devices, push);
         }
         // Hosted cores take live pad levels at the next run.
         let at = (self.layout != Layout::Libretro).then_some(cut);

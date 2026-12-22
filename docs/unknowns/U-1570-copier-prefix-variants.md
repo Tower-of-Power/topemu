@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Copier prefix variants"
+question: "Which alternate SMC, SWC and FIG descriptors and multipart combinations can be recognized without guessing?"
+impact: medium
+impact_note: "Authentic legacy dumps can include extended copier metadata or split-file ordering."
+---
 # U-1570 — Copier prefix variants
 
 ## Question

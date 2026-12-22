@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Compatibility-mode CRAM, KEY0 and OPRI handover"
+question: "Which VBK/CRAM/OPRI reads, writes and auto-increment survive KEY0 selection and FF50 handover on CGB and AGB, and when does the effective priority mode latch?"
+impact: medium
+impact_note: "A latch exposed through the CPU bus can behave differently from the one controlling pixel order"
+filed_from: "[DMG/CGB PPU spec](../../crates/top-gb-ppu/src/lib.rs) (issue #755)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2015 — Compatibility-mode CRAM, KEY0 and OPRI handover
 

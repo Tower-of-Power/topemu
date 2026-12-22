@@ -1,3 +1,10 @@
+---
+system: snes
+component: "MSU-1 analog mix and mute"
+question: "How do FXPAK variants scale and mix MSU audio into the SNES analog path, and how does S-DSP mute affect that input?"
+impact: medium
+impact_note: "Physical gain or mute differences may affect loudness comparisons and external audio capture."
+---
 # U-1583 — MSU-1 analog mix and mute
 
 ## Question

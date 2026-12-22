@@ -1,3 +1,10 @@
+---
+system: md
+component: "Cartridge mappers / save"
+question: "What are the hardware-true generic rules for SSF-class large-ROM banking and for detecting SRAM/EEPROM/flash when header metadata is missing, wrong..."
+impact: medium
+impact_note: "no artificial ROM size limit is a VISION requirement"
+---
 # U-0018 — Generic rules for large-ROM banking and save-device fallback detection
 
 - System: `md`

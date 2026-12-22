@@ -305,7 +305,8 @@ impl Core {
                 | Family::GameBoyAdvance
                 | Family::Atari7800
                 | Family::PcEngine
-                | Family::SuperGrafx => {
+                | Family::SuperGrafx
+                | Family::Jaguar => {
                     let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
                     self.diagnostic(abi::LogLevel::Error, &error.to_string());
                     return false;

@@ -229,6 +229,7 @@ pub(super) mod family {
             Family::PcEngine,
             Family::SuperGrafx,
             Family::GameBoyAdvance,
+            Family::Jaguar,
         ]
         .into_iter()
         .find(|&family| top_runtime::content::family_key(family) == key)

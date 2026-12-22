@@ -77,6 +77,8 @@ impl BoxAspect {
             | System::SuperGrafx
             | System::NeoGeoPocket
             | System::NeoGeoPocketColor
+            | System::Jaguar
+            | System::JaguarCd
             | System::Tdo
             | System::PcFx
             | System::NeoGeoCd
@@ -122,6 +124,8 @@ fn system_of(system: &str) -> System {
         "SuperGrafx" | "SGX" | "NEC - SuperGrafx" => System::SuperGrafx,
         "Neo Geo" => System::NeoGeo,
         "3DO" => System::Tdo,
+        "Jaguar" | "Atari - Jaguar" => System::Jaguar,
+        "Jaguar CD" | "Atari - Jaguar CD" => System::JaguarCd,
         "PC-FX" => System::PcFx,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
@@ -490,6 +494,8 @@ mod tests {
             System::NeoGeoPocketColor,
             System::NeoGeoCd,
             System::MegaLd,
+            System::Jaguar,
+            System::JaguarCd,
             System::Unidentified,
             System::All,
         ] {

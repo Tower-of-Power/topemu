@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "Do TSB and TRB copy N and V from the byte before or after modifying it?"
+impact: medium
+impact_note: "bit-test flags and conditional flow."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1603 — HuC6280 tsb trb nv source
 
 ## Question

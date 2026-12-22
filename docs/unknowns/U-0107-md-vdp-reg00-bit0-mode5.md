@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP registers"
+question: "What does register $00 bit 0 do in Mode 5?"
+impact: low
+impact_note: latched and unused in the only core that was read
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0107 — What register $00 bit 0 does in Mode 5
 
 - System: `md`

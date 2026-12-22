@@ -1,3 +1,9 @@
+---
+system: md / pbc
+component: "Pause switch bounce"
+question: "Does one physical press or release assert NMI more than once? Multiple edges can retrigger a game handler."
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0505 — Pause switch bounce
 

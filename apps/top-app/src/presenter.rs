@@ -535,6 +535,23 @@ impl<B: GfxBackend> Presenter<B> {
         view: top_ui::shell::GgView,
         rotation: Rotation,
     ) -> io::Result<Vec<u8>> {
+        let (size, rgb) = Self::native_rgb(picture, view, rotation)?;
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, size[0], size[1]);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&rgb)?;
+        writer.finish()?;
+        Ok(bytes)
+    }
+
+    /// The core picture at its native size, as packed RGB rows.
+    pub(crate) fn native_rgb(
+        picture: &OwnedFrame,
+        view: top_ui::shell::GgView,
+        rotation: Rotation,
+    ) -> io::Result<([u32; 2], Vec<u8>)> {
         let mut source = gg_view(picture.as_frame(), view);
         let mut size = [source.width, source.height];
         if let Some(geometry) = picture.gun_geometry {
@@ -591,14 +608,7 @@ impl<B: GfxBackend> Presenter<B> {
             .iter()
             .flat_map(|p| p[..3].iter().copied())
             .collect();
-        let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, size[0], size[1]);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(&rgb)?;
-        writer.finish()?;
-        Ok(bytes)
+        Ok((size, rgb))
     }
 
     #[cfg(test)]
@@ -640,6 +650,7 @@ pub(crate) fn shell_status<'a>(
         mars_view: None,
         sms_vdp: false,
         keypad: false,
+        stick_calibration: false,
         loose_cartridge: false,
         no_disc: false,
         can_link_gg: false,

@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA low-address DMA and DL terminators"
+question: "Which low or mirrored I/O addresses can MARIA read reliably, and which tag bits and bus strobes matter at a terminating or truncated DL header?"
+impact: low
+impact_note: "Mapper and I/O side effects can expose extra reads in pathological display lists."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1817 — MARIA low-address DMA and DL terminators
 
 **Question** — Which low or mirrored I/O addresses can MARIA read reliably, and which tag bits and bus strobes matter at a terminating or truncated DL header?

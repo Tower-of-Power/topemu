@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Gate-array stamp graphics"
+question: "Which way do rotation codes 1 and 3 turn, and what are stamp numbers 1–3, priority 3 and the two delta methods?"
+impact: medium
+impact_note: scaled scenes
+---
 # U-0234 — Stamp sampling, priority 3 and the delta methods
 
 - System: `mcd`

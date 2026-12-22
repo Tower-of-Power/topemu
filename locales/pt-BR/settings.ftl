@@ -982,11 +982,17 @@ pcfx-exe-invalid = Não foi possível carregar o programa de PC-FXGA: { $error }
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Escolha outro arquivo. O console grava a memória de backup neste.
 
+# Context: BIOS settings row: firmware of the NEC module for the Pioneer LaserActive. Product name. Room: ~44 characters.
 settings-bios-slot-pce-nec-pac = NEC PAC do LaserActive
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-missing = Nenhum firmware do NEC PAC foi encontrado.
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-invalid = Escolha uma imagem verificada de 512 KiB do firmware do NEC PAC.
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-region = O firmware selecionado ({ $found }) é de outra região.
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-required = O LD-ROM² precisa do firmware do NEC PAC desta região.
+# Context: Launch failure: the LaserDisc image cannot be used. Room: one line.
 pce-ld-media-invalid = Não foi possível abrir a imagem do LD-ROM².
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
@@ -995,9 +1001,65 @@ pce-ld-media-invalid = Não foi possível abrir a imagem do LD-ROM².
 settings-cartridge-help-a5200 = Automático usa o que se sabe sobre o arquivo. Escolha um tipo se o jogo não iniciar ou ficar estranho.
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
 settings-bios-slot-a5200-stock-bios = BIOS original do Atari 5200
+# Context: BIOS settings, detail text of the Atari 5200 stock BIOS row. "Stock BIOS" is the choice of the Boot BIOS option. Room: one or two lines.
 settings-bios-detail-a5200-stock-bios = Necessária para o modo BIOS original e os modos de integridade.
 
 ## Game Boy Advance BIOS (Settings → BIOS).
 
 # Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
 settings-bios-slot-gba-bios = BIOS do Game Boy Advance
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: BIOS settings row and launch-failure text: the Jaguar console boot ROM. Room: ~32 characters.
+settings-bios-slot-jag-boot = Boot ROM do Jaguar
+# Context: BIOS settings row and launch-failure text: the Jaguar DSP wave table ROM. Room: ~32 characters.
+settings-bios-slot-jag-wave = ROM de ondas do DSP do Jaguar
+# Context: BIOS settings row and launch-failure text: the retail Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios = BIOS do Jaguar CD · Varejo
+# Context: BIOS settings row and launch-failure text: the developer Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios-developer = BIOS do Jaguar CD · Desenvolvimento
+# Context: BIOS settings row and launch-failure text: the Memory Track save cartridge image. Room: ~32 characters.
+settings-bios-slot-jag-memory-track = Cartucho Memory Track
+# Context: Title of the Jaguar save manager window. Room: ~28 characters.
+jag-saves-title = Saves do Jaguar
+# Context: Settings button that opens the Jaguar save manager. Room: ~32 characters.
+jag-saves-open = Gerenciar saves do Jaguar
+# Context: Button in the Jaguar save manager that reads the files again. Room: ~24 characters.
+jag-saves-reload = Atualizar saves
+# Context: Help line under the Jaguar save images. Room: two lines.
+jag-saves-backup-note = Ao importar ou excluir, o arquivo anterior é mantido ao lado, com .bak no fim do nome.
+# Context: Jaguar save manager: this save has no file yet. Room: ~40 characters.
+jag-saves-empty = Nada salvo ainda.
+# Context: Jaguar save manager: file size; $bytes is a byte count. Room: ~24 characters.
+jag-saves-size = { $bytes } bytes
+# Context: Jaguar save manager: a running game holds this save. Room: two lines.
+jag-saves-in-use = Feche o jogo em execução antes de importar ou excluir este save.
+# Context: Button: copy one Jaguar save to a chosen file. Room: ~20 characters.
+jag-saves-export = Exportar save
+# Context: Button: replace one Jaguar save with a chosen file. Room: ~20 characters.
+jag-saves-import = Importar save
+# Context: Button: delete one Jaguar save. Room: ~20 characters.
+jag-saves-delete = Excluir save
+# Context: Second press that confirms deleting a Jaguar save. Room: ~24 characters.
+jag-saves-confirm-delete = Confirmar exclusão
+# Context: Name of the save memory inside the Jaguar CD unit. Room: one line.
+jag-saves-cd-eeprom = EEPROM da unidade de CD (compartilhada)
+# Context: Name of the Memory Track save cartridge memory. Room: one line.
+jag-saves-memory-track = Memory Track (todos os discos)
+# Context: Name of the save memory on a Jaguar cartridge. Room: one line.
+jag-saves-cartridge = EEPROM do cartucho
+# Context: Jaguar save manager: the cartridge has no save memory. Room: one line.
+jag-saves-none = Este cartucho não tem memória de save.
+# Context: Jaguar save manager for a disc game without the Memory Track save cartridge. Room: two lines.
+jag-saves-no-memory-track = Nenhum Memory Track está instalado. Escolha a imagem do cartucho em Configurações → BIOS e confira a opção Memory Track.
+# Context: Jaguar save manager opened without a game. Room: two lines.
+jag-saves-choose-game = Abra as configurações de um jogo para gerenciar o save do cartucho.
+# Context: Import error: the chosen file has the wrong size; $expected and $found are byte counts. Room: two lines.
+jag-saves-wrong-size = O arquivo tem { $found } bytes, mas este save precisa de { $expected }.
+# Context: Confirmation after exporting a Jaguar save. Room: one line.
+jag-saves-exported = Save exportado.
+# Context: Confirmation after importing a Jaguar save. Room: one line.
+jag-saves-imported = Save importado.
+# Context: Confirmation after deleting a Jaguar save. Room: one line.
+jag-saves-deleted = Save excluído.

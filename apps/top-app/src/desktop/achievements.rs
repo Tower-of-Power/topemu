@@ -42,7 +42,7 @@ use top_achievements::{
     AchievementEvent, AchievementsService, AchievementsSnapshot, BadgeCacheConfig,
     BadgeFetchStatus, CartridgeMedia, ConnectionState, ContentIdentity, EligibilityDecision,
     EligibilityPolicy, EligibilityRequest, HostedAchievementMemory, HostedCoreInfo,
-    HostedMemoryRegion, ServiceConfig, SnapshotHandle, evaluate_hosted_eligibility,
+    HostedMemoryRegionSlice, ServiceConfig, SnapshotHandle, evaluate_hosted_eligibility,
     hosted_console_for_core, validate_badge_key,
 };
 use top_host_api::{
@@ -500,6 +500,9 @@ struct DesktopAchievementHook {
 
 impl AchievementHook for DesktopAchievementHook {
     fn on_confirmed_frame(&mut self, memory: &dyn AchievementMemory) {
+        if self.hosted {
+            return;
+        }
         let Some(expected) = self.console else {
             return;
         };
@@ -519,20 +522,54 @@ impl AchievementHook for DesktopAchievementHook {
             return;
         };
         self.frames_in_flight.fetch_add(1, Ordering::AcqRel);
-        let command = if self.hosted {
-            let fallback = captured.bytes.clone();
-            let region = HostedMemoryRegion::from_system_ram(captured.bytes);
-            let hosted_memory = HostedAchievementMemory::from_memory_map_or_raw(
-                expected,
-                vec![region],
-                fallback,
-                Vec::new(),
-            );
-            ServiceCommand::HostedFrame(hosted_memory)
-        } else {
-            ServiceCommand::Frame(captured)
+        if self.cmd_tx.send(ServiceCommand::Frame(captured)).is_err() {
+            self.frames_in_flight
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    Some(n.saturating_sub(1))
+                })
+                .ok();
+        }
+    }
+
+    fn on_hosted_confirmed_frame(&mut self, memory: &top_libretro_host::HostedMemoryView<'_>) {
+        if !self.hosted {
+            return;
+        }
+        let Some(expected) = self.console else {
+            return;
         };
-        if self.cmd_tx.send(command).is_err() {
+        if self.frames_in_flight.load(Ordering::Acquire) >= MAX_FRAMES_IN_FLIGHT {
+            return;
+        }
+        let regions: Vec<HostedMemoryRegionSlice<'_>> = memory
+            .regions
+            .iter()
+            .map(|region| HostedMemoryRegionSlice {
+                flags: region.flags,
+                offset: region.offset,
+                start: region.start,
+                select: region.select,
+                disconnect: region.disconnect,
+                len: region.len,
+                data: region.data,
+                addrspace: (!region.addrspace.is_empty()).then_some(region.addrspace),
+            })
+            .collect();
+        let hosted_memory = HostedAchievementMemory::capture_from_slices(
+            expected,
+            &regions,
+            memory.system_ram,
+            memory.save_ram,
+        );
+        if !hosted_memory.is_mapped() {
+            return;
+        }
+        self.frames_in_flight.fetch_add(1, Ordering::AcqRel);
+        if self
+            .cmd_tx
+            .send(ServiceCommand::HostedFrame(hosted_memory))
+            .is_err()
+        {
             self.frames_in_flight
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     Some(n.saturating_sub(1))
@@ -2551,5 +2588,94 @@ mod tests {
             "expected Q19 refusal reason, got {:?}",
             ra.last_ineligible_reason
         );
+    }
+
+    #[test]
+    fn desktop_hosted_hook_captures_map_raw_fallback_and_ignores_unmapped() {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let mut hook = DesktopAchievementHook {
+            cmd_tx,
+            buf_pool: Arc::new(Mutex::new(Vec::new())),
+            frames_in_flight: Arc::clone(&in_flight),
+            hardcore: Arc::new(AtomicBool::new(false)),
+            console: Some(AchievementConsole::MegaDrive),
+            hosted: true,
+        };
+
+        // 1. SET_MEMORY_MAPS WRAM + huge unmapped ROM descriptor.
+        let mut wram = vec![0u8; 0x1_0000];
+        wram[0] = 0x42;
+        wram[0x00ff] = 0x99;
+        let rom = vec![0xaa; 0x10_0000];
+        let map_view = top_libretro_host::HostedMemoryView {
+            regions: vec![
+                top_libretro_host::MemoryRegionView {
+                    flags: 0,
+                    offset: 0,
+                    start: 0,
+                    select: 0,
+                    disconnect: 0,
+                    len: rom.len(),
+                    data: &rom,
+                    addrspace: "ROM",
+                },
+                top_libretro_host::MemoryRegionView {
+                    flags: 1 << 2,
+                    offset: 0,
+                    start: 0x00ff_0000,
+                    select: 0,
+                    disconnect: 0,
+                    len: wram.len(),
+                    data: &wram,
+                    addrspace: "WRAM",
+                },
+            ],
+            system_ram: &[],
+            save_ram: &[],
+        };
+        hook.on_hosted_confirmed_frame(&map_view);
+        assert_eq!(in_flight.load(Ordering::Acquire), 1);
+        match cmd_rx.try_recv().expect("expected HostedFrame") {
+            ServiceCommand::HostedFrame(memory) => {
+                assert!(memory.is_mapped());
+                assert_eq!(memory.total_size(), 0x02_0000);
+                assert_eq!(memory.read_achievement_byte(0), Some(0x42));
+                assert_eq!(memory.read_achievement_byte(0x00ff), Some(0x99));
+            }
+            _ => panic!("expected ServiceCommand::HostedFrame"),
+        }
+
+        // 2. Empty regions falls back to raw system_ram.
+        in_flight.store(0, Ordering::Release);
+        let raw_view = top_libretro_host::HostedMemoryView {
+            regions: Vec::new(),
+            system_ram: &wram,
+            save_ram: &[],
+        };
+        hook.on_hosted_confirmed_frame(&raw_view);
+        assert_eq!(in_flight.load(Ordering::Acquire), 1);
+        match cmd_rx.try_recv().expect("expected fallback HostedFrame") {
+            ServiceCommand::HostedFrame(memory) => {
+                assert!(memory.is_mapped());
+                assert_eq!(memory.read_achievement_byte(0), Some(0x42));
+            }
+            _ => panic!("expected ServiceCommand::HostedFrame"),
+        }
+
+        // 3. Empty/unmappable memory sends nothing and leaves in_flight unchanged.
+        in_flight.store(0, Ordering::Release);
+        hook.on_hosted_confirmed_frame(&top_libretro_host::HostedMemoryView::default());
+        assert_eq!(in_flight.load(Ordering::Acquire), 0);
+        assert!(cmd_rx.try_recv().is_err());
+
+        // 4. on_confirmed_frame is a no-op when hosted == true.
+        let stub = CapturedMemory {
+            console: AchievementConsole::MegaDrive,
+            bytes: vec![0x77; 0x2_0000],
+        };
+        hook.on_confirmed_frame(&stub);
+        assert_eq!(in_flight.load(Ordering::Acquire), 0);
+        assert!(cmd_rx.try_recv().is_err());
     }
 }

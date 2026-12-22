@@ -1,3 +1,9 @@
+---
+system: jaguar
+component: "Address masks, depth offsets and step edges"
+question: "How do A2 masking, high Z offsets, final outer steps and DDA signs affect address and pointer readback?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2843 — Address masks, depth offsets and step edges
 

@@ -1,3 +1,10 @@
+---
+system: pce
+component: "CD-DA sample cadence relative to CD interface service"
+question: "How does the fitted CD unit phase its 44.1 kHz stereo sample clock and subcode progression relative to the interface's master-clock service?"
+impact: unrated
+filed_from: "issue #500"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1675 — CD-DA sample cadence relative to CD interface service
 

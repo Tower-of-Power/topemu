@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Cartridge ADPCM bus routing"
+question: "Which cartridge boards wire the two YM2610 ROM interfaces to separate ROM chips, which share chips through the PCM bus-latch chip, and can a shared board differ in the..."
+impact: medium
+impact_note: "Shared when no V-B exists, separate when it does"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2421 — Cartridge ADPCM bus routing
 

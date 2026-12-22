@@ -1,3 +1,11 @@
+---
+system: md
+component: "topsound DAC"
+question: "How much can DAC service slip under bank switching, DMA and BUSREQ?"
+impact: high
+impact_note: "sets the DAC and L2 driver budget"
+filed_from: "[M14 music editor](../adr/0018-music-editor.md)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0920 — topsound DAC jitter during bank switches and DMA
 

@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX `RPIX`, `SBK` and `RAMBR`"
+question: "Does `RPIX` set `SFR.S` from bit 7 or clear it, which opcodes latch `RAMADDR` for `SBK` (and with live or latched `RAMBR`), and does `RAMBR` affect `SCBR`?"
+impact: low
+impact_note: "8bpp `RPIX`, `SBK` after `STW`, and 128 KiB bitmap layouts."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3023 — Super FX RPIX sign flag, SBK latch scope and RAMBR with SCBR
 

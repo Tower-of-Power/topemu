@@ -1,3 +1,9 @@
+---
+system: md
+component: "MD VDP behavior at KDebug register numbers"
+question: "What observable effects do control-port register writes to $1D–$1F have on real Mega Drive VDP revisions?"
+impact: unrated
+---
 # U-0962 — MD VDP behavior at KDebug register numbers
 
 **Question.** What observable effects do control-port register writes to

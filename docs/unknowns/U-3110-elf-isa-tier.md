@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF programs: instruction set"
+question: "Which instruction set do released ELF programs actually execute: only Armv6-M Thumb, or also Armv7-M, the DSP extension and the single-precision FPU?"
+impact: medium
+impact_note: "whether the core needs Thumb-2, DSP and an FPU."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3110 — ELF programs: instruction set
 

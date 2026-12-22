@@ -349,7 +349,7 @@ enum Launch {
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
-    Jag(Box<top_runtime::launch::jag::JagLaunch>),
+    Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
     Snes(Box<snes::SnesStart>),
@@ -672,6 +672,18 @@ pub(crate) fn read(source: &Source) -> io::Result<(Vec<u8>, Source)> {
     source.read_library_payload()
 }
 
+/// The settings key of a cartridge file, or `None` for a disc image.
+pub(crate) fn cartridge_key(source: &Source) -> io::Result<Option<String>> {
+    if source.member.is_none()
+        && (mld::is_mmi(&source.path)
+            || pcfx::is_huexe(&source.path)
+            || disc_launch_path(source.game_path()))
+    {
+        return Ok(None);
+    }
+    read(source).map(|(bytes, _)| Some(game_key(&bytes)))
+}
+
 fn enhanced_psg(config: &Config, key: &str) -> bool {
     use top_host_api::{ENHANCED_PSG_KEY, EnhancedPsgOverride};
 
@@ -718,6 +730,7 @@ pub(crate) fn sms_settings(
         | Family::GameBoyAdvance
         | Family::PcEngine
         | Family::SuperGrafx
+        | Family::Jaguar
         | Family::Atari7800 => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
@@ -1091,11 +1104,16 @@ pub(crate) fn stage_disc(
     if let Some(family) = family {
         return stage_selected_disc(config, folders, source, Some(choice), family, trace);
     }
-    let summary = match choice.probe.evidence.identification {
+    let mut summary = match choice.probe.evidence.identification {
         DiscIdentification::Ambiguous { candidates } => ambiguous_disc_summary(candidates),
         DiscIdentification::AudioOnly => "This audio disc has no console boot signature.".into(),
-        _ => "This disc has no recognized console boot signature.".into(),
+        _ => "This disc has no recognized console boot signature.".to_owned(),
     };
+    // A flattened Jaguar CD CHD reads as a plain audio disc.
+    if choice.probe.evidence.session_diagnostic == top_content::SessionDiagnostic::MissingLayout {
+        summary.push(' ');
+        summary.push_str(&top_i18n::t!("jaguar-disc-flattened-hint"));
+    }
     let detail = ngcd::disc_details(&choice.probe.evidence);
     Err(Refusal {
         source: Box::new(source.clone()),
@@ -1169,31 +1187,53 @@ pub(crate) fn stage_selected_disc(
         }
         top_content::DiscFamily::Tdo => tdo::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::JaguarCd => {
-            use top_content::SessionDiagnostic;
-            let summary = match imported
-                .as_ref()
-                .map(|choice| choice.probe.evidence.session_diagnostic)
-            {
-                Some(SessionDiagnostic::MissingLayout) => {
-                    "This audio CHD may be flattened. No verified Jaguar CD session layout matches it."
-                }
-                Some(SessionDiagnostic::AmbiguousLayout) => {
-                    "Multiple Jaguar CD session layouts match this CHD."
-                }
-                Some(SessionDiagnostic::ContradictoryLayout) => {
-                    "The matching Jaguar CD session geometry is contradictory."
-                }
-                _ => "Jaguar CD launch is not available yet.",
-            };
-            Err(Refusal::new(
-                source,
-                None,
-                Problem::new(summary, "Disc launch"),
-            ))
+            stage_jaguar_disc(config, folders, source, imported, trace)
         }
         top_content::DiscFamily::PceCd => pcecd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::PcFx => pcfx::stage(config, folders, source, imported, trace),
     }
+}
+
+/// A Jaguar CD disc needs a session layout; a file without one is refused with
+/// what is known about it.
+fn stage_jaguar_disc(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    imported: Option<ngcd::Choice>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    use top_content::SessionDiagnostic;
+    let refuse =
+        |summary: String, detail: String| Refusal::new(source, None, Problem::new(summary, detail));
+    let imported = if let Some(choice) = imported {
+        choice
+    } else {
+        let path = top_runtime::mdcd::disc_image_path(&source.path)
+            .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
+        let probe = ngcd::probe(
+            &path,
+            &top_content::ImportOptions::new(),
+            &ngcd::stream_options(folders, config),
+        )
+        .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
+        ngcd::Choice { path, probe }
+    };
+    let layout = match imported.probe.evidence.session_diagnostic {
+        SessionDiagnostic::None => None,
+        SessionDiagnostic::MissingLayout => Some(top_i18n::t!("jaguar-disc-flattened")),
+        SessionDiagnostic::AmbiguousLayout => Some(top_i18n::t!("jaguar-disc-ambiguous")),
+        SessionDiagnostic::ContradictoryLayout => Some(top_i18n::t!("jaguar-disc-contradictory")),
+    };
+    if let Some(summary) = layout {
+        return Err(refuse(
+            summary,
+            ngcd::disc_details(&imported.probe.evidence),
+        ));
+    }
+    let mut staged = jag::stage_disc(config, folders, source, imported.probe.disc)?;
+    staged.trace = trace.clone();
+    Ok(staged)
 }
 
 #[allow(clippy::too_many_lines)] // Classify and stage one ordered disc set.
@@ -1633,6 +1673,9 @@ fn stage_bytes_with_key(
     }
     if matches!(resolution.family, Family::Nes | Family::Fds) {
         return nes::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::Jaguar {
+        return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
@@ -2406,6 +2449,25 @@ impl Staged {
         }
     }
 
+    /// Whether a Mega CD disc runs without the 32X.
+    pub(crate) fn is_mega_cd(&self) -> bool {
+        matches!(&self.launch, Launch::MegaCd(_))
+            || (!self.disc_targets.is_empty() && !self.is_x32cd())
+    }
+
+    /// The machine's name for a host that reports it.
+    pub(crate) fn system_label(&self) -> String {
+        match &self.launch {
+            Launch::X32Cd(_) => "Mega CD 32X".into(),
+            Launch::Ngcd(_) => "Neo Geo CD".into(),
+            Launch::Tdo(_) => "3DO".into(),
+            Launch::Pcfx(_) => "PC-FX".into(),
+            Launch::Mld(_) => "Mega LD".into(),
+            _ if self.is_mega_cd() => "Mega CD".into(),
+            _ => self.family.label().into(),
+        }
+    }
+
     pub fn is_x32cd(&self) -> bool {
         matches!(&self.launch, Launch::X32Cd(_))
     }
@@ -2467,6 +2529,7 @@ impl Staged {
             Launch::Nes(nes) => nes.canonical_payload(),
             Launch::Pce(pce) => pce.canonical_rom_bytes(),
             Launch::Jag(jag) => jag
+                .launch
                 .cartridge
                 .as_ref()
                 .map_or(&[][..], top_runtime::launch::jag::Cartridge::bytes),
@@ -2565,10 +2628,6 @@ impl Staged {
             Launch::A5200(start) => Some(start.jacks()),
             _ => None,
         }
-    }
-
-    pub(crate) fn is_jag(&self) -> bool {
-        matches!(&self.launch, Launch::Jag(_))
     }
 
     pub(crate) fn is_libretro(&self) -> bool {
@@ -2918,17 +2977,12 @@ impl Staged {
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Jag(jag) = &self.launch {
-            return jag
-                .as_ref()
-                .clone()
-                .spawn(clock, options)
-                .map(GameRuntime::new)
-                .map_err(|error| {
-                    self.refusal(&io::Error::other(top_i18n::t!(
-                        "jaguar-start-failed",
-                        error = error.to_string()
-                    )))
-                });
+            return jag.spawn(clock, options).map_err(|error| {
+                self.refusal(&io::Error::other(top_i18n::t!(
+                    "jaguar-start-failed",
+                    error = error.to_string()
+                )))
+            });
         }
         if let Launch::A7800(a7800) = &self.launch {
             if media.is_some() {

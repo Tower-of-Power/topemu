@@ -513,6 +513,8 @@ pub struct DiscManifest {
     pub layout: Arc<CdLayout>,
     /// Geometry evidence when a flattened CHD could not be restored.
     pub session_diagnostic: SessionDiagnostic,
+    /// Exact Redump pressing identity when a session layout matched.
+    pub jaguar_cd_sha1: Option<[u8; 20]>,
     /// Import record outside the canonical hash.
     pub provenance: Provenance,
 }
@@ -578,6 +580,7 @@ pub(crate) struct BuiltDisc {
     pub sessions: Vec<CdSession>,
     pub session_diagnostic: SessionDiagnostic,
     pub layout_notes: Vec<String>,
+    pub jaguar_cd_sha1: Option<[u8; 20]>,
 }
 
 impl BuiltDisc {

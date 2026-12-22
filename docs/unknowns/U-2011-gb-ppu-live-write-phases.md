@@ -1,3 +1,11 @@
+---
+system: gb
+component: "PPU register strobe and bitplane hazards"
+question: "Which strobe and data-latch phase is selected by writes to SCX, SCY, LCDC and palette registers on each model, including CGB double speed and immediate LCDC.1 aborts?"
+impact: high
+impact_note: "One T-cycle can change a mode-3 stall or a visible pixel"
+filed_from: "[DMG/CGB PPU spec](../../crates/top-gb-ppu/src/lib.rs) (issue #755)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2011 — PPU register strobe and bitplane hazards
 

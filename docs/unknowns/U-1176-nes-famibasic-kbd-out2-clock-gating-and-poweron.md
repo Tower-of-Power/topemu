@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Family BASIC Keyboard (`HVC-007`)"
+question: "Does `OUT2 = 0` allow `OUT1` falling edges to step the `CD4017` row counter, what wins on simultaneous `OUT0`/`OUT1` edges, and what is the cold power-on row?"
+impact: low
+impact_note: "non-standard scan loops, tape saves, and cold-boot probes"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1176 — Family BASIC Keyboard (`HVC-007`) `OUT2 = 0` row-clock gating and power-on state
 

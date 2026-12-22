@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6271 (RAINBOW)"
+question: "At what rate does the chip request stream bytes during its 16-raster window, how large is its buffer, and can a strip be shown partly decoded?"
+impact: medium
+impact_note: "K-BUS contention and late strips"
+filed_from: "[HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1740 — Rainbow input pacing and partial output
 

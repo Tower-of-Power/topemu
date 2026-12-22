@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "What effective OAM byte and pair phase apply while the evaluator changes entry, after its final match, and while the row fetcher replaces position and attribute samples?"
+impact: medium
+impact_note: "sprite flags and corruption during display."
+---
 # U-1524 — OAM redirection and irregular OBJ selection
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

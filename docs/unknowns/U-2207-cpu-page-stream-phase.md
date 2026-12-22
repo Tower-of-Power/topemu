@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "CPU fetch stream"
+question: "How do absolute JMP, skipped NOP bytes, device pages and open DTACK waits affect the next fetch? Where are CPU read, write and IRQ sample edges within the 4- and 5-tick cycles?"
+impact: medium
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2207 — Page-mode exceptions and DTACK phase
 

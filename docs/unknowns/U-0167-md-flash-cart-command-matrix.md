@@ -1,3 +1,10 @@
+---
+system: md
+component: "Flash cartridges"
+question: "What command set and latency does each shipping PRO, MegaSD and other flash-cart firmware use?"
+impact: medium
+impact_note: "menus and CD pairing"
+---
 # U-0167 — Flash-cart command matrix and CD overlay timing
 
 - System: `md`
