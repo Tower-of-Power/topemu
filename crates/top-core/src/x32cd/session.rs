@@ -44,13 +44,7 @@ impl System<S32xCd> {
 
     #[must_use]
     pub fn video_hacks(&self) -> VideoHacks {
-        let m = &self.machine.sys;
-        m.config.policy.enabled(m.md.video_hacks_at())
-    }
-
-    #[must_use]
-    pub fn fired_adapter_hacks(&self) -> u32 {
-        self.machine.sys.links.x.map.boot_fired
+        self.machine.sys.md.video_hacks_at()
     }
 
     pub fn take_video_hack_firings(&mut self) -> crate::VideoHackFirings {

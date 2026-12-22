@@ -302,15 +302,14 @@ pub(super) fn sh_effect(record: &top_bus::Transaction, at: u64) -> Option<CycleR
     (at == end).then_some(req)
 }
 
-/// U-0201. Scope both hypotheses to MD cycles that actually use the
-/// affected lanes. An even byte read of FM does not sample REN.
-#[derive(Clone, Copy)]
-pub(crate) struct BootPolicy {
-    pub comm: bool,
-    pub ren: bool,
-    pub strict: bool,
-}
+/// Bits that HACK-0018 and HACK-0019 left in `Map::boot_fired`. Older states
+/// can carry them. They have no effect and nothing reports them.
+pub(crate) const RETIRED_BOOT_BITS: u32 = crate::VideoHacks::STRICT
+    .with(HackId::X32PreEnableComm, true)
+    .with(HackId::X32ResetEnable, true)
+    .bits();
 
+/// The REN lane. An even byte read of FM does not sample it.
 pub(crate) fn ren_read(req: &CycleReq) -> bool {
     !req.kind.is_write()
         && matches!(
@@ -319,55 +318,21 @@ pub(crate) fn ren_read(req: &CycleReq) -> bool {
         )
 }
 
-impl BootPolicy {
-    pub const DEFAULT: Self = Self {
-        comm: true,
-        ren: true,
-        strict: false,
-    };
+/// A 68000 cycle that REN or COMM answers whether or not ADEN is set.
+pub(crate) fn answers_before_aden(req: &CycleReq) -> bool {
+    req.master == crate::MasterSlot::M68000 as u8
+        && (ren_read(req) || Comm::md_offset(req).is_some())
+}
 
-    pub fn from_options(options: crate::MdOptions) -> Self {
-        let Some(bits) = options.video_hacks else {
-            return Self {
-                strict: options.strict_video,
-                ..Self::DEFAULT
-            };
-        };
-        Self {
-            comm: bits.used(HackId::X32PreEnableComm),
-            ren: bits.used(HackId::X32ResetEnable),
-            strict: options.strict_video,
-        }
-    }
-
-    pub fn enabled(self, bits: crate::VideoHacks) -> crate::VideoHacks {
-        bits.with(HackId::X32PreEnableComm, self.comm && !self.strict)
-            .with(HackId::X32ResetEnable, self.ren && !self.strict)
-    }
-
-    pub fn access(self, aden: bool, req: &CycleReq) -> Option<HackId> {
-        if req.master != crate::MasterSlot::M68000 as u8 {
-            return None;
-        }
-        if !aden
-            && (self.comm || self.strict)
-            && req.kind.is_write()
-            && Comm::md_offset(req).is_some()
-        {
-            return Some(HackId::X32PreEnableComm);
-        }
-        ((self.ren || self.strict) && ren_read(req)).then_some(HackId::X32ResetEnable)
-    }
-
-    pub fn crosses(self, aden: bool, req: &CycleReq) -> bool {
-        self.access(aden, req).is_some()
-            || aden && (Comm::md_offset(req).is_some() || super::md_stream_port(req))
-    }
+/// A 68000 cycle that takes the posted path to the adapter.
+pub(crate) fn md_crosses(aden: bool, req: &CycleReq) -> bool {
+    answers_before_aden(req) || aden && super::md_stream_port(req)
 }
 
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent adapter register bits.
 pub(crate) struct Map {
+    /// Reserved, written 0. See [`RETIRED_BOOT_BITS`].
     pub boot_fired: u32,
     pub sh_read_high: Option<u16>,
     pub aden: bool,

@@ -741,7 +741,7 @@ use crate::{
     x32::{
         XIsland, XLink, XScalars,
         cooperative::MainService,
-        map::{BootPolicy, CartridgeSlot},
+        map::{CartridgeSlot, RETIRED_BOOT_BITS},
     },
 };
 
@@ -865,7 +865,7 @@ pub struct Config {
     pcb: Option<ram_cart::PcbConfig>,
     pro: Option<crate::x32::pro::Config>,
     overlay: Box<[u8; 256]>,
-    policy: BootPolicy,
+    strict: bool,
     service: MainService,
     profile: Profile,
     initial_video: crate::x32::InitialVideo,
@@ -917,7 +917,7 @@ impl Scalars {
             || self.projected != self.x.edge()
             || !link.map.valid()
             || link.map.vres_at.is_some_and(|at| at >= self.projected)
-            || link.map.boot_fired & !c.policy.enabled(crate::VideoHacks::STRICT).bits() != 0
+            || link.map.boot_fired & !RETIRED_BOOT_BITS != 0
             || link
                 .irq_edges
                 .iter()
@@ -934,7 +934,7 @@ impl Scalars {
             let x = owner == MdLink::X32;
             if cd != (owner == MdLink::Cd)
                 || x != (c.profile == Profile::Exact
-                    && md.pending_tagged_comm(slot, link.map.aden, x, c.policy))
+                    && md.pending_tagged_comm(slot, link.map.aden, x))
             {
                 return Err(StateError::InvalidScalar);
             }
@@ -1194,7 +1194,8 @@ impl Config {
                     u8::from(pcb.write_protected),
                 ]
             });
-            let policy = [self.policy.comm, self.policy.ren, self.policy.strict].map(u8::from);
+            // Former HACK-0018 and HACK-0019 switches, then strict.
+            let policy = [1, 1, u8::from(self.strict)];
             let service = self.service.play_identity(false);
             let tables = [TableKind::Fast, TableKind::Exact]
                 .map(|kind| S32xCd::table(kind).fingerprint().to_be_bytes());
@@ -1671,15 +1672,15 @@ impl System<S32xCd> {
             }
         }
         mcd::validate_disc_set(&discs, inserted)?;
-        // Save the adapter switches here so only the 32X policy binds them in the identity.
-        let policy = BootPolicy::from_options(options);
-        if (profile == Profile::Play && policy.strict)
+        let strict = options.strict_video;
+        if (profile == Profile::Play && strict)
             || options
                 .video_hacks
                 .is_some_and(|bits| bits.used(crate::HackId::X32FastCartridgeRom))
         {
             return Err(CdLoadError::InvalidProfile);
         }
+        // Older configs and movies can carry the two retired adapter bits.
         options.video_hacks = options.video_hacks.map(|bits| {
             bits.with(crate::HackId::X32PreEnableComm, false)
                 .with(crate::HackId::X32ResetEnable, false)
@@ -1692,7 +1693,7 @@ impl System<S32xCd> {
                 toc: CdToc::default(),
                 phase,
                 drive_phase,
-                strict: policy.strict,
+                strict,
                 word: crate::WordRamProfile::default(),
             },
             image,
@@ -1725,7 +1726,7 @@ impl System<S32xCd> {
                 pro: pro_config,
                 overlay,
                 profile,
-                policy,
+                strict,
                 service,
                 adapter_firmware,
             },
@@ -1961,7 +1962,6 @@ mod tests {
             m.cd.assert_cold(&m.links.cd);
             m.x.assert_cold(slot);
             assert_eq!(m.config.slot, slot);
-            assert!(m.config.policy.ren);
             let map = &mut m.links.x.map;
             assert!(map.released && !map.aden && !map.rv && !map.irq.fm);
             assert_eq!(
@@ -2532,6 +2532,21 @@ mod tests {
             }
             assert_eq!(system.cut(), at);
             assert_eq!(hash(&mut system), before);
+        }
+    }
+
+    #[test]
+    fn retired_firing_bits_load_and_other_bits_do_not() {
+        let system = build(power(Boot::Disc, Profile::Exact)).unwrap();
+        let machine = &system.machine.sys;
+        let mut s = S32xCd::scalar_seed(machine);
+        assert_eq!(s.link.map.boot_fired, 0);
+        for bit in 0..32 {
+            s.link.map.boot_fired = 1 << bit;
+            assert_eq!(
+                Machine::validate(&s, machine.config()).is_ok(),
+                matches!(bit, 18 | 19)
+            );
         }
     }
 

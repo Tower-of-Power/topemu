@@ -106,26 +106,12 @@ const HACKS: [(HackId, &str, &str, &str); 15] = [
     ),
 ];
 
-const MARS_HACKS: [(HackId, &str, &str, &str); 3] = [
-    (
-        HackId::X32PreEnableComm,
-        "HACK-0018",
-        "Pre-enable COMM writes",
-        "32X pre-enable COMM writes",
-    ),
-    (
-        HackId::X32ResetEnable,
-        "HACK-0019",
-        "Adapter reset readiness",
-        "32X adapter reset readiness",
-    ),
-    (
-        HackId::X32FastCartridgeRom,
-        X32_FAST_CARTRIDGE_ROM_KEY,
-        "Fast cartridge ROM access (homebrew)",
-        "32X fast cartridge ROM access",
-    ),
-];
+const MARS_HACKS: [(HackId, &str, &str, &str); 1] = [(
+    HackId::X32FastCartridgeRom,
+    X32_FAST_CARTRIDGE_ROM_KEY,
+    "Fast cartridge ROM access (homebrew)",
+    "32X fast cartridge ROM access",
+)];
 
 const SG_HACKS: [(HackId, &str, &str); 2] = [
     (
@@ -549,10 +535,22 @@ impl MdSettings {
 
     /// Extend the configured MD options for an attached cartridge adapter.
     pub fn add_s32x_hacks(&mut self) {
-        self.add_mars_hacks(true);
+        for (hack, key, label, _) in MARS_HACKS {
+            if self.index(key).is_some() {
+                continue;
+            }
+            let mut def = option(key, label, "general", TOGGLE, 0);
+            def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
+            def.enhancement = Some(EnhancementClass::MachineAltering);
+            self.schema.push(def);
+            let selected =
+                usize::from(self.machine.video_hacks.is_some_and(|bits| bits.used(hack)));
+            self.selected.push(selected);
+            self.active.push(selected);
+        }
     }
 
-    /// Add the execution profile and MARS boot policies for 32X CD.
+    /// Add the execution profile for 32X CD.
     pub fn add_x32cd_options(&mut self) {
         if self.index(X32CD_PROFILE_KEY).is_none() {
             self.schema.push(OptionDef {
@@ -566,7 +564,6 @@ impl MdSettings {
             self.selected.push(0);
             self.active.push(0);
         }
-        self.add_mars_hacks(false);
     }
 
     #[must_use]
@@ -574,43 +571,6 @@ impl MdSettings {
         match self.value(X32CD_PROFILE_KEY) {
             Some("exact") => top_core::S32xCdProfile::Exact,
             _ => top_core::S32xCdProfile::Play,
-        }
-    }
-
-    fn add_mars_hacks(&mut self, cartridge: bool) {
-        if self.index(MARS_HACKS[0].1).is_some() {
-            return;
-        }
-        for (hack, key, label, _) in MARS_HACKS {
-            let fast_rom = hack == HackId::X32FastCartridgeRom;
-            if fast_rom && !cartridge {
-                continue;
-            }
-            let default = cartridge && !fast_rom;
-            let mut def = option(
-                key,
-                label,
-                if fast_rom { "general" } else { "hacks" },
-                TOGGLE,
-                usize::from(default),
-            );
-            if fast_rom {
-                def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
-                def.enhancement = Some(EnhancementClass::MachineAltering);
-            } else if !cartridge {
-                def.description = match hack {
-                    HackId::X32PreEnableComm => "Allows writes to the 32X communication registers before the adapter is enabled. Applies at the next start.",
-                    _ => "Reports the 32X adapter as ready during reset. Applies at the next start.",
-                }.into();
-            }
-            self.schema.push(def);
-            let selected = usize::from(
-                self.machine
-                    .video_hacks
-                    .map_or(default, |bits| bits.used(hack)),
-            );
-            self.selected.push(selected);
-            self.active.push(selected);
         }
     }
 
@@ -2685,11 +2645,20 @@ mod tests {
     fn registry_boot_hypotheses_default_on() {
         let sc = SmsSettings::new(top_core::sms::SmsBoard::Sc3000Ntsc);
         assert_eq!(sc.value("HACK-0017"), Some("on"));
+    }
+
+    #[test]
+    fn retired_adapter_keys_are_refused_without_changing_the_settings() {
         let mut md = MdSettings::default();
         md.add_s32x_hacks();
+        let selected = md.selected.clone();
         for key in ["HACK-0018", "HACK-0019"] {
-            assert_eq!(md.value(key), Some("on"));
+            assert_eq!(md.value(key), None);
+            for value in ["on", "off"] {
+                assert_eq!(md.select(key, value), Err(EventError::Unsupported));
+            }
         }
+        assert_eq!(md.selected, selected);
     }
 
     #[test]
