@@ -75,7 +75,14 @@ fn inject(system: &mut System<A7800>, g: u64, prefix: &[u8], a: u8) {
     let m = &mut system.machine.sys;
     m.cpu = proposal(prefix, a);
     m.board.slot = None;
-    m.arbitrate(g, &mut None);
+    m.arbitrate(
+        g,
+        false,
+        &mut Trace {
+            target: g,
+            callback: None,
+        },
+    );
 }
 
 fn first_dma(events: &[BoardEvent]) -> (u64, DmaAccess, u8) {

@@ -29,6 +29,7 @@ use present::Picture;
 mod debug;
 mod display_list;
 mod dma;
+mod faults;
 mod memory;
 mod movie;
 mod observe;
@@ -570,6 +571,11 @@ impl A5200Session {
             self.digests = None;
             if let Some(inspect) = &mut self.staging.inspect {
                 inspect.obs.clear_field();
+                if !self.cheats.ram_writes().is_empty()
+                    && let Some(faults) = &mut inspect.obs.faults
+                {
+                    faults.forget_ram();
+                }
             }
             Self::apply_ram(&mut self.system, &self.cheats);
             if retain {

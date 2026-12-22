@@ -511,3 +511,33 @@ fn video_debug_capture_is_read_only_and_detaches_when_disabled() {
     assert!(observed.staging.inspect.is_none());
     assert!(observed.a5200_dma().unwrap().frame.is_none());
 }
+
+#[test]
+fn guest_fault_capture_is_opt_in_passive_and_clears() {
+    use top_host_api::{DebugError, Probe, guest::GuestDiagnosticKind};
+
+    let mut baseline = fixture();
+    let mut observed = fixture();
+    assert_eq!(observed.a5200_faults_tracking(), Some(false));
+    assert_eq!(observed.a5200_faults_view(), Err(DebugError::Unavailable));
+    observed.set_a5200_faults(true).unwrap();
+    assert!(observed.a5200_faults_view().unwrap().ram_armed);
+    let baseline_field = field(&mut baseline);
+    let observed_field = field(&mut observed);
+    assert_eq!(baseline_field.0, observed_field.0);
+    assert_eq!(baseline_field.1, observed_field.1);
+    assert_eq!(baseline_field.2.0, observed_field.2.0);
+    let view = observed.a5200_faults_view().unwrap();
+    assert!(
+        view.found
+            .iter()
+            .any(|d| d.kind == GuestDiagnosticKind::A5200UninitialisedRam && d.address == 0x80)
+    );
+
+    observed.clear_a5200_faults().unwrap();
+    assert!(observed.a5200_faults_view().unwrap().found.is_empty());
+    observed.set_a5200_faults(false).unwrap();
+    assert!(observed.staging.inspect.is_none());
+    observed.set_a5200_faults(true).unwrap();
+    assert!(!observed.a5200_faults_view().unwrap().ram_armed);
+}

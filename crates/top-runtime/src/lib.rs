@@ -787,6 +787,22 @@ impl Runtime {
         options: RuntimeOptions,
         create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<S> + Send + 'static,
     ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_with_auxiliaries(
+            clock,
+            save_path,
+            [auxiliary, None],
+            options,
+            move |save, [aux, _]| create(save, aux),
+        )
+    }
+
+    fn spawn_with_auxiliaries<S: RuntimeSession + 'static>(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<driver::SavePath>,
+        auxiliary: driver::AuxiliaryPaths,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
         let RuntimeOptions {
             input,
             audio_device,
@@ -1045,8 +1061,8 @@ impl Runtime {
     ///
     /// # Errors
     /// Returns [`CommandError::Debug`] with [`DebugError::Unsupported`] for
-    /// non-Mega Drive or Power Base Converter sessions, or [`CommandError::Io`]
-    /// if the bind fails or the core thread has exited.
+    /// sessions with no GDB target (including Power Base Converter), or
+    /// [`CommandError::Io`] if the bind fails or the core thread has exited.
     pub fn start_gdb(
         &self,
         addr: std::net::SocketAddr,

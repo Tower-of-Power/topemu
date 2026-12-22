@@ -172,6 +172,55 @@ impl A5200Session {
 }
 
 impl Probe for A5200Session {
+    fn a5200_faults_tracking(&self) -> Option<bool> {
+        Some(
+            self.staging
+                .inspect
+                .as_ref()
+                .is_some_and(|inspect| inspect.obs.faults.is_some()),
+        )
+    }
+
+    fn set_a5200_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if enabled && self.a5200_faults_tracking() == Some(false) {
+            let cold = !self.integrity_gate.is_tainted(self.system.cut().edge);
+            let ranges = self.system.a5200_bank_write_ranges().collect();
+            let single_line = self.system.a5200_antic_memory_layout().single_line;
+            self.debugger().obs.faults = Some(Box::new(super::faults::Capture::new(
+                cold,
+                ranges,
+                single_line,
+            )));
+        } else if !enabled && let Some(inspect) = &mut self.staging.inspect {
+            inspect.obs.faults = None;
+            self.detach_idle_observer();
+        }
+        Ok(())
+    }
+
+    fn a5200_faults_view(&self) -> Result<top_host_api::GuestFaultsView, DebugError> {
+        self.admit_debug()?;
+        self.staging
+            .inspect
+            .as_ref()
+            .and_then(|inspect| inspect.obs.faults.as_deref())
+            .map(super::faults::Capture::view)
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_a5200_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let faults = self
+            .staging
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.faults.as_deref_mut())
+            .ok_or(DebugError::Unavailable)?;
+        faults.clear();
+        Ok(())
+    }
+
     fn a5200_video_tracking(&self) -> Option<bool> {
         Some(
             self.staging
@@ -813,6 +862,7 @@ impl A5200Session {
             && !inspect.obs.collect
             && !inspect.obs.memory.enabled()
             && inspect.obs.video.is_none()
+            && inspect.obs.faults.is_none()
             && inspect.obs.stop_address.is_none()
             && inspect.obs.rules.is_empty()
             && inspect.obs.step.is_none()

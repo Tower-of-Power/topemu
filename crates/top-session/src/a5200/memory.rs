@@ -11,7 +11,7 @@ use top_core::{
     CycleRole, ProbeEvent, System, Time,
     a5200::{
         A5200, DebugRegister, MutationError,
-        debug_bus::{Chip, Detail, Event},
+        debug_bus::{AccessRole, Chip, Detail, Event},
     },
 };
 use top_host_api::{
@@ -183,13 +183,13 @@ impl Observation {
                 at,
                 ..
             } => {
-                if let Some((role, backing)) = ctx.cycle {
+                if let Some(role) = ctx.access_role {
                     // Tracking can start after grant, and a register edit can
                     // redirect a granted opcode before its first bus strobe.
-                    let start_at_fetch = role == CycleRole::Opcode && self.pc != Some(addr);
+                    let start_at_fetch = role == AccessRole::Opcode && self.pc != Some(addr);
                     if start_at_fetch {
                         self.pc = Some(addr);
-                    } else if role == CycleRole::Dummy && kind == top_core::CycleKind::Fetch {
+                    } else if role == AccessRole::Dummy && kind == top_core::CycleKind::Fetch {
                         // A discarded opcode starts an interrupt or reset
                         // sequence, which has no guest instruction as writer.
                         self.pc = None;
@@ -199,7 +199,16 @@ impl Observation {
                             collector.registers(ctx.registers);
                             collector.insn(addr, at);
                         }
-                        collector.note(role, backing);
+                        let role = match role {
+                            AccessRole::Opcode => CycleRole::Opcode,
+                            AccessRole::Operand => CycleRole::Operand,
+                            AccessRole::Dummy => CycleRole::Dummy,
+                            AccessRole::Data
+                            | AccessRole::StackPush
+                            | AccessRole::StackPull
+                            | AccessRole::Vector => CycleRole::Data,
+                        };
+                        collector.note(role, ctx.backing);
                         collector.cycle(kind, data.to_le_bytes()[0]);
                     }
                 }

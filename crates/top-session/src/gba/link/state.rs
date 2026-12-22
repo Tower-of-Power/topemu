@@ -4,6 +4,7 @@
 use alloc::{sync::Arc, vec, vec::Vec};
 use top_core::gba::link::GbaLinkSlot;
 use top_host_api::{StateContext, StateError};
+use top_state::StateHash;
 
 use super::{Capture, GbaLinkSession, VideoState};
 use crate::{
@@ -20,6 +21,17 @@ pub struct GbaLinkCheckpoint {
 }
 
 impl GbaLinkSession {
+    /// Hash the canonical composition, including the wire continuation.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut or incompatible scratch layout.
+    pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
+        let hash = self.hash.get_or_insert_with(|| self.system.hash_tools().1);
+        self.system
+            .state_hash(&mut self.scratch, hash)
+            .map_err(positional_error)
+    }
+
     /// # Errors
     /// The composition must be at a canonical cut.
     pub fn checkpoint(&mut self) -> Result<GbaLinkCheckpoint, StateError> {
@@ -40,12 +52,20 @@ impl GbaLinkSession {
         checkpoint: &mut GbaLinkCheckpoint,
     ) -> Result<(), StateError> {
         self.allow_external_load()?;
+        self.restore_private(checkpoint)?;
+        self.clear_rewind();
+        Ok(())
+    }
+
+    pub(super) fn restore_private(
+        &mut self,
+        checkpoint: &mut GbaLinkCheckpoint,
+    ) -> Result<(), StateError> {
         self.system
             .load_gba_link_slot(&mut checkpoint.slot)
             .map_err(positional_error)?;
         self.after_restore();
         self.capture.video.clone_from(&checkpoint.video);
-        self.clear_rewind();
         Ok(())
     }
 
@@ -65,16 +85,14 @@ impl GbaLinkSession {
                 bytes.truncate(used);
                 Ok(bytes)
             }
-            StateContext::SameInstance | StateContext::SameBinary => {
+            StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 let mut bytes = vec![0; self.system.gba_link_positional_size()];
                 self.system
                     .save_gba_link_positional(&mut bytes, &mut self.scratch)
                     .map_err(positional_error)?;
                 Ok(bytes)
             }
-            StateContext::Netplay | StateContext::SameInstanceManaged => {
-                Err(StateError::Unsupported)
-            }
+            StateContext::SameInstanceManaged => Err(StateError::Unsupported),
         }
     }
 
@@ -85,23 +103,32 @@ impl GbaLinkSession {
     /// Refuses malformed images, unsupported contexts and movie-controlled sessions.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         self.allow_external_load()?;
+        self.install_bytes(context, bytes)?;
+        self.clear_rewind();
+        Ok(())
+    }
+
+    pub(super) fn install_bytes(
+        &mut self,
+        context: StateContext,
+        bytes: &[u8],
+    ) -> Result<(), StateError> {
         match context {
             StateContext::File => {
                 self.system
                     .load_gba_link_file(bytes, &mut self.file)
                     .map_err(file_error)?;
             }
-            StateContext::SameInstance | StateContext::SameBinary => {
+            StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 self.system
                     .load_gba_link_positional(bytes, &mut self.scratch)
                     .map_err(positional_error)?;
             }
-            StateContext::Netplay | StateContext::SameInstanceManaged => {
+            StateContext::SameInstanceManaged => {
                 return Err(StateError::Unsupported);
             }
         }
         self.after_restore();
-        self.clear_rewind();
         Ok(())
     }
 

@@ -3,7 +3,7 @@
 
 use top_time::Time;
 
-use crate::{CycleBacking, CycleRole};
+use crate::CycleBacking;
 
 /// Backing tags use the shared 6502 logger's ROM, secondary storage and RAM order.
 pub const ROM_BACKING: u8 = 0;
@@ -90,6 +90,18 @@ pub struct Event {
     pub detail: Detail,
 }
 
+/// The CPU's purpose for a completed transfer, independent of how the board decodes it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessRole {
+    Opcode,
+    Operand,
+    Data,
+    Dummy,
+    StackPush,
+    StackPull,
+    Vector,
+}
+
 /// Borrowed operands at a probe. Peeking never drives the bus.
 pub struct Context<P> {
     pub position: Position,
@@ -99,6 +111,7 @@ pub struct Context<P> {
     /// Vector actually taken on a handler-entry probe. BRK/reset do not set it.
     pub interrupt: Option<Interrupt>,
     pub returning: bool,
-    /// Role and physical backing of the completed CPU transfer, on an After probe.
-    pub cycle: Option<(CycleRole, Option<CycleBacking>)>,
+    pub access_role: Option<AccessRole>,
+    /// Physical backing of a completed transfer, when the board supplies one.
+    pub backing: Option<CycleBacking>,
 }

@@ -4,10 +4,10 @@
 use top_6502::{AccessKind, Direction, Proposal};
 use top_antic::{Beam, DmaKind};
 use top_bus::a5200::{
-    BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position, RAM_BACKING,
-    ROM_BACKING,
+    AccessRole, BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position,
+    RAM_BACKING, ROM_BACKING,
 };
-use top_bus::{CycleBacking, CycleRole, Size};
+use top_bus::{CycleBacking, Size};
 use top_cart::a5200::{Introspect, Window};
 use top_time::Time;
 
@@ -18,6 +18,26 @@ use super::{
     state::SlotPhase,
 };
 use crate::{Exec, ProbeEvent, System, exec::Execution};
+
+pub(super) enum ProbePhase {
+    Other,
+    Transfer(AccessKind, Option<CycleBacking>),
+    End { returning: bool },
+}
+
+fn access_role(kind: AccessKind) -> AccessRole {
+    match kind {
+        AccessKind::Opcode => AccessRole::Opcode,
+        AccessKind::Operand => AccessRole::Operand,
+        AccessKind::DataRead | AccessKind::DataWrite => AccessRole::Data,
+        AccessKind::DummyRead | AccessKind::DummyWrite | AccessKind::DiscardedOpcode => {
+            AccessRole::Dummy
+        }
+        AccessKind::StackPush => AccessRole::StackPush,
+        AccessKind::StackPull => AccessRole::StackPull,
+        AccessKind::Vector => AccessRole::Vector,
+    }
+}
 
 impl System<A5200> {
     /// Raw character and player/missile storage selected by ANTIC.
@@ -37,6 +57,18 @@ impl System<A5200> {
     pub fn a5200_window(&self, address: u16) -> Option<top_cart::a5200::Window> {
         use top_cart::a5200::Introspect;
         self.machine.sys.cart.window(address)
+    }
+
+    /// Address ranges that the installed cartridge decodes as bank-select writes.
+    #[must_use]
+    pub fn a5200_bank_write_ranges(&self) -> impl Iterator<Item = (u16, u16)> + use<> {
+        use top_cart::a5200::Introspect;
+        self.machine
+            .sys
+            .cart
+            .hotspots()
+            .iter()
+            .filter_map(|hotspot| hotspot.on_write.then_some((hotspot.first, hotspot.last)))
     }
 
     /// Whether the next SALLY operation is an opcode fetch.
@@ -154,7 +186,7 @@ impl Machine {
         };
         self.observe(run, at, beam, detail);
         self.observe_bank(run, at, beam, address, banks);
-        self.debug_probe_with_cycle(
+        self.debug_probe(
             run,
             ProbeEvent::After {
                 master: SALLY,
@@ -167,11 +199,7 @@ impl Machine {
             },
             beam,
             None,
-            false,
-            Some((
-                cycle_role(request.kind),
-                self.cycle_backing(request, cart_window),
-            )),
+            ProbePhase::Transfer(request.kind, self.cycle_backing(request, cart_window)),
         );
     }
 
@@ -245,19 +273,7 @@ impl Machine {
         event: ProbeEvent,
         beam: Beam,
         interrupt: Option<Interrupt>,
-        returning: bool,
-    ) {
-        self.debug_probe_with_cycle(run, event, beam, interrupt, returning, None);
-    }
-
-    fn debug_probe_with_cycle<X: Exec>(
-        &self,
-        run: &mut Execution<'_, X>,
-        event: ProbeEvent,
-        beam: Beam,
-        interrupt: Option<Interrupt>,
-        returning: bool,
-        cycle: Option<(CycleRole, Option<CycleBacking>)>,
+        phase: ProbePhase,
     ) {
         let r = self.cpu.registers();
         run.a5200_probe(
@@ -280,25 +296,17 @@ impl Machine {
                     }
                 },
                 interrupt,
-                returning,
-                cycle,
+                returning: matches!(phase, ProbePhase::End { returning: true }),
+                access_role: match phase {
+                    ProbePhase::Transfer(kind, _) => Some(access_role(kind)),
+                    _ => None,
+                },
+                backing: match phase {
+                    ProbePhase::Transfer(_, backing) => backing,
+                    _ => None,
+                },
             },
         );
-    }
-}
-
-const fn cycle_role(kind: AccessKind) -> CycleRole {
-    match kind {
-        AccessKind::Opcode => CycleRole::Opcode,
-        AccessKind::Operand => CycleRole::Operand,
-        AccessKind::DataRead
-        | AccessKind::DataWrite
-        | AccessKind::StackPush
-        | AccessKind::StackPull
-        | AccessKind::Vector => CycleRole::Data,
-        AccessKind::DiscardedOpcode | AccessKind::DummyRead | AccessKind::DummyWrite => {
-            CycleRole::Dummy
-        }
     }
 }
 
