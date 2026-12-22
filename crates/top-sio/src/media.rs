@@ -236,7 +236,8 @@
 //!     0x04 sector to 512 or 1024. Stored bytes per sector are the physical
 //!     size when track flag 0x04 is set, else the default size; reads beyond
 //!     the stored bytes return zero. A sector with file bit 0x10 stores none.
-//! 15. A weak chunk marks the sector random from the given byte to its end.
+//! 15. A weak chunk marks the region from the given byte to the end of the
+//!     sector. The drive supplies deterministic weak data for eligible reads.
 //!     An offset at or past the physical size is ignored.
 //! 16. Disk sector size. If track 0 is FM it is 128. If MFM, look at track 0
 //!     sectors 1-9: 512 if none is 128 or 256 and some are 512; 256 if none of
@@ -271,7 +272,7 @@
 //! ```text
 //! copy                          status
 //! good                          $FF
-//! CRC error or weak             $F7
+//! CRC error                     $F7
 //! deleted mark                  $DF
 //! deleted with CRC error        $D7
 //! long                          $F9

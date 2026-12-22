@@ -501,3 +501,51 @@ fn rcheevos_denylist_treats_empty_core_name_as_allowed() {
         Ok(true)
     );
 }
+
+#[test]
+fn blocks_iterator_preserves_mapped_slices_and_null_fillers() {
+    let wram = asymmetric_pattern(0x8000, 17, 0x21);
+    let sram = asymmetric_pattern(0x4000, 23, 0x42);
+    let descs = [
+        MemoryDescriptor {
+            flags: RETRO_MEMDESC_SYSTEM_RAM,
+            data: &wram,
+            offset: 0,
+            start: 0x00ff_0000,
+            select: 0,
+            disconnect: 0,
+            len: wram.len(),
+            addrspace: None,
+        },
+        MemoryDescriptor {
+            flags: RETRO_MEMDESC_SAVE_RAM,
+            data: &sram,
+            offset: 0,
+            start: 0,
+            select: 0,
+            disconnect: 0,
+            len: sram.len(),
+            addrspace: Some("SRAM"),
+        },
+    ];
+    let regions = LibretroMemoryRegions::from_memory_map(MEGA_DRIVE, &descs)
+        .expect("MD partial memory map must initialize");
+    let blocks: Vec<(usize, Option<&[u8]>)> = regions.blocks().collect();
+    let total: usize = blocks.iter().map(|(size, _)| *size).sum();
+    assert_eq!(total, regions.total_size());
+    assert_eq!(regions.total_size(), 0x02_0000);
+    assert_eq!(
+        blocks.first().copied(),
+        Some((0x8000, Some(wram.as_slice())))
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|(size, data)| *size == 0x8000 && data.is_none())
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|(size, data)| *size == 0x4000 && *data == Some(sram.as_slice()))
+    );
+}

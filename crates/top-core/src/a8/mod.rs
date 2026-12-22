@@ -58,7 +58,7 @@
 //! | `$D000–D0FF` | CTIA/GTIA, register index A4–A0 | Consensus \[1]\[2]\[3]\[5]\[6] |
 //! | `$D100–D1FF` | Reserved expansion I/O, undriven on the stock board | Consensus \[1]\[3]\[6] |
 //! | `$D200–D2FF` | POKEY, register index A3–A0 | Consensus \[2]\[3]\[5]\[6] |
-//! | `$D300–D3FF` | PIA, register index A1–A0 (PORTA, PORTB, PACTL, PBCTL) | Consensus \[1]\[3]\[5]\[6] |
+//! | `$D300–D3FF` | PIA, A1–A0 = 0/1/2/3 (PORTA, PORTB, PACTL, PBCTL); wire A0 to native RS1 and A1 to RS0 | Consensus \[1]\[3]\[5]\[6] |
 //! | `$D400–D4FF` | ANTIC, register index A3–A0 | Consensus \[2]\[3]\[5]\[6] |
 //! | `$D500–D5FF` | Cartridge control (CCTL), undriven if no cartridge responds | Consensus \[1]\[3]\[5]\[6] |
 //! | `$D600–D7FF` | Reserved expansion I/O, undriven on the stock board | Consensus \[1]\[3]\[6] |
@@ -157,7 +157,11 @@
 //!    1 released. Two paddle potentiometer lines per port go to consecutive
 //!    POKEY POT inputs starting with POT0 for port 1. Stock XL/XE/XEGS
 //!    have no external POT4–7. Use the grounded state for all four inputs
-//!    on these stock profiles. Altirra's optional forced self-test setting
+//!    on these stock profiles. The lower-numbered paddle button pulls
+//!    Left low and the higher-numbered one pulls Right low (manual
+//!    \[2], ch. 7 p. 161). PIA /IRQA and /IRQB join POKEY /IRQ
+//!    at the CPU (single-source \[3], PIA IRQ connection).
+//!    Altirra's optional forced self-test setting
 //!    changes POT4 to emulate a jumper used on the 1200XL.
 //!    (Official joystick wiring \[8], consensus \[1]\[2]\[6] and
 //!    single-source (Altirra) for unused POT defaults \[3].)
@@ -339,7 +343,7 @@
 //!    controllers). See ch. 14 §14.7 for the register listing.
 //! 3. Avery Lee, [Altirra 4.40 source release](https://virtualdub.org/altirra.html).
 //!    Under `src/Altirra/`: `source/constants.cpp:64–86` (board traits),
-//!    `source/simulator.cpp:981,1318–1320,1450,2174–2315,2353–2388,3344–3357,4720–4779,5018–5224,5247–5347,5350–5378,5424–5458,5499–5507,5823–5843`
+//!    `source/simulator.cpp:898–908,981,1318–1320,1450,2174–2315,2353–2388,3344–3357,4720–4779,5018–5224,5247–5347,5350–5378,5424–5458,5499–5507,5823–5843`
 //!    (bus, ROMs, board inputs and reset), `h/memorymanager.h:110–125,189–190`
 //!    and `source/memorymanager.cpp:575–603,1465–1520` (priority/float),
 //!    `source/pia.cpp:515–548,946–988` (unused inputs),
