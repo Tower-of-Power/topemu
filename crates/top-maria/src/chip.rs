@@ -258,6 +258,12 @@ impl Maria {
         }
     }
 
+    /// Whether CTRL and the board gate currently allow display DMA.
+    #[must_use]
+    pub const fn display_dma(&self) -> bool {
+        self.pins.board_enabled && self.dma_enabled
+    }
+
     /// Whether a MARIA WSYNC strobe currently asserts the RDY wait.
     #[must_use]
     pub const fn wsync_wait(&self) -> bool {

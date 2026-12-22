@@ -6,6 +6,11 @@
 extern crate alloc;
 mod a2600;
 mod a2600_input;
+mod a5200;
+pub use a5200::{
+    A5200_FRAME_CUT, A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity,
+    A5200Movie, A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
+};
 mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
@@ -425,7 +430,9 @@ where
                 ram: false,
             };
         }
-        let supported = self.system.install_cheats(&patches);
+        let Some(supported) = self.system.try_install_cheats(&self.staging, &patches) else {
+            return top_cheats::Support::NONE;
+        };
         patches.retain_supported(supported);
         // Any patch that will actually apply, ROM-only included,
         // alters the run: record it in the integrity gate at
@@ -467,6 +474,7 @@ where
     }
 }
 
+#[derive(Clone)]
 struct Capture {
     view: Option<(FieldInfo, usize, usize)>,
     lines: Vec<SourceLine>,
@@ -530,6 +538,7 @@ impl Capture {
     }
 }
 
+#[derive(Clone)]
 struct Pcm {
     first: u64,
     frames: Vec<[i16; 2]>,
