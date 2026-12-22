@@ -487,10 +487,12 @@ fn merge_facts(
         Conflict::Irq,
         &mut conflicts,
     );
+    // A clear HSC capability bit supplies no positive evidence against a
+    // catalogue HSC hint. Keep other expansion conflicts visible.
     let expansion = merge(
-        config
-            .map(|c| c.expansion)
-            .filter(|&value| value != Expansion::None),
+        config.map(|c| c.expansion).filter(|&value| {
+            value != Expansion::None || facts.expansion != Some(Expansion::HighScore)
+        }),
         facts.expansion,
         defaults.expansion,
         choice,

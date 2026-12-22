@@ -308,6 +308,8 @@ impl HighScore {
         Self::with_sram(media)
     }
 
+    // The production path validates firmware in new(); synthetic fixtures
+    // use this constructor with their own ROM.
     pub(super) fn with_sram(media: HscMedia<'_>) -> Result<Self, PowerOnError> {
         let bytes = media.sram.unwrap_or(&[0xff; SRAM_LEN]);
         if bytes.len() != SRAM_LEN {
