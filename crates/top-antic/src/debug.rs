@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Immutable ANTIC memory-inspection geometry.
+//! Immutable ANTIC memory-inspection geometry. See the [chip spec](crate)
+//! for CHBASE, PMBASE and the DMACTL resolution bit.
 
 use super::Antic;
 

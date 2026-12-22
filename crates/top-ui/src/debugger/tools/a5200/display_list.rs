@@ -152,7 +152,7 @@ fn selected_row(view: &A5200DisplayListView, line: Option<u16>) -> Option<usize>
     let line = line?;
     view.instructions
         .iter()
-        .position(|row| row.lines.contains(&line) || row.lines.start == line)
+        .position(|row| row.lines.contains(&line))
 }
 
 fn instruction(row: &A5200DisplayInstruction) -> String {

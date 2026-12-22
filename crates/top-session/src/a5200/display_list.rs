@@ -92,6 +92,7 @@ fn decode(events: &[A5200VideoEvent]) -> (Vec<A5200DisplayInstruction>, Vec<u16>
                 let Some(row) = rows.last_mut().filter(|row| row.lines.start == line) else {
                     continue;
                 };
+                // ANTIC fetches the low operand at c6 and the high operand at c7.
                 match event.position.cycle {
                     6 => low = Some(value),
                     7 => {
