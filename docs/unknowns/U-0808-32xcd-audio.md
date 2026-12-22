@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: audio levels
+question: "What are the combined analog gains, filters and clipping points by board and cable path?"
+impact: medium
+impact_note: balance and overload
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0808 — 32X CD audio levels
 

@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Hard DIP classes and BIOS sampling"
+question: "Which of the eight MVS DIP switches does each BIOS sample only at boot and which does it read while a game runs, what exactly does the freeze switch do, and doe..."
+impact: medium
+impact_note: "frontend DIP changes and movie validity on MVS"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2450 — Hard DIP classes and BIOS sampling
 

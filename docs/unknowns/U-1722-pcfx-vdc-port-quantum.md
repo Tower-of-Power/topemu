@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "VDC ports and DMA"
+question: "Which dots admit a CPU or DMA memory beat, including across a dot-clock change?"
+impact: medium
+impact_note: "VRAM visibility and completion IRQ timing."
+filed_from: "VDC port and DMA service phase (#682)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1722 — PC-FX VDC port and DMA service phase
 

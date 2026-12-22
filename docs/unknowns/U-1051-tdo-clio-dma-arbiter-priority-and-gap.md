@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "CLIO DMA arbiter"
+question: "What is CLIO's internal DMA requester priority order, and how does the 14-tick inter-burst gap interact with simultaneous FIFO requests and `DMANFW`?"
+impact: medium
+impact_note: "concurrent audio streaming and XBUS DMA"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1051 — CLIO internal DMA requester priority order and 14-tick inter-burst gap
 

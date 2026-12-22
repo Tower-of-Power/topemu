@@ -1,3 +1,9 @@
+---
+system: md
+component: "Wide SSF capacity, word indices and missing-bank semantics"
+question: "Is there a hardware-backed or stable community contract for SSF indices above 63? What are the word-write width, partial-bank fill, missing-bank response, reset map and SRAM priority? How should the X-series manual's 32 Mbyte claim be reconciled with its five-bit register diagram?"
+impact: unrated
+---
 # U-0535 — Wide SSF capacity, word indices and missing-bank semantics
 
 - System/component: `md` / large-ROM mapper

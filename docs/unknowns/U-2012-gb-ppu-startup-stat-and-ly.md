@@ -1,3 +1,11 @@
+---
+system: gb
+component: "LCD startup, STAT and LY edge phases"
+question: "Where do reported STAT mode, coincidence, IRQ wire and memory gates change relative to CPU samples during LCD startup, HBlank and line 153?"
+impact: high
+impact_note: "A one-dot error changes the branch taken by wait loops or whether an overlapping STAT source creates an interrupt"
+filed_from: "[DMG/CGB PPU spec](../../crates/top-gb-ppu/src/lib.rs) (issue #755)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2012 — LCD startup, STAT and LY edge phases
 

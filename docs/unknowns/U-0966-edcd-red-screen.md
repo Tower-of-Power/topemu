@@ -1,3 +1,10 @@
+---
+system: 32xcd
+component: "EDCD launcher, Mode 1"
+question: "Which guest operation first diverges before the solid red picture after EDCD startup?"
+impact: medium
+impact_note: single title kit does not reach gameplay
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0966 · EDCD red screen after startup
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "Cartridge save RAM"
+question: "What select mask, lane, write-protect and power-up bytes does each measured SRAM or FRAM board use?"
+impact: medium
+impact_note: wrong lane or mirror corrupts saves
+---
 # U-0161 — SRAM and FRAM aperture, lanes and power-up
 
 - System: `md`

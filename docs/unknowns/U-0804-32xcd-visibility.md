@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: "mailbox and FIFO timing"
+question: "Which Sub replies reach Main in time for the next SH refill under contention?"
+impact: high
+impact_note: "same-line streaming"
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0804 — 32X CD mailbox and FIFO timing
 

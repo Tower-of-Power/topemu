@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "CLIO interrupt controller"
+question: "What is the exact `X25M` latency of `nFIQ` under `MCLK`-high gating, and who wins on a coincident hardware edge vs `ClrInt` write?"
+impact: medium
+impact_note: "tight FIQ handlers and re-entry hazards"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1047 — CLIO nFIQ MCLK-high gating, set/clear write races, and interrupt latency
 

@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Pocket Camera"
+question: "On `MAC-GBD` + `M64282FP`, how does clearing `$A000` bit 0 mid-capture pause/resume SRAM writes, what is `$A005`'s exact analog curve, and is capture 32446 or 32448 M-cycles?"
+impact: low
+impact_note: "Homebrew camera apps aborting captures early or sweeping `$A005` calibration."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2058 — Pocket Camera mid-capture cancellation, `A005` calibration and progressive SRAM writes
 

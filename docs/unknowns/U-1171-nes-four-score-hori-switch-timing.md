@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Four Score / Hori"
+question: "What controls turbo phase and what happens during a mid-report mode switch?"
+impact: medium
+impact_note: live switch and turbo timing
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1171 — Four Score turbo and live adapter switch timing
 

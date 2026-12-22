@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "3DO board audio stage"
+question: "What are the analog LPF transfer function, AK4316 DAC phase, and `ADBIO` mute ramp across FZ-1, FZ-10, GoldStar and Sanyo boards?"
+impact: low
+impact_note: "optional board-audio presentation profiles only"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1057 — 3DO board analog audio filter response, AK4316 DAC, and mute calibration
 

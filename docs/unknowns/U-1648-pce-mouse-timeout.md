@@ -1,3 +1,9 @@
+---
+system: pce
+component: "Mouse packet timing"
+question: "What are the exact real mouse deadlines on SEL or CLR, and what happens to residual movement when a read times out?"
+impact: medium
+---
 # U-1648 — Mouse packet timing
 
 ## Question

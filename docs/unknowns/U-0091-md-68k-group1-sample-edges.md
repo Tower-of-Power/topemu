@@ -1,3 +1,11 @@
+---
+system: md
+component: "MC68000 interrupt sampling"
+question: "Which microcycles of each opcode sample a Group-1 interrupt?"
+impact: medium
+impact_note: interrupt latency of multiplies, shifts, and the unmapped opcodes
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0091 — Which microcycles sample a Group-1 interrupt, per opcode
 
 - System: `md`

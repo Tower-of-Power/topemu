@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 interrupts"
+question: "Settled for a real delay slot: H §4.6.1 forbids accepting an interrupt or address error between a delayed branch and the following instruction. Untaken BT/S and BF/S remain U-0183"
+impact: medium
+impact_note: interrupt latency races in raster handlers
+---
 # U-0028 — Interrupt acceptance inside a delay slot
 
 - System: `32x`

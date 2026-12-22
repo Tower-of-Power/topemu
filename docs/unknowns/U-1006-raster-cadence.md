@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Raster and VINT parity timing"
+question: "What are the full/half-line lengths, counter phase and field-dependent VINT behavior on each encoder revision?"
+impact: high
+impact_note: "sets scanout period, field boundaries, game pacing and the line-local offset limit"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1006 — Raster and VINT parity timing
 

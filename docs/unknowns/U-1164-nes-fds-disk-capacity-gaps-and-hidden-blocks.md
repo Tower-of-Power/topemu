@@ -1,3 +1,11 @@
+---
+system: nes
+component: "FDS disk capacity & hidden blocks"
+question: "What is the real Quick Disk track capacity, gap tolerance around `28,300`/`976` bits, and normalization rule for hidden/non-standard trailing blocks?"
+impact: medium
+impact_note: "end-of-side saves, copy protection, and delta-sidecar geometry"
+filed_from: "Famicom Disk System research (#853)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1164 — Physical Quick Disk maximum track capacity, gap-length tolerances, and hidden-file trailing blocks
 

@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "V ROM buses"
+question: "What do the ADPCM-A and ADPCM-B buses read past the end of the V ROM, do A and B see the same bytes on a cartridge with one V region, and how are the 24-bit addresses..."
+impact: medium
+impact_note: "cartridges with a single V ROM region and the behaviour past the end of a ROM"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2475 — V ROM buses
 

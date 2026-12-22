@@ -1,3 +1,11 @@
+---
+system: snes
+component: "Epson RTC-4513 BCD / boot"
+question: "Do all RTC-4513 lots match ares/bsnes invalid-BCD counter ripple rules, and what exact registers appear on fresh battery insertion (`LOST = 1`)?"
+impact: low
+impact_note: "deterministic invalid-BCD ticking without host `gmtime` and factory-cold fixtures"
+filed_from: "[SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3041 — Epson RTC-4513 invalid-BCD counter ripple rules and factory battery-insertion state
 

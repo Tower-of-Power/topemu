@@ -1,3 +1,10 @@
+---
+system: md
+component: "MegaSD MD+ identification, reset and error details"
+question: "What are the cartridge's real reset values, failed-command responses, serial order and `$1D` fields, and which hacks fall back to FM?"
+impact: medium
+impact_note: device probing, firmware identity and malformed requests
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0531 — MegaSD MD+ identification, reset and error details
 

@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA horizontal phase"
+question: "Which HSYNC and audio edges move on an RSYNC near line wrap?"
+impact: medium
+impact_note: short lines can shift the next sync edge and audio sample
+---
 # U-1410 — TIA horizontal phase
 
 **Question** — Which HSYNC and audio edges move on an RSYNC near line wrap?

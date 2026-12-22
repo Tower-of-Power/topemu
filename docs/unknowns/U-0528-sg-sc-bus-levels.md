@@ -1,3 +1,10 @@
+---
+system: sg1000 / sc3000
+component: "Undriven bus levels"
+question: "Which byte is sampled at interrupt acknowledge, and what drives D7:5 on an odd SG pad read?"
+impact: low
+impact_note: "IM 0 and unmasked pad reads"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0528 · What drives interrupt acknowledge and unused SG pad bits?
 

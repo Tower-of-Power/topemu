@@ -1,3 +1,11 @@
+---
+system: nes
+component: "FDS audio `$4089.7` / `$4040` / `$4023.1`"
+question: "Does `$4089.7 = 1` hold DAC output while advancing phase, how does `$4040–$407F` read back while playing, and does `$4023.1 = 0` halt clocking?"
+impact: medium
+impact_note: "mid-note wavetable reloads, live wave reads, and disk-I/O audio gating"
+filed_from: "Famicom Disk System research (#853)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1165 — FDS audio `$4089.7` wave-write playback behaviour, `$4040–$407F` readback, and `$4023.1` clock gating
 

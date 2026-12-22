@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Serial handshake"
+question: "What are the per-revision CDCK/HOCK delays, command timeout, checksum-error reply and idle-phase change on entering play?"
+impact: medium
+impact_note: boot and transfer polling
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0715 — serial handshake timing
 

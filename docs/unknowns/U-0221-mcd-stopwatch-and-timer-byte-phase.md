@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Gate array timer and stopwatch"
+question: "Which byte lanes and word values clear the stopwatch, and does an odd-address timer write reload IRQ3?"
+impact: medium
+impact_note: "IRQ3 phase and single-byte writes of the timer"
+---
 # U-0221 — Mega CD stopwatch lanes and timer odd-byte reload
 
 - System: `mcd`

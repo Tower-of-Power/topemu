@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TopSound player boot"
+question: "How many scanlines pass between power-on and the player's first field?"
+impact: low
+impact_note: "shift-register phase at song start"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3131 — Where the TopSound player's first field starts
 

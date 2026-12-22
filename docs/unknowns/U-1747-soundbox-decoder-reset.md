@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "ADPCM reset with a buffered word"
+question: "Which pending increments, nibble positions and captured bytes survive a reset between two output ticks?"
+impact: medium
+impact_note: "The first samples after reset can expose stale deltas and affect clicks and gapless looping."
+---
 # U-1747 — ADPCM reset with a buffered word
 
 - System: `pcfx`

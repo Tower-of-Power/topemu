@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Memory card register select and bank register"
+question: "What does the card window return and accept while latch Q4 selects the attribute (register) space, and does the bank register at 380011 reach the card connector..."
+impact: low
+impact_note: only reachable by software that selects the attribute space or the bank
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2458 — Memory card register select and bank register
 

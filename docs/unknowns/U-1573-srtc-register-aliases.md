@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-RTC register aliases"
+question: "Which addresses inside SHVC-LJ3R-01 $2800–2FFF alias each of the S-RTC ports?"
+impact: medium
+impact_note: "A device override over the entire aperture could hide other bus responses and misroute accesses."
+---
 # U-1573 — S-RTC register aliases
 
 ## Question

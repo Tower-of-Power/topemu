@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "RF5C164 PCM"
+question: "What does an underspaced PCM access do, and what are the high lane, CHOFF readback, pointer sample, retention and reset defaults?"
+impact: medium
+impact_note: "drivers that violate bulletin #2 or clear CTRL bit 7"
+---
 # U-0230 — PCM bus timing, retention and reset
 
 - System: `mcd`

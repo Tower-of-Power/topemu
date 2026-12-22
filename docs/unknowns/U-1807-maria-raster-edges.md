@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA raster and VBLANK phase"
+question: "Where do the physical HBLANK, active, border and MSTAT edges fall on NTSC and PAL boards?"
+impact: medium
+impact_note: "Border kernels and the final displayed row depend on edge position and phase."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1807 — MARIA raster and VBLANK phase
 
 **Question** — Where do the physical HBLANK, active, border and MSTAT edges fall on NTSC and PAL boards?

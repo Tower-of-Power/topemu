@@ -1,3 +1,9 @@
+---
+system: sg1000 / sc3000
+component: "SG VDP address masks"
+question: "How do nonstandard mode selections and Graphics II masks differ across Sega-fitted TI parts?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0526 · How do nonstandard mode selections and Graphics II masks differ across Sega-fitted TI parts?
 

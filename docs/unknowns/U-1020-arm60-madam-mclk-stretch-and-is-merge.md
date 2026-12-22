@@ -1,3 +1,10 @@
+---
+system: 3do
+component: "ARM60 / MADAM bus timing"
+question: "What are the exact `M25M` stretch widths for `N`/`S`/`I`/`SWP`, merged `I-S`, odd-tick phase, and `nFIQ` synchroniser latency on FZ-1 and FZ-10?"
+impact: high
+impact_note: "Portfolio boot timer calibration and timing-sensitive titles"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1020 — MADAM/ANVIL MCLK stretching, merged I-S, and nFIQ synchroniser edges
 

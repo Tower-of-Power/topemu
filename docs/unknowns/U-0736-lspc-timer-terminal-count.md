@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Raster timer terminal count and reload races"
+question: "On CD, does R expire after R or R+1 dot ticks, what do zero and $FFFFFFFF do, and is late assertion of VBlank reload effective immediately?"
+impact: medium
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0736 — Raster timer terminal count and reload races
 

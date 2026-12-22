@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: interrupt controller
+question: "What are the interrupt controller reset values, and how does the address-error NMI behave?"
+impact: low
+filed_from: "[PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1714 — What are the interrupt controller reset values, and how does the address-error NMI behave
 

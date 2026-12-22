@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X boot header"
+question: "What exactly does the 32X mask boot ROM require in the cartridge user header (module name at $3C0-$3CF and related fields) to accept and boot a car..."
+impact: high
+impact_note: it is a boot gate for homebrew
+---
 # U-0052 — 32X mask-ROM cartridge-header acceptance (module name at $3C0)
 
 - System: `32x`

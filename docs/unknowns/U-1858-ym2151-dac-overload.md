@@ -1,3 +1,11 @@
+---
+system: ym2151
+component: "Serial DAC and XM mix"
+question: "What are the exact serial overload codes and XM analog headroom?"
+impact: medium
+impact_note: "Peak levels and physical captures can differ."
+filed_from: "[YM2151 OPM specification](../../crates/top-ym2151/src/lib.rs) (issue #598)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1858 — YM2151 serial overload and XM analog mix
 

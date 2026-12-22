@@ -1,3 +1,10 @@
+---
+system: md
+component: "MegaSD MD+ audio timing, transitions and mixing"
+question: "How long do commands take, and do onset, loops, fades and mix level match the emulator-derived contract?"
+impact: high
+impact_note: determinism, music synchronization, fades and effects mix
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0532 — MegaSD MD+ audio timing, transitions and mixing
 

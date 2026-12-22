@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND address decode and reset"
+question: "Who drives the reset vector, and which banks and control mirrors decode on each retail board?"
+impact: high
+impact_note: cold boot, firmware addressability and switch bypass
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3060 — Which SNES XBAND devices respond at reset and in each bus map?
 

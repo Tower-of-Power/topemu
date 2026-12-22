@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING scroll and affine"
+question: "Which accumulator widths, negative-coordinate boundaries and register sampling edges apply during each line?"
+impact: medium
+impact_note: "Raster effects and rotating images expose one-dot shifts, bad clipping, or the wrong sub-screen tile."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1729 — KING scroll and affine
 
 **Question**

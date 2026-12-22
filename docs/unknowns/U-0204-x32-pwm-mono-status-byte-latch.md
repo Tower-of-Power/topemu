@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X PWM registers"
+question: "Mono mechanism and status, control bit 4, byte-write latch"
+impact: medium
+impact_note: mono drivers poll status
+---
 # U-0204 — PWM mono register mechanism and status, control bit 4, byte-write latch
 
 - System: `32x`

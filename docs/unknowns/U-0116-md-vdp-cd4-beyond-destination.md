@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP command word"
+question: "Does command bit CD4 do anything beyond locking a read and being ignored on a write?"
+impact: low
+impact_note: those two effects are specified
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0116 — Does CD4 do anything beyond destination select?
 
 - System: `md`

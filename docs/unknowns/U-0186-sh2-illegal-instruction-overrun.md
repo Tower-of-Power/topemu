@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 pipeline / instruction fetch"
+question: "Overrun fetches of an illegal-instruction exception"
+impact: low
+impact_note: "Only code that executes undefined opcodes or slot-illegal instructions is affected: one extra instruction fetch, which can fill a cache line and costs its time"
+---
 # U-0186 — Overrun fetches of an illegal-instruction exception
 
 - System: `32x`

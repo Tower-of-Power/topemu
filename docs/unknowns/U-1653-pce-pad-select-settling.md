@@ -1,3 +1,9 @@
+---
+system: pce
+component: "Controller select settling"
+question: "How long after changing SEL or CLR is the new pad nibble reliable?"
+impact: medium
+---
 # U-1653 — PC Engine controller select settling
 
 ## Question

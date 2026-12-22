@@ -1,3 +1,9 @@
+---
+system: md / pbc
+component: "Readback at the FM ports"
+question: "Which MD revisions or external adapters drive the data bus on reads at $F0–$F3? Software FM detection depends on readback."
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0504 — Readback at the FM ports
 

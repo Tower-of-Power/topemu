@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 pipeline"
+question: "Does the SH-2 load-use slot split fire only when the load destination is the next instruction's destination (manual prose), or on any use of that r..."
+impact: high
+impact_note: "every tight SH-2 loop is timed by this rule"
+---
 # U-0026 — SH-2 load-use stall: which operands trigger it
 
 - System: `32x`

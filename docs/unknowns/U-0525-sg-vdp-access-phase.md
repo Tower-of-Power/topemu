@@ -1,3 +1,9 @@
+---
+system: sg1000 / sc3000
+component: "SG VDP access slots"
+question: "At which dot is each VRAM transfer or simultaneous status read serviced?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0525 · At which dot is each VRAM transfer or simultaneous status read serviced?
 

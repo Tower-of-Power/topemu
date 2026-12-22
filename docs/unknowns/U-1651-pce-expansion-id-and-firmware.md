@@ -1,3 +1,9 @@
+---
+system: pce
+component: "CD expansion signatures and firmware"
+question: "Which CD and backup parts assert the presence strap, what is the real BRAM gate state at power-on, and which System Card and Arcade signature addresses and mirrors are driven by each revision?"
+impact: medium
+---
 # U-1651 — CD expansion signatures and firmware
 
 ## Question

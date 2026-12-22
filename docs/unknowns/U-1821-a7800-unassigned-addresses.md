@@ -1,3 +1,11 @@
+---
+system: a7800
+component: address decode
+question: "What answers in unassigned ranges, and does RAM mirror at `$2800`?"
+impact: medium
+impact_note: "expansion and cartridge RAM"
+filed_from: "[Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1821 — Internally unassigned ranges and `$2800`
 

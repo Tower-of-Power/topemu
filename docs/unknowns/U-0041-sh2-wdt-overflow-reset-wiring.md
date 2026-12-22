@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 WDT on 32X"
+question: "On the 32X, is SH-2 watchdog overflow wired to any board reset, or is it contained on-chip?"
+impact: low
+impact_note: software is forbidden to rely on it
+---
 # U-0041 — Whether SH-2 WDT overflow reaches the 32X reset tree
 
 - System: `32x`

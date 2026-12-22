@@ -1,3 +1,10 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "Which NMI edges qualify during final cycles, waits and interrupt entry?"
+impact: low
+impact_note: "bare-chip designs with NMI wired."
+---
 # U-1610 — HuC6280 NMI sample edge
 
 ## Question

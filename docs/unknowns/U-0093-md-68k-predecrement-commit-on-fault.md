@@ -1,3 +1,11 @@
+---
+system: md
+component: "MC68000 predecrement / address error"
+question: "Has An already been updated when a predecrement access address-errors?"
+impact: medium
+impact_note: "the fault frame's address register, and the frame base when An is A7"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0093 — Has An already been updated when a predecrement address-errors?
 
 - System: `md`

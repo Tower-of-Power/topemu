@@ -37,6 +37,22 @@ def manifest(name: str, extra: str = "") -> str:
 CORE_LIB = "#![no_std]\n#![forbid(unsafe_code)]\n"
 
 
+class StripTests(unittest.TestCase):
+    def test_literals_and_comments(self) -> None:
+        for source, plain, masked in [
+            ("a('\"'); b", "a(   ); b", "a(0  ); b"),
+            ("a('\\''); b", "a(    ); b", "a(0   ); b"),
+            ("m(b'x', b\"y\")", "m(    ,     )", "m(0   , 0   )"),
+            ('br#"a"b"# + r#in', " " * 9 + " + r#in", "0" + " " * 8 + " + r#in"),
+            ("&'a T // x", "&'a T     ", "&'a T     "),
+            ('"a\\\nb" c', "   \n   c", "0  \n   c"),
+            ("/* a\n*/ b", "    \n   b", "    \n   b"),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(arch_lint.strip_noncode(source), plain)
+                self.assertEqual(arch_lint.strip_noncode(source, keep_literal_tokens=True), masked)
+
+
 class FixtureCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -168,6 +184,23 @@ std::thread_local!(static HITS: Cell<Hits> = Cell::default());
         self.assertEqual(len(errors), 1)
         self.assertIn("thread-local state", errors[0])
 
+    def test_listed_cell_allows_only_that_cell(self) -> None:
+        cells = {"crates/top-core/src/memo.rs": ("Cell", "fixture")}
+        with mock.patch.object(arch_lint, "ISLAND_LOCAL_CELLS", cells):
+            for source, reason in [
+                ("use core::cell::Cell;", None),
+                ("use core::{cell::Cell, ops::Deref};", None),
+                ("use core::cell::Cell; use core::cell::RefCell;", "interior mutability"),
+                ("struct Memo(core::cell::Cell<u8>); static mut HITS: u8 = 0;", "mutable static"),
+                ("struct Memo(u8);", "unused"),
+            ]:
+                with self.subTest(source=source):
+                    self.add_crate("top-core", files={"memo.rs": source})
+                    errors = self.errors_of(arch_lint.check_island_ownership)
+                    self.assertEqual(len(errors), 0 if reason is None else 1, errors)
+                    if reason:
+                        self.assertIn(reason, errors[0])
+
     def test_main_runs_the_ownership_check(self) -> None:
         self.add_crate("top-core", files={"island.rs": "static mut SHARED: u8 = 0;"})
         out = io.StringIO()
@@ -175,6 +208,15 @@ std::thread_local!(static HITS: Cell<Hits> = Cell::default());
                 contextlib.redirect_stdout(out):
             self.assertEqual(arch_lint.main(), 1)
         self.assertIn("island.rs:1: mutable static violates island ownership", out.getvalue())
+
+    def test_main_runs_the_unknowns_ledger_check(self) -> None:
+        for slug in ("a", "b"):
+            write(self.root, f"docs/unknowns/U-0100-{slug}.md", "# no header\n")
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["arch_lint.py", "--root", str(self.root)]), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(arch_lint.main(), 1)
+        self.assertIn("claimed by both U-0100-a.md and U-0100-b.md", out.getvalue())
 
 
 class FrontendRulesTests(FixtureCase):
@@ -739,11 +781,26 @@ class CoreSourceRuleTests(FixtureCase):
         )
         self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
 
+    @mock.patch.object(arch_lint, "DYN_SITES", {})
     def test_dyn_allowlist(self) -> None:
         self.add_crate("top-bus", files={"sink.rs": "pub fn f(s: &mut dyn LineSink) {}\n"})
         self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
         write(self.root, "crates/top-bus/src/sink.rs", "pub fn f(s: &mut dyn Bus) {}\n")
         self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
+
+    def test_dyn_site_is_one_file_and_must_be_used(self) -> None:
+        sites = {"crates/top-core/src/a.rs": {"FnMut": "fixture"}}
+        with mock.patch.object(arch_lint, "DYN_SITES", sites):
+            self.add_crate("top-core", files={"a.rs": "fn f(_: &mut dyn FnMut(u8)) {}"})
+            self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
+            self.add_crate("top-core", files={"b.rs": "fn f(_: &mut dyn FnMut(u8)) {}"})
+            errors = self.errors_of(arch_lint.check_core_source_rules)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("b.rs", errors[0])
+            self.add_crate("top-core", files={"a.rs": "", "b.rs": ""})
+            errors = self.errors_of(arch_lint.check_core_source_rules)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("unused", errors[0])
 
     def test_memblock_pointer_rejected(self) -> None:
         self.add_crate("top-state", files={"mem.rs": "pub fn f(p: *mut u8) {}\n"})
@@ -796,6 +853,9 @@ class HookGuardTests(FixtureCase):
             ("let _ = &mut &&X::OBSERVED", False),
             ("let _ = |ready| ready && X::OBSERVED", False),
             ("let _ = move |ready| ready && X::OBSERVED", False),
+            ("X::OBSERVED || X::STEPPED && ready || fallback", False),
+            ("X::OBSERVED || X::STEPPED", True),
+            ("ready && (X::OBSERVED || X::STEPPED && valid)", True),
             ("(X::OBSERVED)", True),
             ("ready && (X::OBSERVED && valid)", True),
             ("(ready || fallback) && (X::ACCESS_PROBES)", True),
@@ -853,17 +913,30 @@ class HookGuardTests(FixtureCase):
         self.add_crate(
             "top-core",
             files={"sys.rs": (
-                "fn f(event: ProbeEvent) -> ProbeEvent {\n"
-                "    match event {\n"
-                "        ProbeEvent::Insn { .. } => ProbeEvent::Insn { at: 0 },\n"
-                "        other => other,\n"
-                "    }\n"
+                "fn f(step: Step) {\n"
+                "    send(match step {\n"
+                "        Step::Insn { .. } => ProbeEvent::Insn { at: 0 },\n"
+                "    });\n"
                 "}\n"
             )},
         )
         errors = self.errors_of(arch_lint.check_hook_guards)
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("sys.rs:3:", errors[0])
+
+    def test_event_converters_are_exempt_and_their_callers_are_not(self) -> None:
+        for source, count in [
+            ("fn renumber(e: ProbeEvent) -> ProbeEvent { ProbeEvent::Insn { at: 0 } }\n", 0),
+            ("fn event(self) -> ProbeEvent { ProbeEvent::Insn { at: 0 } }\n", 0),
+            ("fn probe(&mut self, e: &ProbeEvent) { self.port.probe(e); }\n", 0),
+            ("fn step(b: &mut B) { b.probe(&event()); }\n", 1),
+            ("fn step(b: &mut B) { forward(b, &ProbeEvent::Insn { at: 0 }); }\n", 1),
+            ("fn step() { let f: fn(ProbeEvent) = g; b.probe(e); }\n", 1),
+        ]:
+            with self.subTest(source=source):
+                self.add_crate("top-core", files={"sys.rs": source})
+                errors = self.errors_of(arch_lint.check_hook_guards)
+                self.assertEqual(len(errors), count, errors)
 
     def test_module_enabled_in_tests_or_by_feature_is_linted(self) -> None:
         self.add_crate(
@@ -975,11 +1048,10 @@ class ScalarDefaultsTests(FixtureCase):
     def test_bound_defaults_and_struct_update(self):
         cases = [
             ("#[derive(Default)] struct State { register: u8 }", "derives Default"),
-            ("struct State { register: u8 } impl Default for State {}", "implements Default"),
             ("struct State { register: Register } #[derive(Default)] struct Register(u8);",
              "derives Default"),
-            ("struct State { register: Register } struct Register(u8); "
-             "impl core::default::Default for Register {}", "implements Default"),
+            ("struct State { io: Io<Port> } struct Io<P> { port: P } "
+             "#[derive(Default)] struct Port(u8);", "derives Default"),
             ("struct State([(u8, Alias); 4]); type Alias = Register; "
              "#[derive(Default)] struct Register(u8);", "derives Default"),
             ("struct State { register: Unknown }", "unresolved scalar field type"),
@@ -999,6 +1071,64 @@ class ScalarDefaultsTests(FixtureCase):
                     "fn power_on() -> State { State { register: 0 } }",
                 })
                 self.assertEqual(self.errors_of(arch_lint.check_scalar_defaults), [])
+
+    def test_written_defaults_and_marked_variants_state_their_values(self):
+        for source in (
+            "struct State { register: u8 } "
+            "impl Default for State { fn default() -> Self { Self { register: 0xff } } }",
+            "struct State { phase: Phase } "
+            "#[derive(Default)] enum Phase { #[default] Idle, Run }",
+        ):
+            with self.subTest(source=source):
+                self.add_crate("top-z80", files={
+                    "state.rs": source + "\nimpl Stateful for Z80 { type Scalars = State; }",
+                })
+                self.assertEqual(self.errors_of(arch_lint.check_scalar_defaults), [])
+
+    def test_self_and_macro_declared_state(self):
+        for source in (
+            "#[derive(Default)] struct Z80(u8); impl Stateful for Z80 { type Scalars = Self; }",
+            """
+            macro_rules! state { ($($id:literal => $name:ident: $ty:ty),+ $(,)?) => {
+                struct State { $($name: $ty),+, fixed: u8 }
+            } }
+            state! { 1 => pc: u16, 2 => regs: [File; 2], }
+            #[derive(Default)] struct File(u8);
+            impl Stateful for Z80 { type Scalars = State; }
+            """,
+            """
+            macro_rules! state { ($name:ident, $port:ty) => { struct $name { port: $port } } }
+            state!(State, File);
+            #[derive(Default)] struct File(u8);
+            impl Stateful for Z80 { type Scalars = State; }
+            """,
+        ):
+            with self.subTest(source=source):
+                self.add_crate("top-z80", files={"state.rs": source})
+                errors = self.errors_of(arch_lint.check_scalar_defaults)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("derives Default", errors[0])
+
+    def test_a_name_is_resolved_from_the_module_that_uses_it(self):
+        self.add_crate("top-core", files={
+            "one/mod.rs": "mod state; mod port;",
+            "one/port.rs": "pub struct Port(u8);",
+            "one/state.rs": "use super::port::Port; pub struct State { port: Port } "
+                            "impl Stateful for One { type Scalars = State; }",
+            "two/port.rs": "#[derive(Default)] pub struct Port(u8);",
+        })
+        self.assertEqual(self.errors_of(arch_lint.check_scalar_defaults), [])
+
+    def test_listed_derives_pass_and_stale_entries_fail(self):
+        path = "crates/top-z80/src/state.rs"
+        source = "struct State(u8); impl Stateful for Z80 { type Scalars = State; }"
+        with mock.patch.object(arch_lint, "DERIVED_POWER_ON", {path: {"State"}}):
+            self.add_crate("top-z80", files={"state.rs": "#[derive(Default)] " + source})
+            self.assertEqual(self.errors_of(arch_lint.check_scalar_defaults), [])
+            self.add_crate("top-z80", files={"state.rs": source})
+            errors = self.errors_of(arch_lint.check_scalar_defaults)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("unused", errors[0])
 
     def test_only_optional_or_contract_positions_are_exempt(self):
         self.add_crate("top-bus", files={"sample.rs": """

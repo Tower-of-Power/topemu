@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP interlace"
+question: "What does register $0C interlace code 10 select?"
+impact: low
+impact_note: not one of the defined interlace modes
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0108 — Register $0C interlace code 10
 
 - System: `md`

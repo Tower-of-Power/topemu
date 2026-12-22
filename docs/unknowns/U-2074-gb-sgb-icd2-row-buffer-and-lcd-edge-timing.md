@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Super Game Boy (ICD2)"
+question: "At which GB LCD pin edges (`CPG`/`CP`/`CPL`/`FR`) do ICD2 row counters and the ring-buffer write bank step, how are `x >= 160` and mid-frame `LCDC.7 = 0` handled, and what occurs on same-bank `$7800` read/write hazards?"
+impact: medium
+impact_note: "`#951` pixel stream and `#953` row-buffer DMA timing"
+filed_from: "[Super Game Boy (ICD2) spec](../../crates/top-core/src/gb/sgb.rs) (issue #780) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2074 — ICD2 row-buffer LCD sync edges, >160 pixel overflow, and same-bank $7800 hazards
 

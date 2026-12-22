@@ -1,3 +1,10 @@
+---
+system: pce
+component: "NEC PAC idle status"
+question: "What do O04 and O07 read without a running LaserDisc?"
+impact: low
+impact_note: firmware and games branch on these bytes
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1681 — Player status outside a running LaserDisc
 

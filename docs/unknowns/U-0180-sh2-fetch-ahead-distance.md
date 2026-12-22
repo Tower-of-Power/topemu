@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 fetch queue"
+question: "How many instruction words ahead of EX does the fetch queue hold under waits and at a half-longword entry? Branch redirects settled 2026-11-30 (C4). RTE still open"
+impact: medium
+impact_note: "speculative IF and peer-overwrite tests"
+---
 # U-0180 — SH-2 fetch-ahead distance under waits and redirect
 
 - System: `32x`
