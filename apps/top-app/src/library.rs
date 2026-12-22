@@ -1051,8 +1051,8 @@ const NES_PORT2_ROWS: [(Button, &str); 9] = [
     (Button::X, "Mic (Famicom)"),
 ];
 
-/// The PC Engine's two-button pad.
-const PCE_ROWS: [(Button, &str); 8] = [
+/// The PC Engine pad. III to VI reach only the Avenue pads.
+const PCE_ROWS: [(Button, &str); 12] = [
     SMS_ROWS[0],
     SMS_ROWS[1],
     SMS_ROWS[2],
@@ -1061,6 +1061,10 @@ const PCE_ROWS: [(Button, &str); 8] = [
     (Button::A, "I"),
     (Button::Select, "Select"),
     (Button::Start, "Run"),
+    (Button::Y, "III"),
+    (Button::L, "IV"),
+    (Button::X, "V"),
+    (Button::R, "VI"),
 ];
 
 /// The PC-FX pad's rows; its MODE switches bind on the pad's device page.
@@ -1329,6 +1333,7 @@ where
                 Layout::Nes => top_session::NES_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
+                Layout::PcEngine => Some(crate::launch::pce::PCE_PORT_KEY.into()),
                 Layout::PcFx => crate::launch::pcfx::PORTS
                     .get(index)
                     .map(|key| (*key).into()),
@@ -1339,7 +1344,6 @@ where
                 | Layout::NeoGeoPocket
                 | Layout::GameBoy
                 | Layout::Lynx
-                | Layout::PcEngine
                 | Layout::Libretro => None,
             };
             let mark_six =

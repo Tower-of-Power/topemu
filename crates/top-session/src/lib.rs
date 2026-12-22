@@ -248,7 +248,7 @@ pub mod pce;
 mod persistence;
 pub use pce::{
     PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PceMovie, PceMovieEntry,
-    PceSession, PceViewport, pce_option_schema, pce_save_filename,
+    PcePadSwitches, PceSession, PceViewport, pce_option_schema, pce_save_filename,
 };
 mod rewind;
 mod sms;

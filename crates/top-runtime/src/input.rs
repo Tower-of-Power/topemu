@@ -106,7 +106,8 @@ pub enum Layout {
     Libretro,
     /// NES / Famicom: D-pad, B, A, Select, Start (plus Famicom Mic on Port 2).
     Nes,
-    /// PC Engine / `TurboGrafx`-16: D-pad, II, I, Select and Run.
+    /// PC Engine / `TurboGrafx`-16: D-pad, II, I, Select and Run, plus III to
+    /// VI for the Avenue pads.
     PcEngine,
     /// PC-FX pad: D-pad, I-VI, Select, Run and the two MODE switches; or the
     /// PC-FX mouse.
@@ -137,7 +138,7 @@ impl Layout {
     #[must_use]
     pub const fn ports(self) -> usize {
         match self {
-            // The multitap's players arrive with its device (#568).
+            // The `TurboTap`'s other players come from its device profile.
             Self::GameGear | Self::NeoGeoPocket | Self::GameBoy | Self::Lynx | Self::PcEngine => 1,
             _ => 2,
         }
@@ -419,9 +420,16 @@ pub(crate) fn default_gb_bindings() -> Vec<Binding> {
 }
 
 /// PC Engine rows: the D-pad, `II` and `I` on the pad's south and east
-/// buttons, as on the original pad, then Select and Run.
+/// buttons, as on the original pad, then Select and Run. III to VI are on the
+/// other face and shoulder buttons, and on D, Q, W and E.
 pub(crate) fn default_pce_bindings() -> Vec<Binding> {
-    default_gb_bindings()
+    let mut bindings = default_gb_bindings();
+    let extra = [Button::Y, Button::L, Button::X, Button::R];
+    for (button, key) in extra.into_iter().zip([0x07, 0x14, 0x1a, 0x08]) {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+        bindings.push(Binding::new(Control::Key(key), Port::One, button));
+    }
+    bindings
 }
 
 /// Atari Lynx rows: D-pad, `B` and `A` on the pad's south and east buttons,
@@ -1562,6 +1570,9 @@ impl Input {
                 }
             }
         }
+        if self.layout == Layout::PcEngine {
+            self.latch_pce_peripherals(cut, devices[0], &mut push)?;
+        }
         if self.layout == Layout::Snes {
             self.latch_snes_pointer(cut, devices, &mut push)?;
         }
@@ -1593,6 +1604,55 @@ impl Input {
                     },
                 })?;
             }
+        }
+        Ok(())
+    }
+
+    /// The `TurboTap`'s players 2–5 and the mouse. Player 1 is the ordinary
+    /// port pad.
+    fn latch_pce_peripherals(
+        &mut self,
+        cut: Time,
+        device: Option<u32>,
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        use top_session::pce::{PCE_MOUSE, PCE_MULTITAP, PCE_MULTITAP_MOUSE};
+        if matches!(device, Some(PCE_MULTITAP | PCE_MULTITAP_MOUSE)) {
+            let map = self.profiles.devices.get(&(0, Profile::PceMultitap));
+            for socket in 1..5u8 {
+                let mut buttons = 0u16;
+                for button in BUTTONS {
+                    let action = 16 * u16::from(socket - 1) + button as u16;
+                    let control = map
+                        .and_then(|rows| rows.get(&action))
+                        .copied()
+                        .unwrap_or(Some(Control::Gamepad(socket, button)));
+                    if control.is_some_and(|c| self.pressed.contains(&c)) {
+                        buttons |= 1 << (button as u16);
+                    }
+                }
+                push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::TapPad {
+                        ea: false,
+                        port: 0,
+                        socket,
+                        buttons,
+                    },
+                })?;
+            }
+        }
+        if matches!(device, Some(PCE_MOUSE | PCE_MULTITAP_MOUSE)) {
+            let mouse = self.provider.mouse();
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Mouse {
+                    port: 0,
+                    dx: i32::from(mouse.delta[0]),
+                    dy: -i32::from(mouse.delta[1]),
+                    buttons: mouse.buttons & 3,
+                },
+            })?;
         }
         Ok(())
     }

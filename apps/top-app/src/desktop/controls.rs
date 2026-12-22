@@ -293,6 +293,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::NES_SNES_MOUSE));
             }
+            if matches!(
+                game.family,
+                top_content::Family::PcEngine | top_content::Family::SuperGrafx
+            ) {
+                return matches!(
+                    status.port_one_device,
+                    Some(top_session::pce::PCE_MOUSE | top_session::pce::PCE_MULTITAP_MOUSE)
+                );
+            }
             if let Some(running) = &game.a5200 {
                 return crate::launch::a5200::uses_mouse(
                     running.profiles,

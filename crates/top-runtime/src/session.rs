@@ -2308,7 +2308,7 @@ impl RuntimeSession for top_session::PceSession {
         Some(top_session::PceSession::pause_handle(self))
     }
     fn port_one_device(&self) -> Option<u32> {
-        Some(top_session::pce::PCE_JOYPAD)
+        Some(top_session::PceSession::port_device(self))
     }
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)
