@@ -677,6 +677,15 @@ fn register_summary(registers: top_host_api::TraceRegisters) -> String {
         TraceRegisters::Spc700 { a, x, y, sp, psw } => {
             return format!("A={a:02X} X={x:02X} Y={y:02X} SP={sp:02X} PSW={psw:02X}");
         }
+        TraceRegisters::GbaArm {
+            args: [r0, r1, r2, r3],
+            sp,
+            cpsr,
+        } => {
+            return format!(
+                "R0={r0:08X} R1={r1:08X} R2={r2:08X} R3={r3:08X} SP={sp:08X} CPSR={cpsr:08X}"
+            );
+        }
         TraceRegisters::V810 { gpr, psw } => {
             return format!("SP={:08X} LP={:08X} PSW={psw:08X}", gpr[3], gpr[31]);
         }

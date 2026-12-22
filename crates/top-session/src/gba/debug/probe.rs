@@ -13,6 +13,14 @@ use top_host_api::{
     SourceId, StepUnit, Time,
 };
 
+use super::capture::{ARM_MASK, EWRAM, IWRAM, Profile, RAM, dma_source};
+use crate::debug::{memory_search::Search, trace::TraceBuffer, writers::PhysicalWriters};
+use top_host_api::{
+    FreezeEntry, GbaWaitCost, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchRevision, MemorySearchSummary, ProfilerView, TraceConfig, TraceCpuMask, TraceEntry,
+    TraceLogView,
+};
+
 use super::{GbaSession, Goal, HostRule, ReturnSite, Selector, Step, T, cdl};
 
 const NAME: &str = "ARM7TDMI";
@@ -32,11 +40,17 @@ fn address(value: u64) -> Result<u32, DebugError> {
     u32::try_from(value).map_err(|_| DebugError::InvalidTarget)
 }
 
-fn selector(rule: &Rule) -> Result<Selector, DebugError> {
+fn selector(session: &GbaSession, rule: &mut Rule) -> Result<Selector, DebugError> {
     if rule.source != GBA_ARM {
         return Err(DebugError::InvalidTarget);
     }
-    match &rule.selector {
+    match &mut rule.selector {
+        RuleSelector::SourceLine {
+            file,
+            line,
+            bound_line,
+        } => crate::debug::source::bind(session.symbols.source(), file, *line, bound_line)
+            .map(Selector::Source),
         RuleSelector::Instruction { pc } if pc & 1 == 0 => Ok(Selector::Pc(*pc)),
         RuleSelector::GbaWatch(watch)
             if !watch.addresses.is_empty()
@@ -166,7 +180,7 @@ fn decode(thumb: bool, pc: u32, bytes: &[u8]) -> Option<String> {
 }
 
 impl GbaSession {
-    fn permit_debug(&self) -> Result<(), DebugError> {
+    pub(super) fn permit_debug(&self) -> Result<(), DebugError> {
         if self.debugger_permitted() {
             Ok(())
         } else {
@@ -206,6 +220,13 @@ impl GbaSession {
         let thumb = state.cpsr & T != 0;
         match unit {
             StepUnit::Instruction { master: GBA_ARM } => Ok(Goal::Retire),
+            StepUnit::Source { master: GBA_ARM } => {
+                Ok(if self.symbols.source().line_for(pc).is_some() {
+                    Goal::Source(pc)
+                } else {
+                    Goal::Retire
+                })
+            }
             StepUnit::RunTo {
                 master: GBA_ARM,
                 pc,
@@ -264,15 +285,27 @@ impl Probe for GbaSession {
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
-        &[(GBA_ARM, NAME)]
+        &[
+            (GBA_ARM, NAME),
+            (dma_source(0), "DMA 0"),
+            (dma_source(1), "DMA 1"),
+            (dma_source(2), "DMA 2"),
+            (dma_source(3), "DMA 3"),
+        ]
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(GBA_ARM_BUS, "ARM bus")]
+        &[(GBA_ARM_BUS, "ARM bus"), (EWRAM, "EWRAM"), (IWRAM, "IWRAM")]
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
-        (space == GBA_ARM_BUS).then_some(cdl::ADDRESS_LEN)
+        if space == GBA_ARM_BUS {
+            Some(cdl::ADDRESS_LEN)
+        } else {
+            RAM.iter()
+                .find(|&&(id, _)| id == space)
+                .map(|&(_, len)| len as u64)
+        }
     }
 
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
@@ -286,7 +319,7 @@ impl Probe for GbaSession {
             pc,
             bytes: self.instruction(&snapshot, pc)?,
             complete: true,
-            label: None,
+            label: self.symbol_at(master, pc, None),
         })
     }
 
@@ -325,7 +358,7 @@ impl Probe for GbaSession {
                 pc: cursor,
                 bytes,
                 text,
-                label: None,
+                label: self.symbol_at(master, cursor, None),
                 target: None,
             });
             let Some(next) = cursor.checked_add(width) else {
@@ -334,6 +367,81 @@ impl Probe for GbaSession {
             cursor = next;
         }
         Ok(listing)
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        (master == GBA_ARM && self.debugger_permitted())
+            .then(|| self.name_at(pc))
+            .flatten()
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        (space == GBA_ARM_BUS).then_some(())?;
+        self.symbol_at(GBA_ARM, u32::try_from(offset).ok()?, None)
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<top_host_api::SourceView> {
+        (master == GBA_ARM && self.debugger_permitted()).then_some(())?;
+        self.source_at(
+            master,
+            pc.or_else(|| Some(self.debug_cpu().execute_address)),
+            interleaved,
+        )
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.permit_debug()?;
+        self.break_on_name(name)
+    }
+
+    fn evaluate_expression(&self, master: SourceId, text: &str) -> Result<i64, DebugError> {
+        use top_probe::expression::{Context, Expression, Selector as ExpressionSelector};
+        self.permit_debug()?;
+        if master != GBA_ARM {
+            return Err(DebugError::InvalidTarget);
+        }
+        let expr =
+            Expression::compile_for(text, ExpressionSelector::Gba, None).map_err(|error| {
+                DebugError::InvalidCondition {
+                    offset: error.offset,
+                }
+            })?;
+        let snapshot = self.debug_cpu();
+        let mut registers = [0; 17];
+        registers[..16].copy_from_slice(&snapshot.architecture.r);
+        registers[15] = snapshot.execute_address;
+        registers[16] = snapshot.architecture.cpsr;
+        let cut = self.cut();
+        expr.evaluate(&Context::Gba {
+            registers,
+            tick: cut.edge(),
+            peek: &|address| {
+                self.debug_peek(cut, address, Size::Byte)
+                    .ok()
+                    .map(|value| value.to_le_bytes()[0])
+            },
+        })
+        .map_err(|_| DebugError::Unavailable)
+    }
+
+    fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
+        self.permit_debug()?;
+        let len = self.memory_len(space).ok_or(DebugError::InvalidTarget)?;
+        if space == GBA_ARM_BUS
+            && let Some(address) = self.symbols.lookup(text.trim())
+        {
+            return Ok(u64::from(address));
+        }
+        let value = self.evaluate_expression(GBA_ARM, text)?;
+        u64::try_from(value)
+            .ok()
+            .filter(|value| *value < len)
+            .ok_or(DebugError::InvalidTarget)
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
@@ -377,9 +485,9 @@ impl Probe for GbaSession {
         })
     }
 
-    fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+    fn set_rule(&mut self, mut rule: Rule) -> Result<RuleId, DebugError> {
         self.permit_debug()?;
-        let selector = selector(&rule)?;
+        let selector = selector(self, &mut rule)?;
         let mux = self.debugger().map_err(|_| DebugError::Refused)?;
         let id = mux.id()?;
         mux.host_rules.push(HostRule { id, rule, selector });
@@ -387,9 +495,9 @@ impl Probe for GbaSession {
         Ok(id)
     }
 
-    fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+    fn replace_rule(&mut self, id: RuleId, mut rule: Rule) -> Result<RuleId, DebugError> {
         self.permit_debug()?;
-        let selector = selector(&rule)?;
+        let selector = selector(self, &mut rule)?;
         let mux = self.debugger.as_mut().ok_or(DebugError::UnknownRule)?;
         let index = mux
             .host_rules
@@ -444,10 +552,19 @@ impl Probe for GbaSession {
 
     fn peek(&self, space: AddressSpace, start: u64, out: &mut [u8]) -> Result<(), DebugError> {
         self.permit_debug()?;
-        if space != GBA_ARM_BUS
-            || start
-                .checked_add(out.len() as u64)
-                .is_none_or(|end| end > cdl::ADDRESS_LEN)
+        if space != GBA_ARM_BUS {
+            let storage = self.ram(space)?;
+            let start = usize::try_from(start).map_err(|_| DebugError::InvalidTarget)?;
+            let bytes = start
+                .checked_add(out.len())
+                .and_then(|end| storage.get(start..end))
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes);
+            return Ok(());
+        }
+        if start
+            .checked_add(out.len() as u64)
+            .is_none_or(|end| end > cdl::ADDRESS_LEN)
         {
             return Err(DebugError::InvalidTarget);
         }
@@ -461,8 +578,183 @@ impl Probe for GbaSession {
         Ok(())
     }
 
-    fn last_writer(&self, _space: AddressSpace, _offset: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        self.debugger_permitted().then(|| {
+            self.debugger
+                .as_ref()
+                .is_some_and(|mux| mux.capture.writers.is_some())
+        })
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        let cut = self.cut().into();
+        let capture = &mut self.debugger().map_err(|_| DebugError::Refused)?.capture;
+        if enabled {
+            capture
+                .writers
+                .get_or_insert_with(|| PhysicalWriters::new(cut, &RAM));
+        } else {
+            capture.writers = None;
+        }
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        if space == GBA_ARM_BUS {
+            let address = u32::try_from(address).ok()?;
+            return super::capture::ram_backing(
+                self.system.gba_debug_ram_region(address)?,
+                address,
+            );
+        }
+        self.ram(space)
+            .ok()
+            .filter(|bytes| address < bytes.len() as u64)?;
+        Some((space, address))
+    }
+
+    fn last_writer(&self, space: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.permit_debug()?;
+        let (space, offset) = self
+            .last_writer_storage(space, offset)
+            .ok_or(DebugError::InvalidTarget)?;
+        self.debugger
+            .as_ref()
+            .and_then(|mux| mux.capture.writers.as_ref())
+            .ok_or(DebugError::Unavailable)?
+            .last_writer(space, offset)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.permit_debug()?;
+        use crate::debug::mutation::{MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES};
+        let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|len| *len != 0 && *len <= MAX_FREEZE_BYTES)
+            .ok_or(DebugError::InvalidTarget)?;
+        let bytes = start
+            .checked_add(len)
+            .and_then(|end| self.ram(space).ok()?.get(start..end))
+            .ok_or(DebugError::InvalidTarget)?;
+        let frozen: usize = self.freezes.iter().map(|entry| entry.bytes.len()).sum();
+        if self.freezes.len() >= MAX_FREEZE_ENTRIES || frozen + len > MAX_FREEZE_BYTES {
+            return Err(DebugError::QueueFull);
+        }
+        let bytes = bytes.to_vec();
+        let id = self
+            .next_freeze
+            .checked_add(1)
+            .ok_or(DebugError::QueueFull)?;
+        self.debugger().map_err(|_| DebugError::Refused)?;
+        self.next_freeze = id;
+        self.freezes.push(FreezeEntry {
+            id,
+            space,
+            address,
+            bytes,
+        });
+        self.gate.record_outside_write();
+        Ok(id)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        let index = self
+            .freezes
+            .iter()
+            .position(|entry| entry.id == id)
+            .ok_or(DebugError::InvalidTarget)?;
+        self.freezes.remove(index);
+        Ok(())
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        if self.debugger_permitted() {
+            self.freezes.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        self.freezes.clear();
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.permit_debug()?;
+        let search = self
+            .debugger
+            .as_ref()
+            .and_then(|mux| mux.capture.search.as_ref())
+            .ok_or(DebugError::Unavailable)?;
+        let space = search.space();
+        let len = search.verify_freeze(revision, self.cut().into(), address, self.ram(space)?)?;
+        self.add_freeze(space, address, len)
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.permit_debug()?;
+        let search = Search::start(request, self.cut().into(), self.ram(request.space)?)?;
+        let summary = search.summary();
+        self.debugger()
+            .map_err(|_| DebugError::Refused)?
+            .capture
+            .search = Some(search);
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.permit_debug()?;
+        let cut = self.cut().into();
+        let search = self
+            .debugger
+            .as_mut()
+            .and_then(|mux| mux.capture.search.as_mut())
+            .ok_or(DebugError::Unavailable)?;
+        search.refine(refinement, cut, ram(&self.system, search.space())?)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.permit_debug()?;
+        self.debugger
+            .as_ref()
+            .and_then(|mux| mux.capture.search.as_ref())
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        if let Some(mux) = &mut self.debugger {
+            mux.capture.search = None;
+        }
+        Ok(())
     }
 
     fn write(
@@ -528,7 +820,7 @@ impl Probe for GbaSession {
             .map_err(|_| DebugError::Refused)?;
         self.gate.record_outside_write();
         if let Some(mux) = &mut self.debugger {
-            mux.clear_history();
+            mux.clear_history(cut);
         }
         Ok(())
     }
@@ -552,11 +844,186 @@ impl Probe for GbaSession {
         self.write(space, addr, lanes, u64::from(u32::from_le_bytes(value)), at)
     }
 
+    fn trace_cpus(&self) -> TraceCpuMask {
+        if self.debugger_permitted() {
+            ARM_MASK
+        } else {
+            TraceCpuMask::NONE
+        }
+    }
+
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.debugger
+            .as_ref()?
+            .capture
+            .trace
+            .as_ref()
+            .map(TraceBuffer::config)
+    }
+
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        if config.is_some_and(|config| !config.is_valid_for(ARM_MASK)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let capture = &mut self.debugger().map_err(|_| DebugError::Refused)?.capture;
+        capture.epoch = capture.epoch.wrapping_add(1);
+        capture.trace = config.map(|config| {
+            let seq = capture.trace.as_ref().map_or(0, TraceBuffer::next_seq);
+            TraceBuffer::new(config, capture.epoch, seq)
+        });
+        Ok(())
+    }
+
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        self.permit_debug()?;
+        Ok(self
+            .debugger
+            .as_ref()
+            .and_then(|mux| mux.capture.trace.as_ref())
+            .map_or_else(TraceLogView::default, TraceBuffer::view))
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        let capture = &mut self
+            .debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .capture;
+        let trace = capture.trace.as_mut().ok_or(DebugError::Unavailable)?;
+        capture.epoch = capture.epoch.wrapping_add(1);
+        trace.clear(capture.epoch);
+        Ok(())
+    }
+
+    fn disassemble_trace(&self, entry: &TraceEntry) -> Option<String> {
+        (entry.source == GBA_ARM && self.debugger_permitted())
+            .then(|| decode(entry.len == 2, entry.pc, entry.instruction_bytes()))
+            .flatten()
+    }
+
+    fn profiler_enabled(&self) -> Option<bool> {
+        self.debugger_permitted().then(|| {
+            self.debugger
+                .as_ref()
+                .is_some_and(|mux| mux.capture.profile.is_some())
+        })
+    }
+
+    fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        let capture = &mut self.debugger().map_err(|_| DebugError::Refused)?.capture;
+        if enabled != capture.profile.is_some() {
+            capture.epoch = capture.epoch.wrapping_add(1);
+            capture.profile = enabled.then(Profile::default);
+        }
+        Ok(())
+    }
+
+    fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        self.permit_debug()?;
+        let capture = &self
+            .debugger
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .capture;
+        let mut cpu = capture
+            .profile
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .cpu
+            .view();
+        for row in &mut cpu.functions {
+            row.symbol = self.name_at(row.entry.pc).map(|(name, _)| {
+                name.chars()
+                    .scan(0, |bytes, ch| {
+                        *bytes += ch.len_utf8();
+                        (*bytes <= top_host_api::MAX_PROFILE_SYMBOL_BYTES).then_some(ch)
+                    })
+                    .collect()
+            });
+        }
+        Ok(ProfilerView {
+            epoch: capture.epoch,
+            through: capture.through,
+            gaps: 0,
+            tick_label: "ARM cycles",
+            cpus: alloc::vec![(GBA_ARM, cpu)],
+        })
+    }
+
+    fn gba_wait_costs(&self) -> Vec<(u32, GbaWaitCost)> {
+        if !self.debugger_permitted() {
+            return Vec::new();
+        }
+        self.debugger
+            .as_ref()
+            .and_then(|mux| mux.capture.profile.as_ref())
+            .map_or_else(Vec::new, |profile| {
+                profile
+                    .waits
+                    .iter()
+                    .map(|(&entry, &cost)| (entry, cost))
+                    .collect()
+            })
+    }
+
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        let capture = &mut self
+            .debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .capture;
+        *capture.profile.as_mut().ok_or(DebugError::Unavailable)? = Profile::default();
+        capture.epoch = capture.epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {
+        self.debugger_permitted().then_some(())?;
+        let capture = &self.debugger.as_ref()?.capture;
+        capture.console_address?;
+        Some(capture.console.as_ref().map_or_else(
+            top_host_api::ConsoleView::default,
+            crate::debug::byte_console::ByteConsole::view,
+        ))
+    }
+
+    fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        let capture = &mut self
+            .debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .capture;
+        capture.console_address.ok_or(DebugError::Unavailable)?;
+        if capture.console.is_some() != enabled {
+            capture.console = enabled.then(crate::debug::byte_console::ByteConsole::default);
+        }
+        Ok(())
+    }
+
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        let output = self
+            .debugger
+            .as_mut()
+            .and_then(|mux| mux.capture.console.as_mut())
+            .ok_or(DebugError::Unavailable)?;
+        *output = crate::debug::byte_console::ByteConsole::default();
+        Ok(())
+    }
+
     fn cdl_config(&self) -> Option<CdlConfig> {
         self.debugger.as_ref().and_then(|mux| mux.cdl.config)
     }
 
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        if config.is_some_and(|config| {
+            config != CdlConfig::default() && !config.cpus.is_valid_for(ARM_MASK)
+        }) {
+            return Err(DebugError::InvalidTarget);
+        }
         let mux = self.debugger().map_err(|_| DebugError::Refused)?;
         mux.cdl.clear();
         mux.cdl.config = config;
@@ -653,5 +1120,26 @@ impl Probe for GbaSession {
             mux.revision = mux.revision.wrapping_add(1);
         }
         Ok(())
+    }
+}
+
+impl GbaSession {
+    fn ram(&self, space: AddressSpace) -> Result<&[u8], DebugError> {
+        ram(&self.system, space)
+    }
+}
+
+fn ram(
+    system: &top_core::System<top_core::gba::Gba>,
+    space: AddressSpace,
+) -> Result<&[u8], DebugError> {
+    let region = match space {
+        EWRAM => GbaRegion::Ewram,
+        IWRAM => GbaRegion::Iwram,
+        _ => return Err(DebugError::InvalidTarget),
+    };
+    match system.debug_view(region) {
+        GbaDebugView::Raw(bytes) => Ok(bytes),
+        GbaDebugView::Io(_) => Err(DebugError::Unavailable),
     }
 }

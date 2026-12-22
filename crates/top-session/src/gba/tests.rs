@@ -528,3 +528,47 @@ fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
         }
     }
 }
+
+#[test]
+fn gba_workspace_retains_arm_trace_writer_search_and_console() {
+    use top_host_api::{GBA_ARM, GBA_ARM_BUS, LastWriter, Probe, WriterOrigin};
+
+    let mut session = debugger_fixture(&[
+        0xe3a0_0402, // mov r0, #0x02000000
+        0xe3a0_1041, // mov r1, #'A'
+        0xe5c0_1004, // strb r1, [r0, #4]
+        0xeaff_fffe, // b .
+    ]);
+    session
+        .set_trace_logging(session.default_trace_config())
+        .unwrap();
+    session.set_last_writer_tracking(true).unwrap();
+    session.set_profiler(true).unwrap();
+    session.set_guest_console(Some(0x0200_0004)).unwrap();
+    session.advance_debugger().unwrap();
+
+    let trace = session.trace_log().unwrap();
+    assert_eq!(trace.entries[2].instruction_bytes(), &[4, 0x10, 0xc0, 0xe5]);
+    assert!(
+        matches!(session.last_writer(GBA_ARM_BUS, 0x0200_0004).unwrap(),
+        LastWriter::Covered { write, .. } if write.value == 0x41
+            && matches!(write.origin, WriterOrigin::Instruction { .. }))
+    );
+    assert_eq!(
+        session
+            .evaluate_console(GBA_ARM, "eval peek8(arm, r0 + 4)")
+            .unwrap(),
+        0x41
+    );
+    assert_eq!(&*session.kdebug_console().unwrap().lines[0].text, "A");
+    assert!(
+        session
+            .profiler_view()
+            .unwrap()
+            .cpu(GBA_ARM)
+            .unwrap()
+            .total
+            .ticks
+            > 0
+    );
+}

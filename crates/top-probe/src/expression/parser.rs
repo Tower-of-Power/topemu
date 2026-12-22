@@ -229,6 +229,11 @@ impl<'a> Parser<'a> {
             let space = SnesSpace::parse(name)
                 .ok_or_else(|| self.error(ParseError::Expected("SNES address space")))?;
             PeekSpace::Snes(space)
+        } else if self.selector == Selector::Gba {
+            if name != "arm" {
+                return Err(self.error(ParseError::Expected("arm")));
+            }
+            PeekSpace::Gba
         } else if self.selector == Selector::Pcfx {
             PeekSpace::Pcfx {
                 io: match name {
@@ -298,6 +303,22 @@ impl<'a> Parser<'a> {
                     let device =
                         a7800_device(name).ok_or_else(|| error(ParseError::UnknownName))?;
                     Op::Constant(i64::from(device as u8))
+                }
+            }
+        } else if self.selector == Selector::Gba {
+            match token {
+                "sp" => Op::GbaRegister(13),
+                "lr" => Op::GbaRegister(14),
+                "pc" => Op::GbaRegister(15),
+                "cpsr" => Op::GbaRegister(16),
+                "tick" => Op::Field(Field::Tick),
+                name => {
+                    let register = name
+                        .strip_prefix('r')
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .filter(|&n| n < 16)
+                        .ok_or_else(|| error(ParseError::UnknownName))?;
+                    Op::GbaRegister(register)
                 }
             }
         } else if self.selector == Selector::Pcfx {

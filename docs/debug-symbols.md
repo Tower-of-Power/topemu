@@ -483,3 +483,30 @@ Addresses are full 32-bit CPU addresses. The boot ROM mirrors in
 running from another mirror shows the same names and source, while a line
 breakpoint names the folded address only. The format rules are in the module
 header of `crates/top-probe/src/symbols/v810.rs`.
+
+# Game Boy Advance debugger symbols and source
+
+Native hosts can import GBA sidecars with `top_probe::symbols::gba::GbaSymbols`
+and install them with `GbaSession::set_symbols`. Load optional source text
+through `GbaSymbols::load_sources` using the host's source resolver.
+
+| Sidecar | What it imports |
+| --- | --- |
+| `game.elf` | Linked little-endian ARM ELF32 symbols and uncompressed DWARF line tables. Use an unstripped devkitARM, Butano or Rust agb executable with debug info. |
+| `game.map` | GNU ld link-map symbol rows beneath the memory map header, or `arm HEX name` text. |
+| `game.sym` | agbcc projects' objdump-derived `address binding size name` rows, GNU nm rows and plain `address name` labels. |
+
+The linked address identifies the running copy of an instruction. Code
+placed in IWRAM or EWRAM uses its RAM address. The importer clears the Thumb
+state bit on ELF function bindings and preserves odd data addresses.
+Compressed debug sections retain the ELF names and return a warning. A name
+with multiple addresses cannot be a breakpoint. Source breakpoints bind to
+all known starts for the requested line or the next executable line.
+
+The shared profiler reports elapsed ARM cycles from dispatch to retirement.
+Its GBA wait-cost view reports extra demand-bus cycles by IWRAM, EWRAM and ROM
+and counts buffered fetches. The dispatch interval can include pipeline
+refills. DMA and background prefetch fills are separate from ARM demand.
+The debugger console can evaluate stopped-cut expressions such as
+`eval peek16le(arm, r0 + 4)`. Native hosts can configure byte-write console
+capture with `GbaSession::set_guest_console`.

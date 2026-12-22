@@ -1274,18 +1274,89 @@ impl Machine {
         &mut self,
         edge: u64,
         out: &mut dyn FrameSink,
+        trace: Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        self.step_with_freezes(edge, out, trace, &[]);
+    }
+
+    pub(super) fn debug_ram_region(&self, address: u32) -> Option<super::GbaRegion> {
+        match Region::at(address, self.board.wram) {
+            Region::Ewram => Some(super::GbaRegion::Ewram),
+            Region::Iwram => Some(super::GbaRegion::Iwram),
+            _ => None,
+        }
+    }
+
+    pub(super) fn step_with_freezes(
+        &mut self,
+        edge: u64,
+        out: &mut dyn FrameSink,
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
+        freezes: &[super::GbaRamFreeze<'_>],
     ) {
         let (mut serial, cart_irq) = self.begin_edge(edge, out, true);
         let shift = self.stage_sio_clock(edge);
         let wire = self.devices.sio.resolve_detached(shift);
         serial.serial_irq |= wire.serial_irq;
         serial.gpio_si_wake |= wire.gpio_si_wake;
+        if !freezes.is_empty()
+            && edge == self.firmware.power.next(self.board.tick)
+            && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(self.board.tick))
+        {
+            self.apply_debug_freezes(edge, freezes, &mut trace);
+        }
         let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace);
         self.devices.sio.take_multi_start();
         let wire = self.devices.sio.resolve_detached(false);
         self.post_sio(edge, wire, phase.oscillator);
         self.finish_edge(&phase, &mut trace);
+    }
+
+    fn apply_debug_freezes(
+        &mut self,
+        edge: u64,
+        freezes: &[super::GbaRamFreeze<'_>],
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        for freeze in freezes {
+            let (ram, base, len) = match freeze.region {
+                super::GbaRegion::Ewram => (&mut self.ewram, 0x0200_0000, 0x40000),
+                super::GbaRegion::Iwram => (&mut self.iwram, 0x0300_0000, 0x8000),
+                _ => continue,
+            };
+            if freeze
+                .offset
+                .checked_add(freeze.bytes.len())
+                .is_none_or(|end| end > len)
+            {
+                continue;
+            }
+            for (offset, &value) in (freeze.offset..).zip(freeze.bytes) {
+                if ram_access(ram, offset, Size::Byte, None) == u32::from(value) {
+                    continue;
+                }
+                ram_access(ram, offset, Size::Byte, Some(u32::from(value)));
+                let address = base + u32::try_from(offset).unwrap_or_default();
+                emit(trace, || {
+                    GbaEvent::Beat(GbaBeat {
+                        at: GbaCut::new(edge),
+                        grant: GbaCut::new(edge),
+                        seat: SeatId(0),
+                        writer: GbaWriter::Debugger,
+                        sequence: 0,
+                        address,
+                        ram: Some(freeze.region),
+                        size: Size::Byte,
+                        lanes: 1 << (address & 3),
+                        kind: CycleKind::Write,
+                        requested_sequential: false,
+                        effective_sequential: false,
+                        wait: GbaWait::Internal,
+                        data: u32::from(value),
+                    })
+                });
+            }
+        }
     }
 
     pub(super) fn begin_edge(
@@ -1798,6 +1869,7 @@ impl Machine {
                     writer: GbaWriter::Prefetch,
                     sequence: addr >> 1,
                     address: raw_addr,
+                    ram: None,
                     size: Size::Word,
                     lanes: 3 << (raw_addr & 2),
                     kind: CycleKind::Fetch,
@@ -1857,6 +1929,11 @@ impl Machine {
             writer: tx.writer(),
             sequence: tx.req.seq,
             address,
+            ram: match tx.region() {
+                Region::Ewram => Some(super::GbaRegion::Ewram),
+                Region::Iwram => Some(super::GbaRegion::Iwram),
+                _ => None,
+            },
             size,
             lanes: ((1 << size as u8) - 1) << (address & 3),
             kind: tx.req.kind,
@@ -1903,7 +1980,13 @@ impl Machine {
                 GbaEvent::BeforeBeat(self.beat(tx, at, driven & mask(tx.beat_size())))
             });
         }
+        let hit = tx.prefetch && tx.buffered;
         let data = self.effect(at, &mut tx);
+        if hit {
+            emit(trace, || GbaEvent::PrefetchHit {
+                at: GbaCut::new(self.firmware.power.edge(at)),
+            });
+        }
         if physical {
             emit(trace, || {
                 GbaEvent::Beat(self.beat(
@@ -2149,6 +2232,11 @@ fn trace_cheat(
             writer: GbaWriter::Cheat,
             sequence: 0,
             address,
+            ram: match address >> 24 {
+                2 => Some(super::GbaRegion::Ewram),
+                3 => Some(super::GbaRegion::Iwram),
+                _ => None,
+            },
             size,
             lanes: ((1 << u32::from(size as u8)) - 1) << (address & 3),
             kind: CycleKind::Write,

@@ -63,8 +63,8 @@ use crate::{
 pub use board::{GbaCartConfig, GbaConfig, GbaConfigError};
 pub use cheats::{GBA_MAX_CHEATS, GbaCheatError};
 pub use debug::{
-    GbaBeat, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaIoView, GbaProbeSink, GbaRegion,
-    GbaStop, GbaWait, GbaWriter, MutationError, PeekError,
+    GbaBeat, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaIoView, GbaProbeSink,
+    GbaRamFreeze, GbaRegion, GbaStop, GbaWait, GbaWriter, MutationError, PeekError,
 };
 pub use state::{
     GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_ereader_layout,
@@ -393,7 +393,7 @@ impl System<Gba> {
         self.check_target(target)?;
         if target != self.gba_cut() {
             self.machine.sys.mutation_admitted = false;
-            self.replay_prefix(target, out, None);
+            self.replay_prefix(target, out, None, &[]);
         }
         Ok(target)
     }
@@ -409,7 +409,14 @@ impl System<Gba> {
         workspace: &mut GbaRunWorkspace<'_>,
         probes: &mut dyn GbaProbeSink,
     ) -> Result<GbaStop, RunError> {
-        self.run_gba_observed(target, None, &mut workspace.state, workspace.output, probes)
+        self.run_gba_observed(
+            target,
+            None,
+            &mut workspace.state,
+            workspace.output,
+            probes,
+            &[],
+        )
     }
 
     /// Run to the retained field boundary, a caller limit, or an observed stop.
@@ -424,7 +431,23 @@ impl System<Gba> {
         output: &mut dyn FrameSink,
         probes: &mut dyn GbaProbeSink,
     ) -> Result<GbaStop, RunError> {
-        self.run_gba_observed(limit, Some(field), state, output, probes)
+        self.run_gba_observed(limit, Some(field), state, output, probes, &[])
+    }
+
+    /// Run an Exact field with host-only WRAM freezes applied at field edges.
+    ///
+    /// # Errors
+    /// Invalid cuts and incompatible recovery slots leave the machine intact.
+    pub fn run_gba_field_with_freezes(
+        &mut self,
+        field: GbaField,
+        limit: GbaCut,
+        state: &mut GbaRunState,
+        output: &mut dyn FrameSink,
+        probes: &mut dyn GbaProbeSink,
+        freezes: &[GbaRamFreeze<'_>],
+    ) -> Result<GbaStop, RunError> {
+        self.run_gba_observed(limit, Some(field), state, output, probes, freezes)
     }
 
     fn run_gba_observed(
@@ -434,6 +457,7 @@ impl System<Gba> {
         state: &mut GbaRunState,
         output: &mut dyn FrameSink,
         probes: &mut dyn GbaProbeSink,
+        freezes: &[GbaRamFreeze<'_>],
     ) -> Result<GbaStop, RunError> {
         self.check_target(target)?;
         if target == self.gba_cut() {
@@ -496,7 +520,9 @@ impl System<Gba> {
                 }
                 state.reasons.push(event);
             };
-            self.machine.sys.step(edge, &mut (), Some(&mut discover));
+            self.machine
+                .sys
+                .step_with_freezes(edge, &mut (), Some(&mut discover), freezes);
             if field_boundary {
                 break;
             }
@@ -510,7 +536,7 @@ impl System<Gba> {
                 probes.committed(event);
             }
         };
-        self.replay_prefix(accepted, output, Some(&mut publish));
+        self.replay_prefix(accepted, output, Some(&mut publish), freezes);
         self.machine.sys.mutation_admitted = !state.reasons.is_empty();
         state.reasons.sort_by_key(|event| event.rank());
         resumed.retain(|event| event.at() == accepted);
@@ -552,6 +578,7 @@ impl System<Gba> {
         target: GbaCut,
         out: &mut dyn FrameSink,
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
+        freezes: &[GbaRamFreeze<'_>],
     ) {
         loop {
             let at = self.machine.sys.next();
@@ -559,7 +586,9 @@ impl System<Gba> {
                 break;
             }
             if let Some(trace) = &mut trace {
-                self.machine.sys.step(at, out, Some(&mut **trace));
+                self.machine
+                    .sys
+                    .step_with_freezes(at, out, Some(&mut **trace), freezes);
             } else {
                 self.machine.sys.step(at, out, None);
             }

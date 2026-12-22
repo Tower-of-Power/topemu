@@ -36,3 +36,12 @@ pub struct GbaSwiLog {
     pub calls: Vec<GbaSwiCall>,
     pub dropped: u64,
 }
+
+/// Extra ARM bus cycles and buffered demand fetches, charged to one function.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GbaWaitCost {
+    pub iwram_cycles: u64,
+    pub ewram_cycles: u64,
+    pub rom_cycles: u64,
+    pub prefetch_hits: u64,
+}

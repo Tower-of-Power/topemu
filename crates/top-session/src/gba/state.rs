@@ -171,8 +171,9 @@ impl GbaSession {
         self.predicted.layout = None;
         self.stats = GbaFieldEvidence::default();
         self.debug_state = None;
+        let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {
-            debugger.clear_history();
+            debugger.clear_history(cut);
         }
     }
 
