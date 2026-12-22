@@ -10,7 +10,7 @@ use top_i18n::t;
 
 use super::super::{guest_faults::notice_row, lynx_events};
 
-pub(in crate::debugger::tools) struct Row {
+pub(in crate::debugger) struct Row {
     finding: GuestDiagnostic,
     source: Option<lynx_events::SelectedSource>,
 }
