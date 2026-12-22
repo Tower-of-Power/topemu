@@ -10,7 +10,7 @@ use std::{
 
 use top_content::{
     Family, FamilyChoice, HEAD, Source,
-    a5200::{Cartridge, CartridgeError, Introspect, Provenance, ResolveError, Scheme, resolve},
+    a5200::{Cartridge, Introspect, Provenance, ResolveError, Scheme, resolve},
     read_prefix,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -69,7 +69,7 @@ fn headered_images_resolve_alike_bare_and_archived() {
 }
 
 #[test]
-fn above_the_scan_prefix_the_whole_image_is_read_and_refused_by_type() {
+fn above_the_scan_prefix_the_whole_image_is_read_and_mounted() {
     for scheme in [Scheme::BountyBob, Scheme::SuperCart512] {
         let image = car(scheme);
         assert!(image.len() > HEAD);
@@ -78,10 +78,8 @@ fn above_the_scan_prefix_the_whole_image_is_read_and_refused_by_type() {
         for bytes in open(&image) {
             let found = resolve(&bytes, None).unwrap();
             assert_eq!(found.scheme, scheme);
-            assert_eq!(
-                Cartridge::new(found.scheme, found.payload.into()).unwrap_err(),
-                CartridgeError::UnsupportedScheme(scheme)
-            );
+            let cart = Cartridge::new(found.scheme, found.payload.into()).unwrap();
+            assert_eq!(cart.scheme(), scheme);
         }
     }
 }
