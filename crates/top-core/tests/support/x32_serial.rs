@@ -4774,7 +4774,7 @@ fn states_with_the_retired_firing_bits_load_and_other_bits_do_not() {
         } else {
             assert_eq!(
                 loaded.err(),
-                Some(file::Error::Scalar(StateError::InvalidScalar))
+                Some(top_state::file::Error::Scalar(StateError::InvalidScalar))
             );
         }
     }
