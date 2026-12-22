@@ -251,8 +251,8 @@ impl JagSession {
         self.push_event(HostEvent { at: None, kind })
             .map_err(|error| match error {
                 EventError::Unsupported => ControlError::Unsupported,
-                EventError::Full => ControlError::Refused,
-                _ => ControlError::Invalid,
+                EventError::Full | EventError::Refused => ControlError::Refused,
+                EventError::Past => ControlError::Invalid,
             })
     }
 

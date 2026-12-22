@@ -457,6 +457,7 @@ impl Butch {
 mod tests {
     use super::*;
 
+    // FIFO depth follows the single-source MiSTer baseline in Butch note 5.
     #[test]
     fn fifo_alias_wrap_and_partial_access() {
         let mut chip = Butch::default();
