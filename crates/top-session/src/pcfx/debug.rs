@@ -71,6 +71,7 @@ pub(super) struct PcfxDebug {
     freezes: Vec<FreezeEntry>,
     journal: MutationLog,
     epoch: u64,
+    events_epoch: u64,
 }
 
 impl PcfxDebug {
@@ -85,6 +86,7 @@ impl PcfxDebug {
             freezes: Vec::new(),
             journal: MutationLog::default(),
             epoch: 0,
+            events_epoch: 0,
         }
     }
 
@@ -168,6 +170,7 @@ impl PcfxSession {
             debug.exec.obs.reset_timeline();
             if let Some(capture) = debug.exec.obs.events.as_deref_mut() {
                 *capture = crate::debug::pcfx_events::Capture::new(cut.edge);
+                debug.events_epoch = debug.events_epoch.wrapping_add(1);
             }
             debug.pending_hits.clear();
             debug.search = None;
@@ -441,9 +444,10 @@ impl Probe for PcfxSession {
                 .obs
                 .events
                 .get_or_insert_with(|| Box::new(crate::debug::pcfx_events::Capture::new(cut.edge)));
-        } else if let Some(debug) = self.debug.as_deref_mut() {
-            debug.exec.obs.events = None;
-            debug.epoch = debug.epoch.wrapping_add(1);
+        } else if let Some(debug) = self.debug.as_deref_mut()
+            && debug.exec.obs.events.take().is_some()
+        {
+            debug.events_epoch = debug.events_epoch.wrapping_add(1);
         }
         Ok(())
     }
@@ -455,7 +459,7 @@ impl Probe for PcfxSession {
             && let Some(capture) = debug.exec.obs.events.as_deref_mut()
         {
             *capture = crate::debug::pcfx_events::Capture::new(cut.edge);
-            debug.epoch = debug.epoch.wrapping_add(1);
+            debug.events_epoch = debug.events_epoch.wrapping_add(1);
         }
         Ok(())
     }
@@ -468,7 +472,7 @@ impl Probe for PcfxSession {
             .obs
             .events
             .as_deref()
-            .map(|capture| capture.view(self.cut(), debug.epoch))
+            .map(|capture| capture.view(self.cut(), debug.events_epoch))
             .ok_or(DebugError::Unsupported)
     }
 
