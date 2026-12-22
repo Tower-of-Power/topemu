@@ -166,6 +166,9 @@ impl PceSession {
         self.digests = None;
         self.cadence = None;
         self.states.predicted_picture = None;
+        self.lcd_previous = None;
+        self.lcd_shown = None;
+        self.debugger.timeline_changed();
         self.movie = None;
         let cut = self.cut();
         self.field_ticks = self

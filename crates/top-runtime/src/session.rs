@@ -2094,6 +2094,20 @@ impl RuntimeSession for top_session::PceSession {
     fn performance_root(&self) -> crate::performance::Stage {
         crate::performance::Stage::PceBoard
     }
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        // HuCards are ROM: only work RAM codes apply.
+        let mut patches = patches;
+        let support = top_cheats::Support {
+            rom: false,
+            ram: true,
+        };
+        patches.retain_supported(support);
+        if top_session::PceSession::set_cheats(self, patches).is_ok() {
+            support
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
     fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
         top_session::PceSession::set_profiling(self, hooks);
     }

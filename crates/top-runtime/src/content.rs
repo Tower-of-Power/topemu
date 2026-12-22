@@ -17,7 +17,7 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 27] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 28] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -32,6 +32,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 27] = [
     ("nes", Family::Nes.label()),
     ("fds", Family::Fds.label()),
     ("snes", Family::Snes.label()),
+    ("pce", Family::PcEngine.label()),
     ("neogeo", Family::NeoGeo.label()),
     ("ngp", Family::NeoGeoPocket.label()),
     ("ngpc", Family::NeoGeoPocketColor.label()),
@@ -74,6 +75,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::Fds => "fds",
         Family::GameBoyAdvance => "gba",
         Family::Atari7800 => "a78",
+        Family::PcEngine => "pce",
     }
 }
 
@@ -113,6 +115,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
         Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
         Some("snes") => FamilyChoice::Explicit(Family::Snes),
+        Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
         Some("nes") => FamilyChoice::Explicit(Family::Nes),
         Some("fds") => FamilyChoice::Explicit(Family::Fds),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
@@ -448,13 +451,25 @@ pub struct PceLaunchOptions {
     /// A physical console strap, independent of the stored dump's bit order.
     /// Auto uses catalogue metadata and defaults to the Japanese PC Engine.
     pub region: Option<top_core::pce::PceRegion>,
+    /// Settings that change while the game runs, as it starts with them.
+    pub live: PceLiveOptions,
+}
+
+/// The session's presentation settings. Each also applies while the game runs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PceLiveOptions {
+    pub viewport: top_session::PceViewport,
+    pub run_ahead: Option<std::num::NonZeroU8>,
+    /// The GT and `TurboExpress` screen blur.
+    pub lcd: bool,
 }
 
 /// Normalized `HuCard` media and the physical profile selected for launch.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PreparedPce {
     card: top_content::pce::Prepared,
     profile: top_core::pce::PceProfile,
+    live: PceLiveOptions,
 }
 
 impl PreparedPce {
@@ -486,7 +501,11 @@ impl PreparedPce {
             mapper: card.mapper(),
             ..PceProfile::default()
         };
-        Ok(Self { card, profile })
+        Ok(Self {
+            card,
+            profile,
+            live: options.live,
+        })
     }
 
     /// Load a loose `.pce` file using the shared `HuCard` recognizer.
@@ -529,7 +548,11 @@ impl PreparedPce {
         &self,
         instance: std::num::NonZeroU64,
     ) -> Result<top_session::PceSession, top_core::pce::PceError> {
-        top_session::PceSession::boot(self.profile, &self.card.rom, instance)
+        let mut session = top_session::PceSession::boot(self.profile, &self.card.rom, instance)?;
+        session.set_viewport(self.live.viewport);
+        session.set_run_ahead(self.live.run_ahead);
+        session.set_lcd(self.live.lcd);
+        Ok(session)
     }
 }
 
@@ -550,6 +573,7 @@ mod pce_tests {
                 mapper: PceMapperChoice::Populous,
             },
             region: Some(top_core::pce::PceRegion::UnitedStates),
+            ..PceLaunchOptions::default()
         };
         let prepared = PreparedPce::from_bytes(&rom, options, &[]).unwrap();
         assert_eq!(prepared.card().rom[0], 0x08);

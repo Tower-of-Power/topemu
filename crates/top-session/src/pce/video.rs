@@ -170,6 +170,7 @@ impl FrameSink for Capture {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Picture {
     pixels: Vec<u8>,
     info: FieldInfo,
@@ -226,6 +227,21 @@ impl Picture {
                 aperture: f.aperture,
             },
         }
+    }
+
+    /// This picture as the slow LCD of the GT and `TurboExpress` shows it:
+    /// three parts of it over one part of the field before. A picture that does
+    /// not follow `previous` is shown as it is. The blend is a product choice,
+    /// not a panel measurement.
+    pub fn ghosted(&self, previous: &Self) -> Self {
+        let mut shown = self.clone();
+        if self.lines == previous.lines && previous.info.index + 1 == self.info.index {
+            for (new, old) in shown.pixels.iter_mut().zip(&previous.pixels) {
+                let blend = (u16::from(*new) * 3 + u16::from(*old)) / 4;
+                *new = u8::try_from(blend).expect("a weighted mean of two bytes");
+            }
+        }
+        shown
     }
 
     pub fn frame(&self, viewport: PceViewport) -> FrameRef<'_> {
