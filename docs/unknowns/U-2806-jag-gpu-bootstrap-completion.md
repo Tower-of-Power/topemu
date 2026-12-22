@@ -14,7 +14,7 @@ software observe the difference during an ordinary start?
 
 The [Jaguar Technical Reference Manual, revision 8](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf)
 p. 133 describes a lock set by reset, with GO executing from a fixed ROM address, and says the
-mechanism is not documented further. Virtual Jaguar and MAME model no lock and run the
+mechanism is not documented further. Virtual Jaguar and MAME model no lock when they run the
 unmodified console ROM (consensus).
 
 ## Current implementation choice

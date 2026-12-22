@@ -118,8 +118,9 @@
 //!    at G_PC, which resets to `$F03000`; there is no forced start
 //!    address and no completion event. A cold start, a soft reset and a CD
 //!    boot use this same state. No lock flag exists in the machine or in
-//!    savestates. Consensus (Virtual Jaguar and MAME run the unmodified
-//!    console ROM this way). \[4\] \[6\] \[10\]
+//!    savestates. Consensus (Virtual Jaguar, MAME) for the stopped GPU and the
+//!    absence of a lock, single-source (Virtual Jaguar) for the G_PC reset
+//!    value; MAME never assigns one at reset. \[4\] \[6\] \[10\]
 //!
 //!    The manual describes a stricter machine: a LOCK bit set by reset
 //!    leaves the GPU invisible to the 68000 except for GO, which executes
@@ -253,8 +254,9 @@
 //!
 //! \[10\] GPU reset and host access. [Virtual Jaguar][vj], same pin as \[4\]:
 //! `src/tom/gpu.c:1274–1300,1451–1560,1822–1900`. [MAME][mamecpu], same
-//! commit as \[6\]: `src/devices/cpu/jaguar/jaguar.cpp:528–533,1518–1545`
-//! and `src/mame/atari/jaguar.cpp:415–462,1074–1086`.
+//! commit as \[6\]: `src/devices/cpu/jaguar/jaguar.cpp:1518–1545` (GO)
+//! and `src/mame/atari/jaguar.cpp:415–462,1074–1086` (GPU halted at reset,
+//! ungated host map).
 //!
 //! [#541]: https://github.com/Tower-of-Power/topemu/issues/541
 //! [#571]: https://github.com/Tower-of-Power/topemu/issues/571
