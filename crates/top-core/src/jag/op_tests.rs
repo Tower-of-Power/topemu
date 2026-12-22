@@ -781,3 +781,72 @@ fn y_and_height_bound_writeback_to_one_row_per_pass() {
         &bitmap(DATA + 24, STOP, 1, 0).to_be_bytes()
     );
 }
+
+#[derive(Default)]
+struct OpEvents(Vec<DebugEvent>);
+
+impl crate::jag::debug::Debugger for OpEvents {
+    fn check(&mut self, _: u64, _: &[DebugEvent]) -> Option<u64> {
+        None
+    }
+
+    fn retain(&mut self, _: u64, events: &[DebugEvent]) {
+        self.0.extend_from_slice(events);
+    }
+}
+
+#[test]
+fn op_observation_reports_the_list_and_keeps_the_play_state() {
+    let mut observed = timed_bitmap();
+    let mut reference = timed_bitmap();
+    let end = 720 * observed.jag_timebase().system_period().get();
+    let mut capture = OpEvents::default();
+    let mut recovery = observed.slot();
+    let cut = observed
+        .jag_run_debug_until_av(
+            Time::jag(end),
+            &mut recovery,
+            &mut capture,
+            &mut (),
+            &mut (),
+        )
+        .unwrap();
+    run(&mut reference, &mut Play, end);
+    assert_eq!(cut.edge, end);
+    assert_eq!(position(&observed), position(&reference));
+
+    let pass: Vec<_> = capture
+        .0
+        .iter()
+        .skip_while(|event| !matches!(event, DebugEvent::OpPass { .. }))
+        .take_while(|event| !matches!(event, DebugEvent::OpPassEnd { .. }))
+        .collect();
+    assert!(matches!(pass[0], DebugEvent::OpPass { olp: LIST, .. }));
+    assert!(pass.iter().any(|event| matches!(
+        event,
+        DebugEvent::OpPhrase {
+            address: LIST,
+            next: None,
+            ..
+        }
+    )));
+    // The writeback finishes the bitmap and continues at the stop object.
+    assert!(pass.iter().any(|event| matches!(
+        event,
+        DebugEvent::OpPhrase {
+            next: Some(STOP),
+            ..
+        }
+    )));
+    assert_eq!(
+        pass.iter()
+            .filter(|event| matches!(event, DebugEvent::OpWrite { .. }))
+            .count(),
+        128
+    );
+    assert!(
+        capture
+            .0
+            .contains(&DebugEvent::OpPassEnd { cut_off: false })
+    );
+}
