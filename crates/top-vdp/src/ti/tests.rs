@@ -889,14 +889,14 @@ fn request_of_the_other_kind_replaces_the_waiting_one_provisional_u0525() {
     assert_eq!(port(&mut vdp, 675, PortAccess::ReadData), Some(0xaa));
     advance(&mut vdp, 1110);
     assert_eq!((vdp.state.buffer, vdp.vram()[0]), (0x10, 0x10));
-    assert_eq!((vdp.state.address, vdp.state.transfer), (2, None));
+    assert_eq!((vdp.state.address, vdp.state.transfer), (1, None));
 
     let mut vdp = active_chip(0, 0);
     port(&mut vdp, 180, PortAccess::ReadData);
     port(&mut vdp, 675, PortAccess::WriteData(0xbb));
     advance(&mut vdp, 1110);
     assert_eq!((vdp.state.buffer, vdp.vram()[0]), (0xbb, 0xbb));
-    assert_eq!((vdp.state.address, vdp.state.transfer), (2, None));
+    assert_eq!((vdp.state.address, vdp.state.transfer), (1, None));
 
     // At tick 1080 a new read request could not use the slot at 1110.
     let mut vdp = active_chip(0, 0);

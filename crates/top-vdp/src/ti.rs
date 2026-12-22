@@ -78,6 +78,8 @@
 //!
 //! The Refresh grid applies while R1.D6 is clear and on lines without display fetches. The fetch line advances at dot 299, before the end of the raster line: dots 299…341 of line L already belong to the fetches of line L + 1. Display fetches run for fetch lines 0…191 and for the last line of the field, which prepares line 0. The fast interval therefore ends about 69 lines (4.4 ms) after the frame flag on a 262-line field, in agreement with TI's 4.3 ms. \[10] (`single-source`), \[1] §2.1.5 (`official` for 4.3 ms). In \[10] the text and refresh grids are sparser during horizontal blanking. The denser positions of \[7] are used because the gap of 22 dots in the sparser text grid contradicts both TI's bound of three memory cycles and the error-free 12-T-state spacing measured in \[9].
 //!
+//! The Multicolour grid keeps TI's bound of four memory cycles only between dots 5 and 261. The gap of 30 dots in horizontal blanking agrees with \[9], where Multicolour needs the same spacing as Graphics.
+//!
 //! For unsupported mixed modes the grid follows Text if R1.D4 is set, otherwise Multicolour if R1.D3 is set. This is a project convention ([U-0526]).
 //!
 //! ### CPU requests and overspeed accesses
@@ -90,7 +92,7 @@
 //! * A write that finds a write waiting replaces its data. The waiting write keeps its address and slot, and the address advances once more: one byte holds the next value, the following address is left unwritten and all later bytes are in place. The same happens if the waiting write was served less than 18 q before the access. \[11] (`hw-measured` on a TMS9928A).
 //! * A write 18 q or more but less than 26 q after the previous write was served also stores its data at that previous address. It is then done normally at its own address. \[11] (`hw-measured` pattern, fitted width).
 //! * A read that finds a read waiting returns the current buffer. If the slot of the waiting read starts 2 q or more after the access, the new request is lost: the waiting read is served as it was and the address does not advance again. If it starts less than 2 q after the access, the waiting read is done one address further and the address advances once more. If the previous read was served less than 9 q before the access, the CPU still gets the buffer from before that service, and the rest is as in the 2 q case. From 9 q on the read is normal. \[11] (`hw-measured` patterns on a TMS9918A, fitted widths).
-//! * A read that finds a write waiting, or a write that finds a read waiting, replaces the kind and data of the waiting request, which keeps its address and slot. A read-address setup replaces the waiting request, including its address, and keeps its slot. No measurement covers these cases (`single-source` for the kind, project convention for the address, [U-0525]).
+//! * A read that finds a write waiting, or a write that finds a read waiting, replaces the kind and data of the waiting request, which keeps its address and slot. The address does not advance again. A read-address setup replaces the waiting request, including its address, and keeps its slot. No measurement covers these cases (`single-source` for the kind, project convention for the address, [U-0525]).
 //! * Control writes change the address at once and do not change the address of a waiting request (project convention, [U-0525]). The grid and the DRAM organization bit are sampled when the slot starts.
 //!
 //! Software that respects the TI budgets sees none of the overspeed cases.
@@ -580,17 +582,18 @@ impl TiVdp {
         if let Some(mut pending) = self.state.transfer {
             if pending.write.is_some() {
                 pending.write = None;
-            } else {
-                // Less than half a dot away, only the next dot can be the slot.
-                let (next, line, dot) = self.next_dot();
-                let imminent = next >= pending.ready
-                    && self.config.cmp_quarters(next - tick, 2).is_lt()
-                    && self.is_cpu_slot(line, dot);
-                if !imminent {
-                    return Ok(value); // This request is lost.
-                }
-                pending.address = next_address(pending.address);
+                self.state.transfer = Some(pending);
+                return Ok(value);
             }
+            // Less than half a dot away, only the next dot can be the slot.
+            let (next, line, dot) = self.next_dot();
+            let imminent = next >= pending.ready
+                && self.config.cmp_quarters(next - tick, 2).is_lt()
+                && self.is_cpu_slot(line, dot);
+            if !imminent {
+                return Ok(value); // This request is lost.
+            }
+            pending.address = next_address(pending.address);
             self.state.transfer = Some(pending);
             self.state.address = next_address(self.state.address);
             return Ok(value);
@@ -611,8 +614,10 @@ impl TiVdp {
 
     fn write_data(&mut self, tick: u64, value: u8) -> Result<(), Error> {
         if let Some(pending) = &mut self.state.transfer {
-            pending.write = Some(value);
-            self.state.address = next_address(self.state.address);
+            // Only a second write advances the address once more.
+            if pending.write.replace(value).is_some() {
+                self.state.address = next_address(self.state.address);
+            }
         } else {
             // The previous write still drives its address for a short time.
             let overlap = self.state.last_service.filter(|last| {
