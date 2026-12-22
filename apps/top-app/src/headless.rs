@@ -585,11 +585,11 @@ impl<B: GfxBackend> Runner<'_, B> {
             self.field_step_only = true;
             return Ok(());
         }
-        if resolution.family == top_content::Family::PcEngine {
+        if resolution.family.is_pc_engine() {
             let config = config.unwrap_or(&defaults);
             let prepared = top_runtime::PreparedPce::from_bytes(
                 &rom,
-                crate::launch::pce::launch_options(config, &key, &source),
+                crate::launch::pce::launch_options(config, &key, &source, resolution.family),
                 &[],
             )
             .map_err(|error| io::Error::other(error.to_string()))?;

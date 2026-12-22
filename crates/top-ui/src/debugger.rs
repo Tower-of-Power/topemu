@@ -202,6 +202,7 @@ pub struct Debugger {
     /// The pending command came from the entry field, which clears if it is admitted.
     entered: bool,
     rule_focus: ListFocus<RuleId>,
+    pce_listing_address: String,
     listing_focus: ListFocus<u32>,
     listing_at: Option<(SourceId, u32)>,
     log: VecDeque<String>,
@@ -1069,6 +1070,10 @@ impl Debugger {
             }
             if let Some(beam) = beam {
                 cmd = cmd.take().or(self.beam_controls(ui, stopped, beam));
+            } else if cpus[self.cpu].name == top_host_api::PCE_CPU_NAME
+                && ui.add_enabled(stopped, Button::new("Step line")).clicked()
+            {
+                cmd = Some(Command::Step(StepUnit::Line));
             }
             ui.separator();
             ui.scope(|ui| {
@@ -1410,6 +1415,28 @@ impl Debugger {
             });
     }
 
+    fn pce_listing_controls(&mut self, ui: &mut Ui, source: SourceId) {
+        ui.horizontal(|ui| {
+            let input = ui.add(
+                TextEdit::singleline(&mut self.pce_listing_address)
+                    .hint_text("Logical or bank:offset")
+                    .desired_width(140.),
+            );
+            let enter = input.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            if ui.button("Go to listing").clicked() || enter {
+                if let Some(address) = pce_listing_address(&self.pce_listing_address) {
+                    let pc = address.pc();
+                    self.listing_at = Some((source, pc));
+                    self.listing_focus.request(pc);
+                    self.error = None;
+                } else {
+                    self.error =
+                        Some("Enter a logical address or bank:offset in hexadecimal.".into());
+                }
+            }
+        });
+    }
+
     fn listing(
         &mut self,
         ui: &mut Ui,
@@ -1419,6 +1446,10 @@ impl Debugger {
         rules: &[(RuleId, Rule)],
     ) -> Option<Command> {
         heading(ui, "Listing");
+        let pce = cpu.name == top_host_api::PCE_CPU_NAME;
+        if pce {
+            self.pce_listing_controls(ui, cpu.source);
+        }
         let mut start = current.map(|l| l.pc);
         if let Some((source, pc)) = self.listing_at
             && source == cpu.source
@@ -1441,12 +1472,12 @@ impl Debugger {
             return None;
         }
         let keys: Vec<_> = rows.iter().map(|r| r.pc).collect();
-        if probe.call_history(cpu.source).is_some() {
+        if pce || probe.call_history(cpu.source).is_some() {
             self.listing_focus.keep_or_first(&keys);
             if let Some(pc) = self.listing_focus.row() {
+                let address = listing_address(cpu, *pc);
                 ui.weak(format!(
-                    "Cursor ${pc:0w$X} · Right-click or use ↑ ↓ to move",
-                    w = cpu.address_digits
+                    "Cursor ${address} · Right-click or use ↑ ↓ to move"
                 ));
             }
         }
@@ -1457,7 +1488,6 @@ impl Debugger {
             .map(|l| offset_label(l).chars().count())
             .max();
         let widths = [
-            cpu.address_digits,
             labels.unwrap_or(0).min(24),
             column(|r| hex(&r.bytes)).unwrap_or(0),
         ];
@@ -1478,7 +1508,8 @@ impl Debugger {
                 r.source == cpu.source && r.selector == RuleSelector::Instruction { pc: row.pc }
             });
             let next = current.is_some_and(|l| l.pc == row.pc);
-            let (job, name) = listing_row(ui, row, widths, next, rule.is_some());
+            let address = listing_address(cpu, row.pc);
+            let (job, name) = listing_row(ui, row, widths, address, next, rule.is_some());
             let button = ui.add(
                 Button::selectable(rule.is_some(), job)
                     .truncate()
@@ -1741,10 +1772,32 @@ fn timestamp(probe: &dyn Probe, t: Time) -> String {
 }
 
 /// The painted row, and its name: the row without its marks, which are states.
+fn pce_listing_address(text: &str) -> Option<top_host_api::PceCodeAddress> {
+    use top_host_api::PceCodeAddress;
+    if text.contains(':') {
+        top_host_api::parse_pce_bank_address(text).map(PceCodeAddress::Physical)
+    } else {
+        u16::try_from(parse_address(text)?)
+            .ok()
+            .map(PceCodeAddress::Logical)
+    }
+}
+
+fn listing_address(cpu: &DebugCpu, pc: u32) -> String {
+    if cpu.name == top_host_api::PCE_CPU_NAME
+        && let Some(top_host_api::PceCodeAddress::Physical(address)) =
+            top_host_api::PceCodeAddress::from_pc(pc)
+    {
+        return address.to_string();
+    }
+    format!("{pc:0w$X}", w = cpu.address_digits)
+}
+
 fn listing_row(
     ui: &Ui,
     row: &ListingLine,
-    [digits, labels, bytes]: [usize; 3],
+    [labels, bytes]: [usize; 2],
+    mut name: String,
     next: bool,
     armed: bool,
 ) -> (LayoutJob, String) {
@@ -1755,7 +1808,6 @@ fn listing_row(
     let stop = ui.visuals().error_fg_color;
     append(&mut job, &font, stop, if armed { "*" } else { " " });
     append(&mut job, &font, warn, if next { "> " } else { "  " });
-    let mut name = format!("{:0digits$X}", row.pc);
     append(&mut job, &font, if next { strong } else { weak }, &name);
     let label = row.label.as_ref().map_or_else(String::new, offset_label);
     let code = hex(&row.bytes);
