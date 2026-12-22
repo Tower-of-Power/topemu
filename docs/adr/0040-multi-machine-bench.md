@@ -1,18 +1,21 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0040 — Multi-machine bench
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-22
-- Deciders: owner, delegated to the architecture guardian
+- Deciders: owner, delegated to the architecture guardian, who approved the
+  design with amendments on 2026-12-22 (§6)
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0003](0003-state-model.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
   [ADR-0010](0010-island-threads.md), [ADR-0013](0013-debugger-stop-and-replay.md),
   [ADR-0014](0014-frontend-toolkit.md), [ADR-0031](0031-wide-timebase-and-video-spans.md),
   the owner's direction of 2026-12-22 (physical units, static composition
   inside one machine, dynamic composition at the multi-machine bench)
-- Related: ADR-0041 (pluggable connections inside one Mega Drive tower,
-  proposed in parallel). Its rule D6 is the boundary with this document: a
-  bench cable ends on a port connector and never reaches inside a machine.
+- Related: [ADR-0041](0041-pluggable-connections-mega-drive.md) (pluggable
+  connections inside one Mega Drive tower, Accepted). Its rule D6 is the
+  boundary with this document: a bench cable ends on an external connector
+  of a unit and never reaches inside a machine
+  (`docs/adr/0041-pluggable-connections-mega-drive.md:509-522`).
 
 Every statement about today's code was read at commit `67ef0d9d3` and carries
 a `file:line`. Statements that could not be checked are marked **UNVERIFIED**
@@ -206,8 +209,13 @@ pub trait Seat {
     fn turn(&mut self, bound: TurnBound, out: &mut dyn SeatSink) -> TurnOutcome;
     fn checkpoint(&mut self) -> Result<SeatImage, StateError>;
     fn restore(&mut self, image: &SeatImage) -> Result<(), StateError>;
-    fn ports(&mut self) -> &mut [Box<dyn LinkEnd>]; // empty until §2.7
+    /// Link ends, keyed by a connector name that is opaque to the bench.
+    /// Empty until §2.7.
+    fn link_ends(&mut self) -> &mut [(ConnectorName, Box<dyn LinkEnd>)];
 }
+
+/// Chosen by the family; the bench only compares and stores it.
+pub struct ConnectorName(pub [u8; 8]);
 
 pub enum TurnBound { Field, Until(Time) }
 pub enum TurnOutcome {
@@ -271,10 +279,17 @@ This replaces the gated providers of the compare view for a locked bench.
 
 ### 2.7 Cables
 
-A cable joins **connectors**. A connector is a typed port of one machine,
-declared by the family and exposed by the seat as a `LinkEnd`. Inside the
-machine it is the same connector ADR-0041 describes; the bench sees only its
-pins or bytes.
+A cable joins **connectors**. A connector is an external connector of a
+unit of one machine, declared by the family and exposed by the seat as a
+`LinkEnd`. It need not be on the console: ADR-0041 D6 counts any connector
+a plugged unit exposes to the outside, such as the telephone jack on the
+XBAND cartridge, and names it by
+`ConnectorPath { unit: Console | Slot(SlotPath) | Expansion, connector }`
+(`docs/adr/0041-pluggable-connections-mega-drive.md:509-522`). The seat
+lists its link ends under a `ConnectorName` that the family derives from
+that path and that the bench treats as opaque: it compares it, stores it in
+the bench identity and the bench file, and never interprets it. The bench
+sees only the connector's pins or bytes.
 
 - C1. **Receive is a host event.** A value arriving on a connector enters
   the machine as a timestamped host event on that connector, through the one
@@ -320,7 +335,16 @@ pins or bytes.
   seat with several screens, until one of two things is decided with
   evidence: a re-specified cable with one tick of latency, or a joint-edge
   mode in which the bench steps a component edge by edge. Neither is
-  designed here.
+  designed here. Whether one tick of latency is defensible against hardware
+  evidence is recorded as
+  [U-3400](../unknowns/U-3400-gba-link-wire-latency.md).
+- C9. **An end outside the bench.** A cable end may be something that is not
+  a seat: a modem line to a host service or to the network, a host-side
+  device. Everything that arrives from outside the bench is a bench event,
+  recorded in the bench log with its bench instant. A replay feeds the log
+  and never the outside. A bench that has such an end and no record of it
+  is declared not replayable, and says so. Nothing more is designed here;
+  the rule gives the XBAND and later modem work a place to land.
 
 Proof obligation for each migrated family: a differential test that runs the
 bench schedule against the reference schedule and against the fused
@@ -339,7 +363,7 @@ Bench-facing connectors, as today's code describes them:
 | Game Boy Advance | Link socket | `SC`, `SD`, `SI`, `SO` | `crates/top-core/src/gba/link.rs:4-6` |
 | Lynx | ComLynx | One open-collector wire | `crates/top-core/src/lynx/link.rs:2-5` |
 | Neo Geo Pocket | Link socket | Not modelled; only a link-sense bit exists | `crates/top-core/src/ngp/mod.rs:78` |
-| Mega Drive | Controller ports and EXT | See ADR-0041; no cable between two towers is designed here | n/a |
+| Mega Drive | Console ports 1, 2 and EXT, and any connector a plugged unit exposes (the XBAND telephone jack, not modelled today) | No cable between two towers is designed here | `docs/adr/0041-pluggable-connections-mega-drive.md:509-522` |
 
 ### 2.8 Fate of today's compositions
 
@@ -383,6 +407,13 @@ composition is written for a link partner stands.
 - Rewind is a bench operation: the ring holds bench cuts, each a tuple of
   per-seat captures (`crates/top-session/src/rewind.rs:20`). There is no
   per-seat rewind inside a locked bench.
+- Integrity. The first version refuses every claim of the integrity mode
+  (`Hardcore`, `Ranked`, `Verify`; ADR-0005 §10,
+  `docs/adr/0005-presentation-enhancement-integrity.md:813-849`) and
+  RetroAchievements Hardcore (ADR-0022 §5,
+  `docs/adr/0022-retroachievements.md:135-137`) on a locked bench of more
+  than one seat. The refusal is explicit, never silent. A bench of one seat
+  is today's session and keeps them.
 - The debugger attaches to one seat through that seat's `probe()`
   (`crates/top-host-api/src/lib.rs:131`). A linked console thereby gains a
   debugger, which the fused sessions cannot offer.
@@ -463,9 +494,11 @@ one percent of a field. The real cost is the seats.
   that is about 0.63 host seconds per emulated second. Two such seats need
   stage 2 on that host; two light seats do not. Other families:
   **UNVERIFIED**.
-- A cabled component may cost at most ten percent more than the fused
-  composition it replaces on the same workload before the fused one is
-  deleted. The number is a proposal for the guardian to set.
+- Cost gate: a cabled component may cost at most ten percent more than the
+  fused composition it replaces on the same workload before the fused one
+  is deleted. Exceeding it does not fall back automatically. The numbers go
+  to the architecture guardian, who decides between optimising the
+  schedule, raising the gate for that family, or keeping the fused form.
 - `tools/top-bench` gains a bench mode so these are measured, not argued.
 
 ## 3. Alternatives
@@ -475,7 +508,8 @@ in the kernel). Exact, static, fastest per tick. Rejected as the general
 answer: one type per combination, no choice at run time, kernel knowledge of
 families grows (`ArbiterId` already shows it), and it contradicts the
 direction and the rule against new fused link compositions. It survives as
-the fallback of §2.8 for a family whose cable fails the cost gate.
+the form a family keeps if the guardian so decides after a failed cost gate
+(§2.13).
 
 **B. Make the compare view deterministic and stop there** (a host-level bench
 of whole sessions, one field per turn, no sub-field contract). The smallest
@@ -491,6 +525,20 @@ contract with a law that pins them to the fused models' timing.
 
 Each step is one small pull request with its checks. No step before 9
 touches a family or the kernel.
+
+Ordering, set by the architecture guardian:
+
+- Steps 2 and 3 start right after this ADR merges, in one implementation
+  thread the guardian launches.
+- Steps 4 to 6 start when pull request #2032 (consumer crates through the
+  `top-systems` facade) is on `main`, in the same thread. Step 7 follows.
+- Step 8 may run any time after step 2.
+- Steps 9 and 10 wait until the family's machine has left the kernel (its
+  ownership conversion is on `main`). The Game Gear pilot also waits until
+  the kernel thread has no open pull request touching `ArbiterId`.
+- Where the bench and step 8 of ADR-0041 touch the same `top-session` or
+  `top-runtime` code, the bench merges first
+  (`docs/adr/0041-pluggable-connections-mega-drive.md:679-681`).
 
 1. This ADR. Check: `python3 tools/arch_lint.py`.
 2. `top-workbench`: instants, `Seat`, turn rule, router, log, with synthetic
@@ -535,22 +583,25 @@ of these.
 - A new layer and crate to keep small. The bench must never learn a family's
   name; family code reaches it only as a boxed seat or cable.
 - Risk: the speculative schedule may cost more than the fused loop. The cost
-  gate and the fused fallback bound that risk.
+  gate and the decision it triggers (§2.13) bound that risk.
 - Risk: two bench-like modes (compare, locked) may confuse users. The
   interface presents one screen with a "lock time" switch.
 
-## 6. Open questions for the owner
+## 6. Decisions taken (the owner may override)
 
-1. Does a stop on one machine freeze the other? Recommended: yes.
-2. Keep the compare view beside the locked bench? Recommended: yes, as one
-   screen with a switch.
-3. Default sound: focus or mix? Recommended: focus, mix as an option.
-4. Cable pilot: Game Gear or Neo Geo Pocket? Recommended: Game Gear, because
-   a fused oracle exists to compare against.
-5. Seats in the first interface: two or more? Recommended: two; the crate
-   takes N.
-6. Delete each fused pair once the bench equals it? Recommended: yes, per
-   family, with the savestate break announced.
+Taken on 2026-12-22 by the architecture guardian under the owner's standing
+delegation.
+
+1. A stop on one machine freezes the bench.
+2. The compare view stays as the unlocked mode, behind one "lock time"
+   switch on the same screen.
+3. Sound defaults to focus, with mix as an option.
+4. The cable pilot is Game Gear, because a fused oracle exists to compare
+   against.
+5. The first interface shows two seats; the crate takes N.
+6. Each fused pair is deleted once the bench equals it, per family, with the
+   savestate break announced.
+7. The cost gate is ten percent, with the procedure of §2.13.
 
 ## 7. Unverified
 
@@ -565,8 +616,10 @@ of these.
 - Whether any session type is `Send`. The design does not need it (§2.12).
 - Hot-plug behaviour of every link connector.
 - Whether a Game Boy Advance cable with one tick of latency is defensible
-  against hardware evidence (C8). Multi-boot and wireless adapter timing
-  were not examined.
+  against hardware evidence (C8, U-3400). Multi-boot and wireless adapter
+  timing were not examined.
+- How the integrity gate would treat a bench of several seats was not
+  designed; the first version refuses (§2.9).
 - Hub-internal delays of the DMG-07 beyond the wire latency were read only
   at `crates/top-core/src/gb/dmg07.rs:1295-1296`, not traced.
 - The exact layout of the bench container and whether it is expressed as a
