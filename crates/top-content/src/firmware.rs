@@ -318,6 +318,7 @@ pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
+pub mod pcfx;
 pub mod snes;
 pub mod tdo;
 
