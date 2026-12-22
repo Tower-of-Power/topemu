@@ -22,7 +22,7 @@
   Fit the analyser as in [U-0600](U-0600-md-xband-reset-tmss.md) and add
   the modem's chip select, read, write and IRQ pins.
   1. **Status bytes.** Capture word and separate even and odd byte reads
-     of $3BC1BC and $3BC196 at power-on, after the software reset request
+     of $3BC1BC and $3BC196 (odd lanes $3BC1BD and $3BC197) at power-on, after the software reset request
      ($3BC189 D6), through the initialization poll at PC $206406, and
      through the dial-tone wait at PC $205FFC. Timestamp the reset write,
      the first D3 high read, every transmit-byte write to $3BC1A1 and the
@@ -41,7 +41,7 @@
   5. **Other decode.** Repeat step 4 with the low register pair
      $000181/$000183, a transition-comparator match, and each position of
      the physical switch.
-  - **Decision** — If D3 rises within one poll of the reset and only the
+  - **Decision** — If D3 is already high at the first $206406 poll after the reset and only the
     documented bits differ from the constants, model the full bytes and
     drive mask. Otherwise add the measured delay and transmit-buffer
     edges to the pump state. Steps 4 and 5 replace the all-zero selector
