@@ -23,7 +23,7 @@ fn branch_displacements_use_bytes_and_split_across_halfwords() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "displacement % 2 == 0")]
 fn branch_rejects_an_odd_displacement() {
     Asm::new().branch(5, 1);
 }

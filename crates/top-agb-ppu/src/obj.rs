@@ -81,9 +81,14 @@ impl SpriteView {
             && self.x() + i16::from(w) > 0
     }
 
-    fn texel_coords(self, pos: u8, line: u8) -> Option<(u8, u8)> {
+    fn texel_coords(self, pos: u8, line: u8, mosaic_y: u8) -> Option<(u8, u8)> {
         let (w, h) = self.texture_size();
         let y = line.wrapping_sub(self.y());
+        let y = if self.attr0 & 0x1000 != 0 && self.mode() != 2 {
+            y.saturating_sub(mosaic_y)
+        } else {
+            y
+        };
         if self.affine() {
             let (bw, bh) = self.bounds();
             let dx = i32::from(pos) - i32::from(bw / 2);
@@ -133,9 +138,9 @@ impl SpriteView {
 pub(super) struct ObjPixel {
     pub(super) index: u8,
     pub(super) priority: u8,
-    window: bool,
-    alpha: bool,
-    mosaic: bool,
+    pub(super) window: bool,
+    pub(super) alpha: bool,
+    pub(super) mosaic: bool,
 }
 
 impl Default for ObjPixel {
@@ -223,25 +228,29 @@ impl AgbPpu {
     }
 
     pub(super) fn begin_objects(&mut self, line: u8) {
-        self.state.obj_next.fill(ObjPixel::default());
-        self.state.objects = ObjEngine {
+        self.state.base.obj_next.fill(ObjPixel::default());
+        self.state.compose.obj_sample_y = self.state.compose.obj_y;
+        self.state.base.objects = ObjEngine {
             target: line,
-            free: self.state.regs[0] & 0x20 != 0,
+            free: self.state.base.regs[0] & 0x20 != 0,
             ..ObjEngine::default()
         };
     }
 
     pub(super) fn object_slot(&mut self, s: u16) {
-        let mut engine = self.state.objects;
+        let mut engine = self.state.base.objects;
         let limit = if engine.free { 964 } else { 1232 };
         if s >= limit {
             return;
+        }
+        if s == 1192 {
+            self.advance_obj_y(engine.target);
         }
         if let Some(draw) = engine.draw {
             engine.draw = self.draw_slot(draw, engine.target);
         }
         self.evaluate_slot(&mut engine);
-        self.state.objects = engine;
+        self.state.base.objects = engine;
     }
 
     fn evaluate_slot(&mut self, engine: &mut ObjEngine) {
@@ -253,7 +262,7 @@ impl AgbPpu {
         }
 
         if let Some(mut pending) = engine.pending {
-            self.state.busy |= OAM_BUSY;
+            self.state.base.busy |= OAM_BUSY;
             if engine.matrix_cells_due == 0 {
                 pending.attr2 = halfword(&self.oam, (u32::from(engine.next_entry) - 1) * 8 + 4);
                 if pending.affine() {
@@ -274,7 +283,7 @@ impl AgbPpu {
             }
             engine.start_draw(pending);
         } else if engine.next_entry < 128 {
-            self.state.busy |= OAM_BUSY;
+            self.state.base.busy |= OAM_BUSY;
             let attrs = self.attributes(u32::from(engine.next_entry) * 8);
             engine.next_entry += 1;
             engine.pending = attrs.active_on(engine.target).then_some(attrs);
@@ -287,10 +296,10 @@ impl AgbPpu {
             return Some(draw);
         }
         let sprite = draw.sprite;
-        if let Some((x, y)) = sprite.texel_coords(draw.pos, line) {
+        if let Some((x, y)) = sprite.texel_coords(draw.pos, line, self.state.compose.obj_sample_y) {
             let depth8 = sprite.depth8();
             let affine = sprite.affine();
-            let addr = sprite.pattern_address(x, y, self.state.regs[0] & 0x40 != 0);
+            let addr = sprite.pattern_address(x, y, self.state.base.regs[0] & 0x40 != 0);
             let addr = if depth8 && !affine { addr & !1 } else { addr };
             let word = self.sample_obj_pattern(addr, depth8 && !affine);
             let [lo, hi] = word.to_le_bytes();
@@ -315,7 +324,7 @@ impl AgbPpu {
         let x = sprite.x() + i16::from(pos);
         let Some(pixel) = usize::try_from(x)
             .ok()
-            .and_then(|x| self.state.obj_next.get_mut(x))
+            .and_then(|x| self.state.base.obj_next.get_mut(x))
         else {
             return;
         };

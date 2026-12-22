@@ -158,7 +158,8 @@ impl Timer {
             .increment
             .filter(|&first| first <= at)
             .map_or(0, |first| (at - first) / self.period() + 1);
-        self.count.wrapping_add(ticks as u16)
+        let [lo, hi, ..] = ticks.to_le_bytes();
+        self.count.wrapping_add(u16::from_le_bytes([lo, hi]))
     }
 
     fn cascade(self) -> bool {
@@ -183,7 +184,7 @@ impl Timer {
         let period = self.period();
         let phase = at % period;
         let mut first = at + period - phase;
-        if !enabled && !(old_count == u16::MAX && phase == 0) {
+        if !enabled && (old_count != u16::MAX || phase != 0) {
             self.count = self.reload;
             first += 1;
         }
@@ -255,9 +256,9 @@ impl Timers {
         let next = merge_bytes(old, offset & 3, size, value);
         timer.pending = Some(Write {
             at: at + 1,
-            reload: next as u16,
+            reload: super::board::low_halfword(next),
             control: if offset & 3 < 3 && (offset & 3) + size as u16 > 2 {
-                Some((next >> 16) as u8 & if index == 0 { 0xc3 } else { 0xc7 })
+                Some(next.to_le_bytes()[2] & if index == 0 { 0xc3 } else { 0xc7 })
             } else {
                 pending.and_then(|w| w.control)
             },

@@ -1053,10 +1053,10 @@ fn snes_board_identity() {
     use top_state::Stateful;
 
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SNES", 2));
-    assert_eq!(top_state::file::layout::<Scalars>(), 0xb2b1d4583ab47e51);
+    assert_eq!(top_state::file::layout::<Scalars>(), 0xb2b1_d458_3ab4_7e51);
     assert_eq!(
         top_state::file::layout::<top_w65c816::Cpu>(),
-        0xd33fa0d1bdceda8c
+        0xd33f_a0d1_bdce_da8c
     );
 
     let build = |board| {
@@ -1340,6 +1340,10 @@ fn file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The shared fixture witnesses both standalone and linked File layouts"
+)]
 fn lynx_standalone_and_link_identity() {
     use top_6502::Snapshot as Cpu65scSnapshot;
     use top_core::lynx::{
@@ -1597,9 +1601,10 @@ fn gba_video_pipeline_identity() {
     use top_agb_ppu::{AgbPpu, AgbPpuState};
     use top_state::{Stateful, file};
 
-    assert_eq!((AgbPpu::CHUNK, AgbPpu::VERSION), (*b"GBAV", 1));
+    assert_eq!((AgbPpu::CHUNK, AgbPpu::VERSION), (*b"GBAV", 2));
+    file::assert_locked_layout(AgbPpu::CHUNK, 1, 0x3cd9_b053_d2ac_6b84);
     let layout = file::layout::<AgbPpuState>();
-    assert_eq!(layout, 0x3cd9_b053_d2ac_6b84);
+    assert_eq!(layout, 0x53ac_056f_a58a_ca2f);
     file::assert_locked_layout(AgbPpu::CHUNK, AgbPpu::VERSION, layout);
 }
 
@@ -1624,14 +1629,14 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 1));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 2));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
             .iter()
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
-        [(*b"GBAB", 1), (*b"GBAD", 1), (*b"GBAT", 1)]
+        [(*b"GBAB", 2), (*b"GBAD", 1), (*b"GBAT", 1), (*b"GBAV", 2)]
     );
     for (tag, version, layout) in layouts {
         file::assert_locked_layout(tag, version, layout);
