@@ -46,7 +46,7 @@
 
 use alloc::sync::Arc;
 use top_butch::Butch;
-use top_jerry::SerialInput;
+use top_jerry::{SerialInput, SerialRun};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::JagTimebase;
 
@@ -271,15 +271,41 @@ impl Drive {
     }
 
     pub fn deadline(&self, from: u64, listening: bool) -> Option<u64> {
-        [
-            self.state.ready_at,
-            self.state.seek_at,
-            self.state.next,
-            listening.then(|| self.serial_edge(from)),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        self.deadline_with_serial(listening.then(|| self.serial_edge(from)))
+    }
+
+    pub fn deadline_with_serial(&self, serial: Option<u64>) -> Option<u64> {
+        [self.state.ready_at, self.state.seek_at, self.state.next, serial]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The quiet word body starting at the first external edge at or after `from`.
+    /// The word-select transition and trailing receive edge use ordinary sampling.
+    pub fn serial_run(&self, from: u64) -> Option<(u64, u64, SerialRun)> {
+        let at = self.serial_edge(from);
+        let idle_at = self.idle_at();
+        let idle_half = self.grid.external_half_period(false);
+        let (phase, words, period) =
+            if self.state.phase != 0 && at < idle_at.saturating_add(2 * idle_half) {
+                let half = self.half_period();
+                (at.saturating_sub(self.state.serial_at) / half, self.state.words, half)
+            } else {
+                ((at.saturating_sub(idle_at) / idle_half) % HALF_EDGES, [0; 2], idle_half)
+            };
+        let (first, end, side) = match phase {
+            2..=31 => (2, 32, 0),
+            34..=63 => (34, 64, 1),
+            _ => return None,
+        };
+        let run = SerialRun::new(
+            words[side],
+            side == 0,
+            (phase - first).to_le_bytes()[0],
+            (end - phase).to_le_bytes()[0],
+        )?;
+        Some((at, period, run))
     }
 
     pub(super) fn media(&self) -> Option<&CdMedia> {
@@ -516,7 +542,7 @@ impl Drive {
         align(self.idle_at(), from, self.grid.serial_pair_period(false))
     }
 
-    fn serial_edge(&self, from: u64) -> u64 {
+    pub(super) fn serial_edge(&self, from: u64) -> u64 {
         let idle_at = self.idle_at();
         let idle_half = self.grid.external_half_period(false);
         if self.state.phase != 0 {

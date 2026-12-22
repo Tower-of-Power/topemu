@@ -118,6 +118,61 @@ impl CdUnit {
             .min()
     }
 
+    pub fn play_deadline(&self, from: u64, jerry: &top_jerry::Jerry) -> Option<u64> {
+        if !self.serial_listening(jerry) {
+            return self.deadline(from, false);
+        }
+        let serial = self
+            .serial_run(from, jerry)
+            .map_or_else(
+                || self.drive.serial_edge(from),
+                |(at, period, run)| {
+                    at.saturating_add(u64::from(run.edges()).saturating_mul(period))
+                },
+            );
+        self.chip
+            .deadline()
+            .into_iter()
+            .chain(self.drive.deadline_with_serial(Some(serial)))
+            .chain(self.nvm.deadline())
+            .min()
+    }
+
+    fn serial_listening(&self, jerry: &top_jerry::Jerry) -> bool {
+        self.serial_routed() && !jerry.serial_clock_internal()
+    }
+
+    /// The live CD data pin must be sampled on Jerry's internal clock edges.
+    pub fn play_drives_master(&self, jerry: &top_jerry::Jerry) -> bool {
+        self.serial_routed() && jerry.serial_clock_internal()
+    }
+
+    fn serial_run(
+        &self,
+        from: u64,
+        jerry: &top_jerry::Jerry,
+    ) -> Option<(u64, u64, top_jerry::SerialRun)> {
+        self.drive.serial_run(from).filter(|&(_, _, run)| {
+            !self.chip.irq_pending() && jerry.can_advance_serial_run(run)
+        })
+    }
+
+    /// Leave any tied input for the ordinary sample phase.
+    pub fn advance_play_serial(&self, jerry: &mut top_jerry::Jerry, from: u64, until: u64) {
+        if self.serial_listening(jerry)
+            && let Some((at, period, run)) = self.serial_run(from, jerry)
+        {
+            let edges = until
+                .saturating_sub(at)
+                .div_ceil(period)
+                .min(u64::from(run.edges()));
+            if let Some(prefix) = run.prefix(edges.to_le_bytes()[0]) {
+                let advanced = jerry.advance_serial_run(prefix);
+                debug_assert!(advanced);
+            }
+        }
+    }
+
     pub fn sample_observed(
         &mut self,
         at: u64,

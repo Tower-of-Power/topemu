@@ -21,8 +21,13 @@
 //! Device effects precede tied DSP, GPU and 68000 work. Instruction groups
 //! apply memory effects at their first issue edge. Host collisions delay
 //! instructions while a restored Exact transaction is still draining.
+//! Jerry and CD preserve the word strobes, receive latches, FIFO pairs
+//! and frame publications. A quiet word body is shifted arithmetically
+//! up to a device effect or a cut. With both Jerry's clock and routed CD
+//! data active, the independent pin edges are retained.
 pub(super) mod blit;
 mod bus;
+mod sound;
 pub(super) mod video;
 
 use alloc::boxed::Box;
@@ -63,15 +68,15 @@ pub(super) fn publication_cut(params: &Parameters, target: Time) -> Option<Time>
         return Some(target);
     }
     let period = params.grid.system_period().get() * TURN_CLOCKS;
-    let edge = target.edge.div_ceil(period).checked_mul(period)?;
-    (edge < u64::MAX).then_some(Time::jag(edge))
+    let cut = Time::jag(target.edge.div_ceil(period).checked_mul(period)?);
+    params.grid.is_live(cut).then_some(cut)
 }
 
 pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
     let turn_period = machine.bus.period * TURN_CLOCKS;
     let target = run.target;
     let mut cursor = from;
-    let mut due = machine.peripheral_deadline(from);
+    let mut due = sound::deadline(machine, from);
     let mut wait = CpuWait::Clock;
     let mut video_fence = None;
     while cursor < target {
@@ -112,6 +117,8 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                     video::advance(&mut machine.board, period, at, &mut machine.av.video);
                 }
                 let peripheral = at >= due;
+                let serial_limit = at.saturating_add(u64::from(!peripheral));
+                sound::advance(&mut machine.board, period, cursor, serial_limit);
                 let reschedule = peripheral || machine.bus.peripheral_effect_at(at) || at == cpu_at;
                 let (next_wait, changed) = machine.step_with_peripherals::<X, (), true>(
                     at,
@@ -122,11 +129,12 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                 );
                 wait = next_wait;
                 if reschedule || changed {
-                    due = machine.peripheral_deadline(at + 1);
+                    due = sound::deadline(machine, at + 1);
                 }
                 cursor = at + 1;
             }
             video::advance(&mut machine.board, period, end, &mut machine.av.video);
+            sound::advance(&mut machine.board, period, cursor, end);
             if wait == CpuWait::Dormant {
                 machine.cpu.skip_to(end);
             }
