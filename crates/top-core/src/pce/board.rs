@@ -400,6 +400,7 @@
 //! - U-1649 tracks Memory Base 128 serial tail timing.
 //! - U-1650 tracks board revisions and cold-state behavior.
 //! - U-1651 tracks expansion signature, BRAM gate and firmware differences.
+//! - U-1653 tracks the minimum controller select settling interval.
 //!
 //! ## References and provenance
 //!
@@ -468,6 +469,7 @@ pub const MASTER_TICKS_PER_LINE: u32 = 1_365;
 /// VCE field lengths with control bit 2 clear and set, respectively.
 pub const FIELD_LINES: [u16; 2] = [262, 263];
 
+use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
 use top_huc6280::{Cpu, Lines};
@@ -478,8 +480,9 @@ use super::{
     cd::{self, CdBoot, CdView, CommandRecord, TrayEvent},
     expansion::Expansion,
     input::{
-        Input, PadState, PceButtons,
+        Input, PceButtons, PceDeviceInput,
         memory_base::{MemoryBase, MemoryBaseState},
+        port::PortEvent,
     },
     mapper::{self, SlotCard, arcade::PceArcadeView},
     profile::{PceMapper, PceProfile},
@@ -527,8 +530,14 @@ pub enum PceError {
     Past,
     QueueFull,
     OrdinalExhausted,
+    /// The installed topology has no device in that slot that takes the input.
+    Device,
     CdMedia,
     CdUnavailable,
+    LdFirmwareMissing,
+    LdFirmwareInvalid,
+    LdMediaMissing,
+    LdMediaInvalid,
     /// The Arcade Card Duo adds no 192 KiB, so it needs Super CD-ROM² or
     /// Duo hardware. Original units take the Arcade Card Pro.
     ArcadeDuoNeedsSuperCd,
@@ -540,7 +549,13 @@ pub enum PceError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceHostInput {
+    /// Buttons of the pad in the socket, or in the tap's first socket.
     Pad(PceButtons),
+    /// A change to the device in a tap slot. A single socket is slot 0.
+    Device {
+        slot: u8,
+        input: PceDeviceInput,
+    },
     Reset,
 }
 
@@ -638,7 +653,7 @@ impl System<Pce> {
         accessories: PceAccessories,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, rom, instance, None, accessories, true)
+        Self::new_pce_board(profile, rom, instance, None, accessories, true, None)
     }
 
     /// Build a CD-capable board with normalized firmware and a fixed disc manifest.
@@ -667,6 +682,9 @@ impl System<Pce> {
         if accessories.tennokoe2 {
             return Err(PceError::ExpansionConflict);
         }
+        if boot.board.firmware == cd::FirmwareRole::NecPac {
+            return Err(PceError::LdFirmwareInvalid);
+        }
         Self::new_pce_board(
             profile,
             boot.firmware,
@@ -674,7 +692,96 @@ impl System<Pce> {
             Some(boot),
             accessories,
             true,
+            None,
         )
+    }
+
+    /// Boot a `LaserActive` NEC PAC with LD-ROM² or CD media.
+    ///
+    /// # Errors
+    /// Refuses missing or unidentified firmware, absent or invalid media,
+    /// or an incompatible controller/rear-port attachment.
+    pub fn new_pce_ld(
+        boot: super::ld::LdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        let firmware = boot
+            .firmware
+            .filter(|rom| !rom.is_empty())
+            .ok_or(PceError::LdFirmwareMissing)?;
+        let pac = super::ld::identify_nec_pac(firmware).ok_or(PceError::LdFirmwareInvalid)?;
+        Self::new_pce_ld_checked(
+            firmware,
+            pac.region,
+            boot.media,
+            boot.hucard,
+            accessories,
+            instance,
+        )
+    }
+
+    pub(super) fn new_pce_ld_checked(
+        firmware: &[u8],
+        region: crate::CdRegion,
+        media: super::ld::LdBootMedia,
+        hucard: Option<&[u8]>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        use super::ld::{LdBootMedia, Pac};
+        if accessories.tennokoe2 {
+            return Err(PceError::ExpansionConflict);
+        }
+        let profile = super::ld::nec_pac_profile(region);
+        let (discs, sides) = match media {
+            LdBootMedia::LaserDisc(sides) => {
+                if sides.iter().any(|side| !side.valid())
+                    || !sides
+                        .windows(2)
+                        .all(|pair| pair[0].sequence < pair[1].sequence)
+                {
+                    return Err(PceError::LdMediaInvalid);
+                }
+                (
+                    sides.iter().map(|side| (*side.digital).clone()).collect(),
+                    sides,
+                )
+            }
+            LdBootMedia::Cd(discs) => (discs, Box::<[crate::LdSide]>::default()),
+        };
+        if discs.is_empty() {
+            return Err(PceError::LdMediaMissing);
+        }
+        let boot = CdBoot {
+            board: cd::CdBoard {
+                unit: cd::CdUnit::Duo,
+                firmware: cd::FirmwareRole::NecPac,
+            },
+            firmware,
+            discs,
+            bram: None,
+        };
+        let mut pac = Pac::new(sides);
+        pac.card = hucard
+            .map(|rom| SlotCard::new(rom, PceMapper::Linear))
+            .transpose()?;
+        Self::new_pce_board(
+            profile,
+            firmware,
+            instance,
+            Some(boot),
+            accessories,
+            true,
+            Some(pac),
+        )
+        .map_err(|error| {
+            if error == PceError::CdMedia {
+                PceError::LdMediaInvalid
+            } else {
+                error
+            }
+        })
     }
 
     /// Build the CORE1 fixture with a blank raster and the board mixer.
@@ -693,6 +800,7 @@ impl System<Pce> {
             None,
             PceAccessories::default(),
             false,
+            None,
         )
     }
 
@@ -706,6 +814,9 @@ impl System<Pce> {
         boot: CdBoot<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
+        if boot.board.firmware == cd::FirmwareRole::NecPac {
+            return Err(PceError::LdFirmwareInvalid);
+        }
         Self::new_pce_board(
             profile,
             boot.firmware,
@@ -713,6 +824,7 @@ impl System<Pce> {
             Some(boot),
             PceAccessories::default(),
             false,
+            None,
         )
     }
 
@@ -723,6 +835,7 @@ impl System<Pce> {
         boot: Option<CdBoot<'_>>,
         accessories: PceAccessories,
         single_video: bool,
+        pac: Option<super::ld::Pac>,
     ) -> Result<Self, PceError> {
         if let Some(boot) = &boot {
             boot.board.admit(profile.mapper)?;
@@ -747,7 +860,14 @@ impl System<Pce> {
                 return Err(PceError::RomSize);
             }
             params.install_cd(boot.board, &boot.discs)?;
-            Expansion::cd(boot)
+            let mut expansion = Expansion::cd(boot);
+            if let Some(pac) = pac {
+                params.install_ld(&pac.sides, pac.card.as_ref().map(SlotCard::bytes));
+                if let Expansion::Cd(cd) = &mut expansion {
+                    cd.drive.pac = Some(Box::new(pac));
+                }
+            }
+            expansion
         } else if accessories.tennokoe2 {
             Expansion::tennokoe2()
         } else {
@@ -767,7 +887,7 @@ impl System<Pce> {
                     mapper::PAGE * if dual_video { 4 } else { 1 },
                 ),
                 card,
-                input: Input::Pad(PadState::default()),
+                input: Input::new(profile.controller),
                 memory_base: accessories.memory_base.then(MemoryBase::new),
                 expansion,
                 video: if single_video {
@@ -786,8 +906,9 @@ impl System<Pce> {
     /// Enqueue a host input on the PCE grid. An omitted time means the cut.
     ///
     /// # Errors
-    /// Rejects a foreign, past or out-of-range time, a full queue or an
-    /// exhausted acceptance ordinal before changing the board.
+    /// Rejects a foreign, past or out-of-range time, an input the installed
+    /// controller does not take, a full queue or an exhausted acceptance
+    /// ordinal before changing the board.
     pub fn pce_input(&mut self, at: Option<Time>, input: PceHostInput) -> Result<u64, PceError> {
         let cut = self.cut();
         let tick = Grid::edge(at.unwrap_or(cut)).map_err(PceError::Time)?;
@@ -797,18 +918,48 @@ impl System<Pce> {
         if !Machine::live_cut(tick) || !Machine::live_cut(tick + 1) {
             return Err(PceError::Time(PceTimeError::Horizon));
         }
-        let tray_queued = self.machine.sys.devices.expansion.queued_tray();
-        let board = &mut self.machine.sys.board;
+        // The CORE1 pad and every reset use the board queue. Port topologies
+        // keep their device events with the port.
+        let controller = self.machine.sys.params.profile.controller;
+        let (slot, device) = match input {
+            PceHostInput::Reset => (0, None),
+            PceHostInput::Pad(pressed) => (0, Some(PceDeviceInput::Buttons(pressed))),
+            PceHostInput::Device { slot, input } => (slot, Some(input)),
+        };
+        if let Some(device) = device {
+            let fitted = controller.slots().get(usize::from(slot)).copied();
+            let digital_only =
+                controller.is_digital() && !matches!(device, PceDeviceInput::Buttons(_));
+            if digital_only || !fitted.is_some_and(|fitted| fitted.accepts(device)) {
+                return Err(PceError::Device);
+            }
+        }
+        let sys = &mut self.machine.sys;
+        let tray_queued = sys.devices.expansion.queued_tray();
+        let board = &mut sys.board;
         let ordinal = board.ordinal;
         let next = ordinal.checked_add(1).ok_or(PceError::OrdinalExhausted)?;
+        let port = sys.devices.input.port_mut();
         let len = board.queued();
-        if len + tray_queued == usize::from(QUEUE) {
+        let port_queued = port.as_ref().map_or(0, |port| port.queued());
+        if len + tray_queued + port_queued >= usize::from(QUEUE) {
             return Err(PceError::QueueFull);
         }
-        let index = board.queue[..len].partition_point(|event| event.tick <= tick);
-        board.queue.copy_within(index..len, index + 1);
-        board.queue[index] = StampedInput::new(tick, ordinal, input);
-        board.queue_len += 1;
+        match (port, device) {
+            (Some(port), Some(device)) => {
+                port.push(PortEvent::new(tick, ordinal, slot, device));
+            }
+            (_, device) => {
+                let pad = match device {
+                    Some(PceDeviceInput::Buttons(pressed)) => Some(pressed),
+                    _ => None,
+                };
+                let index = board.queue[..len].partition_point(|event| event.tick <= tick);
+                board.queue.copy_within(index..len, index + 1);
+                board.queue[index] = StampedInput::new(tick, ordinal, pad);
+                board.queue_len += 1;
+            }
+        }
         board.ordinal = next;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(ordinal)
@@ -840,8 +991,13 @@ impl System<Pce> {
         if disc.is_some_and(|slot| usize::from(slot) >= machine.params.disc_count()) {
             return Err(PceError::CdMedia);
         }
+        let port_queued = machine
+            .devices
+            .input
+            .port()
+            .map_or(0, super::input::port::PortState::queued);
         let board = &mut machine.board;
-        if board.queued() + cd.queued() == usize::from(QUEUE) {
+        if board.queued() + cd.queued() + port_queued >= usize::from(QUEUE) {
             return Err(PceError::QueueFull);
         }
         let ordinal = board.ordinal;

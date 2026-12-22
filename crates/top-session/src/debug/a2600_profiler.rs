@@ -24,6 +24,9 @@
 //!   pass is retained. A pass that overflows its staging area keeps the records it has,
 //!   counts the rest as dropped and resets the stack.
 
+use top_core::a5200::debug_bus::Interrupt;
+use top_host_api::A5200InterruptProfile;
+
 use alloc::{collections::BTreeMap, vec::Vec};
 use top_host_api::{
     A2600ProfilerView, MAX_PROFILE_FUNCTIONS, MAX_PROFILE_PCS, MAX_PROFILE_STACK_DEPTH,
@@ -49,15 +52,34 @@ pub(crate) struct Retired {
     pub(crate) flow: Flow,
 }
 
-/// Instructions of the pass in progress.
+#[derive(Clone, Copy)]
+enum Sample {
+    Retired(Retired),
+    Interrupt(Interrupt, ProfileAddress),
+    Reset,
+}
+
+/// Instructions and entry boundaries of the pass in progress.
 #[derive(Default)]
 pub(crate) struct Stage {
-    events: Vec<Retired>,
+    events: Vec<Sample>,
     dropped: u64,
 }
 
 impl Stage {
     pub(crate) fn push(&mut self, event: Retired) {
+        self.record(Sample::Retired(event));
+    }
+
+    pub(crate) fn interrupt(&mut self, source: Interrupt, entry: ProfileAddress) {
+        self.record(Sample::Interrupt(source, entry));
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.record(Sample::Reset);
+    }
+
+    fn record(&mut self, event: Sample) {
         if self.events.len() < MAX_STAGED {
             self.events.push(event);
         } else {
@@ -118,6 +140,7 @@ struct Function {
 struct Frame {
     entry: ProfileAddress,
     approximate: bool,
+    interrupt: Option<Interrupt>,
 }
 
 pub(crate) struct Profiler {
@@ -129,6 +152,8 @@ pub(crate) struct Profiler {
     functions: BTreeMap<ProfileAddress, Function>,
     stack: Vec<Frame>,
     loss: ProfileLoss,
+    resets: u64,
+    interrupts: BTreeMap<(Interrupt, ProfileAddress), (u64, Cost)>,
 }
 
 impl Profiler {
@@ -142,6 +167,8 @@ impl Profiler {
             functions: BTreeMap::new(),
             stack: Vec::new(),
             loss: ProfileLoss::default(),
+            resets: 0,
+            interrupts: BTreeMap::new(),
         }
     }
 
@@ -166,7 +193,14 @@ impl Profiler {
     /// Apply the instructions of a retained pass.
     pub(crate) fn apply(&mut self, stage: &mut Stage) {
         for event in stage.events.drain(..) {
-            self.retire(event);
+            match event {
+                Sample::Retired(event) => self.retire(event),
+                Sample::Interrupt(source, entry) => self.enter(entry, Some(source)),
+                Sample::Reset => {
+                    self.resets = self.resets.saturating_add(1);
+                    self.stack.clear();
+                }
+            }
         }
         if stage.dropped != 0 {
             self.loss.dropped_events = self.loss.dropped_events.saturating_add(stage.dropped);
@@ -203,12 +237,19 @@ impl Profiler {
             self.stack.push(Frame {
                 entry: address,
                 approximate: true,
+                interrupt: None,
             });
         }
         let frames = core::mem::take(&mut self.stack);
         let innermost = frames.len() - 1;
         for (depth, frame) in frames.iter().enumerate() {
             let own = depth == innermost;
+            if let Some(source) = frame.interrupt
+                && let Some((_, cost)) = self.interrupts.get_mut(&(source, frame.entry))
+            {
+                cost.add(ticks, 1);
+            }
+
             let Some(function) = self.function(frame.entry) else {
                 if own {
                     omit(&mut self.loss.omitted_function_self, ticks);
@@ -230,7 +271,7 @@ impl Profiler {
         self.stack = frames;
         match flow {
             Flow::Plain => {}
-            Flow::Call(entry) => self.enter(entry),
+            Flow::Call(entry) => self.enter(entry, None),
             Flow::Return => {
                 if self.stack.pop().is_none_or(|frame| frame.approximate) {
                     self.loss.stack_discontinuities =
@@ -240,7 +281,7 @@ impl Profiler {
         }
     }
 
-    fn enter(&mut self, entry: ProfileAddress) {
+    fn enter(&mut self, entry: ProfileAddress, interrupt: Option<Interrupt>) {
         if self.stack.len() >= MAX_PROFILE_STACK_DEPTH {
             self.loss.stack_overflows = self.loss.stack_overflows.saturating_add(1);
             self.stack.clear();
@@ -248,7 +289,15 @@ impl Profiler {
         self.stack.push(Frame {
             entry,
             approximate: false,
+            interrupt,
         });
+        if let Some(source) = interrupt {
+            let key = (source, entry);
+            if self.interrupts.contains_key(&key) || self.interrupts.len() < MAX_PROFILE_FUNCTIONS {
+                let (entries, _) = self.interrupts.entry(key).or_default();
+                *entries = entries.saturating_add(1);
+            }
+        }
         match self.function(entry) {
             Some(function) => function.entries = function.entries.saturating_add(1),
             None => {
@@ -256,6 +305,20 @@ impl Profiler {
                     self.loss.omitted_function_entries.saturating_add(1);
             }
         }
+    }
+
+    pub(crate) fn interrupts(&self) -> Vec<A5200InterruptProfile> {
+        self.interrupts
+            .iter()
+            .map(
+                |(&(source, entry), &(entries, cost))| A5200InterruptProfile {
+                    source,
+                    entry,
+                    entries,
+                    inclusive: cost.view(),
+                },
+            )
+            .collect()
     }
 
     pub(crate) fn view(&self) -> A2600ProfilerView {
@@ -302,7 +365,7 @@ impl Profiler {
                 total: self.total.view(),
                 pcs,
                 functions,
-                resets: 0,
+                resets: self.resets,
                 loss: self.loss.clone(),
             },
         }

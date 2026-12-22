@@ -153,9 +153,90 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             request
         };
+        let a5200_video = game.family == top_content::Family::Atari5200
+            && request.as_ref().is_some_and(ViewRequest::a5200_video);
+        if !status.rewinding && a5200_video != game.a5200_video_capture {
+            let action = top_host_api::WorkspaceCommand::A5200Video(a5200_video);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a5200_video_capture = a5200_video,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_display_list = game.family == top_content::Family::Atari7800
+            && request
+                .as_ref()
+                .is_some_and(ViewRequest::a7800_display_list);
+        if !status.rewinding && a7800_display_list != game.a7800_display_list_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::DisplayList,
+                a7800_display_list,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_display_list_capture = a7800_display_list,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_memory = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_memory);
+        if !status.rewinding && a7800_memory != game.a7800_memory_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::Memory,
+                a7800_memory,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_memory_capture = a7800_memory,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_dma_budget = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_dma_budget);
+        if !status.rewinding && a7800_dma_budget != game.a7800_dma_budget_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::DmaBudget,
+                a7800_dma_budget,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_dma_budget_capture = a7800_dma_budget,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_guest = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_guest);
+        if !status.rewinding && a7800_guest != game.a7800_guest_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::Guest,
+                a7800_guest,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_guest_capture = a7800_guest,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_audio = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_audio);
+        if !status.rewinding && a7800_audio != game.a7800_audio_panel {
+            let action = top_host_api::WorkspaceCommand::A7800AudioPanel(a7800_audio);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_audio_panel = a7800_audio,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
+            let was_monitoring = game
+                .request
+                .as_ref()
+                .is_some_and(ViewRequest::pcfx_audio_cd_open);
+            let monitoring = request
+                .as_ref()
+                .is_some_and(ViewRequest::pcfx_audio_cd_open);
+            if monitoring != was_monitoring
+                && let Err(error) = game.core.send(Command::CapturePcfxAudioCd(monitoring))
+            {
+                super::say(&error.to_string());
+                return (changed, ticket);
+            }
             game.request.clone_from(&request);
             game.reader = game
                 .core
@@ -339,6 +420,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             Ok(()) => self.notify(t!("tdo-nvram-exported"), 2.),
                             Err(error) => self.report(error),
                         }
+                    }
+                    (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
+                        match atomic_replace(&path, &bytes) {
+                            Ok(()) => self.notify(t!("pce-save-exported"), 2.),
+                            Err(error) => self.report(error),
+                        }
+                    }
+                    (Some(Pending::ImportPceSave), Ok(_)) => {
+                        self.notify(t!("pce-save-imported"), 2.);
+                    }
+                    (Some(Pending::ImportPceSave), Err(error)) => {
+                        let message = match error {
+                            CommandError::State(top_host_api::StateError::Refused) => {
+                                t!("pce-save-import-integrity")
+                            }
+                            _ => t!("pce-save-import-refused"),
+                        };
+                        self.report(message);
                     }
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
@@ -608,7 +707,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     || matches!(
                         game.family,
                         top_content::Family::S32x
+                            | top_content::Family::Atari5200
                             | top_content::Family::Lynx
+                            | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes
                             | top_content::Family::Nes
                             | top_content::Family::Fds
@@ -765,6 +866,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Service),
                 None,
             ),
+            ShellCommand::ToggleKeypad
+            | ShellCommand::OpenKeypadForPad
+            | ShellCommand::CalibrateStick => {
+                if game.a5200.is_none() {
+                    return Ok(());
+                }
+                let Some(top_ui::keypad::KeypadAction::Keys { port, keys }) =
+                    self.a5200.command(&command)
+                else {
+                    return Ok(());
+                };
+                (Command::A5200Keypad { port, keys }, None)
+            }
             ShellCommand::OpenNeoGeoManager => {
                 self.neogeo_manager.open();
                 return Ok(());

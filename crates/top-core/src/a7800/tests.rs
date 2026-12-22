@@ -276,17 +276,20 @@ fn bus_trace_switches_speed_on_the_next_grant_and_resolves_sram_aliases() {
         .sys
         .advance(
             0,
-            4000,
             None,
-            Some(&mut |event| {
-                if let super::BoardEvent::CpuStrobe {
-                    at, proposal, data, ..
-                } = event
-                {
-                    strobes.push((at, proposal.pin_address, proposal.direction, data));
-                }
-                core::ops::ControlFlow::Continue(())
-            }),
+            super::slots::Trace {
+                target: 4000,
+                guest: false,
+                callback: Some(&mut |event| {
+                    if let super::BoardEvent::CpuStrobe {
+                        at, proposal, data, ..
+                    } = event
+                    {
+                        strobes.push((at, proposal.pin_address, proposal.direction, data));
+                    }
+                    super::slots::TraceControl::Continue
+                }),
+            },
         )
         .unwrap();
     let latch = strobes

@@ -32,6 +32,7 @@ pub(crate) struct Parsed {
     pub rows: Vec<Row>,
     /// Symbols whose value is not a 16-bit address.
     pub skipped: usize,
+    pub pce_vectors: Option<u32>,
 }
 
 /// `key=value` pairs of one record. A quoted value may contain commas.
@@ -56,6 +57,19 @@ fn get<'a>(pairs: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
     pairs
         .iter()
         .find_map(|&(name, value)| (name == key).then_some(value))
+}
+
+/// The optional executable header in the stock Atari 7800 linker config.
+pub(crate) fn has_a78_header(input: &str) -> bool {
+    input
+        .lines()
+        .filter_map(|line| line.strip_prefix("seg\t"))
+        .any(|record| {
+            let pairs = fields(record);
+            get(&pairs, "name").and_then(text) == Some("EXEHDR")
+                && get_number(&pairs, "ooffs") == Some(0)
+                && get_number(&pairs, "size") == Some(128)
+        })
 }
 
 fn number_of(value: &str) -> Option<u32> {
@@ -162,6 +176,7 @@ struct Info {
     scopes: BTreeMap<u32, Scope>,
     labels: BTreeMap<u32, Label>,
     lines: Vec<Line>,
+    pce_vectors: Option<u32>,
 }
 
 fn read(text_in: &str) -> Result<Info, String> {
@@ -206,6 +221,9 @@ impl Info {
                 let (Some(id), Some(start)) = (id, get_number(pairs, "start")) else {
                     return Err("invalid segment record");
                 };
+                if start == 0xfff6 && get(pairs, "name").and_then(text) == Some("VECTORS") {
+                    self.pce_vectors = get_number(pairs, "ooffs");
+                }
                 self.segments.insert(
                     id,
                     Segment {
@@ -407,5 +425,6 @@ pub(crate) fn parse(input: &str) -> Result<Parsed, String> {
         symbols,
         rows: info.rows()?,
         skipped,
+        pce_vectors: info.pce_vectors,
     })
 }

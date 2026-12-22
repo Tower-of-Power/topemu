@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 5200 CPU workspace and the shared host debugger commands.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use top_core::{
     Inspect, TableKind, Time,
     a5200::{COLOUR_TICKS, SLOT_TICKS, debug_bus::Event},
 };
 use top_host_api::{
-    A5200_INTERRUPTS, AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, ListingLine,
-    Location, Probe, Register, Rule, RuleHit, RuleId, RuleStatus, RuleTrigger, SourceId, StepUnit,
+    A5200_INTERRUPTS, A5200InterruptProfile, AddressSpace, BeamPosition, BeamTarget, CdlConfig,
+    CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry, LastWriter, ListingLine, Location,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, MutationOrigin, Probe, ProfilerView, Register, RegisterPoke, Rule,
+    RuleHit, RuleId, RuleStatus, RuleTrigger, SourceId, StepUnit, TraceConfig, TraceCpuMask,
+    TraceLogView, TranscriptView,
 };
 use top_probe::{
     expression::a5200::{A5200Expression, ExpressionContext},
@@ -17,8 +21,18 @@ use top_probe::{
 
 use super::{
     A5200Inspect, A5200Session, A5200SharedObserver,
+    memory::{self, BIOS, DRAM, ROM},
     rules::{ArmedRule, Goal, PendingStep},
 };
+
+use crate::debug::{
+    a2600_cdl::Cdl,
+    a2600_collect::{Collected, Collector},
+    memory_search::Search,
+    mutation::{EntryKind, mos_register},
+};
+
+const SALLY_MASK: TraceCpuMask = TraceCpuMask::from_bits(0x10);
 
 pub(super) const BUS: AddressSpace = AddressSpace(0);
 pub(super) const SALLY: SourceId = SourceId(0);
@@ -29,6 +43,10 @@ const CPUS: &[DebugCpu] = &[DebugCpu {
     space: BUS,
     ram_start: 0,
 }];
+
+fn new_inspect() -> A5200Inspect {
+    Inspect::trace(A5200SharedObserver::default(), TableKind::Exact)
+}
 
 impl A5200Session {
     /// Explicit debugger entry, ending any active claim. Read-only access
@@ -68,10 +86,8 @@ impl A5200Session {
         Ok(())
     }
 
-    fn debugger(&mut self) -> &mut A5200Inspect {
-        self.staging
-            .inspect
-            .get_or_insert_with(|| Inspect::trace(A5200SharedObserver::default(), TableKind::Exact))
+    pub(super) fn debugger(&mut self) -> &mut A5200Inspect {
+        self.staging.inspect.get_or_insert_with(new_inspect)
     }
 
     fn install_rule(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
@@ -156,6 +172,88 @@ impl A5200Session {
 }
 
 impl Probe for A5200Session {
+    fn a5200_faults_tracking(&self) -> Option<bool> {
+        Some(
+            self.staging
+                .inspect
+                .as_ref()
+                .is_some_and(|inspect| inspect.obs.faults.is_some()),
+        )
+    }
+
+    fn set_a5200_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if enabled && self.a5200_faults_tracking() == Some(false) {
+            let cold = !self.integrity_gate.is_tainted(self.system.cut().edge);
+            let ranges = self.system.a5200_bank_write_ranges().collect();
+            let single_line = self.system.a5200_antic_memory_layout().single_line;
+            self.debugger().obs.faults = Some(Box::new(super::faults::Capture::new(
+                cold,
+                ranges,
+                single_line,
+            )));
+        } else if !enabled && let Some(inspect) = &mut self.staging.inspect {
+            inspect.obs.faults = None;
+            self.detach_idle_observer();
+        }
+        Ok(())
+    }
+
+    fn a5200_faults_view(&self) -> Result<top_host_api::GuestFaultsView, DebugError> {
+        self.admit_debug()?;
+        self.staging
+            .inspect
+            .as_ref()
+            .and_then(|inspect| inspect.obs.faults.as_deref())
+            .map(super::faults::Capture::view)
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_a5200_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let faults = self
+            .staging
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.faults.as_deref_mut())
+            .ok_or(DebugError::Unavailable)?;
+        faults.clear();
+        Ok(())
+    }
+
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        Some(
+            self.staging
+                .inspect
+                .as_ref()
+                .is_some_and(|inspect| inspect.obs.video.is_some()),
+        )
+    }
+
+    fn set_a5200_video_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if enabled {
+            self.debugger()
+                .obs
+                .video
+                .get_or_insert_with(Default::default);
+        } else if let Some(inspect) = &mut self.staging.inspect {
+            inspect.obs.video = None;
+            self.detach_idle_observer();
+        }
+        Ok(())
+    }
+
+    fn a5200_display_list(&self) -> Result<top_host_api::A5200DisplayListView, DebugError> {
+        self.admit_debug()?;
+        Ok(self.display_list_view())
+    }
+
+    fn a5200_dma(&self) -> Result<top_host_api::A5200DmaView, DebugError> {
+        self.admit_debug()?;
+        Ok(self.dma_view())
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         CPUS
     }
@@ -163,11 +261,15 @@ impl Probe for A5200Session {
         &[(SALLY, "SALLY")]
     }
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(BUS, "CPU bus")]
+        memory::SPACES
     }
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
-        (space == BUS).then_some(0x10000)
+        self.memory_len_at(space).map(|len| len as u64)
     }
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        vec![DRAM]
+    }
+
     fn io_space(&self, master: SourceId) -> Option<AddressSpace> {
         (master == SALLY).then_some(BUS)
     }
@@ -233,13 +335,11 @@ impl Probe for A5200Session {
     }
 
     fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
-        if space != BUS {
-            return Err(DebugError::InvalidTarget);
-        }
-        let value = self.evaluate_expression(SALLY, text)?;
-        u16::try_from(value)
-            .map(u64::from)
-            .map_err(|_| DebugError::InvalidTarget)
+        let limit = self.memory_len(space).ok_or(DebugError::InvalidTarget)?;
+        u64::try_from(self.evaluate_expression(SALLY, text)?)
+            .ok()
+            .filter(|value| *value < limit)
+            .ok_or(DebugError::InvalidTarget)
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
@@ -330,16 +430,7 @@ impl Probe for A5200Session {
 
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         self.admit_debug()?;
-        let len = u64::try_from(out.len()).map_err(|_| DebugError::InvalidTarget)?;
-        if space != BUS || address.checked_add(len).is_none_or(|end| end > 0x10000) {
-            return Err(DebugError::InvalidTarget);
-        }
-        for (byte, at) in out.iter_mut().zip(address..address + len) {
-            *byte = self
-                .system
-                .a5200_peek(u16::try_from(at).map_err(|_| DebugError::InvalidTarget)?);
-        }
-        Ok(())
+        self.peek_memory(space, address, out)
     }
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
@@ -409,16 +500,358 @@ impl Probe for A5200Session {
         self.native_field()
     }
 
-    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
-        Err(DebugError::Unsupported)
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        let [high, low] = u16::try_from(value)
+            .map_err(|_| DebugError::InvalidTarget)?
+            .to_be_bytes();
+        let bytes: &[u8] = match lanes {
+            1 => &[low],
+            2 => &[high],
+            3 => &[high, low],
+            _ => return Err(DebugError::InvalidTarget),
+        };
+        self.write_bytes(space, address, bytes, at)
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<top_host_api::LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        let cut = self.cut();
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at.edge < cut.edge {
+            return Err(DebugError::Refused);
+        }
+        self.mutate_ram(space, address, bytes, MutationOrigin::GdbWrite)
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.mutate_ram(space, address, bytes, MutationOrigin::UserEdit)
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        let plan = pokes
+            .iter()
+            .map(|poke| {
+                if poke.master != SALLY {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok((
+                    mos_register(poke.name)?,
+                    u32::try_from(poke.value).map_err(|_| DebugError::InvalidTarget)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, DebugError>>()?;
+        self.mutate_registers(&plan, EntryKind::Normal)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        self.admit_debug().ok().map(|()| self.memory_edit_history())
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.reverse_memory_edit(true)
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.reverse_memory_edit(false)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.freeze_dram(space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.unfreeze_dram(id)
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.frozen_dram().to_vec()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.admit_mutation()?;
+        self.staging.memory.clear_freezes();
+        Ok(())
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        if request.space != DRAM {
+            return Err(DebugError::InvalidTarget);
+        }
+        let search = Search::start(request, self.cut(), self.system.a5200_dram())?;
+        let summary = search.summary();
+        self.staging.memory.search = Some(Box::new(search));
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.staging
+            .memory
+            .search
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .refine(refinement, cut, self.system.a5200_dram())
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_debug()?;
+        self.staging
+            .memory
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.staging.memory.search = None;
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_mutation()?;
+        let search = self
+            .staging
+            .memory
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        let len = search.verify_freeze(revision, self.cut(), address, self.system.a5200_dram())?;
+        self.freeze_dram(DRAM, address, len)
+    }
+
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.staging.memory.tracking())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        let staging = &mut *self.staging;
+        if enabled || staging.inspect.is_some() {
+            let inspect = staging.inspect.get_or_insert_with(new_inspect);
+            staging
+                .memory
+                .set_tracking(&mut inspect.obs.memory, cut, enabled);
+        }
+        self.detach_idle_observer();
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        memory::writer_storage(space, address)
+    }
+
+    fn last_writer(&self, space: AddressSpace, address: u64) -> Result<LastWriter, DebugError> {
+        self.admit_debug()?;
+        self.staging.memory.writer(space, address)
+    }
+
+    fn trace_cpus(&self) -> TraceCpuMask {
+        SALLY_MASK
+    }
+
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.staging.memory.collected.trace_config()
+    }
+
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        self.admit_trace()?;
+        if config.is_some_and(|config| !config.is_valid_for(SALLY_MASK)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let staging = &mut *self.staging;
+        if config.is_some() || staging.inspect.is_some() {
+            let inspect = staging.inspect.get_or_insert_with(new_inspect);
+            staging.memory.collected.set_trace(
+                &mut inspect.obs.memory.collector,
+                config,
+                SALLY_MASK,
+            )?;
+        }
+        self.detach_idle_observer();
+        Ok(())
+    }
+
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        self.admit_trace()?;
+        Ok(self.staging.memory.collected.trace_view())
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.admit_trace()?;
+        self.staging.memory.collected.clear_trace()
+    }
+
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.cdl().map(Cdl::config)
+    }
+
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if config.is_some_and(|config| config.cpus != SALLY_MASK) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let lengths = [
+            self.system.a5200_dram().len(),
+            self.system.a5200_rom().len(),
+            self.system.a5200_bios().len(),
+        ];
+        let staging = &mut *self.staging;
+        if config.is_some() || staging.inspect.is_some() {
+            let inspect = staging.inspect.get_or_insert_with(new_inspect);
+            staging.memory.collected.configure_cdl(
+                &mut inspect.obs.memory.collector,
+                config,
+                SALLY_MASK,
+                |config, epoch| Cdl::with_spaces(config, [DRAM, ROM, BIOS], lengths, epoch),
+            )?;
+        }
+        self.detach_idle_observer();
+        Ok(())
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        address: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.admit_debug()?;
+        self.cdl()
+            .ok_or(DebugError::Unavailable)?
+            .read(space, address, len)
+    }
+
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        self.admit_debug()?;
+        Ok(self.cdl().map_or_else(CdlSummary::default, Cdl::summary))
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let staging = &mut *self.staging;
+        let inspect = staging.inspect.as_mut().ok_or(DebugError::Unavailable)?;
+        staging
+            .memory
+            .collected
+            .clear_cdl(&mut inspect.obs.memory.collector)
+    }
+
+    fn profiler_enabled(&self) -> Option<bool> {
+        Some(self.staging.memory.collected.profiler_enabled())
+    }
+
+    fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let staging = &mut *self.staging;
+        if enabled || staging.inspect.is_some() {
+            let inspect = staging.inspect.get_or_insert_with(new_inspect);
+            staging
+                .memory
+                .collected
+                .set_profiler(&mut inspect.obs.memory.collector, enabled);
+        }
+        self.detach_idle_observer();
+        Ok(())
+    }
+
+    fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        self.admit_debug()?;
+        let view = self.staging.memory.collected.profiler_view()?;
+        Ok(ProfilerView {
+            epoch: view.epoch,
+            through: view.through,
+            gaps: view.gaps,
+            tick_label: "",
+            cpus: vec![(SALLY, view.m6507)],
+        })
+    }
+
+    fn a5200_interrupt_profile(&self) -> Result<Vec<A5200InterruptProfile>, DebugError> {
+        self.admit_debug()?;
+        self.staging.memory.collected.interrupt_profile()
+    }
+
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let staging = &mut *self.staging;
+        let inspect = staging.inspect.as_mut().ok_or(DebugError::Unavailable)?;
+        staging
+            .memory
+            .collected
+            .clear_profiler(&mut inspect.obs.memory.collector)
     }
 }
 
 impl A5200Session {
+    fn admit_trace(&self) -> Result<(), DebugError> {
+        if self.active_integrity_claim() == Some(crate::IntegrityClaim::Verify) {
+            return Ok(());
+        }
+        self.admit_debug()
+    }
+
+    fn cdl(&self) -> Option<&Cdl> {
+        let collector: &Collector = self
+            .staging
+            .inspect
+            .as_ref()?
+            .obs
+            .memory
+            .collector
+            .as_deref()?;
+        Collected::cdl(Some(collector))
+    }
+
     fn new_debug_id(&mut self) -> RuleId {
         self.staging.debug_serial += 1;
         self.staging.debug_serial
@@ -427,6 +860,9 @@ impl A5200Session {
     pub(super) fn detach_idle_observer(&mut self) {
         if let Some(inspect) = &mut self.staging.inspect
             && !inspect.obs.collect
+            && !inspect.obs.memory.enabled()
+            && inspect.obs.video.is_none()
+            && inspect.obs.faults.is_none()
             && inspect.obs.stop_address.is_none()
             && inspect.obs.rules.is_empty()
             && inspect.obs.step.is_none()

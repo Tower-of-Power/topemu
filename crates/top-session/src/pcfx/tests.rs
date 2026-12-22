@@ -348,6 +348,8 @@ fn fixture_firmware_earns_no_integrity_claim() {
 
 mod debugger;
 
+mod audio_cd;
+
 fn upload(first: u8, last: u8) -> PcfxSession {
     let a = fixture::huexe_image(0xe00, 1, &[first]);
     let b = fixture::huexe_image(0xe00, 1, &[last]);
@@ -402,4 +404,65 @@ fn fxga_upload_states_rewind_movies_and_power_cycle_share_launch_identity() {
     assert_eq!(session.system.pcfx_dram()[0xe00], 2);
     assert_eq!(session.backup(PcfxSaveStore::Internal).unwrap().0[64], 0x21);
     assert_eq!(session.backup(PcfxSaveStore::FxBmp).unwrap().0[64], 0x43);
+}
+
+#[test]
+fn fxga_debugger_inspects_buffers_and_shares_opt_in_command_capture() {
+    use top_core::pcfx::{PcfxSpace, PcfxWidth};
+    use top_host_api::{PcfxAuroraRequest, PcfxChip, PcfxEventKind};
+
+    assert!(!boot(false).pcfx_aurora_supported());
+    let mut card = upload(1, 2);
+    assert!(card.pcfx_aurora_supported());
+    let before = card.state_hash().unwrap();
+    for (request, width, height) in [
+        (PcfxAuroraRequest::Display(0), 256, 240),
+        (PcfxAuroraRequest::Display(1), 256, 240),
+        (PcfxAuroraRequest::Depth, 256, 240),
+        (PcfxAuroraRequest::Texture(15), 256, 256),
+    ] {
+        let view = card.pcfx_aurora_view(request).unwrap();
+        let image = view.image.unwrap();
+        assert_eq!((image.image.width, image.image.height), (width, height));
+        assert_eq!(image.words.len(), usize::from(width) * usize::from(height));
+    }
+    assert_eq!(card.state_hash().unwrap(), before);
+
+    card.set_pcfx_events(true).unwrap();
+    card.system
+        .submit_pcfx(
+            card.cut(),
+            PcfxHostEvent::Write {
+                space: PcfxSpace::Io,
+                address: 0x0050_0000,
+                width: PcfxWidth::Word,
+                data: 0xbeef_a201,
+            },
+        )
+        .unwrap();
+    let _ = field(&mut card);
+    let fifo = card.pcfx_aurora_view(PcfxAuroraRequest::Fifo).unwrap();
+    assert!(fifo.fifo.is_empty());
+    assert_eq!(fifo.recent_commands.len(), 1);
+    assert!(matches!(
+        fifo.recent_commands[0].kind,
+        PcfxEventKind::AuroraCommand {
+            opcode: 10,
+            option: 2,
+            words: 0,
+            ..
+        }
+    ));
+    let events = card.pcfx_events_view().unwrap();
+    assert!(events.aurora);
+    let mut captured = events.fields.iter().flat_map(|field| field.events.iter());
+    assert!(captured.clone().any(|event| matches!(
+        event.kind,
+        PcfxEventKind::Write {
+            chip: PcfxChip::Aurora,
+            port: 0,
+            ..
+        }
+    )));
+    assert!(captured.any(|event| *event == fifo.recent_commands[0]));
 }

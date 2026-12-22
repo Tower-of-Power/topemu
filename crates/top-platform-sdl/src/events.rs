@@ -177,6 +177,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             self.controls.release_pads();
         }
         self.pad_navigation = on;
+        self.controls.set_sticks_blocked(on);
         let mut out = RouterOutput::default();
         self.pad_router.set_ui_active(on, &mut out);
         self.apply_pad_output(out);
@@ -667,6 +668,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             GamepadAxisMotion {
                 which, axis, value, ..
             } => {
+                self.controls.pad_axis(which, axis, value);
                 let now = self.pad_now();
                 let mut out = RouterOutput::default();
                 self.pad_router.axis(

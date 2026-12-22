@@ -11,9 +11,9 @@ use top_host_api::{
     AddressSpace, AppliedWrite, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, DebugStop,
     FreezeEntry, GuestFaultsView, LastWriter, ListingLine, Location, MemorySearchPage,
     MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe,
-    ProfilerView, Register, RegisterPoke, Rule, RuleHit, RuleHitCategory, RuleId, RuleStatus,
-    SourceId, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceLogView,
-    TranscriptView, WriterOrigin,
+    ProfilerView, Register, RegisterPoke, Rule, RuleHit, RuleHitCategory, RuleId, RuleSelector,
+    RuleStatus, SourceId, SourceView, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask,
+    TraceLogView, TranscriptView, WriterOrigin,
     pcfx_timing::{PcfxBusReceipt, PcfxTimingView},
 };
 use top_probe::{
@@ -37,7 +37,9 @@ use crate::{
 
 use super::{PcfxSession, present};
 
+mod aurora;
 mod memory;
+mod symbols;
 mod video;
 
 pub const PCFX_V810: SourceId = SourceId(PCFX_CPU_MASTER as u32);
@@ -245,7 +247,22 @@ impl PcfxSession {
 
     fn install(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        let installed = InstalledRule::compile(rule)?;
+        let installed = if matches!(rule.selector, RuleSelector::SourceLine { .. }) {
+            cpu(rule.source)?;
+            let mut rule = rule;
+            let pcs = self.bind_source_line(&mut rule)?;
+            let debug = self.debug_mut();
+            if let Some(id) = debug.exec.obs.line_rule(&pcs, old) {
+                return if old.is_none() {
+                    Ok(id)
+                } else {
+                    Err(DebugError::InvalidTarget)
+                };
+            }
+            InstalledRule::lines(rule, pcs)
+        } else {
+            InstalledRule::compile(rule)?
+        };
         let debug = self.debug_mut();
         if let Some(old) = old {
             if !debug.exec.obs.rules.contains_key(&old) {
@@ -430,6 +447,55 @@ fn cpu(master: SourceId) -> Result<(), DebugError> {
 }
 
 impl Probe for PcfxSession {
+    fn pcfx_audio_cd_supported(&self) -> bool {
+        self.admit_debug().is_ok()
+    }
+
+    fn pcfx_audio_view(&self) -> Result<top_host_api::PcfxAudioView, DebugError> {
+        self.admit_debug()?;
+        let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
+        Ok(crate::debug::pcfx_audio_cd::audio(
+            system,
+            self.debug_capture().and_then(Capture::audio_cd_counters),
+        ))
+    }
+
+    fn pcfx_cd_view(&self) -> Result<top_host_api::PcfxCdView, DebugError> {
+        self.admit_debug()?;
+        let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
+        Ok(crate::debug::pcfx_audio_cd::cd(
+            system,
+            self.debug_capture().and_then(Capture::audio_cd_counters),
+        ))
+    }
+
+    fn set_pcfx_psg_mute(&mut self, muted: [bool; 6]) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let mut mix = self.system.pcfx_audio_mix();
+        mix.psg = muted
+            .into_iter()
+            .enumerate()
+            .fold(0, |mask, (i, muted)| mask | (u8::from(!muted) << i));
+        self.system.set_pcfx_audio_mix(mix);
+        Ok(())
+    }
+
+    fn set_pcfx_audio_cd_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            self.capture_mut()?.set_audio_cd_tracking(true);
+        } else {
+            if let Some(debug) = self.debug.as_deref_mut() {
+                debug.exec.obs.capture.set_audio_cd_tracking(false);
+            }
+            let mut mix = self.system.pcfx_audio_mix();
+            if mix.psg != top_core::pcfx::soundbox::AudioMix::ALL.psg {
+                mix.psg = top_core::pcfx::soundbox::AudioMix::ALL.psg;
+                self.system.set_pcfx_audio_mix(mix);
+            }
+        }
+        Ok(())
+    }
+
     fn pcfx_video_supported(&self) -> bool {
         self.pcfx_debug_system().is_some()
     }
@@ -440,6 +506,23 @@ impl Probe for PcfxSession {
     ) -> Result<top_host_api::PcfxVideoView, DebugError> {
         let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
         Ok(video::capture(system, request))
+    }
+
+    fn pcfx_aurora_supported(&self) -> bool {
+        self.pcfx_debug_system()
+            .is_some_and(|system| system.pcfx_aurora().is_some())
+    }
+
+    fn pcfx_aurora_view(
+        &self,
+        request: top_host_api::PcfxAuroraRequest,
+    ) -> Result<top_host_api::PcfxAuroraView, DebugError> {
+        let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
+        let recent = self
+            .debug
+            .as_deref()
+            .and_then(|debug| debug.exec.obs.events.as_deref());
+        aurora::capture(system, request, self.pcfx_events_tracking(), recent)
     }
 
     fn pcfx_events_tracking(&self) -> Option<bool> {
@@ -487,7 +570,9 @@ impl Probe for PcfxSession {
             .obs
             .events
             .as_deref()
-            .map(|capture| capture.view(self.cut(), debug.events_epoch))
+            .map(|capture| {
+                capture.view(self.cut(), debug.events_epoch, self.pcfx_aurora_supported())
+            })
             .ok_or(DebugError::Unsupported)
     }
 
@@ -564,11 +649,11 @@ impl Probe for PcfxSession {
         })
         .into_iter()
         .map(|row| ListingLine {
+            label: self.name_at(row.pc),
+            target: row.target.and_then(|target| self.name_at(target)),
             pc: row.pc,
             bytes: row.bytes,
             text: row.text,
-            label: self.debug_label(row.pc),
-            target: row.target.and_then(|target| self.debug_label(target)),
         })
         .collect())
     }
@@ -576,6 +661,28 @@ impl Probe for PcfxSession {
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
         cpu(master).ok()?;
         v810::decode_bytes(pc, bytes).map(|row| row.text)
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        cpu(master).ok()?;
+        self.name_at(pc)
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        self.name_in_space(space, offset)
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.source_excerpt(master, pc, interleaved)
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.break_at_name(name)
     }
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {

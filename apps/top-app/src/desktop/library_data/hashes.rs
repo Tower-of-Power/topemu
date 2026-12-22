@@ -29,6 +29,8 @@ pub(super) struct Job {
     pub source: Source,
     pub family: Option<Family>,
     pub tdo: bool,
+    /// A PC Engine CD row, identified by its program data.
+    pub pce_cd: bool,
     pub media: Media,
 }
 
@@ -46,6 +48,8 @@ struct CachedHash {
     normalize_md: bool,
     #[serde(default)]
     tdo: bool,
+    #[serde(default)]
+    pce_cd: bool,
     crc32: u32,
     md5: [u8; 16],
     sha1: [u8; 20],
@@ -113,9 +117,10 @@ fn lookup_with(
         entry.stamp == stamp
             && entry.normalize_md == normalize_md
             && entry.tdo == job.tdo
+            && entry.pce_cd == job.pce_cd
             // CUE/ISO file stamps only cover the sheet file, not sibling binary tracks,
-            // so `Media::Read` re-probes 3DO discs instead of reusing a single-file stamp.
-            && (!job.tdo || matches!(job.media, Media::Saved(_)))
+            // so `Media::Read` re-probes discs instead of reusing a single-file stamp.
+            && (!(job.tdo || job.pce_cd) || matches!(job.media, Media::Saved(_)))
     }) {
         return Ok(prev.clone());
     }
@@ -142,10 +147,35 @@ fn lookup_with(
             stamp,
             normalize_md: false,
             tdo: true,
+            pce_cd: false,
             crc32: 0,
             md5: [0; 16],
             sha1,
             save_key: crate::launch::tdo::disc_key(&probe.disc),
+        });
+    }
+    if job.pce_cd {
+        let (stream, stop) = disc.ok_or(io::ErrorKind::InvalidInput)?;
+        let cancelled = || stop.load(Ordering::Acquire);
+        let options = top_content::ImportOptions::cancelling(&cancelled);
+        let probe = crate::launch::ngcd::probe(&job.source.path, &options, stream)
+            .map_err(io::Error::other)?;
+        if probe.evidence.identification
+            != top_content::DiscIdentification::Identified(top_content::DiscFamily::PceCd)
+            || Stamp::read(&job.source.path) != Some(stamp)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let sha1 = probe.disc.pce_cd_sha1().map_err(io::Error::other)?;
+        return Ok(CachedHash {
+            stamp,
+            normalize_md: false,
+            tdo: false,
+            pce_cd: true,
+            crc32: 0,
+            md5: [0; 16],
+            sha1,
+            save_key: crate::launch::pcecd::key_of(sha1),
         });
     }
     #[cfg(test)]
@@ -206,6 +236,7 @@ fn lookup_with(
         stamp,
         normalize_md,
         tdo: false,
+        pce_cd: false,
         crc32,
         md5,
         sha1,
@@ -222,6 +253,7 @@ struct Saves<'a> {
     fds_delta: HashSet<String>,
     gb_battery: HashSet<String>,
     lynx_saves: HashSet<String>,
+    gba_battery: HashSet<String>,
     states: HashSet<(String, String)>,
 }
 
@@ -235,7 +267,9 @@ fn hashed_saves(dir: &Path, extension: &str, separator: char) -> HashSet<(String
             let name = entry.file_name();
             let (system, tail) = name.to_str()?.strip_suffix(extension)?.split_once('-')?;
             let (key, _) = tail.split_once(separator)?;
-            (key.len() == 64).then(|| (system.to_owned(), key.to_owned()))
+            // A PC Engine CD is keyed by its program data, not a payload.
+            (key.len() == 64 || crate::launch::pcecd::game_key(key))
+                .then(|| (system.to_owned(), key.to_owned()))
         })
         .collect()
 }
@@ -302,6 +336,21 @@ fn lynx_durable_saves(dir: &Path) -> HashSet<String> {
         .collect()
 }
 
+fn gba_battery_saves(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let stem = name.to_str()?.strip_suffix(".sav")?.strip_prefix("gba-")?;
+            let (key, _) = stem.split_once('-')?;
+            (key.len() == 64).then(|| key.to_owned())
+        })
+        .collect()
+}
+
 impl<'a> Saves<'a> {
     fn read(folders: &'a Folders, config: &'a Config) -> Self {
         let saves_dir = folders.path(DataFolder::Saves, config);
@@ -314,11 +363,16 @@ impl<'a> Saves<'a> {
             fds_delta: fds_delta_saves(&saves_dir),
             gb_battery: gb_battery_saves(&saves_dir),
             lynx_saves: lynx_durable_saves(&saves_dir),
+            gba_battery: gba_battery_saves(&saves_dir),
             states: hashed_saves(&folders.path(DataFolder::States, config), ".state", '.'),
         }
     }
 
     fn has(&self, job: &Job, key: &str) -> bool {
+        // Backup RAM belongs to the console, so only states are a disc's own.
+        if job.pce_cd {
+            return self.states.contains(&("pce".to_owned(), key.to_owned()));
+        }
         match job.family {
             Some(
                 family
@@ -334,6 +388,10 @@ impl<'a> Saves<'a> {
             Some(Family::GameBoy | Family::GameBoyColor) => {
                 self.gb_battery.contains(key)
                     || self.states.contains(&("gb".to_owned(), key.to_owned()))
+            }
+            Some(Family::GameBoyAdvance) => {
+                self.gba_battery.contains(key)
+                    || self.states.contains(&("gba".to_owned(), key.to_owned()))
             }
             Some(Family::Lynx) => {
                 self.lynx_saves.contains(key)
@@ -475,6 +533,7 @@ mod tests {
             source: Source::file(file),
             family: Some(Family::MegaDrive),
             tdo: false,
+            pce_cd: false,
             media: Media::Read,
         };
         let loose = job(&loose);
@@ -523,6 +582,7 @@ mod tests {
             source: Source::file(&path),
             family: Some(Family::MegaDrive),
             tdo: false,
+            pce_cd: false,
             media: Media::Read,
         };
         let seeded = lookup(&job, None).unwrap();
@@ -552,6 +612,7 @@ mod cancellation_tests {
                     id: GameId(id),
                     family: None,
                     tdo: false,
+                    pce_cd: false,
                     media: Media::Read,
                     source: Source::file(temp.path().join(format!("{id}.bin"))),
                 })
@@ -618,6 +679,7 @@ mod cancellation_tests {
             source,
             family: None,
             tdo: false,
+            pce_cd: false,
             media: Media::Read,
         };
         assert!(lookup(&job, None).is_err());

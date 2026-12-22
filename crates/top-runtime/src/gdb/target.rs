@@ -13,7 +13,8 @@
 use std::ops::RangeInclusive;
 
 use top_host_api::{
-    AccessKind, AddressSpace, DebugError, Probe, Register, RegisterPoke, Rule, SourceId, Time,
+    AccessKind, AddressSpace, DebugError, Probe, Register, RegisterPoke, Rule, RuleId, SourceId,
+    Time,
 };
 use top_session::{DebugSession, NeoGeoSession, NeoMapAccess, NgcdSession, jag::JagSession};
 
@@ -245,6 +246,19 @@ pub trait GdbTarget: Probe {
     /// Whether this target can attach or process any GDB command.
     fn permits_gdb(&self) -> bool {
         true
+    }
+
+    /// Write policy for the blocking server's implicit configuration.
+    fn default_allow_writes(&self) -> bool {
+        true
+    }
+
+    /// Install a transport-owned breakpoint or watchpoint.
+    ///
+    /// # Errors
+    /// Returns the probe's rule admission error.
+    fn install_gdb_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        self.set_rule(rule)
     }
 
     /// Whether this target admits writes when the transport permits them.

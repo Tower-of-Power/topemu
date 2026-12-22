@@ -71,6 +71,8 @@
 //!    GBATEK measures X around 2AFh–477h (center 392h) and Y around
 //!    2C3h–480h (center 3A0h). Distinguish representable codes from typical
 //!    physical range. Slot orientation/calibration belongs to the session.
+//!    Writes of other values to the two control offsets are dropped and
+//!    never reach the backup chip.
 //! 4. **Rumble (documented, corroborated by mGBA, \[1]\[3]).** Motor state
 //!    is on for a driven high GPIO 3 and off for low or input (pulldown).
 //!    Maintain the level across unrelated pin activity. Deliver the level

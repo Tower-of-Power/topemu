@@ -2,11 +2,12 @@
 //! Address priority and INPTCTRL routing for the map specified in `board.rs`.
 
 use top_6502::Direction;
+use top_bus::a7800::MemoryRegion;
 use top_maria::{DmaAccess, DmaMemory};
 use top_state::Pod;
 use top_time::A7800Timebase;
 
-use super::{BusMaster, Machine, board::Bus, video::FrameEnd};
+use super::{BusMaster, CartridgeInspect, Machine, board::Bus, guest::GuestRam, video::FrameEnd};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub(super) struct Control {
@@ -29,7 +30,7 @@ impl Control {
         self.maria() && self.writes == 2
     }
 
-    const fn bios(self) -> bool {
+    pub(super) const fn bios(self) -> bool {
         self.bits & 4 == 0
     }
 
@@ -49,7 +50,7 @@ impl Control {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 #[repr(u8)]
-pub(super) enum Target {
+pub enum Target {
     Tia = 0,
     Maria = 1,
     Sram = 2,
@@ -58,6 +59,12 @@ pub(super) enum Target {
     Cart = 5,
     #[default]
     Open = 6,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct MemoryLocation {
+    pub region: MemoryRegion,
+    pub offset: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
@@ -136,17 +143,100 @@ impl Bus {
             }
             Target::Riot => self
                 .riot
-                .peek(decode.address, self.ports.swcha(), self.ports.switches),
+                .peek(decode.address, self.swcha(), self.ports.switches),
             Target::Cart => self
-                .sound
-                .read(decode.address)
+                .hsc
+                .as_ref()
+                .filter(|_| self.control.maria())
+                .and_then(|hsc| hsc.read(decode.address))
+                .or_else(|| self.sound.read(decode.address))
                 .or_else(|| self.cart.read(master, decode.address))
                 .unwrap_or(self.residue),
             Target::Open => self.residue,
         }
     }
 
-    pub(super) fn dma_memory(&mut self, maria_status: u8, at: u64) -> impl DmaMemory + '_ {
+    pub(super) fn debug_cart_rom(&self, master: BusMaster, address: u16) -> Option<usize> {
+        if self.control.maria()
+            && self
+                .hsc
+                .as_ref()
+                .is_some_and(|hsc| hsc.read(address).is_some())
+            || self.sound.read(address).is_some()
+        {
+            None
+        } else {
+            self.cart.mapped_rom_offset(master, address)
+        }
+    }
+
+    pub(super) fn debug_memory(
+        &self,
+        decode: Decode,
+        master: BusMaster,
+        read: bool,
+    ) -> Option<MemoryLocation> {
+        use MemoryRegion::{Bios, ConsoleRam, HscRom, HscSram, Maria, RiotIo, RiotRam, TiaShadow};
+        let address = decode.address;
+        let offset = usize::from(address);
+        let (region, offset) = match decode.target {
+            Target::Sram => (ConsoleRam, offset),
+            Target::Riot if address & 0x200 == 0 => (RiotRam, offset & 0x7f),
+            Target::Riot => (RiotIo, offset & 0x1f),
+            Target::Maria => (Maria, offset),
+            Target::Tia
+                if !read
+                    && (address == 1
+                        || (self.control.locked()
+                            && self.control.maria()
+                            && top_tia::audio::Audio::decodes(address.to_le_bytes()[0]))) =>
+            {
+                (TiaShadow, offset)
+            }
+            Target::Bios => (Bios, self.bios.bytes().len().checked_sub(0x10000 - offset)?),
+            // XM should resolve its backing offset here before the cart.
+            Target::Cart if self.control.maria() && self.hsc.is_some() => match address {
+                0x1000..=0x17ff => (HscSram, offset & 0x07ff),
+                0x3000..=0x3fff => {
+                    if !read {
+                        return None;
+                    }
+                    (HscRom, offset & 0x0fff)
+                }
+                _ => return self.debug_cartridge_memory(master, address, read),
+            },
+            Target::Cart => return self.debug_cartridge_memory(master, address, read),
+            _ => return None,
+        };
+        Some(MemoryLocation { region, offset })
+    }
+
+    fn debug_cartridge_memory(
+        &self,
+        master: BusMaster,
+        address: u16,
+        read: bool,
+    ) -> Option<MemoryLocation> {
+        use MemoryRegion::{CartridgeRam, CartridgeRom};
+        let (region, offset) = if read {
+            if self.sound.read(address).is_some() {
+                return None;
+            }
+            if let Some(offset) = self.cart.ram_read_offset(master, address) {
+                (CartridgeRam, offset)
+            } else {
+                (CartridgeRom, self.cart.rom_offset(master, address)?)
+            }
+        } else {
+            if self.sound.selects_write(address) {
+                return None;
+            }
+            (CartridgeRam, self.cart.ram_write_offset(address)?)
+        };
+        Some(MemoryLocation { region, offset })
+    }
+
+    pub(super) fn dma_memory(&mut self, maria_status: u8, at: u64) -> MariaMemory<'_> {
         MariaMemory {
             bus: self,
             maria_status,
@@ -155,10 +245,37 @@ impl Bus {
     }
 }
 
-struct MariaMemory<'a> {
+pub(super) struct MariaMemory<'a> {
     bus: &'a mut Bus,
     maria_status: u8,
     at: u64,
+}
+
+impl MariaMemory<'_> {
+    pub(super) fn guest_storage(&self, access: DmaAccess) -> (Option<GuestRam>, bool) {
+        if access.forced_zero() {
+            return (None, false);
+        }
+        let decode = Decode::new(self.bus.control, access.address, BusMaster::Maria, true);
+        self.bus.guest_storage(decode, BusMaster::Maria, true)
+    }
+
+    pub(super) fn target(&self, access: DmaAccess) -> Option<super::DmaTarget> {
+        if access.forced_zero() {
+            return None;
+        }
+        let decode = Decode::new(self.bus.control, access.address, BusMaster::Maria, true);
+        let memory = self.bus.debug_memory(decode, BusMaster::Maria, true);
+        let cart_rom = memory
+            .filter(|loc| loc.region == MemoryRegion::CartridgeRom)
+            .map(|loc| loc.offset);
+        Some(super::DmaTarget {
+            device: decode.target,
+            device_address: decode.address,
+            cart_rom,
+            memory,
+        })
+    }
 }
 
 impl DmaMemory for MariaMemory<'_> {
@@ -192,7 +309,7 @@ impl Machine {
             Direction::Read if decoded.target == Target::Riot => {
                 let bus = &mut self.bus;
                 bus.riot
-                    .read(decoded.address, bus.ports.swcha(), bus.ports.switches)
+                    .read(decoded.address, bus.swcha(), bus.ports.switches)
             }
             Direction::Read => self.peek(decoded, address, BusMaster::Sally, at),
             Direction::Write(data) => {
@@ -225,7 +342,12 @@ impl Machine {
                 assert!(self.bus.ram.set(usize::from(decoded.address), data));
             }
             Target::Maria => self.maria.write_register(decoded.address, data),
-            Target::Riot => self.bus.riot.write(decoded.address, data),
+            Target::Riot => {
+                let before = self.bus.riot.port_a_outputs();
+                self.bus.riot.write(decoded.address, data);
+                self.bus
+                    .port_a_changed(before, at, self.parameters.timebase);
+            }
             Target::Tia => {
                 let register = u8::try_from(decoded.address).expect("decoded TIA register");
                 if register == 1
@@ -237,7 +359,13 @@ impl Machine {
                 }
             }
             Target::Cart => {
-                if !self.bus.sound.write(decoded.address, data) {
+                let hsc_took_it = control.maria()
+                    && self
+                        .bus
+                        .hsc
+                        .as_mut()
+                        .is_some_and(|hsc| hsc.write(decoded.address, data));
+                if !hsc_took_it && !self.bus.sound.write(decoded.address, data) {
                     self.bus.cart.write(decoded.address, data);
                 }
                 #[cfg(test)]

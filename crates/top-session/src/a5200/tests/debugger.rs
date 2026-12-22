@@ -12,7 +12,7 @@ use top_host_api::{
 
 use crate::a5200::debug::{BUS, SALLY};
 
-fn stop(session: &mut A5200Session) -> StopReason {
+pub(super) fn stop(session: &mut A5200Session) -> StopReason {
     let mut pcm = Output::default();
     let mut out = FrameOutputs {
         video: VideoOut::None,
@@ -154,7 +154,7 @@ fn raster_steps_stop_at_the_exclusive_coordinate_and_publish_a_field_once() {
     assert_eq!(next.start.edge, FIRST_FIELD_CUT);
 }
 
-fn program(bytes: &[u8], nmi: u16) -> A5200Session {
+pub(super) fn program(bytes: &[u8], nmi: u16) -> A5200Session {
     let mut image = [0xea; 4096];
     image[..bytes.len()].copy_from_slice(bytes);
     let mut bios = [0; 2048];

@@ -55,26 +55,36 @@ impl Stateful for GbaLinkMachine {
         Self::VERSION.put(w);
         Cable::describe(w);
         self.cable.count.put(w);
-        for _ in &self.seats {
+        for seat in &self.seats {
             Machine::describe_instances(w);
+            seat.describe_reader(w);
+            seat.describe_sensors(w);
         }
     }
 
     fn positional_scalar_len(&self) -> usize {
-        Cable::WIRE_LEN + self.seats.len() * super::Scalars::WIRE_LEN
+        Cable::WIRE_LEN
+            + self.seats.len() * super::Scalars::LINK_BASE_LEN
+            + self
+                .seats
+                .iter()
+                .map(|seat| seat.reader_wire_len() + seat.sensors_wire_len())
+                .sum::<usize>()
     }
 
     fn put_positional<W: Put>(&self, s: &GbaLinkScalars, w: &mut W) {
         s.cable.put(w);
         for seat in &s.seats[..self.seats.len()] {
-            seat.put(w);
+            seat.put_link(w);
         }
     }
 
     fn get_positional<R: Get>(&self, s: &mut GbaLinkScalars, r: &mut R) -> Result<(), StateError> {
         s.cable.get(r)?;
-        for seat in &mut s.seats[..self.seats.len()] {
-            seat.get(r)?;
+        for (seat, state) in self.seats.iter().zip(&mut s.seats) {
+            state.get_link(r)?;
+            seat.get_reader(state, r)?;
+            seat.get_sensors(state, r)?;
         }
         Ok(())
     }
@@ -115,6 +125,13 @@ impl Stateful for GbaLinkMachine {
         }
         for (seat, id) in s.seats.iter().zip(&config.identities) {
             Machine::validate(seat, id)?;
+        }
+        Ok(())
+    }
+
+    fn validate_attachments(&self, s: &GbaLinkScalars) -> Result<(), StateError> {
+        for (seat, state) in self.seats.iter().zip(&s.seats) {
+            seat.validate_attachments(state)?;
         }
         Ok(())
     }

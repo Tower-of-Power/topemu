@@ -144,13 +144,18 @@ impl AnticState {
         } else {
             self.line
         };
-        let single = self.dmactl & 0x10 != 0;
-        let (base, stride, row) = if single {
-            (self.pmbase & 0xf8, 0x100, y)
+        let (base, stride) = self.pm_geometry();
+        let row = if stride == 0x100 { y } else { y / 2 };
+        base | (u16::from(section) * stride + row)
+    }
+
+    pub(super) fn pm_geometry(&self) -> (u16, u16) {
+        let (mask, stride) = if self.dmactl & 0x10 != 0 {
+            (0xf8, 0x100)
         } else {
-            (self.pmbase & 0xfc, 0x80, y / 2)
+            (0xfc, 0x80)
         };
-        (u16::from(base) << 8) | (u16::from(section) * stride + row)
+        (u16::from(self.pmbase & mask) << 8, stride)
     }
 
     pub(super) fn special_address(&self, special: Special, lines: u16) -> Option<u16> {
@@ -228,18 +233,20 @@ impl AnticState {
 
     fn glyph_address(&self, name: u8) -> u16 {
         let mode = self.mode();
-        let (base_mask, name_mask) = if mode >= 6 {
-            (0xfe, 0x3f)
-        } else {
-            (0xfc, 0x7f)
-        };
+        let (base, size) = self.charset_geometry(mode >= 6);
+        let name_mask = size / 8 - 1;
         let row = if matches!(mode, 5 | 7) {
             self.row / 2
         } else {
             self.row & 7
         };
         let row = if self.chactl & 4 != 0 { row ^ 7 } else { row };
-        (u16::from(self.chbase & base_mask) << 8) + u16::from(name & name_mask) * 8 + u16::from(row)
+        base + (u16::from(name) & name_mask) * 8 + u16::from(row)
+    }
+
+    pub(super) fn charset_geometry(&self, small: bool) -> (u16, u16) {
+        let (mask, size) = if small { (0xfe, 0x200) } else { (0xfc, 0x400) };
+        (u16::from(self.chbase & mask) << 8, size)
     }
 
     pub(super) fn playfield_mask(&self, plan: u8, early_read: bool) -> u16 {

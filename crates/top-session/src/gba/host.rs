@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Common host entry points for the standalone GBA session.
 
-use alloc::vec;
 use top_core::gba::{
     CartInput, GbaContent, GbaCut, GbaDebugView, GbaInput, GbaRegion, InputError, KeyMask,
     SensorSample, U12,
@@ -11,7 +10,7 @@ use top_host_api::{
     FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
     MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
     PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError,
-    StateSink, StateSource, StateToken, StopReason, VideoOut,
+    StateSink, StateSource, StateToken, VideoOut,
 };
 
 use super::{ASPECT, FPS, FRAME_HEIGHT, FRAME_WIDTH, GbaSession, JOYPAD, PCM_RATE};
@@ -118,7 +117,9 @@ impl CoreSession for GbaSession {
         } else {
             if self.debugger.is_some() && ctl.phase == ExecutionPhase::Retained {
                 match self.run_debug(GbaCut::new(u64::MAX)) {
-                    Ok(stop) => stopped = !stop.reasons.is_empty(),
+                    Ok(stop) => {
+                        stopped = !stop.reasons.is_empty() || self.debugger_has_host_stop();
+                    }
                     Err(_) => failed = true,
                 }
             } else {
@@ -129,8 +130,8 @@ impl CoreSession for GbaSession {
         if complete && ctl.phase == ExecutionPhase::Retained && self.replay.is_none() {
             self.retained_cut = self.cut();
         }
-        // Speculative phases never reach the motor, and the level is read
-        // before run-ahead prediction moves the machine.
+        // Only retained fields publish a motor level, read before run-ahead
+        // prediction moves the machine.
         if ctl.phase == ExecutionPhase::Retained && !failed {
             let strength = self.rumble_strength(start, on_before);
             self.set_rumble_level(strength);
@@ -147,25 +148,27 @@ impl CoreSession for GbaSession {
             && ctl.video
             && ctl.phase == ExecutionPhase::Retained
             && self.predict() == Ok(true);
+        if ctl.phase != ExecutionPhase::Retained {
+            self.cadence = None;
+        }
         if ctl.video && complete {
             let picture = if predicted {
                 &self.predicted
             } else {
                 &self.picture
             };
-            out.video = picture.frame().map_or(VideoOut::None, VideoOut::Software);
+            let frame = if ctl.phase == ExecutionPhase::Retained {
+                self.display.compose(picture, self.presentation);
+                self.display.frame()
+            } else {
+                None
+            };
+            out.video = frame
+                .or_else(|| picture.frame())
+                .map_or(VideoOut::None, VideoOut::Software);
         }
         if failed || stopped || !complete {
-            return RunOutcome::Stopped(StopReason {
-                cut: self.system.cut(),
-                stops: vec![],
-                device_errors: vec![],
-                step_pending: false,
-                field_target: self.capture.field.map_or(self.system.cut(), |field| {
-                    self.system.gba_field_target(field).into()
-                }),
-                field_finalized: complete,
-            });
+            return RunOutcome::Stopped(self.debug_stop_reason(complete));
         }
         RunOutcome::FrameDone
     }
@@ -200,7 +203,11 @@ impl CoreSession for GbaSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        if self.debugger_permitted() {
+            Some(self)
+        } else {
+            None
+        }
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None

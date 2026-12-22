@@ -331,12 +331,16 @@ fn rgb_digest(pixels: &[u8], width: u32, height: u32, dac: DacProfile) -> u64 {
 // One output interval spans at most two source samples. Use 1/1495
 // source-pixel units so neither endpoints nor the overlap need rounding.
 fn sample(rgb: &[u8], x: usize, y: usize) -> [u8; 3] {
-    if x == FULL - 1 {
+    sample_width(rgb, x, y, FULL)
+}
+
+pub(crate) fn sample_width(rgb: &[u8], x: usize, y: usize, width: usize) -> [u8; 3] {
+    if x == width - 1 {
         return [0; 3];
     }
     let start = x * 792;
-    let n = (y * 910 + 118 + start / FULL) * 3;
-    let a = (FULL - start % FULL).min(792);
+    let n = (y * 910 + 118 + start / width) * 3;
+    let a = (width - start % width).min(792);
     core::array::from_fn(|c| {
         let first = usize::from(rgb[n + c]) * a;
         let second = if a == 792 {
@@ -348,7 +352,7 @@ fn sample(rgb: &[u8], x: usize, y: usize) -> [u8; 3] {
     })
 }
 
-fn blend(vdp: u8, ld: u8, k: u8) -> u8 {
+pub(crate) fn blend(vdp: u8, ld: u8, k: u8) -> u8 {
     let k = u32::from(k);
     let w = k << 10 | k << 4 | k >> 2;
     let part = |level: u8, weight: u32| (u32::from(level) * 257 * weight) >> 16;

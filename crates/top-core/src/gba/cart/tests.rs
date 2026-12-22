@@ -24,6 +24,7 @@ const PLAIN: CartWiring = CartWiring {
     gpio: None,
     video_pak: false,
     tilt: false,
+    ereader: None,
 };
 const RTC_BOARD: CartWiring = CartWiring {
     save: SaveHardware::None,
@@ -37,6 +38,7 @@ const RTC_BOARD: CartWiring = CartWiring {
     }),
     video_pak: false,
     tilt: false,
+    ereader: None,
 };
 
 fn board(save: SaveHardware) -> CartWiring {

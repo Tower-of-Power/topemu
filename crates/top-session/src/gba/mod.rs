@@ -4,6 +4,7 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use top_core::{
     System,
@@ -19,6 +20,7 @@ use top_host_api::{
     FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, Time,
 };
 
+pub mod cards;
 mod debug;
 mod host;
 mod integrity;
@@ -27,6 +29,7 @@ mod movie;
 mod netplay;
 pub mod saves;
 mod state;
+mod video;
 
 pub use debug::{GbaDebugMux, GbaDebugRule};
 pub use host::gba_keys_from_host_buttons;
@@ -42,6 +45,7 @@ pub use top_cheats::gba::{
     RawPatch as GbaRawPatch, Target as GbaCheatTarget, Width as GbaCheatWidth,
 };
 pub use top_core::gba::{GbaCheatError, RunError as GbaRunError};
+pub use video::{GbaPresentation, GbaScreen};
 
 const WIDTH: usize = top_core::gba::GBA_LCD_WIDTH;
 const HEIGHT: usize = top_core::gba::GBA_LCD_HEIGHT;
@@ -77,6 +81,8 @@ impl GbaGamePak {
         overrides: cart::Overrides,
         catalog: Option<cart::CatalogRecord>,
     ) -> Result<Self, GbaConfigError> {
+        let sha256 = Sha256::digest(&rom).into();
+        let catalog = cart::ereader_catalog(&rom).or(catalog);
         let limit = if catalog.is_some_and(|record| record.video_pak) {
             cart::video_pak::IMAGE_MAX
         } else {
@@ -88,7 +94,7 @@ impl GbaGamePak {
         let profile = cart::resolve(&rom, overrides, catalog);
         let media = MediaId {
             len: rom.len() as u64,
-            sha256: Sha256::digest(&rom).into(),
+            sha256,
         };
         Ok(Self {
             rom,
@@ -125,12 +131,17 @@ pub struct GbaFirmware {
 
 pub struct GbaSession {
     system: System<Gba>,
+    image_sha1: [u8; 20],
     cold: GbaCartInputs,
     scratch: top_core::gba::GbaStateScratch,
     hash: Option<top_state::HashCache>,
     capture: Capture,
     picture: Picture,
     predicted: Picture,
+    presentation: GbaPresentation,
+    display: video::Display,
+    /// Edges of the last retained field and whether it closed on a sync.
+    cadence: Option<(u64, bool)>,
     prediction: Option<(NonZeroU8, top_core::gba::GbaSlot)>,
     history: Option<crate::rewind::Ring<Picture>>,
     /// Motor level of the last confirmed field, empty on boards without one.
@@ -150,6 +161,12 @@ pub struct GbaSession {
     caps: top_host_api::SessionCaps,
     ports: [PortDevice; 1],
     memory: [top_host_api::MemoryDescriptor; 3],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GbaCheatImportError {
+    Import(top_cheats::AdmitError),
+    Session(GbaCheatError),
 }
 
 /// Canonical output evidence for the last completed host interval.
@@ -183,6 +200,11 @@ impl GbaSession {
         if !rtc.is_valid() {
             return Err(GbaConfigError::Cartridge(cart::CartError::InvalidRtcSeed));
         }
+        let image_sha1 = if matches!(config.identity.content, GbaContent::Cartridge(_)) {
+            Sha1::digest(&config.rom).into()
+        } else {
+            [0; 20]
+        };
         let qualification = integrity::Qualification::of(&config);
         let system = System::<Gba>::new_gba(config)?;
         let cold = GbaCartInputs {
@@ -193,11 +215,15 @@ impl GbaSession {
             scratch: system.gba_state_scratch(),
             memory: host::memory_descriptors(system.gba_identity().content),
             system,
+            image_sha1,
             cold,
             hash: None,
             capture: Capture::default(),
             picture: Picture::default(),
             predicted: Picture::default(),
+            presentation: GbaPresentation::default(),
+            display: video::Display::default(),
+            cadence: None,
             prediction: None,
             history: None,
             levels: Vec::new(),
@@ -262,8 +288,7 @@ impl GbaSession {
     }
 
     /// Queue a checked input with the caller's exact timestamp and sequence.
-    /// Card records reach the cartridge port. The reader cut owns attachment
-    /// verification and scan admission.
+    /// Card records require a verified attachment on the cartridge.
     ///
     /// # Errors
     /// Refuses invalid input, a session currently replaying a movie, and
@@ -315,6 +340,43 @@ impl GbaSession {
         Ok(())
     }
 
+    /// Replace the live set with a device program at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a claimed or replaying session, invalid targets, a foreign
+    /// cartridge ID marker, or a program exceeding machine capacity.
+    pub fn set_live_cheat_program(
+        &mut self,
+        at: GbaCut,
+        program: &top_cheats::gba::Program,
+    ) -> Result<(), GbaCheatError> {
+        self.gate.check().map_err(|_| GbaCheatError::Refused)?;
+        if self.replay.is_some() {
+            return Err(GbaCheatError::Refused);
+        }
+        self.system.queue_gba_cheat_program(at, program)?;
+        self.gate.invalidate_cold_boot();
+        if self.recording.is_some() {
+            self.record(GbaMutation::CheatProgram(program.operations().collect()));
+        }
+        Ok(())
+    }
+
+    /// Install one complete games-index list against the effective cartridge.
+    ///
+    /// # Errors
+    /// Returns hash, format, line or session admission errors atomically.
+    pub fn set_index_cheats(
+        &mut self,
+        entry: &top_cheats::IndexEntry<'_>,
+    ) -> Result<Vec<top_cheats::gba::ListNote>, GbaCheatImportError> {
+        let program = top_cheats::admit_gba_index_entry(&self.image_sha1, entry)
+            .map_err(GbaCheatImportError::Import)?;
+        self.set_live_cheat_program(self.cut(), &program)
+            .map_err(GbaCheatImportError::Session)?;
+        Ok(program.notes().to_vec())
+    }
+
     #[must_use]
     pub fn live_cheats(&self) -> bool {
         self.system.gba_live_cheats()
@@ -350,9 +412,33 @@ impl GbaSession {
         }));
     }
 
+    /// The canonical picture of the last complete field, without presentation.
     #[must_use]
     pub fn video(&self) -> Option<FrameRef<'_>> {
         self.picture.frame()
+    }
+
+    /// The picture as last shown, with the live presentation applied.
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        self.display.frame().or_else(|| self.picture.frame())
+    }
+
+    #[must_use]
+    pub const fn presentation(&self) -> GbaPresentation {
+        self.presentation
+    }
+
+    /// Replace the live display settings. The blending history starts over, and
+    /// the retained picture is shown again under the new settings.
+    pub fn set_presentation(&mut self, settings: GbaPresentation) {
+        self.presentation = settings;
+        self.display.invalidate();
+    }
+
+    /// Duration and alignment of the latest retained field for host pacing.
+    pub fn take_field_cadence(&mut self) -> Option<(u64, bool)> {
+        self.cadence.take()
     }
 
     fn adopt_field(&mut self) -> Option<GbaFieldEvidence> {
@@ -363,6 +449,7 @@ impl GbaSession {
         let writer = self.capture.writer();
         let output = self.system.finish_gba_field(field, writer)?;
         let video = output.digest();
+        self.cadence = Some((output.info.end - output.info.start, output.info.aligned));
         self.picture.render(&output);
         self.capture.field = None;
         self.capture.prefix = None;
@@ -552,6 +639,7 @@ fn launch_config(
                     gpio: None,
                     video_pak: false,
                     tilt: false,
+                    ereader: None,
                 },
             )
         },
@@ -568,6 +656,7 @@ fn launch_config(
         gpio: wiring.gpio,
         video_pak: wiring.video_pak,
         tilt: wiring.tilt,
+        ereader: wiring.ereader,
         save: cold.save,
         rtc: cold.rtc,
     };

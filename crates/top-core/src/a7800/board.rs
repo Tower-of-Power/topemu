@@ -522,9 +522,12 @@ pub(super) struct Bus {
     pub(super) riot: Riot,
     pub(super) tia: Tia,
     pub(super) ports: Ports,
+    pub(super) serial: super::eeprom::Serial,
+    pub(super) eeprom: Option<top_state::MemBlock>,
     /// Fixed by the cartridge region; times the paddle capacitors.
     pub(super) standard: VideoStandard,
     pub(super) cart: Slot,
+    pub(super) hsc: Option<super::expansion::HighScore>,
     pub(super) sound: super::sound::ConnectorSound,
     pub(super) bios: Bios,
     #[cfg(test)]
@@ -532,6 +535,28 @@ pub(super) struct Bus {
 }
 
 impl Bus {
+    pub(super) fn swcha(&self) -> u8 {
+        self.ports.swcha() & self.serial.pins()
+    }
+
+    pub(super) fn port_a_changed(
+        &mut self,
+        before: u8,
+        at: u64,
+        timebase: top_time::A7800Timebase,
+    ) {
+        let after = self.riot.port_a_outputs();
+        if before == after {
+            return;
+        }
+        self.ports.port_a_changed(before, after);
+        if let Some(image) = &mut self.eeprom {
+            self.serial
+                .publish(after, at, super::eeprom::busy_ticks(timebase), image);
+        }
+        self.publish_jacks(at);
+    }
+
     // The slot calendar visits both connector edges in granted and held slots.
     pub(super) fn clock_connector_half(&mut self) {
         if self.control.fallback() {
@@ -573,7 +598,8 @@ impl Bus {
     /// Follow a jack input or a VBLANK dump change.
     pub(super) fn publish_jacks(&mut self, at: u64) {
         let dumped = self.tia.timing.vblank_pins() & 0x80 != 0;
-        self.ports.publish(dumped, at, self.standard);
+        self.ports
+            .publish(self.riot.port_a_outputs(), dumped, at, self.standard);
     }
 
     pub(super) fn tia_read(&self, address: u16, at: u64) -> u8 {

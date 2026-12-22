@@ -5582,3 +5582,151 @@ fn tdo_missing_kanji_firmware_gallery() {
     state.node(Role::Button, "Open BIOS settings");
     state.dump("3do-firmware-refusal");
 }
+
+fn pad_press(action: top_ui::PadAction) -> UiEvent {
+    UiEvent::PadAction(top_ui::PadActionEvent {
+        device: top_ui::PadDeviceId(0),
+        glyphs: top_ui::PadGlyphSet::Xbox,
+        action,
+        repeat: false,
+        pressed: true,
+    })
+}
+
+#[test]
+fn the_keypad_is_in_the_game_menu_of_an_atari_5200_game_only() {
+    let mut gallery = gallery();
+    let mut model = running(&EMPTY);
+    model.status.keypad = true;
+    let keypad = system_menu(&mut gallery, model, "Keypad", "a5200-system-menu");
+    assert_eq!(keypad.len(), 1);
+    let mut other_gallery = self::gallery();
+    let other = system_menu(
+        &mut other_gallery,
+        running(&EMPTY),
+        "Keypad",
+        "a5200-other-system-menu",
+    );
+    assert!(other.is_empty());
+}
+
+/// The Atari 5200 keypad window with a game's own key names.
+#[test]
+fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
+    use top_host_api::a5200::Key as PadKey;
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
+
+    let mut gallery = gallery();
+    let mut keypad = Keypad::default();
+    keypad.open(false);
+    let model = KeypadModel {
+        ports: &[0, 1],
+        labels: Some("*=Level|0=Joystick/Keypad|#=1-2 Players"),
+        picture: None,
+        picture_problem: None,
+    };
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
+    shown.dump("a5200-keypad");
+    assert!(actions.is_empty());
+    for name in ["Start", "Pause", "Reset", "5", "#: 1-2 Players"] {
+        shown.node(Role::Button, name);
+    }
+    let click = shown.click(Role::Button, "#: 1-2 Players");
+    gallery.page([click], |ui| {
+        actions.extend(keypad.show(ui.ctx(), &model));
+    });
+    assert_eq!(
+        actions,
+        [
+            KeypadAction::Keys {
+                port: 0,
+                keys: PadKey::Hash.mask()
+            },
+            KeypadAction::Keys { port: 0, keys: 0 },
+        ]
+    );
+    assert!(keypad.is_open(), "a pointer leaves the keypad open");
+}
+
+#[test]
+fn a_controller_presses_one_key_and_closes_the_keypad() {
+    use top_host_api::a5200::Key as PadKey;
+    use top_ui::PadAction;
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
+
+    let mut gallery = gallery();
+    let mut keypad = Keypad::default();
+    keypad.open(true);
+    let model = KeypadModel {
+        ports: &[0],
+        labels: None,
+        picture: None,
+        picture_problem: None,
+    };
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
+    shown.dump("a5200-keypad-controller");
+    for press in [PadAction::Down, PadAction::Right, PadAction::Confirm] {
+        gallery.page([pad_press(press)], |ui| {
+            actions.extend(keypad.show(ui.ctx(), &model));
+        });
+    }
+    assert_eq!(
+        actions,
+        [
+            KeypadAction::Keys {
+                port: 0,
+                keys: PadKey::Two.mask()
+            },
+            KeypadAction::Keys { port: 0, keys: 0 },
+            KeypadAction::Close,
+        ]
+    );
+    assert!(!keypad.is_open());
+}
+
+#[test]
+fn joystick_calibration_saves_only_a_full_circle() {
+    use top_ui::calibration::{Calibration, CalibrationAction, CalibrationModel, Travel};
+
+    let mut gallery = gallery();
+    let mut calibration = Calibration::default();
+    let at = |position| CalibrationModel {
+        port: 0,
+        position,
+        least_travel: 8_000,
+    };
+    let mut done = None;
+    gallery.page([], |ui| done = calibration.show(ui, at([0, 0])));
+    let rest = gallery
+        .see()
+        .page([], |ui| done = calibration.show(ui, at([0, 0])));
+    rest.dump("a5200-calibration-rest");
+    let next = rest.click(Role::Button, "Next");
+    gallery.page([next], |ui| done = calibration.show(ui, at([0, 0])));
+    for position in [[30_000, 30_000], [-30_000, -30_000]] {
+        gallery.page([], |ui| done = calibration.show(ui, at(position)));
+    }
+    let circle = gallery
+        .see()
+        .page([], |ui| done = calibration.show(ui, at([0, 0])));
+    circle.dump("a5200-calibration-circle");
+    assert_eq!(done, None);
+    let save = circle.click(Role::Button, "Save");
+    gallery.page([save], |ui| done = calibration.show(ui, at([0, 0])));
+    assert_eq!(
+        done,
+        Some(CalibrationAction::Save(Travel {
+            centre: [0, 0],
+            min: [-30_000, -30_000],
+            max: [30_000, 30_000],
+        }))
+    );
+}

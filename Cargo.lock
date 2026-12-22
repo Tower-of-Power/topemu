@@ -3781,6 +3781,7 @@ dependencies = [
  "serde_json",
  "top-bus",
  "top-core",
+ "top-host-api",
  "top-v810",
 ]
 
@@ -3840,6 +3841,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
@@ -3874,6 +3876,7 @@ dependencies = [
 name = "top-session"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "sha2 0.10.9",
  "top-cheats",
  "top-core",

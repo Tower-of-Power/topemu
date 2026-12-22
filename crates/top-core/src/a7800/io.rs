@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 7800 controllers, light gun and console switches — the two DE-9
 //! jacks in 7800 wiring, the RIOT port-B lines that select one-button or
-//! two-button (`ProLine`) mode, the XG-1 light gun, the console switches and
-//! the SNES2Atari adapter (issue #588, epic #535).
+//! two-button (`ProLine`) mode, the XG-1 light gun, the console switches,
+//! SNES2Atari and the SaveKey/AtariVox EEPROM (epic #535).
 //!
 //! # Used in
 //!
@@ -257,6 +257,21 @@
 //! these; the I/O model only uses them to place the sensor. In 2600 mode the
 //! TIA generates the picture and 2600-IO §13 applies. No controller here has
 //! its own clock.
+//!
+//! ## 8. `SaveKey` and `AtariVox`
+//!
+//! 30. The right jack's pins 3 and 4 (SWCHA D2 and D3) carry SDA and SCL.
+//!     The same 24LC256 protocol, wired-AND SDA readback, commit on STOP and
+//!     5 ms busy interval from 2600-IO §11 apply. Both SWCHA and SWACNT can
+//!     change the two lines. Shared device contract \[5\].
+//! 31. The 7800 counts the busy interval in board reference ticks, rounded
+//!     up from the oscillator rate, so switching CPU access speeds does not
+//!     change its duration. Cartridge controller ID 10 fits the EEPROM for
+//!     either product. Speech is outside the current model. ADR-0038 choice.
+//! 32. The 32 KiB working image starts erased or from the supplied image.
+//!     The session can offer only confirmed writes to the independent NTSC
+//!     or PAL store. Both console regimes use their board's timing profile.
+//!     ADR-0038 durability rule.
 //!
 //! # Known unknowns
 //!

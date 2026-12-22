@@ -502,6 +502,13 @@ impl Vdc {
         self.s.raster.beam()
     }
 
+    /// Whether burst mode, sampled at the top of the frame with both display
+    /// layers off, is in effect. For debugger snapshots.
+    #[must_use]
+    pub const fn burst(&self) -> bool {
+        self.s.raster.burst
+    }
+
     /// Check readiness for a strobe without applying it.
     #[must_use]
     pub fn ready(&self, port: Port, access: Access) -> bool {

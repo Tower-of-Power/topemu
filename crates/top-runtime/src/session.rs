@@ -226,7 +226,8 @@ pub trait RuntimeSession {
     }
 
     /// The session the live GDB stub attaches to: a native Mega Drive session
-    /// (not Power Base Converter mode) or a Neo Geo family session. Other
+    /// (not Power Base Converter mode), a Neo Geo family session, a Jaguar
+    /// session or a PC-FX session. Other
     /// compositions answer `None` and the stub refuses to start on them.
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         self.presenter_session()
@@ -391,6 +392,13 @@ pub trait RuntimeSession {
 
     fn acknowledge_snes_rtc(&mut self, _id: u64, _ack: WriteAck) {}
 
+    /// The cartridge clock record of a GBA board, written only at a commit.
+    fn gba_rtc_write(&mut self, _force: bool) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_gba_rtc(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn lynx_nvram_write(&mut self) -> Option<(u64, Vec<u8>)> {
         None
     }
@@ -509,11 +517,27 @@ pub trait RuntimeSession {
         None
     }
 
+    /// Raw PC-FX external backup card, when one is fitted.
+    fn export_pcfx_card(&self) -> Option<&[u8]> {
+        None
+    }
+
     /// # Errors
     /// Refuses unsupported compositions or a wrong-length image.
     fn import_cd_bram(&mut self, _bytes: &[u8]) -> Result<(), top_host_api::DebugError> {
         Err(top_host_api::DebugError::Unsupported)
     }
+
+    fn a7800_eeprom_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_a7800_eeprom(&mut self, _id: u64, _ack: WriteAck) {}
+    fn a7800_hsc_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_a7800_hsc(&mut self, _id: u64, _ack: WriteAck) {}
 
     fn cd_bram_write(&mut self) -> Option<(u64, Vec<u8>, bool)> {
         None
@@ -1148,6 +1172,19 @@ impl RuntimeSession for top_session::A7800Session {
     fn port_two_device(&self) -> Option<u32> {
         top_host_api::PortSet::device(self, 1)
     }
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::A7800Session::set_integrity_mode(self, enabled)
+    }
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.active_integrity_claim().is_some(), false)
+    }
+    fn a7800_hsc_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let (write, base) = self.hsc_write()?;
+        Some(save_image(write, base))
+    }
+    fn acknowledge_a7800_hsc(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_hsc(id, ack);
+    }
     fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let (write, base) = self.battery_write()?;
         Some(save_image(write, base))
@@ -1155,11 +1192,18 @@ impl RuntimeSession for top_session::A7800Session {
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_battery(id, ack);
     }
+    fn a7800_eeprom_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let (write, base) = self.eeprom_write()?;
+        Some(save_image(write, base))
+    }
+    fn acknowledge_a7800_eeprom(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_eeprom(id, ack);
+    }
 }
 
 impl RuntimeRewind for top_session::A7800Session {
     fn integrity_mode(&self) -> bool {
-        false
+        self.active_integrity_claim().is_some()
     }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         self.configure_rewind(bytes, fields)
@@ -1711,6 +1755,105 @@ impl RuntimeSession for top_session::GbSession {
     }
 }
 
+/// Rewind points the memory budget holds, besides the present one.
+fn a5200_rewind_limit(session: &top_session::A5200Session) -> usize {
+    (crate::PlaybackConfig::REWIND_BYTES / session.machine().a5200_positional_len().max(1))
+        .saturating_sub(1)
+}
+
+impl RuntimeSession for top_session::A5200Session {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::A5200Session::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::A5200Session::ticks_per_second()
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support::FULL
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            self.enter_integrity_claim(top_session::IntegrityClaim::Hardcore, None)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.active_integrity_claim().is_some(), false)
+    }
+}
+
+impl RuntimeRewind for top_session::A5200Session {
+    fn integrity_mode(&self) -> bool {
+        self.active_integrity_claim().is_some()
+    }
+
+    fn configure_rewind(&mut self, _: usize, fields: usize) -> bool {
+        let fields = fields.min(a5200_rewind_limit(self));
+        fields != 0 && top_session::A5200Session::configure_rewind(self, fields).is_ok()
+    }
+
+    fn disable_rewind(&mut self) {
+        // Turning rewind off is never refused.
+        let _ = top_session::A5200Session::configure_rewind(self, 0);
+    }
+
+    fn rewind_available(&self) -> usize {
+        top_session::A5200Session::rewind_available(self)
+    }
+
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        let (cuts, bytes) = top_session::A5200Session::rewind_storage(self);
+        (cuts, bytes, cuts > a5200_rewind_limit(self))
+    }
+
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        // The session keeps its own ring.
+        Ok(None)
+    }
+
+    fn accept_rewind(&mut self, _: top_session::RewindResult) -> bool {
+        false
+    }
+
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        top_session::A5200Session::rewind(self, fields)
+    }
+}
+
 impl RuntimeSession for top_session::LynxSession {
     fn core(&mut self) -> &mut dyn CoreSession {
         self
@@ -2124,7 +2267,7 @@ impl RuntimeSession for LinkedLynxSession {
 
 impl RuntimeRewind for top_session::PceSession {
     fn integrity_mode(&self) -> bool {
-        false
+        top_session::PceSession::integrity_mode(self)
     }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         self.configure_rewind(bytes, fields)
@@ -2150,6 +2293,19 @@ impl RuntimeRewind for top_session::PceSession {
 }
 
 impl RuntimeSession for top_session::PceSession {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        self.set_pce_integrity_mode(enabled);
+        Ok(())
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (top_session::PceSession::integrity_mode(self), false)
+    }
+
     fn pce_session(&mut self) -> Option<&mut top_session::PceSession> {
         Some(self)
     }
@@ -2172,7 +2328,7 @@ impl RuntimeSession for top_session::PceSession {
         Some(top_session::PceSession::pause_handle(self))
     }
     fn port_one_device(&self) -> Option<u32> {
-        Some(top_session::pce::PCE_JOYPAD)
+        Some(top_session::PceSession::port_device(self))
     }
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)

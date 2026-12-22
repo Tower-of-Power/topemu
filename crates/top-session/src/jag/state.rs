@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{collections::VecDeque, vec, vec::Vec};
 use sha2::{Digest, Sha256};
-use top_core::jag::SaveKind;
+use top_core::jag::{Controller, SaveKind};
 use top_host_api::{StateContext, StateError, StateSink, Time};
 use top_state::file::{self, Directory, Key, SessionChunk};
 
-use super::{INPUT_LIMIT, Input, InputQueue, JagSession};
+use super::{INPUT_LIMIT, Input, InputQueue, JagSession, MOTION_LIMIT};
 use crate::state::{encode_slot, file_error, positional_error, thumbnail};
 
 const KEY: Key = Key {
@@ -18,6 +18,16 @@ const EVENT_SIZE: usize = 11;
 /// Journal port byte of the first pad's keypad; 0 and 1 are the pads'
 /// buttons, 2 is reset, 3 the CD tray and 4 the selected disc.
 const KEYPAD_PORT: u8 = 5;
+/// First of the two ports' device changes; the level is the device code.
+const ATTACH_PORT: u8 = 7;
+/// Tap socket changes: `socket << 1 | connected`.
+const SOCKET_PORT: u8 = 9;
+/// Tap pad buttons, four sockets per port.
+const TAP_PAD_PORT: u8 = 16;
+/// Tap pad keypads, four sockets per port.
+const TAP_KEYPAD_PORT: u8 = 24;
+/// Motion, four mouse button states per port; `dx` is the low level byte.
+const MOTION_PORT: u8 = 32;
 
 fn file(context: StateContext) -> Result<bool, StateError> {
     match context {
@@ -167,7 +177,8 @@ impl JagSession {
             return Err(StateError::Invalid);
         }
 
-        self.debug.restored(self.cut());
+        self.debug
+            .restored(self.cut(), self.system.jag_debug_bus_hold());
         self.recording = None;
         self.playback = None;
         self.events = pending;
@@ -231,6 +242,32 @@ fn encode_events(events: &InputQueue, bytes: &mut Vec<u8>) {
             Input::Keypad { port, keys } => (KEYPAD_PORT + port, keys),
             Input::Tray(open) => (3, u16::from(open)),
             Input::Disc(disc) => (4, disc.unwrap_or(u16::MAX)),
+            Input::Attach { port, device } => (ATTACH_PORT + port, u16::from(device as u8)),
+            Input::Socket {
+                port,
+                socket,
+                connected,
+            } => (
+                SOCKET_PORT + port,
+                u16::from(socket) << 1 | u16::from(connected),
+            ),
+            Input::SocketPad {
+                port,
+                socket,
+                buttons,
+            } => (TAP_PAD_PORT + 4 * port + socket, buttons),
+            Input::SocketKeypad { port, socket, keys } => {
+                (TAP_KEYPAD_PORT + 4 * port + socket, keys)
+            }
+            Input::Motion {
+                port,
+                dx,
+                dy,
+                buttons,
+            } => (
+                MOTION_PORT + 4 * port + buttons,
+                u16::from_le_bytes([dx.to_le_bytes()[0], dy.to_le_bytes()[0]]),
+            ),
         };
         bytes.extend_from_slice(&at.edge.to_le_bytes());
         bytes.push(port);
@@ -262,6 +299,46 @@ fn decode_events(bytes: &[u8], cd: bool, disc_count: u32) -> Result<InputQueue, 
                 port: port - KEYPAD_PORT,
                 keys: buttons,
             },
+            7 | 8 => {
+                let port = port - ATTACH_PORT;
+                let device = u8::try_from(buttons)
+                    .ok()
+                    .and_then(Controller::from_code)
+                    .filter(|device| device.fits(port))
+                    .ok_or(StateError::Invalid)?;
+                Input::Attach { port, device }
+            }
+            9 | 10 if buttons < 8 => Input::Socket {
+                port: port - SOCKET_PORT,
+                socket: buttons.to_le_bytes()[0] >> 1,
+                connected: buttons & 1 != 0,
+            },
+            16..=23 => Input::SocketPad {
+                port: (port - TAP_PAD_PORT) / 4,
+                socket: (port - TAP_PAD_PORT) % 4,
+                buttons,
+            },
+            24..=31 if buttons < 0x1000 => Input::SocketKeypad {
+                port: (port - TAP_KEYPAD_PORT) / 4,
+                socket: (port - TAP_KEYPAD_PORT) % 4,
+                keys: buttons,
+            },
+            32..=39 => {
+                let [dx, dy] = buttons.to_le_bytes();
+                let (dx, dy) = (i8::from_le_bytes([dx]), i8::from_le_bytes([dy]));
+                if [dx, dy]
+                    .iter()
+                    .any(|&states| i32::from(states).abs() > MOTION_LIMIT)
+                {
+                    return Err(StateError::Invalid);
+                }
+                Input::Motion {
+                    port: (port - MOTION_PORT) / 4,
+                    dx,
+                    dy,
+                    buttons: (port - MOTION_PORT) % 4,
+                }
+            }
             _ => return Err(StateError::Invalid),
         };
         pending.push_back((Time::jag(edge), event));
@@ -310,13 +387,54 @@ mod tests {
                     let pad = &mut pads[usize::from(port)];
                     *pad = input::with_keypad(*pad, keys);
                 }
-                Input::Reset | Input::Tray(_) | Input::Disc(_) => {}
+                _ => {}
             }
         }
         // Port 1 keeps keypad 1 (J11, row 1). Port 2 holds B, C, Option
         // and keypad # (J8, row 3).
         assert_eq!(pads[0].rows, [0, 0x08, 0, 0]);
         assert_eq!(pads[1].rows, [0, 0x10, 0x10, 0x11]);
+    }
+
+    #[test]
+    fn device_tap_and_motion_records_round_trip() {
+        let events: InputQueue = [
+            Input::Attach {
+                port: 1,
+                device: Controller::MouseAmiga,
+            },
+            Input::Socket {
+                port: 0,
+                socket: 3,
+                connected: false,
+            },
+            Input::SocketPad {
+                port: 1,
+                socket: 3,
+                buttons: 0x3fff,
+            },
+            Input::SocketKeypad {
+                port: 0,
+                socket: 2,
+                keys: 0xfff,
+            },
+            Input::Motion {
+                port: 1,
+                dx: -64,
+                dy: 64,
+                buttons: 3,
+            },
+        ]
+        .into_iter()
+        .map(|input| (Time::jag(8), input))
+        .collect();
+        let mut journal = Vec::new();
+        encode_events(&events, &mut journal);
+        assert_eq!(decode_events(&journal, false, 0).unwrap(), events);
+        // A mouse does not fit the first port.
+        let mut refused = 8_u64.to_le_bytes().to_vec();
+        refused.extend_from_slice(&[ATTACH_PORT, Controller::MouseSt as u8, 0]);
+        assert_eq!(decode_events(&refused, false, 0), Err(StateError::Invalid));
     }
 
     #[test]

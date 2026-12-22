@@ -228,6 +228,7 @@ pub(super) mod family {
             Family::Atari5200,
             Family::PcEngine,
             Family::SuperGrafx,
+            Family::GameBoyAdvance,
         ]
         .into_iter()
         .find(|&family| top_runtime::content::family_key(family) == key)

@@ -19,6 +19,7 @@ use super::{
         },
     },
     decode::{PortRead, PortWrite},
+    ld::{LD_INPUT_OFFSET, LD_OUTPUT_OFFSET, LD_REGISTER_COUNT},
     mapper::arcade::{ArcadeCard, PceArcadeView},
 };
 use crate::pce::board::Machine;
@@ -28,6 +29,21 @@ const BRAM_START: u32 = 0x1e_e000;
 const SUPER_SIG_END: u32 = SUPER_SIG + 7;
 const PORT_START: u32 = 0x1f_f800;
 pub(super) const FADER_PORT: u32 = PORT_START + 15;
+
+const IO_START: u32 = 0x1f_e000;
+const LD_INPUT: u32 = IO_START + LD_INPUT_OFFSET as u32;
+const LD_OUTPUT: u32 = IO_START + LD_OUTPUT_OFFSET as u32;
+const LD_END: u32 = LD_OUTPUT + LD_REGISTER_COUNT as u32;
+
+fn ld_register(address: u32) -> Option<(bool, usize)> {
+    (LD_INPUT..LD_END).contains(&address).then(|| {
+        let output = address >= LD_OUTPUT;
+        (
+            output,
+            (address & (u32::from(LD_REGISTER_COUNT) - 1)) as usize,
+        )
+    })
+}
 
 pub(super) enum Expansion {
     Absent,
@@ -165,7 +181,24 @@ impl CdExpansion {
         view
     }
 
+    pub(super) fn cd_alias(&self, address: u32, read: bool) -> u32 {
+        if self.drive.pac.is_some()
+            && (PORT_START..LD_INPUT).contains(&address)
+            && !((SUPER_SIG..=SUPER_SIG + 3).contains(&address) && (read || address == SUPER_SIG))
+        {
+            PORT_START | (address & 15)
+        } else {
+            address
+        }
+    }
+
     fn peek(&self, address: u32) -> PortRead {
+        if let Some((output, index)) = ld_register(address)
+            && let Some(byte) = self.drive.peek_pac(output, index)
+        {
+            return PortRead::driven(byte);
+        }
+        let address = self.cd_alias(address, true);
         if let Some(read) = self.arcade.as_ref().and_then(|card| card.peek(address)) {
             return read;
         }
@@ -195,6 +228,12 @@ impl CdExpansion {
     }
 
     fn read(&mut self, address: u32, at: u64) -> PortRead {
+        if let Some((output, index)) = ld_register(address)
+            && let Some(byte) = self.drive.read_pac(output, index)
+        {
+            return PortRead::driven(byte);
+        }
+        let address = self.cd_alias(address, true);
         if let Some(read) = self.arcade.as_mut().and_then(|card| card.read(address)) {
             return read;
         }
@@ -216,6 +255,13 @@ impl CdExpansion {
     }
 
     fn write(&mut self, address: u32, data: u8, at: u64) -> PortWrite {
+        if let Some((output, index)) = ld_register(address)
+            && self.drive.pac.is_some()
+        {
+            self.drive.write_pac(output, index, data, at);
+            return PortWrite::IGNORED;
+        }
+        let address = self.cd_alias(address, false);
         if let Some(write) = self
             .arcade
             .as_mut()

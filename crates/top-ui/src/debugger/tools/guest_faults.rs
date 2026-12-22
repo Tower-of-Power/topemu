@@ -4,6 +4,21 @@
 use egui::Ui;
 use top_host_api::{GuestFaultsView, WorkspaceCommand as Action, guest};
 
+pub(super) fn notice_row(
+    ui: &mut Ui,
+    title: &str,
+    text: &str,
+    copy: &str,
+    prompt: impl FnOnce() -> String,
+) {
+    ui.separator();
+    ui.strong(title);
+    ui.label(text);
+    if ui.button(copy).clicked() {
+        ui.ctx().copy_text(prompt());
+    }
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     on: bool,
@@ -44,18 +59,15 @@ pub(super) fn show(
     }
     for found in &view.found {
         let notice = guest::notice(found);
-        ui.separator();
-        ui.strong(notice.title);
-        ui.label(notice.body);
-        if ui.button("Copy prompt").clicked() {
-            ui.ctx().copy_text(guest::prompt(
+        notice_row(ui, notice.title, &notice.body, "Copy prompt", || {
+            guest::prompt(
                 found,
                 &guest::PromptContext {
                     rom_sha1: None,
                     symbol: &|_, _| None,
                 },
-            ));
-        }
+            )
+        });
     }
     action
 }

@@ -6,7 +6,7 @@ use top_bus::{
     pce_observe::StorageByte,
 };
 use top_huc6270::{
-    Access, Pixel, RasterTick, Vdc, VramGeometry,
+    Access, Layer, Pixel, RasterTick, Vdc, VramGeometry,
     vce::{PALETTE_ENTRIES, Vce},
     vpc::Vpc,
 };
@@ -207,6 +207,22 @@ impl Fitted {
         self.clock.epoch + self.vce.next_master() * Grid::MASTER
     }
 
+    pub fn active_picture(&self, at: u64) -> bool {
+        let Some(master) = at
+            .checked_sub(self.clock.epoch)
+            .map(|local| local / Grid::MASTER)
+        else {
+            return false;
+        };
+        self.vce.held_dot().is_some_and(|dot| {
+            dot.active() && (dot.master..dot.master + u64::from(dot.period)).contains(&master)
+        }) && self
+            .vdcs()
+            .into_iter()
+            .flatten()
+            .any(|vdc| vdc.beam().picture_x.is_some())
+    }
+
     pub fn field(&self) -> (u64, u64, u64) {
         let pos = self.vce.position();
         let line = u64::from(pos.line);
@@ -324,6 +340,7 @@ impl Fitted {
         at: u64,
         sink: &mut dyn FrameSink,
         observe: bool,
+        pac: Option<&mut crate::pce::ld::Pac>,
     ) -> (Option<(u64, u16)>, [u8; 2]) {
         let edge = self.vce.advance();
         let (mut pixel, primary_status) = clock_vdc(
@@ -350,16 +367,38 @@ impl Fitted {
                 .map(|(first, second_pixel)| second.vpc.clock_dot(first, second_pixel));
             secondary_status = status;
         }
-        if let Some(dot) = pixel.and_then(|pixel| self.vce.latch_dot(pixel)) {
+        let ld = pac.is_some();
+        if let Some(pac) = pac.filter(|_| edge.raster.h == 0) {
+            let mix = pac.line(edge.raster.line);
             if sink.wants_pixels() {
-                sink.span(
-                    Span {
-                        raster: dot.line,
-                        start: at,
-                        period: u64::from(dot.period) * Grid::MASTER,
-                    },
-                    &[PixelCode(SourceId::PceVce.pixel_tag() | dot.code)],
-                );
+                sink.pce_ld_line(edge.raster.line, mix);
+            }
+        }
+        if let Some(pixel) = pixel
+            && let Some(dot) = self.vce.latch_dot(pixel)
+            && sink.wants_pixels()
+        {
+            let span = Span {
+                raster: dot.line,
+                start: at,
+                period: u64::from(dot.period) * Grid::MASTER,
+            };
+            let code = PixelCode(SourceId::PceVce.pixel_tag() | dot.code);
+            if ld {
+                let class = match pixel.layer() {
+                    Layer::Sprite { .. } => 0,
+                    Layer::Background => 1,
+                    Layer::Backdrop | Layer::Disabled => 2,
+                    Layer::Blank | Layer::Border => 3,
+                };
+                let overlay = if self.vdc.burst() {
+                    PixelCode(SourceId::PceVce.pixel_tag() | self.vce.resolve(0, Layer::Backdrop))
+                } else {
+                    code
+                };
+                sink.pce_ld_dot(class, overlay, span, code);
+            } else {
+                sink.span(span, &[code]);
             }
         }
         let line =

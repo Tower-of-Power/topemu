@@ -324,6 +324,39 @@ impl ConnectorSound {
         (!self.write_only).then(|| chip.read(address.to_le_bytes()[0] & 15))
     }
 
+    pub(super) fn inspect_register(&self, address: u16) -> Option<u8> {
+        let chip = self.chips[self.select(address)?].as_ref()?;
+        let view = chip.debug_view();
+        let register = address.to_le_bytes()[0] & 15;
+        let channel = usize::from(register / 2);
+        match register {
+            0 | 2 | 4 | 6 => Some(view.audf[channel]),
+            1 | 3 | 5 | 7 => Some(view.audc[channel]),
+            8 => Some(view.audctl),
+            15 => Some(view.skctl),
+            _ => None,
+        }
+    }
+
+    pub(super) fn selects_write(&self, address: u16) -> bool {
+        self.select(address)
+            .is_some_and(|i| self.chips[i].is_some())
+    }
+
+    /// Audio still configured to use the clocked generators while in INIT.
+    pub(super) fn debug_init_audio(&self, address: u16) -> Option<(usize, Option<u8>)> {
+        let index = self.select(address)?;
+        let view = self.chips[index].as_ref()?.debug_view();
+        let audc = (view.skctl & 3 == 0)
+            .then(|| {
+                view.audc
+                    .into_iter()
+                    .find(|value| value & 0x10 == 0 && value & 0x0f != 0)
+            })
+            .flatten();
+        Some((index, audc))
+    }
+
     pub(super) fn write(&mut self, address: u16, value: u8) -> bool {
         let Some(chip) = self.select(address).and_then(|i| self.chips[i].as_mut()) else {
             return false;
@@ -352,6 +385,18 @@ impl ConnectorSound {
 
     pub(super) const fn level(&self) -> i32 {
         self.level
+    }
+
+    pub(super) fn listening_level(&self, mask: u16) -> i32 {
+        self.chips
+            .iter()
+            .enumerate()
+            .filter_map(|(i, chip)| {
+                let chip = chip.as_ref()?;
+                let enabled = (mask >> (i * 4)) & 15;
+                Some(-i32::from(chip.audio().mixed_with_mask(enabled)))
+            })
+            .sum()
     }
 
     fn irq(&self) -> Irq {
@@ -407,6 +452,18 @@ impl Machine {
 }
 
 impl System<A7800> {
+    /// Passive per-chip inspection in POKEY 1, POKEY 2 order.
+    #[must_use]
+    pub fn a7800_pokey_debug(&self) -> [Option<top_pokey::DebugView>; 2] {
+        self.machine
+            .sys
+            .bus
+            .sound
+            .chips
+            .each_ref()
+            .map(|chip| chip.as_ref().map(Pokey::debug_view))
+    }
+
     /// Inspect the per-channel DAC codes and pin level in POKEY 1, POKEY 2 order.
     #[must_use]
     pub fn a7800_cartridge_pokey_audio(&self) -> [Option<AudioOutput>; 2] {

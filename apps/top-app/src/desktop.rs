@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod a5200;
 mod achievements;
 mod audio;
 mod bram;
@@ -40,6 +41,7 @@ mod lynx_link;
 mod mdplus;
 mod music;
 mod nav_sounds;
+mod pce_saves;
 mod performance;
 mod playback;
 mod presentation;
@@ -526,6 +528,7 @@ fn event_loop(
         let files = batch.dropped_files;
         let mut choice_dirty = app.poll_choices();
         choice_dirty |= app.gb_pair.pump(window);
+        choice_dirty |= app.pump_a5200(window);
         choice_dirty |= app.lynx_link.pump(
             window,
             &batch.closed_windows,
@@ -638,6 +641,8 @@ fn event_loop(
 
 #[allow(clippy::struct_excessive_bools)] // Independent launch, refresh and capture flags.
 struct Running {
+    /// Host settings of the sensors of a Game Boy Advance cartridge.
+    gba_sensors: Option<top_runtime::gba_sensors::GbaSensorHost>,
     live_m92: bool,
     diagnostic_run: crate::diagnostic_log::Run,
     diagnostic_media: crate::diagnostic_log::Media,
@@ -649,6 +654,8 @@ struct Running {
     patched: Option<std::sync::Arc<Vec<u8>>>,
     enhanced_psg: Option<bool>,
     family: top_content::Family,
+    /// The controllers in the jacks of a running Atari 5200, fixed at start.
+    a5200: Option<a5200::A5200Running>,
     ngcd: bool,
     sc_capture: bool,
     source: top_content::Source,
@@ -670,6 +677,9 @@ struct Running {
     slots: [Option<slots::Slot>; SLOT_COUNT],
     pending_ra_save: HashMap<SlotNumber, Receiver<Option<Vec<u8>>>>,
     pending: HashMap<u64, Pending>,
+    /// The saves folder of a PC Engine game and the file of each memory its
+    /// machine holds, in [`top_ui::shell::PceSave::ALL`] order.
+    pce_saves: Option<(PathBuf, [Option<String>; 3])>,
     /// The tag of the newest Pause, Resume or step still on its way to the
     /// core, and whether the game is paused once the core takes it. The
     /// published status only moves when the core admits the command, so a
@@ -688,6 +698,12 @@ struct Running {
     reader: Option<Receiver<View>>,
     request: Option<ViewRequest>,
     palette_capture: bool,
+    a5200_video_capture: bool,
+    a7800_display_list_capture: bool,
+    a7800_memory_capture: bool,
+    a7800_dma_budget_capture: bool,
+    a7800_guest_capture: bool,
+    a7800_audio_panel: bool,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
@@ -702,6 +718,10 @@ struct Running {
 impl Running {
     fn is_tdo(&self) -> bool {
         crate::launch::tdo::game_key(&self.key)
+    }
+
+    fn is_pcfx(&self) -> bool {
+        crate::launch::pcfx::game_key(&self.key)
     }
 
     /// Whether the game is paused once every Pause or Resume sent so far has
@@ -724,6 +744,8 @@ impl Running {
             top_runtime::input::Layout::Libretro
         } else if self.is_tdo() {
             top_runtime::input::Layout::Snes
+        } else if self.is_pcfx() {
+            top_runtime::input::Layout::PcFx
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
@@ -756,6 +778,8 @@ enum Pending {
     EnableIntegrity,
     ExportBram(PathBuf),
     ExportTdoNvram(PathBuf),
+    ExportPceSave(PathBuf),
+    ImportPceSave,
     Events,
     Palette(bool),
     Cheats,
@@ -879,6 +903,13 @@ struct Desktop<I = SdlInput> {
         launch::lynx::GeometryChoice,
         crate::load_error::Problem,
     )>,
+    /// The Atari 5200 keypad and calibration screens.
+    a5200: a5200::A5200Desk,
+    a5200_scheme_prompt: Option<(
+        top_content::Source,
+        launch::a5200::SchemeChoice,
+        crate::load_error::Problem,
+    )>,
     nes_board_prompt: Option<(
         top_content::Source,
         launch::nes::BoardChoicePrompt,
@@ -907,6 +938,7 @@ struct Desktop<I = SdlInput> {
     screenshot_file: Option<PathBuf>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
+    pce_save_choices: (Sender<pce_saves::Choice>, Receiver<pce_saves::Choice>),
     integer_scaling: bool,
     /// The interface's view (UX-A1). Stored with the presentation
     /// preferences; never read by emulation.
@@ -935,8 +967,6 @@ struct Desktop<I = SdlInput> {
     rumble: (u16, u16),
     rumble_applied: Option<(u8, u16, u16)>,
     rumble_refresh_at: Option<Instant>,
-    /// Sensors of the running Game Boy Advance cartridge, if it has any.
-    gba_sensors: Option<top_runtime::gba_sensors::GbaSensorHost>,
     input: I,
     gun_presses: gun::PointerState,
     clock: MonotonicClock,
@@ -1109,6 +1139,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             known: HashMap::new(),
             disc_prompt: None,
             lynx_geometry_prompt: None,
+            a5200_scheme_prompt: None,
+            a5200: a5200::A5200Desk::default(),
             nes_board_prompt: None,
             pce_order_prompt: None,
             saved_landscape_window: None,
@@ -1127,6 +1159,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             screenshot_file: None,
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),
+            pce_save_choices: mpsc::channel(),
             integer_scaling: false,
             audience,
             motion,
@@ -1142,7 +1175,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             rumble: (0, 0),
             rumble_applied: None,
             rumble_refresh_at: None,
-            gba_sensors: None,
             input,
             gun_presses: gun::PointerState::default(),
             clock: MonotonicClock::default(),
@@ -1178,6 +1210,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 top_runtime::launch::lynx::LYNX_GEOMETRY_KEY.into(),
                 top_runtime::launch::lynx::encode_geometry(geometry),
             );
+        self.save_config();
+        self.request_open_source(source);
+    }
+
+    /// Save the cartridge type the player picked for an Atari 5200 file that
+    /// fits two, and open it again.
+    pub(super) fn apply_a5200_scheme_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        scheme: top_content::a5200::Scheme,
+    ) {
+        self.config
+            .settings
+            .game_boards
+            .insert(key.to_owned(), launch::a5200::scheme_id(scheme));
+        self.invalidate_library_details();
         self.save_config();
         self.request_open_source(source);
     }
@@ -1281,10 +1330,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();
         changed |= self.poll_compare_picker();
-        while let Ok((id, export, choice)) = self.bram_choices.1.try_recv() {
-            if let Err(error) = choice
-                .and_then(|path| path.map_or(Ok(()), |path| self.bram_choice(id, export, path)))
-            {
+        while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
+            if let Err(error) = choice.and_then(|path| {
+                path.map_or(Ok(()), |path| {
+                    if card {
+                        self.pcfx_card_choice(id, path)
+                    } else {
+                        self.bram_choice(id, export, path)
+                    }
+                })
+            }) {
+                self.report(error);
+            }
+            changed = true;
+        }
+        while let Ok((id, save, export, choice)) = self.pce_save_choices.1.try_recv() {
+            if let Err(error) = choice.and_then(|path| {
+                path.map_or(Ok(()), |path| self.pce_save_choice(id, save, export, path))
+            }) {
                 self.report(error);
             }
             changed = true;
@@ -1450,7 +1513,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && self.game.as_ref().is_some_and(|game| game.hosted.is_none())
         {
             lines.push(cd.reading.detail.clone());
-            if cd.reading.kind != top_ui::shell::DiscKind::Fds {
+            // Rewind works on PC-FX, so the line would be false there.
+            if !matches!(
+                cd.reading.kind,
+                top_ui::shell::DiscKind::Fds | top_ui::shell::DiscKind::PcFx { .. }
+            ) {
                 lines.push(disc::UNAVAILABLE.into());
             }
         }
@@ -1714,9 +1781,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::RefreshLibrary => self.refresh_library(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
+            ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
+            ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
+            ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
             ShellCommand::OpenTdo => self.request_tdo(),
+            ShellCommand::OpenPcfx => self.request_pcfx(),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();
@@ -1768,12 +1839,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     game.refresh = true;
                 }
             }
-            ShellCommand::OpenDebugger => self.toggle_debugger(),
+            ShellCommand::OpenDebugger => self.toggle_debugger()?,
             // A layout preset from the command palette (UX-A6): the
             // workspace opens first when it is closed.
             ShellCommand::DebuggerPreset(preset) => {
                 if !self.show_debugger {
-                    self.toggle_debugger();
+                    self.toggle_debugger()?;
                 }
                 self.debugger.apply_preset(preset);
                 if let Some(game) = &mut self.game {
@@ -1802,7 +1873,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
-    fn toggle_debugger(&mut self) {
+    fn stop_jag_capture(&mut self) -> io::Result<()> {
+        if let Some(game) = &mut self.game
+            && game.view.jag_capture_supported()
+        {
+            game.core.send(top_runtime::Command::Workspace(
+                top_host_api::WorkspaceCommand::StopJagCapture,
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn toggle_debugger(&mut self) -> io::Result<()> {
         if self
             .game
             .as_ref()
@@ -1813,17 +1895,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 "The 32X CD debugger requires Exact. Choose Exact under Machine in Game settings, then reopen the disc.".into(),
                 8.0,
             );
-            return;
+            return Ok(());
         }
         if self.game.as_ref().is_some_and(|game| game.linked) {
-            return;
+            return Ok(());
         }
-        self.show_debugger = !self.show_debugger;
+        if self.show_debugger {
+            self.stop_jag_capture()?;
+        }
         if let Some(game) = &mut self.game {
+            if !self.show_debugger && game.family == top_content::Family::Atari7800 {
+                game.core.send(top_runtime::Command::Workspace(
+                    top_host_api::WorkspaceCommand::A7800OpenDebugger,
+                ))?;
+            }
             self.debugger
                 .set_running(!game.core.runtime.status().paused);
             game.refresh = true;
         }
+        self.show_debugger = !self.show_debugger;
+        Ok(())
     }
 }
 

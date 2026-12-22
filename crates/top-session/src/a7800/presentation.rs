@@ -2,16 +2,23 @@
 //! Canonical MARIA capture and downstream RGB presentation (ADR-0038).
 
 use alloc::{vec, vec::Vec};
-use core::num::NonZeroU64;
+use core::{num::NonZeroU64, ops::ControlFlow};
 use top_core::{
-    Time,
-    a7800::{A7800TimingProfile, FrameBoundary},
+    System, Time,
+    a2600::Retain,
+    a7800::{
+        A7800, A7800TimingProfile, BoardEvent, DebugRun, DebugWorkspace, FrameBoundary, RunError,
+    },
     av::{self, FrameSink, PixelCode},
 };
-use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio};
+use top_host_api::{
+    A7800AudioMix, FieldInfo, FrameRef, Line, PixelFormat, Ratio, SourceId, StopDetail,
+};
 use top_time::A7800Timebase;
 
 use crate::FrameDigests;
+
+use super::debug::A7800SharedObserver;
 
 pub(super) const WIDTH: usize = 454;
 pub(super) const MAX_HEIGHT: usize = 313;
@@ -61,7 +68,10 @@ pub(super) fn ratio(numerator: u64, denominator: u64) -> Ratio {
 }
 
 pub(super) fn field_info(boundary: FrameBoundary, region: A7800TimingProfile) -> FieldInfo {
-    let info = boundary.field_info(region);
+    host_info(boundary.field_info(region))
+}
+
+fn host_info(info: av::FieldInfo) -> FieldInfo {
     FieldInfo {
         index: info.index,
         start: Time::a7800(info.start),
@@ -88,11 +98,14 @@ pub(super) struct Capture {
     lines: Vec<av::SourceLine>,
     spans: Vec<av::SourceSpan>,
     codes: Vec<PixelCode>,
+    /// The sealed lines in the host's time and source types.
+    projected: Vec<Line>,
     pub(super) prefix: Option<av::FieldPrefix>,
     pub(super) first: u64,
     pub(super) pcm: Vec<[i16; 2]>,
     pub(super) incomplete: bool,
     sealed: Option<Sealed>,
+    listening: Listening,
 }
 
 impl Capture {
@@ -101,28 +114,62 @@ impl Capture {
             lines: vec![av::SourceLine::default(); MAX_HEIGHT],
             spans: vec![av::SourceSpan::default(); MAX_HEIGHT],
             codes: vec![PixelCode(0); WIDTH * MAX_HEIGHT],
+            projected: Vec::with_capacity(MAX_HEIGHT),
             prefix: None,
             first: 0,
             pcm: Vec::with_capacity(MAX_PCM),
             incomplete: false,
             sealed: None,
+            listening: Listening::default(),
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.prefix = None;
         self.sealed = None;
+        self.projected.clear();
         self.first = 0;
         self.pcm.clear();
+        self.listening.pcm.clear();
         self.incomplete = false;
     }
 
     pub(super) fn run(
         &mut self,
-        system: &mut top_core::System<top_core::a7800::A7800>,
+        system: &mut System<A7800>,
         cut: Time,
         pixels: bool,
-    ) -> Result<Time, top_core::a7800::RunError> {
+    ) -> Result<Time, RunError> {
+        self.with_output(pixels, |output| system.a7800_run_until_av(cut, output))
+    }
+
+    pub(super) fn run_observed(
+        &mut self,
+        system: &mut System<A7800>,
+        cut: Time,
+        pixels: bool,
+        guest: bool,
+        observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
+    ) -> Result<Time, RunError> {
+        self.with_output(pixels, |output| {
+            system.a7800_run_observed_with_guest(cut, Some(output), guest, observe)
+        })
+    }
+
+    pub(super) fn run_debug(
+        &mut self,
+        system: &mut System<A7800>,
+        cut: Time,
+        pixels: bool,
+        observer: &mut A7800SharedObserver,
+        workspace: &mut DebugWorkspace,
+    ) -> DebugRun<StopDetail> {
+        self.with_output(pixels, |output| {
+            system.a7800_run_debug(cut, output, observer, workspace)
+        })
+    }
+
+    fn with_output<T>(&mut self, pixels: bool, run: impl FnOnce(&mut Output<'_>) -> T) -> T {
         let mut writer = av::FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
         if let Some(prefix) = self.prefix {
             writer.resume(prefix);
@@ -131,11 +178,51 @@ impl Capture {
             writer,
             first: &mut self.first,
             pcm: &mut self.pcm,
+            listening: &mut self.listening,
             pixels,
         };
-        let result = system.a7800_run_until_av(cut, &mut output);
+        let result = run(&mut output);
         self.prefix = Some(output.writer.prefix());
         result
+    }
+
+    pub(super) const fn audio_mix(&self) -> Option<A7800AudioMix> {
+        self.listening.mix
+    }
+
+    pub(super) fn configure_listening(&mut self, mix: Option<A7800AudioMix>, mask: Option<u16>) {
+        self.listening.mix = mix;
+        if self.listening.mask == mask {
+            return;
+        }
+        self.listening.mask = mask;
+        self.reset_listening_cut();
+        if mask.is_some() {
+            self.listening.pcm.extend_from_slice(&self.pcm);
+        } else {
+            self.listening.pcm = Vec::new();
+        }
+    }
+
+    pub(super) fn restore_prefix(&mut self, checkpoint: &Self) {
+        let mix = self.listening.mix;
+        let mask = self.listening.mask;
+        self.clone_from(checkpoint);
+        self.listening = Listening::default();
+        self.configure_listening(mix, mask);
+    }
+
+    pub(super) fn reset_listening_cut(&mut self) {
+        self.listening.interval = ListeningInterval::default();
+        self.listening.pcm.clear();
+    }
+
+    pub(super) fn listening_frames(&self) -> &[[i16; 2]] {
+        if self.listening.mask.is_some() {
+            &self.listening.pcm
+        } else {
+            &self.pcm
+        }
     }
 
     pub(super) const fn sealed(&self) -> bool {
@@ -148,6 +235,18 @@ impl Capture {
             info: sealed.info,
             source: av::SourceId::Maria,
             lines: &self.lines[..sealed.lines],
+            spans: &self.spans[..sealed.spans],
+            codes: &self.codes[..sealed.codes],
+            select: &[],
+        })
+    }
+
+    /// The sealed field as the debugger probe publishes it.
+    pub(super) fn host_field(&self) -> Option<top_host_api::Field<'_>> {
+        let sealed = self.sealed?;
+        Some(top_host_api::Field {
+            info: host_info(sealed.info),
+            lines: &self.projected,
             spans: &self.spans[..sealed.spans],
             codes: &self.codes[..sealed.codes],
             select: &[],
@@ -178,6 +277,13 @@ impl Capture {
             spans: field.spans.len(),
             codes: field.codes.len(),
         });
+        self.projected.clear();
+        self.projected.extend(field.lines.iter().map(|line| Line {
+            source: SourceId(av::SourceId::Maria as u32),
+            raster: line.raster,
+            origin: top_host_api::Time::a7800(line.origin),
+            spans: line.first_span..line.first_span + line.span_count,
+        }));
         let field = self.field()?;
         let vid2 = field.digest()?;
         let aud1 = av::audio_digest(self.first, &self.pcm)?;
@@ -185,11 +291,50 @@ impl Capture {
     }
 }
 
+/// Output-side integration and its retained PCM. Neither enters a board slot.
+#[derive(Clone, Default)]
+struct Listening {
+    mix: Option<A7800AudioMix>,
+    mask: Option<u16>,
+    interval: ListeningInterval,
+    pcm: Vec<[i16; 2]>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ListeningInterval {
+    ticks: u64,
+    area: i64,
+    sample: Option<[i16; 2]>,
+}
+
 struct Output<'a> {
     writer: av::FieldWriter<'a>,
     first: &'a mut u64,
     pcm: &'a mut Vec<[i16; 2]>,
+    listening: &'a mut Listening,
     pixels: bool,
+}
+
+impl Retain for Output<'_> {
+    type Mark = (av::FieldPrefix, u64, usize, ListeningInterval, usize);
+
+    fn mark(&self) -> Self::Mark {
+        (
+            self.writer.prefix(),
+            *self.first,
+            self.pcm.len(),
+            self.listening.interval,
+            self.listening.pcm.len(),
+        )
+    }
+
+    fn resume(&mut self, (prefix, first, len, interval, listening_len): Self::Mark) {
+        self.writer.resume(prefix);
+        *self.first = first;
+        self.pcm.truncate(len);
+        self.listening.interval = interval;
+        self.listening.pcm.truncate(listening_len);
+    }
 }
 
 impl FrameSink for Output<'_> {
@@ -208,6 +353,35 @@ impl FrameSink for Output<'_> {
         }
         debug_assert_eq!(batch.first, *self.first + self.pcm.len() as u64);
         self.pcm.extend_from_slice(batch.frames);
+        if self.listening.mask.is_some() {
+            let sample = self.listening.interval.sample.take();
+            self.listening.pcm.extend(
+                batch
+                    .frames
+                    .iter()
+                    .map(|&canonical| sample.unwrap_or(canonical)),
+            );
+        }
+    }
+
+    fn a7800_listening_mask(&self) -> Option<u16> {
+        self.listening.mask
+    }
+
+    fn a7800_listening_interval(&mut self, ticks: u64, level: i32) {
+        self.listening.interval.ticks += ticks;
+        self.listening.interval.area +=
+            i64::from(level) * i64::try_from(ticks).expect("PCM interval width");
+    }
+
+    fn a7800_listening_sample(&mut self, ticks: u64) {
+        let interval = core::mem::take(&mut self.listening.interval);
+        if ticks != 0 && interval.ticks == ticks {
+            let width = i64::try_from(ticks).expect("PCM interval width");
+            let sample = i16::try_from((interval.area / (2 * width)).clamp(-32_768, 32_767))
+                .expect("clamped PCM sample");
+            self.listening.interval.sample = Some([sample; 2]);
+        }
     }
 }
 
@@ -276,7 +450,7 @@ impl Picture {
 
 // Use the repository's regional Atari presentation palettes as endpoints
 // and interpolate the 7800's 16 luminance steps within each hue.
-fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
+pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
     let palette = crate::a2600::regional_rgb_palette(region == A7800TimingProfile::Pal);
     let hue = usize::from(code >> 4) * 8;
     let scaled = usize::from(code & 15) * 7;

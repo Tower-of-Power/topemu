@@ -12,7 +12,7 @@ fn boot(options: JagOptions) -> JagSession {
         Arc::from([]),
         0,
         NonZeroU64::MIN,
-        ("Jaguar", "Pad"),
+        ("Jaguar", &Default::default()),
         options,
     )
     .unwrap()
@@ -117,4 +117,84 @@ fn claims_refuse_each_machine_option_and_unqualified_stock() {
             );
         }
     }
+}
+
+#[test]
+fn a_movie_with_live_device_changes_replays_identically() {
+    struct Discard;
+    impl top_host_api::AudioSink for Discard {
+        fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
+    }
+    fn frame(session: &mut JagSession) {
+        let control = RunControl {
+            video: false,
+            audio: false,
+            audio_never_needed: true,
+            phase: ExecutionPhase::Retained,
+        };
+        assert_eq!(
+            session.advance(control, &mut Discard),
+            RunOutcome::FrameDone
+        );
+    }
+    fn state(session: &mut JagSession) -> Vec<u8> {
+        let mut out = Buffer(Vec::new());
+        session
+            .save_state(StateContext::SameBinary, &mut out)
+            .unwrap();
+        out.0
+    }
+    fn push(session: &mut JagSession, kind: HostEventKind) {
+        session.push_event(HostEvent { at: None, kind }).unwrap();
+    }
+
+    let mut live = boot(JagOptions::default());
+    frame(&mut live);
+    live.begin_movie().unwrap();
+    live.set_device(0, u32::from(Controller::TeamTap as u8))
+        .unwrap();
+    push(
+        &mut live,
+        HostEventKind::TapPad {
+            ea: false,
+            port: 0,
+            socket: 2,
+            buttons: 0x200,
+        },
+    );
+    push(
+        &mut live,
+        HostEventKind::JagTapSocket {
+            port: 0,
+            socket: 3,
+            connected: false,
+        },
+    );
+    frame(&mut live);
+    push(
+        &mut live,
+        HostEventKind::JagAttach {
+            port: 1,
+            device: Controller::MouseSt as u8,
+        },
+    );
+    push(
+        &mut live,
+        HostEventKind::Mouse {
+            port: 1,
+            dx: 500,
+            dy: -3,
+            buttons: 1,
+        },
+    );
+    frame(&mut live);
+    let movie = live.finish_movie().unwrap();
+
+    let mut replay = boot(JagOptions::default());
+    replay.play_movie(Arc::new(movie)).unwrap();
+    while replay.cut() != live.cut() {
+        frame(&mut replay);
+    }
+    assert_eq!(replay.device(1), live.device(1));
+    assert_eq!(state(&mut replay), state(&mut live));
 }

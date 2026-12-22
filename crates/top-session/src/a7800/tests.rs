@@ -216,3 +216,640 @@ fn file_restore_inside_a_raster_publishes_the_available_native_suffix() {
     assert!(partial.spans[0].start > 0);
     assert!(partial.lines[0].origin + partial.spans[0].start >= at.edge);
 }
+
+fn run_debug_frame(session: &mut A7800Session) -> RunOutcome {
+    session.run_frame(
+        RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Sink,
+            effects: &mut Sink,
+        },
+    )
+}
+
+#[test]
+fn debugger_zero_cut_ties_resume_once_and_retain_one_frame() {
+    use super::debug::{cpu_bus, display_list};
+    use top_core::a7800::BoardEvent;
+    use top_host_api::{
+        A7800Page, AccessKind, AccessPhase, AccessSpace, Rule, RuleAction, RuleSelector, SourceId,
+    };
+
+    let mut play = fixture(|_| {});
+    let mut observed = fixture(|_| {});
+    let start = observed.state_hash().unwrap();
+    let probe = observed.open_debugger().unwrap();
+    probe.set_a7800_capture(A7800Page::CpuBus, true).unwrap();
+    probe
+        .set_a7800_capture(A7800Page::DisplayList, true)
+        .unwrap();
+
+    let watch = Rule {
+        source: SourceId(0),
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(AddressSpace(0)),
+            addresses: 0..=u64::from(u16::MAX),
+            kind: AccessKind::Read,
+            lanes: 1,
+            phase: AccessPhase::Pre,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    };
+    let one = probe.set_rule(watch.clone()).unwrap();
+    let two = probe.set_rule(watch).unwrap();
+    let RunOutcome::Stopped(first) = run_debug_frame(&mut observed) else {
+        panic!("no first stop")
+    };
+    assert_eq!(first.cut, Time::a7800(0));
+    assert!(!first.field_finalized);
+    assert_eq!(
+        first
+            .stops
+            .iter()
+            .map(|hit| hit.rule_id)
+            .collect::<Vec<_>>(),
+        [one, two]
+    );
+    assert!(first.stops.iter().all(|hit| hit.pending));
+    assert_eq!(observed.state_hash().unwrap(), start);
+    assert!(
+        cpu_bus::capture(Probe::a7800(&observed).unwrap())
+            .unwrap()
+            .events()
+            .is_empty()
+    );
+
+    let RunOutcome::Stopped(second) = run_debug_frame(&mut observed) else {
+        panic!("no next stop")
+    };
+    assert!(second.cut.edge > first.cut.edge);
+    let captured = cpu_bus::capture(Probe::a7800(&observed).unwrap()).unwrap();
+    assert_eq!(
+        captured
+            .events()
+            .iter()
+            .filter(|e| matches!(e.0, BoardEvent::CpuIssue { at: 0, .. }))
+            .count(),
+        1
+    );
+    observed.clear_rule(one).unwrap();
+    observed.clear_rule(two).unwrap();
+
+    assert_eq!(run(&mut observed), run(&mut play));
+    assert_eq!(observed.state_hash(), play.state_hash());
+    assert_eq!(
+        observed.native_pcm().unwrap().frames,
+        play.native_pcm().unwrap().frames
+    );
+    let lists = display_list::capture(Probe::a7800(&observed).unwrap()).unwrap();
+    assert!(
+        lists
+            .events()
+            .iter()
+            .any(|e| matches!(e.0, BoardEvent::DmaRead { zone: Some(_), .. }))
+    );
+    assert_eq!(lists.dropped(), 0);
+}
+
+#[test]
+fn debugger_checks_an_exclusive_field_end_and_finalizes_it_once() {
+    use top_host_api::StepUnit;
+
+    let mut play = fixture(|_| {});
+    let mut debug = fixture(|_| {});
+    let target = debug.nominal_maria_field_ticks();
+    debug
+        .capture
+        .run(&mut debug.system, Time::a7800(target - 1), true)
+        .unwrap();
+    let id = debug.open_debugger().unwrap().step(StepUnit::Line).unwrap();
+
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut debug) else {
+        panic!("no line stop")
+    };
+    assert_eq!(stop.cut, Time::a7800(target));
+    assert!(stop.field_finalized);
+    assert!(!stop.step_pending);
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert!(stop.stops[0].pending);
+    assert_eq!(debug.digests(), Some(run(&mut play)));
+    assert_eq!(debug.state_hash(), play.state_hash());
+    assert_eq!(run(&mut debug), run(&mut play));
+}
+
+#[test]
+fn opening_the_atari_7800_debugger_ends_the_claim() {
+    use top_host_api::{A7800Page, DebugError, WorkspaceCommand};
+
+    let mut session = fixture(|_| {});
+    assert_eq!(session.set_integrity_mode(true), Err(DebugError::Refused));
+    // The synthetic fixture has no catalogue entry. Inject only the host's
+    // eligibility result to exercise claim admission and the workspace command.
+    session.catalogued_stock = true;
+    session.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        session.active_integrity_claim(),
+        Some(crate::IntegrityClaim::Hardcore)
+    );
+
+    let probe = CoreSession::probe(&mut session).unwrap();
+    assert!(probe.a7800().is_none());
+    assert_eq!(
+        probe.set_a7800_capture(A7800Page::Guest, true),
+        Err(DebugError::Refused)
+    );
+    WorkspaceCommand::A7800OpenDebugger.apply(probe).unwrap();
+
+    assert_eq!(session.active_integrity_claim(), None);
+    assert!(session.a7800().is_some());
+    session.set_a7800_capture(A7800Page::Guest, true).unwrap();
+    assert!(session.set_integrity_mode(true).is_err());
+}
+
+#[test]
+fn hsc_confirms_only_retained_frames_and_detaches_after_divergent_restore() {
+    let mut session = fixture(|config| {
+        config.cartridge.expansion = top_core::cartridge::a7800::Expansion::HighScore;
+    });
+    let mut initial = session.checkpoint().unwrap();
+    let outcome = session.run_frame(
+        RunControl {
+            video: false,
+            audio: false,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Speculative,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Sink,
+            effects: &mut Sink,
+        },
+    );
+    assert_eq!(outcome, RunOutcome::FrameDone);
+    assert_eq!(session.system.a7800_hsc_sram().unwrap()[0], 0x42);
+    assert!(session.hsc_write().is_none());
+
+    session.restore_checkpoint(&mut initial).unwrap();
+    run(&mut session);
+    let (write, base) = session.hsc_write().unwrap();
+    assert_eq!(base, &[0xff; 2048]);
+    let page = write.pages().first().unwrap();
+    assert_eq!((page.offset, page.bytes[0]), (0, 0x42));
+    let id = write.id();
+    assert!(session.acknowledge_hsc(id, crate::WriteAck::Complete));
+    assert!(session.hsc_write().is_none());
+
+    session.restore_checkpoint(&mut initial).unwrap();
+    assert_eq!(session.system.a7800_hsc_sram().unwrap()[0], 0xff);
+    run(&mut session);
+    assert!(session.hsc_write().is_none());
+}
+
+#[test]
+fn tier_b_movies_replay_the_same_queued_input_edges() {
+    use top_host_api::TrackballInput;
+
+    let cases = [
+        (
+            [Controller::Snes2Atari, Controller::Trackball],
+            [
+                HostEventKind::Pad {
+                    port: 0,
+                    buttons: 0x0a53,
+                },
+                HostEventKind::Trackball {
+                    port: 1,
+                    input: TrackballInput {
+                        delta: [1, -2],
+                        buttons: 1,
+                    },
+                },
+            ],
+        ),
+        (
+            [Controller::Driving, Controller::Keypad],
+            [
+                HostEventKind::AtariDriving {
+                    port: 0,
+                    steps: -3,
+                    fire: true,
+                },
+                HostEventKind::AtariKeypad {
+                    port: 1,
+                    rows: [1, 2, 4, 7],
+                },
+            ],
+        ),
+        (
+            [Controller::StMouse, Controller::AmigaMouse],
+            [
+                HostEventKind::Mouse {
+                    port: 0,
+                    dx: 38_001,
+                    dy: i32::MIN,
+                    buttons: 1,
+                },
+                HostEventKind::Mouse {
+                    port: 1,
+                    dx: -1,
+                    dy: 1,
+                    buttons: 0,
+                },
+            ],
+        ),
+    ];
+    for (controllers, events) in cases {
+        let config = |config: &mut Config| config.cartridge.controllers = controllers;
+        let mut original = fixture(config);
+        let mut replay = fixture(config);
+        original.begin_movie().unwrap();
+        for event in &events {
+            original
+                .submit_input(Time::a7800(100), event.clone())
+                .unwrap();
+        }
+        let movie = original.finish_movie().unwrap();
+        let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
+        movie.restore_start(&mut replay).unwrap();
+        let mut cursor = 0;
+        movie.replay_due(&mut replay, &mut cursor).unwrap();
+        assert_eq!(
+            movie
+                .entries()
+                .iter()
+                .map(|entry| &entry.event)
+                .collect::<Vec<_>>(),
+            events.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(cursor, events.len());
+        assert_eq!(run(&mut original), run(&mut replay));
+        assert_eq!(original.state_hash(), replay.state_hash());
+    }
+}
+
+#[test]
+fn debugger_physical_edit_undo_redo_and_freeze_are_journaled() {
+    use super::debug::mutation::{BASE_RAM, RIOT_RAM};
+    use top_host_api::{DebugError, MutationOrigin};
+
+    let mut session = fixture(|_| {});
+    let mut original = [0; 2];
+    session.peek(BASE_RAM, 0, &mut original).unwrap();
+    let edited = original.map(|byte| !byte);
+    session.edit_memory(BASE_RAM, 0, &edited).unwrap();
+    session.edit_memory(BASE_RAM, 0, &edited).unwrap();
+    assert_eq!(session.outside_writes(), 1);
+    assert_eq!(
+        session.edit_memory(RIOT_RAM, 127, &[1, 2]),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(session.outside_writes(), 1);
+
+    session.undo_mutation().unwrap();
+    let mut bytes = [0; 2];
+    session.peek(BASE_RAM, 0, &mut bytes).unwrap();
+    assert_eq!(bytes, original);
+    session.redo_mutation().unwrap();
+    session.peek(BASE_RAM, 0, &mut bytes).unwrap();
+    assert_eq!(bytes, edited);
+
+    session.add_freeze(BASE_RAM, 0, 2).unwrap();
+    session.edit_memory(BASE_RAM, 0, &original).unwrap();
+    run(&mut session);
+    session.peek(BASE_RAM, 0, &mut bytes).unwrap();
+    assert_eq!(bytes, edited);
+    let transcript = session.mutation_transcript().unwrap();
+    assert_eq!(transcript.entries.len(), 5);
+    assert_eq!(
+        transcript.entries.last().unwrap().origin,
+        MutationOrigin::Freeze
+    );
+    assert!(
+        !transcript.can_undo,
+        "the freeze was applied at the preceding cut"
+    );
+}
+
+#[test]
+fn debugger_edit_keeps_high_score_bytes_private() {
+    use super::debug::mutation::HSC_SRAM;
+
+    let mut session = fixture(|config| {
+        config.cartridge.expansion = top_core::cartridge::a7800::Expansion::HighScore;
+    });
+    session.edit_memory(HSC_SRAM, 1, &[0x23]).unwrap();
+    run(&mut session);
+    let mut byte = [0];
+    session.peek(HSC_SRAM, 1, &mut byte).unwrap();
+    assert_eq!(byte, [0x23]);
+    assert!(session.hsc_write().is_none());
+}
+
+#[test]
+fn debugger_register_transaction_retargets_an_unstrobed_fetch() {
+    use top_host_api::{RegisterPoke, Rule, RuleSelector, SourceId};
+
+    let mut session = fixture(|_| {});
+    let debug = session.open_debugger().unwrap();
+    let cpu = SourceId(0);
+    let id = debug
+        .set_rule(Rule {
+            source: cpu,
+            selector: RuleSelector::Instruction { pc: 0xf000 },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
+        panic!("no stop at the first opcode");
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    session.clear_rule(id).unwrap();
+    session
+        .poke_registers(&[
+            RegisterPoke {
+                master: cpu,
+                name: "PC",
+                value: 0xf002,
+            },
+            RegisterPoke {
+                master: cpu,
+                name: "A",
+                value: 2,
+            },
+        ])
+        .unwrap();
+    let r = session.system.a7800_registers();
+    assert_eq!((r.pc, r.a), (0xf002, 2));
+    session.undo_mutation().unwrap();
+    assert_eq!(session.system.a7800_registers().pc, 0xf000);
+    session.redo_mutation().unwrap();
+    assert_eq!(session.system.a7800_registers().pc, 0xf002);
+    run(&mut session);
+}
+
+#[test]
+fn maria_display_list_selects_the_writer_one_line_after_dma() {
+    use top_host_api::A7800Page;
+
+    let mut session = fixture(|_| {});
+    let probe = session.open_debugger().unwrap();
+    probe
+        .set_a7800_capture(A7800Page::DisplayList, true)
+        .unwrap();
+    run(&mut session);
+    let view = session.a7800_display_list().unwrap();
+    let zone = &view.zones[0];
+    assert_eq!((zone.dll, zone.list, zone.height), (0xc000, 0xc100, 16));
+    assert!(!zone.dli && !zone.hole_8 && !zone.hole_16);
+    assert_eq!(view.hit(16, 0), None);
+    assert_eq!(view.hit(15, 1), Some((0, None)));
+    assert_eq!(view.hit(16, 1), Some((0, Some(0))));
+    assert_eq!(view.hit(263, 1), Some((0, Some(0))));
+    assert_eq!(view.hit(264, 1), Some((0, None)));
+    let object = &view.rows[1].objects[0];
+    assert_eq!(
+        (object.header, object.source, object.width, object.x),
+        (0xc100, 0x8000, 31, 8)
+    );
+    assert_eq!(object.preview, vec![Some(1); 31 * 8]);
+    session
+        .set_a7800_capture(A7800Page::DisplayList, false)
+        .unwrap();
+    assert!(session.a7800_display_list().is_none());
+}
+
+#[test]
+fn sally_source_step_runs_through_two_opcodes_on_the_initial_line() {
+    use super::debug::symbols;
+    use top_host_api::{A7800Page, Rule, RuleSelector, SourceId, StepUnit, StopDetail};
+
+    // The DMA fixture executes LDA at $F008 and STA at $F00A from its fixed
+    // bank, then begins its next source line at $F00D.
+    let mut session = fixture(|_| {});
+    let mut symbols = symbols::A7800Symbols::default();
+    symbols
+        .add_ld65(
+            "fixture.dbg",
+            "version\tmajor=2,minor=0\n\
+        seg\tid=0,name=\"CODE\",start=0xf008,size=7,ooffs=126984\n\
+        file\tid=0,name=\"fixture.s\"\n\
+        span\tid=0,seg=0,start=0,size=5\n\
+        span\tid=1,seg=0,start=5,size=2\n\
+        line\tid=0,file=0,line=1,span=0\n\
+        line\tid=1,file=0,line=2,span=1\n",
+        )
+        .unwrap();
+    session.set_symbols(symbols);
+    let probe = session.open_debugger().unwrap();
+    let master = SourceId(0);
+    probe.set_a7800_capture(A7800Page::Symbols, true).unwrap();
+    let first = probe
+        .set_rule(Rule {
+            source: master,
+            selector: RuleSelector::SourceLine {
+                file: "fixture.s".into(),
+                line: 1,
+                bound_line: None,
+            },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(start) = run_debug_frame(&mut session) else {
+        panic!("source breakpoint did not stop");
+    };
+    assert_eq!(start.stops[0].rule_id, first);
+    session.clear_rule(first).unwrap();
+    let unit = StepUnit::Source { master };
+    let step = session.step(unit).unwrap();
+    let RunOutcome::Stopped(next) = run_debug_frame(&mut session) else {
+        panic!("source step did not stop");
+    };
+    assert!(next.cut.edge > start.cut.edge);
+    assert_eq!(next.stops[0].rule_id, step);
+    assert_eq!(next.stops[0].detail, StopDetail::Step(unit));
+    assert_eq!(session.location(master).unwrap().pc, 0xf00d);
+
+    let capture = symbols::capture(Probe::a7800(&session).unwrap()).unwrap();
+    for (pc, offset) in [(0xf008, 0x1f008), (0xf00a, 0x1f00a)] {
+        assert_eq!(
+            capture
+                .events()
+                .iter()
+                .filter(|event| event.place() == Some((pc, Some(offset))))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn memory_page_logs_physical_cpu_and_maria_usage_across_fields() {
+    use super::debug::memory::{self, CdlFlags};
+    use top_host_api::{A7800MemoryRegion, A7800Page};
+
+    let mut session = fixture(|_| {});
+    let mut play = fixture(|_| {});
+    session.set_a7800_capture(A7800Page::Memory, true).unwrap();
+
+    assert_eq!(run(&mut session), run(&mut play));
+    assert_eq!(session.state_hash(), play.state_hash());
+    let board = session.a7800().unwrap();
+    let (first, lost) = memory::cdl(board).unwrap();
+    assert_eq!(lost, 0);
+    // The CPU's fixed-bank instruction at F008 executes after the BIOS
+    // drops out. DMA uses both the fixed bank and the selected bank 1.
+    assert_eq!(first[&0x1f008].bits(), CdlFlags::CPU_OPCODE.bits());
+    assert_eq!(first[&0x1f009].bits(), CdlFlags::CPU_OPERAND.bits());
+    assert_eq!(first[&0x1c000].bits(), CdlFlags::MARIA_DLL.bits());
+    assert_eq!(first[&0x1c100].bits(), CdlFlags::MARIA_DL.bits());
+    assert_eq!(first[&0x4000].bits(), CdlFlags::MARIA_GRAPHICS.bits());
+    assert_eq!(
+        board.region_byte(A7800MemoryRegion::CartridgeRom, 0x4000),
+        Some(0x55)
+    );
+
+    assert_eq!(run(&mut session), run(&mut play));
+    let (second, lost) = memory::cdl(session.a7800().unwrap()).unwrap();
+    assert_eq!(lost, 0);
+    for (offset, flags) in first {
+        assert_eq!(second[&offset].bits() & flags.bits(), flags.bits());
+    }
+
+    session.set_a7800_capture(A7800Page::Memory, false).unwrap();
+    assert!(memory::cdl(session.a7800().unwrap()).is_none());
+}
+
+#[test]
+fn dma_budget_capture_replays_at_a_pending_opcode_and_releases_when_disabled() {
+    use top_host_api::{
+        A7800DmaCapture, A7800DmaEventKind, A7800Page, Probe, Rule, RuleSelector, SourceId,
+    };
+
+    let mut plain = fixture(|_| {});
+    let mut stopped = fixture(|_| {});
+    for session in [&mut plain, &mut stopped] {
+        session
+            .open_debugger()
+            .unwrap()
+            .set_a7800_capture(A7800Page::DmaBudget, true)
+            .unwrap();
+    }
+    let rule = stopped
+        .set_rule(Rule {
+            source: SourceId(0),
+            // The synthetic BIOS reset vector enters at $F000.
+            selector: RuleSelector::Instruction { pc: 0xf000 },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut stopped) else {
+        panic!("no opcode stop");
+    };
+    let capture = A7800DmaCapture::from_probe(stopped.a7800().unwrap()).unwrap();
+    assert_eq!(capture.cut, stop.cut.edge);
+    assert!(
+        capture
+            .events
+            .iter()
+            .all(|event| event.edge < stop.cut.edge)
+    );
+    stopped.clear_rule(rule).unwrap();
+    assert_eq!(run(&mut plain), run(&mut stopped));
+    let expected = A7800DmaCapture::from_probe(plain.a7800().unwrap()).unwrap();
+    let actual = A7800DmaCapture::from_probe(stopped.a7800().unwrap()).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(actual.dropped, 0);
+    for device in [
+        top_host_api::A7800RegisterDevice::Bank,
+        top_host_api::A7800RegisterDevice::Maria,
+        top_host_api::A7800RegisterDevice::Tia,
+    ] {
+        assert!(actual.events.iter().any(|e| matches!(
+            e.kind, A7800DmaEventKind::Register { device: selected, write: true, .. }
+                if selected == device
+        ) && e.pc.is_some()));
+    }
+    assert!(
+        actual
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, A7800DmaEventKind::Release))
+    );
+    assert!(
+        actual
+            .budgets()
+            .iter()
+            .any(|row| row.charged_dots > 0 && row.halt_ticks > 0)
+    );
+    assert!(
+        actual
+            .budgets()
+            .iter()
+            .all(|row| { row.cpu_ticks + row.halt_ticks + row.wsync_ticks == row.observed_ticks })
+    );
+    stopped
+        .set_a7800_capture(A7800Page::DmaBudget, false)
+        .unwrap();
+    assert!(A7800DmaCapture::from_probe(stopped.a7800().unwrap()).is_none());
+    assert!(!stopped.debug_active());
+}
+
+#[test]
+fn atari7800_listening_mix_preserves_native_pcm_and_state() {
+    use top_host_api::{A7800AudioMix, WorkspaceCommand};
+
+    #[derive(Default)]
+    struct Playback(Vec<[i16; 2]>);
+    impl top_host_api::AudioSink for Playback {
+        fn push(&mut self, batch: PcmBatch<'_>) {
+            self.0.extend_from_slice(batch.frames);
+        }
+    }
+
+    fn listen(session: &mut A7800Session) -> Vec<[i16; 2]> {
+        let mut audio = Playback::default();
+        let outcome = session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut Sink,
+            },
+        );
+        assert_eq!(outcome, RunOutcome::FrameDone);
+        audio.0
+    }
+
+    let mut plain = fixture(|_| {});
+    let mut monitored = fixture(|_| {});
+    WorkspaceCommand::A7800AudioPanel(true)
+        .apply(&mut monitored)
+        .unwrap();
+    WorkspaceCommand::A7800AudioMix(A7800AudioMix { muted: 3, solo: 1 })
+        .apply(&mut monitored)
+        .unwrap();
+
+    let canonical = listen(&mut plain);
+    let muted = listen(&mut monitored);
+    assert_eq!(canonical.len(), muted.len());
+    assert!(canonical.iter().any(|&sample| sample != [0; 2]));
+    assert!(muted.iter().all(|&sample| sample == [0; 2]));
+    assert_eq!(monitored.native_pcm().unwrap().frames, canonical);
+    assert_eq!(monitored.digests(), plain.digests());
+    assert_eq!(monitored.state_hash(), plain.state_hash());
+
+    WorkspaceCommand::A7800AudioPanel(false)
+        .apply(&mut monitored)
+        .unwrap();
+    assert_eq!(listen(&mut monitored), listen(&mut plain));
+}

@@ -82,6 +82,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = La ranura { $slot } se guarda al reanudar el juego.
+shell-notice-a5200-open-bios = La BIOS original no está disponible. Se usará la BIOS abierta de Atari 5200 integrada.
 
 ## Quick menu and background session (UX-A4).
 
@@ -260,10 +261,20 @@ shell-menu-power = Encender
 shell-menu-mega-cd-pairing = Asociación con Mega CD
 # Context: Game menu submenu for a cartridge that can play with a companion disc. Room: ~24 characters.
 shell-menu-companion-disc = Disco complementario
-# Context: Game menu item, Mega CD only: reads the console's backup RAM from a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: reads the console's backup RAM from a file. Room: ~24 characters.
 shell-menu-import-backup-ram = Importar RAM de respaldo…
-# Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = Exportar RAM de respaldo…
+# Context: Game menu item, PC Engine: reads the Tennokoe Bank save card from a file. Room: ~32 characters.
+shell-menu-import-tennokoe-bank = Importar Tennokoe Bank…
+# Context: Game menu item, PC Engine: writes the Tennokoe Bank save card to a file. Room: ~32 characters.
+shell-menu-export-tennokoe-bank = Exportar Tennokoe Bank…
+# Context: Game menu item, PC Engine: reads the Memory Base 128 from a file. Room: ~32 characters.
+shell-menu-import-memory-base = Importar Memory Base 128…
+# Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
+shell-menu-export-memory-base = Exportar Memory Base 128…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = Exportar FX-BMP…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = Herramientas de desarrollo
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
@@ -988,6 +999,24 @@ shell-chip-hosted-core-version-description = Ejecutando con el núcleo libretro 
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
 
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = CD de KING
+shell-pcfx-data-out = Salida de datos
+shell-pcfx-message-out = Salida de mensajes
+shell-pcfx-scanning = En búsqueda
+shell-pcfx-adpcm-timing = Cuenta atrás de nibble / siguiente pulso base (medios ciclos)
+shell-pcfx-adpcm-words = Palabras ADPCM leídas
+shell-pcfx-adpcm-word-nibble = Palabra en búfer / siguiente nibble
+shell-pcfx-adpcm-step = Incremento pendiente / pulsos base restantes
+shell-pcfx-next-audio = Siguiente sector de audio (LBA / MSF)
+shell-pcfx-next-read = Siguiente sector de datos (LBA / MSF / ciclos restantes)
+shell-pcfx-cd-sample = Índice de muestra de CD-DA
+shell-pcfx-cdb = Bytes del comando SCSI
+shell-pcfx-king-registers = Registros SCSI de KING
+shell-pcfx-cdda-pairs = Pares CD-DA / pares distintos de cero
+shell-pcfx-scsi-status = Estado / información de error SCSI
+
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²
 shell-pce-listening = El silencio solo afecta a la reproducción.
@@ -1053,6 +1082,69 @@ shell-pce-message-in = Entrada de mensajes
 shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM de Arcade Card
 shell-pce-arcade-ports = Puertos de Arcade Card
+
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = Avanzar una línea
+shell-debugger-pce-step-source-help = Ejecutar hasta la siguiente línea de código fuente, entrando en las llamadas
+shell-debugger-pce-console = Consola de depuración de PC Engine
+shell-debugger-pce-break-hint = archivo:línea, etiqueta o banco:desplazamiento
+shell-debugger-pce-symbols = Símbolos
+shell-debugger-pce-symbol-search = Nombre, dirección o archivo
+shell-debugger-pce-symbol-empty = No hay símbolos coincidentes.
+shell-debugger-pce-symbol-listing = Ir al listado
+shell-debugger-pce-symbol-break = Poner punto de interrupción
+shell-debugger-pce-symbol-memory = Abrir en memoria
+shell-debugger-pce-copy = Copiar todo
+shell-debugger-pce-clear = Borrar
+shell-debugger-pce-dropped = { $count } líneas descartadas
+shell-debugger-pce-waiting = Esperando la salida de depuración de PC Engine.
+shell-debugger-pce-print-address = Dirección de escritura
+shell-debugger-pce-print-enable = Activar regla de salida
+shell-debugger-pce-print-disable = Desactivar
+shell-debugger-pce-print-active = Mostrando escrituras en { $address }
+shell-debugger-pce-print-invalid = Introduce una dirección de CPU hexadecimal o banco:desplazamiento.
+shell-debugger-pce-console-line = [{ $edge } ciclos de PCE] { $text }
+## PC Engine bus and IRQ timing.
+
+shell-pce-timing = Bus / IRQ
+shell-pce-timing-record = Registrar tiempos
+shell-pce-timing-clear = Borrar historial
+shell-pce-timing-counts = Interrupciones de captura { $gaps } · Filas descartadas: { $waits } esperas, { $instructions } instrucciones, { $irqs } IRQ
+shell-pce-timing-unit = Tiempos en ciclos del reloj maestro. Filas más recientes primero.
+shell-pce-timing-waits = Esperas de vídeo
+shell-pce-timing-instructions = Cambios de velocidad y transferencias en bloque
+shell-pce-timing-irqs = Latencia de IRQ
+shell-pce-timing-access = Acceso
+shell-pce-timing-request = Petición
+shell-pce-timing-strobe = Estrobo
+shell-pce-timing-end = Fin
+shell-pce-timing-fixed = Fija
+shell-pce-timing-contention = Contención
+shell-pce-timing-read = Lectura
+shell-pce-timing-write = Escritura
+shell-pce-timing-start = Inicio
+shell-pce-timing-duration = Duración
+shell-pce-timing-cycle = Ciclo inicial
+shell-pce-timing-block-bytes = Bytes leídos / escritos
+shell-pce-timing-source = Origen
+shell-pce-timing-asserted = Activada
+shell-pce-timing-eligible = Habilitada
+shell-pce-timing-accepted = Aceptada
+shell-pce-timing-handler = Rutina
+shell-pce-timing-timer = Temporizador
+
+## PC Engine debugger diagnostics and coverage export.
+
+shell-pce-faults = Fallos del programa
+shell-pce-faults-record = Activar detectores
+shell-pce-faults-empty = Aún no hay hallazgos.
+shell-pce-faults-pad = Lectura del mando { $clocks } ciclos del reloj maestro después de la selección. La espera habitual es de unos 27 ciclos. Casos { $count }.
+shell-pce-faults-palette = Escritura en la paleta durante la imagen activa. Puede causar artefactos en el hardware. Casos { $count }.
+shell-pce-faults-block = Se detectó { $irq } y se retiró durante una transferencia en bloque. Se observó durante { $clocks } ciclos del reloj maestro. Casos { $count }.
+shell-pce-cdl-copy = Copiar código ca65
+shell-pce-cdl-copied = Cobertura por bancos copiada como código ca65.
+shell-pce-cdl-export-error = No se pudo exportar la cobertura.
 
 ## PC-FX debugger
 
@@ -1145,3 +1237,391 @@ debug-fx-block = Bloque de Rainbow { $marker } · { $state }
 debug-fx-input = Puertos de mando
 debug-fx-system = Control del sistema
 debug-fx-timer = Temporizador
+
+## Atari 5200 video debugger
+
+debug-a5200-wait = Ejecuta o avanza paso a paso el Atari 5200 para registrar la actividad de vídeo.
+debug-a5200-screen-memory = Memoria de pantalla LMS
+debug-a5200-charset = Juego de caracteres
+debug-a5200-player-missile = Jugadores y misiles
+debug-a5200-single-line = Resolución de una línea
+debug-a5200-double-line = Resolución de dos líneas
+debug-a5200-missiles = Misiles
+debug-a5200-player = Jugador { $number }
+debug-a5200-blank = Líneas en blanco × { $count }
+debug-a5200-mode = Modo { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = Refresco de memoria
+debug-a5200-dl = Lista de visualización
+debug-a5200-lms = LMS
+debug-a5200-name = Código de carácter
+debug-a5200-data = Datos de carácter
+debug-a5200-name-data = Código y datos de carácter
+debug-a5200-playfield = Campo de juego
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = Inactivo
+debug-a5200-unobserved = Sin registrar
+debug-a5200-register-write = Escritura en registro
+debug-a5200-nmi = NMI
+debug-a5200-irq = IRQ de POKEY
+debug-a5200-grid = Mapa de DMA
+debug-a5200-dma = DMA de ANTIC
+debug-a5200-events = Eventos
+debug-a5200-budget = Presupuesto de ciclos
+debug-a5200-listing = Mostrar en el listado
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = Flanco de NMI
+debug-a5200-entry = Entrada de interrupción
+debug-a5200-screen = Pantalla
+debug-a5200-budget-description = Ciclos de CPU / ciclos registrados. Las líneas DLI también cuentan en el presupuesto de pantalla.
+debug-a5200-no-events = No se registraron escrituras en registros ni interrupciones.
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = Búfer de vídeo { $buffer }
+debug-fxga-depth = Búfer Z
+debug-fxga-texture = RAM de texturas
+debug-fxga-bank = Banco de texturas
+debug-fxga-beam = Línea de Aurora { $line } · Punto { $dot }
+debug-fxga-front = Búfer en pantalla: { $buffer }
+debug-fxga-depth-preview = La escala de grises muestra el byte alto de cada valor Z.
+debug-fxga-texture-preview = La escala de grises muestra los téxeles brutos de { $bits } bits.
+debug-fxga-results = Resultados de la transformación
+debug-fxga-fifo = FIFO: { $used } de 32 palabras
+debug-fxga-packet = Paquete { $header } · Palabras de datos { $received } / { $target }
+debug-fxga-recent = Comandos recientes
+debug-fxga-no-commands = No se han completado comandos durante la captura.
+debug-fxga-capture-commands = Inicia la captura de eventos para registrar los comandos completados.
+debug-fxga-state = Búfer de Aurora { $buffer } · Causas de IRQ { $causes }
+debug-fxga-command = Comando de Aurora { $code } · { $words } palabras de datos
+
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = Fallos del juego
+debug-a5200-fault-start = Activar detectores
+debug-a5200-fault-stop = Parar detectores
+debug-a5200-fault-clear = Borrar resultados
+debug-a5200-fault-cold = Activa la detección al encender para ver lecturas de RAM antes de la primera escritura.
+debug-a5200-fault-empty = Aún no hay resultados.
+debug-a5200-observation = Observación
+debug-a5200-fault = Posible fallo del programa
+debug-a5200-copy-prompt = Copiar petición
+debug-a5200-fault-list = ANTIC llegó al final de una página de 1 KiB de la lista de visualización y leyó el siguiente byte al principio de la misma página. Puede ser intencional.
+debug-a5200-fault-screen = ANTIC llegó al final de una página de 4 KiB de datos de pantalla y leyó el siguiente byte al principio de la misma página. Puede ser intencional.
+debug-a5200-fault-base = El valor escrito en PMBASE o CHBASE tiene bits que ANTIC ignora con esta alineación.
+debug-a5200-fault-dli = Llegó una interrupción de la lista de visualización mientras aún se ejecutaba la anterior. Comprueba que la rutina termine antes de la siguiente.
+debug-a5200-fault-vbi = La rutina de borrado vertical seguía activa al comenzar el siguiente borrado. Comprueba cuánto trabajo hace antes de terminar.
+debug-a5200-fault-vector = La rutina de interrupción leyó un byte de su vector en RAM antes de que se escribiera. Escribe ambos bytes antes de habilitar la interrupción.
+debug-a5200-fault-irq = La misma fuente de interrupción de POKEY siguió pendiente durante tres entradas. Comprueba en qué punto la rutina confirma esa interrupción.
+debug-a5200-fault-pot = El juego leyó un registro POT mientras la medición seguía en curso. Si necesitas el valor final, espera a que se borre el bit de ese canal en ALLPOT.
+debug-a5200-fault-ram = La CPU leyó un byte de RAM antes de que se escribiera. Comprueba dónde lo inicializa el programa.
+debug-a5200-fault-stack = Había más de 256 bytes de pila en uso, por lo que se sobrescribió un byte que aún se necesitaba. Busca operaciones de pila sin pareja o llamadas que no regresan.
+debug-a5200-fault-jam = SALLY leyó una instrucción JAM y dejó de ejecutar código. Comprueba la instrucción y cómo se llegó a ella.
+debug-a5200-fault-hotspot = Una escritura alcanzó un selector de banco del cartucho desde fuera de su rango mediante una dirección indexada o una escritura auxiliar. Comprueba la dirección y si el cambio era intencional.
+debug-a5200-fault-facts = Dirección { $address } · Fotograma { $frame } · Línea { $line } · Ciclo { $slot }
+debug-a5200-fault-value = Valor { $value }
+debug-a5200-fault-pc = Instrucción de la CPU { $pc }
+debug-a5200-prompt-observation = Ayúdame a comprobar si este comportamiento de Atari 5200 es intencional y explícame qué hace la consola.
+debug-a5200-prompt-fault = Ayúdame a encontrar la causa de este resultado en Atari 5200 y sugiere un cambio si hace falta.
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = Lista de visualización de MARIA
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = Esperando al DMA de MARIA…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = Zonas
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = Líneas de barrido
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = Objetos
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = Vista previa del objeto (índices de paleta)
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = Paso de código fuente
+shell-debugger-step-source-help = Avanzar a la siguiente línea de código y entrar en las llamadas
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = Símbolos y código fuente
+debug-a7800-fetch-address = Dirección SALLY
+debug-a7800-fetch-offset = Desplazamiento en ROM
+debug-a7800-fetch-empty = No se capturaron lecturas de códigos de operación en este campo.
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = Gráficos
+debug-a7800-gfx-unavailable = Los visores de gráficos no están disponibles en este punto.
+debug-a7800-gfx-frame = Fotograma
+debug-a7800-gfx-sheet = Gráficos y caracteres
+debug-a7800-gfx-palettes = Paletas
+debug-a7800-gfx-lines = Búferes de línea
+debug-a7800-gfx-dropped = { $count } registros no cupieron en la captura.
+debug-a7800-gfx-objects = Contornos de objetos
+debug-a7800-gfx-zones = Contornos de zonas
+debug-a7800-gfx-tia = Algunas líneas capturadas mostraron vídeo de la TIA y aparecen en negro aquí.
+debug-a7800-gfx-wait = Inicie la captura y ejecute o avance para ver el fotograma.
+debug-a7800-gfx-hide = Ocultar solo en esta vista
+debug-a7800-gfx-show-all = Mostrar todo
+debug-a7800-gfx-zone = Zona { $address }
+debug-a7800-gfx-characters = Caracteres
+debug-a7800-gfx-address = Dirección
+debug-a7800-gfx-bytes = Bytes de ancho
+debug-a7800-gfx-rows = Líneas
+debug-a7800-gfx-palette = Paleta
+debug-a7800-gfx-shown = En pantalla
+debug-a7800-gfx-building = En construcción
+debug-a7800-memory = Memoria de Atari 7800
+debug-a7800-ram = RAM de consola y espejos
+debug-a7800-riot-ram = RAM de RIOT
+debug-a7800-riot-io = Registros de RIOT
+debug-a7800-maria = Registros de MARIA
+debug-a7800-tia-shadow = Espejo de escritura de TIA
+debug-a7800-cart-rom = ROM del cartucho
+debug-a7800-cart-ram = RAM del cartucho
+debug-a7800-bios = ROM de BIOS
+debug-a7800-hsc-rom = ROM de HSC
+debug-a7800-hsc-sram = SRAM de HSC
+debug-a7800-xm-ram = RAM de XM
+debug-a7800-trace = Traza
+debug-a7800-cdl = Código / datos
+debug-a7800-cdl-key = 01 opcode de CPU · 02 operando de CPU · 04 datos de CPU · 08 DLL · 10 DL · 20 mapa de MARIA · 40 gráficos de MARIA
+debug-a7800-profile-columns = PC · Almacenamiento · Instrucciones · Pulsos
+debug-a7800-find-byte = Buscar byte hexadecimal
+debug-a7800-last-writer = Última escritura
+debug-a7800-no-writer = Ninguna escritura en el historial capturado
+debug-a7800-bank = Banco
+debug-a7800-dropped = Registros descartados
+## Atari 7800 DMA budget and events
+debug-a7800-dma-budget = Presupuesto DMA y eventos
+debug-a7800-dma-wait = Ejecuta o avanza paso a paso la Atari 7800 para capturar la actividad de DMA y los registros.
+debug-a7800-dma-partial = Captura parcial · { $lost } registros descartados
+debug-a7800-dma-grid = Cuadrícula de eventos
+debug-a7800-dma-halt = HALT de MARIA
+debug-a7800-dma-overrun = Límite del presupuesto
+debug-a7800-dma-line = Línea
+debug-a7800-dma-line-budget = DMA { $dma } puntos · CPU { $cpu } ciclos concedidos · { $slow } ciclos lentos · { $seen } ticks observados
+debug-a7800-dma-zone = Mostrar eventos de DLL { $address }
+debug-a7800-dma-timing = Tiempos de DMA y CPU
+debug-a7800-dma-clear-zone = Quitar filtro de DLL ({ $address })
+debug-a7800-dma-grid-axis = Línea × tick de referencia dentro de la línea
+debug-a7800-dma-show-all = Mostrar todos los eventos (selección { $line } × { $tick })
+debug-a7800-dma-maria = MARIA
+debug-a7800-dma-tia = TIA
+debug-a7800-dma-riot = RIOT
+debug-a7800-dma-pokey = POKEY
+debug-a7800-dma-bank = Registros de banco
+debug-a7800-dma-terminator = Terminador
+debug-a7800-dma-header-cutoff = El presupuesto se agotó antes de la siguiente cabecera
+debug-a7800-dma-graphics-cutoff = Objeto actual truncado
+debug-a7800-dma-pass = Solicitud de DMA en { $request } · { $dots } puntos · liberación prevista en { $release } · { $cutoff }
+debug-a7800-dma-release = MARIA liberó HALT
+debug-a7800-dma-dli = DLI
+debug-a7800-dma-slow = Ciclo lento de CPU
+
+# Atari 7800 guest observations
+debug-a7800-guest = Fallos del programa
+debug-a7800-guest-again = Volver a informar
+debug-a7800-guest-ram = Apaga y enciende la consola con este panel abierto para seguir la inicialización de la RAM.
+debug-a7800-guest-empty = Aún no hay observaciones.
+debug-a7800-guest-copy = Copiar prompt
+debug-a7800-audio = Audio de 7800
+debug-a7800-channel = Canal
+debug-a7800-timer = Temporizador
+debug-a7800-dac = DAC
+debug-a7800-pitch = Afinación
+debug-a7800-mute = Silenciar
+debug-a7800-solo = Solo
+debug-a7800-pitch-hint = Las notas de POKEY se calculan con el reloj rápido Φ2 nominal. Los ciclos lentos del bus pueden bajar la afinación.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
+shell-menu-keypad = Teclado numérico
+# Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
+shell-menu-calibrate-stick = Calibrar joystick…
+# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+keypad-title = Teclado numérico
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-start = Start
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-pause = Pausa
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-reset = Reset
+# Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
+keypad-port = Puerto { $port }
+# Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
+keypad-key-named = { $key }: { $name }
+# Context: Screen reader name of the picture the player chose to show above the keypad.
+keypad-picture-alt = Tu imagen para el teclado de este juego
+# Context: Keypad window button: opens joystick calibration. Room: ~28 characters.
+keypad-calibrate = Calibrar joystick…
+# Context: Keypad window button: picks a PNG file to show above the keys. Room: ~22 characters.
+keypad-choose-picture = Elegir imagen…
+# Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
+keypad-remove-picture = Quitar imagen
+# Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
+keypad-pad-hint = Muévete con la cruceta. El botón inferior pulsa la tecla y cierra. El derecho solo cierra.
+# Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
+keypad-picture-unreadable = No se puede mostrar esta imagen. Elige un archivo PNG.
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = Este nombre de archivo no se puede guardar. Cambia el nombre y vuelve a elegirlo.
+# Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
+calibration-title = Calibrar joystick, puerto { $port }
+# Context: Joystick calibration, step 1. Room: two lines.
+calibration-rest = Suelta el stick y elige Siguiente.
+# Context: Joystick calibration, step 2. Room: two lines.
+calibration-circle = Gira el stick a fondo varias veces y elige Guardar.
+# Context: Joystick calibration, help for players using a gamepad. South and East are button positions. Room: two lines.
+calibration-pad-hint = Botón inferior: Siguiente o Guardar. Botón derecho: Cancelar.
+# Context: Joystick calibration button: go to step 2. Room: ~16 characters.
+calibration-next = Siguiente
+# Context: Joystick calibration button: keep what was measured. Room: ~16 characters.
+calibration-save = Guardar
+# Context: Joystick calibration button: go back to step 1. Room: ~18 characters.
+calibration-restart = Repetir
+# Context: Joystick calibration button: forget the measurements and use the standard range. Room: ~18 characters.
+calibration-defaults = Por defecto
+# Context: Screen reader name of the square that shows where the stick is.
+calibration-plot = Posición del stick
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = Escrituras de GTIA
+debug-a5200-antic-shadow = Escrituras de ANTIC
+debug-a5200-pokey-shadow = Escrituras de POKEY
+debug-a5200-profile-banks = Totales por banco
+debug-a5200-unbanked = Sin banco
+debug-a5200-profile-interrupts = Rutinas de interrupción
+debug-a5200-bank-cost = { $name } · { $instructions } instrucciones · { $ticks } ciclos de reloj maestro
+debug-a5200-handler-cost = { $source } en { $address } · { $entries } entradas · { $ticks } ciclos de reloj maestro, con subrutinas
+
+## PC Engine video viewers (#597).
+
+# Context: Video debugger tab of a PC Engine game. Room: ~10 characters.
+shell-debugger-pce-tab = Vídeo
+# Context: PC Engine video panel while the other video chip is being read. Room: one line.
+shell-debugger-pce-reading = Leyendo la sesión…
+# Context: PC Engine video panel when the viewers cannot be read. Room: one line.
+shell-debugger-pce-unavailable = Los visores de vídeo no están disponibles en este punto.
+# Context: Button that picks one of the two video chips of a SuperGrafx; VDC is the chip name. Room: ~8 characters.
+shell-debugger-pce-vdc = VDC { $number }
+# Context: Page button in the PC Engine video panel: tile graphics. Room: ~12 characters.
+shell-debugger-pce-tiles = Tiles
+# Context: Page button and table column: color palette. Room: ~12 characters.
+shell-debugger-pce-palette = Paleta
+# Context: Page button: chip registers. Room: ~12 characters.
+shell-debugger-pce-registers = Registros
+# Context: Page button: per-line raster information. Room: ~12 characters.
+shell-debugger-pce-raster = Ráster
+# Context: Choice of which tiles to show: the background's. Room: ~24 characters.
+shell-debugger-pce-background-tiles = Tiles de fondo
+# Context: Choice of which tiles to show: the 16×16 sprite blocks. Room: ~24 characters.
+shell-debugger-pce-sprite-cells = Bloques de sprites
+# Context: Palette picker entry; $number is 0–15. Room: ~14 characters.
+shell-debugger-pce-palette-number = Paleta { $number }
+# Context: Checkbox: draw sprite cells from the second pair of bit planes. Room: ~28 characters.
+shell-debugger-pce-plane-pair = Segundo par de planos
+# Context: Tooltip of a sprite cell; $cell and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-cell-hover = Bloque { $cell } · palabra { $address } de VRAM
+# Context: Tooltip of a background tile; $tile and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-tile-hover = Tile { $tile } · palabra { $address } de VRAM
+# Context: Size of the background map (BAT) in tiles. Room: one line.
+shell-debugger-pce-bat-size = BAT: { $width }×{ $height } tiles
+# Context: Legend of the outline drawn on the map; BXR and BYR are register names. Room: one line.
+shell-debugger-pce-bat-window = Contorno: ventana de pantalla en BXR/BYR, continúa al otro lado del mapa
+# Context: Tooltip of a map cell; $tile is a hexadecimal number. Room: one line.
+shell-debugger-pce-bat-hover = Columna { $column }, fila { $row } · tile { $tile } · paleta { $palette }
+# Context: Sprite page: no screen line exceeds the sprite limit. Room: one line.
+shell-debugger-pce-no-overflow = Ninguna línea tiene más de 16 bloques de sprite.
+# Context: Sprite page warning; $lines is a list such as 3–5, 9. Room: one line.
+shell-debugger-pce-overflow-lines = Líneas que superan el límite de sprites: { $lines }
+# Context: Slider that picks the screen line to inspect. Room: ~20 characters.
+shell-debugger-pce-display-line = Línea de pantalla
+# Context: Sprite use of the chosen screen line. Room: one line.
+shell-debugger-pce-line-load = Línea { $line }: { $cells } bloques pedidos, se muestran { $limit } como máximo
+# Context: Note under the sprite counts; SATB is the sprite table. Room: two lines.
+shell-debugger-pce-selection-note = Selección en el orden de la SATB. Un borrado corto puede descartar más bloques.
+# Context: Sprite table column: the sprite picture. Room: ~10 characters.
+shell-debugger-pce-image = Imagen
+# Context: Sprite table column: width and height. Room: ~10 characters.
+shell-debugger-pce-size = Tamaño
+# Context: Sprite table column: pattern number. Room: ~10 characters.
+shell-debugger-pce-pattern = Patrón
+# Context: Sprite table column: priority over the background. Room: ~12 characters.
+shell-debugger-pce-priority = Prioridad
+# Context: Sprite table column: mirroring. Room: ~10 characters.
+shell-debugger-pce-flip = Volteo
+# Context: Sprite table column: state on the chosen screen line. Room: ~14 characters.
+shell-debugger-pce-on-line = En esta línea
+# Context: Sprite priority value: drawn over the background. Room: ~10 characters.
+shell-debugger-pce-front = Delante
+# Context: Sprite priority value: drawn behind the background. Room: ~10 characters.
+shell-debugger-pce-behind = Detrás
+# Context: Sprite state on the line: displayed. Room: ~12 characters.
+shell-debugger-pce-shown = Visible
+# Context: Sprite state on the line: cut by the sprite limit. Room: ~12 characters.
+shell-debugger-pce-sprite-dropped = Descartado
+# Context: Sprite state on the line: half cut by the sprite limit. Room: ~16 characters.
+shell-debugger-pce-partly-dropped = Medio descartado
+# Context: Heading over the background colors. Room: ~28 characters.
+shell-debugger-pce-background-palettes = Paletas de fondo
+# Context: Heading over the sprite colors. Room: ~28 characters.
+shell-debugger-pce-sprite-palettes = Paletas de sprites
+# Context: Tooltip of a color; $index and $value are hexadecimal numbers. Room: one line.
+shell-debugger-pce-entry = Entrada { $index } · valor { $value }
+# Context: Raster page: where the beam stopped; clocks are master clocks. Room: one line.
+shell-debugger-pce-beam = Línea { $line }, reloj { $clocks }, contador de ráster { $counter }
+# Context: Programmed horizontal display window in dots. Room: one line.
+shell-debugger-pce-horizontal = Horizontal: sinc. { $sync }, inicio { $start }, ancho { $width }, fin { $end } puntos
+# Context: Programmed vertical display window in lines. Room: one line.
+shell-debugger-pce-vertical = Vertical: sinc. { $sync }, inicio { $start }, alto { $height }, fin { $end } líneas
+# Context: Burst mode (display off for the whole field) is active. Room: one line.
+shell-debugger-pce-burst-on = Modo ráfaga: activado
+# Context: Burst mode is not active. Room: one line.
+shell-debugger-pce-burst-off = Modo ráfaga: desactivado
+# Context: Registers of the VRAM copy (DMA); values are hexadecimal. Room: one line.
+shell-debugger-pce-vram-dma = DMA de VRAM: origen { $source }, destino { $destination }, longitud { $length }
+# Context: Sprite table copy that runs when requested. Room: one line.
+shell-debugger-pce-satb-once = DMA de SATB: origen { $source }, a petición
+# Context: Sprite table copy that runs every field. Room: one line.
+shell-debugger-pce-satb-repeat = DMA de SATB: origen { $source }, en cada campo
+# Context: Button that starts recording per-line information. Room: ~20 characters.
+shell-debugger-pce-start-capture = Iniciar captura
+# Context: Button that stops the recording. Room: ~20 characters.
+shell-debugger-pce-stop-capture = Detener captura
+# Context: Button that empties the recording. Room: ~20 characters.
+shell-debugger-pce-clear-capture = Borrar historial
+# Context: Note under the recording buttons. Room: two lines.
+shell-debugger-pce-capture-hint = Ejecuta o avanza tras iniciar. Detener o cargar un estado descarta las líneas.
+# Context: Checkbox: show the field before the one in progress. Room: ~28 characters.
+shell-debugger-pce-previous-field = Mostrar campo anterior
+# Context: Heading of the recorded lines; $field is the field number. Room: one line.
+shell-debugger-pce-field = Campo { $field }
+# Context: Raster table column: video line. Room: ~8 characters.
+shell-debugger-pce-line = Línea
+# Context: Raster table column: the chip's raster counter. Room: ~10 characters.
+shell-debugger-pce-counter = Contador
+# Context: Raster table column: display, blanking or burst. Room: ~10 characters.
+shell-debugger-pce-state = Estado
+# Context: Raster table column: clock of the line where the raster interrupt fired. Room: ~12 characters.
+shell-debugger-pce-compare-clock = Reloj RCR
+# Context: Raster table value: burst mode. Room: ~10 characters.
+shell-debugger-pce-burst = Ráfaga
+# Context: Raster table value: picture lines. Room: ~10 characters.
+shell-debugger-pce-display = Imagen
+# Context: Raster table value: lines outside the picture. Room: ~10 characters.
+shell-debugger-pce-blanking = Borrado
+# Context: SuperGrafx priority chip: width of one of its two windows. Room: one line.
+shell-debugger-pce-window = Ancho de la ventana { $number }: { $width }
+# Context: SuperGrafx: which video chip the ST0, ST1 and ST2 instructions write. Room: one line.
+shell-debugger-pce-st-target = ST0–ST2 escriben en el VDC { $number }
+# Context: Button that saves the shown graphics as a PNG file. Room: ~16 characters.
+shell-debugger-pce-save-png = Guardar PNG…
+# Context: Context menu item: copy the picture. Room: ~24 characters.
+shell-debugger-pce-copy-image = Copiar imagen
+# Context: Context menu item: save the picture. Room: ~24 characters.
+shell-debugger-pce-save-image = Guardar imagen…

@@ -469,6 +469,7 @@ pub struct GbaCartConfig {
     pub rtc: RtcSeed,
     /// The board carries the 64 MiB Video Pak mapper.
     pub video_pak: bool,
+    pub ereader: Option<super::cart::EReader>,
     /// The board carries the parallel tilt ADC.
     pub tilt: bool,
 }
@@ -501,10 +502,12 @@ fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
             | u8::from(gpio.gyro) << 4
             | u8::from(gpio.rumble) << 5
     });
-    // Board layout bits. Zero mapper, tilt and sensor bits leave older
+    // Board layout bits. Zero mapper, reader and tilt bits leave older
     // fingerprints unchanged.
-    let layout =
-        u8::from(cart.mirroring) | u8::from(cart.video_pak) << 1 | u8::from(cart.tilt) << 2;
+    let layout = u8::from(cart.mirroring)
+        | u8::from(cart.video_pak) << 1
+        | cart.ereader.map_or(0, |reader| reader as u8) << 2
+        | u8::from(cart.tilt) << 4;
     [chip, manufacturer, device, layout, gpio]
 }
 
@@ -593,6 +596,7 @@ impl GbaConfig {
             && !self.cartridge.mirroring
             && self.cartridge.gpio.is_none()
             && self.cartridge.save.is_none()
+            && self.cartridge.ereader.is_none()
             && !self.cartridge.video_pak
             && !self.cartridge.tilt
     }
@@ -1137,13 +1141,18 @@ impl Machine {
                             gpio: config.cartridge.gpio,
                             video_pak: config.cartridge.video_pak,
                             tilt: config.cartridge.tilt,
+                            ereader: config.cartridge.ereader,
                         },
                         CartCold {
                             save: config.cartridge.save.as_deref(),
                             rtc: config.cartridge.rtc,
                         },
                         MemId {
-                            path: *b"GBAC",
+                            path: if config.cartridge.ereader.is_some() {
+                                super::state::READER
+                            } else {
+                                *b"GBAC"
+                            },
                             key: 1,
                         },
                     )
@@ -1552,70 +1561,167 @@ impl Machine {
         field: bool,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) {
-        use top_cheats::gba::{Target, Width};
+        use top_cheats::gba::{Operation, Target, Test};
         let pending = self.cheats.pending.filter(|pending| pending.at == edge);
         if let Some(pending) = pending {
             self.cheats.pending = None;
             self.cheats.active = pending.patches;
-            if self
-                .devices
-                .cart
-                .0
-                .as_mut()
-                .is_some_and(|cart| cart.install_overlay(&pending.patches))
-            {
-                self.board.prefetch.stop(false, false);
-                if let Some(tx) = self.board.held.as_mut().filter(|tx| tx.prefetch) {
-                    // Preserve the accepted grant, but refresh the uncommitted opcode.
-                    let at = GbaCut::new(edge);
-                    let half = tx.req.addr >> 1;
-                    tx.data = u32::from(self.devices.cart.peek_rom(at, half));
-                    if tx.req.size == Size::Long {
-                        tx.data |= u32::from(self.devices.cart.peek_rom(at, half + 1)) << 16;
-                    }
-                    tx.buffered = true;
-                }
-            }
         }
         if !field && pending.is_none() {
             return;
         }
-        for patch in self
-            .cheats
-            .active
-            .patches()
-            .filter(|patch| patch.kind == Target::Ram)
-        {
-            let (block, addr) = if patch.address < 0x0300_0000 {
-                (&mut self.ewram, patch.address - 0x0200_0000)
-            } else {
-                (&mut self.iwram, patch.address - 0x0300_0000)
-            };
-            let size = match patch.width {
-                Width::Byte => Size::Byte,
-                Width::Half => Size::Word,
-                Width::Word => Size::Long,
-            };
-            ram_access(block, addr as usize, size, Some(patch.value));
-            let cut = GbaCut::new(edge);
-            emit(trace, || {
-                GbaEvent::Beat(GbaBeat {
-                    at: cut,
-                    grant: cut,
-                    seat: super::SeatId(0),
-                    writer: GbaWriter::Cheat,
-                    sequence: 0,
-                    address: patch.address,
-                    size,
-                    lanes: ((1 << u32::from(size as u8)) - 1) << (patch.address & 3),
-                    kind: CycleKind::Write,
-                    requested_sequential: false,
-                    effective_sequential: false,
-                    wait: GbaWait::Internal,
-                    data: patch.value,
-                })
-            });
+
+        let mut index = 0;
+        let mut skip_until = 0;
+        let mut overlay_changed = pending.is_some();
+        while let Some((op, next, was_active)) = self.cheats.active.op(index) {
+            let execute = index >= skip_until;
+            if matches!(op, Operation::Patch(patch) if patch.kind == Target::Rom) {
+                if was_active != execute {
+                    self.cheats.active.set_rom_active(index, execute);
+                    overlay_changed = true;
+                }
+            } else if execute {
+                match op {
+                    Operation::If {
+                        address,
+                        width,
+                        value,
+                        test,
+                        skip,
+                    } => {
+                        if test == Test::Never
+                            || !test.matches(width, self.read_cheat(address, width), value)
+                        {
+                            skip_until = self.cheats.active.skip(next, skip);
+                        }
+                    }
+                    Operation::Jump(skip) => skip_until = self.cheats.active.skip(next, skip),
+                    _ => self.execute_cheat(edge, op, trace),
+                }
+            }
+            index = next;
         }
+        if overlay_changed
+            && self
+                .devices
+                .cart
+                .0
+                .as_mut()
+                .is_some_and(|cart| cart.install_overlay(&self.cheats.active))
+        {
+            self.board.prefetch.stop(false, false);
+            if let Some(tx) = self.board.held.as_mut().filter(|tx| tx.prefetch) {
+                // Preserve the accepted grant, but refresh the uncommitted opcode.
+                let at = GbaCut::new(edge);
+                let half = tx.req.addr >> 1;
+                tx.data = u32::from(self.devices.cart.peek_rom(at, half));
+                if tx.req.size == Size::Long {
+                    tx.data |= u32::from(self.devices.cart.peek_rom(at, half + 1)) << 16;
+                }
+                tx.buffered = true;
+            }
+        }
+    }
+
+    fn execute_cheat(
+        &mut self,
+        edge: u64,
+        op: top_cheats::gba::Operation,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        use top_cheats::gba::{Operation, RawPatch, Target, Width, ram_address};
+        match op {
+            Operation::Patch(patch) => self.write_cheat(edge, patch, trace),
+            Operation::Slide {
+                start,
+                count,
+                stride,
+                increment,
+            } => {
+                for i in 0..count {
+                    let patch = RawPatch {
+                        address: start.address + i * stride,
+                        value: start.value.wrapping_add(i.wrapping_mul(increment))
+                            & start.width.mask(),
+                        ..start
+                    };
+                    self.write_cheat(edge, patch, trace);
+                }
+            }
+            Operation::Pointer {
+                source,
+                offset,
+                width,
+                value,
+            } => {
+                let base = self.read_cheat(source, Width::Word);
+                if let Some(address) = base
+                    .checked_add(offset)
+                    .filter(|&address| ram_address(address, width))
+                {
+                    self.write_cheat(
+                        edge,
+                        RawPatch {
+                            kind: Target::Ram,
+                            address,
+                            width,
+                            value,
+                        },
+                        trace,
+                    );
+                }
+            }
+            Operation::Update { mut patch, op } => {
+                let old = self.read_cheat(patch.address, patch.width);
+                patch.value = op.apply(old, patch.value) & patch.width.mask();
+                self.write_cheat(edge, patch, trace);
+            }
+            Operation::Io {
+                address,
+                width,
+                value,
+            } => {
+                let size = cheat_size(width);
+                self.mmio(
+                    MasterCycle(self.board.tick),
+                    address,
+                    size,
+                    Some(value),
+                    self.board.context,
+                );
+                trace_cheat(edge, address, size, value, trace);
+            }
+            Operation::If { .. }
+            | Operation::Jump(_)
+            | Operation::Nop
+            | Operation::RomHalf { .. } => {}
+        }
+    }
+
+    fn read_cheat(&self, address: u32, width: top_cheats::gba::Width) -> u32 {
+        let size = cheat_size(width);
+        match address >> 24 {
+            2 => read_bytes(self.ewram.bytes(), (address - 0x0200_0000) as usize, size),
+            3 => read_bytes(self.iwram.bytes(), (address - 0x0300_0000) as usize, size),
+            _ => self.peek_io(self.board.tick, address, size).value,
+        }
+    }
+
+    fn write_cheat(
+        &mut self,
+        edge: u64,
+        patch: top_cheats::gba::RawPatch,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        let (block, addr) = if patch.address < 0x0300_0000 {
+            (&mut self.ewram, patch.address - 0x0200_0000)
+        } else {
+            (&mut self.iwram, patch.address - 0x0300_0000)
+        };
+        let size = cheat_size(patch.width);
+        ram_access(block, addr as usize, size, Some(patch.value));
+        trace_cheat(edge, patch.address, size, patch.value, trace);
     }
 
     fn mutate(&mut self, edge: u64, at: u64, trace: &mut Option<&mut dyn FnMut(GbaEvent)>) {
@@ -2026,6 +2132,42 @@ fn combine(reply: MmioReply, open: u32) -> u32 {
 
 fn extract(word: u32, addr: u32, size: Size) -> u32 {
     extract_read(word, size, addr, ArmEndian::Little)
+}
+
+const fn cheat_size(width: top_cheats::gba::Width) -> Size {
+    use top_cheats::gba::Width;
+    match width {
+        Width::Byte => Size::Byte,
+        Width::Half => Size::Word,
+        Width::Word => Size::Long,
+    }
+}
+
+fn trace_cheat(
+    edge: u64,
+    address: u32,
+    size: Size,
+    value: u32,
+    trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+) {
+    let cut = GbaCut::new(edge);
+    emit(trace, || {
+        GbaEvent::Beat(GbaBeat {
+            at: cut,
+            grant: cut,
+            seat: super::SeatId(0),
+            writer: GbaWriter::Cheat,
+            sequence: 0,
+            address,
+            size,
+            lanes: ((1 << u32::from(size as u8)) - 1) << (address & 3),
+            kind: CycleKind::Write,
+            requested_sequential: false,
+            effective_sequential: false,
+            wait: GbaWait::Internal,
+            data: value,
+        })
+    });
 }
 
 fn emit(trace: &mut Option<&mut dyn FnMut(GbaEvent)>, event: impl FnOnce() -> GbaEvent) {
@@ -2511,6 +2653,19 @@ struct ArmPort<'b, 't, 'p> {
 
 impl Bus for ArmPort<'_, '_, '_> {
     const OBSERVED: bool = true;
+
+    fn wants_arm_debug(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    fn arm_debug(&mut self, at: u64, event: top_bus::arm::ArmDebugEvent) {
+        emit(self.trace, || GbaEvent::Flow {
+            at: GbaCut::new(self.power.edge(at.min(self.at))),
+            event,
+            committed: self.committed_here
+                || !matches!(event, top_bus::arm::ArmDebugEvent::Instruction { .. }),
+        });
+    }
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
         if !valid_request(*req, self.at + 1)

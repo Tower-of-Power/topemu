@@ -196,13 +196,13 @@ pub enum GuestDiagnosticKind {
     TdoPbusRewrite = 67,
     /// An ARM60 transfer reaches an unclaimed board address.
     TdoBadDecode = 68,
-    /// A MARIA object descriptor was truncated.
+    /// A MARIA object was cut short by the DMA budget.
     A7800MariaObjectTruncated = 69,
     /// A MARIA display list exceeded its bound before termination.
     A7800MariaListOverrun = 70,
     /// A MARIA display list or list-list fetch reached unfitted RAM or ROM.
     A7800MariaFetchUnmapped = 71,
-    /// A mode change occurred while MARIA DMA was pending.
+    /// MARIA CTRL changed the mode or effective DMA enable outside VBLANK.
     A7800ModeChangeDuringDma = 72,
     /// A DLI arrived while an earlier DLI was pending or active.
     A7800DliOverlap = 73,
@@ -214,7 +214,7 @@ pub enum GuestDiagnosticKind {
     A7800HeaderCatalogueConflict = 76,
     /// Volatile RAM was read before the first guest write.
     A7800UninitialisedRam = 77,
-    /// A dummy cartridge access switched banks.
+    /// A dummy or indexed cartridge access switched banks.
     A7800DummyBankSwitch = 78,
     /// Sally executed a JAM opcode.
     A7800SallyJam = 79,
@@ -223,11 +223,56 @@ pub enum GuestDiagnosticKind {
     /// The V810 entered fatal HALT on a synchronous exception with NP set
     /// (V810 spec, §3, Exceptions, IRQ, and HALT).
     PcfxFatalException = 81,
+    /// ANTIC display list wrapped within its 1 KiB page.
+    A5200ListWrap = 82,
+    /// ANTIC screen data wrapped within its 4 KiB page.
+    A5200ScreenWrap = 83,
+    /// An ANTIC base register was written with ignored bits set.
+    A5200BaseBits = 84,
+    /// A DLI edge arrived while an earlier DLI was still active.
+    A5200DliOverlap = 85,
+    /// A VBI handler remained active at the next field.
+    A5200VbiOverrun = 86,
+    /// An interrupt used an unwritten BIOS RAM vector.
+    A5200UnwrittenVector = 87,
+    /// Repeated POKEY interrupts left a pending source unacknowledged.
+    A5200IrqStorm = 88,
+    /// Guest code read a POT register during its own conversion.
+    A5200EarlyPot = 89,
+    /// CPU execution read volatile RAM before its first write.
+    A5200UninitialisedRam = 90,
+    /// More than one page of stack entries was outstanding.
+    A5200StackOverflow = 91,
+    /// SALLY fetched a JAM opcode.
+    A5200Jam = 92,
+    /// An indexed store or dummy write changed the mapped cartridge bank.
+    A5200HotspotWrite = 93,
 }
 
-const _: () = assert!((GuestDiagnosticKind::PcfxFatalException as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::A5200HotspotWrite as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
+    /// Whether this rule belongs to the Atari 5200 detector set.
+    #[must_use]
+    pub const fn is_a5200(self) -> bool {
+        matches!(self as u8, 82..=93)
+    }
+
+    /// Whether the rule reports hardware context that can be used deliberately.
+    #[must_use]
+    pub const fn is_a5200_observation(self) -> bool {
+        matches!(
+            self,
+            Self::A5200ListWrap | Self::A5200ScreenWrap | Self::A5200BaseBits
+        )
+    }
+
+    /// Whether this rule belongs to the Atari 7800 detector set.
+    #[must_use]
+    pub const fn is_a7800(self) -> bool {
+        matches!(self as u8, 69..=80)
+    }
+
     /// Whether this rule applies to the Atari Lynx family.
     #[must_use]
     pub const fn is_lynx(self) -> bool {
@@ -435,6 +480,18 @@ impl GuestDiagnosticKind {
             Self::A7800SallyJam => "a7800-sally-jam",
             Self::A7800PokeyHeldInInit => "a7800-pokey-held-in-init",
             Self::PcfxFatalException => "pcfx-fatal-exception",
+            Self::A5200ListWrap => "a5200-list-wrap",
+            Self::A5200ScreenWrap => "a5200-screen-wrap",
+            Self::A5200BaseBits => "a5200-base-bits",
+            Self::A5200DliOverlap => "a5200-dli-overlap",
+            Self::A5200VbiOverrun => "a5200-vbi-overrun",
+            Self::A5200UnwrittenVector => "a5200-unwritten-vector",
+            Self::A5200IrqStorm => "a5200-irq-storm",
+            Self::A5200EarlyPot => "a5200-early-pot",
+            Self::A5200UninitialisedRam => "a5200-uninitialised-ram",
+            Self::A5200StackOverflow => "a5200-stack-overflow",
+            Self::A5200Jam => "a5200-jam",
+            Self::A5200HotspotWrite => "a5200-hotspot-write",
         }
     }
 
@@ -609,6 +666,14 @@ pub enum GuestDetail {
     None,
     /// This sound access was denied while Z80 RESET was asserted.
     SoundResetAsserted,
+    /// The observed Atari 5200 instruction, value and physical raster position.
+    A5200 {
+        pc: Option<u16>,
+        value: u8,
+        frame: u64,
+        line: u16,
+        slot: u8,
+    },
     /// ECR cause of a fatal V810 exception.
     PcfxFatal { code: u16 },
     /// Atari Lynx observation and the instruction responsible, when available.
@@ -661,6 +726,57 @@ pub enum GuestDetail {
         line: u16,
         dot: u16,
         mapper: Option<&'static str>,
+    },
+    /// Atari 7800 evidence from committed board and CPU edges.
+    A7800 {
+        pc: Option<u16>,
+        evidence: A7800Evidence,
+    },
+}
+
+/// Facts retained for Atari 7800 guest observations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum A7800Evidence {
+    DmaBudget {
+        request_dot: u64,
+        charged_dots: u16,
+    },
+    DmaPointer {
+        dll: bool,
+        value: u8,
+    },
+    Ctrl {
+        old: u8,
+        value: u8,
+        dma_changed: bool,
+    },
+    Dli {
+        prior_pending: bool,
+    },
+    Inptctrl {
+        old: u8,
+        value: u8,
+    },
+    Fallback {
+        value: u8,
+    },
+    Header {
+        conflicts: u8,
+    },
+    Ram {
+        value: u8,
+    },
+    Bank {
+        old: u8,
+        new: u8,
+        dummy: bool,
+    },
+    Jam {
+        opcode: u8,
+    },
+    Pokey {
+        chip: usize,
+        audc: u8,
     },
 }
 

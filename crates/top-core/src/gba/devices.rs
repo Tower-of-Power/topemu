@@ -13,7 +13,8 @@
 //! - Cartridge: `cart_edge`, `rom`, `prefetch_edge` and `effect` deliver
 //!   deadlines, ROM and backup beats to [`Cartridge`] through [`Slot`], which
 //!   answers like the open Game Pak bus when empty. `gba::state` registers
-//!   its latches as GBAC, a Video Pak mapper as GBAX and its backup chip as a
+//!   its latches as GBAC, a Video Pak mapper as GBAX, an e-Reader scanner as
+//!   GBAE and its backup chip as a
 //!   durable block.
 
 use top_agb_ppu::AgbPpu;

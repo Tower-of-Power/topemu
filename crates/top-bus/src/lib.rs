@@ -361,6 +361,13 @@ pub enum Finish {
 /// `charge` counts clocks: a core advances by the clocks it returns times
 /// its `ClockDef::period`.
 pub trait Bus {
+    /// Enable richer ARM7TDMI observations on the shared GBA debug path.
+    fn wants_arm_debug(&self) -> bool {
+        false
+    }
+
+    fn arm_debug(&mut self, _at: u64, _event: arm::ArmDebugEvent) {}
+
     /// Request committed ARM software-interrupt observations.
     fn wants_arm_swi(&self) -> bool {
         false
@@ -1509,6 +1516,11 @@ pub trait Observer {
     /// Subscribe to PC Engine architectural context for CPU probes.
     const PCE_DEBUG: bool = false;
 
+    /// Request backing storage on PC Engine instruction-start samples.
+    fn wants_pce_instruction_storage(&self) -> bool {
+        false
+    }
+
     /// Called immediately before the corresponding generic probe. The borrowed
     /// reader exposes driven storage at that phase without issuing a bus cycle.
     fn pce_debug(
@@ -1519,6 +1531,17 @@ pub trait Observer {
         _: &dyn Fn(bool, u32) -> Option<u8>,
     ) {
     }
+
+    /// Subscribe to facts from retained PCE execution, including timing
+    /// boundaries. Provisional stop discovery and endpoint ties are excluded.
+    const PCE_CAPTURE: bool = false;
+    fn wants_pce_capture(&self) -> bool {
+        false
+    }
+    fn wants_pce_detail(&self, _: pce_observe::CaptureDetail) -> bool {
+        self.wants_pce_capture()
+    }
+    fn pce_capture(&mut self, _: u8, _: pce_observe::PceObservation) {}
 
     /// Subscribe to 3DO system telemetry. Default off for existing observers.
     const TDO_SYSTEM: bool = false;

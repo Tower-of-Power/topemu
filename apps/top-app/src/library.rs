@@ -64,7 +64,9 @@ pub(crate) enum ListedDisc {
     X32Cd,
     NeoGeoCd,
     Tdo,
+    PcFx,
     MegaLd,
+    PceLd,
     PceCd,
     JaguarCd,
     Ambiguous,
@@ -85,8 +87,10 @@ pub(crate) fn is_nsf_path(path: &Path) -> bool {
 
 impl Listed {
     pub fn title(&self) -> String {
-        if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::Tdo))
-            || is_spc_path(&self.source.path)
+        if (matches!(
+            self.disc,
+            Some(ListedDisc::MegaLd | ListedDisc::PceLd | ListedDisc::Tdo)
+        ) || is_spc_path(&self.source.path)
             || is_nsf_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
@@ -220,7 +224,11 @@ fn inspect(
                     None,
                     None,
                 );
-                game.disc = Some(ListedDisc::MegaLd);
+                game.disc = Some(if info.system == top_content::mmi::LdSystem::LdRom2 {
+                    ListedDisc::PceLd
+                } else {
+                    ListedDisc::MegaLd
+                });
                 game.details.header_name = Some(info.name);
                 game.details.code = info.catalog_id;
                 game.region = info.region_code.map(|code| match code.as_str() {
@@ -293,9 +301,9 @@ fn inspect_disc(
             DiscIdentification::Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
             DiscIdentification::Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
             DiscIdentification::Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
+            DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
             DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-            DiscIdentification::Identified(DiscFamily::PcFx)
-            | DiscIdentification::Unidentified
+            DiscIdentification::Unidentified
             | DiscIdentification::AudioOnly
             | DiscIdentification::Empty => None,
         };
@@ -323,7 +331,9 @@ fn inspect_disc(
         Err(error) => return Err(error),
     };
     let mut sega = false;
-    for member in paths {
+    // A playlist whose first disc is a PC-FX disc is a PC-FX set.
+    let mut pcfx = false;
+    for (index, member) in paths.into_iter().enumerate() {
         if primary.as_ref().is_some_and(|(path, _)| *path == member) {
             continue;
         }
@@ -345,6 +355,12 @@ fn inspect_disc(
                 continue;
             }
         };
+        pcfx |= playlist
+            && index == 0
+            && evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx);
+        if pcfx {
+            continue;
+        }
         if playlist && !evidence.allows_sega_tray() {
             return Ok(None);
         }
@@ -353,6 +369,10 @@ fn inspect_disc(
             &member,
             evidence.sega_target_hint,
         ));
+    }
+    if pcfx {
+        game.disc = Some(ListedDisc::PcFx);
+        return Ok(Some(game));
     }
     if playlist && !sega {
         return Ok(None);
@@ -449,6 +469,13 @@ fn classify(
         game.region = Some(meta.region.label().into());
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
+    if crate::launch::pcfx::is_huexe(path) {
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let mut game = listed(Source::file(path), size, None, None);
+        game.disc = Some(ListedDisc::PcFx);
+        game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
     if let Some(info) = crate::launch::neogeo::scan_file(path) {
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, Some(Family::NeoGeo), None);
@@ -541,6 +568,9 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
             }
         }
     }
+    if family == Some(Family::GameBoyAdvance) {
+        refine_gba_entry(&mut game, size);
+    }
     if family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, system) {
         return None;
     }
@@ -554,6 +584,21 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
         return None;
     }
     Some(game)
+}
+
+/// Badge a GBA Video pak. The hash catalog alone tells one apart, so only a
+/// file of the pak size is read and hashed (`top_cart::gba`).
+fn refine_gba_entry(game: &mut Listed, size: u64) {
+    if size != top_content::gba::VIDEO_PAK_BYTES as u64 {
+        return;
+    }
+    let Ok((bytes, _)) = game.source.read_library_payload() else {
+        return;
+    };
+    let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&bytes).into();
+    if top_content::gba::catalog_record(&digest).is_some_and(|record| record.video_pak) {
+        game.details.console_badge = Some("Video".into());
+    }
 }
 
 /// Inspect a Super Nintendo library candidate (loose file or archive member)
@@ -943,6 +988,20 @@ const GB_ROWS: [(Button, &str); 8] = [
     (Button::Start, "Start"),
 ];
 
+/// Game Boy Advance pad: the Game Boy rows plus `L` and `R`.
+const GBA_ROWS: [(Button, &str); 10] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "B"),
+    (Button::A, "A"),
+    (Button::L, "L"),
+    (Button::R, "R"),
+    (Button::Select, "Select"),
+    (Button::Start, "Start"),
+];
+
 const NGCD_ROWS: [(Button, &str); 10] = [
     SMS_ROWS[0],
     SMS_ROWS[1],
@@ -969,6 +1028,19 @@ const A26_ROWS: [(Button, &str); 7] = [
 ];
 const A26_CONSOLE: [(Button, &str); 2] =
     [(Button::Start, "Game Reset"), (Button::Select, "Select")];
+
+/// An Atari 5200 port: the stick, its two fire buttons, Start and Pause. The
+/// rest of the keypad has fixed keys and the on-screen keypad.
+const A52_ROWS: [(Button, &str); 8] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Lower fire"),
+    (Button::A, "Upper fire"),
+    (Button::Start, "Start"),
+    (Button::Select, "Pause"),
+];
 
 /// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
 const LYNX_ROWS: [(Button, &str); 9] = [
@@ -1025,14 +1097,34 @@ const NES_PORT2_ROWS: [(Button, &str); 9] = [
     (Button::X, "Mic (Famicom)"),
 ];
 
-/// The PC Engine's two-button pad.
-const PCE_ROWS: [(Button, &str); 8] = [
+/// The PC Engine pad. III to VI reach only the Avenue pads.
+const PCE_ROWS: [(Button, &str); 12] = [
     SMS_ROWS[0],
     SMS_ROWS[1],
     SMS_ROWS[2],
     SMS_ROWS[3],
     (Button::B, "II"),
     (Button::A, "I"),
+    (Button::Select, "Select"),
+    (Button::Start, "Run"),
+    (Button::Y, "III"),
+    (Button::L, "IV"),
+    (Button::X, "V"),
+    (Button::R, "VI"),
+];
+
+/// The PC-FX pad's rows; its MODE switches bind on the pad's device page.
+const PCFX_ROWS: [(Button, &str); 12] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::A, "I"),
+    (Button::B, "II"),
+    (Button::Y, "III"),
+    (Button::X, "IV"),
+    (Button::L, "V"),
+    (Button::R, "VI"),
     (Button::Select, "Select"),
     (Button::Start, "Run"),
 ];
@@ -1056,11 +1148,14 @@ pub(crate) fn binding_section(
         Layout::GameGear => GG_ROWS.as_slice(),
         Layout::NeoGeoCd | Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
+        Layout::Atari5200 => A52_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
+        Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
         Layout::PcEngine => PCE_ROWS.as_slice(),
+        Layout::PcFx => PCFX_ROWS.as_slice(),
         Layout::Libretro => LIBRETRO_ROWS.as_slice(),
         Layout::Nes => {
             if port == Port::Two {
@@ -1112,13 +1207,30 @@ pub(crate) fn control_section(
 
 fn port_title(layout: Layout, port: Port) -> &'static str {
     match (layout, port) {
-        (Layout::MegaDrive | Layout::Snes | Layout::Libretro | Layout::Nes, Port::One) => "Port 1",
-        (Layout::MegaDrive | Layout::Snes | Layout::Libretro | Layout::Nes, Port::Two) => "Port 2",
+        (
+            Layout::MegaDrive
+            | Layout::Snes
+            | Layout::Libretro
+            | Layout::Nes
+            | Layout::Atari5200
+            | Layout::PcFx,
+            Port::One,
+        ) => "Port 1",
+        (
+            Layout::MegaDrive
+            | Layout::Snes
+            | Layout::Libretro
+            | Layout::Nes
+            | Layout::Atari5200
+            | Layout::PcFx,
+            Port::Two,
+        ) => "Port 2",
         (Layout::MasterSystem, Port::One) => "Pad 1",
         (Layout::MasterSystem, Port::Two) => "Pad 2",
         (Layout::GameGear, _) => "Game Gear pad",
         (Layout::NeoGeoPocket, _) => "Pocket pad",
         (Layout::GameBoy, _) => "Game Boy pad",
+        (Layout::GameBoyAdvance, _) => "Game Boy Advance pad",
         (Layout::Lynx, _) => "Atari Lynx controls",
         (Layout::PcEngine, _) => "PC Engine pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
@@ -1269,13 +1381,18 @@ where
                 Layout::Nes => top_session::NES_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
+                Layout::PcEngine => Some(crate::launch::pce::PCE_PORT_KEY.into()),
+                Layout::PcFx => crate::launch::pcfx::PORTS
+                    .get(index)
+                    .map(|key| (*key).into()),
                 Layout::GameGear
+                | Layout::Atari5200
                 | Layout::NeoGeoCd
                 | Layout::NeoGeo
                 | Layout::NeoGeoPocket
                 | Layout::GameBoy
+                | Layout::GameBoyAdvance
                 | Layout::Lynx
-                | Layout::PcEngine
                 | Layout::Libretro => None,
             };
             let mark_six =
