@@ -410,6 +410,7 @@ use super::{
     firmware::{self, Firmware},
     frame::PixelOutput,
     irq::Irq,
+    log_ports::{self, LogPorts},
     ports::{ByteOp, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow, RomOp},
     power::{GAME_PAK, Power, SIO},
     prefetch::Prefetch,
@@ -781,6 +782,8 @@ pub struct Machine {
     pub(super) timers: Timers,
     pub(super) mutation_admitted: bool,
     pub(super) cheats: super::cheats::Cheats,
+    /// The developer log ports, only on an identity that asks for them.
+    pub(super) log_ports: Option<Box<LogPorts>>,
 }
 
 pub(super) struct BusPhase {
@@ -1197,6 +1200,8 @@ impl Machine {
             timers: Timers::default(),
             mutation_admitted: false,
             cheats: super::cheats::Cheats::default(),
+            log_ports: (config.identity.extensions_sha256 == log_ports::gba_log_ports_extensions())
+                .then(Box::default),
         };
         machine.apply_boot_preset();
         Ok(machine)
@@ -1293,6 +1298,9 @@ impl Machine {
         self.devices.cart.reset(GbaCut::new(edge));
         self.dma = Dma::default();
         self.timers = Timers::default();
+        if let Some(ports) = &mut self.log_ports {
+            ports.reset();
+        }
         self.apply_boot_preset();
     }
 
@@ -1451,6 +1459,9 @@ impl Machine {
             self.mutate(edge, at, trace);
             None
         };
+        if let Some(ports) = &mut self.log_ports {
+            ports.drain(edge, out);
+        }
         // Gate after the current bus effect, before the next reference edge.
         let gated = !was_stopped && self.firmware.power.stopped;
         if gated {
@@ -2326,7 +2337,7 @@ impl Machine {
             };
         }
         if addr & 0x00ff_0000 != 0 {
-            return MmioReply::default();
+            return self.log_port(at, addr, size, data);
         }
         let op = data.map_or(Mmio::Read { offset, size }, |value| Mmio::Write {
             offset,
@@ -2386,6 +2397,51 @@ impl Machine {
         MmioReply::default()
     }
 
+    /// I/O above the first 64 KiB, which only the developer log ports decode.
+    fn log_port(&mut self, at: MasterCycle, addr: u32, size: Size, data: Option<u32>) -> MmioReply {
+        let Some(value) = data else {
+            return self.peek_log_port(at.0, addr, size);
+        };
+        if addr & 0x00ff_0000 != 0x00ff_0000 {
+            return MmioReply::default();
+        }
+        let Some(ports) = &mut self.log_ports else {
+            return MmioReply::default();
+        };
+        if let Some(string) = ports.write(low_halfword(addr), size, value) {
+            self.log_string(at, string);
+        }
+        MmioReply::default()
+    }
+
+    fn peek_log_port(&self, at: u64, addr: u32, size: Size) -> MmioReply {
+        match &self.log_ports {
+            Some(ports) if addr & 0x00ff_0000 == 0x00ff_0000 => {
+                read_mmio_lanes(low_halfword(addr), size, |lane| ports.read(lane, at))
+            }
+            _ => MmioReply::default(),
+        }
+    }
+
+    fn log_string(&mut self, at: MasterCycle, string: log_ports::StringOut) {
+        let edge = GbaCut::new(self.firmware.power.edge(at.0));
+        for offset in 0..log_ports::MAX_STRING {
+            let address = string.address.wrapping_add(offset);
+            let byte = self.peek(edge, address, Size::Byte).to_le_bytes()[0];
+            if byte == 0 {
+                break;
+            }
+            if let Some(ports) = &mut self.log_ports {
+                ports.push(byte);
+            }
+        }
+        if string.linefeed
+            && let Some(ports) = &mut self.log_ports
+        {
+            ports.push(b'\n');
+        }
+    }
+
     const fn has_wram_control(&self) -> bool {
         !matches!(self.identity.console, GbaConsole::Ds | GbaConsole::DsLite)
     }
@@ -2399,7 +2455,7 @@ impl Machine {
             };
         }
         if addr & 0x00ff_0000 != 0 {
-            return MmioReply::default();
+            return self.peek_log_port(at, addr, size);
         }
         match offset {
             0..=0x57 => self.devices.ppu.peek_mmio(offset, size),

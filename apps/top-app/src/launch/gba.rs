@@ -17,8 +17,8 @@ use top_runtime::{
     config::Config,
     gba_sensors::{GbaSensorHost, GbaSensors},
     launch::gba::{
-        self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_RTC_KEY,
-        GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge, GbaClockStart, GbaDesktop,
+        self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_LOG_PORTS_KEY,
+        GBA_RTC_KEY, GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge, GbaClockStart, GbaDesktop,
         GbaLaunchParams,
     },
 };
@@ -162,6 +162,7 @@ pub(crate) fn params(
             option(config, key, GBA_SCREEN_KEY),
             option(config, key, GBA_BLEND_KEY),
         ),
+        log_ports: option(config, key, GBA_LOG_PORTS_KEY) == Some("on"),
     })
 }
 
