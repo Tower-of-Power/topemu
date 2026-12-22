@@ -396,6 +396,63 @@ v810-ld -T game.ld -o game.elf game.o
 - Compressed DWARF and an unreadable line table keep the names and report why
   there are no lines.
 
+# PC Engine debugger symbols and source
+
+Place sidecars beside a HuCard image. The desktop checks `game.map`,
+`game.sym` and `game.dbg` as well as `game.pce.map`, `game.pce.sym` and
+`game.pce.dbg`. Missing files are normal. The debugger reports import
+errors and continues with the remaining files.
+
+| Format | What it imports |
+| --- | --- |
+| TopEmu text map | `huc6280 BANK:ADDR name`, in hexadecimal, with optional `#` comments |
+| cc65 / ca65 / ld65 v2 | Use `-g` and `ld65 --dbgfile game.dbg`. Imports banked symbols and C and assembly line spans. Original C takes precedence over its generated assembly. |
+| HuC / PCEAS | `Bank Addr Label` tables and sectioned `-gA`, `-gC` or `-gL` debug symbols, including source rows when present |
+| WLA-DX | `wlalink -S` labels and, with assembler `-i` and linker `-A`, source rows |
+
+Text maps take precedence over cc65, then plain PCEAS, sectioned PCEAS and
+WLA-DX. Within a format, the base-name sidecar wins over the corresponding
+appended extension. Definitions of the same name in one file can be browsed
+individually by address. An ambiguous name cannot be used as a breakpoint.
+
+`huc6280 F8:2200 mailbox` names offset `0200` of physical bank `F8`.
+In the debugger, enter `F8:0200` for that bus coordinate, `2200` for a logical
+CPU address or `ROM:2000` for a byte offset in the headerless HuCard image.
+The live listing and source step resolve the MPR and mapper at each
+instruction start. For cc65 and WLA-DX image offsets, this lets two banks
+share a CPU address without sharing a breakpoint. The default 16 and 32 KiB
+cc65 link layout gets the same last-page-to-front rotation as the
+[cc65 PC Engine guide](https://cc65.github.io/doc/pce.html) describes.
+Custom link layouts use their recorded offsets directly. WLA-DX label and
+legacy line tables use 8 KiB image banks where the file has no explicit
+offset. Sectioned WLA-DX line tables use the recorded ROM offset.
+
+Use **Symbols** to search the imported names, addresses and origin files,
+or enter a label or `file:line` in **Break at**. A unique basename works.
+When a line has no code, the breakpoint binds to the next line with code in
+that file. All starts of that line can stop execution. Source files are
+read with the shared source resolver beside the image. Keep the project's
+source paths there. **Step source** enters calls, passes through instructions
+without source until it finds a different file or line, and stops after 60
+fields if it cannot find one. Starting outside mapped source steps once.
+
+A native CD session can bind linked offsets to a known physical payload
+range with `ImageLayout::CdPayload` and `PceSession::set_pce_symbols`.
+For the synthetic `testroms/pce` cooked image, the payload at offset `4096`
+is 2048 bytes long and loads at `80:0000`. Desktop CD launch is tracked
+separately.
+
+## Guest console
+
+The [HuC/PCEAS tool documentation](https://github.com/pce-devel/huc/blob/0230c17291c1e68508843949581afdec3d825912/doc/pce/usage-3.25.txt)
+and [cc65 PC Engine runtime guide](https://cc65.github.io/doc/pce.html) do
+not document a guest-to-debugger print port. To see output, open **PC Engine
+debug console**, enter a logical address or a physical `BANK:OFFSET`, then
+enable the print rule. Your program can write ASCII bytes to that address.
+LF ends a line, CR is ignored and other control or non-ASCII bytes appear
+as a replacement character. The write still reaches its usual bus target.
+The console starts disabled and retains only writes that survive a
+debugger stop or replay.
 # PC-FX debugger symbols and source
 
 Place sidecars next to the disc image with the same base name. For
