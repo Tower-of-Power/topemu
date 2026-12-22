@@ -352,10 +352,11 @@ impl Adpcm {
         if !requested && drive.pending_data().is_empty() {
             s.dma_control &= !1;
         }
-        if s.dma_control & 3 == 0 || !requested {
+        if requested && s.dma_control & 3 != 0 {
+            s.dma_at
+                .get_or_insert_with(|| at.div_ceil(SERVICE) * SERVICE + 20 * SERVICE);
+        } else {
             s.dma_at = None;
-        } else if s.dma_at.is_none() {
-            s.dma_at = Some(at.div_ceil(SERVICE) * SERVICE + 20 * SERVICE);
         }
     }
 
