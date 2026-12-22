@@ -137,6 +137,12 @@ impl SilentSound {
     }
 }
 
+/// With no chip driving, the ROM bus still holds the halfword address.
+const fn open_bus(halfword_addr: u32) -> u16 {
+    let [low, high, ..] = halfword_addr.to_le_bytes();
+    u16::from_le_bytes([low, high])
+}
+
 /// The Game Pak slot.
 pub(super) struct Slot(pub(super) Option<Cartridge>);
 
@@ -149,7 +155,7 @@ impl Slot {
     pub(super) fn peek_rom(&self, at: GbaCut, halfword: u32) -> u16 {
         self.0
             .as_ref()
-            .map_or(halfword as u16, |pak| pak.peek_rom(at, halfword))
+            .map_or_else(|| open_bus(halfword), |pak| pak.peek_rom(at, halfword))
     }
 
     pub(super) fn peek_backup(&self, raw_addr: u32) -> u8 {
@@ -162,7 +168,7 @@ impl Slot {
         match &mut self.0 {
             Some(pak) => pak.rom_beat(at, beat, op),
             None => CartAccess {
-                data: beat.halfword_addr as u16,
+                data: open_bus(beat.halfword_addr),
                 signals: CartSignals::default(),
             },
         }

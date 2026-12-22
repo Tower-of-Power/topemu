@@ -92,9 +92,10 @@
 //! chunk. The board owns the address latch, so every ROM-space decode here
 //! (data, EEPROM, GPIO) uses `PakBeat::halfword_addr`, which carries no
 //! window bits. The backup bus uses the raw byte address. The board selects
-//! byte lanes for wide accesses. No cartridge event needs the scheduler: the
-//! RTC is a function of the cut and EEPROM completion is settled on access.
-//! The resolver and header reader are in `top_cart::gba`.
+//! byte lanes for wide accesses. The RTC is a function of the cut. The end of
+//! an EEPROM write is the only deadline, and an access also settles it. The
+//! board mounts the pak in its slot (`gba::devices`). The resolver and header
+//! reader are in `top_cart::gba`.
 //!
 //! Extension points: sensors (#515) add fields to [`GpioWiring`], drive and
 //! sample pins beside the RTC, take `apply_input` samples and decode tilt
