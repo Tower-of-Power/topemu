@@ -378,9 +378,11 @@ mod tests {
         };
         assert_eq!(decide(0xe000), Some(Encoding::CpuOrder));
         assert_eq!(decide(0xffef), Some(Encoding::CpuOrder));
-        // FFF0 is above the range; mirrored it is 0FFF.
-        assert_eq!(decide(0xfff0), None);
-        assert_eq!(decide(0x0007), Some(Encoding::BitReversed));
+        // FFF0 is above the range, so only its byte-wise mirror, FF0F, counts.
+        assert_eq!(decide(0xfff0), Some(Encoding::BitReversed));
+        assert_eq!(decide(0xffff), None);
+        // Stored 0700 mirrors to E000.
+        assert_eq!(decide(0x0700), Some(Encoding::BitReversed));
         assert_eq!(encoding_from_reset_vector(&card()[..0x1fff]), None);
     }
 
