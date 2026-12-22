@@ -141,7 +141,7 @@ impl JagSession {
             self.system
                 .jag_load_file(core, &mut tools)
                 .map_err(|error| match error {
-                    file::Error::Identity(super::STATE_SETTINGS) => {
+                    file::Error::Identity(top_core::jag::STATE_SETTINGS) => {
                         StateError::IncompatibleOption(super::STATE_SETTINGS)
                     }
                     _ => file_error(error),

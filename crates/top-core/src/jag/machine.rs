@@ -261,12 +261,23 @@ impl JagMachine {
         if !system_edge {
             return;
         }
-        let skipped = self.params.options.idle_loop_skip
-            && board.state.ipl.level == 0
-            && self.cpu.skip_idle_branch_clock(at, &inputs, |pc| {
-                board.console_self_branch(pc, self.bus.state.memcon1)
-            });
-        if skipped {
+        self.tick_cpu(at, &inputs, run, debug);
+        self.post_and_grant(at, run);
+    }
+
+    fn tick_cpu<X: Exec, D: Capture>(
+        &mut self,
+        at: u64,
+        inputs: &Inputs,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+    ) {
+        if self.params.options.idle_loop_skip
+            && self.board.state.ipl.level == 0
+            && self.cpu.skip_idle_branch_clock(at, inputs, |pc| {
+                self.board.console_self_branch(pc, self.bus.state.memcon1)
+            })
+        {
             if X::OBSERVED {
                 run.event(
                     CPU,
@@ -276,13 +287,8 @@ impl JagMachine {
                     },
                 );
             }
-        } else {
-            self.tick_cpu(at, &inputs, debug);
+            return;
         }
-        self.post_and_grant(at, run);
-    }
-
-    fn tick_cpu<D: Capture>(&mut self, at: u64, inputs: &Inputs, debug: &mut D) {
         let until = at.saturating_add(1);
         if self.cpu.now() <= at {
             let mut port = Port {

@@ -39,7 +39,7 @@ pub use options::{
 };
 
 /// Stable identifier for host diagnostics on identity mismatch.
-pub const STATE_SETTINGS: &str = top_core::jag::STATE_SETTINGS;
+pub const STATE_SETTINGS: &str = "Jaguar board, firmware or machine options";
 
 const INPUT_LIMIT: usize = 1024;
 type InputQueue = VecDeque<(Time, Input)>;
@@ -376,7 +376,9 @@ impl JagSession {
     fn advance(&mut self, ctl: RunControl, audio: &mut dyn top_host_api::AudioSink) -> RunOutcome {
         let start = self.cut();
         let movie_end = self.playback.as_ref().map(|playback| playback.movie.end());
-        if movie_end == Some(start) {
+        if movie_end == Some(start)
+            || (self.recording.is_some() && ctl.phase != ExecutionPhase::Retained)
+        {
             return self.stopped(start);
         }
         let initial_count = self.system.jag_fields_completed();
@@ -410,7 +412,7 @@ impl JagSession {
             }
             let end = Time::jag(end);
             let (end, mut stops) = if self.debug.active() {
-                let pending_input = self.events.front().is_some_and(|(next, _)| *next == end);
+                let pending_input = self.next_input().is_some_and(|(next, _)| next == end);
                 self.debug.begin(end, pending_input);
                 let Ok(cut) = self.system.jag_run_debug_until_av(
                     end,
