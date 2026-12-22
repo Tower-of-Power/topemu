@@ -14,7 +14,7 @@ const STARTUP: u64 = 74_928_750;
 const FIELD: u64 = 105_336_000;
 const KEYS: u32 = 0x0400_0130;
 
-fn boot(tag: u8) -> GbaLinkSeatBoot {
+pub(super) fn boot(tag: u8) -> GbaLinkSeatBoot {
     let (boot, bytes) =
         resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
     // ARM B . followed by a byte distinguishing the synthetic cartridge.
