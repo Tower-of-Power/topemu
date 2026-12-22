@@ -96,6 +96,14 @@ pub trait CdDisc {
     ) -> Result<bool, Self::Fault>;
 }
 
+/// The drive operation that fetched a normalized sector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SectorRead {
+    Data(u32),
+    Header(u32),
+    Audio(u32),
+}
+
 /// Outputs at this V810 clock. PCM is held by the consumer between events.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DriveOutput {
@@ -359,6 +367,19 @@ impl CdDrive {
     /// # Errors
     /// A normalized media provider failure leaves this clock unconsumed.
     pub fn clock<D: CdDisc>(&mut self, disc: Option<&D>) -> Result<DriveOutput, D::Fault> {
+        self.clock_with_sectors(disc, None::<&mut fn(SectorRead)>)
+    }
+
+    /// Advance the drive and optionally report media reads at this clock.
+    /// The caller publishes reads only after the clock succeeds.
+    ///
+    /// # Errors
+    /// Returns any normalized media provider failure.
+    pub fn clock_with_sectors<D: CdDisc>(
+        &mut self,
+        disc: Option<&D>,
+        mut observe: Option<&mut impl FnMut(SectorRead)>,
+    ) -> Result<DriveOutput, D::Fault> {
         // An invalid READ HEADER may coincide with an audio frame fetch.
         // Preserve the pending header if that fetch hits a host fault.
         let prior = if self.state.header_pending {
@@ -366,8 +387,8 @@ impl CdDrive {
         } else {
             None
         };
-        self.clock_read(disc)?;
-        let output = self.clock_audio(disc).inspect_err(|_| {
+        self.clock_read(disc, &mut observe)?;
+        let output = self.clock_audio(disc, &mut observe).inspect_err(|_| {
             if let Some(prior) = prior {
                 self.state = prior;
             }
