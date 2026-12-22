@@ -1,59 +1,292 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Common Inspect observer for the Atari 5200 session (ADR-0036 §8).
+//! The Atari 5200 Inspect multiplexer (ADR-0036 §8).
+//!
+//! Later tools add their collectors in separate session modules. Subscribe to
+//! typed board events in `a5200_event` and to SALLY phases in `a5200_probe`.
+//! Add each collector's speculative mark to `A5200Mark`; replay discards
+//! discovery records before replaying the retained prefix. The corresponding
+//! workspace pages are registered in `top_ui::debugger::tools::panels`.
+//! A tool without an enabled collector should leave the session on Play.
 
-use alloc::{vec, vec::Vec};
-use top_core::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
-use top_core::{Rewind, RuleMatch};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec::Vec,
+};
+use top_core::a5200::debug_bus::{Context, Detail, Event as BoardEvent, Interrupt};
+use top_core::{Apply, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time};
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, RuleHit, RuleHitCategory, RuleId, RuleStatus, StopDetail,
+};
 
-/// One observer owns the rewindable journal for all session inspection.
+use super::debug::{BUS, SALLY};
+use super::rules::{self, ArmedRule, PendingStep};
+
+const MAX_PROBES: usize = 4 * 114 * 263;
+const MAX_EVENTS: usize = 8 * 114 * 263;
+const MAX_HITS: usize = 128;
+
+/// The only observer used by the session's observed scheduler.
 #[derive(Default)]
 pub struct A5200SharedObserver {
     pub(super) journal: Vec<ProbeEvent>,
+    pub(super) events: Vec<BoardEvent>,
     pub(super) collect: bool,
     pub(super) stop_address: Option<u16>,
+    pub(super) rules: BTreeMap<RuleId, ArmedRule>,
+    pub(super) step: Option<PendingStep>,
+    pub(super) statuses: BTreeMap<RuleId, RuleStatus>,
+    pub(super) hits: VecDeque<RuleHit>,
+    pub(super) nmi: Option<Interrupt>,
+    pub(super) accepted_nmi: Option<Interrupt>,
+}
+
+pub struct A5200Mark {
+    probes: usize,
+    events: usize,
+    nmi: Option<Interrupt>,
+    accepted_nmi: Option<Interrupt>,
+    statuses: BTreeMap<RuleId, RuleStatus>,
+    hits: VecDeque<RuleHit>,
+}
+
+impl A5200SharedObserver {
+    pub(super) fn clear_field(&mut self) {
+        self.events.clear();
+        self.journal.clear();
+    }
+
+    pub(super) fn clear_history(&mut self) {
+        self.clear_field();
+        self.step = None;
+        self.invalidate_pins();
+    }
+
+    pub(super) fn invalidate_pins(&mut self) {
+        self.nmi = None;
+        self.accepted_nmi = None;
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.collect
+            || self.stopping()
+            || self.rules.iter().any(|(id, rule)| {
+                rule.action() == top_host_api::RuleAction::Mark
+                    && !self.statuses.get(id).is_some_and(|status| status.disabled)
+            })
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.stop_address.is_some()
+            || self
+                .step
+                .is_some_and(|step| !matches!(step.goal, rules::Goal::Timing(_)))
+            || self.rules.iter().any(|(id, rule)| {
+                rule.action() == top_host_api::RuleAction::Stop
+                    && !self.statuses.get(id).is_some_and(|status| status.disabled)
+            })
+    }
+
+    pub(super) fn interrupt_source(&self, source: Interrupt) -> Interrupt {
+        match source {
+            Interrupt::Nmi => self.accepted_nmi.unwrap_or(Interrupt::Nmi),
+            other => other,
+        }
+    }
+
+    fn keep_probe(&mut self, event: &ProbeEvent) {
+        if self.collect && self.journal.len() < MAX_PROBES {
+            self.journal.push(*event);
+        }
+    }
 }
 
 impl Rewind for A5200SharedObserver {
-    type Mark = usize;
+    type Mark = A5200Mark;
 
-    fn mark(&mut self) -> usize {
-        self.journal.len()
+    fn mark(&mut self) -> A5200Mark {
+        A5200Mark {
+            probes: self.journal.len(),
+            events: self.events.len(),
+            nmi: self.nmi,
+            accepted_nmi: self.accepted_nmi,
+            statuses: self.statuses.clone(),
+            hits: self.hits.clone(),
+        }
     }
 
-    fn rewind(&mut self, to: &usize) {
-        self.journal.truncate(*to);
+    fn rewind(&mut self, mark: &A5200Mark) {
+        self.journal.truncate(mark.probes);
+        self.events.truncate(mark.events);
+        self.nmi = mark.nmi;
+        self.accepted_nmi = mark.accepted_nmi;
+        self.statuses.clone_from(&mark.statuses);
+        self.hits.clone_from(&mark.hits);
     }
 }
 
 impl Observer for A5200SharedObserver {
-    type Reason = Vec<RuleMatch<(u32, top_host_api::AccessKind)>>;
+    type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
     const BUS_STREAMS: bool = false;
 
     fn event(&mut self, _: u8, _: &Event) {}
     fn apply(&mut self, _: u16, _: &Apply) {}
 
-    fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
-        // An opcode can emit an instruction probe as well as both bus probes.
-        if self.collect && self.journal.len() < 3 * 114 * 263 {
-            self.journal.push(*event);
+    fn a5200_event(&mut self, mut event: BoardEvent) {
+        match event.detail {
+            Detail::NmiEdge {
+                source,
+                already_pending: false,
+            } => self.nmi = Some(source),
+            Detail::NmiAccepted => self.accepted_nmi = self.nmi.take(),
+            Detail::InterruptEntry {
+                source: Interrupt::Nmi,
+                pc,
+            } => {
+                let source = self.accepted_nmi.take().unwrap_or(Interrupt::Nmi);
+                event.detail = Detail::InterruptEntry { source, pc };
+            }
+            Detail::Reset => self.invalidate_pins(),
+            _ => {}
         }
-        if !resumed
-            && let ProbeEvent::Before { addr, kind, .. } = *event
-            && self
-                .stop_address
-                .is_some_and(|stop| u32::from(stop) == addr)
-        {
-            let access = match kind {
-                CycleKind::Fetch => top_host_api::AccessKind::Execute,
-                CycleKind::Write => top_host_api::AccessKind::Write,
-                _ => top_host_api::AccessKind::Read,
-            };
-            return Flow::Stop(vec![RuleMatch {
-                rule_id: 1,
-                reason: (addr, access),
-            }]);
+        if self.collect && self.events.len() < MAX_EVENTS {
+            self.events.push(event);
         }
+    }
+
+    fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        self.keep_probe(event);
         Flow::Continue
+    }
+
+    fn a5200_probe(
+        &mut self,
+        event: &ProbeEvent,
+        ctx: &Context<'_>,
+        _: bool,
+        waived: &dyn Fn(u64) -> bool,
+    ) -> Flow<Self::Reason> {
+        self.keep_probe(event);
+        let Some(sample) =
+            rules::Sample::new(event, ctx.interrupt.map(|kind| self.interrupt_source(kind)))
+        else {
+            return Flow::Continue;
+        };
+        let mut stops = Vec::new();
+        if self
+            .stop_address
+            .is_some_and(|address| Some(address) == sample.address)
+            && sample.phase == AccessPhase::Pre
+            && let Some(kind) = sample.access
+            && !waived(1)
+        {
+            stops.push(RuleMatch {
+                rule_id: 1,
+                reason: StopDetail::Access {
+                    space: AccessSpace::Architectural(BUS),
+                    address: u64::from(sample.address.unwrap_or_default()),
+                    kind,
+                    lanes: 1,
+                    phase: AccessPhase::Pre,
+                    value: None,
+                    status: None,
+                },
+            });
+        }
+        if let Some(step) = self.step
+            && !waived(step.id)
+            && step.matches(&sample, ctx)
+        {
+            stops.push(RuleMatch {
+                rule_id: step.id,
+                reason: StopDetail::Step(step.unit),
+            });
+        }
+        for (&id, rule) in &self.rules {
+            if waived(id) {
+                continue;
+            }
+            let Some(detail) = rule.matches(&sample) else {
+                continue;
+            };
+            let status = self.statuses.entry(id).or_default();
+            if status.disabled {
+                continue;
+            }
+            let action = match rule.evaluate(&sample, ctx) {
+                Ok(false) => continue,
+                Ok(true) => {
+                    status.matches = status.matches.saturating_add(1);
+                    if !rule.acts_on(status.matches) {
+                        continue;
+                    }
+                    match rule.action() {
+                        top_host_api::RuleAction::Stop => RuleHitCategory::Stop,
+                        top_host_api::RuleAction::Mark => RuleHitCategory::Mark,
+                    }
+                }
+                Err(error) => {
+                    status.unavailable = status.unavailable.saturating_add(1);
+                    RuleHitCategory::Unavailable {
+                        offset: error.offset,
+                        reason: "operand unavailable",
+                    }
+                }
+            };
+            let hit = RuleHit {
+                rule_id: id,
+                source: u16::try_from(SALLY.0).unwrap_or_default(),
+                at: Time::md(sample.at),
+                occurrence: 0,
+                category: action,
+            };
+            Self::record(status, &mut self.hits, hit, rule.once());
+            if action == RuleHitCategory::Stop {
+                stops.push(RuleMatch {
+                    rule_id: id,
+                    reason: detail,
+                });
+            }
+        }
+        if stops.is_empty() {
+            Flow::Continue
+        } else {
+            Flow::Stop(stops)
+        }
+    }
+}
+
+impl A5200SharedObserver {
+    fn record(status: &mut RuleStatus, hits: &mut VecDeque<RuleHit>, hit: RuleHit, once: bool) {
+        if matches!(hit.category, RuleHitCategory::Stop | RuleHitCategory::Mark) {
+            status.actions = status.actions.saturating_add(1);
+            status.disabled = once;
+        }
+        status.last = Some(hit);
+        if hits.len() == MAX_HITS {
+            hits.pop_front();
+        }
+        hits.push_back(hit);
+    }
+
+    // Frontier probes are evaluated on a disposable cut. Commit their stop
+    // action here, and let the one-use receipt suppress it on the next run.
+    pub(super) fn commit_pending(&mut self, id: RuleId, at: Time, occurrence: u64) {
+        if let Some(rule) = self.rules.get(&id) {
+            let status = self.statuses.entry(id).or_default();
+            status.matches = status.matches.saturating_add(1);
+            Self::record(
+                status,
+                &mut self.hits,
+                RuleHit {
+                    rule_id: id,
+                    source: 0,
+                    at,
+                    occurrence,
+                    category: RuleHitCategory::Stop,
+                },
+                rule.once(),
+            );
+        }
     }
 }

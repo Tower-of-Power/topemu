@@ -11,6 +11,7 @@ pub use workspace::WorkspaceCommand;
 mod a2600;
 mod a2600_events;
 mod a2600_render;
+mod a5200;
 mod audio;
 mod gb_apu;
 mod gb_events;
@@ -40,6 +41,7 @@ mod ym2610;
 pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
+pub use a5200::*;
 pub use audio::*;
 pub use gb_apu::*;
 pub use gb_events::*;
@@ -1748,6 +1750,11 @@ pub trait Probe {
     }
 
     /// Whether the probe accepts native access expressions and hit policies.
+    /// Interrupt-entry selectors offered by this CPU.
+    fn interrupt_breaks(&self, _master: SourceId) -> &'static [(&'static str, RuleTrigger)] {
+        &[]
+    }
+
     fn supports_conditional_access(&self, _master: SourceId) -> bool {
         false
     }

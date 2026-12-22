@@ -35,6 +35,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod a5200;
 pub mod a7800;
 pub mod arbitration;
 pub mod arm;
@@ -1620,6 +1621,20 @@ pub trait Observer {
     fn event(&mut self, master: MasterId, event: &Event);
     fn apply(&mut self, resource: ResourceId, event: &Apply);
     fn reserve(&mut self, _resource: ResourceId, _reservation: &Reservation) {}
+    /// Receive a physical Atari 5200 observation from the observed board loop.
+    fn a5200_event(&mut self, _event: a5200::Event) {}
+
+    /// Evaluate a SALLY probe with synchronous, side-effect-free operands.
+    fn a5200_probe(
+        &mut self,
+        event: &ProbeEvent,
+        _context: &a5200::Context<'_>,
+        resumed: bool,
+        _waived: &dyn Fn(u64) -> bool,
+    ) -> Flow<Self::Reason> {
+        self.probe(event, resumed)
+    }
+
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason>;
 }
 

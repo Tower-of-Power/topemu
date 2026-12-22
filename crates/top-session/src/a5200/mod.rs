@@ -6,8 +6,8 @@ use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use top_core::{
     Inspect, Play, ProbeEvent, Scratch, Slot, System, TableKind,
     a5200::{
-        A5200, A5200Field, A5200FileTools, COLOUR_TICKS, Config, Controller, Device, Error,
-        FirmwareRole, Input, Machine, TICKS_PER_SECOND,
+        A5200, A5200ArmedOutput, A5200Field, A5200FileTools, COLOUR_TICKS, Config, Controller,
+        Device, Error, FirmwareRole, Input, Machine, TICKS_PER_SECOND,
     },
     av,
     cartridge::a5200::{Provenance, Resolution},
@@ -26,10 +26,12 @@ use crate::{
 };
 use present::Picture;
 
+mod debug;
 mod movie;
 mod observe;
 mod palette;
 mod present;
+mod rules;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -43,7 +45,7 @@ pub type A5200Session = NativeSession<A5200>;
 
 const TICK_RATE: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: false,
@@ -76,6 +78,7 @@ impl OptionSet for A5200Settings {
 pub struct A5200Staging {
     recovery: Slot<Machine>,
     endpoint: Slot<Machine>,
+    armed_output: A5200ArmedOutput,
     scratch: Scratch<Machine>,
     file: Option<A5200FileTools>,
     bytes: Vec<u8>,
@@ -87,6 +90,7 @@ pub struct A5200Staging {
     rewind: VecDeque<(Time, Slot<Machine>)>,
     rewind_capacity: usize,
     inspect: Option<Inspect<A5200SharedObserver>>,
+    debug_serial: u64,
     provenance: Provenance,
     catalogued: bool,
     firmware: FirmwareRole,
@@ -145,6 +149,7 @@ impl SessionSystem for System<A5200> {
         A5200Staging {
             recovery: self.slot(),
             endpoint: self.slot(),
+            armed_output: A5200ArmedOutput::default(),
             scratch: self.state_scratch(),
             file: None,
             bytes: Vec::new(),
@@ -156,6 +161,7 @@ impl SessionSystem for System<A5200> {
             rewind: VecDeque::new(),
             rewind_capacity: 0,
             inspect: None,
+            debug_serial: 1,
             provenance,
             catalogued,
             firmware,
@@ -195,7 +201,10 @@ impl SessionSystem for System<A5200> {
         audio: &mut impl av::AudioSink,
     ) -> Result<(), StopReason> {
         let output = &mut av::AvSink { video, audio };
-        if let Some(inspect) = &mut staging.inspect {
+        if let Some(inspect) = &mut staging.inspect
+            && inspect.obs.enabled()
+        {
+            inspect.stopping = inspect.obs.stopping();
             if !inspect.stopping {
                 return match self.run_a5200_with_output(
                     inspect,
@@ -207,48 +216,45 @@ impl SessionSystem for System<A5200> {
                     _ => Err(stopped(self.cut(), target)),
                 };
             }
-            return match self.run_a5200_stoppable_with_output(
+            return match self.run_a5200_staged(
                 inspect,
                 target,
                 &mut staging.recovery,
                 &mut staging.endpoint,
                 output,
+                &mut staging.armed_output,
             ) {
                 top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),
                 top_core::RunOutcome::Stopped { cut, stops } => {
                     inspect.resume.replace(&stops);
+                    for stop in &stops {
+                        if stop.pending {
+                            inspect
+                                .obs
+                                .commit_pending(stop.rule_id, stop.at, stop.occurrence);
+                        }
+                    }
+                    if inspect
+                        .obs
+                        .step
+                        .is_some_and(|step| stops.iter().any(|stop| stop.rule_id == step.id))
+                    {
+                        inspect.obs.step = None;
+                    }
                     Err(StopReason {
+                        step_pending: inspect.obs.step.is_some(),
                         stops: stops
-                            .iter()
-                            .map(|stop| {
-                                let (address, kind) = stop.reason;
-                                top_host_api::DebugStop {
-                                    source: top_host_api::SourceId(0),
-                                    at: stop.at,
-                                    occurrence: stop.occurrence,
-                                    rule_id: stop.rule_id,
-                                    pending: stop.pending,
-                                    detail: top_host_api::StopDetail::Access {
-                                        space: top_host_api::AccessSpace::Architectural(
-                                            AddressSpace(0),
-                                        ),
-                                        address: u64::from(address),
-                                        kind,
-                                        lanes: 1,
-                                        phase: top_host_api::AccessPhase::Pre,
-                                        value: None,
-                                        status: None,
-                                    },
-                                    location: None,
-                                    activity: None,
-                                }
-                            })
+                            .into_iter()
+                            .map(|stop| debug::project_stop(self, cut, stop))
                             .collect(),
                         ..stopped(cut, target)
                     })
                 }
                 _ => Err(stopped(self.cut(), target)),
             };
+        }
+        if let Some(inspect) = &mut staging.inspect {
+            inspect.obs.invalidate_pins();
         }
         match self.run_a5200_with_output(&mut Play, target, &mut staging.recovery, output) {
             top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),
@@ -431,7 +437,7 @@ impl A5200Session {
         }
         inspect.obs.stop_address = address;
         inspect.obs.collect = collect;
-        inspect.stopping = address.is_some();
+        inspect.stopping = inspect.obs.stopping();
         Ok(())
     }
 
@@ -548,7 +554,7 @@ impl A5200Session {
             self.field_info = None;
             self.digests = None;
             if let Some(inspect) = &mut self.staging.inspect {
-                inspect.obs.journal.clear();
+                inspect.obs.clear_field();
             }
             Self::apply_ram(&mut self.system, &self.cheats);
             self.capture.pcm.first = pcm_index(field.start);
@@ -563,16 +569,56 @@ impl A5200Session {
         if let Some(prefix) = previous {
             writer.resume(prefix);
         }
+        let timing = self
+            .staging
+            .inspect
+            .as_ref()
+            .and_then(|inspect| inspect.obs.step)
+            .and_then(|step| match step.goal {
+                rules::Goal::Timing(at) if at.edge <= target.edge => Some((step, at)),
+                _ => None,
+            });
         let result = self.system.play(
-            target,
+            timing.map_or(target, |(_, at)| at),
             &mut self.staging,
             &mut writer,
             &mut self.capture.pcm,
         );
         self.staging.partial = Some((field, writer.prefix()));
-        result.map_err(|mut reason| {
+        let mut reason = result.err();
+        if let Some((step, at)) = timing
+            && self.cut() == at
+        {
+            let stop = reason.get_or_insert_with(|| stopped(at, field.target));
+            stop.stops.push(top_host_api::DebugStop {
+                source: debug::SALLY,
+                at,
+                occurrence: 0,
+                rule_id: step.id,
+                pending: false,
+                detail: top_host_api::StopDetail::Step(step.unit),
+                location: None,
+                activity: None,
+            });
+            stop.step_pending = false;
+            if let Some(inspect) = &mut self.staging.inspect {
+                inspect.obs.step = None;
+            }
+        }
+        self.detach_idle_observer();
+        let location = |pc: u32| u16::try_from(pc).ok().map(|pc| self.debug_location(pc));
+        reason.map_or(Ok(()), |mut reason| {
             reason.field_target = field.target;
-            reason
+            for stop in &mut reason.stops {
+                stop.location = match stop.detail {
+                    top_host_api::StopDetail::Instruction { pc } => location(pc),
+                    top_host_api::StopDetail::Step(_) | top_host_api::StopDetail::Event { .. } => {
+                        Some(self.debug_location(self.system.a5200_registers().pc))
+                    }
+                    _ => None,
+                };
+            }
+            Err(reason)
         })
     }
 
@@ -747,9 +793,34 @@ impl CoreSession for A5200Session {
         if let Err(reason) = self.replay_interval(field) {
             return RunOutcome::Stopped(reason);
         }
-        if let Err(reason) = self.play_interval(field, field.target) {
-            return RunOutcome::Stopped(reason);
+        let mut stop = self.play_interval(field, field.target).err();
+        if self.cut() != field.target {
+            return RunOutcome::Stopped(stop.unwrap_or_else(|| stopped(self.cut(), field.target)));
         }
+        if let Some(inspect) = &mut self.staging.inspect
+            && let Some(step) = &mut inspect.obs.step
+        {
+            step.fields = step.fields.saturating_add(1);
+            if step.fields >= crate::debug::STEP_FIELDS {
+                let reason = stop.get_or_insert_with(|| stopped(field.target, field.target));
+                reason.step_pending = false;
+                reason.stops.push(top_host_api::DebugStop {
+                    source: debug::SALLY,
+                    at: field.target,
+                    occurrence: 0,
+                    rule_id: step.id,
+                    pending: false,
+                    detail: top_host_api::StopDetail::StepLimit {
+                        unit: step.unit,
+                        fields: step.fields,
+                    },
+                    location: None,
+                    activity: None,
+                });
+                inspect.obs.step = None;
+            }
+        }
+        self.detach_idle_observer();
         self.finish_interval(field, ctl.video);
         if ctl.phase == ExecutionPhase::Retained {
             self.remember_rewind();
@@ -777,7 +848,10 @@ impl CoreSession for A5200Session {
                     .map_or(VideoOut::None, VideoOut::Software);
             }
         }
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, |mut stop| {
+            stop.field_finalized = true;
+            RunOutcome::Stopped(stop)
+        })
     }
 
     fn save_state(
@@ -822,7 +896,7 @@ impl CoreSession for A5200Session {
         report
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        self.admit_debug().is_ok().then_some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None

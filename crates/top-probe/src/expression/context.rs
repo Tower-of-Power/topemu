@@ -73,6 +73,7 @@ pub enum Context<'a> {
         system: &'a System<Md>,
         cpu: Cpu,
     },
+    A5200(super::a5200::ExpressionContext<'a>),
     Nes(NesExpressionContext<'a>),
     Pcfx(super::pcfx::PcfxExpressionContext<'a>),
     A7800(&'a dyn top_bus::a7800::A7800Probe),
@@ -180,9 +181,11 @@ impl Context<'_> {
 
     pub(super) fn byte(&self, space: Cpu, addr: u32) -> Result<u8, Unavailable> {
         match self {
-            Self::SnesStop { .. } | Self::Nes(_) | Self::A7800(_) | Self::Pcfx(_) => {
-                Err(Unavailable::WrongCpu)
-            }
+            Self::SnesStop { .. }
+            | Self::Nes(_)
+            | Self::A5200(_)
+            | Self::A7800(_)
+            | Self::Pcfx(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, .. } => system
                 .debug_storage_byte(master(space).ok_or(Unavailable::WrongCpu)?, addr)
                 .map_err(Unavailable::Storage),
@@ -233,9 +236,11 @@ impl Context<'_> {
                 }
                 reg.read(operands.registers.ok_or(Unavailable::NotCaptured)?)
             }
-            Self::SnesStop { .. } | Self::Nes(_) | Self::A7800(_) | Self::Pcfx(_) => {
-                Err(Unavailable::WrongCpu)
-            }
+            Self::SnesStop { .. }
+            | Self::Nes(_)
+            | Self::A5200(_)
+            | Self::A7800(_)
+            | Self::Pcfx(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, cpu } => {
                 if let Register::Vdp(n) = reg {
                     return Ok(system.debug_vdp().registers[usize::from(n)].into());
@@ -309,7 +314,7 @@ impl Context<'_> {
                 field,
                 operands,
             } => (*fact, *field, operands),
-            Self::Nes(_) | Self::A7800(_) => return None,
+            Self::Nes(_) | Self::A5200(_) | Self::A7800(_) => return None,
             Self::Pcfx(ctx) => return ctx.field(key),
             Self::SnesStop { system, cpu } => {
                 return match key {
