@@ -402,6 +402,23 @@ impl System<A5200> {
         RunOutcome::Reached(cut)
     }
 
+    /// Restore the pending receipt waivers from a same-instance session
+    /// checkpoint after restoring its machine and observer journal.
+    pub fn a5200_restore_inspect_resume<O: Observer>(
+        &self,
+        inspect: &mut Inspect<O>,
+        resume: &crate::ResumeSet,
+    ) {
+        inspect.invalidate_history();
+        inspect.resume.clone_from(resume);
+        inspect.history = Some(DebugHistory {
+            instance: self.machine.instance(),
+            epoch: self.debug_epoch,
+            admissions: self.debug_admissions,
+            cut: self.cut(),
+        });
+    }
+
     /// Run with exclusive debugger stops and reusable rollback slots.
     /// Pass the resulting cut back unchanged when resuming a retained field.
     pub fn run_a5200_stoppable<O, R>(

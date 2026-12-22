@@ -9,7 +9,7 @@ use top_huc6280::{Access, Cpu, Io, Lines, Phase, Read, Registers, Snapshot, Spee
 use top_hucpsg::ChannelView;
 use top_state::{Pod, Put};
 
-use super::{Pce, PceSpace, decode::PortRead, video};
+use super::{Pce, PceSpace, decode::PortRead, mapper::arcade, video};
 use crate::System;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -240,6 +240,24 @@ impl System<Pce> {
         }
     }
 
+    /// Write one byte of the 8 KiB work RAM for a session's cheat patches, at
+    /// a cut between runs. Returns false and changes nothing outside the block
+    /// or when the byte already holds `value`. The write is a host mutation, not
+    /// a bus cycle: it is not recorded and replays only if the session repeats
+    /// it.
+    pub fn pce_poke_wram(&mut self, offset: u16, value: u8) -> bool {
+        let at = usize::from(offset);
+        let wram = &mut self.machine.sys.devices.wram;
+        if wram.bytes().get(at).is_none_or(|&old| old == value) {
+            return false;
+        }
+        let changed = wram.write(at, &[value]);
+        if changed {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        changed
+    }
+
     /// The stable core spaces for this installed topology. The internal
     /// video memory and register space lengths are in native words.
     #[must_use]
@@ -328,6 +346,9 @@ impl System<Pce> {
                 ),
                 video_space(PceSpace::VpcRegisters, "VPC registers", 8),
             ]);
+        }
+        if self.pce_arcade().is_some() {
+            spaces.extend(arcade_spaces());
         }
         spaces
     }
@@ -430,6 +451,23 @@ impl System<Pce> {
         });
         Some(PceVideoByte { value, storage })
     }
+}
+
+fn arcade_spaces() -> [PceSpaceInfo; 2] {
+    [
+        PceSpaceInfo {
+            id: PceSpace::ArcadeRam,
+            name: "Arcade Card RAM",
+            len: u32::try_from(arcade::RAM_LEN).unwrap_or_default(),
+            writable: true,
+        },
+        PceSpaceInfo {
+            id: PceSpace::ArcadePorts,
+            name: "Arcade Card ports",
+            len: arcade::REGISTERS_LEN,
+            writable: true,
+        },
+    ]
 }
 
 fn video_space(id: PceSpace, name: &'static str, words: usize) -> PceSpaceInfo {
