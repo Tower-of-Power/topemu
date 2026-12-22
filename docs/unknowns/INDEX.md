@@ -8,7 +8,7 @@ refreshes it periodically, so it can lag behind them. To file an unknown, add on
 see [README.md](README.md), which also explains the impact scale. Number ranges are reserved in
 [RANGES.md](RANGES.md).
 
-**1466 unknowns.**
+**1477 unknowns.**
 
 ## U-0001..U-0699: Mega Drive, 32X, Mega CD and Master System family
 
@@ -1715,6 +1715,7 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 
 ## U-3300..U-3379: M-A8, Atari 400/800, XL, XE and XEGS (#1805)
 
+- U-3320..U-3330: filed from [Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22
 - U-3350..U-3357: filed from [Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)
 
 | id | system | component | one-line question | impact |
@@ -1724,6 +1725,17 @@ see [README.md](README.md), which also explains the impact scale. Number ranges 
 | [U-3302](U-3302-a8-rnmi-sampling.md) | a8 | Reset NMI | How does ANTIC qualify the physical 400/800 reset button around vertical blank? | medium — affects warm-start timing |
 | [U-3303](U-3303-a8-portb-float-decay.md) | a8 | PORTB inputs | How do pull-up population and decay vary across boards and RAM expansion kits? | low — affects unused pin readback |
 | [U-3315](U-3315-pia-c2-mode-change-history.md) | a8 | 6520 C2 mode-change edge history on silicon | How long does the CA2 or CB2 output history survive before a switch to input can set the corresponding IRQ flag? Does that lifetime vary between 6520 revisions or with the loading on C2? | unrated |
+| [U-3320](U-3320-sio-drive-clock-domain.md) | a8 | Drive timing on a PAL computer | Are drive delays fixed in time rather than in computer cycles? | low |
+| [U-3321](U-3321-sio-receiver-rate-window.md) | a8 | Drive receiver rate tolerance | Which bit rates does each drive decode? | medium |
+| [U-3322](U-3322-sio-status-error-bits.md) | a8 | Drive status bits 0 and 1 | Do disk drives report frame errors in status? | low |
+| [U-3323](U-3323-sio-controller-status-values.md) | a8 | Controller status byte per condition | Which status values are right where manual and reference differ? | medium |
+| [U-3324](U-3324-sio-tape-demodulator.md) | a8 | Tape demodulator delay and jitter | How does the recorder turn tape signal into DATA IN? | medium |
+| [U-3325](U-3325-sio-spindle-spin-up.md) | a8 | Spin-up and power-on angle | How does the spindle start, stop and begin? | low |
+| [U-3326](U-3326-sio-bad-sector-nak-time.md) | a8 | NAK delay for bad read sector | When does the NAK for an invalid sector arrive? | low |
+| [U-3327](U-3327-sio-format-behaviour.md) | a8 | Format timing and empty drive | How long is format and how does it fail? | low |
+| [U-3328](U-3328-sio-generic-drive-profile.md) | a8 | Generic double density drive | Which hardware does the generic profile stand for? | low |
+| [U-3329](U-3329-sio-ack-reference-edge.md) | a8 | ACK delay reference edge | Does the ACK delay end at the start or end of the byte? | medium |
+| [U-3330](U-3330-sio-printer-timing.md) | a8 | Printer response timing | How fast does a printer answer, and does it NAK unknown commands? | low |
 | [U-3340](U-3340-a8-atr-packed-boot-window.md) | a8 | Packed double-density boot sectors in ATR | Which byte windows identify an ATR whose three boot sectors are stored back to back? | low — a few badly built 256-byte ATR images |
 | [U-3341](U-3341-a8-atr-header-flags.md) | a8 | ATR write-protect byte and high size fields | Should header byte 15 write-protect the disk, and do bytes 6-7 count towards the size? | low — software that probes write protection |
 | [U-3342](U-3342-a8-xfd-packed-double-density.md) | a8 | XFD double density with short boot sectors | Is an XFD of 384 + n * 256 bytes a double-density disk? | low — rare XFD images |
