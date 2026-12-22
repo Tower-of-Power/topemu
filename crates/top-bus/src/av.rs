@@ -234,15 +234,21 @@ pub trait FrameSink {
     }
     fn gba_guest_fact(&mut self, _fact: crate::guest::GbaGuestFact) {}
 
-    /// Atari 7800 listening channels. Bits 0–1 select TIA, 2–5 POKEY 1,
-    /// and 6–9 POKEY 2. None disables the extra audio projection.
-    fn a7800_listening_mask(&self) -> Option<u16> {
+    /// Atari 7800 listening channels. TIA occupies bits 0–1, cartridge
+    /// POKEYs bits 2–9, XM POKEY bits 10–13 and YM2151 bits 14–21.
+    /// None disables the extra audio projection.
+    fn a7800_listening_mask(&self) -> Option<u32> {
         None
     }
     /// Accumulate the held listening level over this many reference ticks.
     fn a7800_listening_interval(&mut self, _ticks: u64, _level: i32) {}
     /// Close the parallel interval before the corresponding canonical PCM.
     fn a7800_listening_sample(&mut self, _ticks: u64) {}
+    /// The held masked YM2151 frame, once the monitor has observed a full chip frame.
+    fn a7800_listening_ym(&self) -> Option<[i16; 2]> {
+        None
+    }
+    fn a7800_hold_listening_ym(&mut self, _sample: [i16; 2]) {}
 }
 
 /// Game Boy channel signals before the canonical mix and high-pass filter.

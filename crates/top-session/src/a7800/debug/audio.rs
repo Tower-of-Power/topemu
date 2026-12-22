@@ -3,7 +3,8 @@
 
 use top_core::a7800::{BoardEvent, PokeyDebugView};
 use top_host_api::{
-    A7800AudioMix, A7800AudioView, A7800Page, A7800PokeyAudio, A7800Probe, DebugError,
+    A7800AudioMix, A7800AudioView, A7800Page, A7800PokeyAudio, A7800Probe, A7800Ym2151Audio,
+    A7800Ym2151Channel, DebugError,
 };
 use top_time::A7800Timebase;
 
@@ -67,7 +68,31 @@ impl super::A7800Session {
         let hz = self.system.a7800_timebase().ticks_per_second();
         Ok(A7800AudioView {
             tia: crate::a2600::chips::sound(&tia, hz, A7800Timebase::TIA_COLOUR),
-            pokey: pokey.map(|chip| chip.map(|chip| pokey_view(chip, hz))),
+            pokey: pokey
+                .map(|chip| chip.map(|chip| pokey_view(chip, hz * 1000 / A7800Timebase::CPU_FAST))),
+            xm_pokey: self
+                .system
+                .a7800_xm_pokey_debug()
+                .map(|(chip, rate)| pokey_view(chip, rate)),
+            ym2151: self
+                .system
+                .a7800_xm_ym2151()
+                .zip(self.system.a7800_xm_ym2151_audio())
+                .map(|(ym, stereo)| {
+                    let registers = ym.registers();
+                    let (timers, key_on) = ym.debug_status();
+                    A7800Ym2151Audio {
+                        channels: core::array::from_fn(|i| A7800Ym2151Channel {
+                            routing: registers[0x20 + i],
+                            key_code: registers[0x28 + i],
+                            key_fraction: registers[0x30 + i] >> 2,
+                            key_on: key_on[i],
+                        }),
+                        timers,
+                        status: ym.read(1),
+                        stereo,
+                    }
+                }),
             mix: self.capture.audio_mix().unwrap_or_default(),
         })
     }
@@ -92,8 +117,10 @@ impl super::A7800Session {
             return Err(DebugError::Unavailable);
         }
         let pokey = self.system.a7800_pokey_debug();
-        let fitted =
-            3 | (u16::from(pokey[0].is_some()) * 0x3c) | (u16::from(pokey[1].is_some()) * 0x3c0);
+        let fitted = 3
+            | (u32::from(pokey[0].is_some()) * 0x3c)
+            | (u32::from(pokey[1].is_some()) * 0x3c0)
+            | (u32::from(self.system.a7800_xm_ym2151().is_some()) * 0x3f_fc00);
         let mix = A7800AudioMix {
             muted: mix.muted & fitted,
             solo: mix.solo & fitted,
@@ -105,20 +132,20 @@ impl super::A7800Session {
     }
 }
 
-fn pokey_view(chip: PokeyDebugView, hz: u64) -> A7800PokeyAudio {
+fn pokey_view(chip: PokeyDebugView, clock_millihertz: u64) -> A7800PokeyAudio {
     A7800PokeyAudio {
         audctl: chip.audctl,
         audf: chip.audf,
         audc: chip.audc,
         counters: chip.counters,
         stems: chip.output.stems,
-        pitch_millihertz: core::array::from_fn(|i| pokey_pitch(&chip, i, hz)),
+        pitch_millihertz: core::array::from_fn(|i| pokey_pitch(&chip, i, clock_millihertz)),
     }
 }
 
 // Timer periods and waveform routing follow POKEY quirks 2, 3 and 6.
 // Cartridge Φ2 can stretch, so this is pitch at the board's fast Φ2 rate.
-fn pokey_pitch(chip: &PokeyDebugView, i: usize, hz: u64) -> Option<u64> {
+fn pokey_pitch(chip: &PokeyDebugView, i: usize, clock_millihertz: u64) -> Option<u64> {
     let control = chip.audctl;
     let audc = chip.audc[i];
     if chip.skctl.trailing_zeros() >= 2
@@ -157,5 +184,5 @@ fn pokey_pitch(chip: &PokeyDebugView, i: usize, hz: u64) -> Option<u64> {
     } else {
         (u64::from(chip.audf[i]) + 1) * divisor
     };
-    Some(hz * 1000 / (A7800Timebase::CPU_FAST * 2 * period))
+    Some(clock_millihertz / (2 * period))
 }

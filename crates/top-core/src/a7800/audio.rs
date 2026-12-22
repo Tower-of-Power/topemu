@@ -79,7 +79,7 @@ impl Machine {
         pcm_edge: u64,
         hz: u64,
         xm_edge: &mut u64,
-        listening: Option<u16>,
+        listening: Option<u32>,
         output: &mut Option<&mut dyn FrameSink>,
     ) {
         self.integrate_audio(at, listening, output);
@@ -101,7 +101,7 @@ impl Machine {
         if at == *xm_edge
             && let Some(xm) = self.bus.xm.as_mut()
         {
-            xm.clock();
+            xm.clock(listening.map(|mask| (mask >> 14).to_le_bytes()[0]), output);
             *xm_edge = xm.next_edge(hz);
         }
     }
@@ -109,7 +109,7 @@ impl Machine {
     pub(super) fn integrate_audio(
         &mut self,
         at: u64,
-        listening: Option<u16>,
+        listening: Option<u32>,
         output: &mut Option<&mut dyn FrameSink>,
     ) {
         if let Some(mask) = listening
@@ -121,7 +121,19 @@ impl Machine {
             let connector = if self.bus.control.fallback() {
                 0
             } else {
-                self.bus.sound.listening_level(mask >> 2)
+                let pokey = (mask >> 2).to_le_bytes();
+                let xm_pokey = (mask >> 10).to_le_bytes();
+                let ym = (mask >> 14).to_le_bytes()[0];
+                self.bus
+                    .sound
+                    .listening_level(u16::from_le_bytes([pokey[0], 0]))
+                    + self.bus.xm.as_ref().map_or(0, |xm| {
+                        xm.listening_level(
+                            u16::from(xm_pokey[0] & 15),
+                            ym,
+                            sink.a7800_listening_ym(),
+                        )
+                    })
             };
             sink.a7800_listening_interval(
                 at - self.mixer.at,

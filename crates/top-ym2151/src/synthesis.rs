@@ -8,7 +8,7 @@ use crate::{
 const PHASE_MASK: u32 = (1 << 26) - 1;
 
 impl Ym2151 {
-    pub(crate) fn synthesize(&mut self) -> [i16; 2] {
+    pub(crate) fn synthesize<const LISTENING: bool>(&mut self, enabled: u8) -> ([i16; 2], [i16; 2]) {
         self.envelope_divider += 1;
         if self.envelope_divider == 3 {
             self.envelope_divider = 0;
@@ -32,6 +32,7 @@ impl Ym2151 {
         }
 
         let mut mix = [0_i32; 2];
+        let mut listening = [0_i32; 2];
         for (channel, state) in self.channels.iter_mut().enumerate() {
             let control = self.registers[0x20 + channel];
             let ams = self.registers[0x38 + channel] & 3;
@@ -54,8 +55,14 @@ impl Ym2151 {
             let noise = (channel == 7 && self.registers[0x0f] & 128 != 0)
                 .then_some(self.noise_history & (1 << 16) != 0);
             let sample = state.sample(control, levels, noise);
-            mix[0] += sample * i32::from(control & 64 != 0);
-            mix[1] += sample * i32::from(control & 128 != 0);
+            let left = sample * i32::from(control & 64 != 0);
+            let right = sample * i32::from(control & 128 != 0);
+            mix[0] += left;
+            mix[1] += right;
+            if LISTENING && enabled & (1 << channel) != 0 {
+                listening[0] += left;
+                listening[1] += right;
+            }
         }
 
         self.lfo.advance(
@@ -66,7 +73,11 @@ impl Ym2151 {
         self.advance_noise();
         self.advance_phases();
         self.resolve_csm();
-        mix.map(|value| i16::try_from(value).unwrap_or(if value < 0 { i16::MIN } else { i16::MAX }))
+        let clip = |value: i32| {
+            i16::try_from(value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)))
+                .expect("clamped sample")
+        };
+        (mix.map(clip), listening.map(clip))
     }
 
     fn advance_noise(&mut self) {
