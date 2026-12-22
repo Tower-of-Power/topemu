@@ -1,9 +1,10 @@
 # GDB stub (`top-run --gdb` and `topemu --gdb`)
 
 TopEmu exposes a single-client GDB Remote Serial Protocol (RSP) stub
-over a loopback TCP listener for the Mega Drive 68000, the Neo Geo
-family 68000 the [PC-FX V810](#pc-fx-v810) and the [PC Engine HuC6280](#pc-engine-huc6280), standalone (`top-run --gdb`, Mega Drive) and attached to a
-live desktop session (`topemu --gdb`, Mega Drive and Neo Geo CD).
+over a loopback TCP listener. The desktop listener (`topemu --gdb`)
+supports the Mega Drive and Neo Geo family 68000, [PC-FX V810](#pc-fx-v810),
+and [PC Engine HuC6280](#pc-engine-huc6280). The standalone listener
+(`top-run --gdb`) supports the Mega Drive.
 It supports register and memory inspection, instruction breakpoints,
 data watchpoints, and admitted register/memory writes (subject to the
 A0-mut admission contract in `docs/debug-mutation.md`). Pass
@@ -338,8 +339,7 @@ program counter is `p5`. The `g` and `G` packets carry 16 bytes in order.
 
 S is the raw stack register. Status writes follow the native probe's
 normalization of the break bit. A bulk write may echo the current speed
-byte unchanged. Changing speed is refused and rolls back the entire
-register batch.
+byte unchanged. A request that changes speed refuses the entire register batch.
 
 Memory and rule addresses are logical CPU addresses in `0000`–`ffff`.
 Each access uses the current MPR for its 8 KiB page. A breakpoint follows
