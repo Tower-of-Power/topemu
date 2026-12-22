@@ -357,7 +357,7 @@ impl PcfxSession {
         cd_outcome(outcome, cut, target, 0).map(|()| None)
     }
 
-    pub(super) fn debugger_field_end(&mut self, target: Time, stop: &mut Option<StopReason>) {
+    pub(super) fn debugger_field_end(&mut self, target: Time, report: &mut Option<StopReason>) {
         let cut = self.cut();
         let Some(debug) = self.debug.as_deref_mut() else {
             return;
@@ -378,7 +378,7 @@ impl PcfxSession {
         };
         let id = step.id;
         debug.cancel_step();
-        let reason = stop.get_or_insert_with(|| stopped(cut, target));
+        let reason = report.get_or_insert_with(|| stopped(cut, target));
         reason.step_pending = false;
         reason.stops.push(DebugStop {
             source: PCFX_V810,
