@@ -311,7 +311,7 @@ fn decimal(bcd: u8) -> u32 {
 }
 
 fn bcd(n: u32) -> u8 {
-    u8::try_from(((n / 10) % 10) << 4 | n % 10).expect("packed BCD fits")
+    u8::try_from((((n / 10) % 10) << 4) | (n % 10)).expect("packed BCD fits")
 }
 
 fn msf(frames: u32) -> [u8; 3] {
