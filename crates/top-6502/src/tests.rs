@@ -92,6 +92,74 @@ fn cycle<P: Profile>(cpu: &mut Cpu<P>, tick: u64, data: u8, lines: Lines) {
     assert_eq!(cpu.complete(id, tick + 3), Err(BusError::WrongRequest));
 }
 
+#[test]
+fn sally_granted_slots_match_split_cycles_for_every_opcode() {
+    for opcode in 0..=u8::MAX {
+        for interrupt in [2, 5, 9] {
+            let registers = Registers {
+                pc: 0x40fd,
+                a: 0xdf,
+                x: 7,
+                y: 3,
+                s: 0xfe,
+                p: if interrupt == 5 { D | C } else { 0 },
+            };
+            let mut split = Cpu::<Sally>::new(registers);
+            let mut combined = Cpu::<Sally>::new(registers);
+            for slot in 0..40u64 {
+                let at = 2 * slot;
+                let phi2 = at + 1;
+                let end = at + 2;
+                let lines = Lines {
+                    nmi_low: slot == interrupt || slot == interrupt + 11,
+                    irq_low: (interrupt + 1..interrupt + 10).contains(&slot),
+                    so_low: slot % 2 == 0,
+                };
+                if let Some(id) = split.occupied() {
+                    split.complete(id, at).unwrap();
+                }
+                let proposal = split.proposal().unwrap();
+                if slot % 7 == 2 || slot % 7 == 3 && proposal.would_read_now() {
+                    if let Some(id) = combined.occupied() {
+                        combined.complete(id, at).unwrap();
+                    }
+                    combined.hold_offered_cycle(lines);
+                    split.hold(proposal.id, lines).unwrap();
+                } else {
+                    let (address, direction) = combined.begin_granted_slot(at);
+                    assert_eq!(combined.snapshot(), split.snapshot());
+                    assert_eq!(
+                        (address, direction),
+                        (proposal.pin_address, proposal.direction)
+                    );
+                    let read = match address {
+                        0x40fd if slot == 0 => opcode,
+                        0x40fe => 0xff,
+                        0x40ff => 0x20,
+                        _ => address.to_le_bytes()[0] ^ slot.to_le_bytes()[0],
+                    };
+                    split
+                        .grant(proposal.id, at, Timing::timed(phi2, phi2, end))
+                        .unwrap();
+                    let transfer = split.effect_on(proposal, phi2, |_| read).unwrap();
+                    split.sample(proposal.id, phi2, lines).unwrap();
+                    let data = match direction {
+                        Direction::Read => read,
+                        Direction::Write(byte) => byte,
+                    };
+                    assert_eq!(data, transfer.data);
+                    combined.sample_granted_slot(at, phi2, end, data, lines);
+                }
+                assert_eq!(
+                    combined.snapshot(),
+                    split.snapshot(),
+                    "opcode {opcode:02x}, slot {slot}"
+                );
+            }
+        }
+    }
+}
+
 fn run_steps<P: Profile>(cpu: &mut Cpu<P>, tick: &mut u64, script: &[Step]) {
     for &expected in script {
         check::<P>(cpu.proposal().unwrap(), expected);

@@ -192,6 +192,34 @@ impl Cpu {
         self.st.ctrl & GO != 0 && (self.st.ctrl & STEP == 0 || self.st.step_go)
     }
 
+    fn clock_idle(&self) -> bool {
+        !self.running()
+            && self.st.local.is_none()
+            && self.st.external.iter().all(Option::is_none)
+            && self.st.gateway.is_none()
+            && self.st.divider.is_none()
+            && self.st.matrix.is_none()
+            && self.st.immediate.is_none()
+            && self.st.results.iter().all(Option::is_none)
+    }
+
+    /// True if the board can advance the clock without losing a pipeline
+    /// event or an undelivered CPUINT. External events must bound the span.
+    #[must_use]
+    pub fn can_skip_idle_clocks(&self) -> bool {
+        !self.st.cpu_irq && self.clock_idle()
+    }
+
+    /// Advance stopped clocks in bulk after checking
+    /// [`Self::can_skip_idle_clocks`] and ruling out external effects.
+    ///
+    /// # Panics
+    /// In debug builds, panics if the core is busy or its clock overflows.
+    pub fn advance_idle_clocks(&mut self, clocks: u64) {
+        debug_assert!(self.can_skip_idle_clocks());
+        self.st.now += clocks;
+    }
+
     #[must_use]
     pub const fn active_bank(&self) -> u8 {
         if let Some(bank) = self.st.old_bank {
@@ -295,33 +323,33 @@ impl Cpu {
         })
     }
 
-    fn pending_register(&self, reg: u8, except: Option<usize>) -> bool {
-        self.st
-            .results
-            .iter()
-            .enumerate()
-            .any(|(i, slot)| Some(i) != except && slot.is_some_and(|r| r.register == reg))
-            || self.st.divider.is_some_and(|d| d.result.register == reg)
-            || self.st.matrix.is_some_and(|m| m.result.register == reg)
-            || self
-                .st
-                .local
-                .is_some_and(|m| m.kind == Kind::Read && m.register == reg)
-            || self
-                .st
-                .external
-                .iter()
-                .flatten()
-                .any(|m| m.kind == Kind::Read && m.register == reg)
-            || self
-                .st
-                .gateway
-                .and_then(|g| g.operand)
-                .is_some_and(|m| m.kind == Kind::Read && m.register == reg)
+    fn register_bit(reg: u8) -> u64 {
+        if reg == NO_REG { 0 } else { 1 << reg }
     }
 
-    fn can_issue(&self, inst: Decoded, retiring: Option<usize>) -> bool {
-        let bank = self.active_bank() << 5;
+    fn pending_registers(&self) -> u64 {
+        let result = |latch: ResultLatch| Self::register_bit(latch.register);
+        let load = |memory: Memory| {
+            if memory.kind == Kind::Read {
+                Self::register_bit(memory.register)
+            } else {
+                0
+            }
+        };
+        let mut pending = 0;
+        for latch in self.st.results.iter().flatten() {
+            pending |= result(*latch);
+        }
+        pending |= self.st.divider.map_or(0, |d| result(d.result));
+        pending |= self.st.matrix.map_or(0, |m| result(m.result));
+        pending |= self.st.local.map_or(0, load);
+        pending |= self.st.external[0].map_or(0, load);
+        pending |= self.st.external[1].map_or(0, load);
+        pending | self.st.gateway.and_then(|g| g.operand).map_or(0, load)
+    }
+
+    fn can_issue(&self, inst: Decoded, bank: u8, retiring_reg: u8) -> bool {
+        let bank = bank << 5;
         let reads = inst.form.reads;
         let operands = [
             (A, bank | inst.a),
@@ -330,18 +358,17 @@ impl Cpu {
             (R15, bank + 15),
             (ALT_A, (bank ^ 32) | inst.a),
         ];
-        let enabled = operands.into_iter().filter(|(bit, _)| reads & bit != 0);
-        if enabled
-            .clone()
-            .any(|(_, reg)| self.pending_register(reg, retiring))
-        {
-            return false;
+        let ports = operands
+            .into_iter()
+            .filter(|(bit, _)| reads & bit != 0)
+            .fold(0, |mask, (_, reg)| mask | Self::register_bit(reg));
+        let mut dependencies = ports;
+        if reads & MATRIX != 0 {
+            for offset in 0..((self.st.mtxc & 15) as u8).div_ceil(2) {
+                dependencies |= Self::register_bit(32 | (inst.a.wrapping_add(offset) & 31));
+            }
         }
-        if reads & MATRIX != 0
-            && (0..((self.st.mtxc & 15) as u8).div_ceil(2)).any(|offset| {
-                self.pending_register(32 | (inst.a.wrapping_add(offset) & 31), retiring)
-            })
-        {
+        if dependencies != 0 && dependencies & self.pending_registers() != 0 {
             return false;
         }
         let flags = match inst.op {
@@ -354,24 +381,20 @@ impl Cpu {
             _ => 0,
         };
         if inst.form.reads_flags
-            && self.st.results.iter().enumerate().any(|(i, slot)| {
-                Some(i) != retiring && slot.is_some_and(|r| r.flag_mask & flags != 0)
-            })
+            && self
+                .st
+                .results
+                .iter()
+                .flatten()
+                .any(|r| r.flag_mask & flags != 0)
         {
             return false;
         }
-        if let Some(slot) = retiring {
-            let register = self.st.results[slot].map_or(NO_REG, |r| r.register);
-            let mut ports = enabled.map(|(_, reg)| reg);
-            if register != NO_REG
-                && ports.next().is_some_and(|first| {
-                    first != register
-                        && ports.clone().any(|reg| reg != first)
-                        && !ports.any(|reg| reg == register)
-                })
-            {
-                return false;
-            }
+        if retiring_reg != NO_REG
+            && ports.count_ones() > 1
+            && ports & Self::register_bit(retiring_reg) == 0
+        {
+            return false;
         }
         inst.op != Op::Div || self.st.divider.is_none()
     }
@@ -742,10 +765,7 @@ impl Cpu {
             },
             false,
         );
-        if !self.can_enqueue(memory)
-            || self.pending_register(31, None)
-            || self.pending_register(30, None)
-        {
+        if !self.can_enqueue(memory) || self.pending_registers() & (3 << 30) != 0 {
             return true;
         }
         let source = 7 - (eligible.leading_zeros() & 7) as u8;
@@ -808,13 +828,11 @@ impl Cpu {
     /// Pending physical register destinations, one bit per register in each bank.
     #[must_use]
     pub fn debug_scoreboard(&self) -> [u32; 2] {
-        core::array::from_fn(|bank| {
-            (0_u8..32).fold(0, |mask, reg| {
-                mask | (u32::from(
-                    self.pending_register(if bank == 0 { reg } else { reg | 32 }, None),
-                ) << reg)
-            })
-        })
+        let [lo0, lo1, lo2, lo3, hi0, hi1, hi2, hi3] = self.pending_registers().to_le_bytes();
+        [
+            u32::from_le_bytes([lo0, lo1, lo2, lo3]),
+            u32::from_le_bytes([hi0, hi1, hi2, hi3]),
+        ]
     }
 
     /// Advance exactly one system clock. `host_local_busy` reserves this
@@ -857,6 +875,12 @@ impl Cpu {
             transfer: None,
             interrupt: None,
         };
+        // Fetch and issue require GO (or an armed single step). A stopped
+        // core can still retire outstanding work, so check the queues too.
+        if !DEBUG && self.clock_idle() {
+            self.st.now += 1;
+            return tick;
+        }
         self.advance_divider();
         let local_busy = self.advance_memory::<DEBUG>(
             bus,
@@ -869,15 +893,12 @@ impl Cpu {
             self.advance_matrix::<DEBUG>(if DEBUG { debug.as_deref_mut() } else { None });
         }
         let retiring = self.ready_result();
-        let bank = self.active_bank();
-        let word = self.st.words[0];
-        let inst = decode(self.variant(), word);
-        let ready = self.can_issue(inst, retiring);
+        let mut retiring_reg = NO_REG;
         if let Some(slot) = retiring {
+            retiring_reg = self.st.results[slot].map_or(NO_REG, |r| r.register);
             tick.commit = self.commit(slot);
         }
         let late_operand = self.read_indexed_store(if DEBUG { debug.as_deref_mut() } else { None });
-        let write_collision = retiring.is_some() && self.ready_result().is_some();
         let flags_store_pending = self.st.local.is_some_and(|memory| {
             memory.kind == Kind::Write && memory.address & !3 == self.variant().control_base()
         });
@@ -891,17 +912,23 @@ impl Cpu {
                 }
             } else if !self.try_irq(&mut tick)
                 && self.st.words_ready > 0
-                && ready
-                && !write_collision
                 && !late_operand
+                && (retiring.is_none() || self.ready_result().is_none())
             {
-                self.issue::<DEBUG>(
-                    inst,
-                    bank,
-                    word,
-                    &mut tick,
-                    if DEBUG { debug } else { None },
-                );
+                // Retirement has removed the producer the scoreboard used to
+                // exclude. Its destination still occupies the write port.
+                let bank = self.active_bank();
+                let word = self.st.words[0];
+                let inst = decode(self.variant(), word);
+                if self.can_issue(inst, bank, retiring_reg) {
+                    self.issue::<DEBUG>(
+                        inst,
+                        bank,
+                        word,
+                        &mut tick,
+                        if DEBUG { debug } else { None },
+                    );
+                }
             }
         }
         if !local_busy && !matrix_busy && !self.irq_stack_pending() && tick.transfer.is_none() {

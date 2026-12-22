@@ -32,7 +32,7 @@ fn file_schema_is_locked() {
     S32xMachine::<false, false>::visit(&mut legacy, &mut Layouts).unwrap();
 }
 
-fn file_image<const GRID: bool, const PEER: bool>(
+pub(super) fn file_image<const GRID: bool, const PEER: bool>(
     sys: &System<S32xProfile<false, GRID, PEER>>,
 ) -> Vec<u8> {
     let mut tools = sys.file_tools(0).unwrap();

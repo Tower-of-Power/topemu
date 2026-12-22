@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Coprocessor reset"
 question: "Does a retail board hold the GPU, OP and blitter locked after reset, and can software observe it during an ordinary start?"
 impact: low

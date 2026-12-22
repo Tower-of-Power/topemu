@@ -8,6 +8,7 @@ use super::{COLOUR_TICKS, Machine, video::LINE_CLOCKS};
 
 pub(super) struct Output<'a> {
     sink: &'a mut dyn FrameSink,
+    pub(super) lazy_audio: super::lazy_audio::LazyAudio,
     pixels: bool,
     origin: u64,
     span: Span,
@@ -23,6 +24,7 @@ impl<'a> Output<'a> {
         Self {
             pixels: sink.wants_pixels(),
             sink,
+            lazy_audio: super::lazy_audio::LazyAudio::default(),
             origin: 0,
             span: Span {
                 raster: 0,
@@ -35,6 +37,10 @@ impl<'a> Output<'a> {
             frames: [[0; 2]; 64],
             samples: 0,
         }
+    }
+
+    pub(super) const fn wants_pixels(&self) -> bool {
+        self.pixels
     }
 
     pub(super) fn pixel(&mut self, raster: u16, origin: u64, at: u64, code: PixelCode) {
@@ -58,7 +64,18 @@ impl<'a> Output<'a> {
         self.clocks += 1;
     }
 
-    fn pcm(&mut self, index: u64, pcm: [i16; 2]) {
+    pub(super) fn pixels(&mut self, raster: u16, origin: u64, at: u64, words: &[PixelCode]) {
+        if !self.pixels || words.is_empty() {
+            return;
+        }
+        // Use the scalar entry point for the span boundary and first word.
+        self.pixel(raster, origin, at, words[0]);
+        let end = self.clocks + words.len() - 1;
+        self.words[self.clocks..end].copy_from_slice(&words[1..]);
+        self.clocks = end;
+    }
+
+    pub(super) fn pcm(&mut self, index: u64, pcm: [i16; 2]) {
         if self.samples == 0 {
             self.first = index;
         }
@@ -103,6 +120,7 @@ impl Machine {
     }
 
     pub(super) fn finish_output(&mut self, cut: u64, output: &mut Output<'_>) {
+        self.settle_audio(output);
         self.video.finish(cut, |raster, origin, at, code| {
             output.pixel(raster, origin, at, code);
         });

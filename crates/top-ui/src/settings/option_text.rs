@@ -14,7 +14,7 @@
 //!
 //! Schema keys become id parts: ASCII letters and digits are kept
 //! (lowercased), anything else becomes `-` (`ngp.lcd.grid` reads
-//! `ngp-lcd-grid`, `HACK-0018` reads `hack-0018`).
+//! `ngp-lcd-grid`, `HACK-0011` reads `hack-0011`).
 //!
 //! | Text                      | Id                                     |
 //! |---------------------------|----------------------------------------|
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn ids_are_built_from_keys() {
         assert_eq!(id_part("ngp.lcd.grid"), "ngp-lcd-grid");
-        assert_eq!(id_part("HACK-0018"), "hack-0018");
+        assert_eq!(id_part("HACK-0011"), "hack-0011");
         assert_eq!(label_id("md_board", None), "option-md-board");
         assert_eq!(label_id("shader", Some("ngp")), "option-shader-for-ngp");
         assert_eq!(

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Matrix and MAC timing and state"
 question: "What is MMULT’s setup, per-element cost and visible ACC state, and what happens outside the documented input range?"
 impact: medium

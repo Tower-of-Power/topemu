@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Pipeline and interrupt entry"
 question: "When do issue, writeback, local memory service, and interrupt entry occur on each core?"
 impact: high

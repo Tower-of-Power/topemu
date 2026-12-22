@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry: wave ROM"
 question: "Do `NTRI`, `NOISE` and the one `CHIRP16` outlier have a generator, and does every console carry the same ROM?"
 impact: low

@@ -631,7 +631,7 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
             || X::STEPPED
             || X::COUNTED
             || exec.exact()
-            || self.config.boot_policy.strict
+            || self.config.strict
             || exec.device_stop.is_some()
         {
             Some("play.decline.execution")

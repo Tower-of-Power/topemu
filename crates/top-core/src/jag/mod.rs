@@ -16,6 +16,27 @@
 //! and supplies its own expansion ROM and external serial clock. Official.
 //! \[1\] \[2\] \[3\]
 //!
+//! ## Physical units
+//!
+//! ```text
+//! Unit                          Code                         Attached to
+//! Tom: raster, OP, blitter      top-tom + tom, op, blitter   Main bus
+//! Tom: GPU                      top-jrisc + gpu              Main bus, own local bus
+//! Jerry: audio, timers, pins    top-jerry + jerry            Main bus, DSP local bus
+//! Jerry: DSP                    top-jrisc + jerry            Main bus, own local bus
+//! MC68000                       top-m68000                   Main bus
+//! Console board, ROMs, DRAM     board, bus, firmware         Every unit
+//! Cartridge and its EEPROM      top-cart + cart              Cartridge bus, Jerry GPIO
+//! CD unit: Butch, drive, NVM    top-butch + cdunit, drive, nvm   Cartridge bus, Jerry serial
+//! Memory Track cartridge        nvm                          CD unit pass-through
+//! Controllers and adapters      ports                        Joystick ports
+//! Development upload            sideload                     Console board
+//! ```
+//!
+//! The scheduler contact is confined to `machine`, `bus::arbiter` and
+//! `debug`. Shared MC68000 start-up values still come from the Mega Drive
+//! module.
+//!
 //! ## Memory and register map
 //!
 //! The addresses below are inclusive and apply after configuration with

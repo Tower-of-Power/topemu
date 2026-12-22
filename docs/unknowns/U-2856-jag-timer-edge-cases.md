@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry: timers"
 question: "Is a timer with N = M = 0 stopped, does writing one register restart both stages, and what do the readback registers show mid-period?"
 impact: low

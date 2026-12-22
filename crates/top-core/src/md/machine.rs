@@ -79,6 +79,8 @@ impl MdOptions {
             .with(HackId::XbandOffline, false)
             .with(HackId::SvpClockMultiplier, false)
             .with(HackId::PbcMode4SlotPhase, false)
+            // Replaced by the model. A stored toggle selects nothing.
+            .with(HackId::NativeMode4Timing, false)
     }
 
     pub(super) const fn pbc_vdp_hacks(self) -> VideoHacks {
@@ -103,16 +105,11 @@ impl MdOptions {
                 .then(|| video.with(HackId::OddSatWrite, true));
         }
         let video = self.vdp_hacks().with(HackId::OddSatWrite, false);
-        // Encode the new default-on bit as a deviation. Existing Files with
-        // other custom toggles keep their v3 configuration fingerprint.
-        (!self.strict_video && video != VideoHacks::DEFAULT).then(|| {
-            video
-                .with(
-                    HackId::NativeMode4Timing,
-                    !video.used(HackId::NativeMode4Timing),
-                )
-                .with(HackId::OddSatWrite, true)
-        })
+        // HACK-0013 used to be encoded as a deviation from its default. It is
+        // always clear now, so Files with other custom toggles keep their v3
+        // configuration fingerprint.
+        (!self.strict_video && video != VideoHacks::DEFAULT)
+            .then(|| video.with(HackId::OddSatWrite, true))
     }
 }
 
@@ -844,16 +841,10 @@ impl MdScalars {
             .then_some((record.req(), route.address))
     }
 
-    pub(crate) fn pending_tagged_comm(
-        &self,
-        i: usize,
-        enabled: bool,
-        tagged: bool,
-        policy: crate::x32::map::BootPolicy,
-    ) -> bool {
+    pub(crate) fn pending_tagged_comm(&self, i: usize, enabled: bool, tagged: bool) -> bool {
         self.pending_float(i).is_some_and(|(req, address)| {
             if i == 0 {
-                policy.crosses(enabled, req)
+                crate::x32::map::md_crosses(enabled, req)
             } else {
                 // A video grant can outlive ADEN. The tag records its owner.
                 tagged && crate::x32::video::selects(address, false) && !req.kind.is_write()
@@ -861,15 +852,10 @@ impl MdScalars {
         })
     }
 
-    pub(crate) fn matches_comm(
-        &self,
-        external: &top_bus::Transaction,
-        enabled: bool,
-        policy: crate::x32::map::BootPolicy,
-    ) -> bool {
+    pub(crate) fn matches_comm(&self, external: &top_bus::Transaction, enabled: bool) -> bool {
         self.matches_tagged_comm(external, |i| {
             self.pending_float(i).is_some_and(|(req, address)| {
-                (i == 0 && policy.crosses(enabled, req))
+                (i == 0 && crate::x32::map::md_crosses(enabled, req))
                     || (enabled
                         && crate::x32::video::selects(address, false)
                         && !req.kind.is_write())
@@ -1904,7 +1890,9 @@ impl Stateful for MdMachine {
             config.options.vdp_hacks()
         }
         .with(HackId::SvpCartridgeBoot, cartridge_boot)
-        // Retired, but older saves can carry its fired bit.
+        // Both retired, but older saves can carry their fired bits. Boot code
+        // that sets R0.M4 before R1.M5 was enough to raise HACK-0013.
+        .with(HackId::NativeMode4Timing, !config.is_pbc())
         .with(HackId::OddSatWrite, true);
         if s.timing.hacks & !hacks.legacy_bits() != 0 {
             return Err(StateError::InvalidScalar);
@@ -2509,8 +2497,9 @@ impl System<Md> {
     #[must_use]
     pub fn video_observations(&self) -> VideoObservations {
         let state = &self.machine.sys.chips.timing;
+        let retired = VideoHacks::STRICT.with(HackId::NativeMode4Timing, true);
         VideoObservations {
-            hacks: state.hacks,
+            hacks: state.hacks & !retired.legacy_bits(),
             dma_source_hazard: state.hazard,
             copy_cd4_clear: state.copy_cd4_clear,
         }

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Coprocessor reset"
 question: "After a normal stock reset, on which controller edge can the first GPU, OP and blitter transfers run?"
 impact: medium

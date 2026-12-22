@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry: interrupt controller / CD"
 question: "Is the interrupt the CD BIOS redirects to the GPU the serial port's (enable 5) or the external input's (enable 0)?"
 impact: medium

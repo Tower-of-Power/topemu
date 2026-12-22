@@ -24,8 +24,19 @@ impl Cpu {
         address.wrapping_sub(self.variant().sram_base()) < self.variant().sram_size()
     }
 
+    /// Board devices on the core's own local bus: the blitter for the GPU,
+    /// Jerry's audio registers and the wave ROM for the DSP.
+    fn local_device(&self, address: u32) -> bool {
+        match self.variant() {
+            Variant::Gpu => matches!(address, 0xf0_2200..=0xf0_229f),
+            Variant::Dsp => matches!(address, 0xf1_a124..=0xf1_afff | 0xf1_d000..=0xf1_dfff),
+        }
+    }
+
     fn local_data(&self, address: u32) -> bool {
-        self.own_sram(address) || self.control_offset(address).is_some()
+        self.own_sram(address)
+            || self.control_offset(address).is_some()
+            || self.local_device(address)
     }
 
     pub(super) fn normalize(&self, mut memory: Memory, indexed: bool) -> Memory {
@@ -102,10 +113,28 @@ impl Cpu {
     }
 
     pub(super) fn can_enqueue(&self, memory: Memory) -> bool {
+        // Note 8. Loads into one register finish in program order.
+        if memory.kind == Kind::Read
+            && (self.external_load_pending(memory.register, None)
+                || self.st.local.is_some_and(|older| {
+                    older.kind == Kind::Read && older.register == memory.register
+                }))
+        {
+            return false;
+        }
+        let active = self.st.gateway.and_then(|gateway| gateway.operand);
+        // Note 8. Every store drains the older external loads, wherever it goes.
+        if memory.kind == Kind::Write
+            && active
+                .iter()
+                .chain(self.st.external.iter().flatten())
+                .any(|older| older.kind == Kind::Read)
+        {
+            return false;
+        }
         if self.local_data(memory.address) {
             return self.st.local.is_none() && self.st.matrix.is_none();
         }
-        let active = self.st.gateway.and_then(|gateway| gateway.operand);
         if memory.kind == Kind::Write {
             return active.is_none() && self.st.external[0].is_none();
         }
@@ -299,6 +328,20 @@ impl Cpu {
         }
     }
 
+    /// A FLAGS transfer sees every result due by this tick (note 14), and a
+    /// store to FLAGS is newer than all of them.
+    fn settle_flags(&mut self) {
+        let now = self.now();
+        for result in self.st.results.iter_mut().flatten() {
+            if result.ready <= now {
+                self.st.flags =
+                    (self.st.flags & !u32::from(result.flag_mask)) | u32::from(result.flags);
+                result.flag_mask = 0;
+                result.flags = 0;
+            }
+        }
+    }
+
     fn observe_memory(&self, memory: Memory, debug: &mut DebugTick) {
         if memory.irq_stack {
             debug.handler = Some(self.pc());
@@ -366,7 +409,20 @@ impl Cpu {
             if DEBUG && let Some(debug) = debug {
                 self.observe_memory(memory, debug);
             }
-            let data = self.service_local(memory);
+            let data = if self.local_device(memory.address) {
+                let request = self.request(memory.address, memory.kind, memory.width, memory.data);
+                let data = bus.local(self.now(), request);
+                if memory.kind == Kind::Read {
+                    data
+                } else {
+                    memory.data
+                }
+            } else {
+                if self.control_offset(memory.address) == Some(0) {
+                    self.settle_flags();
+                }
+                self.service_local(memory)
+            };
             self.finish_memory(memory, data);
             tick.transfer = Some(Transfer {
                 seq: None,

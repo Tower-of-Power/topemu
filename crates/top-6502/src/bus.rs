@@ -3,7 +3,7 @@ use core::fmt;
 
 use top_state::Pod;
 
-use crate::{Cpu, Profile};
+use crate::{Cpu, Profile, Sally};
 
 /// The role of a transfer in the CPU microsequence, independent of its address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -196,10 +196,17 @@ impl<P: Profile> Cpu<P> {
     /// # Errors
     /// The request must be pending and eligible for a hold.
     pub fn hold(&mut self, id: u64, lines: Lines) -> Result<(), BusError> {
-        let request = self.pending(id)?;
-        debug_assert!(request.hold_eligible);
-        if !request.hold_eligible {
-            return Err(BusError::IneligibleHold);
+        // Every request of a HALT profile can wait, so skip building it.
+        if P::HOLD_WRITES {
+            if !self.offers(id) {
+                return Err(BusError::WrongRequest);
+            }
+        } else {
+            let request = self.pending(id)?;
+            debug_assert!(request.hold_eligible);
+            if !request.hold_eligible {
+                return Err(BusError::IneligibleHold);
+            }
         }
         self.on_hold(lines);
         Ok(())
@@ -266,7 +273,26 @@ impl<P: Profile> Cpu<P> {
         apply: impl FnOnce(Proposal) -> u8,
     ) -> Result<Transfer, BusError> {
         let proposal = self.current_request();
-        let receipt = self.effect_receipt(id, at)?;
+        if proposal.id != id {
+            return Err(BusError::WrongRequest);
+        }
+        self.effect_on(proposal, at, apply)
+    }
+
+    /// [`Self::effect`] for a board that still holds the request it read
+    /// from [`Self::in_flight`] at this same edge.
+    ///
+    /// # Errors
+    /// As [`Self::effect`].
+    #[inline]
+    pub fn effect_on(
+        &mut self,
+        proposal: Proposal,
+        at: u64,
+        apply: impl FnOnce(Proposal) -> u8,
+    ) -> Result<Transfer, BusError> {
+        debug_assert_eq!(proposal, self.current_request());
+        let receipt = self.effect_receipt(proposal.id, at)?;
         let read = apply(proposal);
         let data = match proposal.direction {
             Direction::Read => read,
@@ -348,13 +374,23 @@ impl<P: Profile> Cpu<P> {
         if !self.offers(id) {
             return Err(BusError::WrongRequest);
         }
-        if (P::ID == crate::Sally::ID && pins.halt_low)
+        if (P::ID == Sally::ID && pins.halt_low)
             || (pins.rdy_low && self.current_request().would_read_now())
         {
             return Err(BusError::PhaseNotDue);
         }
         self.advance(data, lines);
         Ok(())
+    }
+
+    /// The id of an occupied cycle, without rebuilding its request.
+    #[must_use]
+    pub const fn occupied(&self) -> Option<u64> {
+        if self.state.receipt.is_some() {
+            Some(self.state.id)
+        } else {
+            None
+        }
     }
 
     /// Timing of an occupied cycle, including open edges, for scheduling.
@@ -380,17 +416,57 @@ impl<P: Profile> Cpu<P> {
     }
 }
 
-impl Cpu<crate::Sally> {
-    /// Apply a denied Sally cycle. All pending Sally cycles accept HALT.
+impl Cpu<Sally> {
+    /// Begin an uninterrupted, pre-arbitrated slot. The board must have
+    /// granted the bus, released RES and included both halves in the run.
+    /// Any previous receipt must have both its byte and lines captured and
+    /// be due at `at`. Finish with [`Self::sample_granted_slot`] before
+    /// exposing CPU state or making any other CPU call.
     ///
-    /// # Errors
-    /// A cycle must be pending and ungranted, with reset deasserted.
+    /// # Panics
+    /// Panics if the previous occupied cycle has no effect byte or line sample.
+    #[must_use]
     #[inline]
-    pub fn hold_current(&mut self, lines: Lines) -> Result<(), BusError> {
-        if !self.offers(self.state.id) {
-            return Err(BusError::WrongRequest);
+    pub fn begin_granted_slot(&mut self, at: u64) -> (u16, Direction) {
+        if let Some(receipt) = &self.state.receipt {
+            debug_assert_eq!(receipt.timing.end, Some(at));
+            if let (Some(data), Some(lines)) = (receipt.data, receipt.lines) {
+                self.state.receipt = None;
+                self.advance(data, lines);
+            } else {
+                unreachable!("previous SALLY transfer must be sampled");
+            }
         }
-        self.on_hold(lines);
-        Ok(())
+        debug_assert!(self.offers(self.state.id));
+        let (address, direction, _) = self.request_access();
+        (self.driven_address(address), direction)
+    }
+
+    /// Record the effect byte and pin sample of a slot begun with
+    /// [`Self::begin_granted_slot`]. Pass the byte driven by the CPU for a
+    /// write and its sampled bus byte for a read. Both effects occur at
+    /// `phi2`, with `at <= phi2 < end`.
+    ///
+    /// # Panics
+    /// Debug builds check that the CPU can grant a cycle and the edges are ordered.
+    #[inline]
+    pub fn sample_granted_slot(&mut self, at: u64, phi2: u64, end: u64, data: u8, lines: Lines) {
+        debug_assert!(self.offers(self.state.id));
+        debug_assert!(at <= phi2 && phi2 < end);
+        self.state.receipt = Some(Receipt {
+            grant: at,
+            timing: Timing::timed(phi2, phi2, end),
+            data: Some(data),
+            lines: Some(lines),
+        });
+    }
+
+    /// Sample a denied slot without constructing its bus pins. SALLY can
+    /// hold every offered cycle, and offers none while RES is asserted.
+    #[inline]
+    pub fn hold_offered_cycle(&mut self, lines: Lines) {
+        if self.offers(self.state.id) {
+            self.on_hold(lines);
+        }
     }
 }

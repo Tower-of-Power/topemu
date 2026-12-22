@@ -742,13 +742,9 @@ impl Machine {
     }
 
     fn hold_pins(&mut self, nmi: bool) {
-        self.cpu
-            .hold_current(self.lines(nmi))
-            .expect("denied Sally grant");
+        self.cpu.hold_offered_cycle(self.lines(nmi));
         if nmi {
-            self.cpu
-                .hold_current(self.lines(false))
-                .expect("held NMI deassertion");
+            self.cpu.hold_offered_cycle(self.lines(false));
         }
     }
 

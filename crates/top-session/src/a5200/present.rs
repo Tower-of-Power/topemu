@@ -238,7 +238,8 @@ pub(super) fn colour(palette: &A5200Palette, index: usize) -> u32 {
         return entries[index] & 0xff_ffff;
     }
     let level = u32::try_from(index & 15).unwrap_or_default();
-    let y = (104 * 4096 * ladder(level) / 27_463 - 4 * 4096) / 100;
+    let full_scale = 104 * 4096 * i64::from(ladder(level)) / 27_463;
+    let y = i32::try_from((full_scale - 4 * 4096) / 100).unwrap_or_default();
     let [in_phase, quadrature] = palette::CHROMA[index >> 4];
     let components = [
         y + (956 * in_phase + 621 * quadrature) / 1000,
@@ -274,6 +275,16 @@ fn rgb(components: [i32; 3]) -> u32 {
 #[cfg(test)]
 mod option_tests {
     use super::*;
+
+    #[test]
+    fn grey_levels_rise_from_black_to_white() {
+        for palette in [A5200Palette::Measured, A5200Palette::Reference] {
+            let greys: Vec<_> = (0..16).map(|level| colour(&palette, level)).collect();
+            assert!(greys.is_sorted(), "{palette:?}: {greys:x?}");
+            assert_eq!(greys[0], 0);
+            assert!(channel(greys[15], 8) >= 250, "{palette:?}: {greys:x?}");
+        }
+    }
 
     #[test]
     fn a_video_setting_changes_only_its_own_field() {
