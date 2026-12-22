@@ -23,7 +23,7 @@ fn file(context: StateContext) -> Result<bool, StateError> {
     match context {
         StateContext::File | StateContext::Netplay => Ok(true),
         StateContext::SameInstance | StateContext::SameBinary => Ok(false),
-        _ => Err(StateError::Unsupported),
+        StateContext::SameInstanceManaged => Err(StateError::Unsupported),
     }
 }
 
