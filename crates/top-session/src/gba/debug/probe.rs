@@ -31,6 +31,13 @@ const CPU: DebugCpu = DebugCpu {
     space: GBA_ARM_BUS,
     ram_start: 0x0200_0000,
 };
+const SOURCES: &[(SourceId, &str)] = &[
+    (GBA_ARM, NAME),
+    (dma_source(0), "DMA 0"),
+    (dma_source(1), "DMA 1"),
+    (dma_source(2), "DMA 2"),
+    (dma_source(3), "DMA 3"),
+];
 pub(super) const REGISTERS: [&str; 16] = [
     "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
     "r15",
@@ -73,7 +80,7 @@ fn selector(session: &GbaSession, rule: &mut Rule) -> Result<Selector, DebugErro
         } if !addresses.is_empty()
             && *lanes <= 15
             && matches!(
-                (kind, phase),
+                (*kind, *phase),
                 (AccessKind::Execute, AccessPhase::Pre)
                     | (AccessKind::Read | AccessKind::Write, AccessPhase::Post)
             ) =>
@@ -285,13 +292,7 @@ impl Probe for GbaSession {
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
-        &[
-            (GBA_ARM, NAME),
-            (dma_source(0), "DMA 0"),
-            (dma_source(1), "DMA 1"),
-            (dma_source(2), "DMA 2"),
-            (dma_source(3), "DMA 3"),
-        ]
+        SOURCES
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {

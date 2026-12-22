@@ -837,7 +837,8 @@ pub(super) fn format_entry(entry: &TraceEntry, symbols: &Symbols) -> Option<Stri
         | TraceRegisters::W65c816 { .. }
         | TraceRegisters::Huc6280 { .. }
         | TraceRegisters::Spc700 { .. }
-        | TraceRegisters::V810 { .. } => None,
+        | TraceRegisters::V810 { .. }
+        | TraceRegisters::GbaArm { .. } => None,
     });
     let record = TraceRecord {
         seq: entry.seq,

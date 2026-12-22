@@ -306,21 +306,7 @@ impl<'a> Parser<'a> {
                 }
             }
         } else if self.selector == Selector::Gba {
-            match token {
-                "sp" => Op::GbaRegister(13),
-                "lr" => Op::GbaRegister(14),
-                "pc" => Op::GbaRegister(15),
-                "cpsr" => Op::GbaRegister(16),
-                "tick" => Op::Field(Field::Tick),
-                name => {
-                    let register = name
-                        .strip_prefix('r')
-                        .and_then(|n| n.parse::<usize>().ok())
-                        .filter(|&n| n < 16)
-                        .ok_or_else(|| error(ParseError::UnknownName))?;
-                    Op::GbaRegister(register)
-                }
-            }
+            gba_operand(token).ok_or_else(|| error(ParseError::UnknownName))?
         } else if self.selector == Selector::Pcfx {
             if let Some(reg) = super::pcfx::register(token) {
                 Op::PcfxOperand(reg)
@@ -390,6 +376,23 @@ impl<'a> Parser<'a> {
         };
         self.node(start, op, 1)
     }
+}
+
+fn gba_operand(token: &str) -> Option<Op> {
+    Some(match token {
+        "sp" => Op::GbaRegister(13),
+        "lr" => Op::GbaRegister(14),
+        "pc" => Op::GbaRegister(15),
+        "cpsr" => Op::GbaRegister(16),
+        "tick" => Op::Field(Field::Tick),
+        name => {
+            let register = name.strip_prefix('r')?.parse::<usize>().ok()?;
+            if register >= 16 {
+                return None;
+            }
+            Op::GbaRegister(register)
+        }
+    })
 }
 
 fn binary(token: &str) -> Option<(u8, Binary)> {
