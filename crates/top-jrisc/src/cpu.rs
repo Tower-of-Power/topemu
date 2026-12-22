@@ -49,6 +49,19 @@ pub struct Tick {
     pub interrupt: Option<u8>,
 }
 
+/// Extra observations for an attached debugger. Pipeline state remains in
+/// the ordinary continuations.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DebugTick {
+    pub start: Option<(u32, u16)>,
+    pub immediate_retirement: bool,
+    pub branch_with_slot: bool,
+    pub operand: Option<(u32, u32, Kind, Width)>,
+    pub transfer_pc: Option<u32>,
+    pub handler: Option<u32>,
+    pub matrix_read: Option<(u32, u32, u32)>,
+}
+
 pub struct Cpu {
     st: State,
     irq_cleared: u8,
@@ -411,7 +424,7 @@ impl Cpu {
         clippy::cast_sign_loss,
         reason = "multiplying signed low halfwords accumulates a wrapped word"
     )]
-    fn advance_matrix(&mut self) {
+    fn advance_matrix<const DEBUG: bool>(&mut self, debug: Option<&mut DebugTick>) {
         let Some(mut matrix) = self.st.matrix else {
             return;
         };
@@ -425,6 +438,9 @@ impl Cpu {
         } else {
             let address = self.variant().sram_base() + self.st.mtxa;
             let row = self.read_local(address).unwrap_or(0);
+            if DEBUG && let Some(debug) = debug {
+                debug.matrix_read = Some((matrix.result.pc, address, row));
+            }
             let product =
                 i32::from(row as i16) * i32::from(matrix.coefficients[usize::from(matrix.index)]);
             matrix.result.value = matrix.result.value.wrapping_add(product as u32);
@@ -484,7 +500,14 @@ impl Cpu {
         }
     }
 
-    fn issue(&mut self, inst: Decoded, bank: u8, word: u16, tick: &mut Tick) {
+    fn issue<const DEBUG: bool>(
+        &mut self,
+        inst: Decoded,
+        bank: u8,
+        word: u16,
+        tick: &mut Tick,
+        debug: Option<&mut DebugTick>,
+    ) {
         let pc = self.pc();
         let s = self.register(
             (if inst.op == Op::Movefa {
@@ -503,9 +526,20 @@ impl Cpu {
             flag_mask: 0,
             flags: 0,
         };
-        let memory = self.memory_for(inst, s, d, result, self.st.redirect.is_some());
+        let operand = self.memory_for(inst, s, d, result, self.st.redirect.is_some());
+        let memory = operand.map(|(memory, _)| memory);
         if memory.is_some_and(|access| !self.can_enqueue(access)) {
             return;
+        }
+        if DEBUG && let Some(debug) = debug {
+            debug.start = Some((pc, word));
+            debug.operand = operand.map(|(m, logical)| (logical, m.address, m.kind, m.width));
+            debug.immediate_retirement = matches!(
+                inst.op,
+                Op::Jump | Op::Jr | Op::Nop | Op::Reserved | Op::Imacn
+            );
+            debug.branch_with_slot =
+                self.st.redirect.is_none() && matches!(inst.op, Op::Jump | Op::Jr);
         }
         self.pop_word();
         self.st.old_bank = None;
@@ -654,10 +688,78 @@ impl Cpu {
         true
     }
 
+    /// Instruction owning the current external operand, if it is guest code.
+    #[must_use]
+    pub fn debug_bus_pc(&self, sequence: u32) -> Option<u32> {
+        self.st
+            .gateway
+            .filter(|g| g.request.seq == sequence)
+            .and_then(|g| g.operand)
+            .filter(|m| !m.irq_stack)
+            .map(|m| m.pc)
+    }
+
+    /// True while the interrupt continuation still owns its stack transfer.
+    #[must_use]
+    pub fn debug_irq_pending(&self) -> bool {
+        self.irq_stack_pending()
+    }
+
+    /// The word as seen by instruction fetch in this core's current END mode.
+    #[must_use]
+    pub fn debug_fetch_address(&self, pc: u32) -> u32 {
+        if self.st.endian & 4 == 0 { pc ^ 2 } else { pc }
+    }
+
+    /// Buffered instruction-stream word for this address, in fetch order.
+    #[must_use]
+    pub fn debug_prefetch_word(&self, pc: u32) -> Option<u16> {
+        let offset = pc.wrapping_sub(self.pc()) & ADDRESS;
+        if offset & 1 == 0 && offset / 2 < u32::from(self.st.words_ready) {
+            self.st.words.get((offset / 2) as usize).copied()
+        } else {
+            None
+        }
+    }
+
+    /// The remaining divider iterations while the divider owns a result.
+    #[must_use]
+    pub fn debug_divide_remaining(&self) -> Option<u8> {
+        self.st.divider.map(|divide| divide.left)
+    }
+
+    /// Pending physical register destinations, one bit per register in each bank.
+    #[must_use]
+    pub fn debug_scoreboard(&self) -> [u32; 2] {
+        core::array::from_fn(|bank| {
+            (0_u8..32).fold(0, |mask, reg| {
+                mask | (u32::from(
+                    self.pending_register(if bank == 0 { reg } else { reg | 32 }, None),
+                ) << reg)
+            })
+        })
+    }
+
     /// Advance exactly one system clock. `host_local_busy` reserves this
     /// core's local port on behalf of a host access already applied by the
     /// board. The bus can acknowledge one external transaction per call.
     pub fn tick(&mut self, bus: &mut impl Bus, host_local_busy: bool) -> Tick {
+        self.tick_inner::<false>(bus, host_local_busy, None)
+    }
+
+    /// Advance with instruction start and retirement observations.
+    pub fn tick_debug(&mut self, bus: &mut impl Bus, host_local_busy: bool) -> (Tick, DebugTick) {
+        let mut debug = DebugTick::default();
+        let tick = self.tick_inner::<true>(bus, host_local_busy, Some(&mut debug));
+        (tick, debug)
+    }
+
+    fn tick_inner<const DEBUG: bool>(
+        &mut self,
+        bus: &mut impl Bus,
+        host_local_busy: bool,
+        mut debug: Option<&mut DebugTick>,
+    ) -> Tick {
         let mut tick = Tick {
             now: self.now(),
             issue: None,
@@ -666,10 +768,15 @@ impl Cpu {
             interrupt: None,
         };
         self.advance_divider();
-        let local_busy = self.advance_memory(bus, host_local_busy, &mut tick);
+        let local_busy = self.advance_memory::<DEBUG>(
+            bus,
+            host_local_busy,
+            &mut tick,
+            if DEBUG { debug.as_deref_mut() } else { None },
+        );
         let matrix_busy = self.st.matrix.is_some();
         if matrix_busy && !local_busy {
-            self.advance_matrix();
+            self.advance_matrix::<DEBUG>(if DEBUG { debug.as_deref_mut() } else { None });
         }
         let retiring = self.ready_result();
         let bank = self.active_bank();
@@ -698,7 +805,13 @@ impl Cpu {
                 && !write_collision
                 && !late_operand
             {
-                self.issue(inst, bank, word, &mut tick);
+                self.issue::<DEBUG>(
+                    inst,
+                    bank,
+                    word,
+                    &mut tick,
+                    if DEBUG { debug } else { None },
+                );
             }
         }
         if !local_busy && !matrix_busy && !self.irq_stack_pending() && tick.transfer.is_none() {

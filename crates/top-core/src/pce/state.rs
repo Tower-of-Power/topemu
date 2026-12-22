@@ -29,7 +29,10 @@ use super::{
         self, Input, PadState, PceButtons,
         memory_base::{self, MemoryBaseState},
     },
-    mapper::{self, CardState},
+    mapper::{
+        self, CardState,
+        arcade::{self, PceArcadeView},
+    },
     profile::PceProfile,
     sound::{self, SoundState},
     video::{self, Clock, Raster, Saved, SavedSecondary, VceImage, VdcImage, Video},
@@ -42,6 +45,7 @@ const VERSION: u16 = 1;
 const EPOCH: u32 = 1;
 const CD_EPOCH: u32 = 2;
 const CD_POLICY: &[u8] = b"PCE CD data and audio v2";
+const ARCADE_POLICY: &[u8] = b"PCE Arcade Card ports v1";
 const SINGLE_POLICY: &[u8] = b"PCE single VDC/VCE v1; master lattice; tie order 1; VCE tap 1";
 const SGX_POLICY: &[u8] = b"PCE SuperGrafx v1; master lattice; VDC0 then VDC1; VPC then VCE";
 const LIVE_VIDEO_VERSION: u16 = 2;
@@ -118,6 +122,10 @@ impl Parameters {
         self.cd.and_then(CdBoard::super_provider).is_some()
     }
 
+    fn has_arcade(&self) -> bool {
+        self.cd.is_some_and(CdBoard::has_arcade_card)
+    }
+
     fn parts(&self) -> [u8; 9] {
         let mut parts = self.profile.identity();
         if self.accessories.memory_base {
@@ -151,6 +159,9 @@ impl Parameters {
                 digest.update(disc.hash);
                 digest.update(disc.len.to_be_bytes());
             }
+        }
+        if self.has_arcade() {
+            digest.update(ARCADE_POLICY);
         }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
@@ -207,7 +218,11 @@ impl Parameters {
                     name: "CD behaviour",
                     bytes: CD_POLICY,
                 },
-            ][..6 + usize::from(self.cd.is_some())],
+                IdentityField {
+                    name: "Arcade Card behaviour",
+                    bytes: ARCADE_POLICY,
+                },
+            ][..6 + usize::from(self.cd.is_some()) + usize::from(self.has_arcade())],
             manifest: &self.media,
         })
     }
@@ -382,6 +397,8 @@ struct CoreScalars {
     super_ram: SuperState,
     #[id(13)]
     memory_base: Option<MemoryBaseState>,
+    #[id(14)]
+    arcade: PceArcadeView,
 }
 
 #[derive(Clone, Copy)]
@@ -416,6 +433,7 @@ struct Layout {
     expansion: ExpansionLayout,
     memory_base: bool,
     card_version: u16,
+    arcade: bool,
 }
 
 impl Layout {
@@ -423,6 +441,7 @@ impl Layout {
         expansion: ExpansionLayout::Absent,
         memory_base: false,
         card_version: mapper::VERSION,
+        arcade: false,
     };
 }
 
@@ -436,6 +455,7 @@ impl Parameters {
             ),
             memory_base: self.accessories.memory_base,
             card_version: mapper::version(self.profile.mapper),
+            arcade: self.has_arcade(),
         }
     }
 }
@@ -456,6 +476,9 @@ macro_rules! instances {
         let layout = $layout;
         if layout.expansion.has_cd() {
             $visit!(adpcm, AdpcmView, adpcm::PATH, adpcm::CHUNK, VERSION);
+        }
+        if layout.arcade {
+            $visit!(arcade, PceArcadeView, arcade::PATH, arcade::CHUNK, VERSION);
         }
         if layout.expansion.has_bram() {
             $visit!(optional bram, BramState, BRAM_PATH, BRAM_CHUNK, VERSION);
@@ -513,6 +536,9 @@ impl Machine {
             super_ram: cd
                 .and_then(|cd| cd.super_ram.as_ref())
                 .map_or_else(SuperState::default, |ram| ram.state),
+            arcade: cd
+                .and_then(|cd| cd.arcade.as_ref())
+                .map_or_else(PceArcadeView::default, |card| card.state),
             psg: self.devices.sound.save_psg(),
         };
         PceScalars {
@@ -554,6 +580,7 @@ impl Stateful for Machine {
                 core.bram.expect("validated CD BRAM state"),
                 core.adpcm,
                 core.super_ram,
+                core.arcade,
             ),
             Expansion::Tennokoe2(backup) => {
                 backup.gate = core.bram.expect("validated backup state");
@@ -585,6 +612,7 @@ impl Stateful for Machine {
             || s.secondary.is_some() != config.profile.dual_video()
             || core.cd.is_some() != config.cd.is_some()
             || !core.super_ram.valid(config.cd)
+            || !core.arcade.valid(config.has_arcade())
             || core.bram.is_some() != config.layout().expansion.has_bram()
             || core.memory_base.is_some() != config.accessories.memory_base
             || core
@@ -869,6 +897,7 @@ impl Stateful for Machine {
                 ),
                 memory_base: s.core.memory_base.is_some(),
                 card_version: mapper::VERSION,
+                arcade: s.core.arcade.present(),
             }
         );
         append_video!(hash, s.single.is_some(), s.secondary.is_some());
