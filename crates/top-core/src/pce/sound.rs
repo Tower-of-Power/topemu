@@ -44,7 +44,7 @@ pub(super) enum Sound {
 }
 
 impl Sound {
-    pub const fn save(&self) -> MixState {
+    pub fn save(&self) -> MixState {
         match self {
             Self::Silent(state) => *state,
             Self::Cd(_) => MixState::default(),
