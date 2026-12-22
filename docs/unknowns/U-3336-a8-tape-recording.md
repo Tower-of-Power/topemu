@@ -37,5 +37,5 @@ are [U-3338](U-3338-a8-tape-record-boundaries.md) and
 
 ## Current implementation choice
 
-Playback is implemented. Quirks 46–52 specify the pending recording and
-audio behavior for #1836.
+Playback, recording and the recorder's audio output are implemented as in
+quirks 36–52. Fitting them into the machine is the rest of #1836.

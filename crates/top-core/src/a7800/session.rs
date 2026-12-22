@@ -31,8 +31,8 @@ impl System<A7800> {
         // Write the hand-off routine into RIOT RAM and execute it there, so
         // losing the BIOS overlay leaves the rest of the instruction stream.
         let mut offset = 0;
-        for (target, code) in (0x80..).zip([0xa9, 0xfd, 0x85, 8, 0x6c, 0xfc, 0xff]) {
-            bios[offset..offset + 4].copy_from_slice(&[0xa9, code, 0x85, target]);
+        for (address, code) in (0x80_u8..).zip([0xa9, 0xfd, 0x85, 8, 0x6c, 0xfc, 0xff]) {
+            bios[offset..offset + 4].copy_from_slice(&[0xa9, code, 0x85, address]);
             offset += 4;
         }
         bios[offset..offset + 3].copy_from_slice(&[0x4c, 0x80, 0]);

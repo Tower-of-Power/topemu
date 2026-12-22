@@ -37,7 +37,8 @@ board tie orders and peripheral ownership. [ADR-0020], [NES], [PCE],
 | `top-audio`, `top-session`, `top-runtime` | Put the integer audio projector in `top-audio`. `A7800Session` owns the host-facing buffers, compatibility checks, options, journals and durable writer. Runtime dispatch and pacing consume the resolved profile and the actual cut. |
 
 Family crates follow the dependencies of [top-a2600], [top-neogeo] and
-[top-ngp]. Register the new crate in `CHIP_CRATES`. Keep chip and mapper
+[top-ngp]. For the existing chip-layer registration, declare `layer = "chip"`
+under `[package.metadata.top-arch]` in the crate manifest. Keep chip and mapper
 logic integer-only and free of serde and host I/O.
 
 ## Timebase

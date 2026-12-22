@@ -57,7 +57,7 @@ use core::fmt::Write;
 use sha2::{Digest, Sha256};
 use top_state::StateError;
 
-use super::SmsBoard;
+use super::board::SmsBoard;
 
 // BIOS hash catalogue (system §3.1; see the module header). Recognition is informational.
 const REVISIONS: [(&str, &str); 15] = [
@@ -187,7 +187,8 @@ impl SmsBios {
         text
     }
 
-    pub(super) fn read(&self, address: u16, pages: [u8; 3]) -> Option<u8> {
+    #[must_use]
+    pub fn read(&self, address: u16, pages: [u8; 3]) -> Option<u8> {
         let address = usize::from(address);
         let offset = if address < 0x400 || self.bytes.len() <= 0x4000 {
             address
