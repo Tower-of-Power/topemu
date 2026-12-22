@@ -99,7 +99,9 @@ Exit code 0 = pass, 1 = violations found.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
+from array import array
 from bisect import bisect_left
 import json
 import re
@@ -530,91 +532,36 @@ def crate_dirs(root: Path) -> dict[str, Path]:
     return result
 
 
+# Comments and literals, in the order Rust's lexer would meet them. A quote
+# followed by anything but a closed character literal is a lifetime.
+NONCODE_RE = re.compile(
+    r"""(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))"""
+    r"""|r(?P<hashes>#*)".*?(?:"(?P=hashes)|\Z)"""
+    r"""|"(?:\\.|[^"\\])*(?:"|\Z)"""
+    r"""|'(?:\\(?:u\{[^}']*\}|x[0-9A-Fa-f]{2}|.)|[^\\'\n])'""",
+    re.S,
+)
+NOT_NEWLINE_RE = re.compile(r"[^\n]")
+
+
+def blank(text: str) -> str:
+    """Spaces of the same length, keeping line breaks."""
+    return NOT_NEWLINE_RE.sub(" ", text)
+
+
+@functools.lru_cache(maxsize=8)
 def strip_noncode(text: str, *, keep_literal_tokens: bool = False) -> str:
-    """Blank comments and literal contents, optionally masking literals as `0`."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    state = "code"  # code | line | block | string | raw | char
-    raw_hashes = 0
-    literal = "0" if keep_literal_tokens else " "
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if state == "code":
-            if ch == "/" and nxt == "/":
-                state = "line"
-                out.append("  ")
-                i += 2
-            elif ch == "/" and nxt == "*":
-                state = "block"
-                out.append("  ")
-                i += 2
-            elif ch == "r" and nxt in ('"', "#"):
-                # Raw string: r"..." or r#"..."#
-                j = i + 1
-                hashes = 0
-                while j < n and text[j] == "#":
-                    hashes += 1
-                    j += 1
-                if j < n and text[j] == '"':
-                    state = "raw"
-                    raw_hashes = hashes
-                    out.append(literal + " " * (j - i))
-                    i = j + 1
-                else:
-                    out.append(ch)
-                    i += 1
-            elif ch == '"':
-                state = "string"
-                out.append(literal)
-                i += 1
-            elif ch == "'" and nxt and (nxt.isalpha() or nxt == "_"):
-                # Lifetime ('a) or char literal ('x'): only treat a quote
-                # followed by one char and a closing quote as a literal.
-                if i + 2 < n and text[i + 2] == "'":
-                    state = "code"
-                    out.append(literal + "  ")
-                    i += 3
-                else:
-                    out.append(ch)
-                    i += 1
-            else:
-                out.append(ch)
-                i += 1
-        elif state == "line":
-            out.append("\n" if ch == "\n" else " ")
-            if ch == "\n":
-                state = "code"
-            i += 1
-        elif state == "block":
-            if ch == "*" and nxt == "/":
-                out.append("  ")
-                i += 2
-                state = "code"
-            else:
-                out.append("\n" if ch == "\n" else " ")
-                i += 1
-        elif state == "string":
-            if ch == "\\" and nxt:
-                out.append("  ")
-                i += 2
-            elif ch == '"':
-                out.append(" ")
-                i += 1
-                state = "code"
-            else:
-                out.append("\n" if ch == "\n" else " ")
-                i += 1
-        elif state == "raw":
-            closer = '"' + "#" * raw_hashes
-            if text.startswith(closer, i):
-                out.append(" " * len(closer))
-                i += len(closer)
-                state = "code"
-            else:
-                out.append("\n" if ch == "\n" else " ")
-                i += 1
-    return "".join(out)
+    """Blank comments and literal contents, optionally masking literals as `0`.
+
+    Every offset and line number of `text` is preserved.
+    """
+    def replace(match: re.Match) -> str:
+        blanked = blank(match[0])
+        if keep_literal_tokens and match["comment"] is None:
+            return "0" + blanked[1:]
+        return blanked
+
+    return NONCODE_RE.sub(replace, text)
 
 
 def rs_files(crate_dir: Path) -> list[Path]:
@@ -1131,7 +1078,7 @@ def check_core_source_rules(root: Path, errors: list[str]) -> None:
             continue
         for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
-            lines = strip_noncode(production_source(path.read_text(encoding="utf-8"))).splitlines()
+            lines = production_code(path).splitlines()
             for lineno, line in enumerate(lines, start=1):
                 if FLOAT_RE.search(line):
                     errors.append(
@@ -1221,13 +1168,12 @@ def check_hook_guards(root: Path, errors: list[str]) -> None:
             continue
         for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
+            if not HOOK_CALL_RE.search(production_code(path)):
+                continue
             code = strip_noncode(production_source(path.read_text(encoding="utf-8")),
                                  keep_literal_tokens=True)
-            if not HOOK_CALL_RE.search(code):
-                continue
             rust = RustText(code)
             words = rust.words
-            tokens = rust.tokens
 
             # Innermost enclosing `{ ... }` closing token index for each token.
             enclosing_end: list[int | None] = [None] * len(words)
@@ -1246,7 +1192,7 @@ def check_hook_guards(root: Path, errors: list[str]) -> None:
                 match_braces.add(brace)
                 for pattern, guard, _arrow, _stop in rust.arms(brace, end):
                     if pattern < guard:
-                        pattern_spans.append((tokens[pattern].start(), tokens[guard].start()))
+                        pattern_spans.append((rust.offsets[pattern], rust.offsets[guard]))
             for i, word in enumerate(words):
                 if word == "matches" and words[i + 1:i + 2] == ["!"] and i + 2 in rust.ends:
                     end = rust.ends[i + 2]
@@ -1254,7 +1200,7 @@ def check_hook_guards(root: Path, errors: list[str]) -> None:
                     if comma < end:
                         pat_end = rust.find(comma + 1, end, {"if"})
                         if comma + 1 < pat_end:
-                            pattern_spans.append((tokens[comma + 1].start(), tokens[pat_end].start()))
+                            pattern_spans.append((rust.offsets[comma + 1], rust.offsets[pat_end]))
 
             # Guarded character spans from positive `if` guards and exact early returns.
             guarded_spans: list[tuple[int, int]] = []
@@ -1285,9 +1231,9 @@ def check_hook_guards(root: Path, errors: list[str]) -> None:
                     outer_end = enclosing_end[i]
                     if (at_stmt_start and outer_end is not None
                             and _body_unconditionally_returns(rust, brace, body_end)):
-                        guarded_spans.append((tokens[body_end].end(), tokens[outer_end].start()))
+                        guarded_spans.append((rust.limits[body_end], rust.offsets[outer_end]))
                 elif _requires_positive_hook_guard(rust, i + 1, brace):
-                    guarded_spans.append((tokens[brace].start(), tokens[body_end].end()))
+                    guarded_spans.append((rust.offsets[brace], rust.limits[body_end]))
 
             reported_lines: set[int] = set()
             for match in HOOK_CALL_RE.finditer(code):
@@ -1329,9 +1275,16 @@ class RustText:
 
     def __init__(self, source: str):
         self.source = source
-        self.tokens = list(RUST_TOKEN.finditer(source))
-        self.words = [token[0] for token in self.tokens]
-        self.offsets = [token.start() for token in self.tokens]
+        # Plain columns: a match object per token costs gigabytes over the tree.
+        self.words = []
+        self.offsets = array("L")
+        self.limits = array("L")
+        interned = {}
+        for token in RUST_TOKEN.finditer(source):
+            word = token[0]
+            self.words.append(interned.setdefault(word, word))
+            self.offsets.append(token.start())
+            self.limits.append(token.end())
         self.ends = {}
         self.starts = {}
         stack = []
@@ -1346,7 +1299,7 @@ class RustText:
     def text(self, start, end):
         if start >= end:
             return ""
-        return self.source[self.tokens[start].start():self.tokens[end - 1].end()]
+        return self.source[self.offsets[start]:self.limits[end - 1]]
 
     def top(self, start, end):
         while start < end:
@@ -1401,8 +1354,14 @@ INNER_CFG_TEST_RE = re.compile(
 PATH_ATTR_RE = re.compile(r'^#\[\s*path\s*=\s*"([^"]+)"\s*\]$')
 
 
+INNER_ATTR_RE = re.compile(r"\s*#\s*!\s*\[")
+MOD_ITEM_RE = re.compile(r"\bmod\s+[A-Za-z_]")
+
+
 def starts_with_cfg_test(code: str) -> bool:
     """True when the file's leading inner attributes include #![cfg(test)]."""
+    if not INNER_ATTR_RE.match(code):
+        return False
     rust = RustText(code)
     i = 0
     while rust.words[i:i + 3] == ["#", "!", "["] and i + 2 in rust.ends:
@@ -1426,7 +1385,6 @@ def _mod_declarations(
     """Return (resolved_child_path, is_cfg_test) for out-of-line `mod` items."""
     out: list[tuple[Path, bool]] = []
     words = rust.words
-    tokens = rust.tokens
     if base_override is not None:
         base_dir = base_override
     elif file_path.name in {"lib.rs", "main.rs", "mod.rs"}:
@@ -1440,7 +1398,7 @@ def _mod_declarations(
         word = words[i]
         if word == "#" and words[i + 1:i + 2] == ["["] and i + 1 in rust.ends:
             attr_end = rust.ends[i + 1]
-            attrs.append(raw[tokens[i].start():tokens[attr_end].end()])
+            attrs.append(raw[rust.offsets[i]:rust.limits[attr_end]])
             i = attr_end + 1
             continue
         if word == "#" and words[i + 1:i + 3] == ["!", "["] and i + 2 in rust.ends:
@@ -1517,21 +1475,9 @@ def test_module_files(crate_dir: Path) -> set[Path]:
         return set()
     all_files = {p.resolve() for p in rs_files(crate_dir)}
     inner_test: set[Path] = set()
-    cache: dict[Path, tuple[str, str, RustText]] = {}
-
-    def parsed(path: Path) -> tuple[str, str, RustText]:
-        entry = cache.get(path)
-        if entry is None:
-            raw = path.read_text(encoding="utf-8")
-            code = strip_noncode(raw)
-            rust = RustText(code)
-            entry = (raw, code, rust)
-            cache[path] = entry
-        return entry
-
     for path in all_files:
-        _, code, _ = parsed(path)
-        if starts_with_cfg_test(code):
+        raw = path.read_text(encoding="utf-8")
+        if "cfg" in raw and starts_with_cfg_test(strip_noncode(raw)):
             inner_test.add(path)
 
     roots: list[Path] = []
@@ -1562,7 +1508,11 @@ def test_module_files(crate_dir: Path) -> set[Path]:
             if current in shipped:
                 continue
             shipped.add(current)
-        raw, _, rust = parsed(current)
+        raw = current.read_text(encoding="utf-8")
+        code = strip_noncode(raw)
+        if not MOD_ITEM_RE.search(code):
+            continue
+        rust = RustText(code)
         for child, child_is_test in _mod_declarations(
             current, raw, rust, 0, len(rust.words), is_test, ()
         ):
@@ -1575,36 +1525,65 @@ def test_module_files(crate_dir: Path) -> set[Path]:
 
 
 def production_rs_files(crate_dir: Path) -> list[Path]:
-    test_only = test_module_files(crate_dir)
-    return [p for p in rs_files(crate_dir) if p.resolve() not in test_only]
+    """Shipped files of a crate, computed once per crate while main() runs."""
+    files = _PRODUCTION_FILES.get(crate_dir) if _PRODUCTION_FILES is not None else None
+    if files is None:
+        test_only = test_module_files(crate_dir)
+        files = [p for p in rs_files(crate_dir) if p.resolve() not in test_only]
+        if _PRODUCTION_FILES is not None:
+            _PRODUCTION_FILES[crate_dir] = files
+    return files
 
 
-def production_source(source):
-    """Blank direct #[cfg(test)]/#[test] items, preserving locations."""
-    code = strip_noncode(source)
+# Set only by main(), which reads a tree that does not change under it.
+_PRODUCTION_FILES: dict[Path, list[Path]] | None = None
+_PRODUCTION_CODE: dict[Path, str] | None = None
+
+
+def test_item_spans(code: str) -> list[tuple[int, int]]:
+    """Offsets of the direct #[cfg(test)]/#[test] items in stripped source."""
+    if starts_with_cfg_test(code):
+        return [(0, len(code))]
+    attrs = list(re.finditer(TEST_ATTR_RE, code))
+    if not attrs:
+        return []
     rust = RustText(code)
     spans = []
-    if starts_with_cfg_test(code):
-        return "".join("\n" if ch == "\n" else " " for ch in source)
-    for attr in re.finditer(TEST_ATTR_RE, code):
-        start = next((i for i, tok in enumerate(rust.tokens)
-                      if tok.start() >= attr.end()), len(rust.words))
+    for attr in attrs:
+        start = bisect_left(rust.offsets, attr.end())
         while rust.words[start:start + 2] == ["#", "["]:
             start = rust.ends[start + 1] + 1
         # A #[cfg(test)] enum variant (`Legacy,`) is not an item with a
         # body: blank only the variant, not the enclosing block beyond it.
         if (start + 1 < len(rust.words) and rust.words[start + 1] == ","
                 and re.fullmatch(r"[A-Za-z_]\w*", rust.words[start])):
-            spans.append((attr.start(), rust.tokens[start + 1].end()))
+            spans.append((attr.start(), rust.limits[start + 1]))
             continue
         stop = rust.find(start, len(rust.words), {"{", ";"})
         if stop < len(rust.words):
-            end = rust.tokens[rust.ends.get(stop, stop)].end()
-            spans.append((attr.start(), end))
-    chars = list(source)
-    for start, end in spans:
-        chars[start:end] = ["\n" if ch == "\n" else " " for ch in source[start:end]]
-    return "".join(chars)
+            spans.append((attr.start(), rust.limits[rust.ends.get(stop, stop)]))
+    return spans
+
+
+@functools.lru_cache(maxsize=8)
+def production_source(source: str) -> str:
+    """Blank direct #[cfg(test)]/#[test] items, preserving locations."""
+    done = 0
+    for start, end in test_item_spans(strip_noncode(source)):
+        if end > done:
+            source = source[:start] + blank(source[start:end]) + source[end:]
+            done = end
+    return source
+
+
+def production_code(path: Path) -> str:
+    """Shipped code of a file, without comments or literals; cached like the file list."""
+    code = _PRODUCTION_CODE.get(path) if _PRODUCTION_CODE is not None else None
+    if code is None:
+        code = strip_noncode(production_source(path.read_text(encoding="utf-8")))
+        if _PRODUCTION_CODE is not None:
+            _PRODUCTION_CODE[path] = code
+    return code
 
 
 # Names in a definition/use are read with paths intact. Import trees and
@@ -1684,7 +1663,7 @@ class RustFile:
                 if words[opener - 1] != "#":
                     break
                 i = opener - 2
-            start = self.rust.tokens[i].end() if i >= 0 else 0
+            start = self.rust.limits[i] if i >= 0 else 0
             derives = {trait for group in re.findall(r"derive\s*\(([^)]*)\)", self.code[start:pos])
                        for trait in re.findall(r"\b\w+\b", group)}
             markers = list(MARK.finditer(self.source, start, pos))
@@ -1737,9 +1716,9 @@ def island_escapes(code):
         for imported, _ in import_paths(rust, i + 1, end):
             if (imported[-1:] == ("cell",)
                     or imported[-2:] in (("cell", "Cell"), ("cell", "*"))):
-                escapes.append((rust.tokens[i].start(), "interior mutability"))
+                escapes.append((rust.offsets[i], "interior mutability"))
             if imported[-1:] == ("atomic",):
-                escapes.append((rust.tokens[i].start(), "atomic state"))
+                escapes.append((rust.offsets[i], "atomic state"))
     return escapes
 
 
@@ -1760,7 +1739,7 @@ def check_island_ownership(root: Path, errors: list[str], target_dir: Path | Non
             sources.extend(sorted(cargo_out.glob(pattern)))
     for path in sources:
         rel = path.relative_to(root) if path.is_relative_to(root) else path
-        code = strip_noncode(production_source(path.read_text(encoding="utf-8")))
+        code = production_code(path)
         lib = root / "crates/top-vdp/src/lib.rs"
         if (rel.as_posix() == VDP_SPAN_COVERAGE
                 and lib.is_file()
@@ -1793,7 +1772,7 @@ def type_parts(text, separator=","):
 
 def field_types(file, decl):
     rust = file.rust
-    start = next(i for i, token in enumerate(rust.tokens) if token.start() == decl.end() - 1)
+    start = bisect_left(rust.offsets, decl.end() - 1)
     brace = rust.words[start]
     if brace == ";":
         return
@@ -1814,8 +1793,8 @@ def fields_of(body, named):
         yield re.sub(r"^\w+\s*:\s*", "", field) if named else field
 
 
-def check_scalar_defaults(root, errors):
-    files = rust_files(root, CORE_LAYER)
+def check_scalar_defaults(root, errors, files=None):
+    files = files if files is not None else rust_files(root, CORE_LAYER)
     index = {}
     for file in files:
         for name in file.types:
@@ -1896,7 +1875,7 @@ def check_scalar_defaults(root, errors):
             brace = file.code.find("{", impl.end())
             if brace != -1:
                 rust = file.rust
-                start = next(i for i, token in enumerate(rust.tokens) if token.start() == brace)
+                start = bisect_left(rust.offsets, brace)
                 end = rust.ends[start]
                 for i in rust.top(start + 1, end):
                     if rust.words[i:i + 3] == ["type", "Scalars", "="]:
@@ -1910,13 +1889,13 @@ def check_scalar_defaults(root, errors):
             for j in range(brace + 1, rust.ends.get(brace, brace)):
                 if (rust.words[j] == ".." and rust.words[j - 1] in {"{", ","}
                         and rust.words[j + 1] not in {"}", ",", "=>", "="}):
-                    file.report(errors, root, rust.tokens[j].start(),
+                    file.report(errors, root, rust.offsets[j],
                                 "struct update base in power_on (C6)")
 
 
 def variants_in(file, decl):
     start = decl.end()
-    brace = next(i for i, token in enumerate(file.rust.tokens) if token.start() == start - 1)
+    brace = bisect_left(file.rust.offsets, start - 1)
     return {m[1] for field in type_parts(file.rust.text(brace + 1, file.rust.ends[brace]))
             if (m := re.search(r"^(?:\s*#\[[^\]]*\]\s*)*(\w+)", field))}
 
@@ -1928,9 +1907,9 @@ def irrefutable_pattern(words):
                for word in words)
 
 
-def check_action_matches(root, errors):
+def check_action_matches(root, errors, files=None):
     """Enforce the textual selector rules (ADR-0007 §12.2)."""
-    files = rust_files(root, CHIP_CRATES)
+    files = files if files is not None else rust_files(root, CHIP_CRATES)
     for package in sorted(CHIP_CRATES):
         chip = [file for file in files if file.package == package]
         enums = {name: (file, decl, derives, mark)
@@ -1959,7 +1938,7 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         if path_parts(ty)[-1] in selectors}
 
     def report(i, message):
-        file.report(errors, root, rust.tokens[i].start(), f"{message} (D2)")
+        file.report(errors, root, rust.offsets[i], f"{message} (D2)")
 
     def named(text, self_type=None):
         for ty, variant in re.findall(r"\b(\w+)\s*::\s*(\w+)", text):
@@ -2127,7 +2106,9 @@ def check_inspect_mux(root: Path, errors: list[str]) -> None:
             continue
         for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
-            lines = strip_noncode(production_source(path.read_text(encoding="utf-8"))).splitlines()
+            if "Inspect" not in path.read_text(encoding="utf-8"):
+                continue
+            lines = production_code(path).splitlines()
             for lineno, line in enumerate(lines, start=1):
                 for match in INSPECT_RE.finditer(line):
                     observer = match.group(1).split("::")[-1]
@@ -2217,6 +2198,16 @@ def main() -> int:
     args = parser.parse_args()
     root = args.root.resolve()
 
+    # The tree is read once: it does not change while the checks run.
+    global _PRODUCTION_FILES, _PRODUCTION_CODE
+    _PRODUCTION_FILES, _PRODUCTION_CODE = {}, {}
+    try:
+        return run_checks(root, args.target_dir)
+    finally:
+        _PRODUCTION_FILES = _PRODUCTION_CODE = None
+
+
+def run_checks(root: Path, target_dir: Path | None) -> int:
     errors: list[str] = []
     graph = check_crates(root, errors)
     if (root / "Cargo.toml").is_file():
@@ -2226,10 +2217,11 @@ def main() -> int:
     check_features(root, errors)
     check_locks(root, errors)
     check_core_source_rules(root, errors)
-    check_island_ownership(root, errors, args.target_dir)
+    check_island_ownership(root, errors, target_dir)
     check_hook_guards(root, errors)
-    check_scalar_defaults(root, errors)
-    check_action_matches(root, errors)
+    files = rust_files(root, CORE_LAYER)
+    check_scalar_defaults(root, errors, files)
+    check_action_matches(root, errors, files)
     check_upc_assignments(root, errors)
     check_inspect_mux(root, errors)
     check_hacks(root, errors)
