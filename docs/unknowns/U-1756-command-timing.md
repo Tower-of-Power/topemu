@@ -20,4 +20,4 @@ Trace IRQ and busy observations against a card timer, including command macros a
 
 ## Current implementation choice
 
-None yet. The specification defines the documented behavior.
+The drawing engines return deterministic cycle estimates from the documented throughput. A sprite step advances one phase or one output sample. Scan-out presents the stored word before clearing enabled upper-plane bits. A back-buffer pixel with both validity bits clear compares against the clear Z value. The drawing engine accepts separate Hblank, Vsync, and automatic frame-sync triggers.
