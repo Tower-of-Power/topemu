@@ -25,7 +25,10 @@ use super::{
     debug::cpu_timing,
     expansion::{CdState, Expansion},
     input::{self, Input, PadState, PceButtons},
-    mapper::{self, CardState},
+    mapper::{
+        self, CardState,
+        arcade::{self, PceArcadeView},
+    },
     profile::PceProfile,
     sound::{self, SoundState},
     video::{self, Raster, Video},
@@ -38,6 +41,7 @@ const VERSION: u16 = 1;
 const EPOCH: u32 = 1;
 const CD_EPOCH: u32 = 2;
 const CD_POLICY: &[u8] = b"PCE CD data and audio v2";
+const ARCADE_POLICY: &[u8] = b"PCE Arcade Card ports v1";
 // HuC6280 action lock and XXH64 of current continuation digests in form order.
 const CPU_BEHAVIOUR: u64 = 0x426c_f053_f184_8316;
 const CPU_CONTRACT: u64 = 0xf7d3_bc49_7674_f6e7;
@@ -92,6 +96,10 @@ impl Parameters {
         self.cd.and_then(CdBoard::super_provider).is_some()
     }
 
+    fn has_arcade(&self) -> bool {
+        self.cd.is_some_and(CdBoard::has_arcade_card)
+    }
+
     fn parts(&self) -> [u8; 9] {
         let mut parts = self.profile.identity();
         if let Some(cd) = self.cd {
@@ -119,6 +127,9 @@ impl Parameters {
                 digest.update(disc.hash);
                 digest.update(disc.len.to_be_bytes());
             }
+        }
+        if self.has_arcade() {
+            digest.update(ARCADE_POLICY);
         }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
@@ -172,7 +183,11 @@ impl Parameters {
                     name: "CD behaviour",
                     bytes: CD_POLICY,
                 },
-            ][..6 + usize::from(self.cd.is_some())],
+                IdentityField {
+                    name: "Arcade Card behaviour",
+                    bytes: ARCADE_POLICY,
+                },
+            ][..6 + usize::from(self.cd.is_some()) + usize::from(self.has_arcade())],
             manifest: &self.media,
         })
     }
@@ -344,12 +359,19 @@ pub struct PceScalars {
     adpcm: AdpcmView,
     #[id(12)]
     super_ram: SuperState,
+    #[id(13)]
+    arcade: PceArcadeView,
 }
 
 macro_rules! instances {
-    ($visit:ident, $configured:expr, $super_ram:expr) => {
+    ($visit:ident, $configured:expr, $super_ram:expr, $arcade:expr) => {
         if $configured {
             $visit!(adpcm, AdpcmView, adpcm::PATH, adpcm::CHUNK, VERSION);
+        }
+        if $arcade {
+            $visit!(arcade, PceArcadeView, arcade::PATH, arcade::CHUNK, VERSION);
+        }
+        if $configured {
             $visit!(bram, BramState, BRAM_PATH, BRAM_CHUNK, VERSION);
         }
         $visit!(
@@ -384,6 +406,9 @@ impl Machine {
             super_ram: cd
                 .and_then(|cd| cd.super_ram.as_ref())
                 .map_or_else(SuperState::default, |ram| ram.state),
+            arcade: cd
+                .and_then(|cd| cd.arcade.as_ref())
+                .map_or_else(PceArcadeView::default, |card| card.state),
             card: self.devices.card.save(),
             cpu: self.cpu.snapshot(),
             input: self.devices.input.save(),
@@ -420,6 +445,7 @@ impl Stateful for Machine {
                 s.bram,
                 s.adpcm,
                 s.super_ram,
+                s.arcade,
             );
         }
         self.devices.video = Video::Blank(s.video);
@@ -433,6 +459,7 @@ impl Stateful for Machine {
             || s.input.pins > 3
             || s.cd.is_some() != config.cd.is_some()
             || !s.super_ram.valid(config.cd)
+            || !s.arcade.valid(config.has_arcade())
             || s.board.irq > 1
             || s.cd.is_none() && (s.board.irq != 0 || s.board.irq_since != 0)
         {
@@ -465,6 +492,7 @@ impl Stateful for Machine {
         const _: () = assert!(
             MemId::ordered(&[
                 adpcm::RAM,
+                arcade::RAM,
                 cd::board::BRAM,
                 mapper::RAM,
                 cd::board::WORK,
@@ -477,6 +505,9 @@ impl Stateful for Machine {
         );
         if let Expansion::Cd(cd) = &self.devices.expansion {
             f(&cd.adpcm.ram);
+            if let Some(card) = &cd.arcade {
+                f(&card.ram);
+            }
             f(&cd.bram);
         }
         if let Some(ram) = self.devices.card.ram() {
@@ -501,6 +532,9 @@ impl Stateful for Machine {
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         if let Expansion::Cd(cd) = &mut self.devices.expansion {
             f(&mut cd.adpcm.ram);
+            if let Some(card) = &mut cd.arcade {
+                f(&mut card.ram);
+            }
             f(&mut cd.bram);
         }
         if let Some(ram) = self.devices.card.ram_mut() {
@@ -537,12 +571,17 @@ impl Stateful for Machine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe_instances(w, false, false);
+        describe_instances(w, false, false, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(b"PCEP");
-        describe_instances(w, self.params.cd.is_some(), self.params.has_super_ram());
+        describe_instances(
+            w,
+            self.params.cd.is_some(),
+            self.params.has_super_ram(),
+            self.params.has_arcade(),
+        );
     }
 
     fn positional_scalar_len(&self) -> usize {
@@ -552,7 +591,12 @@ impl Stateful for Machine {
                 len += <$ty>::WIRE_LEN;
             };
         }
-        instances!(count, self.params.cd.is_some(), self.params.has_super_ram());
+        instances!(
+            count,
+            self.params.cd.is_some(),
+            self.params.has_super_ram(),
+            self.params.has_arcade()
+        );
         len
     }
 
@@ -565,7 +609,12 @@ impl Stateful for Machine {
                 s.$field.put(w);
             };
         }
-        instances!(put, self.params.cd.is_some(), self.params.has_super_ram());
+        instances!(
+            put,
+            self.params.cd.is_some(),
+            self.params.has_super_ram(),
+            self.params.has_arcade()
+        );
     }
 
     fn get_positional<R: Get>(&self, s: &mut PceScalars, r: &mut R) -> Result<(), StateError> {
@@ -582,7 +631,12 @@ impl Stateful for Machine {
                 s.$field.get(r)?;
             };
         }
-        instances!(get, self.params.cd.is_some(), self.params.has_super_ram());
+        instances!(
+            get,
+            self.params.cd.is_some(),
+            self.params.has_super_ram(),
+            self.params.has_arcade()
+        );
         Ok(())
     }
 
@@ -599,11 +653,16 @@ impl Stateful for Machine {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
-        instances!(hash, s.cd.is_some(), s.super_ram.present());
+        instances!(
+            hash,
+            s.cd.is_some(),
+            s.super_ram.present(),
+            s.arcade.present()
+        );
     }
 }
 
-fn describe_instances<W: Put>(w: &mut W, configured: bool, super_ram: bool) {
+fn describe_instances<W: Put>(w: &mut W, configured: bool, super_ram: bool, arcade_card: bool) {
     macro_rules! describe {
         ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
             w.put(&$path);
@@ -612,7 +671,7 @@ fn describe_instances<W: Put>(w: &mut W, configured: bool, super_ram: bool) {
             <$ty>::describe(w);
         };
     }
-    instances!(describe, configured, super_ram);
+    instances!(describe, configured, super_ram, arcade_card);
 }
 
 impl PceScalars {
@@ -694,7 +753,7 @@ impl FileMachine for Machine {
     }
 
     fn visit<V: Visitor>(s: &mut PceScalars, visitor: &mut V) -> Result<(), Error> {
-        visit_instances(s, visitor, false, false)
+        visit_instances(s, visitor, false, false, false)
     }
 
     fn visit_configured<V: Visitor>(
@@ -707,6 +766,7 @@ impl FileMachine for Machine {
             visitor,
             self.params.cd.is_some(),
             self.params.has_super_ram(),
+            self.params.has_arcade(),
         )
     }
 }
@@ -716,6 +776,7 @@ fn visit_instances<V: Visitor>(
     visitor: &mut V,
     configured: bool,
     super_ram: bool,
+    arcade_card: bool,
 ) -> Result<(), Error> {
     macro_rules! visit {
         (card, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
@@ -745,7 +806,7 @@ fn visit_instances<V: Visitor>(
             )?;
         };
     }
-    instances!(visit, configured, super_ram);
+    instances!(visit, configured, super_ram, arcade_card);
     Ok(())
 }
 

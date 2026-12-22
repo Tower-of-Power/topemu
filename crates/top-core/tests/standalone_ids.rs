@@ -1818,6 +1818,27 @@ fn pce_cd2_identity() {
     let len = super_cd.pce_save_file(&mut file, &mut tools).unwrap();
     assert!(file_chunks(&file[..len]).contains(&(*b"PCSR", 1, 0xbb07_c319_29b2_9a55)));
     file::assert_locked_layout(*b"PCSR", 1, 0xbb07_c319_29b2_9a55);
+
+    let arcade = System::new_pce_cd(
+        PceProfile::default(),
+        CdBoot {
+            board: CdBoard {
+                unit: CdUnit::Duo,
+                firmware: FirmwareRole::ArcadeDuo,
+            },
+            firmware: &vec![0; 0x4_0000],
+            discs: Box::default(),
+            bram: None,
+        },
+        INSTANCE,
+    )
+    .unwrap();
+    assert_ne!(arcade.pce_fingerprint(), super_cd.pce_fingerprint());
+    let mut tools = arcade.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = arcade.pce_save_file(&mut file, &mut tools).unwrap();
+    assert!(file_chunks(&file[..len]).contains(&(*b"PCAE", 1, 0x29ee_841c_ff42_4e24)));
+    file::assert_locked_layout(*b"PCAE", 1, 0x29ee_841c_ff42_4e24);
 }
 
 #[test]

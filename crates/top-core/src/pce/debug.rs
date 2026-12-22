@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Side-effect-free CPU and storage inspection for the PC Engine board.
 
+use alloc::{vec, vec::Vec};
+
 use top_bus::pce_observe::StorageByte;
 use top_huc6280::{Access, Cpu, Io, Lines, Phase, Read, Registers, Snapshot, Speed, translate};
 use top_hucpsg::ChannelView;
 use top_state::{Pod, Put};
 
-use super::{Pce, PceSpace, decode::PortRead};
+use super::{Pce, PceSpace, decode::PortRead, mapper::arcade};
 use crate::System;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -239,9 +241,9 @@ impl System<Pce> {
 
     /// The stable core spaces for this installed topology.
     #[must_use]
-    pub fn pce_spaces(&self) -> [PceSpaceInfo; 9] {
+    pub fn pce_spaces(&self) -> Vec<PceSpaceInfo> {
         let size = u32::try_from(self.machine.sys.devices.card.bytes().len()).unwrap_or_default();
-        [
+        let mut spaces = vec![
             PceSpaceInfo {
                 id: PceSpace::Logical,
                 name: "CPU logical",
@@ -296,6 +298,23 @@ impl System<Pce> {
                 len: 4,
                 writable: true,
             },
-        ]
+        ];
+        if self.pce_arcade().is_some() {
+            spaces.extend([
+                PceSpaceInfo {
+                    id: PceSpace::ArcadeRam,
+                    name: "Arcade Card RAM",
+                    len: u32::try_from(arcade::RAM_LEN).unwrap_or_default(),
+                    writable: true,
+                },
+                PceSpaceInfo {
+                    id: PceSpace::ArcadePorts,
+                    name: "Arcade Card ports",
+                    len: arcade::REGISTERS_LEN,
+                    writable: true,
+                },
+            ]);
+        }
+        spaces
     }
 }

@@ -17,6 +17,7 @@ use super::{
         },
     },
     decode::{PortRead, PortWrite},
+    mapper::arcade::{ArcadeCard, PceArcadeView},
 };
 use crate::pce::board::Machine;
 
@@ -87,6 +88,7 @@ pub(super) struct CdExpansion {
     pub(super) gate: BramState,
     pub(super) adpcm: Adpcm,
     pub(super) super_ram: Option<SuperRam>,
+    pub(super) arcade: Option<ArcadeCard>,
     tray_queue_len: u8,
     tray_queue: [TrayEvent; QUEUE as usize],
 }
@@ -106,6 +108,7 @@ impl CdExpansion {
         gate: BramState,
         adpcm: AdpcmView,
         super_state: SuperState,
+        arcade_state: PceArcadeView,
     ) {
         self.drive.restore(&state.drive);
         self.tray_queue_len = state.tray_queue_len;
@@ -114,6 +117,9 @@ impl CdExpansion {
         self.adpcm.state = adpcm;
         if let Some(ram) = &mut self.super_ram {
             ram.state = super_state;
+        }
+        if let Some(card) = &mut self.arcade {
+            card.state = arcade_state;
         }
     }
 
@@ -154,6 +160,9 @@ impl CdExpansion {
     }
 
     fn peek(&self, address: u32) -> PortRead {
+        if let Some(read) = self.arcade.as_ref().and_then(|card| card.peek(address)) {
+            return read;
+        }
         match address {
             SUPER_START..=SUPER_END => self
                 .super_ram
@@ -180,6 +189,9 @@ impl CdExpansion {
     }
 
     fn read(&mut self, address: u32, at: u64) -> PortRead {
+        if let Some(read) = self.arcade.as_mut().and_then(|card| card.read(address)) {
+            return read;
+        }
         if (PORT_START..=FADER_PORT).contains(&address) {
             let port = port_index(address);
             if port == 3 {
@@ -198,6 +210,13 @@ impl CdExpansion {
     }
 
     fn write(&mut self, address: u32, data: u8, at: u64) -> PortWrite {
+        if let Some(write) = self
+            .arcade
+            .as_mut()
+            .and_then(|card| card.write(address, data))
+        {
+            return write;
+        }
         match address {
             SUPER_START..=SUPER_END => self
                 .super_ram
@@ -263,6 +282,7 @@ impl Expansion {
             gate: BramState::default(),
             adpcm: Adpcm::new(),
             super_ram: SuperRam::new(boot.board),
+            arcade: boot.board.has_arcade_card().then(ArcadeCard::new),
             tray_queue_len: 0,
             tray_queue: [TrayEvent::default(); QUEUE as usize],
         }))
@@ -314,6 +334,7 @@ impl Expansion {
             Self::Absent => false,
             Self::Cd(cd) => {
                 cd.super_ram.is_some() && (SUPER_START..=SUPER_END).contains(&address)
+                    || cd.arcade.is_some() && ArcadeCard::claims_slot_page(address)
                     || cd.board.claims_slot_page(address)
             }
         }
@@ -344,6 +365,9 @@ impl Expansion {
         if let Self::Cd(cd) = self {
             cd.drive.reset(at);
             cd.adpcm.state = AdpcmView::default();
+            if let Some(card) = &mut cd.arcade {
+                card.reset();
+            }
             if let Some(super_ram) = &mut cd.super_ram {
                 let len = super_ram.ram.bytes().len();
                 assert!(super_ram.ram.fill(0, len, 0));
