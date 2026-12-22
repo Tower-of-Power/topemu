@@ -270,7 +270,7 @@
 
 /// Atari 5200 standalone machine tag (ADR-0036 §7).
 pub const MACHINE_TAG: [u8; 4] = *b"A520";
-/// Initial behaviour identity epoch.
+/// Behaviour identity epoch.
 pub const BEHAVIOUR_EPOCH: u16 = 2;
 /// Revision of same-slot ordering.
 pub const TIE_REVISION: u16 = 1;
@@ -303,6 +303,7 @@ pub struct A5200;
 /// The levels for one physical jack, in the guest input encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Controller {
+    /// Zero-based physical jack.
     pub port: u8,
     /// Stick position. A Trak-Ball jack ignores it.
     pub axes: [u8; 2],
