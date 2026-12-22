@@ -779,7 +779,7 @@ pub struct BusCounters {
     pub waits: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DebugHistory {
     pub(crate) instance: u64,
     pub(crate) epoch: u64,
@@ -2533,6 +2533,13 @@ where
 
 impl<C: Composition> System<C> {
     pub(crate) const fn new(machine: Synced<C::Machine>) -> Self {
+        Self::from_synced(machine)
+    }
+
+    /// Attach the kernel to a machine whose state identity has been bound.
+    #[inline]
+    #[must_use]
+    pub const fn from_synced(machine: Synced<C::Machine>) -> Self {
         Self {
             machine,
             debug_epoch: 0,

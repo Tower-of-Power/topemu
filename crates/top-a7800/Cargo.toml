@@ -9,3 +9,6 @@ description = "Atari 7800 cartridge address decoders and bank latches."
 
 [lints]
 workspace = true
+
+[package.metadata.top-arch]
+layer = "chip"
