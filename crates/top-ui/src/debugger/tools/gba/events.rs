@@ -193,13 +193,17 @@ const fn category(kind: Kind) -> usize {
         Kind::Dma { .. } => 1,
         Kind::Irq(_) => 2,
         Kind::Timer(_) => 3,
-        Kind::FifoRequest(_) => 4,
+        Kind::FifoRequest(_) | Kind::FifoRefill { .. } => 4,
         Kind::HBlank => 5,
     }
 }
 
 fn detail(event: &GbaRasterEvent) -> String {
-    let name = t!(CATEGORIES[category(event.kind)].0);
+    let name = if matches!(event.kind, Kind::FifoRefill { .. }) {
+        t!("debug-gba-fifo-refill")
+    } else {
+        t!(CATEGORIES[category(event.kind)].0)
+    };
     let [line, dot, sub] = [u16::from(event.line), event.cycle / 4, event.cycle % 4];
     let detail = match event.kind {
         Kind::IoWrite { pc, address, value } => {
@@ -218,6 +222,14 @@ fn detail(event: &GbaRasterEvent) -> String {
         Kind::Irq(bits) => format!(" ${bits:04X}"),
         Kind::Timer(ch) => format!(" · TM{ch}"),
         Kind::FifoRequest(ch) => format!(" · FIFO {}", if ch == 0 { "A" } else { "B" }),
+        Kind::FifoRefill {
+            fifo,
+            channel,
+            value,
+        } => format!(
+            " · FIFO {} ← DMA{channel} · ${value:08X}",
+            if fifo == 0 { "A" } else { "B" }
+        ),
         Kind::HBlank => String::new(),
     };
     format!(
@@ -233,7 +245,7 @@ fn open(ui: &mut Ui, event: &GbaRasterEvent) -> Option<Destination> {
         Kind::Dma { channel, .. } => Destination::Io(Page::Dma(channel)),
         Kind::Irq(_) => Destination::Io(Page::Irq),
         Kind::Timer(ch) => Destination::Io(Page::Timer(ch)),
-        Kind::FifoRequest(_) => Destination::Audio,
+        Kind::FifoRequest(_) | Kind::FifoRefill { .. } => Destination::Audio,
         Kind::HBlank => Destination::Io(Page::Display),
     };
     ui.monospace(detail(event));

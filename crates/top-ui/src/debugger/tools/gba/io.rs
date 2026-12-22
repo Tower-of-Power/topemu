@@ -65,7 +65,12 @@ fn fields(ui: &mut Ui, name: &str, value: u16, fields: &[(&str, u8, u16)]) {
     ui.monospace(format!("{name:<10} ${value:04X}"));
     ui.horizontal_wrapped(|ui| {
         for &(name, shift, mask) in fields {
-            ui.monospace(format!("{name}={}", (value >> shift) & mask));
+            let bits = (value >> shift) & mask;
+            if name.starts_with("debug-gba-") {
+                ui.monospace(format!("{}={bits}", t!(name)));
+            } else {
+                ui.monospace(format!("{name}={bits}"));
+            }
         }
     });
     ui.separator();
@@ -78,11 +83,11 @@ fn display(ui: &mut Ui, r: &[u16; 43], line: u8) {
         "DISPCNT",
         r[0],
         &[
-            ("Mode", 0, 7),
-            ("Page", 4, 1),
-            ("HBlank OBJ access", 5, 1),
-            ("OBJ 1D", 6, 1),
-            ("Forced blank", 7, 1),
+            ("debug-gba-mode", 0, 7),
+            ("debug-gba-page", 4, 1),
+            ("debug-gba-hblank-obj", 5, 1),
+            ("debug-gba-obj-layout", 6, 1),
+            ("debug-gba-blank", 7, 1),
             ("BG0", 8, 1),
             ("BG1", 9, 1),
             ("BG2", 10, 1),
@@ -100,7 +105,7 @@ fn display(ui: &mut Ui, r: &[u16; 43], line: u8) {
         &[
             ("VBlank", 0, 1),
             ("HBlank", 1, 1),
-            ("VCOUNT match", 2, 1),
+            ("debug-gba-vcount-match", 2, 1),
             ("VBlank IRQ", 3, 1),
             ("HBlank IRQ", 4, 1),
             ("VCOUNT IRQ", 5, 1),
@@ -113,13 +118,13 @@ fn display(ui: &mut Ui, r: &[u16; 43], line: u8) {
             &format!("BG{bg}CNT"),
             r[4 + bg],
             &[
-                ("Priority", 0, 3),
-                ("Charblock", 2, 3),
-                ("Mosaic", 6, 1),
+                ("debug-gba-priority", 0, 3),
+                ("debug-gba-charblock", 2, 3),
+                ("debug-gba-mosaic", 6, 1),
                 ("8 bpp", 7, 1),
-                ("Screenblock", 8, 31),
-                ("Wrap", 13, 1),
-                ("Size", 14, 3),
+                ("debug-gba-screenblock", 8, 31),
+                ("debug-gba-wrap", 13, 1),
+                ("debug-gba-size", 14, 3),
             ],
         );
         ui.monospace(format!(
@@ -179,6 +184,13 @@ pub(in crate::debugger) fn windows(ui: &mut Ui, r: &[u16; 43]) {
             ("BD₂", 13, 1),
         ],
     );
+    const BLEND: [&str; 4] = [
+        "debug-gba-blend-none",
+        "debug-gba-blend-alpha",
+        "debug-gba-blend-light",
+        "debug-gba-blend-dark",
+    ];
+    ui.label(t!(BLEND[usize::from((r[40] >> 6) & 3)]));
     let [a, b] = r[41].to_le_bytes().map(|n| (n & 31).min(16));
     let y = (r[42] & 31).min(16);
     ui.monospace(format!("EVA {a}/16 · EVB {b}/16 · EVY {y}/16"));
@@ -204,14 +216,14 @@ fn dma(ui: &mut Ui, ch: GbaDmaView, index: u8, owner: Option<u8>) {
         &format!("DMA{index}CNT_H"),
         ch.control,
         &[
-            ("Dst mode", 5, 3),
-            ("Src mode", 7, 3),
-            ("Repeat", 9, 1),
+            ("debug-gba-dst-mode", 5, 3),
+            ("debug-gba-src-mode", 7, 3),
+            ("debug-gba-repeat", 9, 1),
             ("32 bit", 10, 1),
             ("Game Pak DRQ", 11, 1),
-            ("Start timing", 12, 3),
+            ("debug-gba-start-timing", 12, 3),
             ("IRQ", 14, 1),
-            ("Enable", 15, 1),
+            ("debug-gba-enable", 15, 1),
         ],
     );
     ui.monospace(format!(
@@ -238,10 +250,10 @@ fn timer(ui: &mut Ui, timer: GbaTimerView, index: u8) {
         &format!("TM{index}CNT_H"),
         u16::from(timer.control),
         &[
-            ("Prescaler", 0, 3),
-            ("Cascade", 2, 1),
+            ("debug-gba-prescaler", 0, 3),
+            ("debug-gba-cascade", 2, 1),
             ("IRQ", 6, 1),
-            ("Enable", 7, 1),
+            ("debug-gba-enable", 7, 1),
         ],
     );
     if timer.control & 4 != 0 && index != 0 {
@@ -268,8 +280,8 @@ fn game_pak(ui: &mut Ui, view: &GbaIoPanel) {
             ("WS2 N", 8, 3),
             ("WS2 S", 10, 1),
             ("PHI", 11, 3),
-            ("Prefetch", 14, 1),
-            ("Game Pak type", 15, 1),
+            ("debug-gba-prefetch", 14, 1),
+            ("debug-gba-pak-type", 15, 1),
         ],
     );
     let p = view.prefetch;
@@ -288,24 +300,90 @@ fn game_pak(ui: &mut Ui, view: &GbaIoPanel) {
 
 fn input_serial(ui: &mut Ui, view: &GbaIoPanel) {
     const KEYS: &[(&str, u8, u16)] = &[
-        ("A", 0, 1), ("B", 1, 1), ("SELECT", 2, 1), ("START", 3, 1),
-        ("→", 4, 1), ("←", 5, 1), ("↑", 6, 1), ("↓", 7, 1), ("R", 8, 1), ("L", 9, 1),
+        ("A", 0, 1),
+        ("B", 1, 1),
+        ("SELECT", 2, 1),
+        ("START", 3, 1),
+        ("→", 4, 1),
+        ("←", 5, 1),
+        ("↑", 6, 1),
+        ("↓", 7, 1),
+        ("R", 8, 1),
+        ("L", 9, 1),
     ];
     fields(ui, "KEYINPUT", view.keys[0], KEYS);
     fields(ui, "KEYCNT", view.keys[1], KEYS);
-    fields(ui, "KEYCNT", view.keys[1], &[("IRQ", 14, 1), ("AND", 15, 1)]);
-    fields(ui, "SIOCNT", view.sio[0], &[("MODE", 12, 3), ("IRQ", 14, 1)]);
-    fields(ui, "RCNT", view.sio[1], &[("SC", 0, 1), ("SD", 1, 1), ("SI", 2, 1), ("SO", 3, 1), ("MODE", 14, 3)]);
+    fields(
+        ui,
+        "KEYCNT",
+        view.keys[1],
+        &[("IRQ", 14, 1), ("AND", 15, 1)],
+    );
+    fields(
+        ui,
+        "SIOCNT",
+        view.sio[0],
+        &[("MODE", 12, 3), ("IRQ", 14, 1)],
+    );
+    fields(
+        ui,
+        "RCNT",
+        view.sio[1],
+        &[
+            ("SC", 0, 1),
+            ("SD", 1, 1),
+            ("SI", 2, 1),
+            ("SO", 3, 1),
+            ("MODE", 14, 3),
+        ],
+    );
 }
 
 fn sound(ui: &mut Ui, view: &GbaIoPanel) {
     let [low, high, status, bias] = view.sound;
-    fields(ui, "SOUNDCNT_L", low, &[("VOL_R", 0, 7), ("VOL_L", 4, 7), ("CH_R", 8, 15), ("CH_L", 12, 15)]);
-    fields(ui, "SOUNDCNT_H", high, &[
-        ("PSG", 0, 3), ("FIFO_A_VOL", 2, 1), ("FIFO_B_VOL", 3, 1),
-        ("A_R", 8, 1), ("A_L", 9, 1), ("A_TIMER", 10, 1),
-        ("B_R", 12, 1), ("B_L", 13, 1), ("B_TIMER", 14, 1),
-    ]);
-    fields(ui, "SOUNDCNT_X", status, &[("CH1", 0, 1), ("CH2", 1, 1), ("CH3", 2, 1), ("CH4", 3, 1), ("MASTER", 7, 1)]);
-    fields(ui, "SOUNDBIAS", bias, &[("LEVEL", 1, 511), ("RESOLUTION", 14, 3)]);
+    fields(
+        ui,
+        "SOUNDCNT_L",
+        low,
+        &[
+            ("VOL_R", 0, 7),
+            ("VOL_L", 4, 7),
+            ("CH_R", 8, 15),
+            ("CH_L", 12, 15),
+        ],
+    );
+    fields(
+        ui,
+        "SOUNDCNT_H",
+        high,
+        &[
+            ("PSG", 0, 3),
+            ("FIFO_A_VOL", 2, 1),
+            ("FIFO_B_VOL", 3, 1),
+            ("A_R", 8, 1),
+            ("A_L", 9, 1),
+            ("A_TIMER", 10, 1),
+            ("B_R", 12, 1),
+            ("B_L", 13, 1),
+            ("B_TIMER", 14, 1),
+        ],
+    );
+    fields(
+        ui,
+        "SOUNDCNT_X",
+        status,
+        &[
+            ("CH1", 0, 1),
+            ("CH2", 1, 1),
+            ("CH3", 2, 1),
+            ("CH4", 3, 1),
+            ("MASTER", 7, 1),
+        ],
+    );
+    fields(
+        ui,
+        "SOUNDBIAS",
+        bias,
+        &[("LEVEL", 1, 511), ("RESOLUTION", 14, 3)],
+    );
 }

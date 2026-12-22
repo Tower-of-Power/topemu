@@ -99,12 +99,26 @@ fn classify(event: GbaEvent) -> [Option<Kind>; 3] {
             let GbaWriter::Dma(channel) = beat.writer else {
                 return [None; 3];
             };
-            Kind::Dma {
-                channel,
-                address: beat.address,
-                value: beat.data,
-                write: beat.kind.is_write(),
-            }
+            let write = beat.kind.is_write();
+            let fifo = match (beat.address, write) {
+                (0x0400_00a0, true) => Some(0),
+                (0x0400_00a4, true) => Some(1),
+                _ => None,
+            };
+            return [
+                Some(Kind::Dma {
+                    channel,
+                    address: beat.address,
+                    value: beat.data,
+                    write,
+                }),
+                fifo.map(|fifo| Kind::FifoRefill {
+                    fifo,
+                    channel,
+                    value: beat.data,
+                }),
+                None,
+            ];
         }
         GbaEvent::IrqRequest { bits, .. } => Kind::Irq(bits),
         GbaEvent::Peripheral {
@@ -308,7 +322,12 @@ impl GbaSession {
             line: self.system.gba_ppu().raster().0,
             keys: [read(0x130) & 0x03ff, read(0x132) & 0xc3ff],
             sio: [read(0x128), read(0x134)],
-            sound: [read(0x80) & 0xff77, read(0x82) & 0x770f, read(0x84) & 0x008f, read(0x88) & 0xc3fe],
+            sound: [
+                read(0x80) & 0xff77,
+                read(0x82) & 0x770f,
+                read(0x84) & 0x008f,
+                read(0x88) & 0xc3fe,
+            ],
             ie: read(0x200),
             flags: read(0x202),
             ime: read(0x208),
@@ -378,16 +397,30 @@ mod tests {
     fn timer_and_both_fifo_requests_share_their_exact_raster_cycle() {
         let mut capture = RasterCapture::default();
         let at = GbaCut::new(987_375);
-        capture.observe(18, 19, 1007, &[GbaEvent::Peripheral {
-            at,
-            kind: PeripheralEdge::Timer { channel: 1, fifo_requests: 3 },
-        }]);
+        capture.observe(
+            18,
+            19,
+            1007,
+            &[GbaEvent::Peripheral {
+                at,
+                kind: PeripheralEdge::Timer {
+                    channel: 1,
+                    fifo_requests: 3,
+                },
+            }],
+        );
         let view = capture.view();
         assert_eq!(view.fields[0].number, 18);
         let events = &view.fields[0].events;
-        assert_eq!(events.iter().map(|event| event.kind).collect::<Vec<_>>(),
-            [Kind::Timer(1), Kind::FifoRequest(0), Kind::FifoRequest(1)]);
-        assert!(events.iter().all(|event| event.line == 19 && event.cycle == 1007 && event.at == at.into()));
+        assert_eq!(
+            events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+            [Kind::Timer(1), Kind::FifoRequest(0), Kind::FifoRequest(1)]
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| event.line == 19 && event.cycle == 1007 && event.at == at.into())
+        );
         capture.clear();
         assert_ne!(capture.view().epoch, view.epoch);
         assert!(capture.view().fields.is_empty());

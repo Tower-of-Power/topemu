@@ -139,6 +139,11 @@ pub enum GbaRasterEventKind {
     Irq(u16),
     Timer(u8),
     FifoRequest(u8),
+    FifoRefill {
+        fifo: u8,
+        channel: u8,
+        value: u32,
+    },
     HBlank,
 }
 
