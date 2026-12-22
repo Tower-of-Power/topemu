@@ -1267,7 +1267,7 @@ impl Machine {
                     at: GbaCut::new(edge),
                     grant: GbaCut::new(edge),
                     writer: GbaWriter::Debugger,
-                    ..self.beat(tx, at, req.data >> (16 * index))
+                    ..Self::beat(tx, at, req.data >> (16 * index))
                 })
             });
         }
@@ -1338,7 +1338,7 @@ impl Machine {
         irq
     }
 
-    fn beat(&self, tx: Transfer, at: u64, data: u32) -> GbaBeat {
+    fn beat(tx: Transfer, at: u64, data: u32) -> GbaBeat {
         let address = tx.beat_addr();
         let size = match tx.region() {
             Region::Backup => Size::Byte,
@@ -1389,7 +1389,7 @@ impl Machine {
             );
             if grant == PortGrant::Retry {
                 emit(trace, || {
-                    GbaEvent::VideoRetry(self.beat(tx, at, driven & mask(tx.beat_size())))
+                    GbaEvent::VideoRetry(Self::beat(tx, at, driven & mask(tx.beat_size())))
                 });
                 tx.due += 1;
                 self.board.held = Some(tx);
@@ -1400,13 +1400,13 @@ impl Machine {
         let physical = !tx.prefetch;
         if physical {
             emit(trace, || {
-                GbaEvent::BeforeBeat(self.beat(tx, at, driven & mask(tx.beat_size())))
+                GbaEvent::BeforeBeat(Self::beat(tx, at, driven & mask(tx.beat_size())))
             });
         }
         let data = self.effect(at, &mut tx);
         if physical {
             emit(trace, || {
-                GbaEvent::Beat(self.beat(
+                GbaEvent::Beat(Self::beat(
                     tx,
                     at,
                     if tx.req.kind.is_write() {
