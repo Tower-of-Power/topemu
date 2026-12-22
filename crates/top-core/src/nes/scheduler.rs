@@ -3,10 +3,11 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use core::{convert::Infallible, num::NonZeroU64};
+use sha1::{Digest as _, Sha1};
 use top_6502::{DebugPokeError, DebugRegister, Registers};
 use top_bus::{Observer, SourceId, av};
 use top_cart::nes::{
-    container::HardwareFields,
+    container::{self, Container, HardwareFields},
     loader::{self, Load, LoadError, ResolvedCartridge},
 };
 use top_state::{MachineIdentity, Slot, StateError, Synced};
@@ -14,7 +15,11 @@ use top_time::{DomainId, NesTimebase, Time};
 
 use super::{
     FdsBoard, Nes, NesBoard, NesBoardTrait,
-    debug::NesDebugHook,
+    cheats::{has_banked_prg_ram, prg_ram_range},
+    debug::{
+        NesDebugHook, NesDebugView, NesEditError, NesMemory, NesMemoryChange, edit_byte,
+        edit_target,
+    },
     dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
     fault_probe::NesFaultProbe,
     machine::{NesMachine, NesPowerOnError, NesRasterPosition},
@@ -1042,6 +1047,127 @@ fn order_stops<R>(stops: &mut Vec<StopRequest<R>>) {
         (a.source, a.at, a.site, a.occurrence, a.rule_id)
             == (b.source, b.at, b.site, b.occurrence, b.rule_id)
     });
+}
+
+impl System<Nes> {
+    /// Borrow the immutable debugger view of the current cut.
+    #[must_use]
+    pub const fn nes_debug_view(&self) -> NesDebugView<'_> {
+        NesDebugView(&self.machine.sys)
+    }
+
+    /// Edit bytes atomically at a canonical instruction boundary. Entries
+    /// apply in list order when multiple addresses alias.
+    ///
+    /// # Errors
+    /// Refuses a provisional or mid-instruction cut, an invalid address,
+    /// cartridge ROM, unmapped space or device ports.
+    pub fn nes_debug_edit(
+        &mut self,
+        edits: &[(NesMemory, usize, u8)],
+    ) -> Result<alloc::vec::Vec<NesMemoryChange>, NesEditError> {
+        if self.machine.canonical().is_err() || !self.cpu_between_instructions() {
+            return Err(NesEditError::Refused);
+        }
+        let mut resolved = alloc::collections::BTreeMap::new();
+        let view = self.nes_debug_view();
+        for &(space, address, value) in edits {
+            let (space, offset) = edit_target(view, space, address)?;
+            let value = match space {
+                NesMemory::Palette => value & 0x3f,
+                NesMemory::Oam if offset & 3 == 2 => value & 0xe3,
+                _ => value,
+            };
+            resolved.insert((space, offset), value);
+        }
+        let changes: alloc::vec::Vec<_> = resolved
+            .into_iter()
+            .filter_map(|((space, offset), after)| {
+                let before = view.peek(space, offset)?;
+                (before != after).then_some(NesMemoryChange {
+                    space,
+                    offset,
+                    before,
+                    after,
+                })
+            })
+            .collect();
+        if !changes.is_empty() {
+            let machine = &mut self.machine.sys;
+            for change in &changes {
+                edit_byte(machine, change.space, change.offset, change.after);
+            }
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(changes)
+    }
+}
+
+impl System<Nes> {
+    /// Install session-side NES cheat patches (Game Genie ROM overrides).
+    /// Session state only: never serialized into savestates.
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.machine.sys.cheats = patches.clone();
+        top_cheats::Support::FULL
+    }
+
+    /// Currently installed session-side NES cheat patches.
+    #[must_use]
+    pub const fn cheats(&self) -> &top_cheats::Patches {
+        &self.machine.sys.cheats
+    }
+
+    /// Apply one field of NES PAR / raw RAM cheat writes at the current cut
+    /// through the `Synced::import_page` barrier. Returns `true` when at least
+    /// one memory page changed.
+    pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
+        let pages = self.machine.sys.cheat_ram_pages(patches);
+        let mut changed = false;
+        for (id, page, bytes) in pages {
+            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+        }
+        changed
+    }
+
+    /// Mounted board PRG-RAM CPU aperture `(start, end, physical_len)`, if the
+    /// board exposes a single unbanked PRG-RAM window.
+    #[must_use]
+    pub fn nes_prg_ram_range(&self) -> Option<(u16, u16, usize)> {
+        prg_ram_range(&self.machine.sys.cart)
+    }
+
+    /// Whether the mounted board has banked or switchable `$6000..=$7FFF`
+    /// memory (MMC1 SOROM/SXROM, Sunsoft FME-7, or multi-bank PRG-RAM) that
+    /// must fail closed for PRG-RAM cheats.
+    #[must_use]
+    pub fn nes_has_banked_prg_ram(&self) -> bool {
+        has_banked_prg_ram(&self.machine.sys.cart)
+    }
+
+    /// Canonical PRG+CHR payload SHA-256 of the mounted cartridge.
+    #[must_use]
+    pub fn nes_payload_sha256(&self) -> [u8; 32] {
+        self.machine.sys.cart.payload_sha256()
+    }
+
+    /// Compute the canonical PRG+CHR payload SHA-1 for an iNES, NES 2.0, UNIF,
+    /// or raw headerless NES image, matching the games-index cheat key.
+    #[must_use]
+    pub fn nes_payload_sha1(bytes: &[u8]) -> Option<[u8; 20]> {
+        let mut hasher = Sha1::new();
+        match container::parse(bytes).ok()? {
+            Container::Cartridge(image) => {
+                for chip in image.chips.prg.iter().chain(&image.chips.chr) {
+                    hasher.update(chip);
+                }
+            }
+            Container::Headerless(raw) => {
+                hasher.update(raw);
+            }
+            Container::Other(_) => return None,
+        }
+        Some(hasher.finalize().into())
+    }
 }
 
 #[cfg(test)]

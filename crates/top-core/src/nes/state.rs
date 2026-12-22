@@ -15,7 +15,10 @@ use top_io::nes::{
     NesExpansionDevice, NesPortDevice, PowerPadState, SnesMouseState, VausState,
     ZAPPER_APERTURE_HEIGHT, ZapperState, ZapperTrigger,
 };
-use top_nes::joy::JoyPortsState;
+use top_nes::{
+    joy::JoyPortsState,
+    vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState},
+};
 use top_state::{
     Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful, Xxh64,
     file::{
@@ -29,15 +32,14 @@ use crate::System;
 
 use super::{
     CassetteKey, FamilyBasicKey, FdsBoard, FdsDiskEvent, NESC_CHUNK, NESC_VERSION, Nes, NesBoard,
-    NesBoardTrait, NesCartState, apu_stub,
+    NesBoardTrait, NesCartState, RicohCpu, apu_stub,
     dma::DmaState,
     family_basic::{self, FamilyBasicState, NesTapeImage},
-    machine::{NesBoardScalars, NesMachine, NesPowerOnError, RicohCpu},
+    machine::{NesBoardScalars, NesMachine, NesPowerOnError},
     ppu_regs::PpuRegState,
     profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},
     shutter::Shutter,
     sunsoft5b::Sunsoft5bAudio,
-    vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState},
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
@@ -639,7 +641,7 @@ impl Core1Snapshot {
 
 fn seed_scalars(profile: NesConsoleProfile) -> NesScalars {
     let config = NesConfig::new(profile);
-    let cpu = super::machine::RicohCpu::cold(profile).snapshot();
+    let cpu = RicohCpu::cold(profile).snapshot();
     NesScalars {
         cpu,
         ppu: PpuRegState::cold(),
