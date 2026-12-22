@@ -1646,7 +1646,8 @@ fn gba_standalone_board_identity() {
             (*b"GBAT", 1),
             (*b"GBAV", 2),
             (*b"GBAS", 1),
-            (*b"AGBP", 1)
+            (*b"AGBP", 1),
+            (*b"GBAC", 1)
         ]
     );
     for (tag, version, layout) in layouts {
@@ -1674,9 +1675,9 @@ fn atari_5200_baseline_registration() {
     use top_core::a5200;
 
     assert_eq!(a5200::MACHINE_TAG, *b"A520");
-    assert_eq!(a5200::BEHAVIOUR_EPOCH, 2);
+    assert_eq!(a5200::BEHAVIOUR_EPOCH, 3);
     assert_eq!(a5200::TIE_REVISION, 1);
-    assert_eq!(a5200::POSITIONAL_REVISION, 2);
+    assert_eq!(a5200::POSITIONAL_REVISION, 3);
     assert_eq!(a5200::DOMAIN, top_time::DomainId::Md);
     assert_eq!(a5200::TICKS_PER_SECOND, 161_079_525);
     assert_eq!(a5200::COLOUR_TICKS, 45);
@@ -1688,7 +1689,7 @@ fn atari_5200_baseline_registration() {
 }
 
 #[test]
-fn atari_5200_core1_file_layout() {
+fn atari_5200_file_layout() {
     use top_core::a5200::{Config, FirmwareRole};
     use top_core::cartridge::a5200::Scheme;
     use top_state::file;
@@ -1712,6 +1713,7 @@ fn atari_5200_core1_file_layout() {
         (*b"ANTC", 1, 0xf112_b374_a108_93fc),
         (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
         (*b"GTIA", 1, 0x60f4_6ab2_0957_77cf),
+        (*b"A5AV", 1, 0x63df_7f76_d79e_5591),
     ] {
         assert!(chunks.contains(&(tag, version, layout)));
         file::assert_locked_layout(tag, version, layout);
