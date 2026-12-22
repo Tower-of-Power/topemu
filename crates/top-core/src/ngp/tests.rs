@@ -985,7 +985,8 @@ fn power_release_obeys_iimc_and_closed_gate_tracks_level() {
             s.submit_ngp(Time::ngp(tick), Input::Power(down)).unwrap();
         }
         run(&mut s, 2);
-        assert_eq!(s.machine().mcu.sample().vector, 0x20);
+        let offer = s.access(&KEY).with_auxiliary(|m| m.mcu.sample());
+        assert_eq!(offer.vector, 0x20);
         s.access(&KEY).with_auxiliary(|m| m.mcu.clear(Source::Nmi));
         let mut s = restore(&s);
         run(&mut s, 3);

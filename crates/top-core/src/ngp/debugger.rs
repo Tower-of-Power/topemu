@@ -277,6 +277,9 @@ fn discard(system: &mut System<Ngp>) {
         .with_auxiliary(|m| m.audio.output = None);
 }
 
+/// The end of a pass, or the edge and cause of the fault that cut it short.
+type PassResult = Result<(), (Time, RunFault)>;
+
 /// One provisional pass over `from..end`, with stop matching. The machine stays provisional.
 fn pass<O, R>(
     system: &mut System<Ngp>,
@@ -284,7 +287,7 @@ fn pass<O, R>(
     kind: Pass,
     from: Time,
     end: Time,
-) -> (Result<(), (Time, RunFault)>, PassReport<Vec<RuleMatch<R>>>)
+) -> (PassResult, PassReport<Vec<RuleMatch<R>>>)
 where
     O: TraceObserver<Reason = Vec<RuleMatch<R>>>,
 {
