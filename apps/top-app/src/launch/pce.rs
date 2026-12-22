@@ -63,7 +63,7 @@ pub(crate) struct PceStart {
 
 #[derive(Clone)]
 enum Machine {
-    Card(PreparedPce),
+    Card(Box<PreparedPce>),
     Disc(Box<DiscStart>),
 }
 
@@ -496,7 +496,7 @@ pub(crate) fn stage(
         family: resolution.family,
         disc_targets: Vec::new(),
         launch: Launch::Pce(Box::new(PceStart {
-            machine: Machine::Card(prepared),
+            machine: Machine::Card(Box::new(prepared)),
             accessories,
             save_dir,
         })),

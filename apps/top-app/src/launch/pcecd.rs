@@ -6,7 +6,7 @@
 //! starts.
 //!
 //! Auto builds the common machine, a PC Engine with Super CD-ROM², or a
-//! TurboDuo for a disc tagged as a US release. Both boot System Card 3.0. When
+//! `TurboDuo` for a disc tagged as a US release. Both boot System Card 3.0. When
 //! only the other region's card is in the BIOS folder, that region is fitted.
 //! A Games Express disc gets a Games Express card, the blue one first. These
 //! defaults are product choices; every part can be chosen by hand.
@@ -458,6 +458,37 @@ const fn regional(region: PceRegion, japan: Card, us: Card) -> Card {
     }
 }
 
+/// The console an Auto setting fits: the disc's region, unless the choices
+/// need the Japanese one or only the other region's card is at hand.
+fn auto_base(
+    name_region: Option<PceRegion>,
+    unit: UnitChoice,
+    card: CardChoice,
+    japan_only: bool,
+    has: &impl Fn(Card) -> bool,
+) -> PceBase {
+    if japan_only || unit == UnitChoice::Lt {
+        return PceBase::PcEngine;
+    }
+    let mut region = name_region.unwrap_or(PceRegion::Japan);
+    let (japan, us) = match card {
+        CardChoice::V2 => (Card::V2, Card::V2Us),
+        _ => (Card::V3, Card::V3Us),
+    };
+    let other = match region {
+        PceRegion::Japan => PceRegion::UnitedStates,
+        PceRegion::UnitedStates => PceRegion::Japan,
+    };
+    let us_unfit = other == PceRegion::UnitedStates && unit == UnitChoice::SuperCd;
+    if !has(regional(region, japan, us)) && has(regional(other, japan, us)) && !us_unfit {
+        region = other;
+    }
+    match region {
+        PceRegion::Japan => PceBase::PcEngine,
+        PceRegion::UnitedStates => PceBase::TurboGrafx16,
+    }
+}
+
 /// Pick the machine. `has` says which boot cards are at hand.
 fn compose(request: Request, has: impl Fn(Card) -> bool) -> Result<Plan, Unfit> {
     let Request {
@@ -472,35 +503,7 @@ fn compose(request: Request, has: impl Fn(Card) -> bool) -> Result<Plan, Unfit> 
         CardChoice::GamesExpressBlue | CardChoice::GamesExpressGreen
     ) || (card == CardChoice::Auto && games_express_disc);
     let japan_only = games_express || matches!(card, CardChoice::V1 | CardChoice::ArcadePro);
-    let base = match console {
-        Some(base) => base,
-        None => {
-            let mut region = if japan_only || unit == UnitChoice::Lt {
-                PceRegion::Japan
-            } else {
-                name_region.unwrap_or(PceRegion::Japan)
-            };
-            if !japan_only && unit != UnitChoice::Lt {
-                let (japan, us) = match card {
-                    CardChoice::V2 => (Card::V2, Card::V2Us),
-                    _ => (Card::V3, Card::V3Us),
-                };
-                let other = match region {
-                    PceRegion::Japan => PceRegion::UnitedStates,
-                    PceRegion::UnitedStates => PceRegion::Japan,
-                };
-                let us_unfit = other == PceRegion::UnitedStates && unit == UnitChoice::SuperCd;
-                if !has(regional(region, japan, us)) && has(regional(other, japan, us)) && !us_unfit
-                {
-                    region = other;
-                }
-            }
-            match region {
-                PceRegion::Japan => PceBase::PcEngine,
-                PceRegion::UnitedStates => PceBase::TurboGrafx16,
-            }
-        }
-    };
+    let base = console.unwrap_or_else(|| auto_base(name_region, unit, card, japan_only, &has));
     let region = match base {
         PceBase::TurboGrafx16 => PceRegion::UnitedStates,
         PceBase::PcEngine | PceBase::SuperGrafx => PceRegion::Japan,
@@ -826,6 +829,7 @@ mod tests {
         true
     }
 
+    #[allow(clippy::unnecessary_wraps)] // Compared against what `compose` returns.
     fn plan(base: PceBase, unit: CdUnit, slot: Slot, card: Card) -> Result<Plan, Unfit> {
         Ok(Plan {
             base,
