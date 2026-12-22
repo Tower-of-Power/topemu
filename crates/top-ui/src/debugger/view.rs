@@ -23,6 +23,14 @@ pub struct ViewRequest {
 }
 
 impl ViewRequest {
+    /// Whether the Atari 5200 video pages need the field observer.
+    #[must_use]
+    pub fn a5200_video(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a5200_video)
+    }
+
     /// Whether a `SoundBox` or KING CD panel is selected in this request.
     #[must_use]
     pub fn pcfx_audio_cd_open(&self) -> bool {
@@ -279,6 +287,12 @@ pub struct View {
 }
 
 impl View {
+    /// Whether this workspace offers Jaguar capture tools.
+    #[must_use]
+    pub fn jag_capture_supported(&self) -> bool {
+        self.tool_panels.contains(&super::tools::Panel::JagLoad)
+    }
+
     /// One immutable listing location built solely from the issuing CPU's captured bytes.
     #[must_use]
     pub fn from_event(event: &top_host_api::observe::ObservationRecord) -> Self {

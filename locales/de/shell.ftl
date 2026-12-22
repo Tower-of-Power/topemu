@@ -988,6 +988,24 @@ shell-chip-hosted-core-version-description = Läuft mit libretro-Kern { $name } 
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
 
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = KING-CD
+shell-pcfx-data-out = Datenausgabe
+shell-pcfx-message-out = Nachrichtenausgabe
+shell-pcfx-scanning = Suchlauf
+shell-pcfx-adpcm-timing = Nibble-Countdown / nächster Basistakt (halbe Takte)
+shell-pcfx-adpcm-words = Gelesene ADPCM-Wörter
+shell-pcfx-adpcm-word-nibble = Gepuffertes Wort / nächstes Nibble
+shell-pcfx-adpcm-step = Ausstehender Schritt / verbleibende Basistakte
+shell-pcfx-next-audio = Nächster Audiosektor (LBA / MSF)
+shell-pcfx-next-read = Nächster Datensektor (LBA / MSF / verbleibende Takte)
+shell-pcfx-cd-sample = CD-DA-Sampleindex
+shell-pcfx-cdb = SCSI-Befehlsbytes
+shell-pcfx-king-registers = KING-SCSI-Register
+shell-pcfx-cdda-pairs = CD-DA-Paare / Paare ungleich null
+shell-pcfx-scsi-status = SCSI-Status / Sense
+
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²
 shell-pce-listening = Stummschalten betrifft nur die Wiedergabe.
@@ -1146,21 +1164,41 @@ debug-fx-input = Controlleranschlüsse
 debug-fx-system = Systemsteuerung
 debug-fx-timer = Timer
 
-## PC-FX audio and CD debugger
+## Atari 5200 video debugger
 
-shell-pcfx-audio = SoundBox
-shell-pcfx-cd = KING-CD
-shell-pcfx-data-out = Datenausgabe
-shell-pcfx-message-out = Nachrichtenausgabe
-shell-pcfx-scanning = Suchlauf
-shell-pcfx-adpcm-timing = Nibble-Countdown / nächster Basistakt (halbe Takte)
-shell-pcfx-adpcm-words = Gelesene ADPCM-Wörter
-shell-pcfx-adpcm-word-nibble = Gepuffertes Wort / nächstes Nibble
-shell-pcfx-adpcm-step = Ausstehender Schritt / verbleibende Basistakte
-shell-pcfx-next-audio = Nächster Audiosektor (LBA / MSF)
-shell-pcfx-next-read = Nächster Datensektor (LBA / MSF / verbleibende Takte)
-shell-pcfx-cd-sample = CD-DA-Sampleindex
-shell-pcfx-cdb = SCSI-Befehlsbytes
-shell-pcfx-king-registers = KING-SCSI-Register
-shell-pcfx-cdda-pairs = CD-DA-Paare / Paare ungleich null
-shell-pcfx-scsi-status = SCSI-Status / Sense
+debug-a5200-wait = Führe den Atari 5200 aus oder gehe schrittweise vor, um die Videoaktivität zu erfassen.
+debug-a5200-screen-memory = LMS-Bildschirmspeicher
+debug-a5200-charset = Zeichensatz
+debug-a5200-player-missile = Spieler/Raketen
+debug-a5200-single-line = Einzeilige Auflösung
+debug-a5200-double-line = Zweizeilige Auflösung
+debug-a5200-missiles = Raketen
+debug-a5200-player = Spieler { $number }
+debug-a5200-blank = Leerzeilen × { $count }
+debug-a5200-mode = Modus { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = Speicherauffrischung
+debug-a5200-dl = Anzeigeliste
+debug-a5200-lms = LMS
+debug-a5200-name = Zeichencode
+debug-a5200-data = Zeichendaten
+debug-a5200-name-data = Zeichencode und -daten
+debug-a5200-playfield = Spielfeld
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = Leerlauf
+debug-a5200-unobserved = Nicht erfasst
+debug-a5200-register-write = Registerschreibzugriff
+debug-a5200-nmi = NMI
+debug-a5200-irq = POKEY-IRQ
+debug-a5200-grid = DMA-Raster
+debug-a5200-dma = ANTIC-DMA
+debug-a5200-events = Ereignisse
+debug-a5200-budget = Zyklusbudget
+debug-a5200-listing = Im Listing anzeigen
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = NMI-Flanke
+debug-a5200-entry = Interrupt-Eintritt
+debug-a5200-screen = Bildschirm
+debug-a5200-budget-description = CPU-Zyklen / erfasste Zyklen. DLI-Zeilen zählen auch zum Bildschirmbudget.
+debug-a5200-no-events = Keine Registerschreibzugriffe oder Interrupts erfasst.

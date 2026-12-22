@@ -18,6 +18,7 @@ mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
 mod huc6270;
+mod jag_load;
 mod lspc;
 mod lynx_audio;
 mod lynx_buffers;
@@ -53,6 +54,7 @@ pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
 pub use huc6270::*;
+pub use jag_load::*;
 pub use lspc::*;
 pub use lynx_audio::*;
 pub use lynx_buffers::*;
@@ -1483,7 +1485,7 @@ pub enum ReverseStop {
     HistoryStart,
 }
 
-pub use top_bus::a7800::{A7800Device, A7800Probe};
+pub use top_bus::a7800::{A7800Device, A7800Page, A7800Probe};
 
 impl From<A7800Device> for SourceId {
     fn from(device: A7800Device) -> Self {
@@ -1492,9 +1494,42 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    /// Whether Atari 5200 video observations are enabled, if supported.
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    fn set_a5200_video_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn a5200_display_list(&self) -> Result<A5200DisplayListView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn a5200_dma(&self) -> Result<A5200DmaView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Optional passive Atari 7800 device inspection at the current cut.
     fn a7800(&self) -> Option<&dyn A7800Probe> {
         None
+    }
+
+    /// Open the Atari 7800 workspace explicitly and end its active claim.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn open_a7800_debugger(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable or disable a single Atari 7800 page's retained capture.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and capture under an integrity claim.
+    fn set_a7800_capture(&mut self, _page: A7800Page, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     /// Stable for a debugger connection, even when history is exhausted.
@@ -2573,6 +2608,23 @@ pub trait Probe {
     /// # Errors
     /// Returns the same errors as [`Self::pcfx_faults_view`].
     fn clear_pcfx_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the Jaguar bus load capture is running, when supported.
+    fn jag_load_enabled(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// The session does not support Jaguar bus load capture.
+    fn set_jag_load(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Capture is disabled or has yet to cover a complete field.
+    fn jag_load_view(&self) -> Result<JagLoadView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
