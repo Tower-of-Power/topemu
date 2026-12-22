@@ -1,0 +1,41 @@
+---
+system: a8
+component: "Tape recording and audio track"
+question: "How does a 410 or 1010 store what CSAVE sends, and what does the tape audio track play?"
+impact: resolved
+impact_note: "The recorder spec defines the CSAVE and program-audio contracts"
+filed_from: "[SIO specification](../../crates/top-sio/src/lib.rs) (issue #1836)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-3336 — Tape recording and audio track
+
+## Question
+
+What does the recorder put on tape while record is engaged, and what is heard from the audio track?
+
+## Why it matters
+
+A `CSAVE` needs a data track that `CLOAD` can read. Tapes with voice or music
+need a separate input to the board mixer.
+
+## What the references say
+
+Quirks 46–52 of the [recorder specification](../../crates/top-sio/src/lib.rs)
+give the sources, confidence levels and test vectors. Atari documents
+two-tone serial recording and separate data and audio tracks
+(official). Altirra 4.40 supplies the emulation baseline for releasing
+DATA IN during record, overwrite and extension, CAS export, stereo
+waveform imports, and the motor/transport gate on mixer output
+(single-source). The spec defines the project choices for wire-level
+capture, fixed-capacity state, audio routing and confirmed persistence.
+
+## How it could be settled
+
+The implementation contract is specified. The remaining hardware questions
+are [U-3338](U-3338-a8-tape-record-boundaries.md) and
+[U-3339](U-3339-a8-tape-audio-analog.md).
+
+## Current implementation choice
+
+Playback is implemented. Quirks 46–52 specify the pending recording and
+audio behavior for #1836.
