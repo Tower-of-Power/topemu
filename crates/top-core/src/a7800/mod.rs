@@ -67,7 +67,7 @@ pub use top_a7800::BusMaster;
 pub use top_bus::a7800::MemoryRegion;
 pub use top_cart::a7800::BoardConfig;
 pub use top_maria::{
-    ACTIVE_DOT as MARIA_ACTIVE_DOT, Beam as MariaBeam, DMA_DOT as MARIA_DMA_DOT,
+    ACTIVE_DOT as MARIA_ACTIVE_DOT, Beam as MariaBeam, Cutoff as MariaCutoff, DMA_DOT as MARIA_DMA_DOT,
     DmaAccess as MariaDmaAccess, FetchKind as MariaFetchKind, LINE_CELLS as MARIA_LINE_CELLS,
     Zone as MariaZone, byte_cells, palette_index,
 };

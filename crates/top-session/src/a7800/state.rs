@@ -253,6 +253,7 @@ impl A7800Session {
         if let Some(debugger) = &mut self.debugger {
             debugger.clear_history(cut);
         }
+        self.seed_dma_budget();
     }
 
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {

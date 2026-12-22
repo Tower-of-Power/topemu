@@ -597,26 +597,46 @@ impl Machine {
             });
         } else {
             if trace.callback.is_some() {
-                let _ = trace.observe(BoardEvent::CpuIssue {
-                    at,
-                    proposal,
-                    registers: self.cpu.registers(),
-                    timing: slot.timing(),
-                    target: decode.target,
-                    device_address: decode.address,
-                    cart_rom: (decode.target == Target::Cart
-                        && matches!(proposal.direction, Direction::Read))
-                    .then(|| self.bus.debug_cart_rom(BusMaster::Sally, decode.address))
-                    .flatten(),
-                    selected_bank: self.bus.cart.selected_bank(),
-                    after_completion,
-                });
+                let _ = trace.observe(self.cpu_issue(slot, proposal, after_completion));
             }
             self.cpu
                 .grant(proposal.id, at, slot.timing())
                 .expect("Sally boundary");
         }
         self.board.slot = Some(slot);
+    }
+
+    pub(super) fn cpu_slot_event(&self) -> Option<BoardEvent> {
+        let slot = self.board.slot?;
+        Some(if let Some(wait) = slot.wait {
+            BoardEvent::CpuHold {
+                at: slot.grant,
+                end: slot.end,
+                proposal: self.cpu.proposal()?,
+                wait,
+            }
+        } else {
+            let (proposal, _, _) = self.cpu.in_flight()?;
+            self.cpu_issue(slot, proposal, false)
+        })
+    }
+
+    fn cpu_issue(&self, slot: CpuSlot, proposal: Proposal, after_completion: bool) -> BoardEvent {
+        let decode = slot.decode;
+        BoardEvent::CpuIssue {
+            at: slot.grant,
+            proposal,
+            registers: self.cpu.registers(),
+            timing: slot.timing(),
+            target: decode.target,
+            device_address: decode.address,
+            cart_rom: (decode.target == Target::Cart
+                && matches!(proposal.direction, Direction::Read))
+            .then(|| self.bus.debug_cart_rom(BusMaster::Sally, decode.address))
+            .flatten(),
+            selected_bank: self.bus.cart.selected_bank(),
+            after_completion,
+        }
     }
 
     fn drain_dma(

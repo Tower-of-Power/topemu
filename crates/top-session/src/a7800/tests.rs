@@ -724,3 +724,77 @@ fn memory_page_logs_physical_cpu_and_maria_usage_across_fields() {
     session.set_a7800_capture(A7800Page::Memory, false).unwrap();
     assert!(memory::cdl(session.a7800().unwrap()).is_none());
 }
+
+#[test]
+fn dma_budget_capture_replays_at_a_pending_opcode_and_releases_when_disabled() {
+    use top_host_api::{
+        A7800DmaCapture, A7800DmaEventKind, A7800Page, Probe, Rule, RuleSelector, SourceId,
+    };
+
+    let mut plain = fixture(|_| {});
+    let mut stopped = fixture(|_| {});
+    for session in [&mut plain, &mut stopped] {
+        session
+            .open_debugger()
+            .unwrap()
+            .set_a7800_capture(A7800Page::DmaBudget, true)
+            .unwrap();
+    }
+    let rule = stopped
+        .set_rule(Rule {
+            source: SourceId(0),
+            // The synthetic BIOS reset vector enters at $F000.
+            selector: RuleSelector::Instruction { pc: 0xf000 },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut stopped) else {
+        panic!("no opcode stop");
+    };
+    let capture = A7800DmaCapture::from_probe(stopped.a7800().unwrap()).unwrap();
+    assert_eq!(capture.cut, stop.cut.edge);
+    assert!(
+        capture
+            .events
+            .iter()
+            .all(|event| event.edge < stop.cut.edge)
+    );
+    stopped.clear_rule(rule).unwrap();
+    assert_eq!(run(&mut plain), run(&mut stopped));
+    let expected = A7800DmaCapture::from_probe(plain.a7800().unwrap()).unwrap();
+    let actual = A7800DmaCapture::from_probe(stopped.a7800().unwrap()).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(actual.dropped, 0);
+    for device in [
+        top_host_api::A7800RegisterDevice::Bank,
+        top_host_api::A7800RegisterDevice::Maria,
+        top_host_api::A7800RegisterDevice::Tia,
+    ] {
+        assert!(actual.events.iter().any(|e| matches!(
+            e.kind, A7800DmaEventKind::Register { device: selected, write: true, .. }
+                if selected == device
+        ) && e.pc.is_some()));
+    }
+    assert!(
+        actual
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, A7800DmaEventKind::Release))
+    );
+    assert!(
+        actual
+            .budgets()
+            .iter()
+            .any(|row| row.charged_dots > 0 && row.halt_ticks > 0)
+    );
+    assert!(
+        actual
+            .budgets()
+            .iter()
+            .all(|row| { row.cpu_ticks + row.halt_ticks + row.wsync_ticks == row.observed_ticks })
+    );
+    stopped
+        .set_a7800_capture(A7800Page::DmaBudget, false)
+        .unwrap();
+    assert!(A7800DmaCapture::from_probe(stopped.a7800().unwrap()).is_none());
+    assert!(!stopped.debug_active());
+}

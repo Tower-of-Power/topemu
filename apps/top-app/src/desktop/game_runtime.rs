@@ -188,6 +188,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
+        let a7800_dma_budget = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_dma_budget);
+        if !status.rewinding && a7800_dma_budget != game.a7800_dma_budget_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::DmaBudget,
+                a7800_dma_budget,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_dma_budget_capture = a7800_dma_budget,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
