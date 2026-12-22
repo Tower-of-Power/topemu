@@ -22,8 +22,8 @@
 //! on hardware.
 //!
 //! All times are in slot units, using the same profile counts on NTSC and
-//! PAL (U-3320). The connector supplies the time grid. A slot on the
-//! computer is 90 board ticks (1,789,772.5 Hz NTSC, about 1,773,447 Hz PAL). The drives hold no CPU: each is a state machine over a
+//! PAL (U-3320). "Cycle" in the tables means one slot. The connector
+//! supplies the time grid. A slot on the computer is 90 board ticks (1,789,772.5 Hz NTSC, about 1,773,447 Hz PAL). The drives hold no CPU: each is a state machine over a
 //! command, a head, a spinning angle and a one-frame buffer. All of it is
 //! savestate data, and nothing reads host time or host randomness.
 //!

@@ -30,15 +30,15 @@ boot. [oracles] and its linked recipes specify the available inputs.
 | Owner | Boundary |
 | --- | --- |
 | `top-core::a8` | `System<A8>`, composition, scheduler calls, execution/state adapters and observer wiring. Only `run.rs`, `state.rs` and `debug.rs` implement inherent system methods or consume private execution internals. |
-| `top-a8` | Kernel-free motherboard units and wiring. Own `BoardProfile`, MMU/RAM, PIA wiring, input-level wiring, keyboard, connectors and attachment graphs. Use `no_std`, workspace lints and forbid unsafe code. |
+| `top-a8` | Kernel-free motherboard units and wiring. Own `BoardProfile`, MMU/RAM, PIA wiring, input-level wiring, keyboard, physical SIO units, connectors and attachment graphs. Use `no_std`, workspace lints and forbid unsafe code. |
 | `top-6502`, `top-antic`, `top-gtia`, `top-pokey`, `top-pia` | Own their respective registers, clocks, pipelines, pin state and state codecs. The assembly routes their pins. |
-| `top-sio` | Own the SIO line reducer, wire protocol, independent drive/recorder/printer units and pure media layouts. `top-a8` assembles these units at the SIO connector and supplies its clock scale. |
+| `top-sio` | Own SIO wire levels and reduction, timed 8N1 primitives and pure media layouts. `top-a8` owns the independent drive/recorder/printer units which use these primitives. The assembly supplies the connector clock scale. |
 | `top-cart::a8` | Own physical cartridge units, cartridge-edge signals and the resolver. A pass-through unit contains its downstream cartridge connector by value, boxed for recursive storage. |
 | `top-content`, `top-session` | Resolve inputs and durable data before launch. The session owns admission, accepted events, staged output and confirmation. Host adapters own file I/O, pacing and final presentation. |
 
 Connector dispatch is closed and static. The kernel-free assembly
-in `top-a8` owns the root slots, using the physical types from `top-sio`
-and `top-cart` at their edges. Each unit owns its own mutable state and
+in `top-a8` owns the root slots, using wire types from `top-sio` and
+cartridge types from `top-cart` at their edges. Each unit owns its own mutable state and
 exchanges signals through its connector. Units take a clock scale or
 timestamped edges. They have no machine-model switch, host callback or
 access to another unit's internal fields. An SIO drive stays attached
@@ -126,7 +126,8 @@ views. In the 130XE use one bank number and independent CPU/ANTIC
 enables. Claim selected I/O even with OS off. Distinguish an undriven
 access from a driven `$FF`, including on a CCTL read. Retain the main
 byte and the 800's secondary I/O byte independently as specified by
-the board. An undriven refresh sample uses the main-bus value or its
+the board. The 65XE and 800XE use the provisional floating-main-bus
+profile in U-3301. An undriven refresh sample uses the main-bus value or its
 pull-ups, with no change to either latch. The next bus access uses the
 updated mapping. Peeks never change bus, mapper, IRQ or timing state.
 
@@ -173,9 +174,9 @@ input. The lower-numbered paddle button pulls Left low, and the higher pulls
 Right low. For the digital launch interface, use an 8-bit position
 mapped to nominal 1–228 slow ticks by `1 + round(227 × position / 255)`.
 This is a calibrated POT position (minimum count first). The host
-maps physical rotation and dead zones into that range. Pass the count
-in Q16 slow ticks to `PotInput::from_position` before the comparator
-work. POKEY continues to integrate and latch charge in fast and slow
+maps physical rotation and dead zones into that range. #1829 converts the count in Q16 slow ticks with the existing
+[`top_pokey::PotInput::from_position`][pot input]. The board passes the
+result to `Pokey::set_pot_inputs` before comparator work. POKEY continues to integrate and latch charge in fast and slow
 modes. This mapping is a project calibration over the usable travel,
 with physical variation described in the [board] controller note. No controller unit
 needs to know which board receives the signals.
@@ -184,7 +185,7 @@ The keyboard connector supplies KR1/KR2 for a scan code, including diode-less
 switch paths through both columns, and carries detachable panel presence.
 POKEY owns scanning, debounce, KBCODE and Break IRQ. Store contacts,
 Start/Select/Option and keyboard connection as guest levels. Character
-and positional host mappings emit the same contact events. Route XEGS
+and positional host mappings emit the same contact events. Route XEGS keyboard
 presence to TRIG2 and the live external RD5 level to TRIG3 on XL/XE/XEGS.
 Apply changed pins before a subsequent GTIA sample and use its ordinary
 trigger latches.
@@ -253,8 +254,9 @@ are silent. Keep these wire outcomes distinct from host errors.
 Here `t±1` means an integer tick on either side of the named edge.
 Also exercise adjacent eligible slots for CPU accesses. For the SKCTL
 row the MMIO is at `t` and the SID edge is swept. The SIO same-tick
-policy is a logical ordering choice (U-3331). Host tape control
-beats sample work when accepted at the same tick. Cover split/restore
+policy is a logical ordering choice (U-3331). A host transport event
+at the sample tick takes effect before scheduled sample work. CPU MOTOR changes take effect after that work as shown in
+the matrix. Cover split/restore
 exactly on each boundary and on both sides, including saved falling
 edge, last bit/byte, turnaround, stop sample and deadlines during DMA.
 
@@ -443,7 +445,8 @@ presentation outside restricted claims, with no external effects.
 
 Paths here are ownership reservations for the parallel cuts. Start
 integration by merging the public declarations from the owning cut.
-Coordinate any change to a declaration with that owner. #1818 owns
+The header corrections in #1816 form the baseline. Coordinate later
+changes to a declaration with its owner. #1818 owns
 shared registration files (including workspace manifest and arch lint);
 feature cuts add their local modules under the declared roots. #1820
 owns the assembly schedule and adds device call sites after the owning
@@ -461,13 +464,14 @@ in serialized merges.
 | #1822 | `top-a8/src/early_board.rs` and `xegs.rs`, `top-core/src/a8/tests/{early_board,xegs}.rs` | Separate 800 I/O latch, four ports/right slot, RNMI, XEGS sense and missing ROM |
 | #1823 | `top-a8/src/timing.rs`, `top-core/src/a8/{output,video}.rs`, `top-session/src/a8/{present,palette}.rs`, `top-core/src/a8/tests/pal.rs` | Fixed geometry, register and VCOUNT witnesses, native vs PAL presentation comparison |
 | #1824 | `top-cart/src/a8/**`, shared CART envelope and 5200 resolver extraction, `top-core/src/a8/tests/cartridge.rs` | Resolver precedence and 5200 dispatch, tier 1 strobes, pure peeks, SDX downstream |
-| #1825 | `top-sio/src/{lib,bus,drive,media,delta}.rs` and local fixture modules for bus, ATR/XFD and drive, `top-a8/src/sio_port.rs`, `top-core/src/a8/tests/sio.rs`, `testroms/a8/sio/**` | SIO tie matrix, command/mechanics vectors, expanded disk geometry and immutable base |
+| #1825 | `top-sio/src/{lib,bus,media,delta}.rs` and bus/ATR/XFD fixtures, `top-a8/src/{sio_port,drive}.rs` and drive fixtures, `top-core/src/a8/tests/sio.rs`, `testroms/a8/sio/**`. Move the drive-specific specification notes with the drive. | SIO tie matrix, command/mechanics vectors, expanded disk geometry and immutable base |
 | #1829 | `top-a8/src/controller.rs`, `top-runtime/src/input/a8/controller.rs`, `top-core/src/a8/tests/controllers.rs` | Direction wiring, trigger and timed POT scan |
 | #1830 | `top-session/src/a8/mod.rs` and session state/event/confirmation modules, `top-runtime/src/{input,launch}/a8.rs` and their root registrations, `tools/top-run/src/a8.rs` and command registration | Refusal table, boot identity and sidecar confirmation under rollback/stops |
 | #1826 | `top-sio/src/media/atx.rs` and ATX fixtures, protected-sector drive extensions | Weak-byte, long and duplicate cases by hash |
-| #1827 | `top-sio/src/{recorder,media/cas}.rs` and CAS fixtures | Timed SID, motor and transport replay |
+| #1827 | `top-a8/src/recorder.rs`, `top-sio/src/media/cas.rs` and CAS fixtures | Timed SID, motor and transport replay |
 | #1828 | `top-sio/src/media/xex.rs`, `firmware/a8-xex-loader/**` and virtual disk builder | Guest load/INIT/RUN traces and loader identity |
-| #1832, #1834–#1843 | Desktop launch and product UI, expansion profiles and device-specific modules, family debugger extensions and open OS in their respective cuts | Preserve connector contracts and append new state/identity layouts |
+| #1836 | `top-a8/src/printer.rs` and the later drive profiles, recorder write extensions and `top-sio/src/media/cas.rs` PWM support after #1827 | High-speed SIO and confirmed device effects |
+| #1832, #1834–#1835, #1837–#1843 | Desktop launch and product UI, expansion profiles and device-specific modules, family debugger extensions and open OS in their respective cuts | Preserve connector contracts and append new state/identity layouts |
 
 #1833 runs the focused gates and general check, including complete
 frame/audio/SIO/delta comparison and the #1830 active-SIO throughput
@@ -487,6 +491,7 @@ they already cover the question.
 [ANTIC]: ../../crates/top-antic/src/lib.rs
 [GTIA]: ../../crates/top-gtia/src/lib.rs
 [POKEY]: ../../crates/top-pokey/src/lib.rs
+[pot input]: ../../crates/top-pokey/src/input.rs#L130
 [oracles]: ../../corpus/oracles/A8.md
 [ADR-0036]: 0036-atari-5200-family.md
 [ADR-0005]: 0005-presentation-enhancement-integrity.md
