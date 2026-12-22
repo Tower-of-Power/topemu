@@ -1502,7 +1502,7 @@ mod cd {
         sample(&mut sys, sector);
         access(&mut sys, 4, Some(1 << 16));
         access(&mut sys, 0x10, Some(7));
-        command(&mut sys, 0x1100 | 60);
+        command(&mut sys, 0x113c); // Invalid MSF seconds (60).
         let bad_seek = command(&mut sys, 0x1200);
         assert!(bad_seek > sector);
         assert_eq!(reply(&mut sys), 0x0401);
