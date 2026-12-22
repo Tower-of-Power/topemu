@@ -8,8 +8,8 @@ pub mod cd;
 pub mod ld;
 
 pub use top_huc6280::{
-    Mode as CpuMode, Opcode as CpuOpcode, Read as PceRead, opcode as cpu_opcode,
-    translate as cpu_translate,
+    Mode as CpuMode, Opcode as CpuOpcode, Read as PceRead, Registers as PceRegisters,
+    opcode as cpu_opcode, translate as cpu_translate,
 };
 pub use top_hucpsg::{ChannelView as PcePsgChannel, NoiseView as PcePsgNoise};
 
@@ -27,8 +27,8 @@ mod video;
 
 pub use board::{Machine, Pce, PceAccessories, PceError, PceHostInput, PceSaveStore};
 pub use debug::{
-    PceCpuView, PcePeek, PcePsgView, PceRasterView, PceSpaceInfo, PceVideoByte, PceVideoView,
-    PceVpcView,
+    PceCpuView, PcePeek, PcePsgView, PceRasterView, PceResolvedAddress, PceSpaceInfo, PceVideoByte,
+    PceVideoView, PceVpcView,
 };
 pub use decode::PceSpace;
 pub use input::view::{PceControllerView, PceMouseView, PceSlotView};
@@ -39,7 +39,8 @@ pub use mapper::arcade::{PceArcadePort, PceArcadeView};
 pub use profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
 pub use state::PceFileTools;
 pub use top_bus::pce_observe::{
-    Address as PceAddress, PceFact, PceObservation, StorageByte, TransferPhase, VideoOwner,
+    AccessSample as PceAccessSample, Address as PceAddress, BankAddress as PceBankAddress,
+    CpuSample as PceCpuSample, PceFact, PceObservation, StorageByte, TransferPhase, VideoOwner,
 };
 pub use video::PCE_BLANK;
 

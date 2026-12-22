@@ -17,7 +17,7 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 28] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 29] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -33,6 +33,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 28] = [
     ("fds", Family::Fds.label()),
     ("snes", Family::Snes.label()),
     ("pce", Family::PcEngine.label()),
+    ("sgx", Family::SuperGrafx.label()),
     ("neogeo", Family::NeoGeo.label()),
     ("ngp", Family::NeoGeoPocket.label()),
     ("ngpc", Family::NeoGeoPocketColor.label()),
@@ -76,6 +77,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::GameBoyAdvance => "gba",
         Family::Atari7800 => "a78",
         Family::PcEngine => "pce",
+        Family::SuperGrafx => "sgx",
     }
 }
 
@@ -116,6 +118,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
         Some("snes") => FamilyChoice::Explicit(Family::Snes),
         Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
+        Some("sgx") => FamilyChoice::Explicit(Family::SuperGrafx),
         Some("nes") => FamilyChoice::Explicit(Family::Nes),
         Some("fds") => FamilyChoice::Explicit(Family::Fds),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
@@ -410,7 +413,7 @@ fn is_media(path: &Path) -> bool {
         "md", "gen", "bin", "smd", "sms", "gg", "sg", "sg1000", "sc", "sc3000", "32x", "a26",
         "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "sfc", "smc", "swc",
         "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue", "chd", "zip", "7z", "wav",
-        "flac", "ogg", "mp3", "m3u", "pce",
+        "flac", "ogg", "mp3", "m3u", "pce", "sgx",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -457,6 +460,9 @@ pub struct PceLaunchOptions {
     pub region_hint: Option<top_core::pce::PceRegion>,
     /// What is plugged into the controller port, a power-on choice.
     pub controller: top_core::pce::PceController,
+    /// Fit the card in a `SuperGrafx`. It was sold only in Japan, so this
+    /// overrides the region choices.
+    pub supergrafx: bool,
     /// Settings that change while the game runs, as it starts with them.
     pub live: PceLiveOptions,
 }
@@ -503,17 +509,23 @@ impl PreparedPce {
             .or(known)
             .or(options.region_hint)
             .unwrap_or(PceRegion::Japan);
-        let base = match region {
-            PceRegion::UnitedStates => PceBase::TurboGrafx16,
-            PceRegion::Japan => PceBase::PcEngine,
+        let mut profile = if options.supergrafx {
+            PceProfile {
+                mapper: card.mapper(),
+                ..PceProfile::supergrafx()
+            }
+        } else {
+            PceProfile {
+                base: match region {
+                    PceRegion::UnitedStates => PceBase::TurboGrafx16,
+                    PceRegion::Japan => PceBase::PcEngine,
+                },
+                region,
+                mapper: card.mapper(),
+                ..PceProfile::default()
+            }
         };
-        let profile = PceProfile {
-            base,
-            region,
-            mapper: card.mapper(),
-            controller: options.controller,
-            ..PceProfile::default()
-        };
+        profile.controller = options.controller;
         Ok(Self {
             card,
             profile,
@@ -521,7 +533,8 @@ impl PreparedPce {
         })
     }
 
-    /// Load a loose `.pce` file using the shared `HuCard` recognizer.
+    /// Load a loose `.pce` or `.sgx` file using the shared `HuCard` recognizer.
+    /// A `.sgx` name fits the `SuperGrafx` unless a region was chosen.
     ///
     /// # Errors
     /// Refuses unreadable files, invalid images, and unresolved mapper choices.
@@ -538,8 +551,13 @@ impl PreparedPce {
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_BYTES || !is_pce_hucard(path, &bytes, bytes.len() as u64) {
-            return Err(invalid("Expected a PC Engine .pce HuCard image"));
+            return Err(invalid("Expected a PC Engine .pce or .sgx HuCard image"));
         }
+        let mut options = options;
+        options.supergrafx |= options.region.is_none()
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("sgx"));
         Self::from_bytes(&bytes, options, patches)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }

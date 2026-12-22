@@ -278,6 +278,9 @@ impl PceSession {
                 PceError::QueueFull => EventError::Full,
                 _ => EventError::Unsupported,
             })?;
+        if matches!(input, PceHostInput::Reset) {
+            self.debugger.timeline_changed(accepted_at);
+        }
         if let Some(movie) = &mut self.movie {
             movie.entries.push(PceMovieEntry {
                 accepted_at,

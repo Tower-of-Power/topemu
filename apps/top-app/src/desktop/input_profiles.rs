@@ -224,7 +224,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         p,
                         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p
                     ),
-                    System::PcEngine => matches!(p, Profile::PcePad | Profile::PceMultitap),
+                    System::PcEngine | System::SuperGrafx => {
+                        matches!(p, Profile::PcePad | Profile::PceMultitap)
+                    }
                     System::NeoGeoCd
                     | System::Tdo
                     | System::Atari2600

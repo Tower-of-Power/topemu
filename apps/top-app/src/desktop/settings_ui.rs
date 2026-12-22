@@ -695,7 +695,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
-                    } else if resolution.family == Family::PcEngine {
+                    } else if resolution.family.is_pc_engine() {
                         page.in_use = launch::pce::describe_board_short(config, &key, &bytes)
                             .unwrap_or_default();
                     } else if resolution.family == Family::Snes {
@@ -1034,7 +1034,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))
             && (nes_key == matches!(game.family, Family::Nes | Family::Fds))
-            && (pce_key == (game.family == Family::PcEngine))
+            && (pce_key == game.family.is_pc_engine())
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture

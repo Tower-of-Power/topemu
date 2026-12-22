@@ -8,7 +8,7 @@ use top_bus::{
     Size, SourceId,
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
-    pce_observe::{PceFact, PceObservation, TransferPhase, VideoOwner},
+    pce_observe::{AccessSample, CpuSample, PceFact, PceObservation, TransferPhase, VideoOwner},
 };
 use top_huc6270::BusOwner;
 use top_huc6280::{Access, AccessKind, Direction, Event as CpuEvent, Phase, Retirement};
@@ -272,15 +272,40 @@ impl Machine {
         }
         if let Some((field, line)) = line {
             fact(run, at, VIDEO, PceFact::Raster { field, line });
+            if X::OBSERVED && X::Obs::PCE_DEBUG {
+                // A line starts at this exclusive edge, before its pixel and CPU effects.
+                run.probe(&ProbeEvent::Before {
+                    master: VIDEO,
+                    addr: u32::from(line),
+                    kind: CycleKind::Pin,
+                    at,
+                });
+            }
         }
     }
 
-    fn service_expansion<X: Exec>(&mut self, run: &Execution<'_, X>, at: u64) {
+    fn service_expansion<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
         let wire_due = self.devices.expansion.next_edge() == Some(at);
         let dma_due = self.devices.expansion.dma_edge(CD_DMA) == Some(at);
         if wire_due || dma_due {
             let hooks = run.exec.hooks();
-            let _guard = hooks.scope(Stage::PceExpansion);
+            let guard = hooks.scope(Stage::PceExpansion);
+            let adpcm_write = if X::OBSERVED
+                && X::Obs::BUS_STREAMS
+                && let Expansion::Cd(cd) = &self.devices.expansion
+                && cd.adpcm.state.write_at == Some(at)
+            {
+                Some(PceFact::StorageWrite {
+                    storage: top_bus::pce_observe::StorageByte {
+                        id: super::cd::adpcm::RAM,
+                        offset: u32::from(cd.adpcm.state.write_pointer),
+                        lane: 0,
+                    },
+                    data: cd.adpcm.state.write_buffer,
+                })
+            } else {
+                None
+            };
             let (adpcm, cdda) = self.devices.expansion.service(at);
             if let Some(sample) = adpcm {
                 self.devices.sound.set_adpcm(at, sample);
@@ -289,6 +314,10 @@ impl Machine {
                 self.devices.sound.set_cdda(at, sample);
             }
             hooks.work(Stage::PceExpansion, 1);
+            drop(guard);
+            if let Some(write) = adpcm_write {
+                fact(run, at, CD, write);
+            }
         }
     }
 
@@ -353,11 +382,15 @@ impl Machine {
 
     fn begin_cycle<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
         if self.cpu.at_instruction_boundary() {
-            run.probe(&ProbeEvent::Insn {
-                master: CPU,
-                pc: u32::from(self.cpu.registers().pc),
-                at,
-            });
+            self.debug_probe(
+                run,
+                ProbeEvent::Insn {
+                    master: CPU,
+                    pc: u32::from(self.cpu.registers().pc),
+                    at,
+                },
+                None,
+            );
         }
         if let Some(access) = self.cpu.pending_access() {
             self.board.request = Some(at);
@@ -370,12 +403,24 @@ impl Machine {
             if self.devices.video.contends(access) {
                 transfer_fact(run, access, self.board.seq, at, TransferPhase::Retry);
             } else {
-                run.probe(&ProbeEvent::Before {
-                    master: CPU,
-                    addr: cpu_bus::physical(access),
-                    kind: cycle_kind(access),
-                    at,
-                });
+                self.debug_probe(
+                    run,
+                    ProbeEvent::Before {
+                        master: CPU,
+                        addr: cpu_bus::physical(access),
+                        kind: cycle_kind(access),
+                        at,
+                    },
+                    Some(AccessSample {
+                        address: cpu_bus::address(access),
+                        data: match access.direction {
+                            Direction::Read => None,
+                            Direction::Write(data) => Some(data),
+                        },
+                        status: None,
+                        storage: None,
+                    }),
+                );
                 if X::OBSERVED && X::Obs::BUS_STREAMS {
                     run.reserve(
                         cpu_bus::space(&self.devices, access) as u16,
@@ -539,16 +584,83 @@ impl Machine {
                 },
             );
         }
-        run.probe(&ProbeEvent::AfterWithStatus {
-            master: CPU,
-            addr,
-            size: Size::Byte,
-            pc: None,
-            data,
-            status,
-            kind,
-            at,
-        });
+        self.debug_probe(
+            run,
+            ProbeEvent::AfterWithStatus {
+                master: CPU,
+                addr,
+                size: Size::Byte,
+                pc: None,
+                data,
+                status,
+                kind,
+                at,
+            },
+            Some(AccessSample {
+                address: cpu_bus::address(access),
+                data: Some(transfer.data),
+                status: Some(status),
+                storage,
+            }),
+        );
+    }
+
+    #[inline]
+    fn debug_probe<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        event: ProbeEvent,
+        access: Option<AccessSample>,
+    ) {
+        if X::OBSERVED
+            && X::Obs::PCE_DEBUG
+            && let Some(observer) = run.exec.observer()
+        {
+            let r = self.cpu.registers();
+            let cpu = CpuSample {
+                a: r.a,
+                x: r.x,
+                y: r.y,
+                s: r.s,
+                p: r.p,
+                pc: r.pc,
+                mpr: r.mpr,
+            };
+            observer.pce_debug(&event, cpu, access, &|physical, address| {
+                let physical = if physical {
+                    (address < 0x20_0000).then_some(address)?
+                } else {
+                    top_huc6280::translate(&r.mpr, u16::try_from(address).ok()?)
+                };
+                let io = super::debug::IoView::new(&self.cpu, self.devices.lines());
+                let read = self.devices.peek(physical, io);
+                match (read.storage, read.value) {
+                    (Some(_), top_huc6280::Read::Driven(byte)) => Some(byte),
+                    _ => None,
+                }
+            });
+        }
+        if X::OBSERVED
+            && X::Obs::PCE_DEBUG
+            && let ProbeEvent::Insn { at, .. } = event
+        {
+            // At a retained PCE cut the preceding cycle has retired and the
+            // nominal opcode cycle has started. Its strobe remains in the future.
+            run.probe_committed(&event, Some(at));
+        } else {
+            run.probe(&event);
+        }
+    }
+
+    fn restore_debug_arcade(&mut self, bytes: Option<&[u8]>) {
+        if let (Some(bytes), Expansion::Cd(cd)) = (bytes, &mut self.devices.expansion)
+            && let Some(card) = cd.arcade.as_mut()
+        {
+            // Arcade DRAM is outside the core slot format. The debugger's
+            // private replays must nevertheless rewind every guest byte.
+            debug_assert_eq!(bytes.len(), card.ram.len());
+            let _ = card.ram.write(0, bytes);
+        }
     }
 }
 
@@ -798,12 +910,18 @@ impl System<Pce> {
             }
         }
 
+        let mut arcade = self.pce_arcade_ram().map(<[u8]>::to_vec);
         let entry = RunMark::take(inspect);
-        let (cut, mut ties) = self.pce_probe_pass(inspect, Pass::Armed, from, target, field);
-        entry.restore(inspect);
-        if let Err(error) = top_state::load(&mut self.machine, recovery) {
-            return RunOutcome::StateError(error);
-        }
+        let (cut, mut ties) = match self.pce_without_debug_output(|system| {
+            let result = system.pce_probe_pass(inspect, Pass::Armed, from, target, field);
+            entry.restore(inspect);
+            top_state::load(&mut system.machine, recovery).map(|()| result)
+        }) {
+            Ok(result) => result,
+            Err(error) => return RunOutcome::StateError(error),
+        };
+
+        self.machine.sys.restore_debug_arcade(arcade.as_deref());
 
         // Replay into the returned cut. The endpoint probe is speculative and
         // rewound before the host observes its effects.
@@ -818,14 +936,20 @@ impl System<Pce> {
             return RunOutcome::StateError(error);
         }
         if Machine::live_cut(cut.edge + 1) {
+            if let Some((saved, live)) = arcade.as_mut().zip(self.pce_arcade_ram()) {
+                saved.copy_from_slice(live);
+            }
             let mark = RunMark::take(inspect);
-            let (_, frontier_requests) =
-                self.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1), None);
-            ties.extend(frontier_requests);
-            mark.restore(inspect);
-            if let Err(error) = top_state::load(&mut self.machine, endpoint) {
+            if let Err(error) = self.pce_without_debug_output(|system| {
+                let (_, frontier_requests) =
+                    system.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1), None);
+                ties.extend(frontier_requests);
+                mark.restore(inspect);
+                top_state::load(&mut system.machine, endpoint)
+            }) {
                 return RunOutcome::StateError(error);
             }
+            self.machine.sys.restore_debug_arcade(arcade.as_deref());
         }
 
         inspect.history = Some(DebugHistory {
