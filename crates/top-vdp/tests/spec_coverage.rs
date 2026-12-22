@@ -152,9 +152,36 @@ fn active_line_counts_and_source_slots() {
 }
 
 #[test]
+fn blanking_transition_rows_have_the_documented_slot_budget() {
+    // Slot schedule, "Where the schedule switches" (claim 40, die analysis):
+    // the column changes at slot 179 (H40) / 147 (H32), inside the sprite burst.
+    // Counts are (external, refresh, sprite pattern).
+    for (width, line, expected) in [
+        (Width::H40, Line::LastActive, (48, 5, 10)),
+        (Width::H32, Line::LastActive, (38, 4, 10)),
+        (Width::H40, Line::FirstBlank, (204, 6, 0)),
+        (Width::H32, Line::FirstBlank, (166, 5, 0)),
+        (Width::H40, Line::BeforePrefetch, (174, 6, 30)),
+        (Width::H32, Line::BeforePrefetch, (144, 5, 22)),
+    ] {
+        let count = |access| {
+            (0..width.slot_count())
+                .filter(|&slot| width.access(slot, line) == Some(access))
+                .count()
+        };
+        let got = (
+            count(Access::External),
+            count(Access::Refresh),
+            count(Access::SpritePattern),
+        );
+        assert_eq!(got, expected, "{width:?} {line:?}");
+    }
+}
+
+#[test]
 fn line_kind_tracks_v_through_the_frame() {
     // Slot schedule, "Which lines use which column": active rows and 0x1FF use
-    // the active column, the first blank row is its own case (U-0002), the
+    // the active column, the first blank row is its own case (claim 40), the
     // rest and every row with the display disabled use the inactive column.
     for (region, v30, display) in [
         (Region::Ntsc, false, true),

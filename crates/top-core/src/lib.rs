@@ -19,6 +19,7 @@ pub mod a2600;
 pub mod a5200;
 pub mod a7800;
 pub mod a8;
+mod access;
 mod cd_layout;
 mod cdrom;
 mod diagnostics;
@@ -41,6 +42,7 @@ pub mod ngp;
 pub mod pce;
 pub mod pcfx;
 pub mod profile;
+pub mod run;
 pub mod sms;
 pub mod snes;
 pub mod tdo;
@@ -69,7 +71,9 @@ pub use x32cd::{
     S32xCdMode1Config,
 };
 
+pub use access::{HistoryStamp, MachineAccess, MachineOwner, Provisional};
 pub use diagnostics::{DiagnosticEvent, DiagnosticMachine, Drive, DriveState, DriveStatus};
+pub use exec::MAX_MASTERS;
 pub use exec::{
     AddressRegister, ArbiterId, AuditDeclaration, AuditError, BusCounters, Composition, Counters,
     Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, MasterSlot, Play,

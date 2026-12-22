@@ -576,5 +576,5 @@ and their frame-step target in ADR-0013.
 [catalogue]: ../../crates/top-cart/src/a2600_catalogue.tsv
 [firmware catalogue]: ../../crates/top-content/src/firmware.rs
 [MediaControl]: ../../crates/top-host-api/src/lib.rs
-[standalone_ids]: ../../crates/top-core/tests/standalone_ids.rs
+[standalone_ids]: ../../crates/top-systems/tests/standalone_ids/a2600.rs
 [CONTRIBUTING]: ../../CONTRIBUTING.md

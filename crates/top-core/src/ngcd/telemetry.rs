@@ -150,18 +150,12 @@ impl NgcdMachine {
                     0x40_0000..=0x7f_ffff => {
                         let [lo, hi, ..] = req.data.to_le_bytes();
                         let offset = u32::try_from(addr - 0x40_0000).unwrap_or(0);
-                        // The board's lane rule: a byte lands in the half A1 selects.
-                        let (value, lanes) = if word {
-                            (u16::from_be_bytes([hi, lo]), 0b11)
-                        } else if addr & 2 == 0 {
-                            (u16::from(lo) << 8, 0b10)
-                        } else {
-                            (u16::from(lo), 0b01)
-                        };
+                        // The board's lane rule: a byte lands in both halves.
+                        let value = u16::from_be_bytes([if word { hi } else { lo }, lo]);
                         Some(NeoBusEvent::PaletteWrite {
                             offset,
                             value,
-                            lanes,
+                            lanes: 0b11,
                             at,
                         })
                     }

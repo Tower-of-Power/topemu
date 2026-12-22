@@ -1334,19 +1334,128 @@ fn vblank_ties_mask_enable_and_software_acknowledge() {
 }
 
 #[test]
-fn palette_lanes_and_early_vram_access_stop_independently() {
+fn palette_byte_writes_fill_both_halves_of_the_word() {
+    const FILL: [u32; 4] = [0x1234, 0x5678, 0x9abc, 0xdef0];
     let mut fixture = boot(&[0x60fe]);
     let m = &mut fixture.machine.sys;
-    for addr in [0x40_0000, 0x40_0002] {
-        write(m, addr, Size::Word, 0x1234);
-        write(m, addr, Size::Byte, 0xab);
-        write(m, addr + 1, Size::Byte, 0xcd);
+    let words = |m: &mut NgcdMachine| {
+        [0x40_0000, 0x40_0002, 0x40_0004, 0x40_0006].map(|addr| read(m, addr, Size::Word))
+    };
+    // Bytes 2 to 5 cover both parities of the address and of the word index.
+    // $422000 is a mirror of $400000.
+    for base in [0x40_0000, 0x42_2000] {
+        for (offset, expected) in [
+            (2, [0x1234, 0xabab, 0x9abc, 0xdef0]),
+            (3, [0x1234, 0xabab, 0x9abc, 0xdef0]),
+            (4, [0x1234, 0x5678, 0xabab, 0xdef0]),
+            (5, [0x1234, 0x5678, 0xabab, 0xdef0]),
+        ] {
+            for (addr, word) in (0x40_0000..).step_by(2).zip(FILL) {
+                write(m, addr, Size::Word, word);
+            }
+            write(m, base + offset, Size::Byte, 0xab);
+            assert_eq!(words(m), expected, "byte write at {:#x}", base + offset);
+            assert_eq!(read(m, 0x40_0000 + (offset & !1), Size::Byte), 0xab);
+            assert_eq!(read(m, 0x40_0000 + (offset | 1), Size::Byte), 0xab);
+        }
     }
-    assert_eq!(read(m, 0x42_2000, Size::Word), 0xcd34);
-    assert_eq!(read(m, 0x40_0002, Size::Word), 0x12cd);
-    assert_eq!(read(m, 0x40_0000, Size::Byte), 0xcd);
+    assert_eq!(read(m, 0x40_0000, Size::Byte), 0x12);
     assert_eq!(read(m, 0x40_0001, Size::Byte), 0x34);
 
+    // The second bank replicates too and leaves the first one alone.
+    let first = words(m);
+    write(m, 0x3a_000f, Size::Byte, 0);
+    write(m, 0x40_0000, Size::Word, 0x1234);
+    write(m, 0x40_0002, Size::Word, 0x5678);
+    write(m, 0x40_0001, Size::Byte, 0xcd);
+    assert_eq!(read(m, 0x40_0000, Size::Word), 0xcdcd);
+    assert_eq!(read(m, 0x40_0002, Size::Word), 0x5678);
+    write(m, 0x3a_001f, Size::Byte, 0);
+    assert_eq!(words(m), first);
+}
+
+#[test]
+fn palette_byte_writes_need_no_hypothesis() {
+    // MOVE.B #$23,$400001.l; BRA.S *
+    let code = [0x13fc, 0x23, 0x0040, 0x0001, 0x60fe];
+    for strict in [true, false] {
+        let mut sys = boot_with_policy(&code, strict);
+        assert!(
+            !sys.ngcd_configured_hacks()
+                .used(top_bus::HackId::NgcdPaletteByteLane)
+        );
+        let mut slot = sys.slot();
+        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut sys, &mut trace, 100_000, &mut slot);
+        assert_eq!(
+            trace
+                .obs
+                .effects
+                .iter()
+                .filter(|effect| effect.addr == 0x40_0001)
+                .count(),
+            1
+        );
+        assert!(
+            !trace
+                .obs
+                .events
+                .iter()
+                .any(|(_, event)| matches!(event, Event::HardwareHypothesis { .. }))
+        );
+        assert_eq!(sys.ngcd_fired_hacks(), crate::VideoHacks::STRICT);
+        assert_eq!(
+            read(&mut sys.machine.sys, 0x40_0000, Size::Word),
+            0x2323,
+            "strict {strict}"
+        );
+    }
+}
+
+/// States of behaviour epoch 11 can carry fired bit 1 of the retired HACK-0025.
+/// They still load, and the ID is not reported.
+#[test]
+fn a_saved_retired_palette_bit_restores_without_a_report() {
+    for (fired, vram) in [(2, false), (3, true)] {
+        let mut source = boot(&[0x60fe]);
+        source.machine.sys.controls.video_hacks_fired = fired;
+        let mut scratch = source.state_scratch();
+        let mut file = vec![0; source.ngcd_file_requirements(&mut scratch).unwrap().0];
+        let len = source.save_ngcd_file(&mut file, &mut scratch).unwrap();
+        file.truncate(len);
+        // Rewrite the epoch of the envelope and of the leading identity chunk.
+        let epoch = (BEHAVIOUR_EPOCH - 1).to_be_bytes();
+        file[6..10].copy_from_slice(&epoch);
+        assert_eq!(&file[22..26], b"IDEN");
+        let end = 45 + u32::from_be_bytes(file[41..45].try_into().unwrap()) as usize;
+        file[45..49].copy_from_slice(&epoch);
+        let checksum = top_state::xxh64(0, &file[22..end]);
+        file[end..end + 8].copy_from_slice(&checksum.to_be_bytes());
+
+        let mut restored = boot(&[0x60fe]);
+        let report = restored
+            .load_ngcd_file(
+                &file,
+                &mut scratch,
+                &mut top_state::file::Directory::new(32),
+            )
+            .unwrap();
+        assert_eq!(
+            report.compatibility,
+            top_state::file::Compatibility::Migrated
+        );
+        assert_eq!(restored.machine.sys.controls.video_hacks_fired, fired);
+        assert_eq!(
+            restored.ngcd_fired_hacks(),
+            crate::VideoHacks::STRICT.with(VRAM_HYPOTHESIS, vram)
+        );
+    }
+}
+
+#[test]
+fn vram_byte_ports_and_early_access_stop() {
+    let mut fixture = boot(&[0x60fe]);
+    let m = &mut fixture.machine.sys;
     // VRAM byte ports replicate even writes, discard odd writes, and read FF.
     write(m, 0x3c_0000, Size::Byte, 0x12);
     write(m, 0x3c_0002, Size::Byte, 0x53);
@@ -1356,53 +1465,48 @@ fn palette_lanes_and_early_vram_access_stop_independently() {
     assert_eq!(read(m, 0x3c_0010, Size::Word), 0xffff);
 
     // MOVE.W D0,(A0); MOVE.W (A0),D1 has a short address-to-read interval.
-    let vram = [0x207c, 0x003c, 0, 0x3080, 0x3210, 0x60fe];
-    let palette = [0x13fc, 0x23, 0x0040, 0x0001, 0x60fe];
-    for (code, id, address) in [
-        (&vram[..], VRAM_HYPOTHESIS, 0x3c_0000),
-        (&palette[..], PALETTE_HYPOTHESIS, 0x40_0001),
-    ] {
-        let mut strict = boot_with_policy(code, true);
-        let mut slot = strict.slot();
-        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
-        let outcome = strict.run_until(&mut trace, Time::ngcd(100_000), &mut slot);
-        let RunOutcome::DeviceStopped { cut, errors, .. } = outcome else {
-            panic!("expected {id:?}: {outcome:?}");
-        };
-        assert_eq!(
-            errors,
-            [(
-                HYPOTHESIS_SOURCE,
-                crate::RenderError::DisabledHacks(crate::VideoHacks::STRICT.with(id, true),)
-            )]
-        );
-        assert!(
-            trace
-                .obs
-                .effects
-                .iter()
-                .all(|effect| effect.at.edge < cut.edge)
-        );
-        assert!(!strict.ngcd_fired_hacks().used(id));
+    let code = [0x207c, 0x003c, 0, 0x3080, 0x3210, 0x60fe];
+    let id = VRAM_HYPOTHESIS;
+    let mut strict = boot_with_policy(&code, true);
+    let mut slot = strict.slot();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let outcome = strict.run_until(&mut trace, Time::ngcd(100_000), &mut slot);
+    let RunOutcome::DeviceStopped { cut, errors, .. } = outcome else {
+        panic!("expected {id:?}: {outcome:?}");
+    };
+    assert_eq!(
+        errors,
+        [(
+            HYPOTHESIS_SOURCE,
+            crate::RenderError::DisabledHacks(crate::VideoHacks::STRICT.with(id, true),)
+        )]
+    );
+    assert!(
+        trace
+            .obs
+            .effects
+            .iter()
+            .all(|effect| effect.at.edge < cut.edge)
+    );
+    assert!(!strict.ngcd_fired_hacks().used(id));
 
-        let mut normal = boot(code);
-        let mut slot = normal.slot();
-        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
-        run(&mut normal, &mut trace, 100_000, &mut slot);
-        assert!(normal.ngcd_fired_hacks().used(id));
-        assert_eq!(
-            trace
-                .obs
-                .effects
-                .iter()
-                .filter(|effect| effect.addr == address && effect.at == cut)
-                .count(),
-            1
-        );
-        assert_eq!(trace.obs.events.iter().filter(|(_, event)| {
-            matches!(event, Event::HardwareHypothesis { id: fired, at } if *fired == id && *at == cut.edge)
-        }).count(), 1);
-    }
+    let mut normal = boot(&code);
+    let mut slot = normal.slot();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut normal, &mut trace, 100_000, &mut slot);
+    assert!(normal.ngcd_fired_hacks().used(id));
+    assert_eq!(
+        trace
+            .obs
+            .effects
+            .iter()
+            .filter(|effect| effect.addr == 0x3c_0000 && effect.at == cut)
+            .count(),
+        1
+    );
+    assert_eq!(trace.obs.events.iter().filter(|(_, event)| {
+        matches!(event, Event::HardwareHypothesis { id: fired, at } if *fired == id && *at == cut.edge)
+    }).count(), 1);
 }
 
 #[test]

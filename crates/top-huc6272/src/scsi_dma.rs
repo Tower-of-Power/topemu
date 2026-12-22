@@ -69,6 +69,11 @@ pub(crate) struct Dma {
 }
 
 impl Dma {
+    /// A byte is being acknowledged or a word waits for its KRAM slot.
+    pub(crate) const fn busy(&self) -> bool {
+        self.ack || self.waiting
+    }
+
     pub(crate) const IDLE: Self = Self {
         armed: false,
         ack: false,

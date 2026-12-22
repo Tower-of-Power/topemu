@@ -495,6 +495,7 @@ const fn name(family: Family) -> &'static str {
         Family::Atari7800 => "a78",
         Family::Lynx => "lynx",
         Family::Atari5200 => "a52",
+        Family::Jaguar => "jag",
         Family::PcEngine => "pce",
         Family::SuperGrafx => "sgx",
     }
@@ -533,7 +534,8 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 family @ (Family::Atari2600
                 | Family::Lynx
                 | Family::Atari5200
-                | Family::Atari7800) => Route::Unsupported(family),
+                | Family::Atari7800
+                | Family::Jaguar) => Route::Unsupported(family),
                 Family::NeoGeo
                 | Family::NeoGeoCd
                 | Family::NeoGeoPocket

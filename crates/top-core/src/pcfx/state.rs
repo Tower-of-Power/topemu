@@ -57,7 +57,7 @@ const FXGA_SCHEMA: Schema<u64> = Schema {
     version: 1,
     previous: None,
 };
-const FXGA_POLICY: &[u8] = b"pcfxga/aurora/epoch-1/tie-1/video-1/parallel-1";
+const FXGA_POLICY: &[u8] = b"pcfxga/aurora/epoch-2/tie-1/video-2/parallel-1";
 const MIXER_VERSION: u16 = soundbox::mixer::VERSION;
 
 pub struct Parameters {
@@ -323,6 +323,7 @@ impl Stateful for PcfxMachine {
     fn load_scalars(&mut self, s: &PcfxScalars) {
         self.cpu = cpu(s).expect("validated V810 snapshot and receipt");
         self.clock = s.board.clock;
+        self.settle_until = self.clock.king_at + super::Q;
         self.bus.gates = s.board.gates;
         self.bus.kport = s.input;
         self.bus.encoder.load_scalars(&s.encoder);

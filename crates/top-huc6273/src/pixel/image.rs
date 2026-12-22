@@ -104,7 +104,7 @@ impl PixelEngine {
         }
         for ((x, y), values) in rect.pixels().zip(pixels.chunks_exact(stride)) {
             if op == ImageOp::PutTexture {
-                texture.write(self.image_texel(x, y), values[0]);
+                texture.write(self.image_texel(x, y), self.display_to_texture(values[0]));
             } else if let Some(at) = display_address(x, y) {
                 let z = values.get(1).copied().unwrap_or(depth);
                 self.write_planes(at, values[0], Some(z));

@@ -106,16 +106,18 @@ fn q08_q14_image_operations_and_wide_alias() {
     assert_eq!(read(&mut pixel, &mut texture, 3, 1, false), 12);
     assert_eq!(read(&mut pixel, &mut texture, 2, 2, true), 3);
     write(&mut pixel, 0, 6);
+    write(&mut pixel, 7, 0x0fc7);
     image(
         &mut pixel,
         &mut texture,
         ImageOp::PutTexture,
-        &[255, 7, 255, 7, 0x1ac],
+        &[255, 7, 255, 7, 0xe46],
     );
-    assert_eq!(texture.read(0x6_07ff), 0x1ac);
+    // I = 57 and C = 6 pack into the nine-bit 6/3 texel.
+    assert_eq!(texture.read(0x6_07ff), 0x1ce);
     assert_eq!(
         image(&mut pixel, &mut texture, ImageOp::ReadTexture, &[255, 7]),
-        0x1ac
+        0x1ce
     );
 
     write(&mut pixel, 2, 0x0fff);
@@ -132,6 +134,13 @@ fn q08_q14_image_operations_and_wide_alias() {
     assert_eq!(read(&mut pixel, &mut texture, 2, 1, false), 11);
     write(&mut pixel, 2, 0);
     assert_eq!(read(&mut pixel, &mut texture, 64, 200, false), 0xa556);
+
+    // The unpacked color mode takes effect at swap and stores the low bits.
+    write(&mut pixel, 3, C12M);
+    swap(&mut pixel, 1, 0);
+    let raw = [255, 7, 255, 7, 0x1ac];
+    image(&mut pixel, &mut texture, ImageOp::PutTexture, &raw);
+    assert_eq!(texture.read(0x6_07ff), 0x1ac);
 }
 
 #[test]
@@ -278,6 +287,17 @@ fn q15_uv_texture_zero_and_lighting_modes() {
     );
     assert_eq!(read(&mut pixel, &mut texture, 1, 0, true), 0);
 
+    // A lit vertex multiplies the texel by its own factor: 56 * 0.75 = 42,
+    // which the mask keeps as 40. The result saturates above one.
+    for (light, expected) in [(0x6000, 40), (0x9400, 56)] {
+        let lit = [a, b, c].map(|v| Vertex { light, ..v });
+        pixel.triangle(&lit, TEXTURED, &mut texture);
+        assert_eq!(
+            read(&mut pixel, &mut texture, 0, 0, false),
+            0xf000 | (expected << 6) | 0x15
+        );
+    }
+
     write(&mut pixel, 3, DZD | 0x0030);
     pixel.triangle(&[a, b, c], TEXTURED, &mut texture);
     assert_eq!(
@@ -322,6 +342,13 @@ fn q16_mesh_shadow_dither_fog_and_flash() {
     assert_eq!(
         read(&mut pixel, &mut texture, 0, 0, false),
         0xf000 | (35 << 6) | 5
+    );
+    // Without fog the same destination bits leave the intensity alone.
+    write(&mut pixel, 3, ZCAT);
+    point(&mut pixel, &mut texture, a, IC);
+    assert_eq!(
+        read(&mut pixel, &mut texture, 0, 0, false),
+        0xf000 | (32 << 6) | 5
     );
     write(&mut pixel, 3, ZCAT | DZD | 0x0008);
     point(&mut pixel, &mut texture, a, IC);

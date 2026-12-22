@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Official command contract plus explicitly tagged HACK-0020 policy tests.
+//! Command contract of `crates/top-cart/src/megasd.rs`. Official unless a test
+//! comment gives another confidence level.
 use top_bus::{CycleKind, CycleReq, Device, Size};
 use top_cart::{
     Board, CartScalars, Cartridge, Format, Image,
-    megasd::{COMMAND_MASTER_CYCLES, Config, Track},
+    megasd::{Config, State, Track},
 };
 use top_state::{Pod, Stateful};
 use top_time::Time;
@@ -39,6 +40,9 @@ fn config() -> Config {
     .with_tracks(&tracks())
 }
 fn cart(config: Option<Config>) -> Cartridge {
+    cart_with(config, &tracks())
+}
+fn cart_with(config: Option<Config>, tracks: &[Track]) -> Cartridge {
     let mut cart = Cartridge::new(
         Image::load(&vec![0xa5; 0x40000], Format::Raw).unwrap(),
         Board {
@@ -49,7 +53,7 @@ fn cart(config: Option<Config>) -> Cartridge {
     )
     .unwrap();
     if config.is_some() {
-        cart.install_megasd_tracks(&tracks()).unwrap();
+        cart.install_megasd_tracks(tracks).unwrap();
     }
     cart
 }
@@ -71,7 +75,41 @@ fn read(c: &Cartridge, addr: u32) -> u16 {
 }
 fn command(c: &mut Cartridge, word: u16, tick: u64) {
     write(c, CMD, Size::Word, word, tick);
-    c.advance_to(Time::md(tick + COMMAND_MASTER_CYCLES * 3));
+    c.advance_to(Time::md(tick + 1));
+}
+fn parameters(c: &mut Cartridge, values: &[u32], tick: u64) {
+    for (off, value) in (0_u32..).step_by(4).zip(values) {
+        let high = u16::try_from(value >> 16).unwrap();
+        let low = u16::try_from(value & 0xffff).unwrap();
+        write(c, DATA + off, Size::Word, high, tick);
+        write(c, DATA + off + 2, Size::Word, low, tick);
+    }
+}
+/// Run a command that must change nothing but the command record itself.
+fn ignored(c: &mut Cartridge, word: u16, tick: u64) {
+    let before = *c.megasd_state().unwrap();
+    command(c, word, tick);
+    let after = *c.megasd_state().unwrap();
+    assert_eq!(
+        after,
+        State {
+            command: after.command,
+            parameters: after.parameters,
+            completion_tick: after.completion_tick,
+            ..before
+        },
+        "command {word:04x}"
+    );
+}
+fn round_trip(c: &Cartridge) -> CartScalars {
+    let mut saved = CartScalars::power_on();
+    c.save_scalars(&mut saved);
+    let mut bytes = Bytes(vec![]);
+    saved.put_file(&mut bytes);
+    let mut decoded = CartScalars::power_on();
+    decoded.get_file(&mut bytes.0.as_slice()).unwrap();
+    Cartridge::validate(&decoded, c.config()).unwrap();
+    decoded
 }
 #[test]
 fn overlay_lanes_ids_shared_and_version() {
@@ -107,7 +145,15 @@ fn overlay_lanes_ids_shared_and_version() {
         b"MEGASD\x01\x04\x00\x00\xff\xff\x00\x00\x00\x00"
     );
     assert_eq!(read(&c, 0x3fffe), 0x07fe ^ 0xabcd);
-    write(&mut c, KEY + 1, Size::Byte, 0x54, 2000);
+    // Consensus: the key port reads back its key while open, and a byte write
+    // to either lane changes nothing.
+    assert_eq!(read(&c, KEY), 0xcd54);
+    for (addr, value) in [(KEY, 0), (KEY + 1, 0), (KEY, 0xcd), (KEY + 1, 0x54)] {
+        write(&mut c, addr, Size::Byte, value, 2000);
+        assert_eq!(read(&c, KEY - 4), 0x4241);
+    }
+    write(&mut c, KEY, Size::Word, 0xcd55, 2000);
+    assert_eq!(read(&c, KEY), 0xa5a5);
     assert_eq!(read(&c, KEY - 4), 0xa5a5);
     assert!(cart(None).megasd_state().is_none());
 }
@@ -184,35 +230,44 @@ fn audio_intent_firmware_and_sector_units() {
     }
 }
 #[test]
-fn noninstant_busy_closed_overlay_and_pending_snapshot_roundtrip() {
+fn a_command_is_ready_before_the_next_bus_cycle() {
+    // Note 3, single-source (GPGX): software never observes busy.
+    let mut c = cart(Some(config()));
+    write(&mut c, KEY, Size::Word, 0xcd54, 0);
+    write(&mut c, CMD, Size::Word, 0x1201, 100);
+    assert_eq!(c.next_output_change(), Time::md(101));
+    c.advance_to(Time::md(101));
+    assert_eq!(read(&c, CMD), 0);
+    write(&mut c, CMD, Size::Word, 0x1300, 102);
+    c.advance_to(Time::md(103));
+    assert_eq!(read(&c, CMD), 0);
+    let s = c.megasd_state().unwrap();
+    assert_eq!((s.play, s.looping, s.rejected_busy), (2, true, 0));
+}
+#[test]
+fn pending_edge_closed_overlay_and_snapshot_roundtrip() {
+    // Note 3, single-source (GPGX). A later edge from an older save is covered
+    // by the unit tests beside the device.
     let cfg = config();
     let mut c = cart(Some(cfg));
     write(&mut c, KEY, Size::Word, 0xcd54, 0);
     write(&mut c, CMD, Size::Byte, 0x11, 0);
     assert!(!c.megasd_state().unwrap().pending);
     write(&mut c, CMD, Size::Word, 0x1201, 100);
-    assert_ne!(read(&c, CMD) >> 8, 0);
-    write(&mut c, CMD, Size::Word, 0x1300, 101);
-    write(&mut c, KEY, Size::Word, 0, 102);
-    assert_eq!(c.next_output_change(), Time::md(1252));
-    c.advance_to(Time::md(1251));
+    assert_eq!(read(&c, CMD), 0x0100);
+    write(&mut c, CMD, Size::Word, 0x1300, 100);
+    write(&mut c, KEY, Size::Word, 0, 100);
+    assert_eq!(c.next_output_change(), Time::md(101));
+    c.advance_to(Time::md(100));
     assert_eq!(c.megasd_state().unwrap().play, 0);
-    let mut state = CartScalars::power_on();
-    c.save_scalars(&mut state);
-    let mut bytes = Bytes(vec![]);
-    state.put_file(&mut bytes);
-    let mut decoded = CartScalars::power_on();
-    decoded.get_file(&mut bytes.0.as_slice()).unwrap();
-    Cartridge::validate(&decoded, c.config()).unwrap();
     let mut restored = cart(Some(cfg));
-    restored.load_scalars(&decoded);
+    restored.load_scalars(&round_trip(&c));
     for c in [&mut c, &mut restored] {
-        c.advance_to(Time::md(1252));
+        c.advance_to(Time::md(101));
     }
     assert_eq!(c.megasd_state(), restored.megasd_state());
     let s = c.megasd_state().unwrap();
     assert_eq!((s.play, s.rejected_busy), (1, 1));
-    assert!(s.active_hack().is_some());
     let mut other = c.board();
     other.megasd.as_mut().unwrap().pack_fingerprint[0] ^= 1;
     assert_ne!(c.board().fingerprint(0), other.fingerprint(0));
@@ -225,21 +280,15 @@ fn restored_pending_deadline_and_overlay_are_immediate_without_reset() {
         write(&mut original, KEY, Size::Word, 0xcd54, 0);
         write(&mut original, CMD, Size::Word, 0x1201, 100);
         if !overlay {
-            write(&mut original, KEY, Size::Word, 0, 101);
+            write(&mut original, KEY, Size::Word, 0, 100);
         }
-        let mut saved = CartScalars::power_on();
-        original.save_scalars(&mut saved);
-        let mut bytes = Bytes(vec![]);
-        saved.put_file(&mut bytes);
-        let mut decoded = CartScalars::power_on();
-        decoded.get_file(&mut bytes.0.as_slice()).unwrap();
-        Cartridge::validate(&decoded, original.config()).unwrap();
+        let decoded = round_trip(&original);
         let mut restored = cart(Some(cfg));
         if !overlay {
             write(&mut restored, KEY, Size::Word, 0xcd54, 0);
         }
         restored.load_scalars(&decoded);
-        assert_eq!(restored.next_output_change(), Time::md(1252));
+        assert_eq!(restored.next_output_change(), Time::md(101));
         assert_eq!(restored.device_window(), original.device_window());
         assert_eq!(restored.megasd_state(), original.megasd_state());
     }
@@ -247,6 +296,8 @@ fn restored_pending_deadline_and_overlay_are_immediate_without_reset() {
 
 #[test]
 fn unsupported_is_visible_and_never_fabricates_data_or_success() {
+    // Note 3, single-source (GPGX): file commands answer 0, while data commands
+    // without a data track and undefined opcodes keep the previous response.
     let mut c = cart(Some(config()));
     write(&mut c, KEY, Size::Word, 0xcd54, 0);
     command(&mut c, 0x1101, 0);
@@ -261,15 +312,16 @@ fn unsupported_is_visible_and_never_fabricates_data_or_success() {
         command(&mut c, u16::from(op) << 8, tick + 2000);
         let s = c.megasd_state().unwrap();
         assert!(s.unsupported_opcode(op));
-        assert_eq!(s.response, u16::from(!(0x1c..=0x1f).contains(&op)));
+        assert_eq!(s.response, u16::from(!(0x1c..=0x21).contains(&op)));
         assert_eq!(&s.shared[..2], &[0xbe, 0xef]);
         assert_eq!(s.play, 1);
     }
     command(&mut c, 0x1163, 46000);
     assert_eq!(c.megasd_state().unwrap().invalid_requests, 1);
-    c.reset();
-    assert!(!c.megasd_state().unwrap().overlay);
-    let cfg = config().with_hack(top_cart::megasd::HackId::MegaSdCommandModel, false);
+    let cfg = Config {
+        firmware: 5,
+        ..config()
+    };
     assert!(
         Cartridge::new(
             Image::load(&[], Format::Raw).unwrap(),
@@ -333,7 +385,7 @@ fn cue_no_loop_and_checkpointed_fade_pause_and_parameter_snapshot() {
         if i == 0 {
             assert_eq!(
                 (expected.fade_start_tick, expected.fade_start_volume),
-                (5152, 0x60)
+                (4001, 0x60)
             );
         }
         let mut scalars = CartScalars::power_on();
@@ -346,14 +398,14 @@ fn cue_no_loop_and_checkpointed_fade_pause_and_parameter_snapshot() {
         restored.load_scalars(&decoded);
         assert_eq!(*restored.megasd_state().unwrap(), expected);
     }
-    // Shared parameter writes during busy cannot alter the accepted range.
+    // Shared parameter writes after the command cannot alter the accepted range.
     for (off, value) in [(0, 150), (4, 240), (8, 160)] {
         write(&mut c, DATA + off, Size::Word, 0, 10000);
         write(&mut c, DATA + off + 2, Size::Word, value, 10000);
     }
     write(&mut c, CMD, Size::Word, 0x1b01, 10000);
-    write(&mut c, DATA + 2, Size::Word, 200, 10001);
-    c.advance_to(Time::md(11152));
+    write(&mut c, DATA + 2, Size::Word, 200, 10000);
+    c.advance_to(Time::md(10001));
     assert_eq!(c.megasd_state().unwrap().start_sector, 150);
     let wrong = [Track {
         start_sector: 151,
@@ -379,6 +431,10 @@ fn uninstalled_track_projection_is_a_visible_attachment_diagnostic() {
     let state = c.megasd_state().unwrap();
     assert!(state.tracks_not_installed);
     assert_eq!((state.play, state.invalid_requests), (0, 1));
+    parameters(&mut c, &[150, 240, 160], 2000);
+    command(&mut c, 0x1b01, 2000);
+    let state = c.megasd_state().unwrap();
+    assert_eq!((state.play, state.invalid_requests), (0, 2));
     c.install_megasd_tracks(&tracks()).unwrap();
     assert!(!c.megasd_state().unwrap().tracks_not_installed);
     c.reset();
@@ -386,16 +442,162 @@ fn uninstalled_track_projection_is_a_visible_attachment_diagnostic() {
 }
 
 #[test]
-fn resume_and_volume_cancel_pending_fade_under_the_registered_policy() {
+fn resume_and_volume_leave_a_running_fade_in_place() {
+    // Note 4, single-source (GPGX).
     let mut c = cart(Some(config()));
     write(&mut c, KEY, Size::Word, 0xcd54, 0);
     command(&mut c, 0x1101, 0);
-    for (i, cancel) in [0x1400, 0x1580].into_iter().enumerate() {
-        let tick = 2000 + i as u64 * 4000;
-        command(&mut c, 0x1396, tick);
-        assert_eq!(c.megasd_state().unwrap().fade_sectors, 150);
-        command(&mut c, cancel, tick + 2000);
-        assert_eq!(c.megasd_state().unwrap().fade_sectors, 0);
-        assert_eq!(c.megasd_state().unwrap().play, 1);
+    command(&mut c, 0x1396, 2000);
+    ignored(&mut c, 0x1400, 3000);
+    command(&mut c, 0x1580, 4000);
+    let s = c.megasd_state().unwrap();
+    assert_eq!((s.play, s.fade_sectors, s.fade_start_tick), (1, 150, 2001));
+    assert_eq!((s.volume, s.fade_start_volume), (0x80, 0x80));
+    // A second request restarts the envelope; parameter 0 cancels it.
+    command(&mut c, 0x1310, 5000);
+    let s = c.megasd_state().unwrap();
+    assert_eq!((s.play, s.fade_sectors, s.fade_start_tick), (1, 16, 5001));
+    command(&mut c, 0x1300, 6000);
+    let s = c.megasd_state().unwrap();
+    assert_eq!((s.play, s.fade_sectors, s.volume), (2, 0, 0x80));
+}
+
+#[test]
+fn pause_acts_only_while_playing_and_resume_only_while_paused() {
+    // Note 4, single-source (GPGX).
+    let mut c = cart(Some(config()));
+    write(&mut c, KEY, Size::Word, 0xcd54, 0);
+    for (i, word) in [0x1300, 0x1396, 0x1400].into_iter().enumerate() {
+        ignored(&mut c, word, i as u64 * 10);
+    }
+    command(&mut c, 0x1101, 1000);
+    ignored(&mut c, 0x1400, 1100);
+    command(&mut c, 0x1300, 2000);
+    assert_eq!(c.megasd_state().unwrap().play, 2);
+    ignored(&mut c, 0x1300, 3000);
+    ignored(&mut c, 0x1396, 4000);
+    command(&mut c, 0x1400, 5000);
+    let s = c.megasd_state().unwrap();
+    assert_eq!((s.play, s.fade_sectors), (1, 0));
+}
+
+#[test]
+fn reset_closes_the_overlay_and_restores_the_register_defaults() {
+    // Note 3: overlay official; response and playback consensus; shared area
+    // and volume single-source (GPGX).
+    let mut c = cart(Some(config()));
+    let cold = *c.megasd_state().unwrap();
+    assert_eq!((cold.volume, cold.response, cold.play), (255, 0, 0));
+    assert!(!cold.overlay && !cold.pending && cold.shared == [0; 2048]);
+    write(&mut c, KEY, Size::Word, 0xcd54, 0);
+    parameters(&mut c, &[0x1234_5678], 0);
+    for (i, word) in [0x1201, 0x1600, 0x1540, 0x1396, 0x1700, 0x1163]
+        .into_iter()
+        .enumerate()
+    {
+        command(&mut c, word, 100 + i as u64 * 10);
+    }
+    assert_eq!(c.megasd_state().unwrap().response, 1);
+    c.reset();
+    assert_eq!(*c.megasd_state().unwrap(), cold);
+}
+
+#[test]
+fn track_loop_offset_past_the_end_loops_from_the_track_start() {
+    // Note 7, single-source (GPGX).
+    let mut c = cart(Some(config()));
+    write(&mut c, KEY, Size::Word, 0xcd54, 0);
+    for (i, (offset, expected)) in [(99, 249), (100, 150), (u32::MAX, 150)]
+        .into_iter()
+        .enumerate()
+    {
+        let tick = i as u64 * 100;
+        parameters(&mut c, &[offset], tick);
+        command(&mut c, 0x1a01, tick);
+        let s = c.megasd_state().unwrap();
+        assert_eq!((s.play, s.looping, s.loop_sector), (1, true, expected));
+        assert_eq!(s.invalid_requests, 0);
+    }
+}
+
+#[test]
+fn sector_ranges_are_corrected_against_the_track_list() {
+    // Note 7, single-source (GPGX); accepting a loop sector in a later track
+    // follows the manual, which states no limit.
+    let track = |start_sector, length_sectors, cue_loop, cue_offset_sectors| Track {
+        start_sector,
+        length_sectors,
+        cue_loop,
+        cue_offset_sectors,
+    };
+    let tracks = [
+        track(150, 100, 0, 0),
+        Track::default(), // Absent CUE number.
+        track(260, 100, 0, 0),
+        track(360, 100, 1, 7),
+        track(460, 50, 2, 0),
+    ];
+    let mut c = cart_with(Some(Config::default().with_tracks(&tracks)), &tracks);
+    write(&mut c, KEY, Size::Word, 0xcd54, 0);
+    // (parameter, start, end, loop) -> (start, end, looping, loop, from CUE)
+    let cases = [
+        // End past the last track is clamped.
+        ((1, 160, 9999, 170), (160, 510, true, 170, false)),
+        ((1, 160, u32::MAX, 170), (160, 510, true, 170, false)),
+        // End at or before the start selects the end of the start track.
+        ((1, 160, 160, 170), (160, 250, true, 170, false)),
+        ((1, 160, 0, 170), (160, 250, true, 170, false)),
+        // A start outside every track moves to the next one, over the hole too.
+        ((1, 0, 200, 170), (150, 200, true, 170, false)),
+        ((1, 0, 120, 170), (150, 250, true, 170, false)),
+        ((1, 255, 300, 262), (260, 300, true, 262, false)),
+        // The loop sector may precede the start or lie in a later track.
+        ((1, 160, 200, 150), (160, 200, true, 150, false)),
+        ((1, 160, 400, 300), (160, 400, true, 300, false)),
+        // Otherwise it falls back to the start track's first sector.
+        ((1, 160, 200, 149), (160, 200, true, 150, false)),
+        ((1, 160, 200, 200), (160, 200, true, 150, false)),
+        ((1, 160, 200, u32::MAX), (160, 200, true, 150, false)),
+        // Only bit 0 of the parameter counts.
+        ((3, 160, 200, 170), (160, 200, true, 170, false)),
+        ((2, 160, 200, 170), (160, 200, false, 170, false)),
+        // The start track's CUE comment wins, with the same loop bounds.
+        ((0, 370, 400, 380), (370, 400, true, 367, true)),
+        ((1, 362, 365, 363), (362, 365, true, 360, true)),
+        ((1, 470, 480, 475), (470, 480, false, 460, true)),
+    ];
+    let mut tick = 100;
+    for ((param, start, end, restart), expected) in cases {
+        parameters(&mut c, &[start, end, restart], tick);
+        command(&mut c, 0x1b00 | param, tick);
+        let s = c.megasd_state().unwrap();
+        assert_eq!(
+            (
+                s.start_sector,
+                s.end_sector,
+                s.looping,
+                s.loop_sector,
+                s.loop_from_cue
+            ),
+            expected,
+            "param {param}, start {start}, end {end}, loop {restart}"
+        );
+        assert_eq!((s.source, s.play, s.invalid_requests), (2, 1, 0));
+        assert_eq!(s.cursor.position, u64::from(s.start_sector) * 588);
+        round_trip(&c);
+        tick += 100;
+    }
+    // A start at or past the end of the last track selects nothing.
+    for (i, start) in [510, u32::MAX].into_iter().enumerate() {
+        let before = *c.megasd_state().unwrap();
+        parameters(&mut c, &[start, 520, 0], tick);
+        command(&mut c, 0x1b01, tick);
+        let s = c.megasd_state().unwrap();
+        assert_eq!(usize::try_from(s.invalid_requests).unwrap(), i + 1);
+        assert_eq!(
+            (s.play, s.start_sector, s.end_sector, s.response),
+            (1, before.start_sector, before.end_sector, before.response)
+        );
+        tick += 100;
     }
 }
