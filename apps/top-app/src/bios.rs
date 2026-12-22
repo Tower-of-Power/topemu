@@ -614,7 +614,13 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .iter()
         .any(|board| board.bios_filename() == Some(key)),
         System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
-        System::Sc3000 | System::Sg1000 | System::All | System::Unidentified | System::Nes => false,
+        // HuCards need no firmware.
+        System::Sc3000
+        | System::Sg1000
+        | System::All
+        | System::Unidentified
+        | System::Nes
+        | System::PcEngine => false,
         System::GameBoy => {
             key == Slot::SgbBios.key()
                 || key == Slot::Sgb2Bios.key()
@@ -649,8 +655,6 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::PcFx => key == pcfx::BIOS,
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Lynx => key == Slot::LynxBoot.key(),
-        // HuCards need no firmware.
-        System::PcEngine => false,
         System::Snes => {
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
         }
