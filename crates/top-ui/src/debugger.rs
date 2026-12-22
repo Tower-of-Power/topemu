@@ -1296,11 +1296,15 @@ impl Debugger {
                 .find(|&&(id, _)| Some(id) == self.storage)
                 .map_or(logical.as_str(), |&(_, name)| name);
             egui::ComboBox::from_id_salt("memory space")
-                .selected_text(name)
+                .selected_text(memory::memory_label(name))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.storage, None, &logical);
                     for (id, name) in choices {
-                        ui.selectable_value(&mut self.storage, Some(id), name);
+                        ui.selectable_value(
+                            &mut self.storage,
+                            Some(id),
+                            memory::memory_label(name),
+                        );
                     }
                 });
             if previous != self.storage {
