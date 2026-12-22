@@ -375,10 +375,11 @@ fn reversible_window_restores_first_value_and_prefetch() {
     batch.set_register(0, 3, pair(ins(52, 4, 0), ins(35, 9, 5), false));
     batch.set_register(0, 4, base);
     let scalar = Cpu::from_state(batch.state()).unwrap();
-    let (run, undo) = batch.run_local_reversible(120);
+    let mut undo = top_jrisc::LocalUndo::default();
+    let run = batch.run_local_reversible(120, &mut undo);
     assert_eq!(run.dirty.rows().collect::<Vec<_>>(), [1]);
     assert_ne!(scalar.state(), batch.state());
-    batch.undo_local(undo);
+    batch.undo_local(&mut undo);
     assert_same(0, &scalar, &batch);
 
     let mut scalar = scalar;

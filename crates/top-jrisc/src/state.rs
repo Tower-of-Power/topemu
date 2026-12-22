@@ -197,10 +197,7 @@ macro_rules! risc_state {
                 Self { $($head: c.$head,)* sram, $($name: c.$name,)* }
             }
 
-            pub(crate) fn restore_continuation(&mut self, c: Continuation) {
-                $(self.$head = c.$head;)*
-                $(self.$name = c.$name;)*
-            }
+
         }
     };
 }

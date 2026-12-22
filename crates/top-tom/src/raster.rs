@@ -428,6 +428,33 @@ impl Raster {
         u64::from(clocks)
     }
 
+    /// Clocks before a PIT expiry, half-line edge or line-buffer handoff.
+    /// The caller must fence register writes.
+    #[must_use]
+    pub fn board_fence(&self) -> u64 {
+        let pit = if self.pit_left == 0 {
+            u64::MAX
+        } else {
+            self.pit_left - 1
+        };
+        if self.reg(VMODE) & 1 == 0 {
+            return pit;
+        }
+        let h = self.next.hc;
+        let half = h & HP_MASK;
+        if half == 0 {
+            return 0;
+        }
+        let mut clocks = self.reg(HP).saturating_sub(half);
+        for offset in [0x38, 0x3a, 0x3c] {
+            let compare = self.reg(offset);
+            if compare >= h {
+                clocks = clocks.min(compare - h);
+            }
+        }
+        pit.min(u64::from(clocks))
+    }
+
     fn scanout_limit(&self, limit: u64) -> u16 {
         let h = self.next.hc;
         let pit = if self.pit_left == 0 {

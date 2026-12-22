@@ -13,17 +13,26 @@ use super::{
 
 const WINDOW_CLOCKS: u64 = 128;
 
+#[derive(Clone, Copy)]
+pub(super) struct WindowLimit {
+    pub at: u64,
+    pub target: u64,
+    pub certified: u64,
+    pub period: u64,
+}
+
 struct Span {
     start: u64,
     end: u64,
     stop: LocalStop,
-    undo: LocalUndo,
+    reversible: bool,
     dirty: DirtySram,
 }
 
 pub(super) struct Window {
     span: Option<Span>,
     ordinary_at: Option<u64>,
+    undo: LocalUndo,
     rollbacks: u32,
     #[cfg(feature = "jag-play-stats")]
     pub stats: super::RiscPlayStats,
@@ -34,6 +43,7 @@ impl Window {
         Self {
             span: None,
             ordinary_at: None,
+            undo: LocalUndo::default(),
             rollbacks: 0,
             #[cfg(feature = "jag-play-stats")]
             stats: super::RiscPlayStats::default(),
@@ -62,7 +72,11 @@ impl Window {
             self.ordinary_at = (span.stop != LocalStop::Deadline).then_some(at);
         } else {
             self.rollbacks = self.rollbacks.saturating_add(1);
-            cpu.undo_local(span.undo);
+            assert!(
+                span.reversible,
+                "a board event crossed the certified RISC window"
+            );
+            cpu.undo_local(&mut self.undo);
             let until = cpu.now() + (at - span.start) / period;
             #[cfg(feature = "jag-play-stats")]
             {
@@ -79,11 +93,15 @@ impl Window {
         &mut self,
         cpu: &mut Cpu,
         ram: &mut MemBlock,
-        at: u64,
-        target: u64,
-        period: u64,
+        limit: WindowLimit,
         host_busy: bool,
     ) -> u64 {
+        let WindowLimit {
+            at,
+            target,
+            certified,
+            period,
+        } = limit;
         if let Some(span) = &self.span {
             if at < span.end {
                 return span.end;
@@ -115,11 +133,21 @@ impl Window {
                 start: at,
                 end,
                 stop: run.stop,
-                undo,
+                reversible,
                 dirty: run.dirty,
             });
         }
         end
+    }
+
+    fn stable_until(&self, cpu: &Cpu, host_busy: bool, limit: WindowLimit) -> u64 {
+        if let Some(span) = &self.span {
+            return span.end.max(limit.at);
+        }
+        if !host_busy && cpu.can_skip_idle_clocks() {
+            return limit.target;
+        }
+        limit.at
     }
 
     fn skip_idle(&self, cpu: &mut Cpu, clocks: u64) {
@@ -142,24 +170,22 @@ impl RiscWindows {
         }
     }
 
-    pub fn prepare(&mut self, board: &mut Board, at: u64, target: u64, period: u64) -> u64 {
+    pub fn prepare(&mut self, board: &mut Board, mut limit: WindowLimit) -> u64 {
+        let certified = limit.certified;
+        let busy = board.jerry.host_busy();
+        if certified > limit.at {
+            limit.certified = certified.min(self.dsp.stable_until(&board.jerry.dsp, busy, limit));
+        }
         let gpu = self.gpu.prepare(
             &mut board.gpu,
             &mut board.gpu_ram,
-            at,
-            target,
-            period,
+            limit,
             board.gpu_host_busy,
         );
-        let busy = board.jerry.host_busy();
-        let dsp = self.dsp.prepare(
-            &mut board.jerry.dsp,
-            &mut board.jerry.ram,
-            at,
-            target,
-            period,
-            busy,
-        );
+        limit.certified = certified.min(gpu);
+        let dsp = self
+            .dsp
+            .prepare(&mut board.jerry.dsp, &mut board.jerry.ram, limit, busy);
         gpu.min(dsp)
     }
 

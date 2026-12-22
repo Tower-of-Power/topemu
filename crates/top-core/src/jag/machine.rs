@@ -36,7 +36,7 @@ use super::{
     ports::{Controller, Pad},
     sideload::{Sideload, SideloadError, development},
     state::{JagScalars, Parameters},
-    window::RiscWindows,
+    window::{RiscWindows, WindowLimit},
 };
 use crate::{
     CdMedia, System,
@@ -400,6 +400,25 @@ impl JagMachine {
             limit = limit.min(self.cpu.now());
         }
         self.bus.idle_limit(at, limit)
+    }
+
+    fn play_window_limit(&self, at: u64, boundary: u64, target: u64, wait: CpuWait) -> WindowLimit {
+        let period = self.bus.period;
+        let certified = if self.board.can_skip_board_clocks(at) {
+            self.play_quiet_limit(at, boundary, wait).min(deadline(
+                at,
+                self.board.tom.raster.board_fence(),
+                period,
+            ))
+        } else {
+            at
+        };
+        WindowLimit {
+            at,
+            target,
+            certified,
+            period,
+        }
     }
 
     pub(super) fn next(&self, from: u64, target: u64) -> Option<u64> {
@@ -858,8 +877,8 @@ impl Composition for Jag {
                     break;
                 }
                 if at == system {
-                    let risc =
-                        windows.prepare(&mut machine.board, at, run.target, machine.bus.period);
+                    let limit = machine.play_window_limit(at, boundary, run.target, cpu_wait);
+                    let risc = windows.prepare(&mut machine.board, limit);
                     if let Some(after) =
                         machine.skip_quiet_clocks(at, boundary.min(risc), cpu_wait, &windows)
                     {
