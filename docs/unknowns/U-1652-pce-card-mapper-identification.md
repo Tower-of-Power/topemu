@@ -2,22 +2,21 @@
 
 ## Question
 
-Which length and SHA-1, or other property of the image, identifies the Populous
-and Tennokoe Bank cards, and which TurboGrafx-16 dumps are known to be stored
-bit-reversed?
+Which length and SHA-1, or other property of the image, identifies the
+Tennokoe Bank card, and are there other pressings of Populous?
 
 ## Why it matters
 
 A `HuCard` has no header. Without card RAM Populous cannot keep its data, and
-Tennokoe Bank cannot store saves. A bit-reversed dump loaded as stored does not
-boot.
+Tennokoe Bank cannot store saves.
 
 ## What the references say
 
-The board spec (`crates/top-core/src/pce/board.rs`, items 5, 8 and 14) gives the
-wiring of both cards and requires a known hash or an explicit choice for the bit
-order. It gives no card hash. Confidence: none for identification. The firmware
-pool holds boot cards only.
+The board spec (`crates/top-core/src/pce/board.rs`, items 8 and 14) gives the
+wiring of both cards and no card hash. Populous is identified by its 512 KiB
+headerless CPU-order image, SHA-1
+`4912ccc31bdd45ef9483ea345bbe4c4ff2d70779` (#519). Confidence: high for that
+image, none for Tennokoe Bank.
 
 ## How it could be settled
 
@@ -26,7 +25,6 @@ computed by a maintainer from the media.
 
 ## Current implementation choice
 
-Only the 2560 KiB length selects a mapper by itself. Populous and Tennokoe Bank
-need `MapperChoice`. Bit order comes from the boot-card table in
-`crates/top-cart/src/pce/image.rs` or the user's choice, with a reset-vector
-suggestion that is never applied on its own.
+The 2560 KiB length selects SF2 and the SHA-1 above, taken before patching,
+selects Populous. Tennokoe Bank needs `MapperChoice`. Bit order is no longer
+part of this question: board spec item 5 resolves it from the image.
