@@ -6,6 +6,12 @@ use top_host_api::{ControlError, EventError, HostEventKind, PortDevice, PortSet}
 
 use super::A7800Session;
 
+// Only the two low phase bits reach the mouse encoder. Reducing the full
+// host axis first keeps large motions and i32::MIN well defined.
+fn mouse_phase(delta: i32) -> i16 {
+    i16::from(delta.to_le_bytes()[0] & 3)
+}
+
 pub(super) fn board_input(event: &HostEventKind) -> Result<Input, SubmitError> {
     let jack = |port: u32| {
         if port < 2 {
@@ -39,6 +45,34 @@ pub(super) fn board_input(event: &HostEventKind) -> Result<Input, SubmitError> {
             resistance,
             fire,
         },
+        HostEventKind::AtariDriving { port, steps, fire } => Input::Driving {
+            port: jack(port)?,
+            steps,
+            fire,
+        },
+        HostEventKind::AtariKeypad { port, rows } if rows.iter().all(|&row| row <= 7) => {
+            Input::Keypad {
+                port: jack(port)?,
+                rows,
+            }
+        }
+        HostEventKind::Trackball { port, input } => Input::Trackball {
+            port: jack(port)?,
+            dx: input.delta[0],
+            dy: input.delta[1],
+            fire: input.buttons != 0,
+        },
+        HostEventKind::Mouse {
+            port,
+            dx,
+            dy,
+            buttons,
+        } => Input::Mouse {
+            port: jack(port)?,
+            dx: mouse_phase(dx),
+            dy: -mouse_phase(dy),
+            fire: buttons != 0,
+        },
         HostEventKind::AtariSwitches {
             reset,
             select,
@@ -70,7 +104,14 @@ pub(super) fn devices(controllers: [Controller; 2]) -> [PortDevice; 2] {
             Controller::Joystick => (257, "Atari joystick"),
             Controller::Paddles => (513, "Atari paddles"),
             Controller::LightGun => (4, "XG-1"),
-            _ => (0, "Disconnected"),
+            Controller::Driving => (769, "Driving controller"),
+            Controller::Keypad => (1025, "Atari keypad"),
+            Controller::Trackball => (1281, "Trak-Ball"),
+            Controller::StMouse => (258, "Atari ST mouse"),
+            Controller::AmigaMouse => (514, "Amiga mouse"),
+            Controller::Snes2Atari => (1537, "SNES2Atari"),
+            Controller::AtariVox => (1792, "SaveKey / AtariVox"),
+            Controller::None | Controller::Mega7800 => (0, "Disconnected"),
         };
         PortDevice {
             id,
@@ -92,6 +133,11 @@ impl A7800Session {
         let accepted_at = self.cut();
         self.system.a7800_submit_input(at, input)?;
         self.input_submitted = true;
+        if at == accepted_at
+            && let Some(debugger) = &mut self.debugger
+        {
+            debugger.invalidate_resume();
+        }
         if let Some(movie) = &mut self.movie {
             movie.record(accepted_at, at, event);
         }
@@ -125,7 +171,7 @@ pub(super) fn validate_device(
     let valid = match input {
         Input::Pad { port, .. } => matches!(
             controllers.get(usize::from(port)),
-            Some(Controller::ProLine | Controller::Joystick)
+            Some(Controller::ProLine | Controller::Joystick | Controller::Snes2Atari)
         ),
         Input::Paddles { port, .. } => {
             controllers.get(usize::from(port)) == Some(&Controller::Paddles)
@@ -133,6 +179,19 @@ pub(super) fn validate_device(
         Input::Gun { port, .. } => {
             controllers.get(usize::from(port)) == Some(&Controller::LightGun)
         }
+        Input::Driving { port, .. } => {
+            controllers.get(usize::from(port)) == Some(&Controller::Driving)
+        }
+        Input::Keypad { port, .. } => {
+            controllers.get(usize::from(port)) == Some(&Controller::Keypad)
+        }
+        Input::Trackball { port, .. } => {
+            controllers.get(usize::from(port)) == Some(&Controller::Trackball)
+        }
+        Input::Mouse { port, .. } => matches!(
+            controllers.get(usize::from(port)),
+            Some(Controller::StMouse | Controller::AmigaMouse)
+        ),
         Input::Switches { .. } | Input::Pause { .. } => true,
     };
     valid.then_some(()).ok_or(SubmitError::Invalid)

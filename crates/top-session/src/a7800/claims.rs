@@ -38,8 +38,8 @@ pub(super) const HARDCORE_APPROVALS: &[HardcoreApproval] = &[];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct A7800ClaimIdentity {
     pub replay: [u8; 32],
-    /// SHA-256 of the cold cartridge battery, of nothing without one.
-    pub battery: [u8; 32],
+    /// SHA-256 over the cold battery, HSC and EEPROM images.
+    pub saves: [u8; 32],
 }
 
 /// The end of a recorded run, which a verification must reproduce.
@@ -84,7 +84,7 @@ const STANDARD: &str =
 const SEED: &str =
     "A non-default power-on seed is machine-altering and refused under Atari 7800 claims.";
 const CHEATS: &str = "Cheats are machine-altering and refused under Atari 7800 claims.";
-const BUSY: &str = "Stop recording and prediction before entering an Atari 7800 claim.";
+const BUSY: &str = "Stop recording, prediction and debugging before entering an Atari 7800 claim.";
 const APPROVAL: &str = "No Atari 7800 build, title and configuration is approved for Hardcore.";
 const PEER: &str = "An Atari 7800 Ranked claim requires a peer with identical cold inputs.";
 const VERIFY: &str = "Atari 7800 Verify replays a sealed movie; use start_verification.";
@@ -93,21 +93,32 @@ const MOVIE: &str = "The movie does not start at this Atari 7800 cold boot.";
 impl A7800Session {
     #[must_use]
     pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
-        self.gate.active_claim()
+        self.integrity_gate.active_claim()
     }
 
     /// Writes from outside the machine, which end claim eligibility.
     #[must_use]
     pub const fn outside_writes(&self) -> u64 {
-        self.gate.outside_writes
+        self.integrity_gate.outside_writes
     }
 
     #[must_use]
     pub fn claim_identity(&self) -> A7800ClaimIdentity {
         A7800ClaimIdentity {
             replay: self.replay_identity(),
-            battery: Sha256::digest(self.system.a7800_cartridge_battery().unwrap_or_default())
-                .into(),
+            saves: {
+                let mut hash = Sha256::new();
+                for store in [
+                    self.system.a7800_cartridge_battery(),
+                    self.system.a7800_hsc_sram(),
+                    self.system.a7800_eeprom(),
+                ] {
+                    let bytes = store.unwrap_or_default();
+                    hash.update((bytes.len() as u64).to_le_bytes());
+                    hash.update(bytes);
+                }
+                hash.finalize().into()
+            },
         }
     }
 
@@ -122,9 +133,9 @@ impl A7800Session {
             SEED
         } else if !self.patches.is_empty() {
             CHEATS
-        } else if self.movie.is_some() || self.speculative {
+        } else if self.movie.is_some() || self.speculative || self.debug_active() {
             BUSY
-        } else if self.gate.is_tainted(self.cut().edge) || self.input_submitted {
+        } else if self.integrity_gate.is_tainted(self.cut().edge) || self.input_submitted {
             return Err(DebugError::IntegrityRequiresColdBoot);
         } else {
             return Ok(());
@@ -136,7 +147,7 @@ impl A7800Session {
         self.set_run_ahead(None);
         self.predicted = None;
         self.clear_rewind();
-        self.gate.enter(claim);
+        self.integrity_gate.enter(claim);
     }
 
     /// Enter `Hardcore`, or `Ranked` with the identity agreed with the peer.
@@ -203,7 +214,7 @@ impl A7800Session {
     ///
     /// # Errors
     /// Refuses what a claim entry refuses and a movie that does not start at
-    /// this session's cold boot. A verifying session never writes the battery.
+    /// this session's cold boot. A verifying session never writes a save store.
     pub fn start_verification(
         &mut self,
         movie: A7800Movie,
@@ -228,6 +239,10 @@ impl A7800Session {
         if let Some(battery) = &mut self.battery {
             battery.detached = true;
         }
+        if let Some(store) = &mut self.eeprom {
+            store.detached = true;
+        }
+        self.detach_hsc();
         self.verification = Some(Box::new(Verification {
             movie,
             cursor: 0,
@@ -298,15 +313,13 @@ impl A7800Session {
     /// spend the cold boot.
     pub fn record_debug_mutation(&mut self) {
         self.leave_integrity_claim();
-        self.gate.record_outside_write();
+        self.integrity_gate.record_outside_write();
     }
 
     /// End the claim. A new one needs a new cold boot.
     pub fn leave_integrity_claim(&mut self) {
         self.verification = None;
         self.ranked_peer = None;
-        if self.gate.active_claim().is_some() {
-            self.gate.leave();
-        }
+        self.integrity_gate.leave();
     }
 }

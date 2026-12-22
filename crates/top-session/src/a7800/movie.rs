@@ -168,6 +168,7 @@ impl A7800Session {
         if self.speculative
             || self.movie.is_some()
             || self.active_integrity_claim() == Some(crate::IntegrityClaim::Verify)
+            || self.debug_active()
         {
             return Err(StateError::Refused);
         }

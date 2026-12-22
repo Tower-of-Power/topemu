@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
+use alloc::{string::String, vec::Vec};
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, CdlFlags, LastWriter, MemorySearchEndian,
     MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction, RuleOptions,
-    RuleSelector, RuleTrigger, StepUnit, StopDetail, StopReason, WriterOrigin,
+    MemorySearchSignedness, MemorySearchWidth, Probe, RegisterPoke, Rule, RuleAction, RuleOptions,
+    RuleSelector, RuleTrigger, SourceId, SourceView, StepUnit, StopDetail, StopReason,
+    WriterOrigin,
 };
+use top_probe::symbols::v810::V810Symbols;
 
 use super::*;
 
@@ -662,4 +665,119 @@ fn pcfx_guest_detector_requires_fatal_exception_entry() {
     assert!(session.take_guest_diagnostics().is_empty());
     session.clear_pcfx_faults().unwrap();
     assert!(session.pcfx_faults_view().unwrap().found.is_empty());
+}
+
+#[path = "../../../../top-probe/tests/v810_elf/mod.rs"]
+mod v810_elf;
+
+/// Names and lines of the mailbox layout, with a line of source text each.
+fn symbols() -> V810Symbols {
+    let mut symbols = V810Symbols::default();
+    let elf = v810_elf::Fixture::default().build();
+    assert_eq!(
+        symbols.import([
+            ("game.elf", elf.as_slice()),
+            ("game.map", b"v810 fff00000 entry\n".as_slice()),
+        ]),
+        Vec::<String>::new()
+    );
+    symbols.load_sources(|_, _, _| Ok("; source\n".repeat(32)));
+    symbols
+}
+
+fn named() -> PcfxSession {
+    let mut session = program(|asm| {
+        asm.op32(0x28, 0, 1, 0x1000); // MOVEA 0x1000, r0, r1
+        asm.op16(0x10, 7, 2); // MOV 7, r2
+        asm.op16(0x10, 1, 3); // MOV 1, r3
+        asm.op32(0x37, 1, 2, 0); // ST.W r2, 0[r1]
+        asm.op16(0x1a, 0, 0); // HALT
+    });
+    session.set_symbols(symbols());
+    session
+}
+
+fn source_line(line: u32) -> RuleSelector {
+    RuleSelector::SourceLine {
+        file: "mailbox.s".into(),
+        line,
+        bound_line: None,
+    }
+}
+
+#[test]
+fn a_source_line_binds_to_code_and_stops_there() {
+    let mut session = named();
+    let id = rule(&mut session, source_line(12));
+    assert_eq!(rule(&mut session, source_line(14)), id);
+    assert_eq!(
+        session.set_rule(Rule {
+            source: SourceId(PCFX_V810.0 + 1),
+            selector: source_line(12),
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+    let rules = session.rules();
+    let [(_, installed)] = rules.as_slice() else {
+        panic!("one rule")
+    };
+    assert_eq!(
+        installed.selector,
+        RuleSelector::SourceLine {
+            file: "testroms/pcfx/mailbox.s".into(),
+            line: 12,
+            bound_line: Some(14),
+        }
+    );
+    let reason = stop(&mut session);
+    let location = reason.stops[0].location.as_ref().unwrap();
+    assert_eq!(location.pc, BASE + 8);
+    let Some(SourceView::Excerpt { current_line, .. }) =
+        session.source_view(PCFX_V810, Some(BASE + 8), true)
+    else {
+        panic!("excerpt")
+    };
+    assert_eq!(current_line, 14);
+    // New names end the breakpoints bound to the old table.
+    session.set_symbols(V810Symbols::default());
+    assert!(session.rules().is_empty());
+}
+
+#[test]
+fn names_reach_the_listing_the_lookup_and_label_breakpoints() {
+    let mut session = named();
+    let rows = session.listing(PCFX_V810, BASE, 2).unwrap();
+    assert_eq!(rows[0].label, Some(("entry".into(), 0)));
+    assert_eq!(rows[1].label, Some(("entry".into(), 4)));
+    assert_eq!(
+        session.symbol_at(PCFX_V810, BASE + 10, None),
+        Some(("fixture_done".into(), 2))
+    );
+    assert_eq!(
+        session.space_symbol(PCFX_BIOS, 8),
+        Some(("fixture_done".into(), 0))
+    );
+    assert_eq!(
+        session.break_at_label("nowhere"),
+        Err(DebugError::InvalidTarget)
+    );
+    session.break_at_label("v810:fixture_done").unwrap();
+    assert_eq!(
+        stop(&mut session).stops[0].location.as_ref().unwrap().pc,
+        BASE + 8
+    );
+}
+
+#[test]
+fn without_line_data_there_is_no_source_and_no_line_breakpoint() {
+    let mut session = accesses();
+    assert_eq!(session.source_view(PCFX_V810, Some(BASE), false), None);
+    assert_eq!(
+        session.set_rule(Rule {
+            source: PCFX_V810,
+            selector: source_line(1),
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(session.symbol_at(PCFX_V810, BASE, None), None);
 }

@@ -21,11 +21,19 @@ use super::{
     firmware::{Firmware, Image},
     gpu,
     jerry::Jerry,
-    machine::{CPU, GPU},
+    machine::{CPU, DSP, GPU},
     op::ObjectProcessor,
     ports::Ports,
     tom::Tom,
 };
+
+pub(super) fn risc_local(variant: Variant, addr: u32) -> bool {
+    let control = variant.control_base();
+    let control_len = if variant == Variant::Dsp { 0x24 } else { 0x20 };
+    let ram = variant.sram_base();
+    (control..control + control_len).contains(&addr)
+        || (ram..ram + variant.sram_size()).contains(&addr)
+}
 
 pub(super) const DRAM_MASK: u32 = 0x1f_ffff;
 pub(super) const DRAM_LEN: usize = DRAM_MASK as usize + 1;
@@ -212,15 +220,19 @@ impl Board {
                 .all(|&addr| self.decode(addr, CPU, CycleKind::Read, 6, memcon1) == Target::Console)
     }
 
-    pub fn debug_byte(&self, addr: u32, gpu: bool, memcon1: u16) -> Option<u8> {
+    pub fn debug_byte(&self, addr: u32, owner: u8, memcon1: u16) -> Option<u8> {
         if addr > 0xff_ffff {
             return None;
         }
-        if gpu && matches!(addr, 0xf0_2100..=0xf0_211f | 0xf0_3000..=0xf0_3fff) {
-            let word = self.gpu.read_local(addr & !3)?;
+        let local = match owner {
+            GPU => Some(&self.gpu),
+            DSP => Some(&self.jerry.dsp),
+            _ => None,
+        };
+        if let Some(cpu) = local.filter(|cpu| risc_local(cpu.variant(), addr)) {
+            let word = cpu.read_local(addr & !3)?;
             return Some(word.to_be_bytes()[(addr & 3) as usize]);
         }
-        let owner = if gpu { GPU } else { CPU };
         let target = self.decode(addr, owner, CycleKind::Read, 0, memcon1);
         let beat = Beat {
             target,
@@ -249,11 +261,20 @@ impl Board {
                 .map(|cd| cd.read_rom(beat, Self::rom1_base(memcon1)).to_le_bytes()[0]),
             Target::Asic => {
                 let canonical = 0xe0_0000 | addr & 0x1f_ffff;
-                if !(0xf0_3000..=0xf0_3fff).contains(&canonical) || (!gpu && !self.state.unlocked) {
-                    return None;
+                if (0xf1_d000..=0xf1_dfff).contains(&canonical) {
+                    return self
+                        .wave
+                        .bytes
+                        .get((canonical - 0xf1_d000) as usize)
+                        .copied();
                 }
-                let row = self.gpu.read_local(canonical & !3)?;
-                let big_io = self.gpu.read_local(0xf0_210c)? & 1 != 0;
+                let cpu = match canonical {
+                    0xf0_3000..=0xf0_3fff if owner == GPU || self.state.unlocked => &self.gpu,
+                    0xf1_b000..=0xf1_cfff => &self.jerry.dsp,
+                    _ => return None,
+                };
+                let row = cpu.read_local(canonical & !3)?;
+                let big_io = cpu.read_local(cpu.variant().control_base() + 0xc)? & 1 != 0;
                 let ordered = if big_io { row } else { row.rotate_left(16) };
                 Some(ordered.to_be_bytes()[(canonical & 3) as usize])
             }

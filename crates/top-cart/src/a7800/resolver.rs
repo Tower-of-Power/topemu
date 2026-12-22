@@ -145,17 +145,11 @@ pub struct Resolution<'a> {
     pub role: MediaRole,
     pub conflicts: Conflicts,
     board: BoardConfig,
-    catalogued: bool,
+    catalogued_game: bool,
     forced_region: bool,
 }
 
 impl Resolution<'_> {
-    /// Whether the catalogue identifies this payload.
-    #[must_use]
-    pub const fn catalogued(&self) -> bool {
-        self.catalogued
-    }
-
     /// Whether the board's television standard differs from any the header
     /// or catalogue names for the title.
     #[must_use]
@@ -167,6 +161,12 @@ impl Resolution<'_> {
     #[must_use]
     pub const fn board(&self) -> &BoardConfig {
         &self.board
+    }
+
+    /// The resolved board matches a catalogue entry for this exact game payload.
+    #[must_use]
+    pub const fn is_catalogued_game(&self) -> bool {
+        self.catalogued_game
     }
 }
 
@@ -576,14 +576,12 @@ pub fn resolve_with_expansion(
 ) -> Result<Resolution<'_>, ResolveError> {
     let image = Image::parse(bytes).map_err(|e| ResolveError::Header(e.into()))?;
     let payload = image.payload;
-    let hit = catalogue_size(payload.len() as u64)
-        .then(|| known(payload))
-        .flatten();
-    let catalogued = hit.is_some();
-    let (role, facts) = hit.unwrap_or((MediaRole::Game, Facts::default()));
-    let mut resolution = resolve_with_evidence(image, role, facts, choice, expansion_override)?;
-    resolution.catalogued = catalogued;
-    Ok(resolution)
+    let (role, facts) = if catalogue_size(payload.len() as u64) {
+        known(payload).unwrap_or((MediaRole::Game, Facts::default()))
+    } else {
+        (MediaRole::Game, Facts::default())
+    };
+    resolve_with_evidence(image, role, facts, choice, expansion_override)
 }
 
 fn resolve_with_evidence(
@@ -626,12 +624,14 @@ fn resolve_with_evidence(
         .flatten()
         .any(|region| region != board.region);
     Ok(Resolution {
-        catalogued: false,
         forced_region,
         image,
         role,
         board,
         conflicts,
+        catalogued_game: role == MediaRole::Game
+            && select(header, facts, BoardChoice::Catalogue, None)
+                .is_ok_and(|(catalogue, _)| board == catalogue),
         identity: Identity {
             bytes: payload.len() as u64,
             sha256: Sha256::digest(payload).into(),
