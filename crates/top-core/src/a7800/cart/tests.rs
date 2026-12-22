@@ -372,6 +372,10 @@ fn high_score_overlays_extended_bankset_for_both_masters() {
             cartridge: BoardConfig {
                 bankset: true,
                 expansion: Expansion::HighScore,
+                controllers: [
+                    top_cart::a7800::Controller::ProLine,
+                    top_cart::a7800::Controller::AtariVox,
+                ],
                 ..BoardConfig::default()
             },
             ..Config::default()
@@ -381,8 +385,13 @@ fn high_score_overlays_extended_bankset_for_both_masters() {
         NonZeroU64::MIN,
         None,
         Some(hsc),
+        None,
     )
     .unwrap();
+    assert_eq!(
+        system.a7800_eeprom().unwrap().len(),
+        crate::a7800::EEPROM_LEN
+    );
     let mut scratch = system.state_scratch();
     let mut wire = vec![0; system.a7800_positional_len()];
     system.a7800_encode(&mut wire, &mut scratch).unwrap();

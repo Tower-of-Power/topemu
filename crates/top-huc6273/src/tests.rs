@@ -4,7 +4,8 @@ use std::vec::Vec;
 use top_state::{Pod, Put};
 
 use crate::{
-    AuroraState, ColorSource, HuC6273, Straps, TextureBanks, Vertex,
+    AuroraState, ColorSource, DebugPlane, DisplayControl, HuC6273, RetiredCommand, Straps,
+    SwapTrigger, TextureBanks, Vertex,
     command::{Packet, Parser, Primitive},
     geometry::{Projected, UNIT, clip_line, coincident_line, front_facing},
     light,
@@ -574,4 +575,45 @@ fn state_round_trip_during_a_macro_and_partial_packet() {
     };
     assert_eq!(a.read16(0x12), 0x0201);
     assert_eq!(snapshot(&a), snapshot(&b));
+}
+
+#[test]
+fn debugger_peeks_fifo_and_reports_retired_commands() {
+    let mut chip = chip();
+    chip.write32(0, 0xbeef_a201);
+    let queued = chip.debug_view();
+    assert_eq!(queued.fifo_len, 2);
+    assert_eq!(&queued.fifo[..2], &[0xa201, 0xbeef]);
+    let mut retired = Vec::new();
+    chip.advance_observed(2, |packet| retired.push(packet));
+    assert_eq!(chip.debug_view().fifo_len, 0);
+    assert_eq!(
+        retired,
+        [RetiredCommand {
+            opcode: 10,
+            option: 2,
+            words: 0,
+            prefix: [0; 4]
+        }]
+    );
+}
+
+#[test]
+fn debugger_reads_display_without_hidden_clear() {
+    let mut chip = chip();
+    chip.pixel.control_write(5, &[1]);
+    assert!(chip.pixel.swap(DisplayControl(0x80), SwapTrigger::Hblank));
+    let [_, buffer, _, depth] = chip.memory_mut();
+    let _ = buffer.set16w(0, 0x7321);
+    let _ = depth.set16w(0, 0x89ab);
+    let plane = DebugPlane::Display(0);
+    assert_eq!(chip.debug_sample(plane, 0, 0).unwrap().0, 0x7321);
+    assert_eq!(
+        chip.debug_sample(DebugPlane::Depth, 0, 0),
+        Some((0x89ab, 0x89ab))
+    );
+    assert_eq!(chip.debug_sample(plane, 256, 0), None);
+    assert_eq!(chip.debug_sample(plane, 0, 0).unwrap().0, 0x7321);
+    let _ = chip.pixel.scan_out(0, 0);
+    assert_ne!(chip.debug_sample(plane, 0, 0).unwrap().0, 0x7321);
 }

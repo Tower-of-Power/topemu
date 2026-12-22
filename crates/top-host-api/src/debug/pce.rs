@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PC Engine debugger coordinates shared by the workspace and debugger clients.
 
-use super::{AddressSpace, SourceId};
+use super::{AddressSpace, SourceId, TraceCpuMask};
 pub use top_bus::pce_observe::BankAddress as PceBankAddress;
 
 pub const PCE_CPU_SOURCE: SourceId = SourceId(0);
+pub const PCE_TRACE_CPU: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
 pub const PCE_CPU_NAME: &str = "HuC6280";
 pub const PCE_LOGICAL_SPACE: AddressSpace = AddressSpace(0);
 pub const PCE_PHYSICAL_SPACE: AddressSpace = AddressSpace(1);
