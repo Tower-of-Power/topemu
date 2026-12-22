@@ -281,7 +281,7 @@
 //! | ORA/AND/EOR | Byte OR/AND/XOR, NZ |
 //! | BIT including #imm | N=operand bit 7, V=bit 6, Z tests A AND operand for zero |
 //! | TST | N=memory bit 7, V=bit 6, Z=(mask AND memory)==0 |
-//! | TSB/TRB | Result is old byte OR A / old byte AND complement of A. Write result. N/V are old byte bits 7/6. Z tests A AND old byte for zero, as every TSB/TRB vector in \[7] records |
+//! | TSB/TRB | Result is old byte OR A / old byte AND complement of A. Write result. N/V are old byte bits 7/6. Z tests the result |
 //! | RMBn/SMBn | Clear/set the selected memory bit, no arithmetic flags |
 //! | CLC/SEC, CLD/SED, CLI/SEI, CLV | Clear/set C, D or I, or clear V, as named |
 //! | SET | Set T for the next instruction |
@@ -293,6 +293,10 @@
 //! compare, shift or logical instruction. \[1]\[2]\[3]\[4]\[5]\[8]
 //! (consensus for flag effects above, single-source (Mesen2) baseline
 //! where contradicted by the hardware report, U-1603).
+//! Z follows the written result in \[3] and in the captured `cpu-oracle`
+//! trace. The vectors in \[7], generated from an unpinned Mesen build,
+//! record Z from A AND the old byte instead. The vector test names that
+//! exception.
 //!
 //! **T lifetime and access order.** Latch the old T and clear P.T at
 //! instruction start, before F in the reference. Only ADC, AND, ORA and

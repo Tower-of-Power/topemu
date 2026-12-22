@@ -28,4 +28,4 @@ Use TSB on memory $00 with A=$C0, then TRB on memory $C0 with the same A. Save P
 
 ## Current implementation choice
 
-Set N and V from the read byte and Z from A AND the read byte as in note 6.
+Set N and V from the read byte and Z from the written result as in note 6.

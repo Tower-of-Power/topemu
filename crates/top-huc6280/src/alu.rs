@@ -101,7 +101,7 @@ pub(crate) fn modify(op: Operation, p: u8, a: u8, byte: u8, bit: u8) -> (u8, u8)
         Smb => return (byte | (1 << bit), p),
         Trb | Tsb => {
             let result = if op == Trb { byte & !a } else { byte | a };
-            return (result, bit_test(p, byte, byte & a == 0));
+            return (result, bit_test(p, byte, result == 0));
         }
         _ => unreachable!("not a modify operation"),
     };
