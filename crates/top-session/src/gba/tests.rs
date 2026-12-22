@@ -203,3 +203,44 @@ fn rollback_only_releases_contiguous_actual_fields_and_resyncs() {
         STARTUP + 2 * FIELD
     );
 }
+
+#[test]
+fn debugger_admits_a_write_at_a_pc_stop_and_keeps_its_prefix() {
+    use top_core::gba::GbaDebugWrite;
+
+    let mut session = launch(1);
+    let debugger = session.debugger().unwrap();
+    debugger.set_rules(vec![GbaDebugRule::Pc(0x0800_0000)]);
+    debugger.set_trace_limit(16);
+    assert!(matches!(run(&mut session, true).0, RunOutcome::Stopped(_)));
+    let stop = session.cut();
+    assert!(stop.edge() < STARTUP);
+    let mut checkpoint = session.checkpoint().unwrap();
+    session
+        .debug_write(
+            stop,
+            GbaDebugWrite {
+                address: 0x0200_0000,
+                size: Size::Word,
+                value: 0x4567,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        session.debug_peek(stop, 0x0200_0000, Size::Word).unwrap(),
+        0
+    );
+    session.debugger().unwrap().set_rules(vec![]);
+    let (result, field) = run(&mut session, true);
+    assert_eq!(result, RunOutcome::FrameDone);
+    assert_eq!(field.unwrap().end.edge, STARTUP);
+    assert_eq!(
+        session
+            .debug_peek(session.cut(), 0x0200_0000, Size::Word)
+            .unwrap(),
+        0x4567
+    );
+    session.restore_checkpoint(&mut checkpoint).unwrap();
+    assert_eq!(session.cut(), stop);
+    assert_eq!(session.debug_peek(stop, 0x0200_0000, Size::Word).unwrap(), 0);
+}
