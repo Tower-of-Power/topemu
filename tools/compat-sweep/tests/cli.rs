@@ -108,6 +108,8 @@ fn svp_boot_is_a_default_hypothesis_in_the_strict_replay() {
     let rom_path = scratch.0.join("svp-game.bin");
     let mut rom = cartridge(&[0x4e, 0x72, 0x27, 0x00]);
     rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    rom[0x1ca..0x1cc].copy_from_slice(&[0, 1]);
+    rom[0x1ce..0x1d0].copy_from_slice(&[0x04, 0]); // DSP entry $0400
     rom[0x800..0x804].copy_from_slice(&[0x4c, 0, 0x04, 0]); // BRA $0400
     fs::write(&rom_path, rom).unwrap();
 

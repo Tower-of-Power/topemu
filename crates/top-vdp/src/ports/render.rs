@@ -381,7 +381,7 @@ impl VideoHacks {
         .with(HackId::DebugForcing, true)
         .with(HackId::DebugUnresolved, true);
     /// Registry defaults for the PBC video profile.
-    pub const PBC_DEFAULT: Self = Self::DEFAULT.with(HackId::PbcMode4SlotPhase, true);
+    pub const PBC_DEFAULT: Self = Self::DEFAULT;
 
     #[must_use]
     pub const fn with(self, id: HackId, enabled: bool) -> Self {

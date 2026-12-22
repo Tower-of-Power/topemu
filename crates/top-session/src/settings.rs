@@ -791,7 +791,7 @@ impl MdSettings {
             }
             if hack == HackId::XbandOffline
                 || (pbc && hack == HackId::NativeMode4Timing)
-                || (!pbc && hack == HackId::PbcMode4SlotPhase)
+                || hack == HackId::PbcMode4SlotPhase
             {
                 continue;
             }
@@ -2720,6 +2720,8 @@ mod tests {
         for key in ["HACK-0018", "HACK-0019"] {
             assert_eq!(md.value(key), Some("on"));
         }
+        // HACK-0027 is an enhancement, not a boot hypothesis.
+        assert_eq!(md.value(X32_FAST_CARTRIDGE_ROM_KEY), Some("off"));
     }
 
     #[test]

@@ -1353,7 +1353,7 @@
 //! 20. Pixel-cap SOVR — U-0117
 //! 21. Fast H32 line length — U-0118
 //! 22. HINT reload boundary — U-0119
-//! 23. First line of vertical blank slot list — U-0002
+//! 23. Settled 2026-11-30 by die analysis (claim 40). First line of vertical blank slot list; console confirmation — U-0303
 //! 24. Sprite index of 80 or more — U-0128
 //! 25. Phase-1 sprite scan start (34 vs 38) — U-0129
 //! 26. HV counter and status values at reset — U-0010

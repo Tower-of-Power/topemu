@@ -248,6 +248,11 @@ impl Sound {
         self.mix.next_deadline()
     }
 
+    /// The tick at which [`Self::service_sources`] next has work.
+    pub const fn source_edge(&self) -> u64 {
+        self.due * Grid::PSG
+    }
+
     pub fn close_output(&mut self, at: u64, sink: &mut dyn FrameSink) -> bool {
         let due = self.next_edge() == at;
         if due {

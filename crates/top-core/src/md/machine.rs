@@ -90,6 +90,7 @@ impl MdOptions {
                 .with(HackId::XbandOffline, false)
                 .with(HackId::SvpClockMultiplier, false)
                 .with(HackId::NativeMode4Timing, false)
+                .with(HackId::PbcMode4SlotPhase, false)
         } else {
             VideoHacks::PBC_DEFAULT
         }
@@ -643,6 +644,10 @@ const _: () = {
 };
 
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per machine configuration; a box would only add an indirection"
+)]
 enum MediaConfig {
     Native {
         cart: top_cart::CartConfig,
@@ -1024,6 +1029,10 @@ impl MdMachine {
             .map_or(profile, |config| {
                 xxh64(profile, &[config.clock_multiplier as u8])
             });
+        // HACK-0010 boot model: replays from the older direct entry differ.
+        let profile = svp_config
+            .filter(|config| config.cartridge_boot)
+            .map_or(profile, |_| xxh64(profile, b"svp-documented-boot/1"));
         identity[8..].copy_from_slice(&xxh64(profile, irom).to_le_bytes());
         let mut file =
             file::Configuration::new(board, cart_board, options, image.bytes(), &tmss_rom, irom);
@@ -2632,9 +2641,9 @@ impl System<Md> {
     /// savestate; a command-only P2 state may still be inspected without it.
     /// PCM playback deadlines (end/loop/fade) are device deadlines in
     /// emulated reference ticks, independent of the host mix grid; the
-    /// source is projected onto the mixer as expansion PCM under the
-    /// HACK-0020 gain/hold policy, with no native FM/PSG timing change
-    /// (`crates/top-cart/src/megasd.rs`, behaviour note 10).
+    /// source is projected onto the mixer as expansion PCM with no native
+    /// FM/PSG timing change (`crates/top-cart/src/megasd.rs`, behaviour
+    /// notes 8 and 10).
     ///
     /// # Errors
     /// Refuses a pack fingerprint mismatch, missing canonical identity, invalid

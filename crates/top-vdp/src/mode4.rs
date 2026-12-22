@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native MD Mode 4 contract, slot vocabulary and the provisional PBC slot
-//! phase. Kabuto's sketch is incomplete; the native schedule after it is not.
+//! Native MD Mode 4 contract, slot vocabulary and the slot phase of both bus
+//! profiles. Kabuto's sketch is incomplete; the native schedule after it is not.
 //! Crate-level behaviour notes, the claim index and references are in
 //! `crates/top-vdp/src/lib.rs`.
 //!
@@ -28,7 +28,7 @@
 //!
 //! `Y` is a sprite-Y fetch (two Y entries per fetch, 32 of them implied). This is a reconstruction from the TMS9918 timing and from border garbage, not a logic-analyser capture. Confidence `single-source`.
 //!
-//! **Native 68000 session.** R0.M4 and R1.M5 select the picture independently of the motherboard bus mode. Setting R1.M5 again selects Mode 5 with its retained registers (Kabuto, `hw-measured`). The contract below replaced HACK-0013. It applies to the native word port only; the Power Base Converter keeps its own profile (HACK-0012).
+//! **Native 68000 session.** R0.M4 and R1.M5 select the picture independently of the motherboard bus mode. Setting R1.M5 again selects Mode 5 with its retained registers (Kabuto, `hw-measured`). The contract below replaced HACK-0013. It applies to the native word port only; the Power Base Converter keeps its own profile (`crates/top-vdp/src/ports/pbc.rs`).
 //!
 //! #### Native slot schedule against the internal H counter
 //!
@@ -80,20 +80,29 @@
 //! Bracketed numbers are the crate-level references in `crates/top-vdp/src/lib.rs`: \[9] `BlastEm`, \[10] Genesis Plus GX, \[12] Nuked-MD. The Nuked-MD claims here come from reading the netlist on 2026-12-22, not from a new simulation.
 //!
 
-/// Rotate the Genesis trace into source coordinates (ADR-0015, U-0002/U-0503).
+/// Source coordinates of the Mode 4 raster (ADR-0015, U-0002/U-0503).
 /// X=0 is d=16. With the MD H32 DAC origin at H=26, d=0 is H=10.
 pub(crate) const fn pbc_dot(h: u16) -> u16 {
     let linear = if h >= 0x1d2 { h - 170 } else { h };
     (linear + 332) % 342
 }
 
-/// Trace index of a two-dot slot beginning at this dot. Slot 14 starts at
-/// d=295 (falling /HSYNC in the provisional rotation).
+/// Trace index of a two-dot slot beginning at this dot on the PBC. Slot 14
+/// starts at d=293, 65 dots before X=0 (PBC slot schedule in `ports/pbc.rs`).
 pub(crate) const fn pbc_slot(dot: u16) -> Option<u16> {
     if dot & 1 == 0 {
         return None;
     }
-    Some(((dot + 75) % 342) / 2)
+    Some(((dot + 77) % 342) / 2)
+}
+
+/// Dot of slot 29, the first one decoded after V increments. The active or
+/// blank schedule of a line changes here, not at the raster row boundary.
+pub(crate) const PBC_SCHEDULE_DOT: u16 = 323;
+
+/// Refresh slots of a line without fetches: blanked, or display disabled.
+pub(crate) const fn pbc_blank_refresh(slot: u16) -> bool {
+    matches!(slot, 32 | 64 | 96 | 128 | 160)
 }
 
 /// Native V step, after the picture instead of at the H32 border.
@@ -115,10 +124,6 @@ pub(crate) const fn native_slot(h: u16) -> Option<u16> {
         return None;
     }
     Some(((dot + 75) % 342) / 2)
-}
-
-pub(crate) const fn native_refresh(slot: u16) -> bool {
-    matches!(slot, 32 | 64 | 96 | 128 | 160)
 }
 
 /// Mode 5 name of the VRAM byte at a native Mode 4 logical address.
@@ -235,7 +240,7 @@ mod tests {
             assert_eq!(native_slot(h), starts[usize::from(h)], "H={h:#x}");
         }
         let count = |test: fn(u16) -> bool| (0..171).filter(|&slot| test(slot)).count();
-        assert_eq!((count(pbc_external), count(native_refresh)), (19, 5));
+        assert_eq!((count(pbc_external), count(pbc_blank_refresh)), (19, 5));
     }
 
     #[test]

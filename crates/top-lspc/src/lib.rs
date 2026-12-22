@@ -370,21 +370,38 @@
 //! respectively, irrespective of the data byte. SNK, `NeoCD` and the wiki use the
 //! opposite numbering for the two stores. Seed both banks through the strobes
 //! in fixtures to expose selection independently of names. Word writes to the
-//! palette aperture update the full entry. On a palette byte write, Geolith CD
-//! chooses the lane from the **word index** parity: even indices replace the
-//! high half, odd indices replace the low half. The CPU address's low bit still
-//! chooses the returned lane on a byte read. `NeoCD` merges the byte using
-//! address parity. The wiki describes a byte replicated into both lanes on the
-//! shared cartridge interface. The demo follows Geolith's lane rule and flags
-//! CD verification in [U-0734]. Geolith's word-index lane choice contradicts
-//! 68000 byte addressing, `NeoCD` and the wiki, so it is an emulator shortcut
-//! rather than a documented CD-chip quirk; ADR-0016 must keep it out of
-//! accuracy claims. `ref: Geolith@b165a0df:src/geo_lspc.c:400-439,513-521`,
+//! palette aperture update the full entry. A CPU **byte write stores the byte in
+//! both halves** of the addressed word, at an even or an odd address. The
+//! 68000 drives a written byte on D15–D8 and D7–D0 together (M68000 User's
+//! Manual, data strobe control table, which calls it implementation-specific),
+//! and the wiki reports that the two palette RAM /WE pins are tied, so one strobe writes
+//! both halves (\[21]). The AES and MV2B buffer forms that strobe from the
+//! palette decode and R/W alone, without UDS or LDS (\[45]). MAME agrees: the
+//! CD machine inherits the cartridge palette handler, which stores the full bus
+//! word and takes no byte mask. The `MiSTer` core uses one unmasked 16-bit write
+//! enable for cartridge and CD. Its author also wrote much of the wiki, so
+//! the two are not independent.
+//!
+//! The CD evidence is by design continuity. The wiki lists palette RAM as a
+//! separate part on the top-loading boards with NEO-GRC and NEO-GRZ (\[46],
+//! \[47]). NEO-GRZ is also described as integrating palette RAM on the CDZ. No
+//! CD board schematic or readback was found, so [U-0734] stays open.
+//! Two divergences are recorded and not followed. Geolith, the reference
+//! emulator for this system, picks one half from the **word index** parity,
+//! which matches no 68000 strobe. `NeoCD` and `FBNeo` replace the half named by
+//! address bit 0, which needs separate write enables. The CPU address's low bit
+//! does choose the returned lane on a byte read. Confidence: consensus of the
+//! wiki and MAME for the shared design, inferred for the CD chips. `ref:
+//! MAME@7713cf71:src/mame/snk/neogeo_v.cpp:95-98`, `ref:
+//! MAME@7713cf71:src/mame/snk/neogeo.cpp:1719,1748-1750`, `ref:
+//! MAME@7713cf71:src/mame/snk/neogeocd.cpp:922-924`, `ref:
+//! NeoGeo_MiSTer@ffaab14c:neogeo.sv:1159,1464-1468,2005-2011`, `ref:
+//! NeoGeo_MiSTer@ffaab14c:rtl/io/neo_g0.v`, `ref:
+//! FBNeo@c6e0c699:src/burn/drv/neogeo/neo_palette.cpp`, `ref: Geolith@b165a0df:src/geo_lspc.c:400-439,513-521`,
 //! `ref: Geolith@b165a0df:src/geo_cd.c:1621-1639,1649-1652,1723-1725`, `ref:
 //! neocd_libretro@b1e04c73:src/memory_paletteram.cpp:5-26`, `ref:
 //! neocd_libretro@b1e04c73:src/memory_switches.cpp:49-73`, \[10] Hardware pp.
-//! 8–9, \[21], \[13] (single-source (Geolith) for the demo lane rule and bank
-//! labels).
+//! 8–9, \[21], \[13] (single-source (Geolith) for the bank labels).
 //!
 //! **Visibility contract.** A word write updates the selected store at its
 //! strobe. Geolith samples colour for all pixels of the displayed line at cycle
@@ -830,7 +847,7 @@
 //! plane order and the 128 KiB fix store inside itself. The banked fix input
 //! (§9.4) widens `fix_pen` (I-NG-LSPC2, below). Palette word storage is `PaletteRam`:
 //! it takes a bank-qualified offset, a word and the `Lanes` to replace. The
-//! byte-lane choice is not in the chip. The CD board picks the lane by A1
+//! byte-lane choice is not in the chip. The CD board writes both lanes (§4)
 //! (`crates/top-core/src/ngcd/board.rs`), and a cartridge board picks its own
 //! (U-2476).
 //!
@@ -1078,7 +1095,7 @@
 //! level is a presentation profile, not core state. The byte-write lane rule for
 //! palette RAM on cartridges is not settled either: MAME's palette handler takes a
 //! word and no byte mask, Geolith uses one routine for CD and cartridge that picks
-//! the lane by word-index parity (the shortcut §4 flags for CD), and the wiki
+//! the lane by word-index parity (the divergence §4 records for CD), and the wiki
 //! describes a byte copied to both lanes. The cartridge question is the same as
 //! U-0734 and is carried with the DAC chain in U-2476. `ref:
 //! MAME@7713cf71:src/mame/snk/neogeo_v.cpp:23-113`, `ref:
@@ -1198,7 +1215,8 @@
 //!
 //! 20. DRAM, [DRAM](https://wiki.neogeodev.org/index.php?title=DRAM&oldid=4931)
 //!
-//! 21. Palettes, [Palettes](https://wiki.neogeodev.org/index.php/Palettes)
+//! 21. Palettes,
+//!     [Palettes](https://wiki.neogeodev.org/index.php?title=Palettes&oldid=6365)
 //!
 //! 22. Display timing, [Display
 //!     timing](https://wiki.neogeodev.org/index.php/Display_timing)
@@ -1266,6 +1284,15 @@
 //!
 //! 44. SFIX ROM,
 //!     [SFIX ROM](https://wiki.neogeodev.org/index.php?title=SFIX_ROM&oldid=9404)
+//!
+//! 45. NEO-G0, palette RAM /WE generation,
+//!     [NEO-G0](https://wiki.neogeodev.org/index.php?title=NEO-G0&oldid=6592)
+//!
+//! 46. NEO-CDM3-2 board,
+//!     [NEO-CDM3-2 board](https://wiki.neogeodev.org/index.php?title=NEO-CDM3-2_board&oldid=5318)
+//!
+//! 47. NEO-CDM4-1 board,
+//!     [NEO-CDM4-1 board](https://wiki.neogeodev.org/index.php?title=NEO-CDM4-1_board&oldid=5319)
 //!
 //! [U-0731]: archived source
 //! [U-0730]: archived source
@@ -1641,8 +1668,9 @@ impl Lspc {
     /// Replace the selected lanes of one word through the selected CPU
     /// aperture. The aperture offset mirrors every 8 KiB and a byte offset
     /// inside a word addresses that word. The chip never chooses the lanes: a
-    /// byte write picks them in the board that calls this (by A1 on the Neo Geo
-    /// CD), and `value` carries the byte in the lane that is replaced.
+    /// byte write picks them in the board that calls this (both on the Neo Geo
+    /// CD, which replicates the byte), and `value` carries the data of each lane
+    /// that is replaced.
     pub fn palette_write(&mut self, aperture_offset: usize, value: u16, lanes: Lanes) {
         self.palette.write(
             self.bank_offset() + (aperture_offset & (PALETTE_BANK_BYTES - 2)),
