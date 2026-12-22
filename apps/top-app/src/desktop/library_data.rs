@@ -328,25 +328,22 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .library
                 .listed()
                 .into_iter()
-                .filter(|(_, game)| {
-                    matches!(
-                        game.resolved_disc(&self.config.settings),
-                        None | Some(
-                            crate::library::ListedDisc::Tdo
-                                | crate::library::ListedDisc::PceCd
-                                | crate::library::ListedDisc::JaguarCd
-                        )
-                    )
-                })
-                .map(|(id, game)| hashes::Job {
-                    id,
-                    source: game.source.clone(),
-                    family: game.family,
-                    tdo: game.disc == Some(crate::library::ListedDisc::Tdo),
-                    pce_cd: game.disc == Some(crate::library::ListedDisc::PceCd),
-                    jaguar_cd: game.resolved_disc(&self.config.settings)
-                        == Some(crate::library::ListedDisc::JaguarCd),
-                    media: hashes::Media::Read,
+                .filter_map(|(id, game)| {
+                    use crate::library::ListedDisc;
+                    let disc = match game.resolved_disc(&self.config.settings) {
+                        None => None,
+                        Some(ListedDisc::Tdo) => Some(hashes::DiscKind::Tdo),
+                        Some(ListedDisc::PceCd) => Some(hashes::DiscKind::PceCd),
+                        Some(ListedDisc::JaguarCd) => Some(hashes::DiscKind::JaguarCd),
+                        Some(_) => return None,
+                    };
+                    Some(hashes::Job {
+                        id,
+                        source: game.source.clone(),
+                        family: game.family,
+                        disc,
+                        media: hashes::Media::Read,
+                    })
                 })
                 .collect();
             for job in &mut jobs {
