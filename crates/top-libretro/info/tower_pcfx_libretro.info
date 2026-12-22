@@ -1,0 +1,44 @@
+# Software Information
+display_name = "NEC - PC-FX (TopEmu)"
+authors = "Tower of Power"
+supported_extensions = "cue|chd|m3u|ex|huexe"
+corename = "TopEmu (PC-FX)"
+categories = "Emulator"
+license = "MPL-2.0"
+permissions = ""
+display_version = "0.0.32-dev"
+database = "NEC - PC-FX"
+
+# Hardware Information
+manufacturer = "NEC"
+systemname = "PC-FX"
+systemid = "pc_fx"
+
+# Libretro Features
+savestate = "true"
+savestate_features = "deterministic"
+cheats = "false"
+input_descriptors = "true"
+memory_descriptors = "false"
+libretro_saves = "false"
+core_options = "true"
+core_options_version = "2.0"
+supports_no_game = "false"
+hw_render = "false"
+needs_fullpath = "true"
+disk_control = "true"
+is_experimental = "true"
+
+# Firmware / BIOS
+# Console discs need the console BIOS; PC-FXGA discs and HuEXE need the card
+# BIOS. Each is 1 MiB and matched by SHA-1. pcfxbios.bin or pcfxv101.bin also
+# work as names for the console BIOS.
+firmware_count = 2
+firmware0_desc = "pcfx.rom (PC-FX console BIOS)"
+firmware0_path = "pcfx.rom"
+firmware0_opt = "false"
+firmware1_desc = "pcfxga.rom (PC-FXGA card BIOS)"
+firmware1_path = "pcfxga.rom"
+firmware1_opt = "true"
+
+notes = "Internal backup RAM and the FX-BMP card are shared by all games and written to pcfx-internal.bkp and pcfx-fxbmp.bkp in the save directory."
