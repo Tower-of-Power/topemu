@@ -42,6 +42,7 @@ pub enum System {
     Fds,
     Snes,
     Tdo,
+    Atari5200,
 }
 
 pub struct SystemInfo {
@@ -69,10 +70,11 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 23] = [
+    pub const ROWS: [Self; 24] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari5200,
         Self::Lynx,
         Self::Fds,
         Self::GameBoy,
@@ -114,6 +116,13 @@ impl System {
                 "Atari 2600",
                 Color32::from_rgb(204, 139, 94),
                 "2600",
+            ),
+            Self::Atari5200 => info(
+                "atari.5200",
+                "Atari - 5200",
+                "Atari 5200",
+                Color32::from_rgb(192, 122, 110),
+                "5200",
             ),
             Self::Lynx => info(
                 "atari.lynx",
@@ -222,9 +231,10 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 21] = [
+    pub const CATALOG: [Self; 22] = [
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari5200,
         Self::Lynx,
         Self::Fds,
         Self::GameBoy,
