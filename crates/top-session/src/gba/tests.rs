@@ -22,7 +22,9 @@ pub(super) fn launch(instance: u64) -> GbaSession {
     let (boot, bytes) =
         resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
     // ARM B . executes forever without guests, hardware media, or a stock BIOS.
-    let rom = 0xeaff_fffeu32.to_le_bytes().to_vec().into_boxed_slice();
+    let mut rom = 0xeaff_fffeu32.to_le_bytes().to_vec();
+    rom.extend([0; 4]);
+    let rom = rom.into_boxed_slice();
     let pak = GbaGamePak::resolve(
         rom,
         Overrides {
@@ -249,4 +251,53 @@ fn debugger_admits_a_write_at_a_pc_stop_and_keeps_its_prefix() {
         session.debug_peek(stop, 0x0200_0000, Size::Word).unwrap(),
         0
     );
+}
+
+#[test]
+fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
+    use top_cheats::gba::{DeviceFormat, decode_device};
+
+    let mut session = launch(1);
+    let at = session.cut();
+    session.start_recording().unwrap();
+    let mut program = decode_device(DeviceFormat::RawV1, "22000020 02000010").unwrap();
+    program.append(decode_device(DeviceFormat::CodeBreaker,
+        "82000000 0001\n72000000 0001\n42000004 FFFF\n00010003 0002\nE2000000 0003\n22000000 0080\n62000000 0084"
+    ).unwrap());
+    program.append(
+        decode_device(
+            DeviceFormat::RawV3,
+            "42200020 0001ABCD\n0A200000 00000084\n00000000 18000002\n00002100 00000000",
+        )
+        .unwrap(),
+    );
+    session.set_live_cheat_program(at, &program).unwrap();
+    assert_eq!(run(&mut session, false).0, RunOutcome::FrameDone);
+    let movie = session.finish_recording().unwrap();
+    let file = session.save_bytes(StateContext::File).unwrap();
+
+    let mut replay = launch(2);
+    replay
+        .start_playback(GbaMovie::decode(&movie.encode().unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(run(&mut replay, false).0, RunOutcome::FrameDone);
+    assert!(replay.playback_finished());
+
+    let mut restored = launch(3);
+    restored.load_bytes(StateContext::File, &file).unwrap();
+    for session in [&session, &replay, &restored] {
+        let at = session.cut();
+        for (addr, expected) in [
+            (0x0200_0000, 0x84),
+            (0x0200_0004, 0xffff),
+            (0x0200_0006, 0),
+            (0x0200_0008, 1),
+            (0x0200_0012, 0xabcd),
+            (0x0800_0004, 0x2100),
+            (0x0a00_0004, 0x2100),
+            (0x0c00_0004, 0x2100),
+        ] {
+            assert_eq!(session.debug_peek(at, addr, Size::Word).unwrap(), expected);
+        }
+    }
 }
