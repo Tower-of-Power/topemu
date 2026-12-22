@@ -7,7 +7,7 @@ use top_host_api::{
     DebugError, EnhancementClass, OptionCategory, OptionDef, OptionValue, StateError,
 };
 
-use super::JagSession;
+use super::{JagSession, RUN_AHEAD_KEY};
 use crate::IntegrityClaim;
 
 pub const CD_SPEED_KEY: &str = "jag_cd_speed";
@@ -30,9 +30,16 @@ pub struct JagReplayIdentity {
     pub behaviour_epoch: u32,
     pub schema: u64,
     pub options: JagOptions,
+    pub initial_saves: [[u8; 32]; 3],
 }
 
 impl JagSession {
+    pub(super) fn initial_save_digests(&self) -> [[u8; 32]; 3] {
+        self.saves
+            .each_ref()
+            .map(|save| save.as_ref().map_or([0; 32], |save| save.initial_digest))
+    }
+
     #[must_use]
     pub fn replay_identity(&self) -> JagReplayIdentity {
         let (machine, behaviour_epoch, schema) = self.system.jag_state_identity();
@@ -41,6 +48,7 @@ impl JagSession {
             behaviour_epoch,
             schema,
             options: self.system.jag_options(),
+            initial_saves: self.initial_save_digests(),
         }
     }
 
@@ -53,10 +61,20 @@ impl JagSession {
         if peer.options != own.options {
             return Err(StateError::IncompatibleOption(super::STATE_SETTINGS));
         }
+        if peer.initial_saves != own.initial_saves {
+            return Err(StateError::IncompatibleOption(super::STATE_SAVES));
+        }
         if peer != own {
             return Err(StateError::Incompatible);
         }
         Ok(())
+    }
+
+    /// Whether a Jaguar integrity claim is active. The qualification allow-list
+    /// is empty, so every claim is refused before this gate can become active.
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        false
     }
 
     /// Apply ADR-0005 admission. ADR-0035 starts with no qualified rows.
@@ -131,6 +149,23 @@ pub(super) fn schema(
         &[("off", "Off"), ("on", "On")],
         options.idle_loop_skip,
     ));
+    defs.push(OptionDef {
+        key: RUN_AHEAD_KEY.into(),
+        label: "Run-ahead".into(),
+        description: "Show a predicted field while keeping audio and saves on the retained field."
+            .into(),
+        category: Some(MACHINES_CATEGORY.into()),
+        values: [("0", "Off"), ("1", "1 field"), ("2", "2 fields")]
+            .into_iter()
+            .map(|(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: "0".into(),
+        takes_effect_on_load: false,
+        enhancement: Some(EnhancementClass::InformedPresentation),
+    });
     (categories, defs)
 }
 

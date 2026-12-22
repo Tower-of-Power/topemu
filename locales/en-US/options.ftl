@@ -824,6 +824,12 @@ option-jag-clock-scale-5-4 = 5/4
 option-jag-idle-loop-skip = Idle-loop skip
     .help = Skips bus fetches for a 68000 self-branch in console ROM. This can change contention.
 
+option-jag-run-ahead = Run-ahead
+    .help = Shows a predicted field while keeping audio and saves on the retained field.
+option-jag-run-ahead-0 = Off
+option-jag-run-ahead-1 = 1 field
+option-jag-run-ahead-2 = 2 fields
+
 ## Atari 7800.
 
 # Context: Atari 7800 General tab, the television standard of the console. Room: ~24 characters.
