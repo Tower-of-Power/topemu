@@ -602,7 +602,7 @@
 //!   114 cycles per line, visible lines 8–247, the presentation cut at
 //!   (248,0), and the VBI sequence in §8. The manual's nominal AN vertical
 //!   sync interval is 275–277 inclusive for PAL and 251–253 for NTSC.
-//!   Supply the half-open interval to [`Timing::pal`] or [`Timing::ntsc`].
+//!   Supply `275..278` to [`Timing::pal`] or `251..254` to [`Timing::ntsc`].
 //!   This is the whole-line AN code, distinct from analog sync. (Consensus
 //!   on field geometry, single-source for AN and exact VCOUNT phase.
 //!   \[1, pp.61, 74–79, 137, 141]\[3]\[5]\[8]\[9])
