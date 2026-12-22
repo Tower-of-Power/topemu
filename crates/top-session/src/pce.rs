@@ -344,6 +344,14 @@ impl PceSession {
         })
     }
 
+    fn record_field_cadence(&mut self, info: top_host_api::FieldInfo, complete: bool) {
+        let period = info.end - info.start;
+        if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
+            self.field_ticks = period;
+        }
+        self.cadence = Some((period, complete && info.aligned));
+    }
+
     fn capture_frame(
         &mut self,
         phase: ExecutionPhase,
@@ -667,11 +675,7 @@ impl CoreSession for PceSession {
                 self.confirm_saves();
             }
         }
-        let period = info.end - info.start;
-        if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
-            self.field_ticks = period;
-        }
-        self.cadence = Some((period, complete && info.aligned));
+        self.record_field_cadence(info, complete);
         self.digests = field
             .digest()
             .zip(capture.audio_digest(info.end))
