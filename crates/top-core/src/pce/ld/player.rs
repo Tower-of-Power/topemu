@@ -30,6 +30,7 @@ struct Seek {
 pod_struct!(Seek { 1 => aba: u32, 2 => due: u64 });
 
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // Independent register and pickup latches.
 pub(in crate::pce) struct PacState {
     input: [u8; 32],
     staged: Option<[u8; 32]>,
@@ -47,10 +48,12 @@ pub(in crate::pce) struct PacState {
     seek: Option<Seek>,
     end: Option<u32>,
     head: Transport,
-    analog_cursor: u16,
     analog_sample: [i16; 2],
     attenuation: [u8; 2],
     mute: [bool; 2],
+    read_paused: bool,
+    audio_start: u32,
+    end_mode: u8,
 }
 
 pod_struct!(PacState {
@@ -59,8 +62,9 @@ pod_struct!(PacState {
     7 => mechanism: u8 => 1..6, 8 => reported: u8 => 1..6, 9 => busy: u8 => 0..11,
     10 => error: u8, 11 => side_status: u8, 12 => paused: bool, 13 => playing: bool,
     14 => seek: Option<Seek>, 15 => end: Option<u32>, 16 => head: Transport,
-    17 => analog_cursor: u16, 18 => analog_sample: [i16; 2],
-    19 => attenuation: [u8; 2], 20 => mute: [bool; 2],
+    17 => analog_sample: [i16; 2],
+    18 => attenuation: [u8; 2], 19 => mute: [bool; 2],
+    20 => read_paused: bool, 21 => audio_start: u32, 22 => end_mode: u8 => 0..4,
 });
 
 impl Default for PacState {
@@ -86,10 +90,12 @@ impl Default for PacState {
             seek: None,
             end: None,
             head,
-            analog_cursor: 0,
             analog_sample: [0; 2],
             attenuation: [0; 2],
             mute: [false; 2],
+            read_paused: false,
+            audio_start: 150,
+            end_mode: 3,
         }
     }
 }
@@ -105,7 +111,10 @@ impl PacState {
             && (1..=5).contains(&self.reported)
             && self.busy <= 10
             && self.echo_left.iter().all(|&n| n <= 5)
-            && self.analog_cursor < 588
+            && self.end_mode <= 3
+            && self.audio_start < 450_000
+            && self.staged.is_none_or(|input| input[0] & 0x80 == 0)
+            && self.frozen.is_none_or(|output| output[0] & 0x80 != 0)
             && self
                 .seek
                 .is_none_or(|seek| seek.aba < 450_000 && seek.due >= cut)
@@ -129,6 +138,7 @@ impl PacState {
 pub(in crate::pce) struct Pac {
     pub state: PacState,
     pub sides: Box<[LdSide]>,
+    pub card: Option<crate::pce::mapper::SlotCard>,
     pub slot: Option<u8>,
     digital: Option<(u32, Frame)>,
     analog: Option<(u32, Frame)>,
@@ -139,14 +149,15 @@ impl Pac {
         Self {
             state: PacState::default(),
             sides,
+            card: None,
             slot: Some(0),
             digital: None,
             analog: None,
         }
     }
 
-    pub fn restore(&mut self, state: PacState, slot: Option<u8>) {
-        self.state = state;
+    pub fn restore(&mut self, state: &PacState, slot: Option<u8>) {
+        self.state = *state;
         self.slot = slot;
         self.digital = None;
         self.analog = None;
@@ -159,6 +170,7 @@ impl Pac {
         self.state.seek = None;
         self.state.end = None;
         self.state.playing = false;
+        self.state.read_paused = false;
         self.state.analog_sample = [0; 2];
         self.analog = None;
         self.digital = None;
@@ -176,8 +188,12 @@ impl Pac {
         u32::try_from(self.state.head.aba.saturating_sub(150)).unwrap_or_default()
     }
 
+    pub fn tray_open(&self) -> bool {
+        !self.visible()
+    }
+
     pub fn data_paused(&self) -> bool {
-        self.state.head.stopped != 0 || self.state.paused
+        self.state.read_paused
     }
 
     pub fn seeking(&self) -> bool {
@@ -197,6 +213,9 @@ impl Pac {
             due: at.saturating_add(duration),
         });
         self.state.end = end;
+        self.state.audio_start = aba;
+        self.state.end_mode = 3;
+        self.state.read_paused = false;
         self.state.playing = play;
         self.state.head.reset_skip();
     }
@@ -205,15 +224,25 @@ impl Pac {
         self.state.playing = false;
     }
 
-    pub fn set_audio_end(&mut self, end: u32, play: bool) {
-        self.state.end = Some(end);
-        self.state.playing = play;
+    pub fn set_audio_end(&mut self, end: u32, mode: u8) {
+        if mode <= 3 {
+            self.state.end = Some(end);
+            self.state.end_mode = mode;
+            self.state.playing = mode != 0;
+            self.state.read_paused = false;
+        }
     }
 
-    pub fn arrive(&mut self, at: u64, disc: Option<&CdMedia>) -> bool {
+    pub fn audio_position(&self) -> (u32, u16) {
+        (self.lba(), self.state.head.pair)
+    }
+
+    pub fn arrive(&mut self, at: u64, disc: Option<&CdMedia>, reading: bool) -> bool {
         if let Some(Seek { aba, due }) = self.state.seek.filter(|seek| seek.due <= at) {
             self.state.seek = None;
-            self.install_position(aba, due, disc);
+            if !reading {
+                self.install_position(aba, due, disc);
+            }
             return true;
         }
         false
@@ -225,17 +254,17 @@ impl Pac {
 
     fn install_position(&mut self, aba: u32, at: u64, disc: Option<&CdMedia>) {
         let pos = i32::try_from(aba).expect("admitted disc address");
-        self.state.head.aba = pos;
+        let previous = core::mem::replace(&mut self.state.head.aba, pos);
         self.state.head.track = self
             .side()
             .and_then(|side| landing_track(side, pos))
             .or_else(|| track_number(disc?, aba))
             .unwrap_or(if aba < 150 { 0xa0 } else { 0xaa });
-        self.state.analog_cursor = 0;
-        self.follow_picture(at);
+        self.state.head.pair = 0;
+        self.follow_picture(at, previous);
     }
 
-    fn follow_picture(&mut self, at: u64) {
+    fn follow_picture(&mut self, at: u64, previous: i32) {
         let Some(slot) = self.slot else { return };
         let Some(side) = self.sides.get(usize::from(slot)) else {
             return;
@@ -260,7 +289,7 @@ impl Pac {
                     p.picture_at = Some(at);
                 }
             }
-            if changed
+            if picture(side, previous) != Some(index)
                 && control & 0x80 == 0
                 && side.format == LdFormat::Cav
                 && !matches!(p.mode & 0xf7, 0x20 | 0x21)
@@ -272,6 +301,7 @@ impl Pac {
                 {
                     p.stopped = 1;
                     state.playing = false;
+                    state.read_paused = true;
                 }
             }
         }
@@ -283,6 +313,7 @@ impl Pac {
                 p.stopped = 3;
                 p.programmed = None;
                 state.playing = false;
+                state.read_paused = true;
                 state.status[1..6].fill(0xff);
                 state.status[6] = 0;
             }
@@ -291,15 +322,14 @@ impl Pac {
 
     /// The pair clock is PC Engine CD-DA's. READ moves the pickup separately,
     /// when a sector has actually drained through the SCSI data port.
-    pub fn pair(&mut self, at: u64, disc: Option<&CdMedia>) -> ([i16; 2], bool) {
+    pub fn pair(&mut self, at: u64, disc: Option<&CdMedia>, reading: bool) -> ([i16; 2], bool) {
         let Some(disc) = disc else {
             return ([0; 2], false);
         };
-        let arrived = self.arrive(at, Some(disc));
         let state = &mut self.state;
         let aba = u32::try_from(state.head.aba).unwrap_or_default();
-        let cursor = state.analog_cursor;
-        let digital = if state.playing && state.seek.is_none() && state.head.stopped == 0 {
+        let cursor = state.head.pair;
+        let digital = if !reading && state.playing && state.seek.is_none() {
             cached_pair(&mut self.digital, aba, cursor, |frame| {
                 disc.read_normalized(aba, frame).is_ok() && frame.kind == SectorKind::Audio
             })
@@ -314,9 +344,9 @@ impl Pac {
                     side.analog.read(aba, frame).is_ok()
                 })
             });
-        state.analog_cursor = (cursor + 1) % 588;
+        let sector_done = state.head.advance_pair();
         let mut finished = false;
-        if state.analog_cursor == 0 && state.playing && state.seek.is_none() && !arrived {
+        if !reading && sector_done && state.playing && state.seek.is_none() {
             let stride = if state.end.is_some() {
                 1
             } else {
@@ -327,8 +357,12 @@ impl Pac {
                 || next >= i32::try_from(disc.lead_out()).unwrap_or_default()
                 || state.end.is_some_and(|end| aba >= end)
             {
-                state.playing = false;
-                finished = true;
+                if state.end.is_some() && state.end_mode == 1 {
+                    self.install_position(state.audio_start, at, Some(disc));
+                } else {
+                    state.playing = false;
+                    finished = state.end_mode == 2;
+                }
             } else {
                 let still = self
                     .slot
@@ -343,7 +377,7 @@ impl Pac {
                 self.install_position(u32::try_from(next).unwrap_or_default(), at, Some(disc));
             }
         }
-        (digital, arrived || finished)
+        (digital, finished)
     }
 
     pub fn audio(&self) -> top_audio::pce::LdAudio {
@@ -519,6 +553,7 @@ impl Pac {
             0 if changed & 1 != 0 => {
                 self.state.error = 0;
                 self.state.head.stopped = 0;
+                self.state.read_paused = self.state.paused;
                 if self.state.input[3] & 0xf7 == 0x21 {
                     self.state.head.change_mode(self.state.input[3]);
                 }
@@ -573,6 +608,7 @@ impl Pac {
                     .side()
                     .map_or(0, |s| if s.side <= 1 { 0x40 } else { 0x80 });
                 self.state.paused = request == 4 || byte & 0x10 != 0;
+                self.state.read_paused = self.state.paused;
                 self.state.playing = !self.state.paused;
                 if loading {
                     self.state.head.target = None;
@@ -589,6 +625,7 @@ impl Pac {
             0 | 7 if request == 0 || disc.is_some() && self.visible() => {
                 if (old ^ byte) & 0x10 != 0 {
                     self.state.paused = byte & 0x10 != 0;
+                    self.state.read_paused = self.state.paused;
                     self.state.playing = !self.state.paused;
                 }
             }
@@ -784,7 +821,14 @@ impl Pac {
         };
         match query {
             0 => reply(disc.and_then(|d| track_at(d, self.state.head.track)), pos),
-            0xa0 | 0xb0 => disc.map_or([0; 4], |d| [0, 1, bcd(d.tracks().len() as u32), 0]),
+            0xa0 | 0xb0 => disc.map_or([0; 4], |d| {
+                [
+                    0,
+                    1,
+                    bcd(u32::try_from(d.tracks().len()).unwrap_or_default()),
+                    0,
+                ]
+            }),
             0xa1 | 0xb1 | 0xff if disc.is_some() => {
                 let aba = if query == 0xff {
                     pos
@@ -879,7 +923,8 @@ mod tests {
             &vec![0; NEC_PAC_BIOS_LEN],
             CdRegion::Japan,
             media,
-            Default::default(),
+            None,
+            crate::pce::PceAccessories::default(),
             NonZeroU64::MIN,
         )
         .unwrap();
@@ -900,6 +945,7 @@ mod tests {
         let mut bytes = vec![0; tools.bound];
         let count = system.pce_save_file(&mut bytes, &mut tools).unwrap();
         assert!(bytes[..count].windows(4).any(|tag| tag == TAG));
+        assert_eq!(top_state::file::layout::<PacState>(), 0xdac6_297b_b89b_51a4);
         let devices = &mut system.machine.sys.devices;
         for _ in 0..5 {
             assert_eq!(devices.read(0x1f_f947, 0).value, Read::Driven(0x45));
@@ -913,15 +959,85 @@ mod tests {
     }
 
     #[test]
+    fn picture_stop_follows_a_sector_delivered_by_the_cd_port() {
+        use crate::{FrameSource, LdRegions, MediaFault, PictureVbi, VbiEntry, VbiField, VbiTable};
+        use alloc::sync::Arc;
+
+        struct Analog;
+        impl FrameSource for Analog {
+            fn identity(&self) -> [u8; 32] {
+                [1; 32]
+            }
+            fn media_digest(&self) -> [u8; 32] {
+                [2; 32]
+            }
+            fn read(&self, _: u32, frame: &mut Frame) -> Result<(), MediaFault> {
+                frame.raw.fill(1);
+                Ok(())
+            }
+        }
+
+        let media = Arc::new(disc());
+        let mut vbi = vec![
+            PictureVbi {
+                field_a: VbiEntry {
+                    field: VbiField::A,
+                    valid: false,
+                    code: 0,
+                    stop: false
+                },
+                field_b: VbiEntry {
+                    field: VbiField::B,
+                    valid: false,
+                    code: 0,
+                    stop: false
+                },
+            };
+            73
+        ];
+        // ABA 152 is CAV picture 62. The VBI table has one lead-in picture.
+        vbi[62].field_a = VbiEntry {
+            field: VbiField::A,
+            valid: true,
+            code: 0x82_cfff,
+            stop: true,
+        };
+        let mut pac = Pac::new(Box::new([LdSide {
+            sequence: 1,
+            side: 1,
+            format: LdFormat::Cav,
+            regions: LdRegions {
+                lead_in: 1,
+                active: 71,
+                lead_out: 1,
+            },
+            digital: Arc::clone(&media),
+            analog: Arc::new(Analog),
+            vbi: VbiTable::new(vbi.into_boxed_slice()),
+            video_identity: [3; 32],
+            identity: [4; 32],
+        }]));
+        pac.deliver(1, 0, Some(&media));
+        assert_eq!(pac.peek(true, 9, Some(&media)), 0);
+        pac.deliver(2, 0, Some(&media));
+        assert_eq!(pac.peek(true, 9, Some(&media)), 1);
+        assert!(pac.data_paused());
+        assert_eq!(pac.peek(true, 7, Some(&media)), 0x20);
+        assert_eq!(pac.line(260).picture, None);
+        pac.write(false, 12, 0x20, 1, Some(&media));
+        assert_eq!(pac.line(260).picture, Some((0, 62)));
+    }
+
+    #[test]
     fn seeking_preserves_the_old_head_position_until_arrival() {
         let media = disc();
         let mut pac = Pac::new(Box::default());
         pac.deliver(4, 0, Some(&media));
         pac.seek(167, 0, Some(169), true);
         let due = pac.seek_due().unwrap();
-        assert!(!pac.arrive(due - 1, Some(&media)));
+        assert!(!pac.arrive(due - 1, Some(&media), false));
         assert_eq!(pac.lba(), 4);
-        assert!(pac.arrive(due, Some(&media)));
+        assert!(pac.arrive(due, Some(&media), false));
         assert_eq!(pac.lba(), 17);
         assert_eq!(pac.peek(true, 6, Some(&media)), 2);
     }

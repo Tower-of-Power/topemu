@@ -75,7 +75,7 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 28] = [
+    pub const ROWS: [Self; 29] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
@@ -276,7 +276,7 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 26] = [
+    pub const CATALOG: [Self; 27] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,

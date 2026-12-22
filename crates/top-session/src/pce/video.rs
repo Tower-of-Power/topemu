@@ -118,7 +118,7 @@ impl Capture {
             let index = (raster + COMPOSITE_LINE_OFFSET) % COMPOSITE_LINES;
             let row = &mut pixels[index * COMPOSITE_WIDTH * 4..][..COMPOSITE_WIDTH * 4];
             let mix = self.ld_lines.get(raster).copied().unwrap_or_default();
-            let picture = mix.picture.and_then(|key| {
+            let picture = if let Some(key) = mix.picture {
                 pictures
                     .entry(key)
                     .or_insert_with(|| {
@@ -127,7 +127,9 @@ impl Capture {
                             .filter(|rgb| rgb.len() == 910 * 525 * 3)
                     })
                     .as_deref()
-            });
+            } else {
+                None
+            };
             let y = (index + usize::from(mix.second) * COMPOSITE_LINES).min(524);
             let mut dots = [(3, PixelCode(0)); COMPOSITE_WIDTH];
             let first = line.first_span as usize;
@@ -166,7 +168,7 @@ impl Capture {
         Picture {
             pixels,
             info: native.info,
-            lines: COMPOSITE_LINES as u32,
+            lines: u32::try_from(COMPOSITE_LINES).unwrap_or_default(),
             ld: true,
         }
     }
@@ -364,10 +366,11 @@ impl Picture {
 
     pub fn frame(&self, viewport: PceViewport) -> FrameRef<'_> {
         if self.ld {
-            let pitch = COMPOSITE_WIDTH as u32 * 4;
+            let width = u32::try_from(COMPOSITE_WIDTH).unwrap_or_default();
+            let pitch = width * 4;
             let (x, y, width, height) = match viewport {
                 PceViewport::Active => (72, 33, 1032, 218),
-                PceViewport::FullRaster => (0, 0, COMPOSITE_WIDTH as u32, self.lines),
+                PceViewport::FullRaster => (0, 0, width, self.lines),
             };
             let start = y * pitch + x * 4;
             let end = start + (height - 1) * pitch + width * 4;

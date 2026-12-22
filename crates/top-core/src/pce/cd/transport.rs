@@ -298,7 +298,10 @@ impl Drive {
 
     pub fn view(&self, bram_locked: bool) -> CdView {
         let (play_state, lba, frame) = self.state.audio.view(self.state.data.next_lba);
-        let lba = self.pac.as_ref().map_or(lba, |pac| pac.lba());
+        let (lba, frame) = self
+            .pac
+            .as_ref()
+            .map_or((lba, frame), |pac| pac.audio_position());
         CdView {
             phase: self.phase(),
             registers: core::array::from_fn(|i| {
@@ -350,10 +353,14 @@ impl Drive {
 
     pub fn write_pac(&mut self, output: bool, index: usize, byte: u8, at: u64) {
         let disc = self.pac_slot().map(|slot| &self.media[usize::from(slot)]);
-        if let Some(pac) = &mut self.pac
-            && pac.write(output, index, byte, at, disc)
-            && self.state.data.deadline.is_some()
-        {
+        let Some(pac) = &mut self.pac else { return };
+        let open = pac.tray_open();
+        let took_head = pac.write(output, index, byte, at, disc);
+        if pac.tray_open() != open {
+            self.change_tray(!open, None);
+            return;
+        }
+        if took_head && self.reading_sector() {
             self.state.data.remaining = 0;
             self.state.data.deadline = None;
             self.state.data.head = 0;
@@ -363,6 +370,10 @@ impl Drive {
             self.state.wire.accepted = false;
             self.status(0);
         }
+    }
+
+    fn reading_sector(&self) -> bool {
+        self.state.data.deadline.is_some() || usize::from(self.state.data.tail) == PAYLOAD
     }
 
     pub fn next_edge(&self) -> Option<u64> {
@@ -399,10 +410,11 @@ impl Drive {
                 EventKind::Reply => self.enter_data(),
             }
         }
+        let reading = self.reading_sector();
         if let Some(pac) = self.pac.as_mut().filter(|pac| pac.seek_due() == Some(at)) {
             let slot = self.state.disc.filter(|_| !self.state.tray_open);
             let disc = slot.map(|slot| &self.media[usize::from(slot)]);
-            if pac.arrive(at, disc) && self.state.wire.phase == BusPhase::Busy {
+            if pac.arrive(at, disc, reading) && self.state.wire.phase == BusPhase::Busy {
                 self.status(0);
             }
         }
@@ -421,9 +433,10 @@ impl Drive {
             .disc
             .filter(|_| !self.state.tray_open)
             .map(|slot| &self.media[usize::from(slot)]);
+        let reading = self.reading_sector();
         let result = if let Some(pac) = &mut self.pac {
             let pos = pac.lba();
-            let (sample, complete) = pac.pair(at, media);
+            let (sample, complete) = pac.pair(at, media, reading);
             self.playback
                 .tick_pac(&mut self.state.audio, media, pos, sample, complete)
         } else {
@@ -709,6 +722,7 @@ impl Drive {
             );
             d.head = 0;
             d.tail = 0;
+            d.deadline = (d.remaining != 0).then(|| service_edge(at + 1));
         }
         if self.dequeue() {
             self.state.wire.req = true;
@@ -907,7 +921,7 @@ impl Drive {
         let mode = cdb[1];
         self.state.audio.set_end(end, mode);
         if let Some(pac) = &mut self.pac {
-            pac.set_audio_end(end + playback::BIAS, matches!(mode, 1..=3));
+            pac.set_audio_end(end + playback::BIAS, mode);
         }
         if matches!(mode, 1 | 2) {
             self.phase_to(BusPhase::Busy, false);

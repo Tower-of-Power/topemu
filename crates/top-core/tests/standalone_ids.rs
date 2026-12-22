@@ -2213,7 +2213,7 @@ fn pcfxga_standalone_identity_requires_aurora_and_parallel_state() {
 #[test]
 fn pce_laseractive_rejects_unidentified_firmware() {
     use top_core::pce::{
-        PceError,
+        PceAccessories, PceError,
         ld::{LdBoot, LdBootMedia, NEC_PAC_BIOS_LEN},
     };
 
@@ -2224,8 +2224,9 @@ fn pce_laseractive_rejects_unidentified_firmware() {
         let boot = LdBoot {
             firmware: firmware.as_deref(),
             media: LdBootMedia::LaserDisc(Box::default()),
+            hucard: None,
         };
-        let result = System::new_pce_ld(boot, Default::default(), INSTANCE);
+        let result = System::new_pce_ld(boot, PceAccessories::default(), INSTANCE);
         assert_eq!(result.err(), Some(expected));
     }
 }

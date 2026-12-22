@@ -169,8 +169,6 @@ pub struct Span {
     pub period: u64,
 }
 
-/// Borrowed line segments. Split calls at a common period are contiguous in
-/// time and belong to one canonical span in the consumer.
 /// NEC PAC presentation latches for one VCE line.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PceLdLine {
@@ -182,6 +180,8 @@ pub struct PceLdLine {
     pub weights: [u8; 4],
 }
 
+/// Borrowed line segments. Split calls at a common period are contiguous in
+/// time and belong to one canonical span in the consumer.
 pub trait FrameSink {
     /// Whether a producer needs to compute and deliver pixel codes.
     fn wants_pixels(&self) -> bool {

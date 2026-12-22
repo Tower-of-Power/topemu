@@ -199,7 +199,7 @@ impl PceSession {
             .map(Self::from_system)
     }
 
-    /// Boot a LaserActive NEC PAC with an optional host LD picture decoder.
+    /// Boot a `LaserActive` NEC PAC with an optional host LD picture decoder.
     ///
     /// # Errors
     /// Refuses missing or invalid firmware and media, or incompatible hardware.

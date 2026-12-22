@@ -6,11 +6,11 @@ use std::{num::NonZeroU64, sync::Arc};
 
 use top_content::mmi::{self, LdSystem, MmiSet};
 use top_core::{
-    CdMedia, CdRegion,
+    CdMedia,
     pce::{
-        PceAccessories, PceBase, PceError, PceProfile, PceRegion, PceRevision,
+        PceAccessories, PceError, PceProfile,
         cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
-        ld::{LdBoot, LdBootMedia, identify_nec_pac},
+        ld::{LdBoot, LdBootMedia, identify_nec_pac, nec_pac_profile},
     },
 };
 use top_session::{PceSession, pce::PceLdVideo};
@@ -49,7 +49,7 @@ impl PreparedPceCd {
         }
     }
 
-    /// Prepare a LaserActive NEC PAC from an admitted LD-ROM² MMI set.
+    /// Prepare a `LaserActive` NEC PAC from an admitted LD-ROM² MMI set.
     ///
     /// # Errors
     /// Reports missing or wrong firmware and media for a different PAC.
@@ -76,16 +76,7 @@ impl PreparedPceCd {
             .ok_or(PceError::LdMediaMissing)?
             .digital
             .clone();
-        let profile = if pac.region == CdRegion::Usa {
-            PceProfile {
-                base: PceBase::TurboGrafx16,
-                region: PceRegion::UnitedStates,
-                revision: PceRevision::Huc6280A,
-                ..PceProfile::default()
-            }
-        } else {
-            PceProfile::default()
-        };
+        let profile = nec_pac_profile(pac.region);
         Ok(Self {
             profile,
             board: CdBoard {
@@ -143,6 +134,7 @@ impl PreparedPceCd {
             PceSession::boot_ld(
                 LdBoot {
                     firmware: Some(&self.firmware),
+                    hucard: None,
                     media: LdBootMedia::LaserDisc(media.sides().iter().map(Into::into).collect()),
                 },
                 accessories,

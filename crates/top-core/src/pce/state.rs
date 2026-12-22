@@ -65,6 +65,7 @@ pub struct Parameters {
     pub(super) cd: Option<CdBoard>,
     pub(super) accessories: PceAccessories,
     ld_pictures: Option<Vec<u32>>,
+    ld_card: bool,
     table: [u8; 8],
 }
 
@@ -84,6 +85,7 @@ impl Parameters {
             }],
             cd: None,
             ld_pictures: None,
+            ld_card: false,
             accessories,
             table: board::TABLE.fingerprint().to_be_bytes(),
         }
@@ -117,7 +119,7 @@ impl Parameters {
         Ok(())
     }
 
-    pub(super) fn install_ld(&mut self, sides: &[crate::LdSide]) {
+    pub(super) fn install_ld(&mut self, sides: &[crate::LdSide], card: Option<&[u8]>) {
         self.ld_pictures = Some(
             sides
                 .iter()
@@ -125,12 +127,19 @@ impl Parameters {
                 .collect(),
         );
         for (medium, side) in self.media[1..].iter_mut().zip(sides) {
-            medium.hash = side.identity;
+            medium.hash = crate::mld::manifest_digest(core::slice::from_ref(side));
+        }
+        if let Some(card) = card {
+            self.media.push(Medium {
+                hash: Sha256::digest(card).into(),
+                len: card.len() as u64,
+            });
+            self.ld_card = true;
         }
     }
 
     pub(super) fn disc_count(&self) -> usize {
-        self.media.len() - 1
+        self.media.len() - 1 - usize::from(self.ld_card)
     }
 
     /// The configuration's power-on mixer.
@@ -266,6 +275,7 @@ impl Parameters {
                 .collect(),
             cd: self.cd,
             ld_pictures: self.ld_pictures.clone(),
+            ld_card: self.ld_card,
             accessories: self.accessories,
             table: self.table,
         }
@@ -436,10 +446,14 @@ enum ExpansionLayout {
     Backup,
     Cd,
     SuperCd,
+    LaserActive,
 }
 
 impl ExpansionLayout {
-    fn new(bram: bool, cd: bool, super_ram: bool) -> Self {
+    fn new(bram: bool, cd: bool, super_ram: bool, pac: bool) -> Self {
+        if pac {
+            return Self::LaserActive;
+        }
         match (bram, cd, super_ram) {
             (_, true, true) => Self::SuperCd,
             (_, true, false) => Self::Cd,
@@ -449,7 +463,7 @@ impl ExpansionLayout {
     }
 
     fn has_cd(self) -> bool {
-        matches!(self, Self::Cd | Self::SuperCd)
+        matches!(self, Self::Cd | Self::SuperCd | Self::LaserActive)
     }
 
     fn has_bram(self) -> bool {
@@ -465,7 +479,6 @@ struct Layout {
     /// The CORE1 pad, as opposed to a port topology.
     digital: bool,
     arcade: bool,
-    pac: bool,
 }
 
 impl Layout {
@@ -475,7 +488,6 @@ impl Layout {
         card_version: mapper::VERSION,
         digital: true,
         arcade: false,
-        pac: false,
     };
 }
 
@@ -486,12 +498,12 @@ impl Parameters {
                 self.accessories.tennokoe2,
                 self.cd.is_some(),
                 self.has_super_ram(),
+                self.ld_pictures.is_some(),
             ),
             memory_base: self.accessories.memory_base,
             card_version: mapper::version(self.profile.mapper),
             digital: self.profile.controller.is_digital(),
             arcade: self.has_arcade(),
-            pac: self.ld_pictures.is_some(),
         }
     }
 }
@@ -533,13 +545,13 @@ macro_rules! instances {
         if layout.memory_base {
             $visit!(optional memory_base, MemoryBaseState, memory_base::PATH, memory_base::CHUNK, VERSION);
         }
-        if layout.pac {
+        if matches!(layout.expansion, ExpansionLayout::LaserActive) {
             $visit!(optional pac, PacState, ld::PATH, ld::TAG, ld::VERSION);
         }
         $visit!(mix, SoundState, sound::PATH, sound::CHUNK, sound::VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
         $visit!(psg, PsgScalars, Psg::PATH, Psg::CHUNK, Psg::VERSION);
-        if matches!(layout.expansion, ExpansionLayout::SuperCd) {
+        if matches!(layout.expansion, ExpansionLayout::SuperCd | ExpansionLayout::LaserActive) {
             $visit!(super_ram, SuperState, SUPER_PATH, SUPER_CHUNK, VERSION);
         }
     };
@@ -632,7 +644,7 @@ impl Stateful for Machine {
                 );
                 let slot = cd.drive.pac_slot();
                 if let Some(pac) = &mut cd.drive.pac {
-                    pac.restore(core.pac.expect("validated NEC PAC state"), slot);
+                    pac.restore(core.pac.as_ref().expect("validated NEC PAC state"), slot);
                     self.devices.sound.restore_ld_audio(pac.audio());
                 }
             }
@@ -672,11 +684,7 @@ impl Stateful for Machine {
             || s.single.is_some() != config.single_video
             || s.secondary.is_some() != config.profile.dual_video()
             || core.cd.is_some() != config.cd.is_some()
-            || match (&core.pac, &config.ld_pictures) {
-                (Some(pac), Some(pictures)) => !pac.valid(core.board.next_master, pictures),
-                (None, None) => false,
-                _ => true,
-            }
+            || core.pac.is_some() != config.ld_pictures.is_some()
             || !core.super_ram.valid(config.cd)
             || !core.arcade.valid(config.has_arcade())
             || core.bram.is_some() != config.layout().expansion.has_bram()
@@ -890,7 +898,8 @@ impl Stateful for Machine {
     fn get_positional<R: Get>(&self, s: &mut PceScalars, r: &mut R) -> Result<(), StateError> {
         let layout = self.params.layout();
         s.core.cd = layout.expansion.has_cd().then(CdState::default);
-        s.core.pac = layout.pac.then(PacState::default);
+        s.core.pac =
+            matches!(layout.expansion, ExpansionLayout::LaserActive).then(PacState::default);
         s.core.bram = layout.expansion.has_bram().then(BramState::default);
         s.core.memory_base = layout.memory_base.then(MemoryBaseState::default);
         // Only one of the two socket forms is on the wire.
@@ -969,13 +978,13 @@ impl Stateful for Machine {
                 expansion: ExpansionLayout::new(
                     s.core.bram.is_some(),
                     s.core.cd.is_some(),
-                    s.core.super_ram.present()
+                    s.core.super_ram.present(),
+                    s.core.pac.is_some()
                 ),
                 memory_base: s.core.memory_base.is_some(),
                 card_version: mapper::VERSION,
                 digital: s.core.port.topology == 0,
                 arcade: s.core.arcade.present(),
-                pac: s.core.pac.is_some(),
             }
         );
         append_video!(hash, s.single.is_some(), s.secondary.is_some());
@@ -1002,6 +1011,12 @@ impl PceScalars {
         };
         let board = &self.core.board;
         self.core.adpcm.valid(edge)
+            && self
+                .core
+                .pac
+                .as_ref()
+                .zip(config.ld_pictures.as_deref())
+                .is_none_or(|(pac, pictures)| pac.valid(edge, pictures))
             && cd.valid(edge, config.disc_count(), board.ordinal)
             && cd.queued().len() + board.queued() <= usize::from(QUEUE)
             && cd.queued().iter().all(|e| {

@@ -361,3 +361,29 @@ fn mld_headless_desktop_reaches_laserdisc_video() {
     assert!(player.core.runtime.status().mld.unwrap().fault.is_none());
     app.close().unwrap();
 }
+
+#[test]
+fn nec_pac_fixture_uses_the_ld_rom2_library_and_bios_route() {
+    let root = mld_scratch();
+    let path = root.path().join("nec.mmi");
+    let spec = MmiSpec::ldrom2();
+    write_mmi_to_path(&path, &spec).unwrap();
+    let scanned =
+        crate::library::scan(&[root.path().to_path_buf()], &AtomicBool::new(false)).unwrap();
+    let [row] = &scanned.games[..] else {
+        panic!("expected one MMI");
+    };
+    assert_eq!(row.disc, Some(crate::library::ListedDisc::PceLd));
+    assert_eq!(row.title(), spec.title);
+
+    let data = root.path().join("data");
+    let app = desktop(&data);
+    let source = top_content::Source::file(&path);
+    let refusal = app.stage(&source).err().unwrap();
+    assert!(refusal.problem.firmware);
+    assert_eq!(
+        refusal.problem.firmware_system,
+        Some(top_ui::game_list::System::PcEngineLd)
+    );
+    assert!(!data.join("Cache/ld-rom2").exists());
+}

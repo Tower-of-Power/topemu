@@ -709,7 +709,7 @@ impl MediaInfo {
     /// Read the bounded MediaInfo.json without reading or staging side payloads.
     ///
     /// # Errors
-    /// Reports an invalid archive directory or Mega LD manifest.
+    /// Reports an invalid archive directory or LaserDisc manifest.
     pub fn probe(path: &Path) -> Result<Self, MmiError> {
         let archive = Archive::open(path)?;
         let (manifest, identity) = read_manifest(&archive)?;

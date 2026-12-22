@@ -533,6 +533,11 @@ impl Transport {
         if core::mem::take(&mut self.period_start) {
             return true;
         }
+        self.advance_pair()
+    }
+
+    /// Advance the shared 588-pair sector cursor on the board's pair clock.
+    pub fn advance_pair(&mut self) -> bool {
         self.pair += 1;
         if self.pair < 588 {
             return false;

@@ -143,7 +143,24 @@ impl Devices {
 
     pub fn peek(&self, physical: u32, io: IoView) -> PortRead {
         match self.decode(physical) {
-            Target::Card(address) => self.card.peek(address),
+            Target::Card(address) => {
+                if let Some(pac) = self
+                    .expansion
+                    .installed_cd()
+                    .and_then(|cd| cd.drive.pac.as_ref())
+                {
+                    if let Some(card) = &pac.card {
+                        let value = card.peek(address);
+                        if matches!(value.value, Read::Driven(_)) {
+                            return value;
+                        }
+                    }
+                    if address >= super::ld::NEC_PAC_BIOS_LEN {
+                        return PortRead::OPEN;
+                    }
+                }
+                self.card.peek(address)
+            }
             Target::Wram(offset) => PortRead::stored(self.wram.bytes()[offset], wram_byte(offset)),
             Target::Video(port) => self.video.peek(port),
             Target::Psg(_) => Sound::peek(io.latch),

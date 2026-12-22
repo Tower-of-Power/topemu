@@ -696,7 +696,7 @@ impl System<Pce> {
         )
     }
 
-    /// Boot a LaserActive NEC PAC with LD-ROM² or CD media.
+    /// Boot a `LaserActive` NEC PAC with LD-ROM² or CD media.
     ///
     /// # Errors
     /// Refuses missing or unidentified firmware, absent or invalid media,
@@ -711,13 +711,21 @@ impl System<Pce> {
             .filter(|rom| !rom.is_empty())
             .ok_or(PceError::LdFirmwareMissing)?;
         let pac = super::ld::identify_nec_pac(firmware).ok_or(PceError::LdFirmwareInvalid)?;
-        Self::new_pce_ld_checked(firmware, pac.region, boot.media, accessories, instance)
+        Self::new_pce_ld_checked(
+            firmware,
+            pac.region,
+            boot.media,
+            boot.hucard,
+            accessories,
+            instance,
+        )
     }
 
     pub(super) fn new_pce_ld_checked(
         firmware: &[u8],
         region: crate::CdRegion,
         media: super::ld::LdBootMedia,
+        hucard: Option<&[u8]>,
         accessories: PceAccessories,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
@@ -725,16 +733,7 @@ impl System<Pce> {
         if accessories.tennokoe2 {
             return Err(PceError::ExpansionConflict);
         }
-        let profile = if region == crate::CdRegion::Usa {
-            PceProfile {
-                base: super::profile::PceBase::TurboGrafx16,
-                region: super::profile::PceRegion::UnitedStates,
-                revision: super::profile::PceRevision::Huc6280A,
-                ..PceProfile::default()
-            }
-        } else {
-            PceProfile::default()
-        };
+        let profile = super::ld::nec_pac_profile(region);
         let (discs, sides) = match media {
             LdBootMedia::LaserDisc(sides) => {
                 if sides.iter().any(|side| !side.valid())
@@ -763,6 +762,10 @@ impl System<Pce> {
             discs,
             bram: None,
         };
+        let mut pac = Pac::new(sides);
+        pac.card = hucard
+            .map(|rom| SlotCard::new(rom, PceMapper::Linear))
+            .transpose()?;
         Self::new_pce_board(
             profile,
             firmware,
@@ -770,7 +773,7 @@ impl System<Pce> {
             Some(boot),
             accessories,
             true,
-            Some(Pac::new(sides)),
+            Some(pac),
         )
         .map_err(|error| {
             if error == PceError::CdMedia {
@@ -859,7 +862,7 @@ impl System<Pce> {
             params.install_cd(boot.board, &boot.discs)?;
             let mut expansion = Expansion::cd(boot);
             if let Some(pac) = pac {
-                params.install_ld(&pac.sides);
+                params.install_ld(&pac.sides, pac.card.as_ref().map(SlotCard::bytes));
                 if let Expansion::Cd(cd) = &mut expansion {
                     cd.drive.pac = Some(Box::new(pac));
                 }
