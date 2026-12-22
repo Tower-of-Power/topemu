@@ -35,9 +35,11 @@ pub enum GbaBoot {
     DirectMultiboot { vectors: BiosImage, preset_rev: u16 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, top_state::Pod)]
 pub struct MediaId {
+    #[id(1)]
     pub len: u64,
+    #[id(2)]
     pub sha256: Sha256,
 }
 

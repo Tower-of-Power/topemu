@@ -1227,3 +1227,22 @@ debug-a5200-entry = Entrada de interrupción
 debug-a5200-screen = Pantalla
 debug-a5200-budget-description = Ciclos de CPU / ciclos registrados. Las líneas DLI también cuentan en el presupuesto de pantalla.
 debug-a5200-no-events = No se registraron escrituras en registros ni interrupciones.
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = Búfer de vídeo { $buffer }
+debug-fxga-depth = Búfer Z
+debug-fxga-texture = RAM de texturas
+debug-fxga-bank = Banco de texturas
+debug-fxga-beam = Línea de Aurora { $line } · Punto { $dot }
+debug-fxga-front = Búfer en pantalla: { $buffer }
+debug-fxga-depth-preview = La escala de grises muestra el byte alto de cada valor Z.
+debug-fxga-texture-preview = La escala de grises muestra los téxeles brutos de { $bits } bits.
+debug-fxga-results = Resultados de la transformación
+debug-fxga-fifo = FIFO: { $used } de 32 palabras
+debug-fxga-packet = Paquete { $header } · Palabras de datos { $received } / { $target }
+debug-fxga-recent = Comandos recientes
+debug-fxga-no-commands = No se han completado comandos durante la captura.
+debug-fxga-capture-commands = Inicia la captura de eventos para registrar los comandos completados.
+debug-fxga-state = Búfer de Aurora { $buffer } · Causas de IRQ { $causes }
+debug-fxga-command = Comando de Aurora { $code } · { $words } palabras de datos

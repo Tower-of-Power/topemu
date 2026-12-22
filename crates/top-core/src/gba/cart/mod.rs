@@ -160,13 +160,15 @@ pub mod video_pak;
 #[cfg(test)]
 mod tests;
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, collections::BTreeMap};
+use sha1::{Digest, Sha1};
 
 use top_bus::Size;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
 
 use self::{
     eeprom::Eeprom,
+    ereader::{ReaderState, Swipe},
     flash::Flash,
     gpio::{Gpio, GpioRegister},
     rtc::Rtc,
@@ -179,9 +181,20 @@ use super::{
 
 pub use self::{gpio::GpioReadback, rtc::RtcSeed, video_pak::VideoPakState};
 pub use top_cart::gba::{
-    BoardProfile, CatalogRecord, FlashId, Header, Overrides, SaveHardware, SaveMarker,
+    BoardProfile, CatalogRecord, EReader, FlashId, Header, Overrides, SaveHardware, SaveMarker,
     SaveResolution, SaveSource, SaveStatus, header, resolve, scan_markers,
 };
+
+/// Match a retail e-Reader image against the cartridge catalog.
+#[must_use]
+pub fn ereader_catalog(rom: &[u8]) -> Option<CatalogRecord> {
+    // Limit hashing to the two ROM sizes in the catalog.
+    if matches!(rom.len(), 0x40_0000 | 0x80_0000) {
+        top_cart::gba::ereader_record(&Sha1::digest(rom).into())
+    } else {
+        None
+    }
+}
 
 /// Largest image without a mapper.
 pub const ROM_MAX: usize = 32 << 20;
@@ -206,6 +219,7 @@ pub struct CartWiring {
     pub gpio: Option<GpioWiring>,
     /// The 64 MiB mapper of [`video_pak`] sits in front of the image.
     pub video_pak: bool,
+    pub ereader: Option<EReader>,
 }
 
 impl From<&BoardProfile> for CartWiring {
@@ -218,6 +232,7 @@ impl From<&BoardProfile> for CartWiring {
                 readback: GpioReadback::Device,
             }),
             video_pak: profile.video_pak,
+            ereader: profile.ereader,
         }
     }
 }
@@ -225,7 +240,7 @@ impl From<&BoardProfile> for CartWiring {
 /// Cold inputs a session captures before construction, for movies and peers.
 #[derive(Clone, Copy, Debug)]
 pub struct CartCold<'a> {
-    /// Canonical backup payload. `None` starts from an erased chip.
+    /// Canonical backup payload. Without it, start from the board defaults.
     pub save: Option<&'a [u8]>,
     /// Used by boards with an RTC.
     pub rtc: RtcSeed,
@@ -243,6 +258,7 @@ pub enum CartError {
     },
     UnsupportedFlashChip(FlashId),
     InvalidRtcSeed,
+    InvalidReaderWiring,
 }
 
 /// The `GBAC` scalar record.
@@ -299,6 +315,8 @@ pub struct Cartridge {
     backup: Option<MemBlock>,
     scalars: CartScalars,
     video_pak: Option<VideoPakState>,
+    pub(in crate::gba) reader: Option<ReaderState>,
+    cards: BTreeMap<[u8; 32], Swipe>,
     /// Loader diagnostic, outside the machine state.
     eeprom_hint: Option<SaveHardware>,
 }
@@ -306,6 +324,11 @@ pub struct Cartridge {
 /// Byte offset in a wait-state window of a latched halfword address.
 const fn bus_offset(halfword_addr: u32) -> u32 {
     (halfword_addr << 1) & WINDOW_MASK
+}
+
+fn reader_register(address: u32) -> Option<u8> {
+    let [low, high, ..] = address.to_le_bytes();
+    (high == 0xff && low >= 0x80).then_some(low & 63)
 }
 
 const fn flash_chip(save: SaveHardware) -> Option<(FlashId, u8)> {
@@ -357,6 +380,14 @@ impl Cartridge {
         if has_rtc && !cold.rtc.is_valid() {
             return Err(CartError::InvalidRtcSeed);
         }
+        if let Some(reader) = wiring.ereader
+            && (wiring.save != reader.save()
+                || wiring.video_pak
+                || wiring.gpio.is_some()
+                || wiring.mirroring)
+        {
+            return Err(CartError::InvalidReaderWiring);
+        }
         let len = wiring.save.payload_len();
         if let Some(bytes) = cold.save {
             let expected = len.ok_or(CartError::SaveNotWritable)?;
@@ -374,6 +405,9 @@ impl Cartridge {
                 Some(bytes) => block.write(0, bytes),
                 None => block.fill(0, len, 0xff),
             };
+            if wiring.ereader.is_some() && cold.save.is_none() {
+                ereader::initialize_flash(&mut block);
+            }
             block
         });
         let mask = if wiring.mirroring {
@@ -381,6 +415,9 @@ impl Cartridge {
         } else {
             WINDOW_MASK
         };
+        let reader = wiring
+            .ereader
+            .map(|_| ReaderState::new(ereader::camera_kind(backup.as_ref())));
         Ok(Self {
             rom,
             mask,
@@ -398,6 +435,8 @@ impl Cartridge {
                 },
             },
             video_pak: wiring.video_pak.then(VideoPakState::cold),
+            reader,
+            cards: BTreeMap::new(),
             eeprom_hint: None,
         })
     }
@@ -423,6 +462,14 @@ impl Cartridge {
         if let Some(pak) = &mut self.video_pak {
             *pak = *src;
         }
+    }
+
+    pub(in crate::gba) fn attach_card(&mut self, swipe: Swipe) {
+        self.cards.entry(swipe.id().sha256).or_insert(swipe);
+    }
+
+    pub(in crate::gba) fn card(&self, id: super::CardId) -> Option<&Swipe> {
+        self.cards.get(&id.sha256).filter(|swipe| swipe.id() == id)
     }
 
     /// The canonical backup payload, empty without writable backing.
@@ -456,6 +503,9 @@ impl Cartridge {
         if let Some(pak) = &mut self.video_pak {
             *pak = VideoPakState::cold();
         }
+        if let Some(reader) = &mut self.reader {
+            *reader = ReaderState::new(ereader::camera_kind(self.backup.as_ref()));
+        }
         self.eeprom_hint = None;
     }
 
@@ -470,11 +520,15 @@ impl Cartridge {
         CartSignals::default()
     }
 
-    /// Host samples. No device on the supported boards takes one yet.
+    /// Deliver an admitted host sample at the cartridge input frontier.
     pub fn apply_input(&mut self, at: GbaCut, input: &CartInput) -> CartSignals {
-        match input {
-            CartInput::Sensors(_) | CartInput::CardScan(_) => self.advance(at),
+        if let CartInput::CardScan(card) = input
+            && self.card(*card).is_some()
+            && let Some(reader) = &mut self.reader
+        {
+            reader.enqueue(*card);
         }
+        self.advance(at)
     }
 
     fn eeprom_selected(&self, offset: u32) -> bool {
@@ -594,6 +648,16 @@ impl Cartridge {
     pub fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16> {
         let mut signals = self.advance(at);
         let offset = bus_offset(beat.halfword_addr);
+        if beat.window == PakWindow::Ws2
+            && let Some(reader) = &mut self.reader
+            && let Some(mut data) = reader.read_word(offset)
+        {
+            if let RomOp::Write(value) = op {
+                reader.write_word(offset, value);
+                data = value;
+            }
+            return CartAccess { data, signals };
+        }
         let data = match op {
             RomOp::Read if self.eeprom_selected(offset) => match &self.backup {
                 Some(blocks) => self.scalars.eeprom.read(blocks),
@@ -629,9 +693,24 @@ impl Cartridge {
 
     /// One byte-bus access in `0E000000–0FFFFFFF`.
     pub fn backup_byte(&mut self, at: GbaCut, raw_addr: u32, op: ByteOp) -> CartAccess<u8> {
-        let signals = self.advance(at);
+        let mut signals = self.advance(at);
         // The 0F region mirrors 0E.
         let address = raw_addr & 0x0eff_ffff;
+        if let Some(register) = reader_register(address)
+            && let Some(reader) = &mut self.reader
+        {
+            let data = match op {
+                ByteOp::Read => reader.read_byte(register),
+                ByteOp::Write(value) => {
+                    let cards = &self.cards;
+                    signals.game_pak_irq |= reader.write_byte(register, value, |id| {
+                        cards.get(&id.sha256).filter(|swipe| swipe.id() == id)
+                    });
+                    value
+                }
+            };
+            return CartAccess { data, signals };
+        }
         let data = match op {
             ByteOp::Read => self.peek_backup(address),
             ByteOp::Write(value) => {
@@ -652,6 +731,11 @@ impl Cartridge {
     #[must_use]
     pub fn peek_backup(&self, raw_addr: u32) -> u8 {
         let address = raw_addr & 0x0eff_ffff;
+        if let Some(reader) = &self.reader
+            && let Some(register) = reader_register(address)
+        {
+            return reader.read_byte(register);
+        }
         let Some(array) = &self.backup else {
             return 0xff;
         };
@@ -669,6 +753,14 @@ impl Cartridge {
     #[must_use]
     pub fn peek_rom(&self, at: GbaCut, halfword_addr: u32) -> u16 {
         let offset = bus_offset(halfword_addr);
+        if (halfword_addr << 1) & 0x0e00_0000 == 0x0c00_0000
+            && let Some(value) = self
+                .reader
+                .as_ref()
+                .and_then(|reader| reader.read_word(offset))
+        {
+            return value;
+        }
         if self.eeprom_selected(offset) {
             let finished = self.scalars.eeprom.deadline().is_some_and(|end| at >= end);
             return match &self.backup {
