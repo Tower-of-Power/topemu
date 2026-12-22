@@ -4,6 +4,7 @@
 //! # Used in
 //!
 //! Atari 400, 800, 600XL, 800XL, 65XE, 800XE, 130XE and XEGS, NTSC and PAL.
+//! The tags name the implementation phase; every device is specified here.
 //! Drives: Atari 810, Atari 1050 and a generic double-density drive (first
 //! milestone); US Doubler and XF551 high speed (later). Recorder: Atari
 //! 410/1010, reading (writing later). Printer: capture of what the computer
@@ -12,7 +13,6 @@
 //! XEX) belong to the media module. Printer mechanisms and fonts (820, 1025,
 //! 1029), modems, the 850, drive CPUs, uploaded drive code and `SIOV` patches
 //! are out of scope.
-//!
 //! # Overview
 //!
 //! SIO is an asynchronous serial bus driven by the computer's POKEY. Frames
@@ -151,7 +151,7 @@
 //!    not check the stop bit \[2 `siomanager.cpp:948-964`]. It rearms at
 //!    `9.5 x Trx`; if the line is still low, it waits for high first. `Trx` is
 //!    94 at standard speed, and the profile's high-speed cell (US Doubler 34,
-//!    XF551 and generic 46) at high speed. This is a choice: the reference
+//!    XF551 and generic 45) at high speed. This is a choice: the reference
 //!    accepts command frames whose bit cell is 91..98 cycles (U-3321).
 //! 2. **Drive transmitter.** Start bit low for `T`, eight data bits, then high
 //!    until the next start bit `B` after the previous one. "Slot at `t`" below
@@ -165,7 +165,8 @@
 //! 4. **Silence.** A wrong checksum, another device id, a unit that is not
 //!    attached or a wrong bit rate produces no byte at all \[1 p.223]
 //!    (official). The XF551 also ignores a frame whose `COMMAND` was negated
-//!    before the fifth byte ended \[3].
+//!    before the fifth byte ended \[3]
+//!    \[2 `siomanager.cpp:893`].
 //! 5. **Busy drives are deaf.** From an accepted frame until its last byte, a
 //!    drive ignores `COMMAND`. A drive waiting for a data frame waits forever
 //!    and counts any bytes on `DATA OUT`, including later command frames, until
@@ -183,15 +184,18 @@
 //!    \[2 `siomanager.cpp:967-990`].
 //! 9. **No gap after Complete/Error.** At standard speed the first data byte
 //!    takes the slot right after `C`/`E`, so the computer must keep receiving
-//!    \[1 p.221]. High speed adds `G`.
+//!    \[1 p.221]. At high speed it starts `G` cycles after that slot ends.
 //! 10. **High speed, US Doubler.** A command frame sent at the high rate
 //!     (POKEY divisor 10) makes every byte of that command high speed. Divisor
 //!     40 still works \[1 p.281].
-//! 11. **High speed, XF551.** The frame and its ACK/NAK use 19,200 baud; bit 7
-//!     of the command moves `Complete`/`Error` and both data frames to the high
-//!     rate. `$A1`, the XF551 format, is the exception and stays at 19,200
-//!     \[2 `disk.cpp:2464-2470`].
-//!
+//! 11. **High speed by command bit 7 (XF551, generic).** The command frame and
+//!     its `ACK`/`NAK` use 19,200 baud; a frame sent at the high rate gets no
+//!     answer. Bit 7 of the command moves `Complete`/`Error`, both data frames
+//!     and the `ACK`/`NAK` of a data frame to the high rate. `$A1`, `$A2`,
+//!     `$CE`, `$CF`, `$D0`, `$D2`, `$D3`, `$D7` and `$E6` (generic only) are
+//!     `$21`, `$22`, `$4E`, `$4F`, `$50`, `$52`, `$53`, `$57` and `$66` with
+//!     that bit. One exception: on the XF551 `$A1` stays at 19,200
+//!     \[2 `disk.cpp:508`, `816-865`, `2464-2470`].
 //! ## Commands
 //!
 //! 12. **Status.** ACK; `C` slot at `t0 + A + B + (S - T)`; four bytes and the
@@ -210,17 +214,22 @@
 //!     and XF551 wait two revolutions first. Status byte 0 bit 2 sets and byte 1 becomes
 //!     `(previous & $7F) | $32` \[2 `disk.cpp:1606-1635`].
 //! 16. **PERCOM.** Read: `C` slot at `t0 + A + B + (P - T)`, then 12 bytes and
-//!     checksum. Write: command ACK, 12 bytes, data ACK, then `C` or `E` slot
-//!     450 cycles after the data ACK slot ends. Rejected with `E`: zero tracks,
-//!     zero sectors per track, sides byte above 1, more than 65,535 sectors, or
-//!     a sector size other than 128, 256, 512 or 8192. The XF551 accepts
-//!     anything: sectors-per-track 26 means enhanced; else size high byte 0
-//!     means single; else double, two sides if the sides byte is not 0. It
-//!     applies the density at once; US Doubler and generic drives apply it at
-//!     the next format \[2 `disk.cpp:1961-2023`, `2708-2792`].
+//!     checksum; the XF551 returns byte 1 (step rate) as 0 and byte 8 as 1.
+//!     Write: command ACK, 12 bytes, data ACK, then the `C` slot 450 cycles
+//!     after the data ACK slot ends; a rejected block gets `E` in the slot right
+//!     after the data ACK. Rejected: zero tracks, zero sectors per track, sides
+//!     byte above 1, more than 65,535 sectors, or a sector size other than 128,
+//!     256, 512 or 8192. An accepted block is stored whole, sets controller
+//!     status `$FF` and clears status bit 2. The XF551 accepts anything and
+//!     rewrites it: sectors-per-track 26 means enhanced (26 sectors, MFM, 128
+//!     bytes, one side); else size high byte 0 means single (18, FM, 128, one
+//!     side); else double (18, MFM, 256, two sides if the sides byte is not 0).
+//!     It forces 40 tracks, step rate 0, byte 8 to 1, byte 9 to `$41` and bytes
+//!     10-11 to 0, and applies the density at once. US Doubler and generic
+//!     drives apply it at the next format \[2 `disk.cpp:1961-2023`,
+//!     `2708-2792`].
 //! 17. **High-speed index.** `$3F`: ACK, `C` slot 450 cycles after the ACK slot
 //!     ends, then one byte (the index) and checksum.
-//!
 //! PERCOM block order: tracks, step rate, sectors per track (big endian),
 //! sides minus one, encoding (4 = MFM), sector size (big endian), `$FF` drive
 //! present, three zero bytes. Defaults \[2 `disk.cpp:89-97`]:
@@ -241,8 +250,9 @@
 //! 19. **Angle.** The angle counts cycles modulo `R`, only while the motor runs
 //!     (including spin-up). A stopped disk keeps its angle. The power-on angle
 //!     is the session seed modulo `R` (U-3325).
-//! 20. **Head position.** Power-on: track 39 on the 810, track 0 elsewhere.
-//!     Disk change: the last track. The 810 returns to the last track whenever
+//! 20. **Head position.** Power-on: the last track of the inserted disk on the
+//!     810 (39 for 40 tracks, 0 when empty), track 0 elsewhere. Disk change:
+//!     the last track. The 810 returns to the last track whenever
 //!     its motor stops.
 //! 21. **Sector positions.** An angle is a fraction of a revolution, and each
 //!     drive multiplies it by its own `R`. A protected image gives each physical
@@ -292,8 +302,8 @@
 //!     - Found with error, 810 style: attempts 1..3 take `w + R + r'`; attempt
 //!       4 takes `w`, then `r + Q`.
 //!     - Found with error, 1050 style: attempt 1 takes `w + r' + step + settle`;
-//!       attempt 2 takes `w`, then `r + Q`. `r'` is `r` with the disk's sector
-//!       size as `len`.
+//!       attempt 2 takes `w`, then `r + Q`.
+//!     - In both styles `r'` is `r` with the disk's sector size as `len`.
 //!     - Not found, 810 style: attempts 1..3 take `3f`, and attempt 3 also
 //!       recalibrates (`43 x step + settle`, then back to the track with
 //!       `track x step + settle` unless it is 0); attempt 4 takes `f`, then `Q`.
@@ -343,26 +353,43 @@
 //! ## Put, write and format
 //!
 //! 32. **Put and write.** ACK, data frame, data ACK; then `M` is the end of the
-//!     data ACK slot and `F` as for a read. Sector search, wait and retries are
-//!     those of a read, except a copy without a data field is accepted. Then, in
-//!     this order: disk gone, `E` with `$EF`; write protected, `E` with `$BF`;
-//!     not found, `E`. Otherwise the data is stored and the status becomes
-//!     `$FF`. `C` slot at `F + w + 10000` for put (`$50`) and
-//!     `F + w + R + 10000` for write with verify (`$57`)
-//!     \[2 `disk.cpp:1778-1934`].
+//!     data ACK slot and `F` as for a read. Sector search and rotational wait
+//!     are those of a read, except that a copy without a data field is accepted.
+//!     A found copy is written on the first pass whatever its status: there are
+//!     no error retries. Only a sector that is not found retries, with the
+//!     times of quirk 26 without its trailing `r + Q` or `Q`. When the search
+//!     ends, in this order: disk removed since the command was accepted, `E`
+//!     with `$EF`; write protected, `E` with `$BF`; not found, `E`. Those `E`
+//!     slots are at the end of the search (`F + w` for a found copy). Otherwise
+//!     the data is stored, the status becomes `$FF` and the `C` slot is at
+//!     `F + w + 10000` for put (`$50`) and `F + w + R + 10000` for write with
+//!     verify (`$57`) \[2 `disk.cpp:1342-1343`, `1453-1546`, `1778-1934`].
 //! 33. **Which copy is written.** Always the first copy of the sector number in
 //!     the image's copy order (for ATX, the last file entry), whichever copy the
 //!     search found.
-//! 34. **Format.** Refused when the disk is write protected (or there is none,
-//!     U-3327): ACK, `E`, a sector-sized frame `$FF $FF 00 ...` (128 bytes for
-//!     `$22`), status `$BF`. Otherwise ACK, motor on, and
-//!     `C` slot at `M + 1000 + sum(passes)`, then a sector-sized frame of `$FF`
-//!     (an empty bad-sector list). There are `2 x tracks` passes (format, then
-//!     verify), pass `p` on track `p mod tracks`; with `d = n x step + settle`,
-//!     or 1 if the head does not move, a pass lasts `((d - 1) / R + 2) x R`. All
-//!     sectors read back as zero with the default interleave, and `$21` restores
-//!     single density on the 810 and 1050, `$22` sets enhanced
-//!     \[2 `disk.cpp:2438-2624`] (U-3327).
+//! 34. **Format.** `$21`, `$22`, `$66` and their high-speed forms.
+//!     - XF551 `$21`/`$A1` first force the PERCOM block to single density when
+//!       it says 26 or more sectors per track.
+//!     - Refused when the disk is write protected (or there is none, U-3327):
+//!       ACK, `E`, a frame `$FF $FF 00 ...` of the current sector size (128 for
+//!       `$22`), status `$BF`.
+//!     - `$66`/`$E6`: after the ACK the computer sends a 128-byte frame and gets
+//!       a data ACK. Its first 12 bytes are a PERCOM block, checked as in quirk
+//!       16; an invalid one ends with `E`. The skew table that follows does not
+//!       change the model's sector placement.
+//!     - The layout: `$22` sets the enhanced PERCOM block; on the 810 and 1050
+//!       `$21` sets the single-density one; the other drives format whatever
+//!       their PERCOM block says.
+//!     - An accepted format starts the motor without a spin-up wait.
+//!     - `M` is the end of the command ACK slot (`$21`, `$22`) or of the data
+//!       ACK slot (`$66`). The `C` slot is at `M + 1000 + sum(passes)`, followed
+//!       by a sector-sized frame of `$FF` (an empty bad-sector list).
+//!     - There are `2 x tracks` passes (format, then verify), pass `p` on track
+//!       `p mod tracks`; with `d = n x step + settle`, or 1 if the head does not
+//!       move, a pass lasts `((d - 1) / R + 2) x R`. A layout with fewer than 40
+//!       or more than 80 tracks has no passes.
+//!     - All sectors read back as zero with the default placement
+//!       \[2 `disk.cpp:2438-2624`] (U-3327).
 //! 35. **Writes never touch the original image.** The stored sector goes to the
 //!     write delta owned by the session.
 //!
@@ -533,6 +560,11 @@
 //!    It is byte-level with scanline delays and a timed rotation only for some
 //!    protected images. It documents status bits 0 and 1 in a comment and never
 //!    sets them. It is a comparison, not the contract.
+//! 7. MAME, `src/devices/bus/a800/sio/atarifdc.cpp`, commit
+//!    `83e7f7b5b91124bb5ce351468b944e8415277726`: a byte-level drive with
+//!    fixed serial delays and no rotation, retries or profiles. MAME also
+//!    runs 810 and 1050 firmware (`atari810.cpp`, `atari1050.cpp`); neither
+//!    was run for this header. Comparison only.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
