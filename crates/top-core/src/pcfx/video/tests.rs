@@ -338,7 +338,19 @@ fn fxga_dots_take_the_lower_encoder_palette_path() {
     let mut picture = Picture::default();
     run(&mut core, start(22) + 1024 * Q + 1, &mut picture);
     assert_eq!(picture.yuv(22), Some(PcfxSample::Yuv([0x78, 0x80, 0x80])));
-    io(&mut core, start(23), 0x500028, 0);
+    for (reg, value) in [
+        (0x0d, 0x2888),
+        (0x0e, 0x4004),
+        (0x0f, 1),
+        (0x10, 0x444),
+        (0x11, 0x444),
+    ] {
+        register(&mut core, start(23) - Q, 0x300, reg, value);
+    }
     run(&mut core, start(23) + 1024 * Q + 1, &mut picture);
-    assert_ne!(picture.yuv(23), picture.yuv(22));
+    assert_eq!(picture.yuv(23), Some(PcfxSample::Yuv([0x50, 0x80, 0x80])));
+
+    io(&mut core, start(24), 0x500028, 0);
+    run(&mut core, start(24) + 1024 * Q + 1, &mut picture);
+    assert_eq!(picture.yuv(24), Some(PcfxSample::Yuv([0x28, 0x80, 0x80])));
 }
