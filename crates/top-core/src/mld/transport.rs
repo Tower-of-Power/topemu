@@ -533,6 +533,11 @@ impl Transport {
         if core::mem::take(&mut self.period_start) {
             return true;
         }
+        self.advance_pair()
+    }
+
+    /// Advance the shared 588-pair sector cursor on the board's pair clock.
+    pub fn advance_pair(&mut self) -> bool {
         self.pair += 1;
         if self.pair < 588 {
             return false;
@@ -635,7 +640,7 @@ pub(crate) fn msf(aba: u32) -> [u8; 3] {
     [bcd(aba / 4500), bcd(aba / 75 % 60), bcd(aba % 75)]
 }
 
-fn seek_ticks(old_aba: i32, target_aba: i32) -> u8 {
+pub(crate) fn seek_ticks(old_aba: i32, target_aba: i32) -> u8 {
     // Fixed point floor(sqrt(radial square)) at 32 fractional bits.
     // The admitted ABI uses a normalized lead-in LBA of -7350 (§2).
     let radius = |aba: i32| {

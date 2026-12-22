@@ -73,6 +73,7 @@ impl BoxAspect {
             | System::Lynx
             | System::PcEngine
             | System::PcEngineCd
+            | System::PcEngineLd
             | System::SuperGrafx
             | System::NeoGeoPocket
             | System::NeoGeoPocketColor
@@ -100,6 +101,7 @@ impl BoxAspect {
 fn system_of(system: &str) -> System {
     match system {
         "Mega Drive" | "Genesis" => System::MegaDrive,
+        "LD-ROM²" => System::PcEngineLd,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
         "Atari 7800" | "Atari - 7800" => System::Atari7800,

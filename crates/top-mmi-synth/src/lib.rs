@@ -438,6 +438,22 @@ impl MmiSpec {
         }
     }
 
+    /// Full-raster NEC PAC fixture with an LD picture stop and CD data/audio tracks.
+    #[must_use]
+    pub fn ldrom2() -> Self {
+        let mut spec = Self::ntsc_full_cav();
+        spec.system = "LDROM2".into();
+        spec.title = "Synthetic LD-ROM² NTSC CAV".into();
+        spec.catalog_id = None;
+        spec.region_code = "J".into();
+        spec.sides[0].video.regions.active = 72;
+        spec.sides[0].video.stop_active_pictures = vec![62];
+        if let DigitalTrackSpec::Data { payload, .. } = &mut spec.sides[0].digital.tracks[0] {
+            *payload = b"NEC PAC SYNTHETIC TEST PAYLOAD".to_vec();
+        }
+        spec
+    }
+
     /// Single full-resolution NTSC (`910 × 525`) CAV side with VBI codes painted
     /// on the fixed spec array rows `15/16` (Field A) and `278/279` (Field B).
     #[must_use]
