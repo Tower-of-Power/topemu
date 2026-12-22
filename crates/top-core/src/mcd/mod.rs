@@ -1200,6 +1200,7 @@ const AUDIT: ResourceTable = ResourceTable {
 
 impl Composition for MdCd {
     type Machine = CdMachine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
             TableKind::Fast => static_table!(FAST),

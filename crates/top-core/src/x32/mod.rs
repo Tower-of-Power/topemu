@@ -472,6 +472,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
     for S32xProfile<SCI_LINK, GRID, PEER>
 {
     type Machine = S32xMachine<SCI_LINK, GRID, PEER>;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
     const SINGLE_STEP: bool = PEER;
 
     fn table(kind: TableKind) -> &'static ResourceTable {

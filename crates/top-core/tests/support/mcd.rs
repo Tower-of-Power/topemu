@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 extern crate std;
 use super::*;
+use crate::md::MdPass;
 use crate::{Inspect, Play, RunOutcome, Silent};
 use alloc::vec::Vec;
 

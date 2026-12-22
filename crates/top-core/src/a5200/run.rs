@@ -35,6 +35,7 @@ pub(super) static TABLE: ResourceTable =
 
 impl Composition for A5200 {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(_: TableKind) -> &'static ResourceTable {
         &TABLE

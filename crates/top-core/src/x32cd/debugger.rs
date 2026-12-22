@@ -10,6 +10,7 @@ use super::{Machine, Profile, S32xCd, ids};
 use crate::exec::{
     BoundaryHistory, DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties_by,
 };
+use crate::md::MdPass;
 use crate::{
     Composition, Exec, Execution, Inspect, Observer, Rewind, RuleMatch, RunFault, RunOutcome,
     StopSite, System,

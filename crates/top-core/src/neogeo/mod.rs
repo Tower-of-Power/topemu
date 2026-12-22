@@ -768,6 +768,7 @@ pub(super) const fn batched<X: Exec>() -> bool {
 impl Composition for NeoGeo {
     type Machine = NeoGeoMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::NgMvs;
+    const PROFILE_RECOVERY: bool = true;
 
     fn table(_kind: TableKind) -> &'static ResourceTable {
         &TABLE

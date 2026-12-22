@@ -166,7 +166,8 @@ fn cpu_access(
         )
         .0;
     let mut play = Play;
-    let mut exec = crate::Execution::new(&mut play, at, Ngcd::table(TableKind::Fast));
+    let mut exec =
+        crate::Execution::new_reference(&mut play, Time::ngcd(at), Ngcd::table(TableKind::Fast));
     m.drive_strobe(&mut exec, req, at).unwrap();
     value
 }
