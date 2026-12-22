@@ -38,6 +38,9 @@ pub struct Presentation {
     pub crop: Crop,
     pub aspect: Option<Ratio>,
     pub palette: Option<[[u8; 3]; 256]>,
+    /// The region whose built-in colors to show, when there is no explicit
+    /// palette; `None` follows the console's.
+    pub palette_region: Option<A7800TimingProfile>,
 }
 
 impl Presentation {
@@ -407,7 +410,8 @@ impl Picture {
         let palette = if let Some(palette) = &settings.palette {
             palette
         } else {
-            calibration = core::array::from_fn(|code| display_rgb(region, code.to_le_bytes()[0]));
+            let colours = settings.palette_region.unwrap_or(region);
+            calibration = core::array::from_fn(|code| display_rgb(colours, code.to_le_bytes()[0]));
             &calibration
         };
         for row in y..y + height {

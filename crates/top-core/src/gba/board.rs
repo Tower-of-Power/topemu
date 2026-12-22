@@ -470,6 +470,8 @@ pub struct GbaCartConfig {
     /// The board carries the 64 MiB Video Pak mapper.
     pub video_pak: bool,
     pub ereader: Option<super::cart::EReader>,
+    /// The board carries the parallel tilt ADC.
+    pub tilt: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -494,12 +496,18 @@ fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
         SaveHardware::EepromUnresolved => (6, 0, 0),
     };
     let gpio = cart.gpio.map_or(0, |gpio| {
-        1 | u8::from(gpio.rtc) << 1 | u8::from(gpio.readback == GpioReadback::Merged) << 2
+        1 | u8::from(gpio.rtc) << 1
+            | u8::from(gpio.readback == GpioReadback::Merged) << 2
+            | u8::from(gpio.solar) << 3
+            | u8::from(gpio.gyro) << 4
+            | u8::from(gpio.rumble) << 5
     });
-    // Board layout bits. The mapper bit leaves older fingerprints unchanged.
+    // Board layout bits. Zero mapper, reader and tilt bits leave older
+    // fingerprints unchanged.
     let layout = u8::from(cart.mirroring)
         | u8::from(cart.video_pak) << 1
-        | cart.ereader.map_or(0, |reader| reader as u8) << 2;
+        | cart.ereader.map_or(0, |reader| reader as u8) << 2
+        | u8::from(cart.tilt) << 4;
     [chip, manufacturer, device, layout, gpio]
 }
 
@@ -590,6 +598,7 @@ impl GbaConfig {
             && self.cartridge.save.is_none()
             && self.cartridge.ereader.is_none()
             && !self.cartridge.video_pak
+            && !self.cartridge.tilt
     }
 }
 
@@ -719,7 +728,7 @@ pub(super) struct Board {
     #[id(1)]
     pub(super) tick: u64,
     #[id(2)]
-    waitcnt: u16,
+    pub(super) waitcnt: u16,
     #[id(3)]
     wram: u32,
     #[id(6)]
@@ -733,7 +742,7 @@ pub(super) struct Board {
     #[id(10)]
     irq: Irq,
     #[id(11)]
-    prefetch: Prefetch,
+    pub(super) prefetch: Prefetch,
     #[id(12)]
     posted: Option<Posted>,
     #[id(13)]
@@ -1131,6 +1140,7 @@ impl Machine {
                             mirroring: config.cartridge.mirroring,
                             gpio: config.cartridge.gpio,
                             video_pak: config.cartridge.video_pak,
+                            tilt: config.cartridge.tilt,
                             ereader: config.cartridge.ereader,
                         },
                         CartCold {
@@ -1264,7 +1274,7 @@ impl Machine {
         self.devices
             .sound
             .reset_at(MasterCycle(at), GbaCut::new(edge));
-        self.devices.cart.reset();
+        self.devices.cart.reset(GbaCut::new(edge));
         self.dma = Dma::default();
         self.timers = Timers::default();
         self.apply_boot_preset();
@@ -1276,7 +1286,7 @@ impl Machine {
         out: &mut dyn FrameSink,
         trace: Option<&mut dyn FnMut(GbaEvent)>,
     ) {
-        self.step_with_freezes(edge, out, trace, &[]);
+        self.step_with_freezes(edge, out, trace, &[], None);
     }
 
     pub(super) fn debug_ram_region(&self, address: u32) -> Option<super::GbaRegion> {
@@ -1293,6 +1303,7 @@ impl Machine {
         out: &mut dyn FrameSink,
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
         freezes: &[super::GbaRamFreeze<'_>],
+        pwm: Option<&mut Option<super::sound::MonitorPwm>>,
     ) {
         let (mut serial, cart_irq) = self.begin_edge(edge, out, true);
         let shift = self.stage_sio_clock(edge);
@@ -1305,7 +1316,7 @@ impl Machine {
         {
             self.apply_debug_freezes(edge, freezes, &mut trace);
         }
-        let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace);
+        let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace, pwm);
         self.devices.sio.take_multi_start();
         let wire = self.devices.sio.resolve_detached(false);
         self.post_sio(edge, wire, phase.oscillator);
@@ -1399,6 +1410,7 @@ impl Machine {
         serial: SioSignals,
         cart_irq: u16,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+        pwm: Option<&mut Option<super::sound::MonitorPwm>>,
     ) -> BusPhase {
         let at = self.board.tick;
         let was_stopped = self.firmware.power.stopped;
@@ -1408,7 +1420,7 @@ impl Machine {
             oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(at));
         self.apply_cheats(edge, field, trace);
         let result = if oscillator {
-            self.oscillator_bus(edge, at, sio_irq | cart_irq, out, trace)
+            self.oscillator_bus(edge, at, sio_irq | cart_irq, out, trace, pwm)
         } else {
             let cart_irq = cart_irq | self.cart_edge(edge);
             if self.firmware.power.waiting() {
@@ -1442,6 +1454,7 @@ impl Machine {
         input_irq: u16,
         out: &mut dyn FrameSink,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+        pwm: Option<&mut Option<super::sound::MonitorPwm>>,
     ) -> Option<(Transfer, u32)> {
         let cycle = MasterCycle(at);
         if self.firmware.power.waiting() {
@@ -1467,6 +1480,12 @@ impl Machine {
                 self.board.field_start = edge;
             }
             raises |= signals.irq_bits;
+            if trace.is_some() && self.devices.ppu.at_hblank_start() {
+                emit(trace, || GbaEvent::Peripheral {
+                    at: GbaCut::new(edge),
+                    kind: super::debug::PeripheralEdge::HBlank,
+                });
+            }
             for (active, request) in [
                 (signals.vblank, DmaRequest::VBlank),
                 (signals.hblank, DmaRequest::HBlank),
@@ -1489,6 +1508,13 @@ impl Machine {
         self.timers.step(at, |id, bits| {
             raises |= bits;
             let requests = self.devices.sound.timer_overflow(cycle, id);
+            emit(trace, || GbaEvent::Peripheral {
+                at: GbaCut::new(edge),
+                kind: super::debug::PeripheralEdge::Timer {
+                    channel: id as u8,
+                    fifo_requests: u8::from(requests.a) | (u8::from(requests.b) << 1),
+                },
+            });
             if requests.a {
                 self.dma.request(cycle, DmaRequest::FifoA);
             }
@@ -1498,6 +1524,9 @@ impl Machine {
         });
         if self.devices.sound.next_deadline() == Some(cycle) {
             self.devices.sound.latch_pwm(cycle);
+            if let Some(pwm) = pwm {
+                *pwm = Some(self.devices.sound.monitor_pwm());
+            }
         }
         raises |= self.prefetch_edge(at, trace);
 

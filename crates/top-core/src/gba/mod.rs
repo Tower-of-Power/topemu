@@ -68,7 +68,7 @@ pub use debug::{
 };
 pub use state::{
     GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_ereader_layout,
-    gba_file_layouts, gba_video_pak_layout, layout_identity,
+    gba_file_layouts, gba_sensor_layout, gba_video_pak_layout, layout_identity,
 };
 
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
@@ -270,6 +270,17 @@ impl System<Gba> {
     #[must_use]
     pub const fn gba_fingerprint(&self) -> [u8; 16] {
         self.machine.identity_fingerprint()
+    }
+
+    /// Edges the cartridge motor has run since power-on, `None` on boards
+    /// without one. Hosts derive the duty of a confirmed field from it.
+    #[must_use]
+    pub fn gba_motor_on_edges(&self) -> Option<u64> {
+        let pak = self.machine.sys.devices.cart.0.as_ref()?;
+        if !pak.wiring().gpio.is_some_and(|gpio| gpio.rumble) {
+            return None;
+        }
+        Some(pak.sensor_state()?.motor_on_edges(self.gba_cut()))
     }
 
     /// Canonical backup payload of the Game Pak, for persistence. Empty
@@ -522,21 +533,13 @@ impl System<Gba> {
             };
             self.machine
                 .sys
-                .step_with_freezes(edge, &mut (), Some(&mut discover), freezes);
+                .step_with_freezes(edge, &mut (), Some(&mut discover), freezes, None);
             if field_boundary {
                 break;
             }
         }
         top_state::load(&mut self.machine, &mut state.recovery)?;
-        let mut publish = |event| {
-            if let Some(index) = resumed.iter().position(|key| *key == event) {
-                resumed.remove(index);
-                probes.resumed(event);
-            } else {
-                probes.committed(event);
-            }
-        };
-        self.replay_prefix(accepted, output, Some(&mut publish), freezes);
+        self.replay_prefix(accepted, output, Some((probes, &mut resumed)), freezes);
         self.machine.sys.mutation_admitted = !state.reasons.is_empty();
         state.reasons.sort_by_key(|event| event.rank());
         resumed.retain(|event| event.at() == accepted);
@@ -577,20 +580,52 @@ impl System<Gba> {
         &mut self,
         target: GbaCut,
         out: &mut dyn FrameSink,
-        mut trace: Option<&mut dyn FnMut(GbaEvent)>,
+        mut observation: Option<(&mut dyn GbaProbeSink, &mut Vec<GbaEvent>)>,
         freezes: &[GbaRamFreeze<'_>],
     ) {
+        let mut events = Vec::new();
+        let capture = observation
+            .as_ref()
+            .is_some_and(|(probe, _)| probe.raster_capture());
+        let audio = observation
+            .as_ref()
+            .is_some_and(|(probe, _)| probe.audio_monitor());
         loop {
             let at = self.machine.sys.next();
             if at >= target.edge() {
                 break;
             }
-            if let Some(trace) = &mut trace {
+            if let Some((probe, resumed)) = &mut observation {
+                let mut pwm = None;
+                self.machine.sys.step_with_freezes(
+                    at,
+                    out,
+                    Some(&mut |event| {
+                        if let Some(index) = resumed.iter().position(|key| *key == event) {
+                            resumed.remove(index);
+                            probe.resumed(event);
+                        } else {
+                            probe.committed(event);
+                        }
+                        if capture {
+                            events.push(event);
+                        }
+                    }),
+                    freezes,
+                    if audio { Some(&mut pwm) } else { None },
+                );
+                if audio {
+                    probe.monitor_audio_edge(GbaCut::new(at), self.gba_sound(), pwm);
+                }
+                if !events.is_empty() {
+                    let (line, cycle) = self.gba_ppu().raster();
+                    probe.raster_events(self.machine.sys.board.fields, line, cycle, &events);
+                    events.clear();
+                }
+            } else {
                 self.machine
                     .sys
-                    .step_with_freezes(at, out, Some(&mut **trace), freezes);
-            } else {
-                self.machine.sys.step_with_freezes(at, out, None, freezes);
+                    .step_with_freezes(at, out, None, freezes, None);
             }
         }
         self.machine.set_cut(target.into());

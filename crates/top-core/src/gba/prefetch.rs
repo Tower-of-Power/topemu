@@ -9,19 +9,19 @@ pub(super) struct Prefetch {
     #[id(1)]
     words: [u32; 8],
     #[id(2)]
-    head: u32,
+    pub(super) head: u32,
     #[id(3)]
-    fill: u32,
+    pub(super) fill: u32,
     #[id(4)]
     index: u8,
     #[id(5)]
-    count: u8,
+    pub(super) count: u8,
     #[id(6)]
     duty: u8,
     #[id(7)]
     pub(super) remaining: u8,
     #[id(8)]
-    width: u8,
+    pub(super) width: u8,
     #[id(9)]
     low: u16,
     #[id(10)]

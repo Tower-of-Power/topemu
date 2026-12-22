@@ -16,7 +16,9 @@ use top_core::{
         cart::{self, BoardProfile, CartWiring},
     },
 };
-use top_host_api::{FieldInfo, FrameLayout, FrameRef, PixelFormat, PortDevice, Ratio, Time};
+use top_host_api::{
+    FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, Time,
+};
 
 pub mod cards;
 mod debug;
@@ -142,6 +144,8 @@ pub struct GbaSession {
     cadence: Option<(u64, bool)>,
     prediction: Option<(NonZeroU8, top_core::gba::GbaSlot)>,
     history: Option<crate::rewind::Ring<Picture>>,
+    /// Motor level of the last confirmed field, empty on boards without one.
+    levels: Vec<Level>,
     stats: GbaFieldEvidence,
     debugger: Option<GbaDebugMux>,
     freezes: alloc::vec::Vec<top_host_api::FreezeEntry>,
@@ -225,6 +229,7 @@ impl GbaSession {
             cadence: None,
             prediction: None,
             history: None,
+            levels: Vec::new(),
             stats: GbaFieldEvidence::default(),
             debugger: None,
             freezes: alloc::vec::Vec::new(),
@@ -393,6 +398,26 @@ impl GbaSession {
         self.prediction = depth.map(|depth| (depth, self.system.gba_slot()));
     }
 
+    /// Motor duty over `[start, cut)`, from the on-time before that window.
+    fn rumble_strength(&self, start: GbaCut, on_before: u64) -> Option<u16> {
+        let on = self.system.gba_motor_on_edges()?;
+        let span = self.cut().edge().saturating_sub(start.edge());
+        let on = u128::from(on.saturating_sub(on_before));
+        let strength = (on * u128::from(u16::MAX))
+            .checked_div(u128::from(span))
+            .unwrap_or_default();
+        Some(u16::try_from(strength).unwrap_or(u16::MAX))
+    }
+
+    fn set_rumble_level(&mut self, strength: Option<u16>) {
+        self.levels.clear();
+        self.levels.extend(strength.map(|strength| Level::Rumble {
+            port: 0,
+            motor: RumbleMotor::Strong,
+            strength,
+        }));
+    }
+
     /// The canonical picture of the last complete field, without presentation.
     #[must_use]
     pub fn video(&self) -> Option<FrameRef<'_>> {
@@ -488,6 +513,7 @@ struct Capture {
     arena: GbaVideoArena,
     prefix: Option<av::FieldPrefix>,
     pcm: Vec<[i16; 2]>,
+    monitor_pcm: Vec<[i16; 2]>,
     first_pcm: u64,
 }
 
@@ -619,6 +645,7 @@ fn launch_config(
                     mirroring: false,
                     gpio: None,
                     video_pak: false,
+                    tilt: false,
                     ereader: None,
                 },
             )
@@ -635,6 +662,7 @@ fn launch_config(
         mirroring: wiring.mirroring,
         gpio: wiring.gpio,
         video_pak: wiring.video_pak,
+        tilt: wiring.tilt,
         ereader: wiring.ereader,
         save: cold.save,
         rtc: cold.rtc,

@@ -248,13 +248,13 @@ shell-menu-tools = Tools
 shell-menu-debug = Debug
 # Context: Menu bar title of the Help menu. Room: ~10 characters.
 shell-menu-help = Help
-# Context: Menu bar title of the Console menu, shown while an Atari 2600 runs: its console switches. Room: ~10 characters.
+# Context: Menu bar title of the Console menu, shown while an Atari 2600 or 7800 runs: its console switches. Room: ~10 characters.
 shell-menu-console = Console
 # Context: Game menu item and toolbar button that pauses the running game. Same text in both. Room: ~12 characters.
 shell-menu-pause = Pause
 # Context: Game menu item and toolbar button that lets the paused game run again. Same text in both. Room: ~12 characters.
 shell-menu-resume = Resume
-# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
+# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 or 7800 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
 shell-menu-power = Power
 # Context: Game menu submenu, shown for a 32X cartridge or a game paired with a Mega CD disc: the disc that plays with it. Room: ~24 characters.
 shell-menu-mega-cd-pairing = Mega CD pairing
@@ -470,16 +470,18 @@ shell-hotkey-volume-up = Volume up
 shell-hotkey-volume-down = Volume down
 # Context: Hotkey action that steps through the 32X video views. Room: ~32 characters.
 shell-hotkey-cycle-32x-view = Cycle 32X video view
-# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch. Room: ~40 characters.
-shell-hotkey-console-game-reset = Atari 2600 Game Reset
-# Context: Hotkey action and Console menu item: the Atari 2600's Select switch. Room: ~40 characters.
-shell-hotkey-console-select = Atari 2600 Select
+# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch, the 7800's Reset switch. Room: ~40 characters.
+shell-hotkey-console-game-reset = Atari Game Reset
+# Context: Hotkey action and Console menu item: the Select switch of the Atari 2600 and 7800. Room: ~40 characters.
+shell-hotkey-console-select = Atari Select
 # Context: Hotkey action: flips the Atari 2600's TV type switch between Color and black and white. Room: ~40 characters.
 shell-hotkey-console-tv-type = Atari 2600 TV type (Color / B&W)
-# Context: Hotkey action: flips the Atari 2600's left difficulty switch. Room: ~40 characters.
-shell-hotkey-console-left-difficulty = Atari 2600 left difficulty (A / B)
-# Context: Hotkey action: flips the Atari 2600's right difficulty switch. Room: ~40 characters.
-shell-hotkey-console-right-difficulty = Atari 2600 right difficulty (A / B)
+# Context: Hotkey action: flips the left difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-left-difficulty = Atari left difficulty (A / B)
+# Context: Hotkey action: flips the right difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-right-difficulty = Atari right difficulty (A / B)
+# Context: Hotkey action and Console menu item: the Atari 7800's Pause button, which the game reads. It does not pause the emulator. Room: ~40 characters.
+shell-hotkey-console-pause = Atari 7800 Pause
 # Context: Hotkey action and Game menu item: the Neo Geo Pocket's Power switch, which ends the game. Room: ~32 characters.
 shell-hotkey-pocket-power = Neo Geo Pocket Power
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's first coin slot. Room: ~32 characters.
@@ -929,7 +931,7 @@ shell-menu-tape = Tape
 # Context: Radio item of the Tape submenu; $load is the load's number. Room: ~10 characters.
 shell-menu-tape-load = Load { $load }
 
-## Atari 2600 console switches (UX-B1). Game Reset and Select are printed on the console; keep them as the console's own words where a translation exists.
+## Atari 2600 and 7800 console switches (UX-B1). Game Reset, Reset, Select and Pause are printed on the console; keep them as the console's own words where a translation exists.
 
 # Context: What a screen reader says for the console switches bar under the picture. Read by screen readers only.
 shell-console-region = Console switches
@@ -943,6 +945,12 @@ shell-console-press-hint = Press and release.
 shell-console-secam = A SECAM console ignores this switch.
 # Context: Console switch name: the momentary Game Reset switch. Room: ~12 characters.
 shell-console-game-reset = Game Reset
+# Context: Console switch name: the Atari 7800's momentary Reset button. Room: ~12 characters.
+shell-console-reset = Reset
+# Context: Console switch name: the Atari 7800's momentary Pause button, read by the game. Room: ~12 characters.
+shell-console-pause = Pause
+# Context: Tooltip of the Atari 7800's Pause button. Room: one line.
+shell-console-pause-hint = Press and release. The game decides what this button does.
 # Context: Console switch name: the momentary Select switch. Room: ~12 characters.
 shell-console-select = Select
 # Context: Console switch name: TV type, Color or black and white. Room: ~16 characters.
@@ -1784,6 +1792,83 @@ shell-debugger-pce-copy-image = Copy image
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Save image…
 
+# Game Boy Advance debugger panels
+debug-gba-active = Active
+debug-gba-apply = Apply
+debug-gba-audio = GBA audio
+debug-gba-bitmap = Bitmap pages
+debug-gba-charblock = Character block
+debug-gba-clear = Clear history
+debug-gba-dma = DMA
+debug-gba-dropped = Events dropped
+debug-gba-envelope = Envelope
+debug-gba-events = GBA events
+debug-gba-field = Field
+debug-gba-fifo-request = FIFO refill request
+debug-gba-hblank = HBlank
+debug-gba-io = GBA I/O
+debug-gba-io-write = I/O write
+debug-gba-irq = IRQ request
+debug-gba-latest = Latest field
+debug-gba-layers = Layers
+debug-gba-line = Line
+debug-gba-line-preview = Recompose the current visible line
+debug-gba-map = Tile map
+debug-gba-mute = Mute in host playback
+debug-gba-no-events = Run or step to collect events.
+debug-gba-no-image = This image is unavailable in the current mode.
+debug-gba-oam = Objects
+debug-gba-obj-cost = OAM line demand / budget (cycles)
+debug-gba-open-engine = Open engine
+debug-gba-open-instruction = Open instruction
+debug-gba-palette = Palette
+debug-gba-palette-banks = BG above, OBJ below
+debug-gba-period = Period
+debug-gba-pipe-bytes = bytes in playback pipe
+debug-gba-ppu = GBA PPU
+debug-gba-prefetch = Game Pak prefetch
+debug-gba-raster-axis = Line ↓ · Dot → · D+cycle in details
+debug-gba-ready = Ready at oscillator cycle
+debug-gba-reload = Reload
+debug-gba-remaining = Remaining
+debug-gba-runnable = Runnable
+debug-gba-save = Save PNG…
+debug-gba-sequencer = Sequencer step
+debug-gba-solo = Solo in host playback
+debug-gba-start = Start capture
+debug-gba-stop = Stop capture
+debug-gba-tiles = Tiles
+debug-gba-timer = Timer overflow
+debug-gba-wave = Wave RAM
+debug-gba-window-preview = Window rectangles and sampled OBJ window on the current line
+debug-gba-windows = Windows and blending
+debug-gba-mode = Mode
+debug-gba-page = Page
+debug-gba-hblank-obj = HBlank OBJ access
+debug-gba-obj-layout = OBJ 1D
+debug-gba-blank = Forced blank
+debug-gba-vcount-match = VCOUNT match
+debug-gba-priority = Priority
+debug-gba-mosaic = Mosaic
+debug-gba-screenblock = Screen block
+debug-gba-wrap = Wrap
+debug-gba-size = Size
+debug-gba-dst-mode = Destination mode
+debug-gba-src-mode = Source mode
+debug-gba-repeat = Repeat
+debug-gba-start-timing = Start timing
+debug-gba-enable = Enable
+debug-gba-prescaler = Prescaler
+debug-gba-cascade = Cascade
+debug-gba-pak-type = Game Pak type
+debug-gba-fifo-refill = FIFO DMA refill
+debug-gba-blend-none = No color effect
+debug-gba-blend-alpha = Alpha blend
+debug-gba-blend-light = Brighten
+debug-gba-blend-dark = Darken
+debug-gba-edit = Edit
+debug-gba-offset = Byte offset (hex)
+debug-gba-word = Halfword (hex)
 ## Atari 7800 CPU and bus
 
 debug-a7800-cpu-bus = CPU and bus

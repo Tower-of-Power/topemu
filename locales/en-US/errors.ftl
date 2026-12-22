@@ -282,6 +282,33 @@ jaguar-claim-clock-scale = Integrity claims require the stock Jaguar console clo
 jaguar-claim-idle-loop = Integrity claims require Jaguar idle-loop skipping to be off.
 jaguar-claim-unqualified = This Jaguar firmware and media combination is still awaiting qualification for integrity claims.
 
+## Atari 7800 launch and run failures.
+
+# Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
+error-a7800-bios-missing = { $slot } was not found. Choose it in Settings → BIOS.
+# Context: Launch-failure reason: the file chosen for an Atari 7800 firmware slot is not that image; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = The file selected for { $slot } is not the expected image. Choose a verified one in Settings → BIOS.
+# Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
+error-a7800-bios-ambiguous = More than one file in the BIOS folder could be { $slot }. Choose one in Settings → BIOS.
+# Context: Launch-failure reason: the High Score Cartridge is plugged in and its ROM is missing; $slot names the ROM. Room: a paragraph.
+error-a7800-hsc-missing = { $slot } was not found. Choose it in Settings → BIOS, or set High Score Cartridge to Off in the settings.
+# Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
+error-a7800-firmware-image = This file is a console BIOS or the High Score Cartridge ROM, not a game.
+# Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.
+error-a7800-header = The cartridge header is damaged or names hardware { -product-name } does not know.
+# Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
+error-a7800-unsupported = This cartridge uses hardware { -product-name } does not support yet.
+# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
+error-a7800-board-needed = Nothing in this file says which cartridge board it uses. Choose one in the Cartridge section of the game's settings.
+# Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
+error-a7800-no-layout = No cartridge board { -product-name } supports fits a file of this size.
+# Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.
+error-a7800-conflict = The file's header and the cartridge database disagree about the board. Choose one in the Cartridge section of the game's settings.
+# Context: Error shown when the Atari 7800's own BIOS rejects the cartridge and locks Atari 2600 mode. Room: a paragraph.
+error-a7800-signature-refused = The console's BIOS refused this cartridge and switched to Atari 2600 mode, so the game cannot run. The file may be damaged or unsigned; only the NTSC BIOS checks a signature.
+# Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
+error-a7800-2600-video = The game switched the console to Atari 2600 video, so it cannot continue as an Atari 7800 game.
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.

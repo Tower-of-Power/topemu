@@ -78,6 +78,16 @@ impl LineMap<'_> {
 
     /// Draw a taller plot for rasters with more scanlines.
     pub(crate) fn show_with_height(&self, ui: &mut Ui, height: f32) -> Shown {
+        self.show_with_band(ui, height, None)
+    }
+
+    /// Shade a raster interval behind the marks.
+    pub(crate) fn show_with_band(
+        &self,
+        ui: &mut Ui,
+        height: f32,
+        band: Option<(u64, Color32)>,
+    ) -> Shown {
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), height),
             egui::Sense::click(),
@@ -90,6 +100,14 @@ impl LineMap<'_> {
             rect.min + egui::vec2(46., 9.),
             rect.max - egui::vec2(22., 22.),
         );
+        if let Some((start, color)) = band {
+            let left = self.point(plot, self.first, start).x;
+            painter.rect_filled(
+                Rect::from_min_max(egui::pos2(left, plot.top()), plot.right_bottom()),
+                0.,
+                color,
+            );
+        }
         let ink = Color32::from_gray(174);
         let font = egui::FontId::monospace(10.);
         for (fraction, label) in [(0., 0), (0.5, self.width / 2), (1., self.width)] {

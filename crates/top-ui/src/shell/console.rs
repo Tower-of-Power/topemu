@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The Atari 2600 console switches: a bar under the picture and a menu.
+//! The Atari 2600 and 7800 console switches: a bar under the picture and a
+//! menu.
 //!
-//! The console has five switches besides its power. Game Reset and Select are
+//! The 2600 has five switches besides its power. Game Reset and Select are
 //! momentary. TV type and the two difficulty switches stay where they are put
 //! and are shown as they read on the machine, so a loaded state or a rewind
-//! cannot leave the bar out of step. Every switch also has a hotkey.
+//! cannot leave the bar out of step. The 7800 has Reset, Select, Pause (all
+//! momentary) and the two difficulty switches, and no TV type. Every switch
+//! also has a hotkey.
 use egui::{Panel, Role, Ui, accesskit::Toggled};
 use top_i18n::t;
 
@@ -24,6 +27,8 @@ pub enum ConsoleSwitch {
     LeftDifficulty,
     /// Right difficulty, A or B.
     RightDifficulty,
+    /// Momentary: the Atari 7800's Pause, read by the game.
+    Pause,
 }
 
 /// The switches as the running machine reads them. One byte, so that the
@@ -38,6 +43,8 @@ impl ConsoleReading {
     const WIRED: u8 = 8;
     const LEFT_A: u8 = 16;
     const RIGHT_A: u8 = 32;
+    /// An Atari 7800, whose Pause bit is [`Self::COLOUR`].
+    const A7800: u8 = 64;
     /// Always set, so that an absent reading takes no extra byte.
     const PRESENT: u8 = 128;
 
@@ -66,6 +73,30 @@ impl ConsoleReading {
             Some(bits) => Self(bits),
             None => unreachable!(),
         }
+    }
+
+    /// The switches of an Atari 7800.
+    #[must_use]
+    #[allow(clippy::fn_params_excessive_bools)] // Independent switches.
+    pub const fn a7800(reset: bool, select: bool, pause: bool, difficulty_a: [bool; 2]) -> Self {
+        // The 7800 has no TV type, so its Pause takes that bit, unwired.
+        let base = Self::new(reset, select, pause, false, difficulty_a);
+        match core::num::NonZeroU8::new(base.0.get() | Self::A7800) {
+            Some(bits) => Self(bits),
+            None => unreachable!(),
+        }
+    }
+
+    /// The console is an Atari 7800.
+    #[must_use]
+    pub const fn is_7800(self) -> bool {
+        self.has(Self::A7800)
+    }
+
+    /// The 7800's Pause button is down.
+    #[must_use]
+    pub const fn pause(self) -> bool {
+        self.is_7800() && self.has(Self::COLOUR)
     }
 
     const fn has(self, mask: u8) -> bool {
@@ -103,6 +134,22 @@ impl ConsoleReading {
     }
 }
 
+/// The switches that stay where they are put.
+const fn latched_switches(console: ConsoleReading) -> &'static [ConsoleSwitch] {
+    if console.is_7800() {
+        &[
+            ConsoleSwitch::LeftDifficulty,
+            ConsoleSwitch::RightDifficulty,
+        ]
+    } else {
+        &[
+            ConsoleSwitch::Colour,
+            ConsoleSwitch::LeftDifficulty,
+            ConsoleSwitch::RightDifficulty,
+        ]
+    }
+}
+
 /// Why a switch is dimmed on a SECAM console.
 fn secam_note() -> String {
     t!("shell-console-secam")
@@ -111,7 +158,7 @@ fn secam_note() -> String {
 impl ConsoleReading {
     fn position(self, switch: ConsoleSwitch) -> Option<bool> {
         match switch {
-            ConsoleSwitch::GameReset | ConsoleSwitch::Select => None,
+            ConsoleSwitch::GameReset | ConsoleSwitch::Select | ConsoleSwitch::Pause => None,
             ConsoleSwitch::Colour => Some(self.colour()),
             ConsoleSwitch::LeftDifficulty => Some(self.difficulty_a()[0]),
             ConsoleSwitch::RightDifficulty => Some(self.difficulty_a()[1]),
@@ -127,6 +174,7 @@ impl ConsoleSwitch {
             Self::Colour => Hotkey::ConsoleColour,
             Self::LeftDifficulty => Hotkey::LeftDifficulty,
             Self::RightDifficulty => Hotkey::RightDifficulty,
+            Self::Pause => Hotkey::ConsolePause,
         }
     }
 
@@ -138,6 +186,7 @@ impl ConsoleSwitch {
             Self::Colour => "shell-console-tv-type",
             Self::LeftDifficulty => "shell-console-left-difficulty",
             Self::RightDifficulty => "shell-console-right-difficulty",
+            Self::Pause => "shell-console-pause",
         })
     }
 
@@ -162,7 +211,7 @@ impl ConsoleSwitch {
 }
 
 impl Shell {
-    /// The switches under the picture, when an Atari 2600 is running.
+    /// The switches under the picture, when an Atari console is running.
     pub(super) fn console_bar(
         &mut self,
         ui: &mut Ui,
@@ -194,29 +243,44 @@ impl Shell {
                     {
                         out.push(ShellCommand::Reset);
                     }
-                    for switch in [ConsoleSwitch::GameReset, ConsoleSwitch::Select] {
+                    let momentary: &[ConsoleSwitch] = if console.is_7800() {
+                        &[
+                            ConsoleSwitch::GameReset,
+                            ConsoleSwitch::Select,
+                            ConsoleSwitch::Pause,
+                        ]
+                    } else {
+                        &[ConsoleSwitch::GameReset, ConsoleSwitch::Select]
+                    };
+                    for &switch in momentary {
                         let down = match switch {
                             ConsoleSwitch::GameReset => console.reset(),
+                            ConsoleSwitch::Pause => console.pause(),
                             _ => console.select(),
                         };
-                        let name = switch.name();
+                        // The 7800 prints "Reset" where the 2600 prints "Game Reset".
+                        let name = if console.is_7800() && switch == ConsoleSwitch::GameReset {
+                            t!("shell-console-reset")
+                        } else {
+                            switch.name()
+                        };
                         let response = ui.add(if down {
                             Button::primary(&name).small()
                         } else {
                             Button::secondary(&name).small()
                         });
-                        let hint =
-                            self.switch_hint(ui, switch.hotkey(), &t!("shell-console-press-hint"));
+                        let what = if switch == ConsoleSwitch::Pause {
+                            t!("shell-console-pause-hint")
+                        } else {
+                            t!("shell-console-press-hint")
+                        };
+                        let hint = self.switch_hint(ui, switch.hotkey(), &what);
                         if response.on_hover_text(hint).clicked() {
                             out.push(ShellCommand::Console(switch));
                         }
                     }
                     ui.separator();
-                    for switch in [
-                        ConsoleSwitch::Colour,
-                        ConsoleSwitch::LeftDifficulty,
-                        ConsoleSwitch::RightDifficulty,
-                    ] {
+                    for &switch in latched_switches(console) {
                         self.latched(ui, console, switch, out);
                     }
                 });
@@ -300,16 +364,15 @@ impl Shell {
             self.hotkey_item(ui, model, Hotkey::Reset, out);
             self.hotkey_item(ui, model, Hotkey::GameReset, out);
             self.hotkey_item(ui, model, Hotkey::ConsoleSelect, out);
+            if console.is_7800() {
+                self.hotkey_item(ui, model, Hotkey::ConsolePause, out);
+            }
             if let Some(tape) = model.status.tape() {
                 ui.separator();
                 Self::tape_menu_items(ui, &tape, out);
             }
             ui.separator();
-            for switch in [
-                ConsoleSwitch::Colour,
-                ConsoleSwitch::LeftDifficulty,
-                ConsoleSwitch::RightDifficulty,
-            ] {
+            for &switch in latched_switches(console) {
                 let at = console.position(switch).unwrap_or_default();
                 let wired = switch != ConsoleSwitch::Colour || console.colour_wired();
                 ui.add_enabled_ui(wired, |ui| {
