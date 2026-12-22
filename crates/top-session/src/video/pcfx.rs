@@ -15,7 +15,7 @@ use super::{PIXEL_BYTES, paint};
 
 const WIDTH: usize = 1024;
 const ROWS: usize = 240;
-const CLOCK: usize = top_core::pcfx::PCFX_CLOCK_TICKS as usize;
+const CLOCK: u64 = top_core::pcfx::PCFX_CLOCK_TICKS;
 const PITCH: usize = WIDTH * PIXEL_BYTES;
 const ASPECT_WOVEN: NonZeroU64 = NonZeroU64::new(8).unwrap();
 const ASPECT_PROGRESSIVE: NonZeroU64 = NonZeroU64::new(16).unwrap();
@@ -49,6 +49,7 @@ impl PcfxSurface {
             self.pixels.fill(0);
             self.woven = parity.is_some();
         }
+        let period = usize::try_from(CLOCK).unwrap_or(1);
         let lines = if field.source == SourceId::PcfxMixer {
             field.lines
         } else {
@@ -75,7 +76,7 @@ impl PcfxSurface {
                 else {
                     continue;
                 };
-                if dot != CLOCK && dot != 4 * CLOCK {
+                if dot != period && dot != 4 * period {
                     continue;
                 }
                 let first = span.first as usize;
@@ -92,8 +93,8 @@ impl PcfxSurface {
                     codes,
                     left,
                     dot,
-                    CLOCK,
-                    super::cells(left, CLOCK).min(WIDTH)..super::cells(end, CLOCK).min(WIDTH),
+                    period,
+                    super::cells(left, period).min(WIDTH)..super::cells(end, period).min(WIDTH),
                 );
             }
         }
@@ -165,7 +166,7 @@ mod tests {
             }],
             spans: &[SourceSpan {
                 start: 0,
-                period: 4 * CLOCK as u64,
+                period: 4 * CLOCK,
                 count: 2,
                 first: 0,
             }],
@@ -191,14 +192,15 @@ mod tests {
         odd.info.parity = Parity::Odd;
         odd.spans = &[SourceSpan {
             start: 0,
-            period: CLOCK as u64,
+            period: CLOCK,
             count: 2,
             first: 0,
         }];
-        odd.codes = &[
+        let odd_codes = [
             PcfxSample::Yuv([60, 128, 128]).encode(),
             PcfxSample::Blank.encode(),
         ];
+        odd.codes = &odd_codes;
         let frame = surface.resolve(&odd);
         assert_eq!(
             (frame.width, frame.height, frame.aspect.denominator.get()),
