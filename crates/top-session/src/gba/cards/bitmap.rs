@@ -260,10 +260,10 @@ pub(super) fn normalize(bytes: &[u8]) -> Result<(Geometry, Box<[u8]>), CardError
                 continue;
             }
             for reverse in [false, true] {
-                if let Some(raster) = bmp.raster(g, border, scale, reverse) {
-                    if result.replace((g, raster)).is_some() {
-                        return Err(CardError::Ambiguous);
-                    }
+                if let Some(raster) = bmp.raster(g, border, scale, reverse)
+                    && result.replace((g, raster)).is_some()
+                {
+                    return Err(CardError::Ambiguous);
                 }
             }
         }

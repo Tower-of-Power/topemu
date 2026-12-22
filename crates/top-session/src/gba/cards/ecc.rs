@@ -75,8 +75,8 @@ fn locator(syndromes: &[u8]) -> ([u8; N + 1], usize) {
     let mut last = 1;
     for (i, &syndrome) in syndromes.iter().enumerate() {
         let mut discrepancy = syndrome;
-        for j in 1..=degree {
-            discrepancy ^= mul(current[j], syndromes[i - j]);
+        for (j, &coefficient) in current[..=degree].iter().enumerate().skip(1) {
+            discrepancy ^= mul(coefficient, syndromes[i - j]);
         }
         if discrepancy == 0 {
             distance += 1;
@@ -84,8 +84,8 @@ fn locator(syndromes: &[u8]) -> ([u8; N + 1], usize) {
         }
         let old = current;
         let scale = mul(discrepancy, power(last, 254));
-        for j in distance..=N {
-            current[j] ^= mul(scale, previous[j - distance]);
+        for (coefficient, &earlier) in current.iter_mut().skip(distance).zip(&previous) {
+            *coefficient ^= mul(scale, earlier);
         }
         if 2 * degree <= i {
             degree = i + 1 - degree;
@@ -138,11 +138,11 @@ fn repair(word: &mut [u8], erased: &[bool]) -> Option<()> {
 
     // Solve the first count syndrome equations for error magnitudes.
     let mut matrix = [[0; N + 1]; N];
-    for row in 0..count {
-        for (cell, &pos) in matrix[row].iter_mut().zip(&errors[..count]) {
+    for (row, cells) in matrix[..count].iter_mut().enumerate() {
+        for (cell, &pos) in cells[..count].iter_mut().zip(&errors[..count]) {
             *cell = power(2, ((word.len() - 1 - pos) * (0x78 + row)) % 255);
         }
-        matrix[row][count] = original[row];
+        cells[count] = original[row];
     }
     for column in 0..count {
         let pivot = (column..count).find(|&row| matrix[row][column] != 0)?;
