@@ -332,7 +332,11 @@ mod tests {
         let mut mixer = mixer(Balance::SPLIT);
         play(&mut mixer, 400);
         mixer.push(0, &queue(LEFT, 400));
-        assert_eq!(mixer.mix().frames.len(), 0, "the right seat is not there yet");
+        assert_eq!(
+            mixer.mix().frames.len(),
+            0,
+            "the right seat is not there yet"
+        );
         mixer.set_held(1, true);
         mixer.mix();
         assert_eq!(mixer.frames.len(), 400);

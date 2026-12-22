@@ -13,7 +13,7 @@ use top_gfx::FramePacket;
 use top_host_api::*;
 use top_test_pattern::{SOURCE, TestPatternSession};
 
-const FIELD: u64 = 800;
+pub(crate) const FIELD: u64 = 800;
 const HZ: NonZeroU64 = NonZeroU64::new(48_000).unwrap();
 
 #[derive(Clone, Default)]
@@ -48,17 +48,19 @@ fn field_cost(field: u64, percent: u64) -> Duration {
         / 100
 }
 
-struct ScriptedPattern {
-    fps: u64,
-    fixture: TestPatternSession,
-    mark_audio: bool,
-    pad_events: mpsc::Sender<(u64, HostEvent)>,
-    clock: VirtualClock,
-    started: mpsc::Sender<u64>,
-    script: mpsc::Receiver<Duration>,
-    digests: Arc<Mutex<Vec<u64>>>,
+pub(crate) struct ScriptedPattern {
+    pub(crate) fps: u64,
+    pub(crate) fixture: TestPatternSession,
+    pub(crate) mark_audio: bool,
+    pub(crate) pad_events: mpsc::Sender<(u64, HostEvent)>,
+    pub(crate) clock: VirtualClock,
+    pub(crate) started: mpsc::Sender<u64>,
+    pub(crate) script: mpsc::Receiver<Duration>,
+    pub(crate) digests: Arc<Mutex<Vec<u64>>>,
     /// Present for a session that reports the length of each field.
-    cadence: Option<Arc<Mutex<FieldCadence>>>,
+    pub(crate) cadence: Option<Arc<Mutex<FieldCadence>>>,
+    /// The session claims integrity mode.
+    pub(crate) locked: bool,
 }
 
 impl ScriptedPattern {
@@ -78,6 +80,10 @@ impl RuntimeSession for ScriptedPattern {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         NonZeroU64::new(self.fps * FIELD).unwrap()
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.locked, false)
     }
 
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
@@ -278,6 +284,7 @@ impl Rig {
                 script: costs,
                 digests: fixture_digests,
                 cadence: reported,
+                locked: false,
             })
         })
         .unwrap();
