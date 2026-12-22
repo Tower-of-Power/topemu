@@ -222,6 +222,7 @@
 //! - U-1949 — CX53 gain, integration and timing under changing motion.
 //! - U-1950 — period adapter transfer functions and timing.
 //! - U-1951 — physical power-on distributions and reset state across boards.
+//! - U-1959 — nominal NTSC vertical sync edges (provisional lines 251–253).
 //!
 //! ## References
 //!
@@ -284,3 +285,29 @@ pub const LINE_TICKS: u64 = 114 * SLOT_TICKS;
 pub const FIELD_TICKS: u64 = 262 * LINE_TICKS;
 pub const FIELD_MAX: u64 = FIELD_TICKS + LINE_TICKS;
 pub const FIRST_FIELD_CUT: u64 = 248 * LINE_TICKS;
+
+mod board;
+mod gtia;
+mod run;
+mod state;
+
+pub use board::{Config, Error, FirmwareRole, Input, Machine, Model};
+pub use run::A5200Field;
+pub use state::A5200FileTools;
+
+/// Static NTSC Atari 5200 composition.
+pub struct A5200;
+
+/// The stock CX52 levels for one physical jack, in the guest input encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Controller {
+    pub port: u8,
+    pub axes: [u8; 2],
+    /// Key bits in keypad row order as specified by `top_host_api::a5200`.
+    pub keys: u16,
+    pub lower_fire: bool,
+    pub upper_fire: bool,
+}
+
+#[cfg(test)]
+mod tests;

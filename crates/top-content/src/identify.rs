@@ -666,3 +666,84 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod a7800_tests {
+    use super::*;
+
+    fn resolve(name: &str, data: &[u8], choice: FamilyChoice) -> Result<Family, FamilyError> {
+        identify_family(Some(Path::new(name)), data, data.len() as u64, None)?
+            .resolve(choice)
+            .map(|resolution| resolution.family)
+    }
+
+    #[test]
+    fn a78_routes_by_suffix_or_magic_even_with_an_invalid_envelope() {
+        assert_eq!(
+            resolve("test.A78", &[], FamilyChoice::Auto),
+            Ok(Family::Atari7800)
+        );
+        assert_eq!(
+            resolve("test.bin", b"\x05ATARI7800", FamilyChoice::Auto),
+            Ok(Family::Atari7800)
+        );
+    }
+
+    #[test]
+    fn plausible_7800_footer_cannot_reclassify_existing_bin_families() {
+        let mut bytes = vec![0; 0x1_0000];
+        let tail = bytes.len() - 8;
+        bytes[tail..tail + 6].copy_from_slice(&[0xff, 0xe3, 0, 0, 0x10, 0xe0]);
+        let auto = FamilyChoice::Auto;
+        assert_eq!(
+            resolve("test.bin", &bytes, auto),
+            Err(FamilyError::AmbiguousAtari)
+        );
+        assert_eq!(
+            resolve(
+                "test.bin",
+                &bytes,
+                FamilyChoice::Explicit(Family::Atari7800)
+            ),
+            Ok(Family::Atari7800)
+        );
+        assert_eq!(
+            resolve(
+                "test.bin",
+                &bytes,
+                FamilyChoice::Explicit(Family::Atari2600)
+            ),
+            Ok(Family::Atari2600)
+        );
+        bytes[0x100..0x104].copy_from_slice(b"SEGA");
+        assert_eq!(resolve("test.bin", &bytes, auto), Ok(Family::MegaDrive));
+        bytes[0x100..0x104].fill(0);
+        bytes[..4].copy_from_slice(b"NES\x1a");
+        assert_eq!(resolve("test.bin", &bytes, auto), Ok(Family::Nes));
+        bytes[..4].copy_from_slice(b"LYNX");
+        assert_eq!(resolve("test.bin", &bytes, auto), Ok(Family::Lynx));
+    }
+
+    #[test]
+    fn recognized_a78_and_md_headers_require_family_choice() {
+        let mut bytes = vec![0; 0x8000];
+        bytes[0] = 4;
+        bytes[1..10].copy_from_slice(b"ATARI7800");
+        bytes[0x100..0x104].copy_from_slice(b"SEGA");
+        assert_eq!(
+            resolve("test.bin", &bytes, FamilyChoice::Auto),
+            Err(FamilyError::Ambiguous {
+                first: Family::Atari7800,
+                second: Family::MegaDrive,
+            })
+        );
+        assert_eq!(
+            resolve(
+                "test.bin",
+                &bytes,
+                FamilyChoice::Explicit(Family::MegaDrive)
+            ),
+            Ok(Family::MegaDrive)
+        );
+    }
+}
