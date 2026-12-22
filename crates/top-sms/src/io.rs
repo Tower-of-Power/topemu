@@ -114,10 +114,48 @@ use top_io::{sms_pad_pins, sms_paddle_pins};
 use top_state::{pod_enum, pod_struct};
 use top_vdp::sms::{VideoSample, VideoSignal};
 
-use super::{SmsBoard, SmsInput, TICK_RATE, Z};
+use super::{
+    TICK_RATE,
+    board::{SmsBoard, Z},
+};
+
+/// Timestamped input. Pad masks use the six low bits of `top_io::buttons`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SmsInput {
+    Peripheral {
+        port: SmsPort,
+        input: SmsPortInput,
+    },
+    PadA(u16),
+    PadB(u16),
+    /// The local pad and console button are one accepted host sample.
+    PadAWithConsole {
+        held: u16,
+        pressed: bool,
+    },
+    PadAWithReset {
+        held: u16,
+        pause: bool,
+        reset: bool,
+    },
+    Pause(bool),
+    Start(bool),
+    ScContact {
+        contact: ScContact,
+        pressed: bool,
+    },
+    /// Physical SMS1 Reset at $DD or the separate SC-3000 NMI key.
+    Reset(bool),
+    /// Restart the machine using its loaded boot mode at the current cut.
+    WarmReset,
+    DebugColour {
+        index: u8,
+        word: u16,
+    },
+}
 
 /// Apply an accepted active-low Pause switch transition to the CPU input.
-pub(crate) fn set_pause_level(pause: &mut top_bus::Received, at: u64, pressed: bool) {
+pub fn set_pause_level(pause: &mut top_bus::Received, at: u64, pressed: bool) {
     let level = u8::from(pressed);
     if pause.level != level {
         pause.since = at;
@@ -174,7 +212,7 @@ pub enum Device {
 pod_enum!(Device: u8 { Pad = 0, LightPhaser = 1, Paddle = 2, SportsPad = 3 });
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct PeripheralState<D> {
+pub struct PeripheralState<D> {
     device: D,
     sample: u32,
     pulse_end: u64,
@@ -185,11 +223,11 @@ pod_struct!([D: top_state::Pod] PeripheralState<D> {
     1 => device: D, 2 => sample: u32, 3 => pulse_end: u64, 4 => attached_at: u64,
 });
 
-pub(super) type Peripheral = PeripheralState<Device>;
+pub type Peripheral = PeripheralState<Device>;
 
 #[derive(Clone, Copy, Default)]
 #[repr(u8)]
-pub(super) enum DeviceV4 {
+pub enum DeviceV4 {
     #[default]
     Pad,
     LightPhaser,
@@ -330,20 +368,20 @@ impl Peripheral {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct IoState<P> {
-    pub(super) memory_control: u8,
-    pub(super) control: u8,
+pub struct IoState<P> {
+    pub memory_control: u8,
+    pub control: u8,
     pads: [u16; 2],
-    pub(super) pause: Received,
+    pub pause: Received,
     start: bool,
     reset: bool,
-    pub(super) fm_control: u8,
-    pub(super) last_memory_read: u8,
-    pub(super) bios_pages: [u8; 3],
-    pub(super) gg: GgIo,
+    pub fm_control: u8,
+    pub last_memory_read: u8,
+    pub bios_pages: [u8; 3],
+    pub gg: GgIo,
     peripherals: [P; 2],
-    pub(super) shutter: Option<ShutterEye>,
-    pub(super) picture_eye: Option<ShutterEye>,
+    pub shutter: Option<ShutterEye>,
+    pub picture_eye: Option<ShutterEye>,
 }
 
 pod_struct!([P: top_state::Pod] IoState<P> {
@@ -354,8 +392,8 @@ pod_struct!([P: top_state::Pod] IoState<P> {
     12 => shutter: Option<ShutterEye>, 13 => picture_eye: Option<ShutterEye>,
 });
 
-pub(super) type Io = IoState<Peripheral>;
-pub(super) type IoV4 = IoState<PeripheralState<DeviceV4>>;
+pub type Io = IoState<Peripheral>;
+pub type IoV4 = IoState<PeripheralState<DeviceV4>>;
 
 impl From<IoV4> for Io {
     fn from(old: IoV4) -> Self {
@@ -398,17 +436,17 @@ impl From<IoV2> for IoV4 {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct IoV2 {
-    pub(super) memory_control: u8,
-    pub(super) control: u8,
+pub struct IoV2 {
+    memory_control: u8,
+    control: u8,
     pads: [u16; 2],
-    pub(super) pause: Received,
+    pause: Received,
     start: bool,
     reset: bool,
-    pub(super) fm_control: u8,
-    pub(super) last_memory_read: u8,
-    pub(super) bios_pages: [u8; 3],
-    pub(super) gg: GgIo,
+    fm_control: u8,
+    last_memory_read: u8,
+    bios_pages: [u8; 3],
+    gg: GgIo,
 }
 
 pod_struct!(IoV2 {
@@ -420,7 +458,7 @@ pod_struct!(IoV2 {
 
 /// Original portable-state layout for the direct-boot demo profiles.
 #[derive(Clone, Copy, Default)]
-pub(super) struct IoV1 {
+pub struct IoV1 {
     memory_control: u8,
     control: u8,
     pads: [u16; 2],
@@ -452,7 +490,8 @@ impl From<IoV1> for IoV2 {
 }
 
 impl Io {
-    pub(super) const fn power_on(board: SmsBoard) -> Self {
+    #[must_use]
+    pub const fn power_on(board: SmsBoard) -> Self {
         Self {
             memory_control: match board {
                 SmsBoard::Sms2ExportNtsc
@@ -492,7 +531,9 @@ impl Io {
         }
     }
 
-    pub(super) fn input(&mut self, board: SmsBoard, change: HostChange) {
+    /// # Panics
+    /// A non-peripheral change must have a value that fits in 16 bits.
+    pub fn input(&mut self, board: SmsBoard, change: HostChange) {
         if let Some((port, device)) = change.kind.peripheral() {
             self.peripherals[port].input(device, change.value, change.at);
             return;
@@ -521,11 +562,13 @@ impl Io {
         }
     }
 
-    pub(super) fn port_device(&self, port: SmsPort) -> Device {
+    #[must_use]
+    pub fn port_device(&self, port: SmsPort) -> Device {
         self.peripherals[port as usize].device
     }
 
-    pub(super) fn paddle_position(&self, port: SmsPort) -> u8 {
+    #[must_use]
+    pub fn paddle_position(&self, port: SmsPort) -> u8 {
         let device = self.peripherals[port as usize];
         if device.device == Device::Paddle {
             device.sample.to_le_bytes()[0]
@@ -556,7 +599,7 @@ impl Io {
     }
 
     /// Returns whether either resolved TH pin rose at this strobe.
-    pub(super) fn write_control(&mut self, value: u8, at: u64) -> bool {
+    pub fn write_control(&mut self, value: u8, at: u64) -> bool {
         let old = self.th_pair(at);
         self.control = value;
         let new = self.th_pair(at);
@@ -568,7 +611,7 @@ impl Io {
         new & !old != 0
     }
 
-    pub(super) fn sample_video(&mut self, board: SmsBoard, pixel: VideoSample, at: u64) -> bool {
+    pub fn sample_video(&mut self, board: SmsBoard, pixel: VideoSample, at: u64) -> bool {
         if (pixel.line, pixel.x) == (0, 0) {
             self.picture_eye = self.shutter;
         }
@@ -584,7 +627,8 @@ impl Io {
         latch
     }
 
-    pub(super) const fn sg_pads(&self) -> [u8; 2] {
+    #[must_use]
+    pub const fn sg_pads(&self) -> [u8; 2] {
         let [a, b] = self.pads;
         [
             !(a.to_le_bytes()[0] | ((b.to_le_bytes()[0] & 3) << 6)),
@@ -592,7 +636,8 @@ impl Io {
         ]
     }
 
-    pub(super) fn read_pad(&self, board: SmsBoard, odd: bool, at: u64) -> u8 {
+    #[must_use]
+    pub fn read_pad(&self, board: SmsBoard, odd: bool, at: u64) -> u8 {
         let a = self.peripherals[0].pins(board, at, self.pads[0], self.th(0, at));
         if board.is_gg() {
             let pc = self.gg.parallel_pins();
@@ -621,7 +666,8 @@ impl Io {
         }
     }
 
-    pub(super) const fn open_bus(&self, board: SmsBoard) -> u8 {
+    #[must_use]
+    pub const fn open_bus(&self, board: SmsBoard) -> u8 {
         if board.has_reset_button() {
             self.last_memory_read
         } else {
@@ -629,7 +675,8 @@ impl Io {
         }
     }
 
-    pub(super) fn read_gg(&self, port: u8) -> u8 {
+    #[must_use]
+    pub fn read_gg(&self, port: u8) -> u8 {
         match port {
             0 => 0x40 | u8::from(!self.start) << 7,
             1 => self.gg.parallel_pins(),
@@ -641,7 +688,7 @@ impl Io {
         }
     }
 
-    pub(super) fn write_gg(&mut self, port: u8, value: u8) {
+    pub fn write_gg(&mut self, port: u8, value: u8) {
         match port {
             1 => self.gg.parallel = value & 0x7f,
             2 => self.gg.direction = value,
@@ -652,17 +699,20 @@ impl Io {
         }
     }
 
-    pub(super) const fn fm_enabled(&self) -> bool {
+    #[must_use]
+    pub const fn fm_enabled(&self) -> bool {
         top_audio::sms::fm_enabled(self.fm_control)
     }
 
-    pub(super) const fn psg_routes(&self, board: SmsBoard) -> [u8; 2] {
+    #[must_use]
+    pub const fn psg_routes(&self, board: SmsBoard) -> [u8; 2] {
         board
             .audio_board()
             .psg_routes(self.gg.stereo, self.fm_control)
     }
 
-    pub(super) fn valid(&self, board: SmsBoard) -> bool {
+    #[must_use]
+    pub fn valid(&self, board: SmsBoard) -> bool {
         self.peripherals.iter().all(|device| device.valid(board))
             && (!(board.is_gg() || board.is_discrete_ti())
                 || self.shutter.is_none() && self.picture_eye.is_none())
@@ -684,12 +734,12 @@ impl Io {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct GgIo {
+pub struct GgIo {
     parallel: u8,
     direction: u8,
     tx: u8,
     serial: u8,
-    pub(super) stereo: u8,
+    pub stereo: u8,
 }
 
 pod_struct!(GgIo {
@@ -707,17 +757,17 @@ impl GgIo {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct HostChangeState<K> {
-    pub(super) at: u64,
-    pub(super) kind: K,
-    pub(super) value: u32,
+pub struct HostChangeState<K> {
+    pub at: u64,
+    pub kind: K,
+    pub value: u32,
 }
 
 pod_struct!([K: top_state::Pod] HostChangeState<K> { 1 => at: u64, 2 => kind: K, 3 => value: u32 });
 
 #[derive(Clone, Copy, Default)]
 #[repr(u8)]
-pub(super) enum InputKind {
+pub enum InputKind {
     #[default]
     PadA,
     PadB,
@@ -777,7 +827,7 @@ fn describe_input<W: top_state::Put>(w: &mut W, last: u8) {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct SgInputKind(pub(super) InputKind);
+pub struct SgInputKind(pub InputKind);
 
 impl top_state::Pod for SgInputKind {
     const WIRE: u8 = InputKind::WIRE;
@@ -823,7 +873,7 @@ impl InputKind {
 
 #[derive(Clone, Copy, Default)]
 #[repr(u8)]
-pub(super) enum InputKindV4 {
+pub enum InputKindV4 {
     #[default]
     PadA,
     PadB,
@@ -848,8 +898,8 @@ pod_enum!(InputKindV4: u8 { PadA = 0, PadB = 1, Pause = 2, Start = 3, PadAWithCo
     Reset = 6, PadAWithReset = 7, DebugColourSms = 8, DebugColourGg = 9, DebugColourGgUpper = 10,
     ControlPadA = 11, ControlPadB = 12, PhaserA = 13, PhaserB = 14, PaddleA = 15, PaddleB = 16 });
 
-pub(super) type HostChange = HostChangeState<InputKind>;
-pub(super) type HostChangeV4 = HostChangeState<InputKindV4>;
+pub type HostChange = HostChangeState<InputKind>;
+pub type HostChangeV4 = HostChangeState<InputKindV4>;
 
 impl From<HostChangeV4> for HostChange {
     fn from(old: HostChangeV4) -> Self {
@@ -881,7 +931,8 @@ impl From<HostChangeV4> for HostChange {
 }
 
 impl InputKind {
-    pub(super) const fn peripheral(self) -> Option<(usize, Device)> {
+    #[must_use]
+    pub const fn peripheral(self) -> Option<(usize, Device)> {
         Some(match self {
             Self::ControlPadA => (0, Device::Pad),
             Self::ControlPadB => (1, Device::Pad),
@@ -897,7 +948,7 @@ impl InputKind {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct HostChangeV2 {
+pub struct HostChangeV2 {
     at: u64,
     kind: InputKindV2,
     value: u16,
@@ -962,7 +1013,7 @@ pod_enum!(InputKindV3: u8 { PadA = 0, PadB = 1, Pause = 2, Start = 3, PadAWithCo
     Reset = 6, PadAWithReset = 7, DebugColourSms = 8, DebugColourGg = 9, DebugColourGgUpper = 10 });
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct HostChangeV3 {
+pub struct HostChangeV3 {
     at: u64,
     kind: InputKindV3,
     value: u16,
@@ -1008,7 +1059,7 @@ enum InputKindV1 {
 pod_enum!(InputKindV1: u8 { PadA = 0, PadB = 1, Pause = 2, Start = 3, PadAWithConsole = 4, WarmReset = 5 });
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct HostChangeV1 {
+pub struct HostChangeV1 {
     at: u64,
     kind: InputKindV1,
     value: u16,
@@ -1035,7 +1086,10 @@ impl From<HostChangeV1> for HostChangeV2 {
 }
 
 impl HostChange {
-    pub(super) fn new(at: u64, input: SmsInput) -> Self {
+    /// # Panics
+    /// Debug colour edits require board-specific packing before admission.
+    #[must_use]
+    pub fn new(at: u64, input: SmsInput) -> Self {
         if let SmsInput::Peripheral { port, input } = input {
             let port = usize::from(port == SmsPort::Two);
             let (kind, value) = match input {
@@ -1092,7 +1146,8 @@ impl HostChange {
         }
     }
 
-    pub(super) const fn valid(self, board: SmsBoard) -> bool {
+    #[must_use]
+    pub const fn valid(self, board: SmsBoard) -> bool {
         if let Some((_, device)) = self.kind.peripheral() {
             return self.at != u64::MAX
                 && !board.is_gg()
@@ -1134,7 +1189,7 @@ impl HostChange {
 pub struct ScContact(u8);
 
 impl ScContact {
-    pub(super) const WIRED: [u16; 7] = [0x1ff, 0x1ff, 0x1ff, 0x1ff, 0x1ef, 0x96f, 0xf6f];
+    pub const WIRED: [u16; 7] = [0x1ff, 0x1ff, 0x1ff, 0x1ff, 0x1ef, 0x96f, 0xf6f];
     pub const SHIFT: Self = Self(6 * 16 + 11);
 
     #[must_use]
@@ -1157,11 +1212,11 @@ impl ScContact {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct ScIo {
+pub struct ScIo {
     mode: u8,
     latches: [u8; 3],
-    pub(super) contacts: [u16; 7],
-    pub(super) bus_read_fired: bool,
+    pub contacts: [u16; 7],
+    pub bus_read_fired: bool,
 }
 
 pod_struct!(ScIo {
@@ -1169,14 +1224,15 @@ pod_struct!(ScIo {
 });
 
 impl ScIo {
-    pub(super) const COLD: Self = Self {
+    pub const COLD: Self = Self {
         mode: 0x9b,
         latches: [0; 3],
         contacts: [0; 7],
         bus_read_fired: false,
     };
 
-    pub(super) fn valid(&self, bus_read_enabled: bool) -> bool {
+    #[must_use]
+    pub fn valid(&self, bus_read_enabled: bool) -> bool {
         self.mode & 0x80 != 0
             && (!self.bus_read_fired || bus_read_enabled)
             && self
@@ -1186,7 +1242,9 @@ impl ScIo {
                 .all(|(&held, mask)| held & !mask == 0)
     }
 
-    pub(super) fn set_contact(&mut self, value: u8) {
+    /// # Panics
+    /// The encoded contact must name one of the seven keyboard rows.
+    pub fn set_contact(&mut self, value: u8) {
         let row = usize::from((value >> 4) & 7);
         let mask = 1 << (value & 15);
         self.contacts[row] &= !mask;
@@ -1202,7 +1260,8 @@ impl ScIo {
         self.latches[2] | lower | upper
     }
 
-    pub(super) fn read(&self, port: u8, pads: [u8; 2], cont_low: bool) -> u8 {
+    #[must_use]
+    pub fn read(&self, port: u8, pads: [u8; 2], cont_low: bool) -> u8 {
         let row = usize::from(self.c_pins() & 7);
         let [a, b] = if row == 7 {
             pads
@@ -1218,7 +1277,7 @@ impl ScIo {
         }
     }
 
-    pub(super) fn write(&mut self, port: u8, value: u8) {
+    pub fn write(&mut self, port: u8, value: u8) {
         match port & 3 {
             p @ 0..=2 => self.latches[usize::from(p)] = value,
             _ if value & 0x80 != 0 => {

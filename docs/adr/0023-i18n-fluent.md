@@ -2,7 +2,7 @@
 # ADR-0023 — Interface translation with Project Fluent (`UX-B0`)
 
 - Status: **accepted**
-- Date: 2026-12-20
+- Date: 2026-12-20; amended 2026-12-22 (family files and per-file locks, §3)
 - Decider: orchestrator, under the owner's standing delegation (plan r3 approved)
 - Scope: [#1038](https://github.com/Tower-of-Power/topemu/issues/1038) in epic [#1031](https://github.com/Tower-of-Power/topemu/issues/1031) (M-UX, plan r3 §4.1, §4.3, §7 B0)
 - Related ADRs: [ADR-0014](0014-frontend-toolkit.md) (egui 0.37, `AccessKit`), [ADR-0006](0006-frontend-core-contract-and-video-backends.md) (option schemas); crate layering as enforced by [arch_lint.py](../../tools/arch_lint.py)
@@ -22,8 +22,8 @@
    must never reach it, directly or transitively (`FORBIDDEN_TRANSITIVE`).
 3. **`en-US` is the source of truth.** Every other catalogue translates it;
    a message missing from a translation falls back to it.
-4. **Catalogues live in `locales/<tag>/<surface>.ftl`**, one file per
-   surface, and every message carries a `# Context:` comment.
+4. **Catalogues live in `locales/<tag>/`**, one file per surface plus one
+   per system family, and every message carries a `# Context:` comment.
 5. **Bidi isolation is off** (`set_use_isolating(false)`).
 6. **Core option schemas stay English.** The UI translates them where it
    draws them, keyed by option key.
@@ -64,26 +64,40 @@ Rejected alternatives:
   outside the UI closure, so it keeps the workspace MSRV (1.85) as
   `tools/arch_lint.py` requires.
 - `locales/en-US/` holds `shell.ftl`, `library.ftl`, `settings.ftl`,
-  `dialogs.ftl`, `options.ftl`, `errors.ftl` and `living_room.ftl`. They are
-  embedded with `include_str!`: a build always carries the text it shows,
-  and there is no file lookup at run time.
+  `dialogs.ftl`, `options.ftl`, `errors.ftl` and `living_room.ftl`, the
+  surface files. They are for text that is not specific to one system.
+- Text specific to one system family goes in `locales/<tag>/<family>.ftl`,
+  where `<family>` is the slug of `schemas/<family>.lock` (`jag`, `gba`,
+  `a7800`, ...; `a8` for the Atari 8-bit computers). Create the file in
+  `en-US` and in every translation with the family's first string. Work on
+  one family then never edits a file another family edits.
+- `crates/top-i18n/build.rs` embeds every `locales/<tag>/*.ftl` with
+  `include_str!`: a new file needs no registration, a build always carries
+  the text it shows, and there is no file lookup at run time. All files of
+  a locale form one catalogue, so an id is defined in one file only.
+- Family-specific strings written before this rule are still in the surface
+  files. That family's own work may move them later, one family per pull
+  request, in every locale at once.
 - A translation adds `locales/<tag>/` with the same file names and one row
   in the crate's installed-locale table (tag, endonym, review status).
 - The review status is `Source`, `Reviewed` or `Preview`. The picker marks a
   `Preview` locale with a badge, and while one is active the picker tooltip
   (and the living-room Language help) says it is a machine-assisted draft.
-- Each translation keeps `locales/<tag>/sources.lock`: the SHA-256 of the
-  English entry every id was translated from. `tools/i18n/sync.py` reports
-  missing, stale and orphan ids, writes translation batches and lints a
-  translation. `locales/glossary.txt` lists do-not-translate terms and the
+- Beside each translated `<name>.ftl` sits `<name>.lock`: the SHA-256 of the
+  English entry every id in that file was translated from. After editing
+  strings, run `tools/i18n/sync.py lock` and `tools/i18n/sync.py lint`; both
+  cover every translation unless `--locale` names one. `lock` also deletes a
+  lock with no `.ftl` file, which settles a merge that brings back the former
+  single `sources.lock`. The tool also reports missing, stale and orphan ids
+  (`status`) and writes translation batches. `locales/glossary.txt` lists do-not-translate terms and the
   per-locale glossary. A `top-i18n` unit test (the gate) checks every
   installed translation against `en-US`: structure, variables, plural
-  categories, glossary, the lock and glyph coverage of the bundled fonts.
+  categories, glossary, the locks and glyph coverage of the bundled fonts.
 
 ## 4. Catalogue rules
 
 - Message ids are kebab-case and start with their surface (`settings-…`,
-  `library-…`).
+  `library-…`), also in a family file.
 - Every message has an attached `# Context:` comment saying where it
   appears and how much room it has. `catalogue_problems()` enforces it,
   together with parse errors and duplicate ids, and a unit test keeps the

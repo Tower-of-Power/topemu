@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceCommand {
+    /// A command owned by one family. New family commands go in `debug/family/<fam>.rs`.
+    Family(super::FamilyCommand),
     Dma(bool),
     ClearDma,
     Bus(bool),
@@ -165,6 +167,9 @@ impl WorkspaceCommand {
     /// Desktop edits and search samples are admitted only at a stable pause.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
+        if let Self::Family(command) = self {
+            return command.requires_pause();
+        }
         matches!(
             self,
             Self::Write(..)
@@ -192,6 +197,7 @@ impl WorkspaceCommand {
     )]
     pub fn apply(self, probe: &mut dyn Probe) -> Result<(), DebugError> {
         match self {
+            Self::Family(command) => command.apply(probe),
             Self::ClearA7800GuestFaults => probe.clear_a7800_guest_faults(),
             Self::Dma(on) => probe.set_dma_fifo_tracking(on),
             Self::ClearDma => probe.clear_dma_fifo_history(),
