@@ -463,7 +463,7 @@ impl Raster {
                 JagSample::Rgb([r, g, b])
             }
             2 => JagSample::Blank,
-            _ if mode & 0x100 != 0 => JagSample::Mixed(first),
+            _ if mode & 0x106 == 0x100 => JagSample::Mixed(first),
             0 => JagSample::Cry16(first),
             _ => JagSample::Rgb16(first),
         }

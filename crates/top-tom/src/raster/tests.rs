@@ -89,6 +89,8 @@ fn native_modes_have_pixel_exact_full_raster_and_resume_mid_dot() {
         (4, [0x9000_0000; 4]),
         (6, [0x1101_abcd, 0x1101_0001, 0x1101_3e00, 0x1101_001f]),
         (0x100, [0x1102_abcd, 0x1102_0001, 0x1102_3e00, 0x1102_001f]),
+        // VARMOD has no effect on RGB16.
+        (0x106, [0x1101_abcd, 0x1101_0001, 0x1101_3e00, 0x1101_001f]),
     ] {
         for period in [3, 1 << 32] {
             let capture = |split| {
