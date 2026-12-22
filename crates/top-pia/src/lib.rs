@@ -200,9 +200,24 @@
 //!   high again, read `FD` even after the old deadline. Release bit 0 at
 //!   tick 200 and verify it reads high at 215 and low at 216. \[2]\[3]
 //!
+//! ## Host interface
+//!
+//! The chip has no clock of its own. The host calls [`Pia::set_controls`] for
+//! control pin levels, then [`Pia::read`] or [`Pia::write`], in the order the
+//! board's tie table gives, and samples [`Pia::irq`] afterwards. A call that
+//! can start or observe a decay takes the emulated tick. [`Config::float`]
+//! names the floating PB pins and the interval in host ticks. The interval of
+//! one release is drawn with the ADR-0003 §9 word of the chip's path, scalar
+//! kind, key [`DECAY_FILL_KEY`] plus the pin number, indexed by the number of
+//! earlier high releases of that pin.
+//!
+//! [`Pia::reset`] releases every driven PB pin, so a floating pin driven high
+//! starts to decay as it does on a DDR write (U-3316).
+//!
 //! ## Known unknowns
 //!
 //! - U-3315 — How long mode-change edge history persists on silicon.
+//! - U-3316 — Whether a reset release decays like a DDR write release.
 //!
 //! ## References
 //!
@@ -228,3 +243,354 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+use top_state::file::PowerOn;
+use top_state::{MemBlock, StateError, Stateful, pod_struct};
+
+#[cfg(test)]
+mod tests;
+
+/// Fill key of the pin 0 decay draw. Pin `n` uses this key plus `n`.
+pub const DECAY_FILL_KEY: u16 = 0x0800;
+
+const FLAG_C1: u8 = 0x80;
+const FLAG_C2: u8 = 0x40;
+const C2_OUTPUT: u8 = 0x20;
+const C2_RISING: u8 = 0x10;
+const C2_ENABLE: u8 = 0x08;
+const DATA_SELECT: u8 = 0x04;
+const C1_RISING: u8 = 0x02;
+const C1_ENABLE: u8 = 0x01;
+/// CR bits 5:3.
+const C2_MODE: u8 = 0x38;
+const C2_HANDSHAKE: u8 = 0x20;
+const C2_PULSE: u8 = 0x28;
+const C2_LOW: u8 = 0x30;
+const C2_HIGH: u8 = 0x38;
+
+/// One of the two halves of the chip.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Side {
+    /// PA, CA1, CA2 and IRQA.
+    A,
+    /// PB, CB1, CB2 and IRQB.
+    B,
+}
+
+/// How the chip drives its C2 pin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum C2Drive {
+    /// The pin is an input.
+    Release,
+    Low,
+    High,
+}
+
+/// The data pins of one port as the chip drives them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PortDrive {
+    /// Pins configured as outputs (the DDR).
+    pub mask: u8,
+    /// The output latch. Only the bits in `mask` reach the pins.
+    pub value: u8,
+}
+
+/// External levels on the data pins, high for a pin that nothing pulls low.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Samples {
+    pub pa: u8,
+    pub pb: u8,
+}
+
+/// The PB pins that float when released, and their decay interval.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Float {
+    pub mask: u8,
+    /// Smallest interval, in units.
+    pub min: u32,
+    /// Largest interval, in units, inclusive.
+    pub max: u32,
+    /// Host ticks per unit.
+    pub unit: u32,
+}
+
+/// Board identity of one fitted PIA.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// Instance path for the seeded draws.
+    pub path: [u8; 4],
+    pub power: PowerOn,
+    pub float: Option<Float>,
+}
+
+/// Complete state. Two-element arrays are indexed by side, A first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PiaState {
+    control: [u8; 2],
+    direction: [u8; 2],
+    latch: [u8; 2],
+    c1: [bool; 2],
+    c2: [bool; 2],
+    history: [bool; 2],
+    /// Per PB pin: the tick from which a released pin reads low.
+    deadline: [u64; 8],
+    /// Per PB pin: high releases since cold power.
+    releases: [u32; 8],
+}
+
+pod_struct!(PiaState {
+    1 => control: [u8; 2],
+    2 => direction: [u8; 2],
+    3 => latch: [u8; 2],
+    4 => c1: [bool; 2],
+    5 => c2: [bool; 2],
+    6 => history: [bool; 2],
+    7 => deadline: [u64; 8],
+    8 => releases: [u32; 8],
+});
+
+/// One 6520 / 6821.
+#[derive(Clone, Debug)]
+pub struct Pia {
+    state: PiaState,
+    config: Config,
+}
+
+impl Pia {
+    /// Cold power: the reset registers, control inputs pulled high and no
+    /// release so far.
+    #[must_use]
+    pub const fn new(config: Config) -> Self {
+        Self {
+            state: PiaState {
+                control: [0; 2],
+                direction: [0; 2],
+                latch: [0; 2],
+                c1: [true; 2],
+                c2: [true; 2],
+                history: [false; 2],
+                deadline: [u64::MAX; 8],
+                releases: [0; 8],
+            },
+            config,
+        }
+    }
+
+    /// The RES pin. External levels and the release counts survive.
+    pub fn reset(&mut self, tick: u64) {
+        self.set_direction_b(0, tick);
+        let st = &mut self.state;
+        st.control = [0; 2];
+        st.direction = [0; 2];
+        st.latch = [0; 2];
+        st.history = [false; 2];
+    }
+
+    /// Sample the control pins of one side. A selected edge latches its flag.
+    /// The C2 level is the external one; it raises no flag in output mode.
+    pub fn set_controls(&mut self, side: Side, c1: bool, c2: bool) {
+        let n = side as usize;
+        let st = &mut self.state;
+        let control = st.control[n];
+        if st.c1[n] != c1 && c1 == (control & C1_RISING != 0) {
+            st.control[n] |= FLAG_C1;
+        }
+        if st.c2[n] != c2 && control & C2_OUTPUT == 0 && c2 == (control & C2_RISING != 0) {
+            st.control[n] |= FLAG_C2;
+        }
+        st.c1[n] = c1;
+        st.c2[n] = c2;
+    }
+
+    /// The value a read would return, with no side effects. Only RS1:RS0 are
+    /// decoded.
+    #[must_use]
+    pub fn peek(&self, rs: u8, tick: u64, samples: Samples) -> u8 {
+        let st = &self.state;
+        let n = usize::from((rs >> 1) & 1);
+        let control = st.control[n];
+        if rs & 1 != 0 {
+            return control;
+        }
+        let direction = st.direction[n];
+        let latch = st.latch[n];
+        if control & DATA_SELECT == 0 {
+            direction
+        } else if n == 0 {
+            samples.pa & (!direction | latch)
+        } else {
+            let pins = (samples.pb & !direction) | (latch & direction);
+            pins & !(self.decayed(tick) & !direction)
+        }
+    }
+
+    /// A bus read. A data register read acknowledges both flags of its side.
+    pub fn read(&mut self, rs: u8, tick: u64, samples: Samples) -> u8 {
+        let value = self.peek(rs, tick, samples);
+        let n = usize::from((rs >> 1) & 1);
+        if rs & 1 == 0 && self.state.control[n] & DATA_SELECT != 0 {
+            self.state.control[n] &= !(FLAG_C1 | FLAG_C2);
+        }
+        value
+    }
+
+    /// A bus write. Only RS1:RS0 are decoded.
+    pub fn write(&mut self, rs: u8, tick: u64, value: u8) {
+        let n = usize::from((rs >> 1) & 1);
+        if rs & 1 != 0 {
+            self.write_control(n, value);
+        } else if self.state.control[n] & DATA_SELECT != 0 {
+            self.state.latch[n] = value;
+        } else {
+            if n == 1 {
+                self.set_direction_b(value, tick);
+            }
+            self.state.direction[n] = value;
+        }
+    }
+
+    #[must_use]
+    pub const fn port(&self, side: Side) -> PortDrive {
+        let n = side as usize;
+        PortDrive {
+            mask: self.state.direction[n],
+            value: self.state.latch[n],
+        }
+    }
+
+    /// Both strobe modes hold the pin high (behaviour 3).
+    #[must_use]
+    pub const fn c2(&self, side: Side) -> C2Drive {
+        let control = self.state.control[side as usize];
+        if control & C2_OUTPUT == 0 {
+            C2Drive::Release
+        } else if control & C2_MODE == C2_LOW {
+            C2Drive::Low
+        } else {
+            C2Drive::High
+        }
+    }
+
+    /// Whether the active-low IRQ pin of one side is asserted.
+    #[must_use]
+    pub const fn irq(&self, side: Side) -> bool {
+        let control = self.state.control[side as usize];
+        (control & FLAG_C1 != 0 && control & C1_ENABLE != 0)
+            || (control & FLAG_C2 != 0 && control & (C2_OUTPUT | C2_ENABLE) == C2_ENABLE)
+    }
+
+    fn write_control(&mut self, n: usize, value: u8) {
+        let st = &mut self.state;
+        let previous = st.control[n];
+        let mut control = (previous & (FLAG_C1 | FLAG_C2)) | (value & !(FLAG_C1 | FLAG_C2));
+        let mode = control & C2_MODE;
+        if mode & C2_OUTPUT != 0 {
+            control &= !FLAG_C2;
+        }
+        // CA2 and CB2 keep different mode-change histories (behaviour 4).
+        let history = &mut st.history[n];
+        if n == 0 {
+            match mode {
+                C2_LOW => *history = true,
+                C2_HIGH | C2_HANDSHAKE => {}
+                C2_PULSE => *history = false,
+                _ => {
+                    if *history && mode & C2_RISING != 0 {
+                        control |= FLAG_C2;
+                    }
+                    *history = false;
+                }
+            }
+        } else {
+            match mode {
+                C2_HIGH => *history |= previous & C2_MODE == C2_LOW,
+                C2_HANDSHAKE | C2_PULSE | C2_LOW => *history = false,
+                _ => {
+                    if *history {
+                        control |= FLAG_C2;
+                    }
+                    *history = false;
+                }
+            }
+        }
+        st.control[n] = control;
+    }
+
+    /// Start or clear the decay of the floating pins that a PB direction
+    /// change releases or drives.
+    fn set_direction_b(&mut self, direction: u8, tick: u64) {
+        let Some(float) = self.config.float else {
+            return;
+        };
+        let previous = self.state.direction[1];
+        for (pin, key) in (0_usize..8).zip(DECAY_FILL_KEY..) {
+            let bit = 1 << pin;
+            if float.mask & bit == 0 || (previous ^ direction) & bit == 0 {
+                continue;
+            }
+            self.state.deadline[pin] = if direction & bit != 0 {
+                u64::MAX
+            } else if self.state.latch[1] & bit == 0 {
+                tick
+            } else {
+                let count = self.state.releases[pin];
+                self.state.releases[pin] = count.wrapping_add(1);
+                tick.saturating_add(self.interval(float, key, count))
+            };
+        }
+    }
+
+    fn interval(&self, float: Float, key: u16, count: u32) -> u64 {
+        let first = u64::from(count) * 8;
+        let word = u64::from_be_bytes(core::array::from_fn(|i| {
+            self.config
+                .power
+                .byte(self.config.path, 2, key, first + i as u64)
+        }));
+        let span = u64::from(float.max.saturating_sub(float.min)) + 1;
+        (u64::from(float.min) + word % span) * u64::from(float.unit)
+    }
+
+    fn decayed(&self, tick: u64) -> u8 {
+        let mask = self.config.float.map_or(0, |float| float.mask);
+        (0..8).fold(0, |bits, pin| {
+            bits | (u8::from(tick >= self.state.deadline[pin]) << pin)
+        }) & mask
+    }
+}
+
+impl Stateful for Pia {
+    type Scalars = PiaState;
+    type Config = Config;
+    const CHUNK: [u8; 4] = *b"PIA ";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Self::Config {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.state;
+    }
+
+    fn load_scalars(&mut self, source: &Self::Scalars) {
+        self.state = *source;
+    }
+
+    fn validate(st: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
+        // An output-mode C2 has no flag.
+        if st
+            .control
+            .iter()
+            .any(|&control| control & (FLAG_C2 | C2_OUTPUT) == FLAG_C2 | C2_OUTPUT)
+        {
+            Err(StateError::InvalidScalar)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+}
