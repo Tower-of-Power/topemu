@@ -374,8 +374,8 @@ impl GbaSession {
         let psg = sound.psg();
         let snapshot = psg.inspect();
         let stems = sound.stems();
-        let [a, b, c, d] = stems.psg;
-        let [e, f] = stems.direct.map(i16::from);
+        let [pulse1, pulse2, wave, noise] = stems.psg;
+        let [fifo_a, fifo_b] = stems.direct.map(i16::from);
         let mix = self.debugger.as_ref().map(|mux| &mux.monitor);
         GbaAudioView {
             powered: snapshot.powered,
@@ -385,7 +385,7 @@ impl GbaSession {
             wave_bank: (psg.peek_reg(0x70) >> 6) & 1,
             wave_position: snapshot.wave_position,
             wave_level: snapshot.wave_level,
-            levels: [a, b, c, d, e, f],
+            levels: [pulse1, pulse2, wave, noise, fifo_a, fifo_b],
             fifo: core::array::from_fn(|index| {
                 let fifo = sound.fifo(index);
                 (fifo.queued_words(), fifo.pipe_bytes())
