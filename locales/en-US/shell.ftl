@@ -1742,6 +1742,7 @@ debug-fxga-command = Aurora command { $code } · { $words } body words
 
 ## Atari 5200 guest diagnostics
 
+# Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = Guest faults
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = Copy MADS source
