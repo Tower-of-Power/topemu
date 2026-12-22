@@ -23,7 +23,7 @@ pub(super) trait Device {
     fn reset(&mut self, _at: u64) {}
 
     /// Optional per-pixel lower-plane palette indices for the encoder.
-    fn lower_vdc_line(&self) -> Option<&[u16]> {
+    fn lower_vdc_dot(&self, _at: u64) -> Option<super::huc6261::VdcPixel> {
         None
     }
 
