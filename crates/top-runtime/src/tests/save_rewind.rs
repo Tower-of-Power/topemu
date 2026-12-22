@@ -421,7 +421,7 @@ mod pcfx {
         System,
         pcfx::{
             Pcfx, PcfxBios, PcfxHostEvent, PcfxProfile, PcfxSaveStore, PcfxSpace, PcfxWidth,
-            board::PCFX_BIOS_SIZE,
+            board::{PCFX_BACKUP_SIZE, PCFX_BIOS_SIZE, PCFX_FXBMP_SIZE},
         },
     };
     use top_session::{PcfxSession, pcfx_backup_filename};
@@ -688,6 +688,39 @@ mod pcfx {
         runtime.shutdown().unwrap();
         assert_eq!(bytes(&path(&scratch, INTERNAL))[MARKER], 0x11);
         assert_eq!(bytes(&card), [1; 7]);
+    }
+
+    #[test]
+    fn backups_export_as_raw_images_and_the_card_only_when_fitted() {
+        for fxbmp in [false, true] {
+            let scratch = Scratch::new();
+            let runtime = open(&scratch, fxbmp, &[(0, INTERNAL, MARKER, 0x33)]);
+            send(&runtime, Command::RunField);
+            let Reply::State(internal) = send(&runtime, Command::ExportCdBram) else {
+                panic!("internal backup export");
+            };
+            assert_eq!((internal.len(), internal[MARKER]), (PCFX_BACKUP_SIZE, 0x33));
+            if fxbmp {
+                let Reply::State(card) = send(&runtime, Command::ExportPcfxCard) else {
+                    panic!("FX-BMP export");
+                };
+                assert_eq!(card.len(), PCFX_FXBMP_SIZE);
+            } else {
+                runtime.send(8, Command::ExportPcfxCard).unwrap();
+                until(|| {
+                    runtime.events().try_iter().any(|event| {
+                        matches!(
+                            event,
+                            Event::Command {
+                                tag: 8,
+                                result: Err(_)
+                            }
+                        )
+                    })
+                });
+            }
+            runtime.shutdown().unwrap();
+        }
     }
 
     #[test]

@@ -71,6 +71,7 @@ impl BoxAspect {
             | System::NeoGeoPocket
             | System::NeoGeoPocketColor
             | System::Tdo
+            | System::PcFx
             | System::NeoGeoCd
             | System::MegaLd
             | System::Unidentified => Self::Standard,
@@ -103,6 +104,7 @@ fn system_of(system: &str) -> System {
         "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
         "Neo Geo" => System::NeoGeo,
         "3DO" => System::Tdo,
+        "PC-FX" => System::PcFx,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
         "Neo Geo Pocket Color" | "Pocket Color" => System::NeoGeoPocketColor,

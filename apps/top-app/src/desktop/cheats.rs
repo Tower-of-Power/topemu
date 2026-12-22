@@ -334,8 +334,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let family = game.family;
         // A linked Game Gear pair runs in a session without a cheat
         // path yet. A Power Base Converter game goes through the
-        // normal send; the session reports no support for it.
-        let unsupported = game.linked;
+        // normal send; the session reports no support for it. PC-FX has no
+        // cheat path, and its family tag would otherwise pick another one.
+        let unsupported = game.linked || game.is_pcfx();
         self.cheats = State::default();
         self.cheats.launch = Some(launch);
         self.cheats.sha1.clone_from(&sha1);

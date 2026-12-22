@@ -33,10 +33,12 @@ pub enum Profile {
     NesPad,
     NesFourScore,
     NesHori4p,
+    PcfxPad,
+    PcfxMouse,
 }
 
 impl Profile {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 30] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -65,6 +67,8 @@ impl Profile {
         Self::NesPad,
         Self::NesFourScore,
         Self::NesHori4p,
+        Self::PcfxPad,
+        Self::PcfxMouse,
     ];
 
     #[must_use]
@@ -98,6 +102,8 @@ impl Profile {
             Self::NesPad => "NES / Famicom Controller",
             Self::NesFourScore => "Four Score (Players 1–4)",
             Self::NesHori4p => "Hori 4 Players Adapter (Players 3–6)",
+            Self::PcfxPad => "PC-FX pad",
+            Self::PcfxMouse => "PC-FX mouse",
         }
     }
 
@@ -132,6 +138,8 @@ impl Profile {
             Self::NesPad => "nes-pad",
             Self::NesFourScore => "nes-four-score",
             Self::NesHori4p => "nes-hori-4p",
+            Self::PcfxPad => "pcfx-pad",
+            Self::PcfxMouse => "pcfx-mouse",
         }
     }
 
@@ -172,6 +180,8 @@ impl Profile {
             (Layout::Nes, Some(top_session::NES_JOYPAD)) => Some(Self::NesPad),
             (Layout::Nes, Some(top_session::NES_FOUR_SCORE)) => Some(Self::NesFourScore),
             (Layout::Nes, Some(top_session::NES_HORI_4P)) => Some(Self::NesHori4p),
+            (Layout::PcFx, Some(top_session::PCFX_PAD)) => Some(Self::PcfxPad),
+            (Layout::PcFx, Some(top_session::PCFX_MOUSE)) => Some(Self::PcfxMouse),
             _ => None,
         }
     }
@@ -227,6 +237,21 @@ impl Profile {
                     pad(Button::R, "R"),
                     pad(Start, "Start"),
                     pad(Button::Select, "Select"),
+                ]);
+                rows
+            }
+            Self::PcfxPad => {
+                rows.extend([
+                    pad(Button::A, "I"),
+                    pad(Button::B, "II"),
+                    pad(Button::Y, "III"),
+                    pad(Button::X, "IV"),
+                    pad(Button::L, "V"),
+                    pad(Button::R, "VI"),
+                    pad(Button::Select, "Select"),
+                    pad(Start, "Run"),
+                    (12, "MODE 1", None),
+                    (13, "MODE 2", None),
                 ]);
                 rows
             }
@@ -290,7 +315,7 @@ impl Profile {
                 .collect(),
             _ => {
                 let names: &[&str] = match self {
-                    Self::SegaMouse => &["Left button", "Right button"],
+                    Self::SegaMouse | Self::PcfxMouse => &["Left button", "Right button"],
                     Self::MegaMouse => &["Left button", "Right button", "Middle button", "Start"],
                     Self::Menacer => &["B", "Trigger / A", "C", "Start"],
                     Self::Justifier => &["Trigger", "Start"],

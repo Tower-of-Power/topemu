@@ -850,6 +850,13 @@ impl Driver<'_> {
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
+            Command::ExportPcfxCard => {
+                return self
+                    .session
+                    .export_pcfx_card()
+                    .map(|bytes| Reply::State(bytes.to_vec()))
+                    .ok_or(CommandError::State(StateError::Unsupported));
+            }
             Command::Save { label } => {
                 return self
                     .session

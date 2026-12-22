@@ -64,6 +64,7 @@ pub(crate) enum ListedDisc {
     X32Cd,
     NeoGeoCd,
     Tdo,
+    PcFx,
     MegaLd,
     PceCd,
     JaguarCd,
@@ -293,9 +294,9 @@ fn inspect_disc(
             DiscIdentification::Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
             DiscIdentification::Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
             DiscIdentification::Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
+            DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
             DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-            DiscIdentification::Identified(DiscFamily::PcFx)
-            | DiscIdentification::Unidentified
+            DiscIdentification::Unidentified
             | DiscIdentification::AudioOnly
             | DiscIdentification::Empty => None,
         };
@@ -323,7 +324,9 @@ fn inspect_disc(
         Err(error) => return Err(error),
     };
     let mut sega = false;
-    for member in paths {
+    // A playlist whose first disc is a PC-FX disc is a PC-FX set.
+    let mut pcfx = false;
+    for (index, member) in paths.into_iter().enumerate() {
         if primary.as_ref().is_some_and(|(path, _)| *path == member) {
             continue;
         }
@@ -345,6 +348,12 @@ fn inspect_disc(
                 continue;
             }
         };
+        pcfx |= playlist
+            && index == 0
+            && evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx);
+        if pcfx {
+            continue;
+        }
         if playlist && !evidence.allows_sega_tray() {
             return Ok(None);
         }
@@ -353,6 +362,10 @@ fn inspect_disc(
             &member,
             evidence.sega_target_hint,
         ));
+    }
+    if pcfx {
+        game.disc = Some(ListedDisc::PcFx);
+        return Ok(Some(game));
     }
     if playlist && !sega {
         return Ok(None);
@@ -1025,6 +1038,22 @@ const NES_PORT2_ROWS: [(Button, &str); 9] = [
     (Button::X, "Mic (Famicom)"),
 ];
 
+/// The PC-FX pad's rows; its MODE switches bind on the pad's device page.
+const PCFX_ROWS: [(Button, &str); 12] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::A, "I"),
+    (Button::B, "II"),
+    (Button::Y, "III"),
+    (Button::X, "IV"),
+    (Button::L, "V"),
+    (Button::R, "VI"),
+    (Button::Select, "Select"),
+    (Button::Start, "Run"),
+];
+
 type ButtonRows = &'static [(Button, &'static str)];
 
 pub(crate) fn binding_section(
@@ -1048,6 +1077,7 @@ pub(crate) fn binding_section(
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
+        Layout::PcFx => PCFX_ROWS.as_slice(),
         Layout::Libretro => LIBRETRO_ROWS.as_slice(),
         Layout::Nes => {
             if port == Port::Two {
@@ -1099,8 +1129,14 @@ pub(crate) fn control_section(
 
 fn port_title(layout: Layout, port: Port) -> &'static str {
     match (layout, port) {
-        (Layout::MegaDrive | Layout::Snes | Layout::Libretro | Layout::Nes, Port::One) => "Port 1",
-        (Layout::MegaDrive | Layout::Snes | Layout::Libretro | Layout::Nes, Port::Two) => "Port 2",
+        (
+            Layout::MegaDrive | Layout::Snes | Layout::Libretro | Layout::Nes | Layout::PcFx,
+            Port::One,
+        ) => "Port 1",
+        (
+            Layout::MegaDrive | Layout::Snes | Layout::Libretro | Layout::Nes | Layout::PcFx,
+            Port::Two,
+        ) => "Port 2",
         (Layout::MasterSystem, Port::One) => "Pad 1",
         (Layout::MasterSystem, Port::Two) => "Pad 2",
         (Layout::GameGear, _) => "Game Gear pad",
@@ -1253,6 +1289,9 @@ where
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::Nes => top_session::NES_PORT_KEYS
+                    .get(index)
+                    .map(|key| (*key).into()),
+                Layout::PcFx => crate::launch::pcfx::PORTS
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear

@@ -49,6 +49,10 @@ use movie::Playback;
 use present::{ASPECT, Capture};
 
 pub const PCFX_FXBMP_KEY: &str = "pcfx_fxbmp";
+/// Port device id of the pad; 0 leaves the port empty.
+pub const PCFX_PAD: u32 = 1;
+/// Port device id of the PC-FX mouse.
+pub const PCFX_MOUSE: u32 = 2;
 
 /// Fields of 263 lines: the console's power-on timing.
 const NOMINAL_TICKS: u64 = 263 * PcfxTimebase::LINE;

@@ -1309,6 +1309,7 @@ fn select_disc_family(
             DiscFamily::NeoGeoCd,
             DiscFamily::Sega,
             DiscFamily::Tdo,
+            DiscFamily::PcFx,
             DiscFamily::JaguarCd,
         ],
         _ => vec![DiscFamily::NeoGeoCd, DiscFamily::Sega, DiscFamily::Tdo],

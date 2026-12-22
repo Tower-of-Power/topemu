@@ -597,3 +597,29 @@ option-nes-port2-family-trainer-b = Family Trainer (Side B)
 option-nes-port2-family-trainer-a = Family Trainer (Side A)
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = SNES Mouse
+
+## PC-FX settings and Controls tab.
+
+# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
+option-pcfx-fxbmp = FX-BMP memory card
+    .help = Fit the 128 KiB backup memory card.
+
+# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-pcfx-port1 = Controller Port 1
+    .help = Choose what is plugged into this port.
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-none = Disconnected
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-pad = PC-FX pad
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-mouse = PC-FX mouse
+
+# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-pcfx-port2 = Controller Port 2
+    .help = Choose what is plugged into this port.
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-none = Disconnected
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-pad = PC-FX pad
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-mouse = PC-FX mouse

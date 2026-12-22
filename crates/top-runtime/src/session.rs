@@ -505,6 +505,11 @@ pub trait RuntimeSession {
         None
     }
 
+    /// Raw PC-FX external backup card, when one is fitted.
+    fn export_pcfx_card(&self) -> Option<&[u8]> {
+        None
+    }
+
     /// # Errors
     /// Refuses unsupported compositions or a wrong-length image.
     fn import_cd_bram(&mut self, _bytes: &[u8]) -> Result<(), top_host_api::DebugError> {
