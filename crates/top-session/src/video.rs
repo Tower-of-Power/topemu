@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 pub(crate) mod anaglyph;
 mod mars;
-mod pcfx;
-pub use pcfx::PcfxSurface;
 mod ti;
 pub(crate) use mars::{MarsPicture, MarsSnapshot};
 pub use ti::{TI_COMPONENT, TI_COMPOSITE};
@@ -146,7 +144,6 @@ const JAG_VIDEO: SourceId = SourceId(top_core::av::SourceId::JagTom as u32);
 enum Colour<'a> {
     Indexed(Option<&'a DacTable>),
     Jaguar,
-    Pcfx,
 }
 
 impl<'a> Colour<'a> {
@@ -164,16 +161,13 @@ pub(crate) fn colour(source: SourceId, table: Option<&DacTable>, code: PixelCode
 }
 
 fn resolve_colour(colour: Colour<'_>, code: PixelCode) -> [u8; 4] {
-    let table = match colour {
-        Colour::Indexed(table) => table,
-        Colour::Pcfx => return pcfx::rgb(code),
-        Colour::Jaguar => {
-            let [red, green, blue] =
-                top_core::av::jag::JagSample::decode(top_core::av::PixelCode(code.0))
-                    .map_or([0; 3], top_core::jag::present::rgb8);
-            return u32::from_be_bytes([0, red, green, blue]).to_ne_bytes();
-        }
+    let Colour::Indexed(table) = colour else {
+        let [red, green, blue] =
+            top_core::av::jag::JagSample::decode(top_core::av::PixelCode(code.0))
+                .map_or([0; 3], top_core::jag::present::rgb8);
+        return u32::from_be_bytes([0, red, green, blue]).to_ne_bytes();
     };
+    // Indexed sources use bit 18 for blanking. Jaguar dispatch precedes it.
     if code.0 & (1 << 18) != 0 {
         return [0; 4];
     }

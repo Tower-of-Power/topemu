@@ -310,8 +310,7 @@ pub fn cartridge_territories(prefix: &[u8], len: u64) -> Option<Territories> {
 }
 pub use top_state::file::Directory;
 pub use video::{
-    DacProfile, DacTable, MEASURED, PLACEHOLDER, PcfxSurface, Surface, SurfaceDigest, TI_COMPONENT,
-    TI_COMPOSITE,
+    DacProfile, DacTable, MEASURED, PLACEHOLDER, Surface, SurfaceDigest, TI_COMPONENT, TI_COMPOSITE,
 };
 
 use alloc::{boxed::Box, vec, vec::Vec};

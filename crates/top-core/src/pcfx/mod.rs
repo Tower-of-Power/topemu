@@ -35,9 +35,7 @@ pub use top_v810::{Space as PcfxSpace, Width as PcfxWidth};
 
 pub use top_time::PcfxTimebase;
 
-/// Reference ticks in one V810 master clock.
-pub const PCFX_CLOCK_TICKS: u64 = PcfxTimebase::CLOCK;
-const Q: u64 = PCFX_CLOCK_TICKS;
+const Q: u64 = PcfxTimebase::CLOCK;
 // Reserve the longest possible board deadline past an admitted tick. A run
 // refused here has not admitted inputs, granted a beat or opened a field.
 const RUN_HORIZON: u64 = PcfxTimebase::HORIZON - timer::MAX_PERIOD;
