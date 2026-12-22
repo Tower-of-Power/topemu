@@ -2024,3 +2024,18 @@ shell-debugger-pce-events-data-sector = Data sector { $lba }
 shell-debugger-pce-events-audio-sector = CD-DA sector { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = ADPCM nibble { $value } from { $address }
+
+debug-jag-bus-timeline = Bus arbitration
+debug-jag-bus-unavailable = The bus timeline is unavailable at this cut.
+debug-jag-bus-field = Field · ticks { $start }–{ $end }
+debug-jag-bus-truncated = Timeline cut at the recording limit. Occupancy covers the entire field.
+debug-jag-bus-refresh = Refresh
+debug-jag-bus-columns = Reference ticks · Bus owner · Waiting masters
+debug-jag-bus-idle = Idle
+debug-jag-bus-page = DRAM bank { $bank } · Open row { $row }
+debug-jag-bus-address = DRAM address (hex)
+debug-jag-bus-invalid-address = Enter a DRAM address between $000000 and $1FFFFF.
+debug-jag-bus-writer-pc = Go to last writer at { $pc }
+debug-jag-bus-writer-dma = Last writer: DMA beat { $beat } at tick { $at }
+debug-jag-bus-writer-unknown = The last write was recorded, but its source instruction is unknown.
+debug-jag-bus-writer-missing = No write recorded for this byte since tick { $from }.

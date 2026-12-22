@@ -707,6 +707,7 @@ struct Running {
     a7800_dma_budget_capture: bool,
     a7800_guest_capture: bool,
     a7800_audio_panel: bool,
+    jag_bus_timeline_capture: bool,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,

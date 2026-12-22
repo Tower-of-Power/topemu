@@ -559,6 +559,7 @@ impl GbaDesktop {
             clock_record,
         };
         desktop.session.set_presentation(params.presentation);
+        desktop.session.set_guest_diagnostics(true);
         Ok(desktop)
     }
 
@@ -650,6 +651,10 @@ impl CoreSession for GbaDesktop {
 
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
         self.session.reset(kind)
+    }
+
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.session.take_guest_diagnostics()
     }
 
     fn integrity(&self) -> IntegrityReport {

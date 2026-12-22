@@ -1972,3 +1972,18 @@ shell-debugger-pce-events-data-sector = Sector de datos { $lba }
 shell-debugger-pce-events-audio-sector = Sector CD-DA { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = Nibble ADPCM { $value } de { $address }
+
+debug-jag-bus-timeline = Arbitraje del bus
+debug-jag-bus-unavailable = La cronología del bus no está disponible en este punto.
+debug-jag-bus-field = Campo · ciclos { $start }–{ $end }
+debug-jag-bus-truncated = La cronología alcanzó el límite de registro. La ocupación abarca todo el campo.
+debug-jag-bus-refresh = Refresco de DRAM
+debug-jag-bus-columns = Ciclos de referencia · Dueño del bus · Maestros en espera
+debug-jag-bus-idle = Inactivo
+debug-jag-bus-page = Banco de DRAM { $bank } · Apertura de fila { $row }
+debug-jag-bus-address = Dirección de DRAM (hex)
+debug-jag-bus-invalid-address = Introduce una dirección de DRAM entre $000000 y $1FFFFF.
+debug-jag-bus-writer-pc = Ir a la última instrucción de escritura en { $pc }
+debug-jag-bus-writer-dma = Última escritura: transferencia DMA { $beat } en el ciclo { $at }
+debug-jag-bus-writer-unknown = Se registró la última escritura, pero se desconoce su instrucción de origen.
+debug-jag-bus-writer-missing = No se ha registrado ninguna escritura en este byte desde el ciclo { $from }.

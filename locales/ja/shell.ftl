@@ -1969,3 +1969,18 @@ shell-debugger-pce-events-data-sector = データセクタ { $lba }
 shell-debugger-pce-events-audio-sector = CD-DA セクタ { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = ADPCM ニブル { $value }({ $address })
+
+debug-jag-bus-timeline = バス調停
+debug-jag-bus-unavailable = この停止位置ではバスのタイムラインを使用できません。
+debug-jag-bus-field = フィールド · ティック { $start }–{ $end }
+debug-jag-bus-truncated = 記録上限に達しました。占有率はフィールド全体の値です。
+debug-jag-bus-refresh = DRAM リフレッシュ
+debug-jag-bus-columns = 基準ティック · バス占有 · 待機中のマスター
+debug-jag-bus-idle = アイドル
+debug-jag-bus-page = DRAM バンク { $bank } · 行 { $row } を開く
+debug-jag-bus-address = DRAM アドレス（16 進）
+debug-jag-bus-invalid-address = $000000 から $1FFFFF までの DRAM アドレスを入力してください。
+debug-jag-bus-writer-pc = 最後に書き込んだ命令 { $pc } へ移動
+debug-jag-bus-writer-dma = 最後の書き込み：ティック { $at } の DMA 転送 { $beat }
+debug-jag-bus-writer-unknown = 最後の書き込みは記録されていますが、実行した命令は不明です。
+debug-jag-bus-writer-missing = ティック { $from } 以降、このバイトへの書き込みは記録されていません。
