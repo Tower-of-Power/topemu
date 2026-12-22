@@ -4,6 +4,7 @@ mod raster;
 mod render;
 
 use alloc::{boxed::Box, vec};
+use top_state::{MemBlock, MemClass, MemId};
 
 use crate::state::{Wire, wire_fields};
 use crate::{PCE_VRAM_WORDS, SATB_WORDS, StateError};
@@ -313,8 +314,53 @@ wire_fields!(Scalar {
 /// An independent `HuC6270` with word-addressed VRAM and on-chip SATB.
 pub struct Vdc {
     s: Scalar,
-    vram: Box<[u16]>,
-    satb: [u16; SATB_WORDS],
+    vram: Words,
+    satb: Words,
+}
+
+enum Words {
+    Native(Box<[u16]>),
+    Stamped(MemBlock),
+}
+
+impl Words {
+    fn new(count: usize, id: Option<MemId>) -> Self {
+        match id {
+            Some(id) => Self::Stamped(MemBlock::new(id, MemClass::Volatile, count * 2)),
+            None => Self::Native(vec![0; count].into_boxed_slice()),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Native(words) => words.len(),
+            Self::Stamped(block) => block.len() / 2,
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<u16> {
+        match self {
+            Self::Native(words) => words.get(index).copied(),
+            Self::Stamped(block) => {
+                let offset = index.checked_mul(2)?;
+                let [hi, lo] = *block.bytes().get(offset..)?.first_chunk::<2>()?;
+                Some(u16::from_be_bytes([hi, lo]))
+            }
+        }
+    }
+
+    fn set(&mut self, index: usize, value: u16) {
+        match self {
+            Self::Native(words) => {
+                if let Some(word) = words.get_mut(index) {
+                    *word = value;
+                }
+            }
+            Self::Stamped(block) => {
+                let _ = block.set16w(index, value);
+            }
+        }
+    }
 }
 
 impl Scalar {
@@ -351,10 +397,21 @@ impl Vdc {
     /// Construct a VDC and zero-initialize its populated memories.
     #[must_use]
     pub fn new(geometry: VramGeometry) -> Self {
+        Self::with_storage(geometry, None)
+    }
+
+    /// Construct a VDC whose memories are the board's stamped state blocks.
+    #[must_use]
+    pub fn new_stamped(geometry: VramGeometry, path: [u8; 4]) -> Self {
+        Self::with_storage(geometry, Some(path))
+    }
+
+    fn with_storage(geometry: VramGeometry, path: Option<[u8; 4]>) -> Self {
+        let id = |key| path.map(|path| MemId { path, key });
         Self {
             s: Scalar::new(geometry as u8),
-            vram: vec![0; geometry.words()].into_boxed_slice(),
-            satb: [0; SATB_WORDS],
+            vram: Words::new(geometry.words(), id(1)),
+            satb: Words::new(SATB_WORDS, id(2)),
         }
     }
 
@@ -468,13 +525,44 @@ impl Vdc {
         Ok(())
     }
 
-    /// Inspect a populated word block. VRAM and SATB use native word indices.
-    #[must_use]
-    pub fn block(&self, key: u16) -> Option<&[u16]> {
+    fn words(&self, key: u16) -> Option<&Words> {
         match key {
             Self::VRAM_BLOCK => Some(&self.vram),
             Self::SATB_BLOCK => Some(&self.satb),
             _ => None,
+        }
+    }
+
+    /// Borrow the words of a VDC constructed with native memory storage.
+    #[must_use]
+    pub fn block(&self, key: u16) -> Option<&[u16]> {
+        match self.words(key)? {
+            Words::Native(words) => Some(words),
+            Words::Stamped(_) => None,
+        }
+    }
+
+    /// Inspect a physically populated word with either storage format.
+    #[must_use]
+    pub fn peek_word(&self, key: u16, index: usize) -> Option<u16> {
+        self.words(key)?.get(index)
+    }
+
+    /// Visit the stamped memories in block key order, if fitted.
+    pub fn stamped_blocks(&self, mut f: impl FnMut(&MemBlock)) {
+        for words in [&self.vram, &self.satb] {
+            if let Words::Stamped(block) = words {
+                f(block);
+            }
+        }
+    }
+
+    /// Visit the stamped memories mutably for a staged restore.
+    pub fn stamped_blocks_mut(&mut self, mut f: impl FnMut(&mut MemBlock)) {
+        for words in [&mut self.vram, &mut self.satb] {
+            if let Words::Stamped(block) = words {
+                f(block);
+            }
         }
     }
 
@@ -483,7 +571,7 @@ impl Vdc {
     /// # Errors
     /// Returns an error for an unknown key or wrong word count.
     pub fn validate_block(&self, key: u16, words: &[u16]) -> Result<(), StateError> {
-        if self.block(key).ok_or(StateError::Block)?.len() != words.len() {
+        if self.words(key).ok_or(StateError::Block)?.len() != words.len() {
             return Err(StateError::Length);
         }
         Ok(())
@@ -496,10 +584,18 @@ impl Vdc {
     /// unchanged if validation fails.
     pub fn restore_block(&mut self, key: u16, words: &[u16]) -> Result<(), StateError> {
         self.validate_block(key, words)?;
-        if key == Self::VRAM_BLOCK {
-            self.vram.copy_from_slice(words);
+        let memory = if key == Self::VRAM_BLOCK {
+            &mut self.vram
         } else {
-            self.satb.copy_from_slice(words);
+            &mut self.satb
+        };
+        match memory {
+            Words::Native(native) => native.copy_from_slice(words),
+            Words::Stamped(_) => {
+                for (index, &word) in words.iter().enumerate() {
+                    memory.set(index, word);
+                }
+            }
         }
         Ok(())
     }
@@ -517,7 +613,7 @@ impl Vdc {
     /// # Errors
     /// Returns an error for malformed state or a different VRAM population.
     pub fn validate_scalar(&self, input: &[u8]) -> Result<(), StateError> {
-        self.decode_scalar(input).map(drop)
+        Self::decode_scalar(input, self.s.geometry).map(drop)
     }
 
     /// Restore the scalar image, including pending transfers and raster work.
@@ -525,13 +621,25 @@ impl Vdc {
     /// # Errors
     /// Returns an error for malformed state or a different VRAM population.
     pub fn restore_scalar(&mut self, input: &[u8]) -> Result<(), StateError> {
-        self.s = self.decode_scalar(input)?;
+        self.s = Self::decode_scalar(input, self.s.geometry)?;
         Ok(())
     }
 
-    fn decode_scalar(&self, input: &[u8]) -> Result<Scalar, StateError> {
+    /// Validate an image for a known geometry and return its last clock and IRQ level.
+    ///
+    /// # Errors
+    /// Returns an error for malformed state or a different VRAM population.
+    pub fn scalar_status(
+        input: &[u8],
+        geometry: VramGeometry,
+    ) -> Result<(Option<u64>, bool), StateError> {
+        let scalar = Self::decode_scalar(input, geometry as u8)?;
+        Ok((scalar.raster.beam().master, scalar.status != 0))
+    }
+
+    fn decode_scalar(input: &[u8], geometry: u8) -> Result<Scalar, StateError> {
         let scalar = Scalar::decode(input)?;
-        if scalar.geometry != self.s.geometry {
+        if scalar.geometry != geometry {
             return Err(StateError::Geometry);
         }
         if scalar.selected >= 32
@@ -573,16 +681,14 @@ impl Vdc {
     }
 
     fn fetch_vram(&mut self, address: u16) -> u16 {
-        if let Some(&word) = self.vram.get(usize::from(address)) {
+        if let Some(word) = self.vram.get(usize::from(address)) {
             self.s.vram_bus = word;
         }
         self.s.vram_bus
     }
 
     fn store_vram(&mut self, address: u16, value: u16) {
-        if let Some(word) = self.vram.get_mut(usize::from(address)) {
-            *word = value;
-        }
+        self.vram.set(usize::from(address), value);
     }
 
     fn service_cpu(&mut self, slot: bool) {
@@ -604,7 +710,7 @@ impl Vdc {
         }
     }
 
-    fn service_dma(&mut self, tick: RasterTick) {
+    fn service_dma(&mut self, tick: RasterTick, clocks: u8) {
         if !(self.s.raster.dma_window || self.s.raster.burst)
             || self.s.raster.dma_hsw_blocked(tick.master, tick.divider)
         {
@@ -612,12 +718,12 @@ impl Vdc {
         }
         let d = tick.divider;
         if self.s.transfer.sat_running {
-            self.s.transfer.sat_credit += 3;
+            self.s.transfer.sat_credit += clocks;
             while self.s.transfer.sat_running && self.s.transfer.sat_credit >= 4 * d {
                 self.s.transfer.sat_credit -= 4 * d;
                 let offset = self.s.transfer.sat_offset;
-                self.satb[usize::from(offset)] =
-                    self.fetch_vram(self.s.regs[DVSSR].wrapping_add(offset));
+                let word = self.fetch_vram(self.s.regs[DVSSR].wrapping_add(offset));
+                self.satb.set(usize::from(offset), word);
                 self.s.transfer.sat_offset += 1;
                 if usize::from(self.s.transfer.sat_offset) == SATB_WORDS {
                     self.s.transfer.sat_running = false;
@@ -626,7 +732,7 @@ impl Vdc {
                 }
             }
         } else if self.s.transfer.vram_running {
-            self.s.transfer.vram_credit += 3;
+            self.s.transfer.vram_credit += clocks;
             // A shorter divider can make two half-words due on this quantum.
             while self.s.transfer.vram_running && self.s.transfer.vram_credit >= 2 * d {
                 self.s.transfer.vram_credit -= 2 * d;
