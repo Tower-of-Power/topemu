@@ -7,8 +7,8 @@ use top_i18n::t;
 use top_runtime::{
     config::Config,
     launch::jag::{
-        Board, BootError, Cartridge, CartridgeFormat, Console, Expansion, Firmware, JagLaunch,
-        JagStandard, Profile, Role,
+        Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Expansion,
+        Firmware, JagLaunch, JagOptions, JagStandard, Profile, Role,
     },
 };
 use top_ui::settings::DataFolder;
@@ -25,6 +25,7 @@ pub(crate) struct Args {
     console_kind: Console,
     expansion: Expansion,
     pal: bool,
+    machine_options: JagOptions,
 }
 
 impl Args {
@@ -60,6 +61,28 @@ impl Args {
                         Some("developer") => Expansion::Developer,
                         _ => return Err(usage_error()),
                     }
+                }
+                "--cd-speed" => {
+                    launch.machine_options.cd_speed = match value.to_str() {
+                        Some("native") => CdSpeed::Native,
+                        Some("1x") => CdSpeed::X1,
+                        Some("2x") => CdSpeed::X2,
+                        _ => return Err(usage_error()),
+                    };
+                }
+                "--clock-scale" => {
+                    launch.machine_options.clock_scale = match value.to_str() {
+                        Some("1/1") => ClockScale::Stock,
+                        Some("5/4") => ClockScale::FiveFour,
+                        _ => return Err(usage_error()),
+                    };
+                }
+                "--idle-loop-skip" => {
+                    launch.machine_options.idle_loop_skip = match value.to_str() {
+                        Some("off") => false,
+                        Some("on") => true,
+                        _ => return Err(usage_error()),
+                    };
                 }
                 "--region" => {
                     launch.pal = match value.to_str() {
@@ -100,6 +123,14 @@ impl Args {
             expansion.as_deref(),
         )
         .map_err(firmware_error)?;
+        if self.machine_options.cd_speed != CdSpeed::Native
+            && !JagOptions::cd_override_available(&firmware)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                t!("jaguar-cd-speed-unqualified"),
+            ));
+        }
         let format = match self.cart.as_ref().and_then(|path| path.extension()) {
             Some(extension) if extension.eq_ignore_ascii_case("j64") => CartridgeFormat::J64,
             _ => CartridgeFormat::Raw,
@@ -153,6 +184,7 @@ impl Args {
             disc_targets: Vec::new(),
             launch: Launch::Jag(Box::new(JagLaunch {
                 firmware,
+                machine_options: self.machine_options,
                 cartridge,
                 save_paths,
                 label: name,
@@ -247,6 +279,38 @@ fn firmware_error(error: BootError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jaguar_cli_resolves_stock_and_machine_options() {
+        assert_eq!(
+            Args::parse(&[]).unwrap().machine_options,
+            JagOptions::default()
+        );
+        let args = [
+            "--cd-speed",
+            "2x",
+            "--clock-scale",
+            "5/4",
+            "--idle-loop-skip",
+            "on",
+        ]
+        .map(OsString::from);
+        assert_eq!(
+            Args::parse(&args).unwrap().machine_options,
+            JagOptions {
+                cd_speed: CdSpeed::X2,
+                clock_scale: ClockScale::FiveFour,
+                idle_loop_skip: true
+            },
+        );
+        for pair in [
+            ["--cd-speed", "4x"],
+            ["--clock-scale", "2/1"],
+            ["--idle-loop-skip", "yes"],
+        ] {
+            assert!(Args::parse(&pair.map(OsString::from)).is_err());
+        }
+    }
 
     #[test]
     fn explicit_jaguar_launch_can_select_open_boot_and_a_raw_cart() {
