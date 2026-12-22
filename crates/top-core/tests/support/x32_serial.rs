@@ -4761,13 +4761,14 @@ fn states_with_the_retired_firing_bits_load_and_other_bits_do_not() {
     let mut system = cold_start_probe(MdOptions::default(), false);
     run(&mut system, &mut Play, 60_000);
     assert_eq!(system.machine.sys.map.boot_fired, 0);
+    assert_eq!(map::RETIRED_BOOT_BITS, 1 << 17 | 1 << 18);
     let mut tools = system.file_tools(0).unwrap();
     for bit in 0..32 {
         system.machine.sys.map.boot_fired = 1 << bit;
         let bytes = state::file_image(&system);
         system.machine.sys.map.boot_fired = 0;
         let loaded = system.load_file(&bytes, &mut tools);
-        if matches!(bit, 18 | 19) {
+        if map::RETIRED_BOOT_BITS & 1 << bit != 0 {
             loaded.unwrap();
             assert_eq!(system.reported_adapter_hacks(), 0);
         } else {

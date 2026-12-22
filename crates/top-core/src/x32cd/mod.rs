@@ -2545,7 +2545,7 @@ mod tests {
             s.link.map.boot_fired = 1 << bit;
             assert_eq!(
                 Machine::validate(&s, machine.config()).is_ok(),
-                matches!(bit, 18 | 19)
+                RETIRED_BOOT_BITS & 1 << bit != 0
             );
         }
     }
