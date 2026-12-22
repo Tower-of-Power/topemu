@@ -150,7 +150,7 @@ pub(super) struct Pins {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Select {
+pub enum Select {
     Dram,
     Cart,
     Gtia,
