@@ -935,6 +935,13 @@ pub trait InputProvider: Send {
         TrackballInput::default()
     }
     fn set_mouse(&self, _input: Option<TrackballInput>) {}
+    /// The sensor sample of a Game Boy Advance cartridge for the next field.
+    fn gba_sensors(&mut self) -> Option<crate::gba_sensors::GbaSensorSample> {
+        None
+    }
+    /// `None` leaves the cartridge with its last sample. Only a running
+    /// session with sensors publishes one.
+    fn set_gba_sensors(&self, _sample: Option<crate::gba_sensors::GbaSensorSample>) {}
     fn trackball(&mut self) -> TrackballInput {
         TrackballInput::default()
     }
@@ -1347,6 +1354,9 @@ impl Input {
             if !sent[port] {
                 push(pad(port, buttons))?;
             }
+        }
+        if let Some(sample) = self.provider.gba_sensors() {
+            push(sample.event(cut))?;
         }
         if self.layout == Layout::MegaDrive && !self.pbc {
             for (port, device) in [0, 1].into_iter().zip(devices) {

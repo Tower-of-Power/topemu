@@ -402,6 +402,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let pce_saves = staged.pce_saves();
         Running {
+            gba_sensors: staged.gba_sensors(),
             live_m92,
             diagnostic_run,
             diagnostic_media,

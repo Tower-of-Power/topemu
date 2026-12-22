@@ -18,6 +18,7 @@ mod game_runtime;
 mod game_switch;
 mod gb_camera;
 mod gb_pair;
+mod gba_sensors;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod gl;
 mod guest;
@@ -512,6 +513,7 @@ fn event_loop(
             app.event(event);
         }
         app.sync_rumble(platform, window.has_input_focus());
+        app.sync_gba_sensors(platform, window);
         for event in batch.render {
             if app.gl_active() {
                 // SDL's renderer events; the window has no canvas now.
@@ -639,6 +641,8 @@ fn event_loop(
 
 #[allow(clippy::struct_excessive_bools)] // Independent launch, refresh and capture flags.
 struct Running {
+    /// Host settings of the sensors of a Game Boy Advance cartridge.
+    gba_sensors: Option<top_runtime::gba_sensors::GbaSensorHost>,
     live_m92: bool,
     diagnostic_run: crate::diagnostic_log::Run,
     diagnostic_media: crate::diagnostic_log::Media,

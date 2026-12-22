@@ -5,11 +5,12 @@ use core::{num::NonZeroU8, num::NonZeroU64};
 use top_core::gba::{
     CartInput, GbaConsole, GbaCut, GbaEntry, GbaFirmwareSource, GbaInput, KeyMask, SensorSample,
     Size,
-    cart::{Overrides, RtcSeed, SaveHardware},
+    cart::{CatalogRecord, Overrides, RtcSeed, SaveHardware, Sensors},
     resolve_gba_firmware,
 };
 use top_host_api::{
-    CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, StateContext, VideoOut,
+    CoreSession, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, Level, RumbleMotor,
+    RunControl, RunOutcome, StateContext, VideoOut,
 };
 
 use super::*;
@@ -682,5 +683,55 @@ fn gba_workspace_retains_arm_trace_writer_search_and_console() {
             .total
             .ticks
             > 0
+    );
+}
+
+#[test]
+fn sensor_events_reach_a_rumble_board_and_report_a_level() {
+    let (boot, bytes) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+    let rom = 0xeaff_fffeu32.to_le_bytes().to_vec().into_boxed_slice();
+    let record = CatalogRecord {
+        sensors: Sensors {
+            rumble: true,
+            ..Sensors::default()
+        },
+        ..CatalogRecord::default()
+    };
+    let pak = GbaGamePak::resolve(rom, Overrides::default(), Some(record)).unwrap();
+    let mut session = GbaSession::launch(
+        GbaConsole::Agb001,
+        NonZeroU64::new(9).unwrap(),
+        GbaFirmware { boot, bytes },
+        Some(pak),
+        GbaCartInputs {
+            save: None,
+            rtc: RtcSeed::default(),
+        },
+    )
+    .unwrap();
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::GbaSensors {
+                seat: 0,
+                solar: 1,
+                gyro_z: 2,
+                tilt_x: 3,
+                tilt_y: 4,
+            },
+        })
+        .unwrap();
+    assert_eq!(run(&mut session, false).0, RunOutcome::FrameDone);
+    // The idle program never drives the motor pin.
+    assert_eq!(
+        session.levels(),
+        Some(
+            &[Level::Rumble {
+                port: 0,
+                motor: RumbleMotor::Strong,
+                strength: 0,
+            }][..]
+        )
     );
 }

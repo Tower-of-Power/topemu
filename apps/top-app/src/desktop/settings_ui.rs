@@ -321,6 +321,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.binding_edit(edit);
             }
             SettingsEdit::Hotkey { index, shortcut } => self.hotkey_edit(index, shortcut),
+            SettingsEdit::SolarLight(light) => {
+                if let Some(host) = self
+                    .game
+                    .as_mut()
+                    .and_then(|game| game.gba_sensors.as_mut())
+                {
+                    host.solar = light;
+                }
+            }
             SettingsEdit::MasterVolume(percent) => {
                 self.set_master_volume(top_runtime::MasterVolume::new(
                     percent,

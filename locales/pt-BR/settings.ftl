@@ -385,6 +385,10 @@ settings-master-volume-slider = Volume
 settings-master-mute = Mudo
 # Context: Audio page, help under the master volume. Room: two lines.
 settings-master-volume-help = 100% usa o nível padrão de cada sistema. Picos altos são suavizados para reduzir a distorção.
+# Context: Controls page, label of the solar sensor slider of a game. Room: ~20 characters.
+settings-solar-light-slider = Luz do sol
+# Context: Controls page, help under the solar sensor slider. Room: two lines.
+settings-solar-light-help = Luz que chega ao sensor solar do jogo em execução, do escuro ao sol pleno.
 
 ## Controls tab: help, reset and the How to use card's notes.
 

@@ -2482,6 +2482,13 @@ impl Staged {
         matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
     }
 
+    pub(crate) fn gba_sensors(&self) -> Option<top_runtime::gba_sensors::GbaSensorHost> {
+        match &self.launch {
+            Launch::Gba(gba) => gba.sensor_host(),
+            _ => None,
+        }
+    }
+
     /// The Atari 5200 jacks and how the host drives them, for the input
     /// sampler of this start.
     pub(crate) fn a5200_jacks(
