@@ -10,6 +10,7 @@ use super::{
     machine::BLITTER,
 };
 
+pub(super) const VERSION: u16 = 2;
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JBLT", [3, 3, 0, 0]);
 
 #[derive(Default)]

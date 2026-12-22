@@ -236,6 +236,15 @@ pub(crate) fn say(message: &str) {
 }
 
 pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
+    run_desktop(launch, None)
+}
+
+pub(crate) fn run_jaguar(launch: launch::jag::Args) -> io::Result<()> {
+    run_desktop(crate::DesktopArgs::default(), Some(launch))
+}
+
+#[allow(clippy::too_many_lines)] // Startup and the corresponding desktop shutdown.
+fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) -> io::Result<()> {
     crate::diagnostic_log::runtime_console();
     let legacy = config_directory()?;
     let (folders, config, mut warnings) = crate::folders::startup(legacy)?;
@@ -303,7 +312,12 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
         app.enter_living_room();
         app.apply_window_request(&window);
     }
-    if let Some(core_path) = launch.core {
+    if let Some(args) = jaguar {
+        match args.stage(&app.folders, &app.config.settings) {
+            Ok(staged) => app.switch(staged, None, None)?,
+            Err(error) => app.report(error),
+        }
+    } else if let Some(core_path) = launch.core {
         app.request_open_libretro(core_path, launch.rom.map(top_content::Source::file), None);
     } else if let Some(path) = launch.rom {
         app.request_open(&path);
@@ -704,7 +718,7 @@ impl Running {
     }
 
     fn input_layout(&self) -> top_runtime::input::Layout {
-        if self.hosted.is_some() {
+        if self.hosted.is_some() || crate::launch::jag::game_key(&self.key) {
             top_runtime::input::Layout::Libretro
         } else if self.is_tdo() {
             top_runtime::input::Layout::Snes

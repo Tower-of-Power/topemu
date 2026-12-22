@@ -3,6 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
+use top_cart::a7800::Window;
 use top_maria::{LINE_CELLS, Maria};
 use top_state::{
     Form, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
@@ -18,6 +19,7 @@ use super::{
     POSITIONAL_REVISION, System, TIE_REVISION,
     audio::Mixer,
     board::{Bios, Tia, maria_region},
+    cart::{self, CART_PATH, CartridgeInspect},
     decode::{Control, Decode},
     ports::Ports,
     slots::BoardState,
@@ -40,29 +42,33 @@ pub struct Parameters {
     pub(super) timebase: A7800Timebase,
     config: Config,
     media: [Medium; 2],
+    initial_battery: [u8; 40],
 }
 
 impl Parameters {
-    pub(super) fn new(config: Config, bios: &Bios, payload: &[u8]) -> Self {
+    pub(super) fn new(config: Config, bios: &Bios, payload: &[u8], battery: Option<&[u8]>) -> Self {
+        let mut initial_battery = [0; 40];
+        if let Some(bytes) = battery {
+            initial_battery[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+            initial_battery[8..].copy_from_slice(&Sha256::digest(bytes));
+        }
         Self {
-            timebase: A7800Timebase::new(config.region),
+            timebase: A7800Timebase::new(config.timing()),
             config,
             media: [bios.bytes(), payload].map(|bytes| Medium {
                 hash: Sha256::digest(bytes).into(),
                 len: bytes.len() as u64,
             }),
+            initial_battery,
         }
     }
 
     pub(super) fn power(&self) -> PowerOn {
-        PowerOn {
-            seed: self.config.seed,
-            ..PowerOn::default()
-        }
+        self.config.power()
     }
 
     fn hardware(&self) -> [u8; 4] {
-        let region = match self.config.region {
+        let region = match self.config.timing() {
             A7800TimingProfile::Ntsc => 0,
             A7800TimingProfile::Pal => 1,
         };
@@ -74,6 +80,47 @@ impl Parameters {
         ]
     }
 
+    fn cartridge_hardware(&self) -> [u8; 15] {
+        let cart = self.config.cartridge;
+        let mut bytes = [
+            cart.mapper as u8,
+            0, // Low-window selection.
+            0, // RAM decode.
+            0,
+            0,
+            0,
+            0, // Physical RAM capacity.
+            0, // Battery backing.
+            u8::from(cart.bankset),
+            cart.pokey as u8,
+            u8::from(cart.ym2151),
+            u8::from(cart.irq.pokey_1)
+                | (u8::from(cart.irq.pokey_2) << 1)
+                | (u8::from(cart.irq.ym2151) << 2),
+            cart.expansion as u8,
+            cart.controllers[0] as u8,
+            cart.controllers[1] as u8,
+        ];
+        bytes[1] = match cart.window {
+            Window::Unclaimed => 0,
+            Window::ExRom => 1,
+            Window::ExFix => 2,
+            Window::Ram(ram) => {
+                bytes[2] = ram.decode as u8;
+                bytes[3..7].copy_from_slice(&ram.capacity.to_le_bytes());
+                bytes[7] = u8::from(ram.battery);
+                3
+            }
+        };
+        bytes
+    }
+
+    fn valid_bank(&self, bank: u8) -> bool {
+        let len = usize::try_from(self.media[1].len).unwrap_or_default();
+        cart::scheme(self.config.cartridge, len)
+            .is_some_and(|scheme| top_a7800::valid_bank(scheme, len, bank))
+    }
+
     pub(super) fn fingerprint(&self) -> [u8; 16] {
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
@@ -82,6 +129,8 @@ impl Parameters {
         hash.update(POSITIONAL_REVISION.to_le_bytes());
         hash.update(FRAME_CUT_REVISION.to_le_bytes());
         hash.update(self.hardware());
+        hash.update(self.cartridge_hardware());
+        hash.update(self.initial_battery);
         hash.update(self.config.seed.to_le_bytes());
         for medium in &self.media {
             hash.update(medium.hash);
@@ -110,6 +159,14 @@ impl Parameters {
                     name: "hardware",
                     bytes: &self.hardware(),
                 },
+                IdentityField {
+                    name: "cartridge hardware",
+                    bytes: &self.cartridge_hardware(),
+                },
+                IdentityField {
+                    name: "initial cartridge battery",
+                    bytes: &self.initial_battery,
+                },
             ],
             manifest: &self.media,
         })
@@ -119,6 +176,7 @@ impl Parameters {
         Self {
             timebase: self.timebase,
             config: self.config,
+            initial_battery: self.initial_battery,
             media: self.media.each_ref().map(|m| Medium {
                 hash: m.hash,
                 len: m.len,
@@ -153,10 +211,12 @@ pub struct Scalars {
     ports: Ports,
     #[id(7)]
     mixer: Mixer,
+    #[id(8)]
+    cart_bank: u8,
 }
 
 // Single instance list for File traversal, Positional descriptors and scalar
-// hashes. The flat cartridge has no mutable state; its bytes are in identity.
+// hashes. Immutable ROM is bound by the media identity.
 macro_rules! instances {
     ($action:ident $(, $arg:ident)*) => {
         $action! {
@@ -168,6 +228,7 @@ macro_rules! instances {
             riot: top_riot::Registers, RIOT_PATH, b"A7RI";
             ports: Ports, IO_PATH, b"A7IO";
             mixer: Mixer, AUDIO_PATH, b"A7AU";
+            cart_bank: u8, CART_PATH, b"A7CT";
         }
     };
 }
@@ -204,7 +265,7 @@ macro_rules! layouts {
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 7] {
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 8] {
     instances!(layouts)
 }
 
@@ -222,6 +283,7 @@ impl Machine {
             riot: self.bus.riot.registers,
             ports: self.bus.ports,
             mixer: self.mixer,
+            cart_bank: self.bus.cart.selected_bank().unwrap_or_default(),
         }
     }
 }
@@ -250,6 +312,7 @@ impl Stateful for Machine {
         self.bus.riot.registers = s.riot;
         self.bus.ports = s.ports;
         self.mixer = s.mixer;
+        self.bus.cart.restore_bank(s.cart_bank);
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
@@ -260,7 +323,7 @@ impl Stateful for Machine {
         if !valid_control(control)
             || maria != s.maria
             || maria.dma_bus() != top_maria::DmaBus::Idle
-            || maria.region() != maria_region(parameters.config.region)
+            || maria.region() != maria_region(parameters.config.timing())
             || !maria.valid(&[[0; LINE_CELLS]; 2])
             || !s.riot.valid()
             || !s.tia.audio.valid()
@@ -271,6 +334,7 @@ impl Stateful for Machine {
                 register != 1 && !top_tia::audio::Audio::decodes(register)
             })
             || !s.ports.valid()
+            || !parameters.valid_bank(s.cart_bank)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -300,12 +364,18 @@ impl Stateful for Machine {
         f(&self.bus.ram);
         f(&self.line_ram);
         f(&self.bus.riot.ram);
+        if let Some(ram) = self.bus.cart.memory() {
+            f(ram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.bus.ram);
         f(&mut self.line_ram);
         f(&mut self.bus.riot.ram);
+        if let Some(ram) = self.bus.cart.memory_mut() {
+            f(ram);
+        }
     }
 
     fn validate_block_wire(

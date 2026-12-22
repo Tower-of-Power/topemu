@@ -75,6 +75,7 @@ mod effects;
 pub mod gb;
 pub mod gb_pair;
 pub mod gb_quad;
+pub mod gba;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
@@ -95,6 +96,7 @@ pub use top_core::tdo::{
     TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError,
     qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
 };
+pub mod jag;
 pub mod lynx;
 pub use lynx::{
     LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,

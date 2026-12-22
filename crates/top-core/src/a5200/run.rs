@@ -12,6 +12,7 @@ use top_state::Slot;
 use top_time::Time;
 
 use super::board::{Select, select};
+use super::controller::since_input_clock;
 use super::state::{Scalars, SlotPhase};
 use super::{A5200, COLOUR_TICKS, DOMAIN, LINE_TICKS, Machine, SLOT_TICKS};
 use crate::{
@@ -61,7 +62,7 @@ impl Composition for A5200 {
                 machine.transfer(run, at, pot_inputs_changed);
             } else {
                 if pot_inputs_changed {
-                    machine.update_pots();
+                    machine.drive_pots(since_input_clock(at));
                 }
                 if clock_due {
                     machine.open_slot(run, at);
@@ -160,7 +161,7 @@ impl Machine {
         // at this edge with the old drive, before changing the POT inputs.
         self.clock_pokey();
         if pot_inputs_changed {
-            self.update_pots();
+            self.drive_pots(since_input_clock(at));
         }
         let grant = self.cpu.in_flight().map(|(request, _, _)| request);
         if let Some(request) = grant

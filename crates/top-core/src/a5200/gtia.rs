@@ -15,7 +15,7 @@ impl Machine {
     pub(super) fn gtia_write(&mut self, address: u16, value: u8) {
         if let Some(latch) = self.gtia.write(self.antic.beam().cycle, address, value) {
             self.board.consol = Some(latch);
-            self.update_pots();
+            self.drive_pots(0);
         }
     }
 

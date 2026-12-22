@@ -510,7 +510,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut audio_config = self.audio_config;
         audio_config.output = self.config.settings.master_volume;
         audio_config.output.muted |= !audible;
-        let layout = if staged.is_libretro() {
+        let layout = if staged.is_libretro() || staged.is_jag() {
             input::Layout::Libretro
         } else {
             super::controls::input_layout_or_default(Some(staged.family))
@@ -575,7 +575,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.library.view.performance {
             self.performance = Some(performance::History::default());
         }
-        let played = running.source.clone();
+        let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
         let tdo = running.is_tdo();
         self.game = Some(running);
         if tdo {
@@ -583,8 +583,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         // The library's Continue playing and the living room order by the
         // last start (UX-D2).
-        self.library_meta
-            .played(&played, super::library_meta::now());
+        if let Some(played) = played {
+            self.library_meta
+                .played(&played, super::library_meta::now());
+        }
         if self.compare.is_some() {
             self.apply_compare_focus();
         }
