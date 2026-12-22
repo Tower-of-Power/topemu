@@ -1704,6 +1704,34 @@ fn pce_core1_identity() {
 }
 
 #[test]
+fn pce_single_video_identity() {
+    use top_core::pce::PceProfile;
+
+    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0xa0, 0xf4, 0xda, 0x32, 0x84, 0x93, 0xc3, 0xf7, 0x15, 0x92, 0xab, 0xb1, 0x77, 0x46,
+            0x96, 0x7a,
+        ]
+    );
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut image = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut image, &mut tools).unwrap();
+    let chunks = file_chunks(&image[..len]);
+    for expected in [
+        (*b"6260", 1, 0xfa8b_b4d9_a03c_c310),
+        (*b"6270", 1, 0x7677_1159_9a2e_84b2),
+        (*b"PCVT", 2, 0x61c7_a434_9647_908f),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PCE instance {expected:?}"
+        );
+    }
+}
+
+#[test]
 fn pcfx_cd_target_chunk_identity() {
     use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
     use top_state::file;
@@ -1754,29 +1782,12 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
 }
 
 #[test]
-fn pce_single_video_identity() {
-    use top_core::pce::PceProfile;
+fn atari_7800_shared_registration() {
+    use top_core::a7800::{MARIA_SOURCE, REFERENCE_DOMAIN};
+    use top_time::{DomainId, Time};
 
-    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
-    assert_eq!(
-        sys.pce_fingerprint(),
-        [
-            0xa0, 0xf4, 0xda, 0x32, 0x84, 0x93, 0xc3, 0xf7, 0x15, 0x92, 0xab, 0xb1, 0x77, 0x46,
-            0x96, 0x7a,
-        ]
-    );
-    let mut tools = sys.pce_file_tools().unwrap();
-    let mut image = vec![0; tools.bound];
-    let len = sys.pce_save_file(&mut image, &mut tools).unwrap();
-    let chunks = file_chunks(&image[..len]);
-    for expected in [
-        (*b"6260", 1, 0xfa8b_b4d9_a03c_c310),
-        (*b"6270", 1, 0x7677_1159_9a2e_84b2),
-        (*b"PCVT", 2, 0x61c7_a434_9647_908f),
-    ] {
-        assert!(
-            chunks.contains(&expected),
-            "missing PCE instance {expected:?}"
-        );
-    }
+    assert_eq!(REFERENCE_DOMAIN, DomainId::A7800);
+    assert_eq!(REFERENCE_DOMAIN as u8, 17);
+    assert_eq!(Time::a7800(4).domain, REFERENCE_DOMAIN);
+    assert_eq!(MARIA_SOURCE as u8, 22);
 }
