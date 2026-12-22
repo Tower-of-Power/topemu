@@ -24,8 +24,19 @@ impl Cpu {
         address.wrapping_sub(self.variant().sram_base()) < self.variant().sram_size()
     }
 
+    /// Board devices on the core's own local bus: the blitter for the GPU,
+    /// Jerry's audio registers and the wave ROM for the DSP.
+    fn local_device(&self, address: u32) -> bool {
+        match self.variant() {
+            Variant::Gpu => matches!(address, 0xf0_2200..=0xf0_229f),
+            Variant::Dsp => matches!(address, 0xf1_a124..=0xf1_afff | 0xf1_d000..=0xf1_dfff),
+        }
+    }
+
     fn local_data(&self, address: u32) -> bool {
-        self.own_sram(address) || self.control_offset(address).is_some()
+        self.own_sram(address)
+            || self.control_offset(address).is_some()
+            || self.local_device(address)
     }
 
     pub(super) fn normalize(&self, mut memory: Memory, indexed: bool) -> Memory {
@@ -375,7 +386,17 @@ impl Cpu {
             if DEBUG && let Some(debug) = debug {
                 self.observe_memory(memory, debug);
             }
-            let data = self.service_local(memory);
+            let data = if self.local_device(memory.address) {
+                let request = self.request(memory.address, memory.kind, memory.width, memory.data);
+                let data = bus.local(self.now(), request);
+                if memory.kind == Kind::Read {
+                    data
+                } else {
+                    memory.data
+                }
+            } else {
+                self.service_local(memory)
+            };
             self.finish_memory(memory, data);
             tick.transfer = Some(Transfer {
                 seq: None,

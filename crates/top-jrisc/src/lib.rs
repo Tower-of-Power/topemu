@@ -516,6 +516,14 @@
 //!   service only. **Official external width / single-source (VJ) local
 //!   values and external misalignment.** [1](#references) [2](#references)
 //!   [4](#references) [6](#references) U-2824/U-2825.
+//! - A core's own address space also holds board devices on its local bus:
+//!   the blitter registers ($F02200–$F0229F) for the GPU, Jerry's audio
+//!   registers ($F1A124–$F1AFFF) and the wave ROM for the DSP. These use
+//!   the local slot and its latency, never the gateway (consensus of the
+//!   register maps and the VJ timing analysis). Atari's own JPEG decoder
+//!   polls `B_CMD` and overwrites the loaded register at once, which is
+//!   safe for a local load and would trip note 10 as an external one.
+//!   [1](#references) [2](#references) [7](#references)
 //! - In the table, `L` is load writeback at cycle 3 or 4 from local RAM,
 //!   or a grant-dependent completion for external loads. `S` is store
 //!   visibility after the local RAM service or the external write cycle,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Jerry's board attachment (ADR-0035). Host beats reach the DSP through
-//! its 16-bit I/O latch. External DSP accesses use the DSP arbiter slot.
+//! its 16-bit I/O latch. External DSP accesses use the DSP arbiter slot,
+//! while the DSP reaches the audio registers and wave ROM on its own bus.
 //! Serial pin changes are sampled before tied bus and DSP effects.
 
 use top_audio::StereoBox;
@@ -10,8 +11,10 @@ use top_state::{MemBlock, MemClass, MemId};
 
 use super::{
     av::AudioCapture,
+    board::read_image,
     bus::{Arbiter, Beat, RiscPort},
     debug::{Capture, DebugEvent, observe_risc},
+    firmware::Image,
     machine::DSP,
 };
 
@@ -25,6 +28,7 @@ pub(super) const DSP_RAM: MemId = MemId {
 const RAM_BASE: u32 = Variant::Dsp.sram_base();
 const RAM_LEN: usize = Variant::Dsp.sram_size() as usize;
 const RAM_END: u32 = RAM_BASE + Variant::Dsp.sram_size() - 1;
+const WAVE_BASE: u32 = 0xf1_d000;
 const CTRL: u32 = Variant::Dsp.control_base() + 0x14;
 
 pub(super) struct Jerry {
@@ -157,8 +161,28 @@ impl Jerry {
         }
     }
 
-    pub fn tick<D: Capture>(&mut self, at: u64, bus: &mut Arbiter, debug: &mut D) {
-        let mut port = RiscPort { bus, at };
+    pub fn tick<D: Capture>(&mut self, at: u64, bus: &mut Arbiter, wave: &Image, debug: &mut D) {
+        let system = bus.period;
+        let chip = &mut self.chip;
+        let mut port = RiscPort {
+            bus,
+            at,
+            device: |beat: Beat, write: bool| {
+                if beat.addr >= WAVE_BASE {
+                    return (!write).then(|| read_image(Some(wave), beat, WAVE_BASE));
+                }
+                let [_, _, high, low] = beat.addr.to_be_bytes();
+                let offset = u16::from_be_bytes([high, low]);
+                if write {
+                    let (data, lanes) = beat.word();
+                    chip.write(offset, data, lanes, at, system);
+                    None
+                } else {
+                    chip.read(offset, at, system)
+                        .map(|word| beat.select_word(word))
+                }
+            },
+        };
         let busy = core::mem::take(&mut self.host_busy);
         let tick = if D::ENABLED {
             let (tick, trace) = self

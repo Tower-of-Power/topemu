@@ -21,8 +21,9 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CoreSession, ExecutionPhase, FrameOutputs,
-    HostEvent, HostEventKind, JagDeviceCapture, Probe, Rule, RuleAction, RuleSelector, RunControl,
-    RunOutcome, SourceId, StateContext, StateError, StateSink, StateSource, StepUnit, VideoOut,
+    HostEvent, HostEventKind, JagDeviceCapture, JagVideoRequest, Probe, Rule, RuleAction,
+    RuleSelector, RunControl, RunOutcome, SourceId, StateContext, StateError, StateSink,
+    StateSource, StepUnit, VideoOut,
 };
 use top_session::{
     M68K, M68K_SPACE,
@@ -31,7 +32,7 @@ use top_session::{
 
 use super::pce::{write_output, write_ppm, write_wav};
 
-pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] [--state-in FILE] [--state-out FILE] [--probe] [--peek 68000|gpu|dsp:ADDRESS:LENGTH]... [--list 68000|gpu|dsp:ADDRESS:ROWS]...\n         [--watch 68000|gpu|dsp:ADDRESS]... [--trace 68000|gpu|dsp[@PC]:STEPS] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
+pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] [--state-in FILE] [--state-out FILE] [--probe] [--video] [--peek 68000|gpu|dsp:ADDRESS:LENGTH]... [--list 68000|gpu|dsp:ADDRESS:ROWS]...\n         [--watch 68000|gpu|dsp:ADDRESS]... [--trace 68000|gpu|dsp[@PC]:STEPS] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
 
 const KEYS: [(&str, u16); 9] = [
     ("b", 1),
@@ -102,6 +103,7 @@ struct Options {
     state_in: Option<PathBuf>,
     state_out: Option<PathBuf>,
     probe: bool,
+    video: bool,
     peeks: Vec<Range>,
     lists: Vec<Range>,
     watches: Vec<(SourceId, AddressSpace, u64)>,
@@ -125,6 +127,7 @@ impl Options {
                 "--pal" => out.pal = true,
                 "--exact" => out.exact = true,
                 "--probe" => out.probe = true,
+                "--video" => out.video = true,
                 _ => {
                     let value = args.next().ok_or(USAGE)?;
                     let number = || value.to_str()?.parse::<u64>().ok().filter(|&n| n > 0);
@@ -347,6 +350,11 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
                 .map_err(|error| format!("CD history: {error:?}"))?;
         }
     }
+    if options.video {
+        session
+            .set_jag_video(true)
+            .map_err(|error| format!("video record: {error:?}"))?;
+    }
     for &(source, space, address) in &options.watches {
         session
             .set_rule(Rule {
@@ -463,7 +471,11 @@ fn play(options: &Options, session: &mut JagSession) -> Result<(), String> {
                 digests.line()
             );
             sound.peak = 0;
-            if options.probe || !options.peeks.is_empty() || !options.lists.is_empty() {
+            if options.probe
+                || options.video
+                || !options.peeks.is_empty()
+                || !options.lists.is_empty()
+            {
                 describe(session, options);
             }
         }
@@ -613,6 +625,23 @@ fn describe(session: &JagSession, options: &Options) {
             for row in session.listing(cpu.source, at.pc, 6).unwrap_or_default() {
                 println!("    {:06x} {}", row.pc, row.text);
             }
+        }
+    }
+    if options.video
+        && let Ok(view) = session.jag_video_view(JagVideoRequest::default())
+    {
+        println!("  video {:x?}", view.registers);
+        for line in &view.lines {
+            println!(
+                "  line vc={} olp={:x} {:x?}",
+                line.vc, line.olp, line.objects
+            );
+        }
+        for blit in &view.blits.blits {
+            println!(
+                "  blit vc={} reads={} writes={} {:x?}",
+                blit.vc, blit.reads, blit.writes, blit.registers
+            );
         }
     }
     if let Some(cd) = session.jag_cd_view() {

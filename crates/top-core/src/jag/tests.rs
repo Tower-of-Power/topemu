@@ -1505,6 +1505,10 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
         addr: 0x1a00,
         ..request(OP, 0)
     });
+    bus.post(Request {
+        addr: 0x1c00,
+        ..request(CPU, 0)
+    });
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     let mut exec =
         Execution::new_reference(&mut trace, Time::jag(64), Jag::table(TableKind::Exact));
@@ -1514,7 +1518,8 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
         bus.effect(at, &mut board, &mut exec);
         board.blitter.finish_bus(&mut bus, &mut signals);
         board.blitter.post(at, &mut bus);
-        if let Some(owner) = bus.winner(at, board.blitter.bushi(), [false; 2], None) {
+        let hold = board.blitter.held_rank();
+        if let Some(owner) = bus.winner(at, board.blitter.bushi(), [false; 2], hold) {
             bus.grant(at, owner, &board);
         }
     }
@@ -1541,6 +1546,7 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
             (BLITTER, 0x1800, 13, 13, 24), // Implicit background read.
             (OP, 0x1a00, 0, 24, 29),       // Arbitration can proceed on turnaround.
             (BLITTER, 0x1800, 25, 29, 40), // New row after OP, four beats.
+            (CPU, 0x1c00, 0, 40, 47),      // Waits for the whole blit.
         ]
     );
     assert_eq!(
@@ -2575,6 +2581,29 @@ mod cd {
     }
 
     #[test]
+    fn cd_undumped_session_pause_is_silent_and_seekable() {
+        for mode in [1, 9] {
+            let mut sys = with_disc(disc(true));
+            let start = seek_msf(&mut sys, mode, 2);
+            let half = sys.jag_timebase().external_half_period(false);
+            let edges = sys.jag_timebase().sector_period(false) / half;
+            // One pause frame, then the first pair of the second session.
+            let mut first = [0; 2];
+            for edge in 0..edges + 64 {
+                let pins = sample(&mut sys, start + edge * half).jerry_serial.unwrap();
+                if edge < edges {
+                    assert!(!pins.data);
+                } else if pins.clock && edge > edges + 1 {
+                    let half = usize::from(edge > edges + 33);
+                    first[half] = first[half] << 1 | u32::from(pins.data);
+                }
+            }
+            assert_eq!(first, [0x1122, 0x3344 >> 1]);
+            assert_eq!(access(&mut sys, 0, None) & (1 << 14), 0);
+        }
+    }
+
+    #[test]
     fn cd_unavailable_next_sector_finishes_last_good_serial_word() {
         let (media, _) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Stored, false);
         let mut sys = with_disc(media);
@@ -2596,7 +2625,7 @@ mod cd {
         }
         assert_ne!(access(&mut sys, 0, None) & (1 << 14), 0);
         assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
-        assert_eq!(jerry.read(0xa14a, start, system), Some(0x5249));
+        assert_eq!(jerry.read(0xa14e, start, system), Some(0x5249));
         assert!(
             sample(&mut sys, start + (boundary + 2) * half)
                 .jerry_serial

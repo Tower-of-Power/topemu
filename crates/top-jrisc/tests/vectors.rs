@@ -16,6 +16,7 @@ struct FixtureBus {
     program: Option<u32>,
     posted: Vec<(u64, Request)>,
     completed: Vec<(u64, Request)>,
+    device: Vec<(u64, Request)>,
 }
 
 impl Bus for FixtureBus {
@@ -33,6 +34,11 @@ impl Bus for FixtureBus {
             (Kind::Read, _) => 0x1234_5678,
             (Kind::Write, _) => 0,
         })
+    }
+
+    fn local(&mut self, now: u64, request: Request) -> u64 {
+        self.device.push((now, request));
+        0x805
     }
 }
 
@@ -352,6 +358,32 @@ fn a_local_load_waits_for_an_older_external_load_into_its_register() {
         run(&mut cpu, &mut bus, 20);
         assert_eq!(cpu.registers(0)[2], 0xcafe);
         assert_eq!(cpu.registers(0)[4], 5);
+    }
+}
+
+#[test]
+fn own_device_registers_use_the_local_bus_and_keep_program_order() {
+    for (variant, address) in [(Variant::Gpu, 0xf0_2238), (Variant::Dsp, 0xf1_a14c)] {
+        // LOAD (R1),R2, MOVEI #$4018,R2, STORE R2,(R1)
+        let words = [ins(41, 1, 2), ins(38, 0, 2), 0x4018, 0, ins(47, 1, 2), NOP];
+        let mut cpu = program(variant, &words);
+        cpu.set_register(0, 1, address);
+        let mut bus = FixtureBus {
+            ready: u64::MAX,
+            ..FixtureBus::default()
+        };
+        run(&mut cpu, &mut bus, 20);
+        assert!(bus.posted.is_empty(), "the gateway stayed idle");
+        let seen: Vec<_> = bus
+            .device
+            .iter()
+            .map(|(_, r)| (r.kind, r.address, r.data))
+            .collect();
+        assert_eq!(
+            seen,
+            [(Kind::Read, address, 0), (Kind::Write, address, 0x4018)]
+        );
+        assert_eq!(cpu.registers(0)[2], 0x4018);
     }
 }
 

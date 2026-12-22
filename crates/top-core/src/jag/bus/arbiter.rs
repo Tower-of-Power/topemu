@@ -902,12 +902,38 @@ impl<D: Capture> Bus for ReadyPort<'_, D> {
     }
 }
 
-pub(in crate::jag) struct RiscPort<'a> {
+pub(in crate::jag) struct RiscPort<'a, F> {
     pub bus: &'a mut Arbiter,
     pub at: u64,
+    /// One beat on the core's local device registers, at most 16 bits wide.
+    pub device: F,
 }
 
-impl top_jrisc::Bus for RiscPort<'_> {
+impl<F: FnMut(Beat, bool) -> Option<u64>> top_jrisc::Bus for RiscPort<'_, F> {
+    fn local(&mut self, _: u64, r: top_jrisc::Request) -> u64 {
+        let width = r.width as u8;
+        let bytes = r.data.to_be_bytes();
+        let first = usize::from(8 - width);
+        let len = width.min(2);
+        (0..width)
+            .step_by(usize::from(len))
+            .fold(0, |value, offset| {
+                let mut data = [0; 8];
+                let from = first + usize::from(offset);
+                data[..usize::from(len)].copy_from_slice(&bytes[from..from + usize::from(len)]);
+                let beat = Beat {
+                    target: Target::Asic,
+                    addr: r.address + u32::from(offset),
+                    len,
+                    data,
+                    byte_enable: u8::MAX,
+                    ..Beat::default()
+                };
+                let word = (self.device)(beat, r.kind == top_jrisc::Kind::Write).unwrap_or(0);
+                value << (8 * len) | word
+            })
+    }
+
     fn access(&mut self, _: u64, r: top_jrisc::Request) -> Option<u64> {
         let owner = match r.master {
             top_jrisc::Variant::Gpu => GPU,
