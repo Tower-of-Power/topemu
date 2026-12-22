@@ -11,7 +11,7 @@ impact_note: window jumping/cropping on every title
 - Status — Decided by [ADR-0020](../adr/0020-atari-2600-family.md) on 2026-12-17
 - System — `a2600`
 - Impact — medium
-- Source keys and contract — Atari 2600 I/O specification (`crates/top-core/src/a2600/io.rs`), M-A26 epic #317
+- Source keys and contract — Atari 2600 I/O specification (`crates/top-a2600/src/io.rs`), M-A26 epic #317
 
 ## Question
 
@@ -23,7 +23,7 @@ A window that tracks every change can jump from frame to frame. A fixed window c
 
 ## What the references say
 
-The [I/O header](../../crates/top-core/src/a2600/io.rs) §14 cites each implementation. Stella cuts on a qualified fall, uses a conditional 51-count timeout and locks a fixed window after startup. Gopher2600 cuts at the following wrap, falls back at 350 lines and adapts the crop with a three-frame pending counter. MAME uses fixed geometry. Each algorithm is single-source. The shared requirements are stable framing, tolerance of absent VBLANK and ignoring unsynchronised fields for detection. Plan D5 gives calibrated catalogue data priority.
+The [I/O header](../../crates/top-a2600/src/io.rs) §14 cites each implementation. Stella cuts on a qualified fall, uses a conditional 51-count timeout and locks a fixed window after startup. Gopher2600 cuts at the following wrap, falls back at 350 lines and adapts the crop with a three-frame pending counter. MAME uses fixed geometry. Each algorithm is single-source. The shared requirements are stable framing, tolerance of absent VBLANK and ignoring unsynchronised fields for detection. Plan D5 gives calibrated catalogue data priority.
 
 ## Verification
 
