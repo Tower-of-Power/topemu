@@ -1606,7 +1606,7 @@ pub enum Input {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
-pub(super) enum InputKind {
+pub(crate) enum InputKind {
     Switch = 0,
     Switches = 1,
     Joypad = 2,
@@ -1622,7 +1622,7 @@ pub(super) enum InputKind {
 }
 
 #[derive(Clone, Copy, Pod)]
-pub(super) struct A2600InputChange {
+pub(crate) struct A2600InputChange {
     #[id(1)]
     pub at: Option<u64>,
     #[id(2)]
@@ -1955,7 +1955,7 @@ impl Capacitor {
 /// resolves it from both jacks, because the matrix, the column counter and
 /// the modifier keys live in different jacks' chunks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Mate {
+pub(crate) struct Mate {
     /// 0 for the left jack, 1 for the right jack.
     side: u8,
     /// Pins 1 to 4 in bits 0 to 3, 0 while a pressed key pulls the line low.
@@ -1978,7 +1978,7 @@ impl Mate {
 }
 
 /// The keyboard's presentation on both jacks at the current column.
-pub(super) fn mates(jacks: &[Jack; 2]) -> [Mate; 2] {
+pub(crate) fn mates(jacks: &[Jack; 2]) -> [Mate; 2] {
     let mut mates = [Mate::open(0), Mate::open(1)];
     if jacks[0].device != Controller::CompuMate || jacks[1].device != Controller::CompuMate {
         return mates;
@@ -2022,7 +2022,7 @@ const MINDLINK_PIN3_LOW: u8 = 0x20;
 const MINDLINK_PIN4_LOW: u8 = 0x40;
 
 #[derive(Clone, Copy, Pod)]
-pub(super) struct Jack {
+pub(crate) struct Jack {
     /// The latest host sample. A pointer keeps only its fire level here, a
     /// `MindLink` its sensor word, and the `CompuMate` keyboard its key matrix
     /// (one nibble per column, rows in bits 0 to 3) in the left jack and its
@@ -2039,7 +2039,7 @@ pub(super) struct Jack {
     capacitors: [Capacitor; 2],
     /// The device plugged in now. Power-on takes it from the configuration.
     #[id(4)]
-    pub(super) device: Controller,
+    pub(crate) device: Controller,
 }
 
 impl Jack {

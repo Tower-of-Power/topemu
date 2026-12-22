@@ -157,6 +157,7 @@ impl JagSession {
             return Err(StateError::Invalid);
         }
 
+        self.debug.restored(self.cut());
         self.events = pending;
         self.field = None;
         self.video.invalidate_prefix();

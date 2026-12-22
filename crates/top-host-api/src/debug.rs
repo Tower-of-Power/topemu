@@ -115,6 +115,11 @@ pub enum RuleSelector {
         status: Option<u32>,
         action: RuleAction,
     },
+    /// A native bus rule with an optional expression and hit policy.
+    ConditionalAccess {
+        access: AccessFilter,
+        options: RuleOptions,
+    },
     Field {
         index: u64,
     },
@@ -133,6 +138,19 @@ pub struct RuleOptions {
     /// Act on every Nth true match. None acts on every match.
     pub every: Option<core::num::NonZeroU32>,
     pub once: bool,
+}
+
+/// Native access filter. Zero lanes matches any beat. A nonzero mask
+/// matches a beat driving any of the selected byte lanes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccessFilter {
+    pub space: AccessSpace,
+    pub addresses: RangeInclusive<u64>,
+    pub kind: AccessKind,
+    pub lanes: u8,
+    pub phase: AccessPhase,
+    pub value: Option<u64>,
+    pub status: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -159,15 +177,19 @@ pub enum StepUnit {
     Instruction {
         master: SourceId,
     },
-    /// Stand-alone MD. A taken call runs to its return PC and original stack.
+    /// Jaguar RISC. Retire a branch and the instruction in its sequential slot.
+    BranchAndDelaySlot {
+        master: SourceId,
+    },
+    /// A taken call runs to its return PC and original stack.
     Over {
         master: SourceId,
     },
-    /// Stand-alone MD. Stop on a return above the current stack level.
+    /// Stop at the current call level’s return.
     Out {
         master: SourceId,
     },
-    /// Stand-alone MD. A private one-shot instruction breakpoint.
+    /// A private one-shot instruction breakpoint.
     RunTo {
         master: SourceId,
         pc: u32,
@@ -1489,6 +1511,11 @@ pub trait Probe {
         None
     }
 
+    /// Whether this CPU supports `Over`, `Out` and `RunTo`.
+    fn supports_navigation(&self, master: SourceId) -> bool {
+        self.call_history(master).is_some()
+    }
+
     /// The beam at the current cut, on a machine that has a raster to run to.
     fn beam(&self) -> Option<BeamPosition> {
         None
@@ -1717,6 +1744,16 @@ pub trait Probe {
     /// The distinct I/O address space of a CPU with port instructions.
     fn io_space(&self, _master: SourceId) -> Option<AddressSpace> {
         None
+    }
+
+    /// Highest port address accepted by the CPU's I/O rules.
+    fn io_address_mask(&self, _master: SourceId) -> u64 {
+        0xff
+    }
+
+    /// Whether the probe accepts native access expressions and hit policies.
+    fn supports_conditional_access(&self, _master: SourceId) -> bool {
+        false
     }
 
     /// MD watchpoint editor support: the logical RAM range and lane mask.
@@ -2427,6 +2464,11 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes.
     fn set_ngp_iterations(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+
+    /// Whether this CPU can step a branch together with its delay slot.
+    fn steps_branch_delay_slot(&self, _master: SourceId) -> bool {
+        false
     }
 
     /// Whether Step field is a real command on this probe. The Pocket steps by instruction.

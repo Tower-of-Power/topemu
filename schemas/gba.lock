@@ -20,3 +20,8 @@
 47424142 5 4bd16d174710ed70
 47424149 1 faab6726152a5263
 47424c4b 1 746eb2346351e111
+# Video Pak mapper, present only on its boards (C-VIDEOPAK, #532).
+47424158 1 9116bfab9a1cf8ef
+# Cartridge input records and timestamped raw cheats (#503).
+47424142 6 75dec36896ad1687
+47424152 1 2f5dc8043b67c297

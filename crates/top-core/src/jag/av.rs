@@ -20,6 +20,27 @@ pub(super) struct AvCapture {
 }
 
 impl AvCapture {
+    pub fn enable(&mut self, video: bool) {
+        self.video.enabled = video;
+        self.audio.enabled = true;
+    }
+
+    pub fn publish(&mut self, video: &mut impl FrameSink, audio: &mut impl AudioSink) {
+        self.video.enabled = false;
+        self.audio.enabled = false;
+        for (span, codes) in self.video.spans.drain(..) {
+            video.span(span, &self.video.codes[codes]);
+        }
+        for (first, frames) in self.audio.runs.drain(..) {
+            audio.push(PcmBatch {
+                first,
+                rate: top_audio::RATE,
+                frames: &self.audio.frames[frames],
+            });
+        }
+        self.begin_pass();
+    }
+
     pub fn begin_pass(&mut self) {
         self.video.spans.clear();
         self.video.codes.clear();
@@ -97,13 +118,9 @@ impl System<Jag> {
     where
         X::Obs: Rewind,
     {
-        let av = &mut self.machine.sys.av;
-        av.video.enabled = video.wants_pixels();
-        av.audio.enabled = true;
+        self.machine.sys.av.enable(video.wants_pixels());
         let outcome = self.run_until(exec, target, recovery);
         let av = &mut self.machine.sys.av;
-        av.video.enabled = false;
-        av.audio.enabled = false;
         if matches!(
             outcome,
             RunOutcome::Reached(_)
@@ -112,18 +129,12 @@ impl System<Jag> {
                 | RunOutcome::MediaFault { .. }
                 | RunOutcome::UnknownHardware { .. }
         ) {
-            for (span, codes) in av.video.spans.drain(..) {
-                video.span(span, &av.video.codes[codes]);
-            }
-            for (first, frames) in av.audio.runs.drain(..) {
-                audio.push(PcmBatch {
-                    first,
-                    rate: top_audio::RATE,
-                    frames: &av.audio.frames[frames],
-                });
-            }
+            av.publish(video, audio);
+        } else {
+            av.video.enabled = false;
+            av.audio.enabled = false;
+            av.begin_pass();
         }
-        av.begin_pass();
         outcome
     }
 }
