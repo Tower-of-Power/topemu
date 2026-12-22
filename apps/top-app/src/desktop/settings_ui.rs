@@ -553,6 +553,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         if launch::ngcd::game_key(&key)
             || launch::tdo::game_key(&key)
+            || launch::pcfx::game_key(&key)
             || launch::mld::is_game_key(&key)
             || self
                 .game
@@ -1020,6 +1021,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
+        if let Some(port) = launch::pcfx::PORTS
+            .iter()
+            .position(|&key| key == changed_key)
+        {
+            for game in self.game.iter_mut().chain(
+                self.compare
+                    .iter_mut()
+                    .map(super::compare::Compare::running_mut),
+            ) {
+                if launch::pcfx::game_key(&game.key)
+                    && scope.as_ref().is_none_or(|key| key == &game.key)
+                {
+                    let [one, two] = launch::pcfx::ports(&self.config.settings, &game.key);
+                    let (port, device) = if port == 0 { (0, one) } else { (1, two) };
+                    game.core.send(Command::SetPortDevice { port, device })?;
+                    game.refresh = true;
+                }
+            }
+            return Ok(());
+        }
         if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
             && let Some(game) = &mut self.game
             && self
@@ -1128,12 +1149,16 @@ pub(super) fn running_system(game: &Running) -> System {
         System::MegaDrive
     } else if launch::tdo::game_key(&game.key) {
         System::Tdo
+    } else if launch::pcfx::game_key(&game.key) {
+        System::PcFx
     } else if game.ngcd {
         System::NeoGeoCd
     } else if game.cd.as_ref().is_some_and(|cd| cd.x32cd) {
         System::X32Cd
     } else if launch::mld::is_game_key(&game.key) {
         System::MegaLd
+    } else if launch::pcecd::game_key(&game.key) {
+        System::PcEngineCd
     } else if game.family == Family::Fds {
         System::Fds
     } else if game.cd.is_some() {

@@ -604,6 +604,39 @@ option-pce-model-us = TurboGrafx-16 (EE. UU.)
 # Context: PC Engine console choice. Room: ~28 characters.
 option-pce-model-sgx = SuperGrafx
 
+# Context: PC Engine General tab, which CD drive hardware the console has. Room: ~24 characters.
+option-pce-cd-unit = Lector de CD
+    .help = El hardware de la unidad de CD de la consola. Al cambiarlo, el juego vuelve a empezar.
+# Context: PC Engine CD drive choice. Room: ~28 characters.
+option-pce-cd-unit-auto = Automático
+# Context: PC Engine CD drive choice; hardware names. Room: ~28 characters.
+option-pce-cd-unit-interface = CD-ROM² / TurboGrafx-CD
+# Context: PC Engine CD drive choice; hardware name. Room: ~28 characters.
+option-pce-cd-unit-super = Super CD-ROM²
+# Context: PC Engine CD drive choice; console names. Room: ~28 characters.
+option-pce-cd-unit-duo = Duo / TurboDuo
+# Context: PC Engine CD drive choice; a handheld console and its adapter. Room: ~28 characters.
+option-pce-cd-unit-lt = PC Engine LT con PI-AD18
+# Context: PC Engine General tab, which card boots the CD. Room: ~24 characters.
+option-pce-system-card = System Card de CD
+    .help = La tarjeta que arranca el disco. Añade su archivo en BIOS. Al cambiarla, el juego vuelve a empezar.
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-auto = Automática
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v1 = System Card 1.0
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v2 = System Card 2.x
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v3 = System Card 3.0
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-pro = Arcade Card Pro
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-duo = Arcade Card Duo
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-blue = Games Express azul
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-green = Games Express verde
+
 # Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
 option-pce-encoding = Orden del archivo
     .help = Cómo se copió el archivo del juego desde la tarjeta. Cámbialo si el juego solo muestra una pantalla negra o basura.
@@ -646,3 +679,29 @@ option-pce-lcd = Pantalla LCD de GT
 option-pce-lcd-off = Desactivada
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = Activada
+
+## PC-FX settings and Controls tab.
+
+# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
+option-pcfx-fxbmp = Tarjeta de memoria FX-BMP
+    .help = Instala la tarjeta de respaldo de 128 KiB.
+
+# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-pcfx-port1 = Puerto de mando 1
+    .help = Elige qué está conectado a este puerto.
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-none = Desconectado
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-pad = Mando PC-FX
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-mouse = Ratón de PC-FX
+
+# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-pcfx-port2 = Puerto de mando 2
+    .help = Elige qué está conectado a este puerto.
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-none = Desconectado
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-pad = Mando PC-FX
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-mouse = Ratón de PC-FX

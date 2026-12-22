@@ -206,3 +206,44 @@ error-libretro-load-game = libretro コアはこのファイルを読み込め�
 error-libretro-no-core = .{ $extension } ファイルに対応する libretro コアがありません。設定 → Libretro コアから追加してください。
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = この libretro コアは { -product-name } と互換性がありません。{ $detail }
+
+## PC Engine CD.
+
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-japan-only = このCD構成は日本版PCエンジン専用です。本体を「PC Engine」か「自動」にしてください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-super-japan-only = Super CD-ROM²は日本版PCエンジン専用です。TurboGrafx-16ではCDドライブを「Duo」か「TurboGrafx-CD」にしてください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-lt-japan-only = PC Engine LTは日本版の本体です。本体を「PC Engine」か「自動」にしてください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-duo-supergrafx = SuperGrafxのハードウェアを持つDuoはありません。別のCDドライブか本体を選んでください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-duo-needs-super-cd = Arcade Card DuoにはSuper CD-ROM²かDuoが必要です。CDドライブを変更するか、Arcade Card Proを使ってください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-turbografx = Games ExpressのカードはTurboGrafx-CDでは動きません。Super CD-ROM²かDuoを使ってください。
+# Context: Launch-failure reason: the needed PC Engine CD boot card has no file; $card names it. Room: a paragraph.
+pce-cd-card-missing = BIOSファイルに { $card } がありません。設定 → BIOS で追加してください。
+# Context: Launch-failure reason: the chosen boot card file cannot be used; $card names the card, $reason says what is wrong. Room: a paragraph.
+pce-cd-card-invalid = { $card } に指定したファイルは使えません。{ $reason }
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-slot-occupied = Arcade Cardが使うカードスロットは、すでに使われています。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-start-failed = この構成ではPCエンジンのCDを起動できませんでした。
+# Context: Launch-failure reason: a Games Express card was chosen for a disc of another publisher. Room: a paragraph.
+pce-cd-gex-other-disc = このディスクはGames Expressのディスクではありません。CDのシステムカードを「自動」にしてください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-conflicting-disc = このディスクにはGames Expressと公式の両方の起動データがあるため、Games Expressのカードは選べません。
+# Context: Note in the hardware summary of a started PC Engine CD when the Tennokoe 2 setting is ignored. Room: one line.
+pce-cd-tennokoe-unplugged = CDユニットが端子を使うため、天の声2は外されています。
+# Context: Short notice after a PC Engine save memory was written to a file.
+pce-save-exported = セーブメモリを書き出しました
+# Context: Short notice after a PC Engine save memory was replaced by a file.
+pce-save-imported = セーブメモリを読み込みました
+# Context: Error when a PC Engine save memory cannot take an imported file. Room: a paragraph.
+pce-save-import-refused = セーブメモリは置き換えられませんでした。ステートをロードした後や、別のプログラムがセーブファイルを変更した場合は、先にゲームを起動し直してください。
+# Context: Error when a save memory import is refused because Hardcore or integrity mode is on.
+pce-save-import-integrity = ハードコアモードではセーブメモリを読み込めません。
+# Context: Error when a save memory is exported over the file the running game writes.
+pce-save-export-live = そのファイルは実行中のゲームの保存先です。別の名前かフォルダーを選んでください。
+# Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
+pce-save-wrong-size = ファイルは { $actual } バイトですが、このセーブメモリは { $expected } バイトです。

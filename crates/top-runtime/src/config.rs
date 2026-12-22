@@ -218,6 +218,9 @@ pub struct Config {
     pub nes_bindings: Vec<Binding>,
     #[serde(default = "default_pce_bindings")]
     pub pce_bindings: Vec<Binding>,
+    /// The PC-FX pad's own rows, over its two ports.
+    #[serde(default = "default_snes_bindings")]
+    pub pcfx_bindings: Vec<Binding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sc_key_bindings: Vec<ScKeyBinding>,
     #[serde(default)]
@@ -260,6 +263,8 @@ pub struct Config {
     pub game_nes_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_pce_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_pcfx_bindings: BTreeMap<String, Vec<RowOverride>>,
     /// Hotkeys that differ from the shell's defaults, or that must be
     /// stored for a reload to give the session's table: action id to a
     /// shortcut such as "Space" or "Ctrl+F5", or "" for none (Q96).
@@ -304,6 +309,7 @@ impl Default for Config {
             libretro_bindings: default_libretro_bindings(),
             nes_bindings: default_nes_bindings(),
             pce_bindings: default_pce_bindings(),
+            pcfx_bindings: default_snes_bindings(),
             gg_bindings: default_gg_bindings(),
             sc_key_bindings: Vec::new(),
             content_paths: Vec::new(),
@@ -323,6 +329,7 @@ impl Default for Config {
             game_libretro_bindings: BTreeMap::new(),
             game_nes_bindings: BTreeMap::new(),
             game_pce_bindings: BTreeMap::new(),
+            game_pcfx_bindings: BTreeMap::new(),
             game_gg_bindings: BTreeMap::new(),
             hotkeys: BTreeMap::new(),
             library_view: toml::Table::new(),
@@ -350,6 +357,7 @@ impl Config {
             Layout::Libretro => &self.libretro_bindings,
             Layout::Nes => &self.nes_bindings,
             Layout::PcEngine => &self.pce_bindings,
+            Layout::PcFx => &self.pcfx_bindings,
         }
     }
 
@@ -368,6 +376,7 @@ impl Config {
             Layout::Libretro => &mut self.libretro_bindings,
             Layout::Nes => &mut self.nes_bindings,
             Layout::PcEngine => &mut self.pce_bindings,
+            Layout::PcFx => &mut self.pcfx_bindings,
         }
     }
 
@@ -387,6 +396,7 @@ impl Config {
             Layout::Libretro => &self.game_libretro_bindings,
             Layout::Nes => &self.game_nes_bindings,
             Layout::PcEngine => &self.game_pce_bindings,
+            Layout::PcFx => &self.game_pcfx_bindings,
         }
     }
 
@@ -405,6 +415,7 @@ impl Config {
             Layout::Libretro => &mut self.game_libretro_bindings,
             Layout::Nes => &mut self.game_nes_bindings,
             Layout::PcEngine => &mut self.game_pce_bindings,
+            Layout::PcFx => &mut self.game_pcfx_bindings,
         }
     }
 
@@ -799,6 +810,7 @@ impl ConfigFile {
             Layout::Libretro,
             Layout::Nes,
             Layout::PcEngine,
+            Layout::PcFx,
         ] {
             let (key, _) = layout.config_keys();
             if !self.document.contains_key(key)

@@ -39,6 +39,7 @@ mod lynx_link;
 mod mdplus;
 mod music;
 mod nav_sounds;
+mod pce_saves;
 mod performance;
 mod playback;
 mod presentation;
@@ -668,6 +669,9 @@ struct Running {
     slots: [Option<slots::Slot>; SLOT_COUNT],
     pending_ra_save: HashMap<SlotNumber, Receiver<Option<Vec<u8>>>>,
     pending: HashMap<u64, Pending>,
+    /// The saves folder of a PC Engine game and the file of each memory its
+    /// machine holds, in [`top_ui::shell::PceSave::ALL`] order.
+    pce_saves: Option<(PathBuf, [Option<String>; 3])>,
     /// The tag of the newest Pause, Resume or step still on its way to the
     /// core, and whether the game is paused once the core takes it. The
     /// published status only moves when the core admits the command, so a
@@ -703,6 +707,10 @@ impl Running {
         crate::launch::tdo::game_key(&self.key)
     }
 
+    fn is_pcfx(&self) -> bool {
+        crate::launch::pcfx::game_key(&self.key)
+    }
+
     /// Whether the game is paused once every Pause or Resume sent so far has
     /// reached the core: the pending intent, else the published status.
     fn paused(&self) -> bool {
@@ -723,6 +731,8 @@ impl Running {
             top_runtime::input::Layout::Libretro
         } else if self.is_tdo() {
             top_runtime::input::Layout::Snes
+        } else if self.is_pcfx() {
+            top_runtime::input::Layout::PcFx
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
@@ -755,6 +765,8 @@ enum Pending {
     EnableIntegrity,
     ExportBram(PathBuf),
     ExportTdoNvram(PathBuf),
+    ExportPceSave(PathBuf),
+    ImportPceSave,
     Events,
     Palette(bool),
     Cheats,
@@ -906,6 +918,7 @@ struct Desktop<I = SdlInput> {
     screenshot_file: Option<PathBuf>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
+    pce_save_choices: (Sender<pce_saves::Choice>, Receiver<pce_saves::Choice>),
     integer_scaling: bool,
     /// The interface's view (UX-A1). Stored with the presentation
     /// preferences; never read by emulation.
@@ -1124,6 +1137,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             screenshot_file: None,
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),
+            pce_save_choices: mpsc::channel(),
             integer_scaling: false,
             audience,
             motion,
@@ -1277,10 +1291,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();
         changed |= self.poll_compare_picker();
-        while let Ok((id, export, choice)) = self.bram_choices.1.try_recv() {
-            if let Err(error) = choice
-                .and_then(|path| path.map_or(Ok(()), |path| self.bram_choice(id, export, path)))
-            {
+        while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
+            if let Err(error) = choice.and_then(|path| {
+                path.map_or(Ok(()), |path| {
+                    if card {
+                        self.pcfx_card_choice(id, path)
+                    } else {
+                        self.bram_choice(id, export, path)
+                    }
+                })
+            }) {
+                self.report(error);
+            }
+            changed = true;
+        }
+        while let Ok((id, save, export, choice)) = self.pce_save_choices.1.try_recv() {
+            if let Err(error) = choice.and_then(|path| {
+                path.map_or(Ok(()), |path| self.pce_save_choice(id, save, export, path))
+            }) {
                 self.report(error);
             }
             changed = true;
@@ -1446,7 +1474,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && self.game.as_ref().is_some_and(|game| game.hosted.is_none())
         {
             lines.push(cd.reading.detail.clone());
-            if cd.reading.kind != top_ui::shell::DiscKind::Fds {
+            // Rewind works on PC-FX, so the line would be false there.
+            if !matches!(
+                cd.reading.kind,
+                top_ui::shell::DiscKind::Fds | top_ui::shell::DiscKind::PcFx { .. }
+            ) {
                 lines.push(disc::UNAVAILABLE.into());
             }
         }
@@ -1710,9 +1742,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::RefreshLibrary => self.refresh_library(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
+            ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
+            ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
+            ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
             ShellCommand::OpenTdo => self.request_tdo(),
+            ShellCommand::OpenPcfx => self.request_pcfx(),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();

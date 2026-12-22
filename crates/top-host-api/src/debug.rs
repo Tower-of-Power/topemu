@@ -37,6 +37,8 @@ mod pce_audio_cd;
 mod pce_faults;
 mod pce_timing;
 mod pcfx;
+mod pcfx_audio_cd;
+mod pcfx_aurora;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -75,6 +77,8 @@ pub use pce_audio_cd::*;
 pub use pce_faults::*;
 pub use pce_timing::*;
 pub use pcfx::*;
+pub use pcfx_audio_cd::*;
+pub use pcfx_aurora::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -1707,6 +1711,44 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether passive `SoundBox` and KING views are available.
+    fn pcfx_audio_cd_supported(&self) -> bool {
+        false
+    }
+
+    /// Inspect the `SoundBox` at the current cut.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn pcfx_audio_view(&self) -> Result<PcfxAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Inspect the KING CD interface and target at the current cut.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn pcfx_cd_view(&self) -> Result<PcfxCdView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Set which PSG voices are muted in PC-FX host playback.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn set_pcfx_psg_mute(&mut self, _muted: [bool; 6]) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable PC-FX audio/CD counters while a monitor panel is visible.
+    /// Disabling the monitor also clears its PSG mutes.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn set_pcfx_audio_cd_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// PC Engine PSG hardware is available.
     fn pce_audio_supported(&self) -> bool {
         false
@@ -2060,6 +2102,19 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether a PC-FXGA graphics accelerator can be inspected.
+    fn pcfx_aurora_supported(&self) -> bool {
+        false
+    }
+
+    /// Capture one PC-FXGA graphics accelerator page at the current cut.
+    ///
+    /// # Errors
+    /// Returns an admission error if the requested page is unavailable.
+    fn pcfx_aurora_view(&self, _: PcfxAuroraRequest) -> Result<PcfxAuroraView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// The armed state, if the PC-FX event collector is available.
     fn pcfx_events_tracking(&self) -> Option<bool> {
         None
@@ -2131,6 +2186,20 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if tracking is unsupported or admission is refused.
     fn set_last_writer_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Address of the active PC Engine guest print rule.
+    fn pce_print_address(&self) -> Option<PceCodeAddress> {
+        None
+    }
+    /// Observe writes at this logical or physical address as console bytes.
+    ///
+    /// # Errors
+    /// The target is invalid or the probe does not support this feature.
+    fn set_pce_print_address(
+        &mut self,
+        _address: Option<PceCodeAddress>,
+    ) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// An owned view of the retained `KDebug` console, if supported.
@@ -2502,6 +2571,29 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
     /// or `Unavailable` while capture is disabled.
     fn clear_snes_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether Atari 5200 guest detectors are supported and enabled.
+    fn a5200_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Unsupported on other families or refused by the current session.
+    fn set_a5200_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Unavailable while the detectors are off, or unsupported.
+    fn a5200_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns the same errors as [`Self::a5200_faults_view`].
+    fn clear_a5200_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 

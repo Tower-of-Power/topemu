@@ -559,9 +559,9 @@ fn refuse_pce_disc(disc: &top_content::ResidentDisc) -> io::Result<()> {
 
     let evidence = top_content::identify_disc(Some(disc)).map_err(io::Error::other)?;
     match evidence.identification {
-        DiscIdentification::Identified(DiscFamily::PceCd) => {
-            Err(io::Error::other("PC Engine CD is not supported yet."))
-        }
+        DiscIdentification::Identified(DiscFamily::PceCd) => Err(io::Error::other(
+            "This disc is a PC Engine CD. Open it separately to play it.",
+        )),
         DiscIdentification::Ambiguous { candidates } if candidates.contains(DiscFamily::PceCd) => {
             Err(io::Error::other(
                 "This disc has competing boot signatures including PC Engine CD. Open it separately to choose its system.",

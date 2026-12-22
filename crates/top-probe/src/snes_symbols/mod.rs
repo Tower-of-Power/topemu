@@ -105,7 +105,7 @@ mod calypsi;
 mod ld65;
 mod source;
 mod spc;
-mod wla;
+pub(crate) mod wla;
 
 use alloc::{
     collections::BTreeMap,
@@ -416,7 +416,7 @@ pub fn is_calypsi_elf(bytes: &[u8]) -> bool {
     calypsi::is_calypsi_elf(bytes)
 }
 
-pub(super) struct RawSymbol {
+pub(crate) struct RawSymbol {
     pub cpu: SnesCpu,
     pub name: String,
     pub address: u32,
@@ -428,7 +428,7 @@ pub(super) struct RawSymbol {
     pub origin: String,
 }
 
-pub(super) struct ParsedImport {
+pub(crate) struct ParsedImport {
     pub symbols: Vec<RawSymbol>,
     pub definitions: Vec<(String, u64)>,
     pub source_files: Vec<RawSourceFile>,
