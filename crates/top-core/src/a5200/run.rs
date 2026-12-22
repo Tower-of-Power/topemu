@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use top_6502::{AccessKind, Direction, Lines, Proposal, Timing};
-use top_antic::Beam;
+use top_antic::{Beam, PreCpu};
 use top_bus::{
     CycleKind, Observer, ProbeEvent,
     a5200::{Detail, Interrupt, Owner},
@@ -228,27 +228,7 @@ impl Machine {
         video: &mut LazyVideo,
     ) {
         self.complete_cpu(run, at, self.antic.beam());
-        let reset = self.board.reset_pending;
-        if reset {
-            if !X::OBSERVED {
-                self.settle_audio(output);
-            }
-            if X::OBSERVED {
-                self.observe(run, at, self.antic.beam(), Detail::Reset);
-            }
-            if !X::OBSERVED {
-                video.settle(self, output);
-            }
-            self.antic.warm_reset();
-            self.cpu.reset(true);
-            self.board.held_read = None;
-            self.board.reset_pending = false;
-            self.board.reset_held = true;
-            self.board.retime = self.board.retime.wrapping_add(1);
-        } else if self.board.reset_held {
-            self.cpu.reset(false);
-            self.board.reset_held = false;
-        }
+        let reset = self.step_reset(run, at, output, video);
         let beam = self.antic.beam();
         if X::OBSERVED {
             run.a5200_timing(self.debug_position(beam), false, at, reset);
@@ -290,28 +270,7 @@ impl Machine {
         } else {
             self.cpu.proposal()
         };
-        if X::OBSERVED {
-            let mut seen = None;
-            self.gtia_clock(
-                beam,
-                false,
-                pre.even_an,
-                pre.pm,
-                output,
-                Some(|signals: top_gtia::Signals| {
-                    seen = Some(signals.pack());
-                }),
-            );
-            if let Some(signals) = seen {
-                Self::observe_colour_clock(run, beam, 2 * beam.cycle, signals);
-            }
-        } else {
-            if let Some(pm) = pre.pm {
-                video.settle(self, output);
-                self.gtia_dma(beam, pm);
-            }
-            video.clock(self, output, beam, false, pre.even_an);
-        }
+        self.even_clock(run, beam, pre, output, video);
         if X::OBSERVED {
             self.clock_pokey();
         } else {
@@ -349,6 +308,93 @@ impl Machine {
         };
         if X::OBSERVED && opening.is_none() {
             self.observe_slot_owner(run, at, beam);
+        }
+    }
+
+    /// Applies a pending warm reset or releases RES one slot later. Returns
+    /// whether the reset starts in this slot.
+    fn step_reset<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        output: &mut Output<'_>,
+        video: &mut LazyVideo,
+    ) -> bool {
+        let reset = self.board.reset_pending;
+        if reset {
+            if !X::OBSERVED {
+                self.settle_audio(output);
+            }
+            if X::OBSERVED {
+                self.observe(run, at, self.antic.beam(), Detail::Reset);
+            }
+            if !X::OBSERVED {
+                video.settle(self, output);
+            }
+            self.antic.warm_reset();
+            self.cpu.reset(true);
+            self.board.held_read = None;
+            self.board.reset_pending = false;
+            self.board.reset_held = true;
+            self.board.retime = self.board.retime.wrapping_add(1);
+        } else if self.board.reset_held {
+            self.cpu.reset(false);
+            self.board.reset_held = false;
+        }
+        reset
+    }
+
+    fn even_clock<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        beam: Beam,
+        pre: PreCpu,
+        output: &mut Output<'_>,
+        video: &mut LazyVideo,
+    ) {
+        if X::OBSERVED {
+            let mut seen = None;
+            self.gtia_clock(
+                beam,
+                false,
+                pre.even_an,
+                pre.pm,
+                output,
+                Some(|signals: top_gtia::Signals| {
+                    seen = Some(signals.pack());
+                }),
+            );
+            if let Some(signals) = seen {
+                Self::observe_colour_clock(run, beam, 2 * beam.cycle, signals);
+            }
+        } else {
+            if let Some(pm) = pre.pm {
+                video.settle(self, output);
+                self.gtia_dma(beam, pm);
+            }
+            video.clock(self, output, beam, false, pre.even_an);
+        }
+    }
+
+    fn drive_held_read<X: Exec>(
+        &mut self,
+        address: u16,
+        output: &mut Output<'_>,
+        video: &mut LazyVideo,
+    ) {
+        // RDY leaves the address driven. Latch it once without asserting
+        // the selected device's read strobe, even across intervening DMA.
+        if self.board.held_read.is_none() {
+            if !X::OBSERVED && select(address) == Select::Gtia {
+                video.settle(self, output);
+            }
+            if !X::OBSERVED && select(address) == Select::Pokey {
+                self.settle_audio(output);
+            }
+            self.board.held_read = self.bus_peek(address);
+        }
+        if let Some(byte) = self.board.held_read {
+            self.board.shared_bus = byte;
         }
     }
 
@@ -503,20 +549,7 @@ impl Machine {
         } else if self.board.phase == SlotPhase::Rdy
             && let Some(request) = self.cpu.proposal()
         {
-            // RDY leaves the address driven. Latch it once without asserting
-            // the selected device's read strobe, even across intervening DMA.
-            if self.board.held_read.is_none() {
-                if !X::OBSERVED && select(request.pin_address) == Select::Gtia {
-                    video.settle(self, output);
-                }
-                if !X::OBSERVED && select(request.pin_address) == Select::Pokey {
-                    self.settle_audio(output);
-                }
-                self.board.held_read = self.bus_peek(request.pin_address);
-            }
-            if let Some(byte) = self.board.held_read {
-                self.board.shared_bus = byte;
-            }
+            self.drive_held_read::<X>(request.pin_address, output, video);
         }
         let lines = self.lines();
         if X::OBSERVED {

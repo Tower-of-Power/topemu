@@ -37,10 +37,9 @@ const DRAM_LEN: usize = 0x4000;
 /// on the console.
 const fn cold_dram(power: PowerOn, offset: usize) -> u8 {
     match power.profile {
-        FillProfile::Zeros => 0,
         FillProfile::Ones => 0xff,
         FillProfile::Seeded if offset & 4 == 0 => 0xff,
-        FillProfile::Seeded => 0,
+        FillProfile::Zeros | FillProfile::Seeded => 0,
     }
 }
 pub(super) const BIOS_LEN: usize = 0x0800;

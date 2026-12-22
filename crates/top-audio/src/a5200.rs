@@ -294,7 +294,7 @@ mod tests {
             bits ^= bits >> 17;
             bits ^= bits << 5;
             let [lo, hi, duration, control] = bits.to_le_bytes();
-            let pin = if control & 3 == 0 {
+            let pin = if control.trailing_zeros() >= 2 {
                 0
             } else {
                 i16::from_le_bytes([lo, hi])

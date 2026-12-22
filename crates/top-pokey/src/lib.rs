@@ -933,7 +933,9 @@ impl Pokey {
     pub fn advance_quiet(&mut self, halves: u16) {
         debug_assert!(halves <= self.quiet_half_clocks());
         let st = &mut self.state;
-        let clocks = ((halves + u16::from(st.half_clock & 1 != 0)) / 2).to_le_bytes()[0];
+        let clocks = halves
+            .midpoint(u16::from(st.half_clock & 1 != 0))
+            .to_le_bytes()[0];
         st.half_clock = st.half_clock.wrapping_add(u64::from(halves));
         if clocks != 0 {
             let init = in_init(st.skctl);
@@ -1247,7 +1249,7 @@ mod tests {
             for chip in [&mut batch, &mut single] {
                 chip.write(register, value);
                 chip.set_serial_inputs(pins & 1 != 0, pins & 2 != 0);
-                if register & 7 == 0 {
+                if register.trailing_zeros() >= 3 {
                     let rate = u32::from(value) << 19;
                     chip.set_pot_inputs([
                         PotInput::Charge(rate),
