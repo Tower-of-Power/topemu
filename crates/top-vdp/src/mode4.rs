@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native MD Mode 4 slot vocabulary and the provisional PBC slot phase.
+//! Native MD Mode 4 slot vocabulary and the slot phase of both bus profiles.
 //! The Mode 4 hardware sketch below is explicitly incomplete beyond
 //! Kabuto's runs. Crate-level behaviour notes, the claim index and
 //! references are in `crates/top-vdp/src/lib.rs`.
@@ -30,19 +30,36 @@
 //!
 //! **Native 68000 session.** R0.M4 and R1.M5 select the picture independently of the motherboard bus mode. Setting R1.M5 again selects Mode 5 with its retained registers. The MD word-port contract and register retention are described in Registers and Kabuto's [hardware notes, Mode 4](https://plutiedev.com/mirror/kabuto-hardware-notes) (`hw-measured` for retention, `single-source` for native mode selection and colour packing). The Genesis Mode 4 VRAM capture (`crates/top-core/src/md/pbc.rs`) supplies relative active-line slot positions (`hw-measured` on the captured configuration). Neither source establishes the native CPU strobe phase at a mid-line switch.
 //!
-//! HACK-0013 (`docs/hacks/HACK-0013-native-md-mode4-timing.md`) applies the PBC fetch rotation and 192-line progressive H32 picture to this native selection. It keeps native word transfers, status reads and interrupt delivery. Native output interprets the retained CRAM word in Mode 4 packing and selects the measured four-level DAC. The colour observed immediately after a native switch without a CRAM rewrite, fetch-latch contents at entry and exit, service of outstanding transfers, and the approximation of retained H40 with 256 pixels are `unknown` or incomplete. U-0002 records the measurement needed.
+//! HACK-0013 (`docs/hacks/HACK-0013-native-md-mode4-timing.md`) applies the captured fetch order, with slot 14 at d=295, and the 192-line progressive H32 picture to this native selection. It keeps native word transfers, status reads and interrupt delivery. Native output interprets the retained CRAM word in Mode 4 packing and selects the measured four-level DAC. The colour observed immediately after a native switch without a CRAM rewrite, fetch-latch contents at entry and exit, service of outstanding transfers, and the approximation of retained H40 with 256 pixels are `unknown` or incomplete. U-0002 records the measurement needed.
 //!
 
-/// Rotate the Genesis trace into source coordinates (ADR-0015, U-0002/U-0503).
+/// Source coordinates of the Mode 4 raster (ADR-0015, U-0002/U-0503).
 /// X=0 is d=16. With the MD H32 DAC origin at H=26, d=0 is H=10.
 pub(crate) const fn pbc_dot(h: u16) -> u16 {
     let linear = if h >= 0x1d2 { h - 170 } else { h };
     (linear + 332) % 342
 }
 
-/// Trace index of a two-dot slot beginning at this dot. Slot 14 starts at
-/// d=295 (falling /HSYNC in the provisional rotation).
+/// Trace index of a two-dot slot beginning at this dot on the PBC. Slot 14
+/// starts at d=293, 65 dots before X=0 (PBC slot schedule in `ports/pbc.rs`).
 pub(crate) const fn pbc_slot(dot: u16) -> Option<u16> {
+    if dot & 1 == 0 {
+        return None;
+    }
+    Some(((dot + 77) % 342) / 2)
+}
+
+/// Dot of slot 29, the first one decoded after V increments. The active or
+/// blank schedule of a line changes here, not at the raster row boundary.
+pub(crate) const PBC_SCHEDULE_DOT: u16 = 323;
+
+/// Refresh slots of a line without fetches: blanked, or display disabled.
+pub(crate) const fn pbc_blank_refresh(slot: u16) -> bool {
+    matches!(slot, 32 | 64 | 96 | 128 | 160)
+}
+
+/// Trace index under HACK-0013's native rotation, with slot 14 at d=295.
+pub(crate) const fn native_slot(dot: u16) -> Option<u16> {
     if dot & 1 == 0 {
         return None;
     }

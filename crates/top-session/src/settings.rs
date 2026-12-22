@@ -788,7 +788,7 @@ impl MdSettings {
             }
             if hack == HackId::XbandOffline
                 || (pbc && hack == HackId::NativeMode4Timing)
-                || (!pbc && hack == HackId::PbcMode4SlotPhase)
+                || hack == HackId::PbcMode4SlotPhase
             {
                 continue;
             }

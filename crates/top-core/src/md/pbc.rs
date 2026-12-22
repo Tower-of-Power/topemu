@@ -130,8 +130,10 @@ pub(super) const WARM_RESET_Z80_ONLY: bool = true;
 // Keep the content/reset-profile fingerprint stable for File migration.
 // Positional images still bind the current behaviour epoch and descriptor.
 pub(super) const PROFILE_EPOCH: u32 = if WARM_RESET_Z80_ONLY { 5 } else { 6 };
-pub(super) const PRIOR_EPOCH: u32 = if WARM_RESET_Z80_ONLY { 7 } else { 8 };
-pub(super) const BEHAVIOUR_EPOCH: u32 = if WARM_RESET_Z80_ONLY { 9 } else { 10 };
+// The second prior epoch precedes the die-model Mode 4 slot phase and blank
+// refreshes. Its state layout is unchanged.
+pub(super) const PRIOR_EPOCHS: [u32; 2] = if WARM_RESET_Z80_ONLY { [7, 9] } else { [8, 10] };
+pub(super) const BEHAVIOUR_EPOCH: u32 = if WARM_RESET_Z80_ONLY { 11 } else { 12 };
 pub const PBC_VIDEO_ACCURACY: &str = "Picture timing is approximate in this build (U-0002/U-0503)";
 
 pub(super) const STATE: MemId = MemId {
@@ -1428,7 +1430,7 @@ mod tests {
         assert!(command[1] < refill);
         let palette = palette_commit.unwrap();
         // Pattern fetch phases of sprites 0 and 4, then a partially evaluated
-        // scan for the following row. Dot positions follow the cut-3b rotation.
+        // scan for the following row. Dot positions follow the PBC slot schedule.
         let sprite0 = start + (26 + 269) * 30 + 1;
         let sprite4 = start + (26 + 303) * 30 + 1;
         let scan = start + (26 + 331) * 30 + 1;
@@ -1674,8 +1676,8 @@ mod tests {
             let mut md = power_on(Host::Md1, &rom, Board::LINEAR);
             let result = replay(&mut md, table, cuts);
             let hack = top_vdp::VideoHacks::STRICT.with(top_bus::HackId::PbcMode4SlotPhase, true);
-            assert_ne!(md.video_observations().hacks & hack.legacy_bits(), 0);
-            assert_ne!(md.take_video_hack_firings().hacks & hack.legacy_bits(), 0);
+            assert_eq!(md.video_observations().hacks & hack.legacy_bits(), 0);
+            assert_eq!(md.take_video_hack_firings().hacks & hack.legacy_bits(), 0);
             result
         };
         let end = 20_600;
@@ -1702,29 +1704,15 @@ mod tests {
     }
 
     #[test]
-    fn pbc_strict_stops_on_the_first_mode4_dot_while_display_is_disabled() {
+    fn pbc_strict_runs_mode4_like_the_default_profile() {
+        use crate::av::PixelCode;
+
         let mut rom = Vec::new();
         register(&mut rom, 0, 4);
+        register(&mut rom, 1, 0x40);
         rom.push(0x76);
-        for table in [TableKind::Fast, TableKind::Exact] {
-            let mut probe = power_on(Host::Md1, &rom, Board::LINEAR);
-            let mut exec = Inspect::trace(Trace::default(), table);
-            run(&mut probe, &mut exec, 3_000);
-            let enable = exec
-                .obs
-                .cycles
-                .iter()
-                .find_map(|(_, event)| match *event {
-                    Event::Cycle {
-                        kind: CycleKind::IoWrite,
-                        addr: 0x80bf,
-                        effect,
-                        ..
-                    } => Some(effect),
-                    _ => None,
-                })
-                .unwrap();
-            let due = Time::md((enable / 30 + 1) * 30);
+        let end = Time::md(20_600);
+        let capture = |strict_video| {
             let mut md = System::power_on_pbc(
                 Host::Md1,
                 false,
@@ -1732,7 +1720,7 @@ mod tests {
                 Some((rom.clone().into_boxed_slice(), Board::LINEAR)),
                 None,
                 MdOptions {
-                    strict_video: true,
+                    strict_video,
                     ..MdOptions::default()
                 },
                 NonZeroU64::MIN,
@@ -1740,26 +1728,21 @@ mod tests {
             .unwrap();
             let mut recovery = md.slot();
             let mut video = Capture::default();
-            let RunOutcome::DeviceStopped { cut, errors, .. } = md.run_with_sinks(
-                &mut Inspect::trace(Trace::default(), table),
-                Time::md(3_000),
-                &mut recovery,
-                &mut video,
-                &mut (),
-            ) else {
-                panic!("strict PBC passed the first Mode 4 dot");
-            };
-            let hack = top_vdp::VideoHacks::STRICT.with(top_bus::HackId::PbcMode4SlotPhase, true);
-            assert_eq!(cut, due);
-            assert!(matches!(
-                errors.as_slice(),
-                [(_, top_vdp::RenderError::DisabledHacks(missing))] if *missing == hack
-            ));
-            assert!(video.0.iter().all(|(span, codes)| {
-                span.start + (codes.len() as u64 - 1) * span.period < cut.edge
-            }));
-            assert_eq!(md.video_observations().hacks & hack.legacy_bits(), 0);
-        }
+            assert_eq!(
+                md.run_with_sinks(&mut Play, end, &mut recovery, &mut video, &mut ()),
+                RunOutcome::Reached(end)
+            );
+            assert_eq!(md.video_observations().hacks, 0);
+            video.0
+        };
+        let strict = capture(true);
+        assert!(
+            strict
+                .iter()
+                .flat_map(|(_, codes)| codes)
+                .any(|code| code.0 & PixelCode::MD_MODE4 != 0)
+        );
+        assert_eq!(strict, capture(false));
     }
 
     #[test]

@@ -88,6 +88,7 @@ impl MdOptions {
                 .with(HackId::XbandOffline, false)
                 .with(HackId::SvpClockMultiplier, false)
                 .with(HackId::NativeMode4Timing, false)
+                .with(HackId::PbcMode4SlotPhase, false)
         } else {
             VideoHacks::PBC_DEFAULT
         }
