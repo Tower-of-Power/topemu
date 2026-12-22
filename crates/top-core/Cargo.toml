@@ -82,7 +82,6 @@ top-ngp = { path = "../top-ngp" }
 top-md = { path = "../top-md" }
 top-a2600 = { path = "../top-a2600" }
 top-sms = { path = "../top-sms" }
-top-huc6272 = { path = "../top-huc6272" }
 
 [dev-dependencies]
 top-pokey = { path = "../top-pokey" }
