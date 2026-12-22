@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 top-cart = { path = "../top-cart" }
 top-pia = { path = "../top-pia" }
+top-sio = { path = "../top-sio" }
 top-state = { path = "../top-state" }
 
 [dev-dependencies]

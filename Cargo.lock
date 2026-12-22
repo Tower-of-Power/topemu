@@ -3137,6 +3137,7 @@ version = "0.1.0"
 dependencies = [
  "top-cart",
  "top-pia",
+ "top-sio",
  "top-state",
  "top-time",
 ]
@@ -3962,6 +3963,9 @@ dependencies = [
 [[package]]
 name = "top-sio"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-sm83"
