@@ -20,7 +20,7 @@ id = "HACK-0001"
 title = "H32 slot phase"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 154
+issue = 187
 default = false
 
 [[hacks]]
@@ -36,7 +36,7 @@ id = "HACK-0003"
 title = "First blank line schedule"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 154
+issue = 187
 default = false
 
 [[hacks]]
