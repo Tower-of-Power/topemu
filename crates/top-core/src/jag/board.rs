@@ -11,7 +11,7 @@ use top_time::{JagStandard, JagTimebase, Ratio};
 use super::{
     blitter::Blitter,
     bus::{Arbiter, Beat, Target},
-    cart::Cart,
+    cart::{Cart, Cartridge},
     cdunit::CdUnit,
     device::{Device, Signals},
     firmware::{Firmware, Image},
@@ -63,7 +63,7 @@ pub(super) struct Board {
 }
 
 impl Board {
-    pub fn new(firmware: Firmware, cart: Option<Image>) -> Self {
+    pub fn new(firmware: Firmware, cart: Option<Cartridge>) -> Self {
         let grid =
             JagTimebase::new(firmware.profile.region, Ratio::IDENTITY).expect("stock Jaguar grid");
         Self {
@@ -86,11 +86,11 @@ impl Board {
             ),
             console: firmware.console,
             wave: firmware.wave,
-            cart: Cart { image: cart },
+            cart: Cart::new(cart, grid),
             cd: firmware.expansion.map(|rom| CdUnit { rom }),
             gpu: Cpu::new(Variant::Gpu),
             tom: Tom::new(firmware.profile.region, grid),
-            op: ObjectProcessor,
+            op: ObjectProcessor::default(),
             blitter: Blitter::default(),
             jerry: Jerry::new(),
             ports: Ports::default(),
