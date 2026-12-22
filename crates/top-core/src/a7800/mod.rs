@@ -521,7 +521,7 @@ impl System<A7800> {
         output: Option<&mut dyn FrameSink>,
         trace: Option<&mut dyn FnMut(BoardEvent) -> ControlFlow<()>>,
     ) -> Result<Time, RunError> {
-        let present_video = output.is_some();
+        let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let from = self.cut();
         A7800::reference_bounds(&self.machine.sys, from, target).ok_or(RunError::InvalidTarget)?;
         self.machine.canonical().map_err(RunError::State)?;

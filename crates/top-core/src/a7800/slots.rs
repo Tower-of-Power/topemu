@@ -185,6 +185,7 @@ impl Machine {
         line_ram: &mut LineRam,
     ) -> Result<(), (u64, Stop)> {
         let hz = self.parameters.timebase.ticks_per_second();
+        let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let mut cursor = from;
         // A debugger cut between reads has already processed the other work
         // at the grant edge, including the first held CPU slot.
@@ -199,7 +200,7 @@ impl Machine {
                 self.mixer.integrate(cursor);
                 return Err((cursor, Stop::Atari2600Mode));
             }
-            if self.bus.control.tia_video() && output.is_some() {
+            if self.bus.control.tia_video() && present_video {
                 self.mixer.integrate(cursor);
                 self.normal_boundary(cursor);
                 return Err((cursor, Stop::TiaVideo));
@@ -239,9 +240,7 @@ impl Machine {
 
             if at == dot {
                 self.maria.begin_dot();
-                if self.maria.dma_bus() == DmaBus::Idle
-                    && self.board.dma_grant.take().is_some()
-                {
+                if self.maria.dma_bus() == DmaBus::Idle && self.board.dma_grant.take().is_some() {
                     observe(&mut trace, BoardEvent::DmaRelease { at });
                 }
             }
@@ -250,7 +249,7 @@ impl Machine {
                 && let Some(sample) = self.maria.emit_dot(line_ram)
             {
                 let selected = !self.bus.control.tia_video();
-                if selected && let Some(sink) = output.as_deref_mut() {
+                if selected && present_video && let Some(sink) = output.as_deref_mut() {
                     video::emit(sink, at, sample);
                 }
                 observe(
@@ -331,7 +330,15 @@ impl Machine {
         let held = self.board.slot.is_some_and(|slot| slot.wait.is_some());
         let strobe = if cpu_due { self.service_slot(at) } else { None };
         if let Some((proposal, data, target)) = strobe {
-            observe(trace, BoardEvent::CpuStrobe { at, proposal, data, target });
+            observe(
+                trace,
+                BoardEvent::CpuStrobe {
+                    at,
+                    proposal,
+                    data,
+                    target,
+                },
+            );
         }
         // Sample only after the transfer has committed any gate or IRQ write.
         if self.maria.take_dli() {

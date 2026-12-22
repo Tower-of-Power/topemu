@@ -215,15 +215,23 @@ fn mapper_hotspot_strobe_under_bios_is_visible_to_the_first_dma_read() {
     };
     for end in REQUEST - 1..=REQUEST + 1 {
         let mut system = System::<A7800>::power_on(
-            config, &payload, super::super::Bios::synthetic(&bios),
-            core::num::NonZeroU64::MIN, None,
-        ).unwrap();
+            config,
+            &payload,
+            super::super::Bios::synthetic(&bios),
+            core::num::NonZeroU64::MIN,
+            None,
+        )
+        .unwrap();
         let m = &mut system.machine.sys;
         m.maria.write_register(0x2c, 0xa0);
         m.maria.write_register(0x3c, 0x40);
         // Keep the high operand fetch in flight in the late case, so
         // HALT denies the hotspot write that follows it.
-        let prefix: &[u8] = if end > REQUEST { &[0x8d, 0x83] } else { &[0x8d, 0x83, 0xff] };
+        let prefix: &[u8] = if end > REQUEST {
+            &[0x8d, 0x83]
+        } else {
+            &[0x8d, 0x83, 0xff]
+        };
         inject(&mut system, end - 88, prefix, 0x47);
         assert_eq!(system.a7800_peek(BusMaster::Sally, 0xff83), 0xea);
         let events = collect(&mut system, REQUEST + 175);
