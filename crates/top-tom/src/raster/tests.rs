@@ -198,3 +198,28 @@ fn programmed_field_cut_vi_and_parity() {
     assert_eq!(odd.parity, Parity::Odd);
     assert_eq!(odd.start_cut.unwrap().offset, 24);
 }
+
+#[test]
+fn hdb_samples_before_tied_bank_and_mode_writes() {
+    let mut raster = setup(0);
+    let mut lines = [SourceLine::default(); 2];
+    let mut spans = [SourceSpan::default(); 16];
+    let mut codes = [PixelCode(0); 16];
+    let mut video = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+    for tick in 0..16 {
+        raster.tick(tick, 1, &mut video);
+        if tick == 2 {
+            raster.write(0x1000, 0xffff, u16::MAX);
+            raster.write(VMODE, 0x207, u16::MAX);
+        }
+    }
+    let field = video.finish_source(
+        raster.field_info(16, false, 1).unwrap(),
+        SourceId::JagTom,
+        0,
+    );
+    assert_eq!(
+        &field.codes[2..6],
+        &[0x1100_abcd, 0x1101_0001, 0x1101_3e00, 0x1101_001f].map(PixelCode),
+    );
+}
