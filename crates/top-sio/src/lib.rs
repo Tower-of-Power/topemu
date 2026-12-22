@@ -336,7 +336,8 @@
 //!     register `x`, which then becomes
 //!     `(x << 8) | (((x >> 20) XOR (x >> 23)) AND $FF)`. `x` starts as the
 //!     session seed, or 1 if the seed is 0, and persists across reads
-//!     \[2 `disk.cpp:1719-1729`].
+//!     \[2 `disk.cpp:1719-1729`]. Seeding from the session seed is a
+//!     deliberate project decision: Altirra starts this register at 1.
 //! 31. **Long sectors** send only the transfer length; the rest is never seen.
 //!
 //! ## Put, write and format
@@ -535,3 +536,5 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+pub mod media;
