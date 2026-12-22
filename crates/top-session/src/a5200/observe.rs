@@ -7,6 +7,24 @@
 //! discovery records before rebuilding the retained prefix. The corresponding
 //! workspace pages are registered in `top_ui::debugger::tools::panels`.
 //! A tool without an enabled collector should leave the session on Play.
+//!
+//! Each follow-up has its own module under `top-session/src/a5200/` and,
+//! when it introduces a page, a matching module under
+//! `top-ui/src/debugger/tools/a5200/`.
+//!
+//! | Issue | Module | Existing inputs |
+//! | --- | --- | --- |
+//! | #540 | `display_list` | Display list, LMS, character and player/missile reads |
+//! | #543 | `dma` | Slot owners, positioned transfers and interrupt entry |
+//! | #546 | `gtia` | GTIA register writes and player/missile reads |
+//! | #549 | `pokey` | POKEY register writes and IRQ entry |
+//! | #552 | `memory` | SALLY probes, transfers and mapper switches |
+//! | #556 | `symbols` | SALLY instruction probes and current cartridge mapping |
+//! | #558 | `faults` | SALLY probes, transfers, register writes and mapper switches |
+//!
+//! DLI and VBI provenance follows the observed NMI edge through SALLY's
+//! vector decision. An NMI latched before observation can still stop on
+//! the generic NMI selector.
 
 use alloc::{
     collections::{BTreeMap, VecDeque},
