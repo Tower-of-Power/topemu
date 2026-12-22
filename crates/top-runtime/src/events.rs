@@ -56,10 +56,10 @@ impl EventSender {
                 .pending
                 .iter()
                 .position(|old| matches!(old, Event::Audio(_))),
-            Event::SaveFailed(_) => state
-                .pending
-                .iter()
-                .position(|old| matches!(old, Event::SaveFailed(_))),
+            Event::SaveFailed(ref error) => state.pending.iter().position(|old| {
+                matches!(old, Event::SaveFailed(prior)
+                    if crate::save_error_path(prior) == crate::save_error_path(error))
+            }),
             Event::Discontinuity(Discontinuity::Slip { .. }) => state
                 .pending
                 .iter()

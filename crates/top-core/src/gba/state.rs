@@ -16,20 +16,24 @@ use top_state::{
 use top_time::Time;
 
 use super::{
-    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaTimebase, MasterCycle, System,
+    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, MasterCycle, System,
     board::{ARM, Board, Machine},
+    cart::{CartScalars, Cartridge},
     dma::Dma,
+    firmware::Firmware,
     sio::SerialBaseline,
     sound::{Sound, SoundState},
     timers::Timers,
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 3;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 4;
 const BOARD: [u8; 4] = *b"GBAB";
-const BOARD_VERSION: u16 = 3;
+const BOARD_VERSION: u16 = 4;
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
+const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
+const FIRMWARE: [u8; 4] = *b"GBAF";
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
@@ -57,11 +61,15 @@ pub struct Scalars {
     sound: SoundState,
     #[id(7)]
     psg: AgbApu,
+    #[id(8)]
+    cart: CartScalars,
+    #[id(9)]
+    firmware: Firmware,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
 #[must_use]
-pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 7] {
+pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 9] {
     [
         (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
         (BOARD, BOARD_VERSION, file::layout::<BoardChunk>()),
@@ -74,6 +82,8 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 7] {
         ),
         (Sound::CHUNK, Sound::VERSION, file::layout::<SoundState>()),
         (AgbApu::CHUNK, AgbApu::VERSION, file::layout::<AgbApu>()),
+        (CART, 1, file::layout::<CartScalars>()),
+        (FIRMWARE, 1, file::layout::<Firmware>()),
     ]
 }
 
@@ -105,6 +115,8 @@ impl Machine {
             dma: self.dma,
             timers: self.timers,
             ppu,
+            cart: self.devices.cart.scalars(),
+            firmware: self.firmware,
         }
     }
 }
@@ -135,15 +147,16 @@ fn file_identity<T>(
             len: 0,
         },
     ];
-    let count = if let GbaContent::Cartridge(media) = identity.content {
-        images[1] = file::Medium {
-            hash: media.sha256,
-            len: media.len,
+    let count =
+        if let GbaContent::Cartridge(media) | GbaContent::Multiboot(media) = identity.content {
+            images[1] = file::Medium {
+                hash: media.sha256,
+                len: media.len,
+            };
+            2
+        } else {
+            1
         };
-        2
-    } else {
-        1
-    };
     f(&Identity {
         major: 1,
         release: GBA_BEHAVIOR_EPOCH,
@@ -186,24 +199,29 @@ impl Stateful for Machine {
     fn load_scalars(&mut self, src: &Scalars) {
         self.cpu.load_scalars(&src.cpu);
         self.board = src.board.board;
+        self.firmware = src.firmware;
         self.devices.ppu.load_scalars(&src.ppu);
         self.devices.sio = src.board.sio;
         self.devices.sound.load_scalars(&src.sound);
         self.devices.sound.psg_mut().load_scalars(&src.psg);
         self.dma = src.dma;
         self.timers = src.timers;
+        self.devices.cart.load_scalars(&src.cart);
         self.mutation_admitted = false;
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.ewram);
         f(&self.iwram);
+        // Blocks stay in ascending (path, key) order: GBAB, GBAC, GBAV.
+        self.devices.cart.blocks(&mut f);
         self.devices.ppu.blocks(f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.ewram);
         f(&mut self.iwram);
+        self.devices.cart.blocks_mut(&mut f);
         self.devices.ppu.blocks_mut(f);
     }
 
@@ -215,6 +233,8 @@ impl Stateful for Machine {
         top_state::describe_instance::<AgbPpu, W>(AgbPpu::CHUNK, w);
         top_state::describe_instance::<Sound, W>(Sound::CHUNK, w);
         top_state::describe_instance::<AgbApu, W>(AgbApu::CHUNK, w);
+        descriptor::<CartScalars, W>(CART, 1, w);
+        descriptor::<Firmware, W>(FIRMWARE, 1, w);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -238,13 +258,26 @@ impl Stateful for Machine {
             AgbApu::CHUNK,
             scalar_hash(AgbApu::CHUNK, AgbApu::CHUNK, &s.psg),
         );
+        f(CART, CART, scalar_hash(CART, CART, &s.cart));
+        f(
+            FIRMWARE,
+            FIRMWARE,
+            scalar_hash(FIRMWARE, FIRMWARE, &s.firmware),
+        );
     }
 
-    fn validate(s: &Scalars, _: &GbaIdentity) -> Result<(), StateError> {
+    fn validate(s: &Scalars, config: &GbaIdentity) -> Result<(), StateError> {
         GbaCpu::validate(&s.cpu, &ARM)?;
         AgbPpu::validate(&s.ppu, &())?;
         Sound::validate(&s.sound, &())?;
-        AgbApu::validate(&s.psg, &())
+        AgbApu::validate(&s.psg, &())?;
+        s.cart.validate(config.save_hardware)?;
+        if !matches!(config.content, GbaContent::Cartridge(_))
+            && s.cart != CartScalars::empty_slot()
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
     }
 
     fn validate_cut(s: &Scalars, config: &GbaIdentity, cut: Time) -> Result<(), StateError> {
@@ -253,12 +286,12 @@ impl Stateful for Machine {
         let b = &s.board.board;
         let mut cpu = GbaCpu::new(ARM, 0);
         cpu.restore_state(&s.cpu)?;
-        if b.tick != cut.edge().div_ceil(GbaTimebase::MASTER_CYCLE)
-            || !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut)
+        if !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut, s.firmware.power)
             || !s.ppu.matches_board_cycle(MasterCycle(b.tick))
             || s.ppu.capture_armed() != s.dma.capture_armed()
             || !s.board.sio.valid(b.tick)
-            || !s.sound.valid_at(b.tick, cut.edge())
+            || !s.sound.valid_at(b.tick, cut.edge(), s.firmware.power)
+            || s.cart.deadline().is_some_and(|due| due < cut)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -281,7 +314,9 @@ impl FileMachine for Machine {
         instance(v, TIMER, 1, &mut s.timers)?;
         v.instance(AgbPpu::CHUNK, &AgbPpu::SCHEMA, &mut s.ppu)?;
         instance(v, Sound::CHUNK, Sound::VERSION, &mut s.sound)?;
-        instance(v, AgbApu::CHUNK, AgbApu::VERSION, &mut s.psg)
+        instance(v, AgbApu::CHUNK, AgbApu::VERSION, &mut s.psg)?;
+        instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)?;
+        instance(v, FIRMWARE, 1, &mut s.firmware)
     }
 }
 

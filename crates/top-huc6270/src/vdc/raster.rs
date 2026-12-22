@@ -223,32 +223,87 @@ impl Vdc {
     /// the video-bus sample if a dot starts. Bus completions happen before
     /// raster events. CPU effects follow this call, per ADR-0033.
     pub fn clock(&mut self, tick: RasterTick) -> Option<Pixel> {
+        self.clock_bus(tick, false)
+    }
+
+    /// Clock the chip and record transfers. Populated writes are always
+    /// available in `bus_transfers`. Enable reads for bus tracing.
+    pub fn clock_bus(&mut self, tick: RasterTick, observe_reads: bool) -> Option<Pixel> {
+        self.transfer_count = 0;
+        self.observe_reads = observe_reads;
+        let synced = self.s.raster.synced;
+        self.clock_memory(tick, 3);
+        self.update_position(tick);
+        if tick.h == 0 || !synced {
+            self.line_start(tick, None);
+        } else {
+            self.clock_raster(tick);
+        }
+        tick.dot.then(|| self.dot())
+    }
+
+    /// Clock a PC-FX VDC. The board applies external sync after both dots.
+    pub fn clock_pcfx(&mut self, tick: RasterTick, sync_edge: bool) -> Option<Pixel> {
+        self.transfer_count = 0;
+        self.observe_reads = false;
+        self.clock_memory(tick, tick.divider);
+        if !self.s.raster.synced {
+            self.pcfx_vsync();
+        }
+        self.update_position(tick);
+        self.s.raster.synced = true;
+        if !sync_edge {
+            self.clock_raster(tick);
+        }
+        tick.dot.then(|| self.dot())
+    }
+
+    /// Assert the encoder's HSYNC. The exact pulse length gives the HSW
+    /// release deadline even when it is off the VDC dot grid.
+    pub fn pcfx_hsync(&mut self, tick: RasterTick, clocks: u16) {
+        self.line_start(tick, Some(clocks));
+    }
+
+    /// Release the encoder's HSYNC after the edge's dot.
+    pub fn pcfx_hsync_end(&mut self, tick: RasterTick) {
+        self.clock_raster(tick);
+    }
+
+    /// Assert the encoder's VSYNC at its raster wrap.
+    pub fn pcfx_vsync(&mut self) {
+        self.s.raster.had_vblank = false;
+        self.s.raster.layers = self.s.regs[CR].to_le_bytes()[0] & 0xc0;
+        self.s.raster.burst = self.s.raster.layers == 0;
+        self.enter_vsw();
+    }
+
+    fn clock_memory(&mut self, tick: RasterTick, clocks: u8) {
         if self.s.raster.synced {
             let dma_owns = self.s.transfer.dma();
             let cpu_due = tick.service && self.s.transfer.busy();
             let cpu_slot = cpu_due && self.s.transfer.cpu_delay() <= 1 && self.cpu_slot(dma_owns);
             self.finish_render_work(tick);
             if tick.service && dma_owns {
-                self.service_dma(tick);
+                self.service_dma(tick, clocks);
             }
             if cpu_due {
                 self.service_cpu(cpu_slot);
             }
         }
+    }
 
+    fn update_position(&mut self, tick: RasterTick) {
         self.s.raster.now = tick.master;
         self.s.raster.divider = tick.divider;
         self.s.raster.h = tick.h;
         self.s.raster.line = tick.line;
-        if tick.h == 0 || !self.s.raster.synced {
-            self.line_start(tick);
-        } else {
-            if self.s.raster.h_edge == tick.master {
-                self.horizontal_edge(tick);
-            }
-            self.raster_events(tick);
+    }
+
+    fn clock_raster(&mut self, tick: RasterTick) {
+        if self.s.raster.h_edge == tick.master {
+            self.horizontal_edge(tick);
         }
-        tick.dot.then(|| self.dot())
+        self.raster_events(tick);
     }
 
     fn cpu_slot(&self, dma_owns: bool) -> bool {
@@ -269,7 +324,7 @@ impl Vdc {
         !dma_owns && (r.h / u16::from(r.divider)) & 1 == 0
     }
 
-    fn line_start(&mut self, tick: RasterTick) {
+    fn line_start(&mut self, tick: RasterTick, sync_clocks: Option<u16>) {
         if self.s.raster.synced {
             if self.s.raster.compare_pending {
                 self.advance_raster_counter();
@@ -301,7 +356,8 @@ impl Vdc {
         } else {
             u16::from(tick.sync_dots)
         };
-        self.start_hsw(tick, dots, true);
+        let clocks = sync_clocks.unwrap_or(dots * u16::from(tick.divider));
+        self.start_hsw(tick, u64::from(clocks), true);
         self.raster_events(tick);
         if tick.vertical_sync {
             self.enter_vsw();
@@ -311,7 +367,7 @@ impl Vdc {
         }
     }
 
-    fn start_hsw(&mut self, tick: RasterTick, dots: u16, external: bool) {
+    fn start_hsw(&mut self, tick: RasterTick, clocks: u64, external: bool) {
         let r = &mut self.s.raster;
         let now = tick.master;
         let d = u64::from(tick.divider);
@@ -320,7 +376,7 @@ impl Vdc {
         }
         r.h_phase = HSW;
         r.h_origin = now;
-        r.h_edge = now + u64::from(dots) * d;
+        r.h_edge = now + clocks;
         r.hsr = self.s.regs[HSR];
         r.hdr = self.s.regs[HDR];
         r.byr_at = NEVER;
@@ -370,7 +426,7 @@ impl Vdc {
                     self.s.render.start_sprite_fetch(now, tick.divider, r.mwr);
                 }
             }
-            _ => self.start_hsw(tick, 8 * ((self.s.raster.hsr & 31) + 1), false),
+            _ => self.start_hsw(tick, 8 * u64::from((self.s.raster.hsr & 31) + 1) * d, false),
         }
     }
 

@@ -16,8 +16,9 @@ use super::{
     av::AvCapture,
     board::Board,
     bus::{Arbiter, Port, RiscPort, deadline},
+    cart::{Cartridge, CartridgeFormat},
     device::{Device, Signals},
-    firmware::{Firmware, Image},
+    firmware::Firmware,
     ports::Pad,
     state::{JagScalars, Parameters},
 };
@@ -26,8 +27,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-6/tie-1";
-pub const EPOCH: u32 = 6;
+pub(super) const POLICY: &[u8] = b"jag/epoch-9/tie-1";
+pub const EPOCH: u32 = 9;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -134,7 +135,6 @@ impl JagMachine {
         d.include(self.bus.effect_deadline());
         d.include(self.bus.refresh_deadline());
         d.include(board.tom.deadline());
-        d.include(board.op.deadline());
         d.include(board.blitter.deadline());
         d.include(Some(
             board.jerry.deadline(self.params.grid.audio_48k_period()),
@@ -173,8 +173,10 @@ impl JagMachine {
         let mut signals = Signals::default();
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
+            board
+                .op
+                .sample_video(at, &board.tom.raster, board.state.unlocked, &mut self.bus);
         }
-        board.op.sample(at, &mut signals);
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
         }
@@ -188,7 +190,12 @@ impl JagMachine {
         self.bus.effect(at, board, run);
         board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
-        board.op.effects(at, &mut signals);
+        if board.state.next_system == at {
+            board.op.engine.tick_pixels(&mut board.tom.raster, at);
+        }
+        board
+            .op
+            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals);
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
         if let Some(cd) = &mut board.cd {
@@ -222,6 +229,11 @@ impl JagMachine {
         if !system_edge {
             return;
         }
+        self.tick_cpu(at, &inputs);
+        self.post_and_grant(at);
+    }
+
+    fn tick_cpu(&mut self, at: u64, inputs: &Inputs) {
         let until = at.saturating_add(1);
         if self.cpu.now() <= at {
             let mut port = Port {
@@ -230,7 +242,7 @@ impl JagMachine {
             };
             let stop = self.cpu.run(
                 &mut port,
-                &inputs,
+                inputs,
                 Limit {
                     until,
                     steps: u32::MAX,
@@ -247,8 +259,6 @@ impl JagMachine {
                 }
             }
         }
-
-        self.post_and_grant(at);
     }
 
     fn post_and_grant(&mut self, at: u64) {
@@ -319,12 +329,22 @@ impl System<Jag> {
         seed: u64,
         instance: NonZeroU64,
     ) -> Result<Self, JagBootError> {
-        if let Some(bytes) = cartridge {
-            if bytes.is_empty() || bytes.len() > 0x5f_ff00 {
-                return Err(JagBootError::CartridgeLength(bytes.len()));
-            }
-        }
-        let cartridge = cartridge.map(Image::new);
+        let cartridge = cartridge
+            .map(|bytes| Cartridge::parse(bytes, CartridgeFormat::Raw))
+            .transpose()?;
+        Self::jag_power_on_cartridge(firmware, cartridge, seed, instance)
+    }
+
+    /// Start with explicitly resolved retail cartridge media.
+    ///
+    /// # Errors
+    /// Internal state allocation failed.
+    pub fn jag_power_on_cartridge(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        seed: u64,
+        instance: NonZeroU64,
+    ) -> Result<Self, JagBootError> {
         let params = Parameters::new(&firmware, cartridge.as_ref(), seed, TABLE.fingerprint());
         let fingerprint = params.fingerprint();
         let grid = params.grid;

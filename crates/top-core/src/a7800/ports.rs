@@ -115,7 +115,9 @@ impl System<A7800> {
         if !A7800Timebase::is_live(at) {
             return Err(SubmitError::Invalid);
         }
-        if at.edge < self.cut().edge {
+        if at.edge < self.cut().edge
+            || (at == self.cut() && self.machine.sys.maria.dma_bus() == top_maria::DmaBus::Granted)
+        {
             return Err(SubmitError::Past);
         }
         let (target, value) = match input {
