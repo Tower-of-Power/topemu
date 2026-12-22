@@ -10,6 +10,7 @@
 //!
 //! ## Known unknowns
 //!
+//! U-1722 tracks the CPU and DMA service phase.
 //! U-1743 tracks the horizontal phase against KING and Rainbow.
 //!
 //! ## References
