@@ -223,6 +223,16 @@ pub trait FrameSink {
         false
     }
     fn gb_apu_sample(&mut self, _sample: GbApuSample) {}
+
+    /// Atari 7800 listening channels. Bits 0–1 select TIA, 2–5 POKEY 1,
+    /// and 6–9 POKEY 2. None disables the extra audio projection.
+    fn a7800_listening_mask(&self) -> Option<u16> {
+        None
+    }
+    /// Accumulate the held listening level over this many reference ticks.
+    fn a7800_listening_interval(&mut self, _ticks: u64, _level: i32) {}
+    /// Close the parallel interval before the corresponding canonical PCM.
+    fn a7800_listening_sample(&mut self, _ticks: u64) {}
 }
 
 /// Game Boy channel signals before the canonical mix and high-pass filter.

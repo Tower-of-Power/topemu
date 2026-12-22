@@ -469,6 +469,13 @@ fn classify(
         game.region = Some(meta.region.label().into());
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
+    if crate::launch::pcfx::is_huexe(path) {
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let mut game = listed(Source::file(path), size, None, None);
+        game.disc = Some(ListedDisc::PcFx);
+        game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
     if let Some(info) = crate::launch::neogeo::scan_file(path) {
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, Some(Family::NeoGeo), None);
@@ -561,6 +568,9 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
             }
         }
     }
+    if family == Some(Family::GameBoyAdvance) {
+        refine_gba_entry(&mut game, size);
+    }
     if family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, system) {
         return None;
     }
@@ -574,6 +584,21 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
         return None;
     }
     Some(game)
+}
+
+/// Badge a GBA Video pak. The hash catalog alone tells one apart, so only a
+/// file of the pak size is read and hashed (`top_cart::gba`).
+fn refine_gba_entry(game: &mut Listed, size: u64) {
+    if size != top_content::gba::VIDEO_PAK_BYTES as u64 {
+        return;
+    }
+    let Ok((bytes, _)) = game.source.read_library_payload() else {
+        return;
+    };
+    let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&bytes).into();
+    if top_content::gba::catalog_record(&digest).is_some_and(|record| record.video_pak) {
+        game.details.console_badge = Some("Video".into());
+    }
 }
 
 /// Inspect a Super Nintendo library candidate (loose file or archive member)
@@ -963,6 +988,20 @@ const GB_ROWS: [(Button, &str); 8] = [
     (Button::Start, "Start"),
 ];
 
+/// Game Boy Advance pad: the Game Boy rows plus `L` and `R`.
+const GBA_ROWS: [(Button, &str); 10] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "B"),
+    (Button::A, "A"),
+    (Button::L, "L"),
+    (Button::R, "R"),
+    (Button::Select, "Select"),
+    (Button::Start, "Start"),
+];
+
 const NGCD_ROWS: [(Button, &str); 10] = [
     SMS_ROWS[0],
     SMS_ROWS[1],
@@ -1112,6 +1151,7 @@ pub(crate) fn binding_section(
         Layout::Atari5200 => A52_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
+        Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
         Layout::PcEngine => PCE_ROWS.as_slice(),
@@ -1190,6 +1230,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::GameGear, _) => "Game Gear pad",
         (Layout::NeoGeoPocket, _) => "Pocket pad",
         (Layout::GameBoy, _) => "Game Boy pad",
+        (Layout::GameBoyAdvance, _) => "Game Boy Advance pad",
         (Layout::Lynx, _) => "Atari Lynx controls",
         (Layout::PcEngine, _) => "PC Engine pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
@@ -1350,6 +1391,7 @@ where
                 | Layout::NeoGeo
                 | Layout::NeoGeoPocket
                 | Layout::GameBoy
+                | Layout::GameBoyAdvance
                 | Layout::Lynx
                 | Layout::Libretro => None,
             };

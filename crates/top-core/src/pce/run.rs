@@ -9,7 +9,8 @@ use top_bus::{
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
     pce_observe::{
-        AccessSample, CaptureDetail, CpuSample, PceFact, PceObservation, TransferPhase, VideoOwner,
+        AccessSample, CaptureDetail, CpuSample, PceFact, PceObservation, TransferPhase, VdcLine,
+        VideoOwner,
     },
 };
 use top_huc6270::BusOwner;
@@ -294,6 +295,25 @@ impl Machine {
                     kind: CycleKind::Pin,
                     at,
                 });
+            }
+            if pce_captures(run, Observer::wants_pce_capture)
+                && let Some(chips) = self.devices.video.chips()
+            {
+                for (chip, vdc) in (0u8..).zip(chips.vdcs()) {
+                    let Some(vdc) = vdc else { continue };
+                    let beam = vdc.beam();
+                    let register = |index| vdc.peek_register(index).unwrap_or_default();
+                    let line = VdcLine {
+                        relative: beam.relative_line,
+                        rcr: register(6),
+                        cr: register(5),
+                        bxr: register(7),
+                        byr: register(8),
+                        display: beam.vertical_display,
+                        burst: vdc.burst(),
+                    };
+                    capture(run, VIDEO, at, PceFact::VdcLine { chip, line });
+                }
             }
         }
     }

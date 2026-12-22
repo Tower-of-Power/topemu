@@ -52,7 +52,7 @@ use crate::{
     system::stopped,
 };
 
-mod chips;
+pub(crate) mod chips;
 #[cfg(test)]
 mod chips_tests;
 mod debug;
