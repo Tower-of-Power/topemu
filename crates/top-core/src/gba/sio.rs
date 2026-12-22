@@ -528,13 +528,13 @@ impl Sio {
                             | si
                             | u16::from(self.multi_status)
                             | self.control & 3
-                            | u16::from(self.multi_start) * START
+                            | (u16::from(self.multi_start) * START)
                     }
                     // The receiver is empty.
                     0x3000 => self.control | 0x20,
                     _ => {
                         let busy = self.remaining != 0 || self.multi_start;
-                        self.control & !4 | si | u16::from(busy) * START
+                        self.control & !4 | si | (u16::from(busy) * START)
                     }
                 }
             }

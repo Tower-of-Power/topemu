@@ -2,7 +2,7 @@
 //! Opt-in CPU ROM gates for the headless GBA runner, the `gba-rom-runner`
 //! example of `top-session`. Its path comes from `TOP_GBA_ROM_RUNNER`. It runs
 //! each ROM until its pass screen, given by hash, or a clock limit, and writes
-//! exactly PASS on success. ARMWrestler has a menu and stays a manual check.
+//! exactly PASS on success. `ARMWrestler` has a menu and stays a manual check.
 //! Media come from `TOP_CORPUS_DIR/testroms/gba` and must match the pinned hashes.
 
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use std::process::Command;
 const MAX_CLOCKS: &str = "260000000"; // FuzzARM needs about 14 seconds.
 /// "All tests passed" of jsmolka's suite, as RGB888.
 const JSMOLKA: &str = "e33384104712250daf9c599ef59680eadf88c9e111f81a4d4de8d7a6b15be21b";
-/// "End of testing" of FuzzARM, which stops at the first failure instead.
+/// "End of testing" of `FuzzARM`, which stops at the first failure instead.
 const FUZZARM: &str = "4de28e887c65cf4c8dd5662a3a0b4d26f335568db280ace412cc3fb8cb9cfa2e";
 
 #[test]
