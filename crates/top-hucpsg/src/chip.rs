@@ -291,12 +291,6 @@ impl Psg {
         debug_assert!(cleared);
     }
 
-    /// The saved scalar state, for a board that packs it into its own record.
-    #[must_use]
-    pub const fn scalars(&self) -> PsgScalars {
-        self.s
-    }
-
     #[must_use]
     pub const fn revision(&self) -> Revision {
         self.s.revision
