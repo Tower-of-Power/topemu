@@ -974,3 +974,39 @@ fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
     ));
     assert_eq!(&system.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
 }
+
+#[test]
+fn pad_state_replays_identically_across_a_positional_restore() {
+    let held = [
+        super::Pad {
+            rows: [0x3f, 0x08, 0, 0x11],
+        },
+        super::Pad {
+            rows: [0x01, 0x10, 0x1f, 0],
+        },
+    ];
+    let mut first = system(7);
+    let period = first.jag_timebase().system_period().get();
+    let mut slot = first.slot();
+    let mut run_to = |sys: &mut System<Jag>, at: u64| {
+        let at = Time::jag(at * period);
+        assert!(matches!(
+            sys.jag_run_until_av(&mut Play, at, &mut slot, &mut (), &mut ()),
+            RunOutcome::Reached(cut) if cut == at
+        ));
+    };
+    run_to(&mut first, 64);
+    first.jag_set_pad(0, held[0]);
+    first.jag_set_pad(1, held[1]);
+    let saved = position(&first);
+    let mut second = system(7);
+    second
+        .jag_decode(&saved, &mut second.state_scratch())
+        .unwrap();
+    for port in 0..2 {
+        assert_eq!(second.jag_pad(port), held[usize::from(port)]);
+    }
+    run_to(&mut first, 128);
+    run_to(&mut second, 128);
+    assert_eq!(position(&first), position(&second));
+}

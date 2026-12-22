@@ -229,7 +229,7 @@ impl Stateful for JagMachine {
         describe::<blitter::State>(w, blitter::CHUNK, 1);
         describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
         describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
-        describe::<Ports>(w, super::ports::CHUNK, 1);
+        describe::<Ports>(w, super::ports::CHUNK, super::ports::VERSION);
         describe::<top_audio::StereoBox>(w, AUDIO_CHUNK, 1);
     }
 
@@ -258,6 +258,7 @@ impl Stateful for JagMachine {
         s.dsp.validate()?;
         if s.gpu.variant() != top_jrisc::Variant::Gpu
             || s.dsp.variant() != top_jrisc::Variant::Dsp
+            || !s.ports.valid()
             || !s.tom.valid(config.profile.region, config.grid)
             || blitter::Blitter::from_state(&s.blitter).is_none()
             || !matches!(s.board.ipl.level, 0 | 2)
@@ -336,7 +337,7 @@ impl FileMachine for JagMachine {
         visit(v, blitter::CHUNK, blitter::VERSION, &mut s.blitter)?;
         visit(v, jerry::CHUNK, 1, &mut s.jerry)?;
         visit(v, jerry::DSP_CHUNK, 1, &mut s.dsp)?;
-        visit(v, super::ports::CHUNK, 1, &mut s.ports)?;
+        visit(v, super::ports::CHUNK, super::ports::VERSION, &mut s.ports)?;
         visit(v, AUDIO_CHUNK, 1, &mut s.audio)
     }
 }
@@ -463,10 +464,14 @@ fn registered_file_layouts_match_descriptors() {
         (gpu::CHUNK.0, layout::<top_jrisc::Continuation>()),
         (jerry::CHUNK.0, layout::<top_jerry::Jerry>()),
         (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
-        (super::ports::CHUNK.0, layout::<Ports>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(
+        super::ports::CHUNK.0,
+        super::ports::VERSION,
+        layout::<Ports>(),
+    );
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
     assert_locked_layout(
         blitter::CHUNK.0,
