@@ -135,9 +135,7 @@ impl Asm {
 ///
 /// Panics if the program is empty, odd-sized or overlaps the reset vector.
 pub fn boot_image(program: &[u8]) -> Vec<u8> {
-    assert!(
-        !program.is_empty() && program.len().is_multiple_of(2) && program.len() <= RESET_OFFSET
-    );
+    assert!(!program.is_empty() && program.len() & 1 == 0 && program.len() <= RESET_OFFSET);
     let mut image = vec![0; BOOT_SIZE];
     image[..program.len()].copy_from_slice(program);
 
