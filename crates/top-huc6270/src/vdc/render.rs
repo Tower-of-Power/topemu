@@ -359,10 +359,13 @@ impl Vdc {
 
     fn test_sprite(&mut self, entry: u8) {
         let start = usize::from(entry) * 4;
-        let y = i16::from_le_bytes((self.satb[start] & 1023).to_le_bytes()) - 64;
-        let x = i16::from_le_bytes((self.satb[start + 1] & 1023).to_le_bytes()) - 32;
-        let pattern = self.satb[start + 2] & 0x07ff;
-        let attribute = self.satb[start + 3];
+        let y = i16::from_le_bytes((self.satb.get(start).unwrap_or_default() & 1023).to_le_bytes())
+            - 64;
+        let x =
+            i16::from_le_bytes((self.satb.get(start + 1).unwrap_or_default() & 1023).to_le_bytes())
+                - 32;
+        let pattern = self.satb.get(start + 2).unwrap_or_default() & 0x07ff;
+        let attribute = self.satb.get(start + 3).unwrap_or_default();
         let height = [16, 32, 64, 64][usize::from((attribute >> 12) & 3)];
         let row = self.s.render.search_row - y;
         if !(0..height).contains(&row) {

@@ -243,7 +243,51 @@ pub(super) fn signal<X: Exec>(
     );
 }
 
+/// Independent VDC wired to the console's video encoder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PcfxVdc {
+    A,
+    B,
+}
+
+/// Physical memory spaces within either VDC, addressed in words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PcfxVdcSpace {
+    Vram,
+    Satb,
+}
+
 impl System<Pcfx> {
+    /// Inspect a VDC's beam, registers, data latch and IRQ without strobes.
+    #[must_use]
+    pub fn pcfx_vdc(&self, vdc: PcfxVdc) -> &top_huc6270::Vdc {
+        &self.machine.sys.bus.vdc[vdc as usize]
+    }
+
+    /// Peek a physical word. Returns None beyond the selected memory's end.
+    #[must_use]
+    pub fn pcfx_peek_vdc(&self, vdc: PcfxVdc, space: PcfxVdcSpace, word: usize) -> Option<u16> {
+        use top_huc6270::Vdc;
+        let key = match space {
+            PcfxVdcSpace::Vram => Vdc::VRAM_BLOCK,
+            PcfxVdcSpace::Satb => Vdc::SATB_BLOCK,
+        };
+        self.pcfx_vdc(vdc).peek_word(key, word)
+    }
+
+    /// Inspect encoder state and its live and latched mixer controls.
+    #[must_use]
+    pub fn pcfx_encoder(&self) -> super::huc6261::Huc6261View {
+        self.machine.sys.bus.encoder.debug_view()
+    }
+
+    /// Inspect a palette word without changing the address or read latch.
+    #[must_use]
+    pub fn pcfx_peek_palette(&self, index: u16) -> Option<u16> {
+        (usize::from(index) < super::huc6261::PALETTE_ENTRIES)
+            .then(|| self.machine.sys.bus.encoder.peek_palette(index))
+    }
+
     /// Side-effect-free KING layer, affine and KRAM inspection.
     #[must_use]
     pub fn pcfx_king(&self) -> top_huc6272::KingDebugView<'_> {
@@ -260,6 +304,12 @@ impl System<Pcfx> {
     #[must_use]
     pub fn pcfx_rainbow(&self) -> top_huc6271::DecoderView {
         self.machine.sys.bus.rainbow.0.decoder_view()
+    }
+
+    /// Number of decoded rows available through the Rainbow frame peek.
+    #[must_use]
+    pub fn pcfx_rainbow_height(&self) -> usize {
+        self.machine.sys.bus.rainbow.0.decoded_height()
     }
 
     /// Peek one decoded Rainbow row from the retained strip capture.

@@ -57,41 +57,36 @@ impl Pod for Clock {
     }
 }
 
-macro_rules! image {
-    ($name:ident, $chip:ty, $descriptor:literal) => {
-        #[derive(Clone, Copy)]
-        pub(in crate::pce) struct $name([u8; <$chip>::SCALAR_BYTES]);
+pub(in crate::pce) type VdcImage = [u8; Vdc::SCALAR_BYTES];
 
-        impl Default for $name {
-            fn default() -> Self {
-                Self([0; <$chip>::SCALAR_BYTES])
-            }
-        }
+#[derive(Clone, Copy)]
+pub(in crate::pce) struct VceImage([u8; Vce::SCALAR_BYTES]);
 
-        impl Pod for $name {
-            const WIRE_LEN: usize = <$chip>::SCALAR_BYTES;
-
-            fn put<W: Put>(&self, w: &mut W) {
-                w.put(&self.0);
-            }
-
-            fn get<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
-                self.0 = r.get()?;
-                Ok(())
-            }
-
-            fn describe<W: Put>(w: &mut W) {
-                w.put($descriptor);
-                (Self::WIRE_LEN as u64).put(w);
-            }
-        }
-    };
+impl Default for VceImage {
+    fn default() -> Self {
+        Self([0; Vce::SCALAR_BYTES])
+    }
 }
 
-image!(VdcImage, Vdc, b"huc6270-v1-scalar-le;");
-image!(VceImage, Vce, b"huc6260-v1-scalar-le;");
+impl Pod for VceImage {
+    const WIRE_LEN: usize = Vce::SCALAR_BYTES;
 
-#[derive(Clone, Copy, Default, Pod)]
+    fn put<W: Put>(&self, w: &mut W) {
+        w.put(&self.0);
+    }
+
+    fn get<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        self.0 = r.get()?;
+        Ok(())
+    }
+
+    fn describe<W: Put>(w: &mut W) {
+        w.put(b"huc6260-v1-scalar-le;");
+        (Self::WIRE_LEN as u64).put(w);
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
 pub(in crate::pce) struct Saved {
     #[id(1)]
     pub clock: Clock,
@@ -101,10 +96,20 @@ pub(in crate::pce) struct Saved {
     pub vce: VceImage,
 }
 
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            clock: Clock::default(),
+            vdc: [0; Vdc::SCALAR_BYTES],
+            vce: VceImage::default(),
+        }
+    }
+}
+
 impl Saved {
     pub fn validate(&self, next_master: u64, irq: u8) -> Result<(), StateError> {
         let invalid = |_| StateError::InvalidScalar;
-        let (beam, level) = Vdc::inspect_scalar(VramGeometry::Pce, &self.vdc.0).map_err(invalid)?;
+        let (beam, level) = Vdc::inspect_scalar(VramGeometry::Pce, &self.vdc).map_err(invalid)?;
         let pos = Vce::inspect_scalar(&self.vce.0).map_err(invalid)?;
         let last = pos.next_master.saturating_sub(1);
         let external_line = last / LINE_CLOCKS;
@@ -328,7 +333,7 @@ impl Single {
             ..Saved::default()
         };
         self.vdc
-            .encode_scalar(&mut saved.vdc.0)
+            .encode_scalar(&mut saved.vdc)
             .expect("fixed VDC scalar layout");
         self.vce
             .encode_scalar(&mut saved.vce.0)
@@ -339,7 +344,7 @@ impl Single {
     pub fn load(&mut self, saved: &Saved) {
         self.clock = saved.clock;
         self.vdc
-            .restore_scalar(&saved.vdc.0)
+            .restore_scalar(&saved.vdc)
             .expect("validated VDC scalar");
         self.vce
             .restore_scalar(&saved.vce.0)

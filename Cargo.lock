@@ -3477,6 +3477,9 @@ dependencies = [
 [[package]]
 name = "top-huc6270"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-huc6271"

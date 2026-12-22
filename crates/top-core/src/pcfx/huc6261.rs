@@ -532,6 +532,24 @@ pub struct Huc6261State {
 }
 
 impl Huc6261State {
+    pub(super) fn board_phase(&self) -> (u16, u16, u32, u32, u8) {
+        let fast = self.latched.cr & CR_DOT_CLOCK_7MHZ != 0;
+        let next_line = next_line_edge(u32::from(self.line_clock), fast);
+        let next = (next_line - u32::from(self.line_clock)).min(u32::from(self.dot_countdown));
+        let lines = if self.odd_field {
+            SHORT_FIELD_LINES
+        } else {
+            LONG_FIELD_LINES
+        };
+        (
+            self.line_clock,
+            self.raster,
+            lines,
+            next,
+            self.dot_countdown,
+        )
+    }
+
     /// The state at reset.
     pub const RESET: Self = Self {
         ar: 0,
@@ -577,6 +595,14 @@ pub struct Edges {
     /// A VDC dot clock edge. Deliver it before acting on `line`.
     pub dot: bool,
     pub line: Option<LineEvent>,
+}
+
+fn next_line_edge(position: u32, fast: bool) -> u32 {
+    let release = if fast { HSYNC_END_7MHZ } else { HSYNC_END_5MHZ };
+    [ACTIVE_CLOCKS, RASTER_STEP_CLOCK, release]
+        .into_iter()
+        .find(|&edge| edge > position)
+        .unwrap_or(LINE_CLOCKS)
 }
 
 const fn data_port(addr: u32) -> bool {
@@ -741,7 +767,7 @@ impl Huc6261 {
         }
     }
 
-    fn hsync_end(&self) -> u32 {
+    pub(super) fn hsync_end(&self) -> u32 {
         if self.seven_mhz() {
             HSYNC_END_7MHZ
         } else {
@@ -821,11 +847,7 @@ impl Huc6261 {
     }
 
     fn next_line_edge(&self) -> u32 {
-        let position = self.line_clock();
-        [ACTIVE_CLOCKS, RASTER_STEP_CLOCK, self.hsync_end()]
-            .into_iter()
-            .find(|&edge| edge > position)
-            .unwrap_or(LINE_CLOCKS)
+        next_line_edge(self.line_clock(), self.seven_mhz())
     }
 
     /// Master clocks to the next dot or line event, at least 1.
@@ -1039,6 +1061,3 @@ impl Stateful for Huc6261 {
         Huc6261::blocks_mut(self, f);
     }
 }
-
-mod fixture_timing;
-pub(super) use fixture_timing::{Edge, Timing};
