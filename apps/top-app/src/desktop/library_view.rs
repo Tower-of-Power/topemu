@@ -568,6 +568,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .map(|key| (key, source))
                         .map_err(io::Error::other)
                     }
+                    Some(ListedDisc::PcFx) if crate::launch::pcfx::is_huexe(&source.path) => {
+                        crate::launch::pcfx::huexe_key(&source.path).map(|key| (key, source))
+                    }
                     Some(ListedDisc::PcFx) => {
                         // A playlist is keyed by the disc it boots.
                         if crate::disc_target::is_playlist(&source.path) {
