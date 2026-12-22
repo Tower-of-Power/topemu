@@ -530,6 +530,89 @@ fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
 }
 
 #[test]
+fn workspace_captures_hblank_and_admits_palette_edits_at_the_stopped_cut() {
+    use top_host_api::{GbaGraphicsRequest, GbaRasterEventKind, Probe, WorkspaceCommand};
+
+    let mut session = launch(1);
+    WorkspaceCommand::GbaEvents(true)
+        .apply(&mut session)
+        .unwrap();
+    assert_eq!(run(&mut session, true).0, RunOutcome::FrameDone);
+    let view = session.gba_events_view().unwrap();
+    assert!(
+        view.fields
+            .iter()
+            .flat_map(|field| &field.events)
+            .any(|event| {
+                event.line == 0 && event.cycle == 1007 && event.kind == GbaRasterEventKind::HBlank
+            })
+    );
+    assert!(
+        WorkspaceCommand::GbaEditPalette {
+            index: 512,
+            value: 0
+        }
+        .apply(&mut session)
+        .is_err()
+    );
+    session.pause().unwrap();
+    WorkspaceCommand::GbaEditPalette {
+        index: 257,
+        value: 0x83e0,
+    }
+    .apply(&mut session)
+    .unwrap();
+    let patch = |session: &GbaSession| {
+        session
+            .gba_graphics_view(GbaGraphicsRequest::Palettes)
+            .unwrap()
+            .image
+            .unwrap()
+            .colors[257]
+    };
+    assert_eq!(patch(&session), Some(0));
+    assert_eq!(run(&mut session, true).0, RunOutcome::FrameDone);
+    assert_eq!(patch(&session), Some(0x83e0));
+    WorkspaceCommand::ClearGbaEvents
+        .apply(&mut session)
+        .unwrap();
+    assert!(session.gba_events_view().unwrap().fields.is_empty());
+}
+
+#[test]
+fn workspace_video_edits_validate_alignment_and_use_the_effect_edge() {
+    use top_host_api::{DebugError, GbaVideoRegion, Probe, WorkspaceCommand};
+
+    let mut session = launch(1);
+    let command = |region, offset| WorkspaceCommand::GbaEditVideo {
+        region,
+        offset,
+        value: 0x1234,
+    };
+    assert_eq!(
+        command(GbaVideoRegion::Oam, 0x400).apply(&mut session),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        command(GbaVideoRegion::Vram, 1).apply(&mut session),
+        Err(DebugError::InvalidTarget)
+    );
+    session.pause().unwrap();
+    let cut = session.cut();
+    command(GbaVideoRegion::Vram, 0x17ffe)
+        .apply(&mut session)
+        .unwrap();
+    assert_eq!(session.debug_peek(cut, 0x0601_7ffe, Size::Word).unwrap(), 0);
+    run(&mut session, true);
+    assert_eq!(
+        session
+            .debug_peek(session.cut(), 0x0601_7ffe, Size::Word)
+            .unwrap(),
+        0x1234
+    );
+}
+
+#[test]
 fn gba_workspace_retains_arm_trace_writer_search_and_console() {
     use top_host_api::{
         GBA_ARM, GBA_ARM_BUS, LastWriter, MemorySearchEndian, MemorySearchFormat,

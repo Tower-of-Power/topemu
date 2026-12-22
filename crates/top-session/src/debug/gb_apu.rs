@@ -21,34 +21,37 @@ pub(crate) struct ApuMonitor {
     filter: MonitorFilter,
 }
 
+pub(crate) fn voices(snapshot: ApuInspection) -> [GbApuVoice; 4] {
+    core::array::from_fn(|index| {
+        let channel = snapshot.channels[index];
+        GbApuVoice {
+            active: channel.active,
+            dac_enabled: channel.dac_enabled,
+            digital: channel.digital,
+            length: channel.length,
+            length_enabled: channel.length_enabled,
+            frequency_register: channel.frequency_register,
+            frequency_millihz: channel.frequency_millihz,
+            note: (index != 3).then(|| nearest_note(channel.frequency_millihz)),
+            envelope: channel.envelope.map(|env| GbApuEnvelope {
+                initial_volume: env.initial_volume,
+                volume: env.volume,
+                increasing: env.increasing,
+                pace: env.pace,
+                remaining: env.remaining,
+                locked: env.locked,
+            }),
+        }
+    })
+}
+
 impl ApuMonitor {
     pub(crate) fn view(&self, snapshot: ApuInspection) -> GbApuView {
-        let voices = core::array::from_fn(|index| {
-            let channel = snapshot.channels[index];
-            GbApuVoice {
-                active: channel.active,
-                dac_enabled: channel.dac_enabled,
-                digital: channel.digital,
-                length: channel.length,
-                length_enabled: channel.length_enabled,
-                frequency_register: channel.frequency_register,
-                frequency_millihz: channel.frequency_millihz,
-                note: (index != 3).then(|| nearest_note(channel.frequency_millihz)),
-                envelope: channel.envelope.map(|env| GbApuEnvelope {
-                    initial_volume: env.initial_volume,
-                    volume: env.volume,
-                    increasing: env.increasing,
-                    pace: env.pace,
-                    remaining: env.remaining,
-                    locked: env.locked,
-                }),
-            }
-        });
         let sweep = snapshot.sweep;
         GbApuView {
             powered: snapshot.powered,
             next_step: snapshot.next_step,
-            voices,
+            voices: voices(snapshot),
             sweep: GbApuSweep {
                 enabled: sweep.enabled,
                 decreasing: sweep.decreasing,
