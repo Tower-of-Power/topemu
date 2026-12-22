@@ -350,7 +350,7 @@ Proposed append-only 4-byte chunk family (verified distinct from all 58 tags in 
 | `NEXP` | `1` | `#749` (`#757` / `#768` / `#775` / `#792` / `#799`) | Sibling expansion-audio synth state (`Sunsoft5b`, `Vrc6`, `N163`, `Mmc5`, `FdsAudio`). |
 | `NFDS` | `1` | `#855` (provisional pending `#853`) | FDS RAM adapter registers, disk IRQ timer, motor/head/byte cursor, mounted side, keyed `32 KiB` PRG-RAM, `8 KiB` CHR-RAM, and working disk-side delta blocks. |
 
-**Non-NES preservation rule:** [`schemas/*.lock`][schema-lock] (currently covering MD, 32X, MCD, SMS/GG, A2600, NGP, NGCD, and Neo Geo) and [`crates/top-core/tests/standalone_ids.rs`][standalone-ids] (currently covering MD, 32X, MCD, A2600, NGP, NGCD, Neo Geo, and shared `top-6502`) remain byte-for-byte identical for all existing families. NES rows append only as each chunk lands (`#678` and per-device cuts).
+**Non-NES preservation rule:** [`schemas/*.lock`][schema-lock] (currently covering MD, 32X, MCD, SMS/GG, A2600, NGP, NGCD, and Neo Geo) and [`crates/top-core/tests/standalone_ids.rs`][standalone-ids] (covering MD, 32X, MCD, A2600, NGP, NGCD, Neo Geo, and shared `top-6502` at the time of this decision) remain byte-for-byte identical for all existing families. NES rows append only as each chunk lands (`#678` and per-device cuts). The A2600 witness now lives in [its own module](../../crates/top-systems/tests/standalone_ids/a2600.rs).
 
 #### 7.3 Movies, rewind, run-ahead, and durable-write isolation
 
