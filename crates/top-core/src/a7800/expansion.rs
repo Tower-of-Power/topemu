@@ -453,10 +453,10 @@ impl Xm {
         let enable = self.controls[0];
         match address {
             0x0450..=0x045f if enable & 0x10 != 0 => {
-                self.pokey.write(address.to_le_bytes()[0] & 15, data)
+                self.pokey.write(address.to_le_bytes()[0] & 15, data);
             }
             0x0460..=0x0461 if enable & 0x80 != 0 => {
-                self.ym.write(address.to_le_bytes()[0] & 1, data)
+                self.ym.write(address.to_le_bytes()[0] & 1, data);
             }
             0x0470 => self.controls[0] = data,
             0x0478 => self.controls[1] = data,

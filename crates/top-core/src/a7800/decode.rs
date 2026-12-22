@@ -275,7 +275,7 @@ impl Machine {
                 }
             }
             Target::Cart => {
-                if !(control.maria()
+                let expansion_claimed = control.maria()
                     && self
                         .bus
                         .hsc
@@ -283,9 +283,8 @@ impl Machine {
                         .is_some_and(|hsc| match &mut self.bus.xm {
                             Some(xm) => xm.write(hsc, decoded.address, data),
                             None => hsc.write(decoded.address, data),
-                        }))
-                    && !self.bus.sound.write(decoded.address, data)
-                {
+                        });
+                if !(expansion_claimed || self.bus.sound.write(decoded.address, data)) {
                     self.bus.cart.write(decoded.address, data);
                 }
                 #[cfg(test)]
