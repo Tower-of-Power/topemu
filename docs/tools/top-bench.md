@@ -144,17 +144,17 @@ instruction budget for that row. For repeated wall-only runs, compare the
 The Jaguar workloads boot project-authored console ROM bytes through the real
 reset path of a bare NTSC cartridge board. No console, CD or wave ROM is read.
 The GPU starts reset-locked from the ROM, copies its loop into its own SRAM and
-runs it there.
+runs it there. The 68000 copies the DSP loop into Jerry's SRAM.
 
 | Workload | Guest work | Status |
 |---|---|---|
 | `jag-arbiter` | 68000 DRAM loop against a GPU SRAM loop that stores to and loads from DRAM every iteration, with refresh on | Runs |
 | `jag-gpu-sram` | GPU ALU and local SRAM loop with one DRAM store per 256 iterations, 68000 stopped | Runs |
+| `jag-fifo` | Jerry audio: DSP loop that reads DRAM and writes both serial transmit registers on the internal serial clock, 68000 stopped | Runs |
 | `jag-op` | Object Processor list | Not available until #607 |
-| `jag-blitter` | Blitter | Not available until #619 |
-| `jag-fifo` | Audio and FIFO | Not available until #635 |
+| `jag-blitter` | Blitter | Not available: the reset lock is never released (U-2806) |
 
-A workload that is not available fails with a message that names its issue.
+A workload that is not available fails with a message that names what blocks it.
 
 ```sh
 cargo build --locked --release -p top-bench --bin top-bench
@@ -185,13 +185,13 @@ Each report names what was measured:
 `to pin` until a release run on the chosen host supplies them. They are set in
 `tools/top-bench/src/jag.rs` and are checked only under the default protocol.
 
-### Adding a slice
+### Adding a workload
 
-The slice that lands a device replaces its `Err(issue)` arm in
-`Workload::program` with a `Program`: the console image, the DRAM longwords the
-guest must keep changing, and unpinned `Pins`. Nothing else needs to change.
-The OP and the blitter stay disabled while the board is reset-locked (U-2806),
-so their workloads need the unlock that their slices or the boot path provide.
+Replace the workload's `Err` arm in `Workload::program` with a `Program`: the
+console image, the DRAM longwords the guest must keep changing, and unpinned
+`Pins`. Nothing else needs to change. The OP and the blitter stay disabled while
+the board is reset-locked (U-2806), so their workloads also need that lock
+released through the boot path.
 
 ### Pinned gameplay and CD scenes
 

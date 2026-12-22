@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy Color (CGB / AGB) corpus integration suite gated on `$TOP_CORPUS_DIR`.
 //!
-//! Covers `cgb-acid2`, SameSuite CGB DMA/PPU, AGE speed-switch/OAM/VRAM, Gambatte
+//! Covers `cgb-acid2`, `SameSuite` CGB DMA/PPU, AGE speed-switch/OAM/VRAM, Gambatte
 //! CGB DMA/OAM-DMA/serial, Mooneye CGB/AGB misc boot/HWIO, and Blargg `cgb_sound`
 //! with exact SHA-1 digests verified against `corpus/testroms/gb.sha1` (bundle v7.0).
 //! No copyrighted ROM or boot-ROM bytes are committed.
@@ -9,7 +9,7 @@
 //! Run with:
 //! `TOP_CORPUS_DIR=/path/to/corpus cargo test -p top-core --test gb_cgb_corpus -- --ignored --nocapture`
 
-use std::{num::NonZeroU64, path::PathBuf};
+use std::{fmt::Write as _, num::NonZeroU64, path::PathBuf};
 
 use sha1::{Digest, Sha1};
 use top_bus::av::{FieldWriter, PixelCode, SourceLine, SourceSpan};
@@ -32,7 +32,7 @@ struct RomCase {
     timeout_secs: u64,
 }
 
-/// SameSuite CGB DMA and palette-lock tests (Protocol F, `corpus/testroms/gb.sha1`).
+/// `SameSuite` CGB DMA and palette-lock tests (Protocol F, `corpus/testroms/gb.sha1`).
 const SAME_SUITE_CGB_CASES: &[RomCase] = &[
     RomCase {
         path: "same-suite/dma/gbc_dma_cont.gb",
@@ -403,7 +403,7 @@ fn read_vram_text(sys: &System<Gb>) -> String {
                     .map(|b| format!("{b:02x}"))
                     .collect::<Vec<_>>()
                     .join(" ");
-                out.push_str(&format!("row{row:02}: {hex}"));
+                write!(&mut out, "row{row:02}: {hex}").expect("writing to a String is infallible");
                 shown += 1;
                 if shown >= 3 {
                     break;

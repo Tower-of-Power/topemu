@@ -5,6 +5,7 @@ use top_core::{
     observe::{self, Detail, ObservationFact, RasterPosition},
 };
 
+use super::A7800Position;
 use super::nes::{NesExpressionContext, NesOperand};
 use super::snes::{SnesCpu, SnesSpace};
 use top_core::snes::Snes;
@@ -73,6 +74,7 @@ pub enum Context<'a> {
         cpu: Cpu,
     },
     Nes(NesExpressionContext<'a>),
+    A7800(&'a dyn top_bus::a7800::A7800Probe),
     SnesStop {
         system: &'a System<Snes>,
         cpu: SnesCpu,
@@ -177,7 +179,7 @@ impl Context<'_> {
 
     pub(super) fn byte(&self, space: Cpu, addr: u32) -> Result<u8, Unavailable> {
         match self {
-            Self::SnesStop { .. } | Self::Nes(_) => Err(Unavailable::WrongCpu),
+            Self::SnesStop { .. } | Self::Nes(_) | Self::A7800(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, .. } => system
                 .debug_storage_byte(master(space).ok_or(Unavailable::WrongCpu)?, addr)
                 .map_err(Unavailable::Storage),
@@ -228,7 +230,7 @@ impl Context<'_> {
                 }
                 reg.read(operands.registers.ok_or(Unavailable::NotCaptured)?)
             }
-            Self::SnesStop { .. } | Self::Nes(_) => Err(Unavailable::WrongCpu),
+            Self::SnesStop { .. } | Self::Nes(_) | Self::A7800(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, cpu } => {
                 if let Register::Vdp(n) = reg {
                     return Ok(system.debug_vdp().registers[usize::from(n)].into());
@@ -249,6 +251,29 @@ impl Context<'_> {
                 reg.read(&regs)
             }
         }
+    }
+
+    pub(super) fn a7800_position(&self, position: A7800Position) -> Result<i64, Unavailable> {
+        let Self::A7800(probe) = self else {
+            return Err(Unavailable::WrongCpu);
+        };
+        let value = match position {
+            A7800Position::BeamX => probe.beam().map(|(x, _)| x),
+            A7800Position::BeamY => probe.beam().map(|(_, y)| y),
+            A7800Position::Zone => probe.zone(),
+        };
+        value.map(i64::from).ok_or(Unavailable::NotCaptured)
+    }
+
+    pub(super) fn a7800_byte(
+        &self,
+        device: super::A7800Device,
+        address: u32,
+    ) -> Result<u8, Unavailable> {
+        let Self::A7800(probe) = self else {
+            return Err(Unavailable::WrongCpu);
+        };
+        probe.byte(device, address).ok_or(Unavailable::NotCaptured)
     }
 
     pub(super) fn nes_operand(&self, operand: NesOperand) -> Result<i64, Unavailable> {
@@ -279,7 +304,7 @@ impl Context<'_> {
                 field,
                 operands,
             } => (*fact, *field, operands),
-            Self::Nes(_) => return None,
+            Self::Nes(_) | Self::A7800(_) => return None,
             Self::SnesStop { system, cpu } => {
                 return match key {
                     Field::Cpu | Field::Source => Some(match cpu {

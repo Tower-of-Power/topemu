@@ -711,6 +711,12 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Super Game Boy 2 (SGB2) SNES program BIOS",
             "Optional 524,288-byte SGB2 SNES program ROM (snes-sgb2-bios, v1.0). Needed only when launching a Game Boy game on Super Game Boy 2.",
         ),
+        Slot::A7800NtscBios => ("Atari 7800 NTSC BIOS", "Required for NTSC Atari 7800 boot."),
+        Slot::A7800PalBios => ("Atari 7800 PAL BIOS", "Required for PAL Atari 7800 boot."),
+        Slot::A7800HscRom => (
+            "Atari 7800 High Score Cartridge ROM",
+            "Required for the stand-alone High Score Cartridge. Optional for XM.",
+        ),
         Slot::FdsBios => (
             "Famicom Disk System BIOS",
             "Required 8,192-byte RP2C33 BIOS ROM (fds-bios).",

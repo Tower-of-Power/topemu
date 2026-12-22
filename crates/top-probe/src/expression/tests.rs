@@ -92,3 +92,33 @@ fn seeded_expression_trees_round_trip_through_source() {
         );
     }
 }
+
+#[test]
+fn a7800_inspection_uses_captured_device_and_position_operands() {
+    struct View;
+
+    impl top_bus::a7800::A7800Probe for View {
+        fn byte(&self, device: top_bus::a7800::A7800Device, address: u32) -> Option<u8> {
+            (device == top_bus::a7800::A7800Device::Maria && address == 2).then_some(0x35)
+        }
+
+        fn beam(&self) -> Option<(u16, u16)> {
+            Some((5, 6))
+        }
+
+        fn zone(&self) -> Option<u16> {
+            None
+        }
+    }
+
+    let context = Context::A7800(&View);
+    let partial =
+        Expression::compile_for("peek8(maria, 2) + beam_x + beam_y", Selector::A7800, None)
+            .unwrap();
+    assert_eq!(partial.evaluate(&context), Ok(64));
+    let unavailable = Expression::compile_for("zone", Selector::A7800, None).unwrap();
+    assert_eq!(
+        unavailable.evaluate(&context).unwrap_err().reason,
+        Unavailable::NotCaptured
+    );
+}

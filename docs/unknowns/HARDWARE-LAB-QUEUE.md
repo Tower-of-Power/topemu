@@ -412,6 +412,8 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2855, Wave ROM: undefined tables and revisions](U-2855-jag-wave-rom-origin.md). Dump the window from consoles of several revisions and compare hashes.
 - **Blocked** — [U-2856, Timer zero values, restart and readback phase](U-2856-jag-timer-edge-cases.md). A console ROM that samples the readback registers against the GPU after each kind of write.
 - **Blocked** — [U-2857, UART transmit interrupt and start-bit phase](U-2857-jag-uart-interrupt-start-bit.md). A two-console or loopback ROM.
+- **Blocked** — [U-2858, Jerry UART launch and baud-change phase](U-2858-jag-uart-launch-phase.md). Time the transmit pin and ASI interrupt around ASIDATA and ASICLK writes.
+- **Blocked** — [U-2859, Jerry DSP host byte writes](U-2859-jag-dsp-host-byte-lanes.md). Compare isolated 68000 byte writes to DSP RAM and control for both BIG_IO settings.
 
 ## Atari Jaguar CD (M-JAG)
 

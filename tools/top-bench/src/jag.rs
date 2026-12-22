@@ -2,8 +2,8 @@
 //! Synthetic Jaguar workloads on the board's own reset path. All guest bytes
 //! are project-authored. No console, CD or wave ROM is read.
 //!
-//! A slice that lands the OP, blitter or Jerry audio adds its program in
-//! [`Workload::program`], which is the only hook.
+//! A workload that cannot run yet gets its program in [`Workload::program`],
+//! which is the only hook.
 
 use std::{
     collections::BTreeMap,
@@ -67,33 +67,47 @@ impl Workload {
         }
     }
 
-    /// The program for this workload, or the issue that has to land first.
-    fn program(self) -> Result<Program, u32> {
+    /// The program for this workload, or why the board cannot run it yet.
+    fn program(self) -> Result<Program, &'static str> {
         let unpinned = Pins {
             state: None,
             max_instructions_per_second: None,
         };
         match self {
             Self::Arbiter => Ok(Program {
-                console: console(true),
+                console: console(Guest::Arbiter),
                 progress: &[CPU_PROGRESS, GPU_PROGRESS],
                 pins: unpinned,
             }),
             Self::GpuSram => Ok(Program {
-                console: console(false),
+                console: console(Guest::GpuSram),
                 progress: &[GPU_PROGRESS],
                 pins: unpinned,
             }),
-            Self::ObjectList => Err(607),
-            Self::Blitter => Err(619),
-            Self::Fifo => Err(635),
+            Self::Fifo => Ok(Program {
+                console: console(Guest::Audio),
+                progress: &[DSP_PROGRESS],
+                pins: unpinned,
+            }),
+            Self::ObjectList => {
+                Err("the Object Processor (Tower-of-Power/topemu#607) has not landed")
+            }
+            Self::Blitter => {
+                Err("nothing releases the GPU reset lock that disables the blitter (U-2806)")
+            }
         }
     }
 }
 
 const CPU_PROGRESS: usize = 0x1000;
 const GPU_PROGRESS: usize = 0x3000;
+const DSP_PROGRESS: usize = 0x3000;
 const GPU_SOURCE: u32 = 0x4000;
+const DSP_SOURCE: u32 = 0x4000;
+const DSP_SRAM: u32 = 0x00f1_b000;
+/// Jerry's left and right serial transmit registers.
+const LTXD: u32 = 0x00f1_a148;
+const RTXD: u32 = 0x00f1_a14c;
 const SRAM: u32 = 0x00f0_3000;
 const SRAM_SCRATCH: u32 = 0x00f0_3800;
 /// The reset-locked GPU starts at `$FF0008`, which reads this console offset.
@@ -171,7 +185,46 @@ fn gpu_boot(program: &[u16]) -> Vec<u16> {
     code
 }
 
-fn console(cpu_traffic: bool) -> Vec<u8> {
+/// The DSP loop: one DRAM sample read, both transmit registers and a DRAM
+/// progress store per iteration.
+fn dsp_loop() -> Vec<u16> {
+    let mut code = Vec::new();
+    movei(&mut code, 0, u32::try_from(DSP_PROGRESS).expect("DRAM"));
+    movei(&mut code, 1, DSP_SOURCE);
+    movei(&mut code, 2, LTXD);
+    movei(&mut code, 3, RTXD);
+    let top = code.len();
+    code.extend([
+        ins(ADDQ, 1, 4),
+        ins(LOAD, 1, 5),
+        ins(ADD, 4, 5),
+        ins(STORE, 2, 5),
+        ins(STORE, 3, 5),
+        ins(STORE, 0, 4),
+    ]);
+    jr(&mut code, 0, top);
+    code
+}
+
+/// 68000 `MOVE.W #value,address`.
+fn move_word(cpu: &mut Vec<u16>, value: u16, address: u32) {
+    let [a, b, c, d] = address.to_be_bytes();
+    cpu.extend([
+        0x33fc,
+        value,
+        u16::from_be_bytes([a, b]),
+        u16::from_be_bytes([c, d]),
+    ]);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guest {
+    Arbiter,
+    GpuSram,
+    Audio,
+}
+
+fn console(guest: Guest) -> Vec<u8> {
     fn put(rom: &mut [u8], at: usize, words: &[u16]) {
         for (dst, word) in rom[at..].chunks_exact_mut(2).zip(words) {
             dst.copy_from_slice(&word.to_be_bytes());
@@ -180,12 +233,25 @@ fn console(cpu_traffic: bool) -> Vec<u8> {
     let mut rom = vec![0xff; 0x2_0000];
     // Initial SSP $200000 and PC $E00100.
     put(&mut rom, 0, &[0x0020, 0x0000, 0x00e0, 0x0100]);
-    let mut cpu = vec![
-        0x33fc, 0x0019, 0x00f0, 0x0000, // MEMCON1: ROMHI.
-        0x33fc, 0x140c, 0x00f0, 0x0002, // MEMCON2: 64-bit DRAM, refresh on.
-        0x33fc, 0x0001, 0x00f0, 0x2116, // G_CTRL: GO.
-    ];
-    if cpu_traffic {
+    let mut cpu = Vec::new();
+    move_word(&mut cpu, 0x0019, 0x00f0_0000); // MEMCON1: ROMHI.
+    move_word(&mut cpu, 0x140c, 0x00f0_0002); // MEMCON2: 64-bit DRAM, refresh on.
+    if guest == Guest::Audio {
+        for (address, word) in (0..).map(|n| DSP_SRAM + 2 * n).zip(dsp_loop()) {
+            move_word(&mut cpu, word, address);
+        }
+        move_word(&mut cpu, 0x0015, 0x00f1_a156); // SMODE: internal serial clock.
+        move_word(&mut cpu, 0x0000, 0x00f1_a114); // D_CTRL high half.
+        move_word(&mut cpu, 0x0001, 0x00f1_a116); // D_CTRL: GO.
+    } else {
+        move_word(&mut cpu, 0x0001, 0x00f0_2116); // G_CTRL: GO.
+        put(
+            &mut rom,
+            GPU_BOOT,
+            &gpu_boot(&gpu_loop(guest == Guest::Arbiter)),
+        );
+    }
+    if guest == Guest::Arbiter {
         cpu.extend([
             0x5279, 0x0000, 0x1000, // addq.w #1,CPU_PROGRESS
             0x23f9, 0x0000, 0x2000, 0x0000, 0x2004, // move.l $2000,$2004
@@ -195,7 +261,6 @@ fn console(cpu_traffic: bool) -> Vec<u8> {
         cpu.extend([0x4e72, 0x2700, 0x60fa]); // stop #$2700; bra.s
     }
     put(&mut rom, 0x100, &cpu);
-    put(&mut rom, GPU_BOOT, &gpu_boot(&gpu_loop(cpu_traffic)));
     rom
 }
 
@@ -354,12 +419,9 @@ fn bus_rows(counts: &BusOccupancy, ticks: u64) -> BTreeMap<&'static str, BusRow>
 
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn run(workload: Workload, opts: &Options, cpu: Option<usize>) -> Result<(), String> {
-    let program = workload.program().map_err(|issue| {
-        format!(
-            "{}: not available until Tower-of-Power/topemu#{issue} lands",
-            opts.workload
-        )
-    })?;
+    let program = workload
+        .program()
+        .map_err(|why| format!("{}: not available: {why}", opts.workload))?;
     let sha1 = format!("{:x}", Sha1::digest(&program.console));
     let mut machine = Machine::new(&program.console)?;
     machine.run(opts.warmup, None)?;
@@ -490,16 +552,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pending_slices_report_their_issue() {
-        for (name, issue) in [("jag-op", 607), ("jag-blitter", 619), ("jag-fifo", 635)] {
-            let workload = Workload::parse(name).unwrap();
-            assert_eq!(workload.program().err(), Some(issue), "{name}");
+    fn unavailable_workloads_name_their_blocker() {
+        for (name, blocker) in [("jag-op", "#607"), ("jag-blitter", "U-2806")] {
+            let why = Workload::parse(name).unwrap().program().err().unwrap();
+            assert!(why.contains(blocker), "{name}: {why}");
         }
     }
 
     #[test]
     fn synthetic_workloads_progress_and_replay_under_observation() {
-        for name in ["jag-arbiter", "jag-gpu-sram"] {
+        // Masters by `BUS_MASTERS` index: 68000 0, GPU 1, DSP 2, refresh 5.
+        for (name, busy) in [
+            ("jag-arbiter", [0, 1, 5].as_slice()),
+            ("jag-gpu-sram", &[1, 5]),
+            ("jag-fifo", &[2, 5]),
+        ] {
             let program = Workload::parse(name).unwrap().program().ok().unwrap();
             let mut plain = Machine::new(&program.console).unwrap();
             let mut observed = Machine::new(&program.console).unwrap();
@@ -517,10 +584,9 @@ mod tests {
                 assert_ne!(plain.longword(at), old, "{name} at {at:#x}");
             }
             assert_eq!(plain.state().unwrap(), observed.state().unwrap());
-            // GPU and refresh run in both. The stopped 68000 runs in one.
-            assert!(counts.masters[1].transfers > 0, "{name}");
-            assert!(counts.masters[5].transfers > 0, "{name}");
-            assert_eq!(counts.masters[0].transfers > 0, name == "jag-arbiter");
+            for &master in busy {
+                assert!(counts.masters[master].transfers > 0, "{name} {master}");
+            }
         }
     }
 }

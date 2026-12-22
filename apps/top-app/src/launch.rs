@@ -690,7 +690,8 @@ pub(crate) fn sms_settings(
         | Family::Snes
         | Family::Nes
         | Family::Fds
-        | Family::GameBoyAdvance => {
+        | Family::GameBoyAdvance
+        | Family::Atari7800 => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -983,10 +984,13 @@ pub(crate) fn stage_disc(
     }
     let explicit_sega = retry_mega_cd
         && match probe.evidence.identification {
-            DiscIdentification::Identified(DiscFamily::PceCd | DiscFamily::JaguarCd) => false,
+            DiscIdentification::Identified(
+                DiscFamily::PceCd | DiscFamily::JaguarCd | DiscFamily::PcFx,
+            ) => false,
             DiscIdentification::Ambiguous { candidates }
                 if candidates.contains(DiscFamily::PceCd)
-                    || candidates.contains(DiscFamily::JaguarCd) =>
+                    || candidates.contains(DiscFamily::JaguarCd)
+                    || candidates.contains(DiscFamily::PcFx) =>
             {
                 candidates.contains(DiscFamily::Sega)
             }
@@ -1121,6 +1125,21 @@ pub(crate) fn stage_selected_disc(
                 source,
                 key,
                 Problem::new("PC Engine CD is not supported yet.", "Disc launch"),
+            ))
+        }
+        top_content::DiscFamily::PcFx => {
+            let fxga = imported
+                .and_then(|choice| choice.probe.evidence.pcfx)
+                .is_some_and(|disc| disc.board == top_content::PcfxBoard::Fxga);
+            let summary = if fxga {
+                "PC-FXGA discs are not supported."
+            } else {
+                "PC-FX is not supported yet."
+            };
+            Err(Refusal::new(
+                source,
+                None,
+                Problem::new(summary, "Disc launch"),
             ))
         }
     }
@@ -1512,6 +1531,14 @@ fn stage_bytes_with_key(
     }
     let resolution = resolution.payload;
     report_conflicting_hints(resolution);
+    if resolution.family == Family::Atari7800 {
+        return Err(refuse(
+            Some(&key),
+            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                resolution.family.label(),
+            )),
+        ));
+    }
     if resolution.family == Family::Atari2600 {
         return a2600::stage(config, folders, source, key, bytes, resolution);
     }

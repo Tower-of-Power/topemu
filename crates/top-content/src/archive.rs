@@ -605,7 +605,7 @@ fn missing_member() -> io::Error {
 }
 
 /// Read the ordinary scan prefix, extending to the full length only for a
-/// headerless board candidate whose identity requires a complete digest.
+/// candidate whose identity requires a complete digest.
 ///
 /// # Errors
 /// Returns an I/O error if the requested bytes cannot be read.
@@ -615,6 +615,7 @@ pub fn read_prefix(reader: &mut dyn Read, size: u64) -> io::Result<Vec<u8>> {
     reader.take(count).read_to_end(&mut prefix)?;
     let count = if top_cart::identify::needs_board_digest(&prefix, size)
         || top_cart::a2600::needs_catalogue_digest(size)
+        || top_cart::a5200::needs_full_digest(size)
     {
         reader.take(size - count).read_to_end(&mut prefix)?;
         size

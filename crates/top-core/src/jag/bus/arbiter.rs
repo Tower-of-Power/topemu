@@ -284,6 +284,15 @@ impl Arbiter {
         None
     }
 
+    pub fn take_blitter_result(&mut self, seq: u32) -> Option<u64> {
+        let receipt = &mut self.state.receipts[usize::from(BLITTER)];
+        if receipt.is_some_and(|r| r.req.seq == seq) {
+            receipt.take().map(|r| r.data)
+        } else {
+            None
+        }
+    }
+
     pub fn winner(
         &self,
         at: u64,
@@ -603,10 +612,20 @@ impl top_jrisc::Bus for RiscPort<'_> {
 }
 
 impl BusState {
-    pub fn matches_gpu(self, request: Option<top_jrisc::Request>) -> bool {
-        let board = self.pending[usize::from(GPU)]
-            .or_else(|| self.active.filter(|g| g.req.owner == GPU).map(|g| g.req))
-            .or_else(|| self.receipts[usize::from(GPU)].map(|r| r.req));
+    pub fn matches_blitter(&self, request: Option<Request>) -> bool {
+        let master = usize::from(BLITTER);
+        let queued = self.pending[master].or_else(|| {
+            self.active
+                .filter(|g| g.req.owner == BLITTER)
+                .map(|g| g.req)
+        });
+        self.receipts[master].is_none() && queued == request
+    }
+
+    pub fn matches_risc(self, owner: u8, request: Option<top_jrisc::Request>) -> bool {
+        let board = self.pending[usize::from(owner)]
+            .or_else(|| self.active.filter(|g| g.req.owner == owner).map(|g| g.req))
+            .or_else(|| self.receipts[usize::from(owner)].map(|r| r.req));
         board
             .zip(request)
             .map_or(board.is_none() && request.is_none(), |(b, r)| {

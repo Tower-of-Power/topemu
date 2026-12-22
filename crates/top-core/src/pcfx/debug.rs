@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Side-effect-free memory and I/O inspection, native bus tracing and
+//! exclusive ADR-0013 discovery/retention. Neither a trace nor an output arena
+//! belongs to the machine image.
+
+use alloc::vec::Vec;
+use core::convert::Infallible;
+
+use top_bus::{
+    Apply, Class, CycleKind, CycleStatus, InputKind, Observer, ProbeEvent, Reservation, Size,
+    SourceId,
+};
+use top_state::Slot;
+use top_time::Time;
+use top_v810::{Beat, BusState, Exception, ExceptionKind, Retirement, Space, Width};
+
+use super::{
+    Pcfx, PcfxMachine, PcfxOutput, PcfxSaveStore,
+    bus::Receipt,
+    machine::{CPU, TABLE},
+};
+use crate::{
+    Composition, Exec, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
+    exec::{DebugHistory, Pass, RunMark, flatten, site_order, take_ties},
+};
+
+/// Resource IDs for issue grants and applications. Memory aliases of I/O
+/// ports remain memory accesses in the trace.
+pub const MEMORY: u16 = 0x4600;
+pub const IO: u16 = 0x4601;
+pub const CPU_EXCEPTION: u16 = 0x4602;
+pub const STRING_PROGRESS: u16 = 0x4603;
+pub const IRQ_LINES: u16 = 0x4604;
+pub const FIELD_WRAP: u16 = 0x4605;
+pub const VIDEO_TIMING: u16 = 0x4606;
+
+#[must_use]
+pub(super) const fn resource(beat: Beat) -> u16 {
+    if matches!(beat.space, Space::Io) {
+        IO
+    } else {
+        MEMORY
+    }
+}
+
+const fn kind(beat: Beat) -> CycleKind {
+    match (beat.space, beat.write.is_some()) {
+        (Space::Fetch, _) => CycleKind::Fetch,
+        (Space::Io, false) => CycleKind::IoRead,
+        (Space::Io, true) => CycleKind::IoWrite,
+        (_, false) => CycleKind::Read,
+        (_, true) => CycleKind::Write,
+    }
+}
+
+pub(super) fn issue<X: Exec>(run: &mut Execution<'_, X>, beat: Beat, at: u64) {
+    run.probe(&ProbeEvent::Before {
+        master: CPU,
+        addr: beat.address,
+        kind: kind(beat),
+        at,
+    });
+}
+
+pub(super) fn granted<X: Exec>(run: &mut Execution<'_, X>, receipt: Receipt) {
+    let grant = receipt.grant();
+    run.reserve(
+        resource(grant.beat),
+        &Reservation {
+            master: CPU,
+            seq: {
+                let [a, b, c, d, ..] = grant.beat.sequence.to_le_bytes();
+                u32::from_le_bytes([a, b, c, d])
+            },
+            grant: Time::pcfx(receipt.grant),
+            end: Some(Time::pcfx(receipt.effect)),
+        },
+    );
+}
+
+pub(super) fn applied<X: Exec>(run: &mut Execution<'_, X>, receipt: Receipt, open: bool) {
+    let beat = receipt.grant().beat;
+    let status = if open {
+        CycleStatus::OpenBus
+    } else {
+        CycleStatus::Ok
+    };
+    let written = beat.write.unwrap_or_default();
+    let sampled = receipt.result.unwrap_or_default();
+    run.apply(
+        resource(beat),
+        &Apply {
+            source: SourceId::Master(CPU),
+            class: if beat.write.is_some() {
+                Class::Change
+            } else {
+                Class::Sample
+            },
+            at: Time::pcfx(receipt.effect),
+            order: 8,
+            addr: beat.address,
+            written,
+            sampled,
+            status,
+        },
+    );
+    let size = match beat.width {
+        Width::Byte => Size::Byte,
+        Width::Half => Size::Word,
+        Width::Word => Size::Long,
+    };
+    run.probe(&ProbeEvent::AfterWithStatus {
+        master: CPU,
+        addr: beat.address,
+        size,
+        pc: Some(beat.instruction_pc),
+        data: beat.write.unwrap_or(sampled),
+        kind: kind(beat),
+        status,
+        at: receipt.effect,
+    });
+}
+
+pub(super) fn instruction<X: Exec>(
+    run: &mut Execution<'_, X>,
+    pc: u32,
+    at: u64,
+    handler: Option<u32>,
+) {
+    if handler == Some(pc) {
+        run.probe(&ProbeEvent::HandlerEntry {
+            master: CPU,
+            pc,
+            at,
+        });
+    }
+    run.probe(&ProbeEvent::Insn {
+        master: CPU,
+        pc,
+        at,
+    });
+}
+
+pub(super) fn retired<X: Exec>(run: &mut Execution<'_, X>, _retirement: Retirement, at: u64) {
+    run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
+}
+
+pub(super) fn exception<X: Exec>(run: &mut Execution<'_, X>, exception: Exception, at: u64) {
+    run.pcfx_application(
+        CPU_EXCEPTION,
+        &Apply {
+            source: SourceId::Master(CPU),
+            class: Class::Start,
+            at: Time::pcfx(at),
+            order: 8,
+            addr: exception.return_pc,
+            written: u32::from(exception.code),
+            sampled: exception.handler.unwrap_or_default(),
+            status: CycleStatus::Ok,
+        },
+    );
+    let kind = match exception.kind {
+        ExceptionKind::Interrupt | ExceptionKind::Nmi => InputKind::Interrupt,
+        ExceptionKind::Reset => InputKind::Reset,
+        _ => return,
+    };
+    run.probe(&ProbeEvent::Accept {
+        master: CPU,
+        kind,
+        at,
+    });
+}
+
+pub(super) fn progress<X: Exec>(run: &mut Execution<'_, X>, at: u64) {
+    run.apply(
+        STRING_PROGRESS,
+        &Apply {
+            source: SourceId::Master(CPU),
+            class: Class::Change,
+            at: Time::pcfx(at),
+            order: 8,
+            addr: 0,
+            written: 0,
+            sampled: 0,
+            status: CycleStatus::Ok,
+        },
+    );
+}
+
+pub(super) fn signal<X: Exec>(
+    run: &mut Execution<'_, X>,
+    at: u64,
+    device: u8,
+    resource: u16,
+    order: u8,
+    sampled: u32,
+) {
+    run.pcfx_application(
+        resource,
+        &Apply {
+            source: SourceId::Master(device),
+            class: Class::Change,
+            at: Time::pcfx(at),
+            order,
+            addr: 0,
+            written: 0,
+            sampled,
+            status: CycleStatus::Ok,
+        },
+    );
+}
+
+impl System<Pcfx> {
+    /// Read the `V810` bus without acknowledging or advancing any device.
+    #[must_use]
+    pub fn pcfx_peek(&self, space: Space, address: u32, width: Width) -> u32 {
+        self.machine
+            .sys
+            .bus
+            .peek(space, address, width, self.cut().edge)
+    }
+
+    #[must_use]
+    pub fn pcfx_dram(&self) -> &[u8] {
+        self.machine.sys.bus.dram.bytes()
+    }
+
+    #[must_use]
+    pub fn pcfx_bios(&self) -> &[u8] {
+        &self.machine.sys.bus.bios
+    }
+
+    #[must_use]
+    pub fn pcfx_v810(&self) -> &top_v810::Cpu {
+        &self.machine.sys.cpu
+    }
+
+    /// The CPU receipt and its grant/effect stamps for trace and debugger views.
+    #[must_use]
+    pub fn pcfx_bus_state(&self) -> Option<(BusState, Time, Time)> {
+        let receipt = self.machine.sys.clock.receipt?;
+        Some((
+            receipt.state(),
+            Time::pcfx(receipt.grant),
+            Time::pcfx(receipt.effect),
+        ))
+    }
+
+    /// Borrow the cells and machine-side write generation of a fitted store.
+    #[must_use]
+    pub fn pcfx_backup(&self, store: PcfxSaveStore) -> Option<(&[u8], u64)> {
+        let bus = &self.machine.sys.bus;
+        let backup = match store {
+            PcfxSaveStore::Internal => &bus.internal,
+            PcfxSaveStore::FxBmp => bus.card.as_ref()?,
+        };
+        Some((backup.cells.bytes(), backup.generation))
+    }
+
+    pub fn run_pcfx_stoppable<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<PcfxMachine>,
+        endpoint: &mut Slot<PcfxMachine>,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.run_pcfx_stoppable_with_output(inspect, target, recovery, endpoint, &mut ())
+    }
+
+    /// Discover a cut, retain only effects strictly before it, and report the
+    /// rules tied there. The sink retains only that canonical A/V prefix.
+    #[allow(clippy::too_many_lines)] // The provisional run, replay and tie probe form one transaction.
+    pub fn run_pcfx_stoppable_with_output<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<PcfxMachine>,
+        endpoint: &mut Slot<PcfxMachine>,
+        sink: &mut impl PcfxOutput,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        let from = self.cut();
+        if Pcfx::reference_bounds(&self.machine.sys, from, target).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if !inspect.stopping {
+            return RunOutcome::InvalidPolicy;
+        }
+        if let Err(error) = self
+            .machine
+            .canonical()
+            .and_then(|()| endpoint.check(&self.machine))
+        {
+            return RunOutcome::StateError(error);
+        }
+        if from == target {
+            return RunOutcome::Reached(from);
+        }
+        if let Err(error) = self.save(recovery) {
+            return RunOutcome::StateError(error);
+        }
+
+        if let Some(history) = inspect.history {
+            if history.instance != self.machine.instance()
+                || history.epoch != self.debug_epoch
+                || history.cut != from
+            {
+                inspect.invalidate_history();
+            } else if history.admissions != self.debug_admissions {
+                inspect.resume.clear();
+            }
+        }
+        let mark = RunMark::take(inspect);
+        let output = sink.mark();
+        self.machine.begin_provisional();
+        let mut run = Execution::new_reference(inspect, target, &TABLE);
+        run.pass = Pass::Armed;
+        run.from = from.edge;
+        run.with_exact_matches();
+        self.machine.sys.run_av(&mut run, sink, false);
+        let cut = Time::pcfx(run.stop_at);
+        let mut ties = Vec::new();
+        take_ties(&mut run.requests, cut.edge, &mut ties);
+        if run.through.is_some_and(|at| at >= cut.edge) {
+            mark.restore(run.exec);
+            sink.rewind(output);
+            if let Err(error) = top_state::load(&mut self.machine, recovery) {
+                return RunOutcome::StateError(error);
+            }
+            self.machine.begin_provisional();
+            let mut retain = Execution::new_reference(run.exec, cut, &TABLE);
+            retain.pass = Pass::Retain;
+            retain.from = from.edge;
+            retain.with_exact_matches();
+            self.machine.sys.run_av(&mut retain, sink, false);
+            take_ties(&mut retain.requests, cut.edge, &mut ties);
+        }
+        self.machine.set_cut(cut);
+
+        let inspect = run.exec;
+        if cut.edge < super::RUN_HORIZON {
+            if let Err(error) = self.save(endpoint) {
+                mark.restore(inspect);
+                sink.rewind(output);
+                let error = top_state::load(&mut self.machine, recovery)
+                    .err()
+                    .unwrap_or(error);
+                return RunOutcome::StateError(error);
+            }
+            let retained = RunMark::take(inspect);
+            self.machine.begin_provisional();
+            let mut test = Execution::new_reference(inspect, Time::pcfx(cut.edge + 1), &TABLE);
+            test.pass = Pass::Ties;
+            test.from = cut.edge;
+            test.with_exact_matches();
+            self.machine.sys.run_av(&mut test, &mut (), false);
+            take_ties(&mut test.requests, cut.edge, &mut ties);
+            retained.restore(test.exec);
+            if let Err(error) = top_state::load(&mut self.machine, endpoint) {
+                mark.restore(test.exec);
+                sink.rewind(output);
+                let error = top_state::load(&mut self.machine, recovery)
+                    .err()
+                    .unwrap_or(error);
+                return RunOutcome::StateError(error);
+            }
+        }
+        inspect.history = Some(DebugHistory {
+            instance: self.machine.instance(),
+            epoch: self.debug_epoch,
+            admissions: self.debug_admissions,
+            cut,
+        });
+        if cut != from {
+            inspect.resume.clear();
+        }
+        let mut stops = flatten(ties, |_| None);
+        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
+        stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
+        if stops.is_empty() {
+            RunOutcome::Reached(cut)
+        } else {
+            RunOutcome::Stopped { cut, stops }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PcfxTraceItem {
+    Probe {
+        at: Time,
+        event: ProbeEvent,
+    },
+    Grant {
+        space: u16,
+        grant: Reservation,
+    },
+    Apply {
+        space: u16,
+        effect: Apply,
+    },
+    Gap {
+        first: Time,
+        last: Time,
+        dropped: u64,
+    },
+}
+
+/// Retains the first `capacity` observations and an explicit gap for later
+/// events. The gap is part of the rewind mark, including across replay.
+pub struct PcfxTrace {
+    entries: Vec<PcfxTraceItem>,
+    capacity: usize,
+    gap: Option<(Time, Time, u64)>,
+}
+
+impl PcfxTrace {
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            capacity,
+            gap: None,
+        }
+    }
+
+    pub fn items(&self) -> impl Iterator<Item = PcfxTraceItem> + '_ {
+        self.entries
+            .iter()
+            .copied()
+            .chain(self.gap.map(|(first, last, dropped)| PcfxTraceItem::Gap {
+                first,
+                last,
+                dropped,
+            }))
+    }
+
+    fn record(&mut self, at: Time, item: PcfxTraceItem) {
+        if self.entries.len() < self.capacity {
+            self.entries.push(item);
+        } else {
+            let (first, last, dropped) = self.gap.get_or_insert((at, at, 0));
+            *first = Time::pcfx(first.edge.min(at.edge));
+            *last = Time::pcfx(last.edge.max(at.edge));
+            *dropped = dropped.saturating_add(1);
+        }
+    }
+}
+
+impl Observer for PcfxTrace {
+    type Reason = Infallible;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &top_bus::Event) {}
+
+    fn reserve(&mut self, space: u16, grant: &Reservation) {
+        self.record(
+            grant.grant,
+            PcfxTraceItem::Grant {
+                space,
+                grant: *grant,
+            },
+        );
+    }
+
+    fn apply(&mut self, space: u16, effect: &Apply) {
+        self.record(
+            effect.at,
+            PcfxTraceItem::Apply {
+                space,
+                effect: *effect,
+            },
+        );
+    }
+
+    fn probe(&mut self, event: &ProbeEvent, _: bool) -> top_bus::Flow<Self::Reason> {
+        let edge = match *event {
+            ProbeEvent::Insn { at, .. }
+            | ProbeEvent::HandlerEntry { at, .. }
+            | ProbeEvent::InsnEnd { at, .. }
+            | ProbeEvent::Before { at, .. }
+            | ProbeEvent::After { at, .. }
+            | ProbeEvent::Accept { at, .. }
+            | ProbeEvent::AfterWithStatus { at, .. } => at,
+            ProbeEvent::AddressError { attempted, .. } => attempted.request.edge,
+        };
+        let at = Time::pcfx(edge);
+        self.record(at, PcfxTraceItem::Probe { at, event: *event });
+        top_bus::Flow::Continue
+    }
+}
+
+impl Rewind for PcfxTrace {
+    type Mark = (usize, Option<(Time, Time, u64)>);
+
+    fn mark(&mut self) -> Self::Mark {
+        (self.entries.len(), self.gap)
+    }
+
+    fn rewind(&mut self, &(len, gap): &Self::Mark) {
+        self.entries.truncate(len);
+        self.gap = gap;
+    }
+}

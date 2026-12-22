@@ -258,6 +258,7 @@
 pub mod bus;
 pub mod ports;
 
+mod av;
 mod blitter;
 mod board;
 mod cart;
@@ -273,10 +274,27 @@ mod state;
 mod tom;
 
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
-pub use machine::{Jag, JagBootError, JagMachine};
+pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools};
 pub use top_time::{JagStandard, JagTimebase};
 
 #[cfg(test)]
 mod tests;
+
+pub use top_tom::blitter::Unsupported as JagBlitterUnsupported;
+
+impl crate::System<Jag> {
+    /// Live `B_CMD` status at the current cut.
+    #[must_use]
+    pub fn jag_blitter_status(&self) -> u32 {
+        self.machine.sys.board.blitter.status()
+    }
+
+    /// The latest blitter launch rejected for deferred controls or reserved
+    /// address modes. The diagnostic remains available until reset.
+    #[must_use]
+    pub fn jag_blitter_unsupported(&self) -> Option<JagBlitterUnsupported> {
+        self.machine.sys.board.blitter.unsupported()
+    }
+}

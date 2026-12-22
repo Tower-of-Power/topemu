@@ -13,6 +13,7 @@ use top_time::{ClockDef, DomainId, Ratio, Time};
 
 use super::{
     JagTimebase, Profile,
+    av::AvCapture,
     board::Board,
     bus::{Arbiter, Port, RiscPort, deadline},
     device::{Device, Signals},
@@ -24,8 +25,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-1/tie-1";
-pub(super) const EPOCH: u32 = 1;
+pub(super) const POLICY: &[u8] = b"jag/epoch-3/tie-1";
+pub const EPOCH: u32 = 3;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -91,6 +92,7 @@ pub struct JagMachine {
     pub(super) board: Board,
     pub(super) bus: Arbiter,
     pub(super) cpu: M68000,
+    pub(super) av: AvCapture,
 }
 
 #[derive(Debug)]
@@ -133,7 +135,9 @@ impl JagMachine {
         d.include(board.tom.deadline());
         d.include(board.op.deadline());
         d.include(board.blitter.deadline());
-        d.include(board.jerry.deadline());
+        d.include(Some(
+            board.jerry.deadline(self.params.grid.audio_48k_period()),
+        ));
         d.include(board.ports.deadline());
         d.include(board.cart.deadline());
         d.include(board.cd.as_ref().and_then(Device::deadline));
@@ -141,11 +145,13 @@ impl JagMachine {
     }
 
     fn step<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
-        self.board.jerry.close_audio(at);
+        self.board
+            .jerry
+            .close_audio(at, self.params.grid.audio_48k_period(), &mut self.av.audio);
         if self.board.state.reset == Some(at) {
             let period = self.params.grid.m68000_period();
             let next_cpu = at.div_ceil(period).saturating_mul(period);
-            self.board.reset(self.board.state.next_system);
+            self.board.reset(at, self.board.state.next_system);
             self.bus = Arbiter::new(self.bus.period);
             self.cpu = M68000::power_on(
                 cpu_config(self.params.grid),
@@ -169,15 +175,17 @@ impl JagMachine {
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
         }
-        board.jerry.sample(at, &mut signals);
+        signals.jerry |= board
+            .jerry
+            .sample(at, self.bus.period, signals.jerry_serial);
         board.cart.sample(at, &mut signals);
         board.ports.sample(at, &mut signals);
 
         board.blitter.effects(at, &mut signals);
         self.bus.effect(at, board, run);
+        board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
         board.op.effects(at, &mut signals);
-        board.jerry.effects(at, &mut signals);
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
         if let Some(cd) = &mut board.cd {
@@ -205,6 +213,7 @@ impl JagMachine {
             if board.gpu.take_cpu_irq() {
                 signals.tom |= 1 << 1;
             }
+            board.jerry.tick(at, &mut self.bus);
         }
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
@@ -246,7 +255,6 @@ impl JagMachine {
                 Dma::Refresh => self
                     .bus
                     .refresh(at, !board.state.unlocked || board.op.idle()),
-                Dma::Dsp => board.jerry.post(at, &mut self.bus),
                 Dma::Blitter if board.state.unlocked => board.blitter.post(at, &mut self.bus),
                 Dma::Op if board.state.unlocked => board.op.post(at, &mut self.bus),
                 _ => {}
@@ -256,6 +264,7 @@ impl JagMachine {
         let hold = board
             .op
             .held_rank()
+            .or_else(|| board.jerry.held_rank())
             .or_else(|| super::gpu::held_rank(&board.gpu));
         if let Some(owner) = self.bus.winner(
             at,
@@ -305,11 +314,13 @@ impl Composition for Jag {
     }
 
     fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
+        machine.av.begin_pass();
         let mut cursor = from;
         while let Some(at) = machine.next(cursor, run.target) {
             machine.step(at, run);
             cursor = at + 1;
         }
+        machine.board.jerry.audio.advance(run.target);
     }
 }
 
@@ -339,6 +350,7 @@ impl System<Jag> {
                 params,
                 board: Board::new(firmware, cartridge),
                 bus: Arbiter::new(grid.system_period().get()),
+                av: AvCapture::default(),
                 cpu: M68000::power_on(cpu_config(grid), crate::md::initial_main(), 0),
             },
             instance,
