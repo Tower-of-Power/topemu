@@ -205,7 +205,7 @@ mod tests {
 
     use super::*;
 
-    fn chunk(file: &mut Vec<u8>, id: &[u8; 4], aux: u16, bytes: &[u8]) {
+    fn chunk(file: &mut Vec<u8>, id: [u8; 4], aux: u16, bytes: &[u8]) {
         file.extend(id);
         file.extend(u16::try_from(bytes.len()).unwrap().to_le_bytes());
         file.extend(aux.to_le_bytes());
@@ -215,11 +215,11 @@ mod tests {
     #[test]
     fn baud_data_leader_and_continuous_framing() {
         let mut file = b"FUJI\x00\x00\x00\x00".to_vec();
-        chunk(&mut file, b"data", 0, &[0x01]);
-        chunk(&mut file, b"baud", 1200, b"ignored");
-        chunk(&mut file, b"data", 1, &[0xff]);
-        chunk(&mut file, b"INFO", 0, b"ignored");
-        chunk(&mut file, b"data", 0, &[0x00]);
+        chunk(&mut file, *b"data", 0, &[0x01]);
+        chunk(&mut file, *b"baud", 1200, b"ignored");
+        chunk(&mut file, *b"data", 1, &[0xff]);
+        chunk(&mut file, *b"INFO", 0, b"ignored");
+        chunk(&mut file, *b"data", 0, &[0x00]);
         file.extend(b"tail");
         let tape = TapeImage::parse(&file).unwrap();
         let data = 319_602;
@@ -246,8 +246,8 @@ mod tests {
     #[test]
     fn fsk_edges_round_cumulatively_and_zero_merges() {
         let mut file = b"FUJI\x00\x00\x00\x00".to_vec();
-        chunk(&mut file, b"fsk ", 1, &[2, 0, 0, 0, 2, 0, 2, 0]);
-        chunk(&mut file, b"data", 0, &[0xff]);
+        chunk(&mut file, *b"fsk ", 1, &[2, 0, 0, 0, 2, 0, 2, 0]);
+        chunk(&mut file, *b"data", 0, &[0xff]);
         let tape = TapeImage::parse(&file).unwrap();
         assert_eq!(tape.samples(), 32 + 19 + 532 + 63_920);
         assert!(tape.level(31));
@@ -289,14 +289,14 @@ mod tests {
             ),
         ] {
             let mut file = b"FUJI\x00\x00\x00\x00".to_vec();
-            chunk(&mut file, id, aux, payload);
+            chunk(&mut file, *id, aux, payload);
             assert_eq!(TapeImage::parse(&file), Err(error));
         }
         let mut file = b"FUJI\x01\x00\x00\x00".to_vec();
         assert_eq!(TapeImage::parse(&file), Err(MediaError::Truncated));
         file.push(0);
-        chunk(&mut file, b"baud", 1, &[]);
-        chunk(&mut file, b"data", 0, &vec![0; 2000]);
+        chunk(&mut file, *b"baud", 1, &[]);
+        chunk(&mut file, *b"data", 0, &vec![0; 2000]);
         assert_eq!(TapeImage::parse(&file), Err(MediaError::TooLarge));
     }
 }
