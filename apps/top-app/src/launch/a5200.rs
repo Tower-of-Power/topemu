@@ -649,8 +649,7 @@ mod tests {
         let mut config = Config::default();
         let cart = vec![0; 4096];
         let staged = stage_file(&config, dir.path(), cart.clone())
-            .ok()
-            .expect("Auto boots with bundled firmware from an empty BIOS folder");
+            .unwrap_or_else(|refusal| panic!("Auto BIOS launch: {}", refusal.problem.summary));
         assert!(staged.a5200_bios_fallback());
         assert!(staged.files.notice.is_none());
 
@@ -660,8 +659,7 @@ mod tests {
             .or_default()
             .insert(rt::BiosChoice::KEY.into(), "open".into());
         let staged = stage_file(&config, dir.path(), cart)
-            .ok()
-            .expect("Open mode boots with bundled firmware");
+            .unwrap_or_else(|refusal| panic!("Open BIOS launch: {}", refusal.problem.summary));
         assert!(!staged.a5200_bios_fallback());
     }
 
