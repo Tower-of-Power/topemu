@@ -192,10 +192,13 @@ impl Devices {
             }
             Target::Expansion => {
                 let effect = self.expansion.write(physical, data, at);
-                if self.expansion.installed_cd().is_some()
-                    && physical == super::expansion::FADER_PORT
-                {
-                    self.sound.write_fader(at, data);
+                if let Some(cd) = self.expansion.installed_cd() {
+                    if cd.cd_alias(physical, false) == super::expansion::FADER_PORT {
+                        self.sound.write_fader(at, data);
+                    }
+                    if let Some(pac) = &cd.drive.pac {
+                        self.sound.set_ld_audio(at, pac.audio());
+                    }
                 }
                 effect
             }

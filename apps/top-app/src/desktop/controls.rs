@@ -839,6 +839,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::mld::is_game_key(key) {
             return Some(System::MegaLd);
         }
+        if crate::launch::pceld::game_key(key) {
+            return Some(System::PcEngineLd);
+        }
         if crate::launch::pcecd::game_key(key) {
             return Some(System::PcEngineCd);
         }

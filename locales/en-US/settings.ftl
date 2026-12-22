@@ -947,3 +947,10 @@ pcfx-disc-fxga = PC-FXGA discs are not supported.
 pcfx-disc-foreign = A disc in this set belongs to another system.
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Choose another file. The console is saving its backup memory to this one.
+
+settings-bios-slot-pce-nec-pac = LaserActive NEC PAC
+pce-ld-bios-missing = No NEC PAC firmware found.
+pce-ld-bios-invalid = Choose a verified 512 KiB NEC PAC firmware image.
+pce-ld-bios-region = The selected firmware ({ $found }) belongs to another region.
+pce-ld-bios-required = LD-ROM² requires NEC PAC firmware for this region.
+pce-ld-media-invalid = The LD-ROM² image could not be opened.

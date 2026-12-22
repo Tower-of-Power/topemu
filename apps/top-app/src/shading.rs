@@ -58,6 +58,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Lynx => "shader.atari.lynx",
         System::PcEngine => "shader.nec.pce",
         System::PcEngineCd => "shader.nec.pcecd",
+        System::PcEngineLd => "shader.nec.pceld",
         System::SuperGrafx => "shader.nec.sgx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
@@ -742,7 +743,9 @@ impl DesktopOptions {
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
-            System::PcEngineCd => (&self.pce_cd, Layout::PcEngine, None, None, false),
+            System::PcEngineCd | System::PcEngineLd => {
+                (&self.pce_cd, Layout::PcEngine, None, None, false)
+            }
             System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (

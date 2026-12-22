@@ -11,7 +11,7 @@ pub(crate) use audio::Levels;
 mod bridge;
 mod firmware;
 mod media;
-mod transport;
+pub(crate) mod transport;
 mod video;
 pub(crate) use bridge::{Access, Bridge, VideoInput};
 pub use firmware::SegaPacBios;

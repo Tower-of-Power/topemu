@@ -6,8 +6,7 @@
 //! # Used in
 //!
 //! Pioneer CLD-A100 `LaserActive` with a NEC PAC: PAC-N10 (US), PAC-N1
-//! (Japan) and the PCE-LP1 (Japan). NTSC only. This module holds the spec and
-//! its constants; it has no behaviour yet.
+//! (Japan) and the PCE-LP1 (Japan). NTSC only.
 //!
 //! # Overview
 //!
@@ -455,3 +454,32 @@ pub const NEC_PACS: [NecPac; 3] = [
         ],
     },
 ];
+
+mod player;
+
+pub(super) use player::{PATH, Pac, PacState, TAG, VERSION};
+
+use alloc::boxed::Box;
+use sha2::{Digest, Sha256};
+
+/// Installed media. Each LD side has digital, analog and VBI streams.
+pub enum LdBootMedia {
+    LaserDisc(Box<[crate::LdSide]>),
+    Cd(Box<[crate::CdMedia]>),
+}
+
+/// NEC PAC boot inputs.
+pub struct LdBoot<'a> {
+    pub firmware: Option<&'a [u8]>,
+    pub media: LdBootMedia,
+}
+
+/// Identify a headerless NEC PAC boot image by content.
+#[must_use]
+pub fn identify_nec_pac(rom: &[u8]) -> Option<NecPac> {
+    if rom.len() != NEC_PAC_BIOS_LEN {
+        return None;
+    }
+    let sha: [u8; 32] = Sha256::digest(rom).into();
+    NEC_PACS.into_iter().find(|row| row.sha256 == sha)
+}

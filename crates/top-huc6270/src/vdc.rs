@@ -423,6 +423,12 @@ impl Scalar {
 }
 
 impl Vdc {
+    /// Whether this raster is running without display fetches for the field.
+    #[must_use]
+    pub const fn burst(&self) -> bool {
+        self.s.raster.burst
+    }
+
     /// V1 scalar size in bytes, excluding the two word blocks.
     pub const SCALAR_BYTES: usize = Scalar::SIZE;
     /// ADR-0033 chip chunk identifier.

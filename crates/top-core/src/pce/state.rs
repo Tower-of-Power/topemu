@@ -29,6 +29,7 @@ use super::{
         self, Input, PadState, PceButtons,
         memory_base::{self, MemoryBaseState},
     },
+    ld::{self, PacState},
     mapper::{
         self, CardState,
         arcade::{self, PceArcadeView},
@@ -59,6 +60,7 @@ pub struct Parameters {
     media: Vec<Medium>,
     pub(super) cd: Option<CdBoard>,
     pub(super) accessories: PceAccessories,
+    ld_pictures: Option<Vec<u32>>,
     table: [u8; 8],
 }
 
@@ -77,13 +79,16 @@ impl Parameters {
                 len: bytes.len() as u64,
             }],
             cd: None,
+            ld_pictures: None,
             accessories,
             table: board::TABLE.fingerprint().to_be_bytes(),
         }
     }
 
     const fn policy(&self) -> &'static [u8] {
-        if self.profile.dual_video() {
+        if self.ld_pictures.is_some() {
+            b"pce-laseractive-nec-pac-v1"
+        } else if self.profile.dual_video() {
             SGX_POLICY
         } else if self.single_video {
             SINGLE_POLICY
@@ -106,6 +111,18 @@ impl Parameters {
         }
         self.cd = Some(board);
         Ok(())
+    }
+
+    pub(super) fn install_ld(&mut self, sides: &[crate::LdSide]) {
+        self.ld_pictures = Some(
+            sides
+                .iter()
+                .map(|side| side.regions.total().unwrap_or_default())
+                .collect(),
+        );
+        for (medium, side) in self.media[1..].iter_mut().zip(sides) {
+            medium.hash = side.identity;
+        }
     }
 
     pub(super) fn disc_count(&self) -> usize {
@@ -173,6 +190,7 @@ impl Parameters {
         MachineIdentity {
             fingerprint: self.fingerprint(),
             behaviour_epoch: epoch
+                + u32::from(self.ld_pictures.is_some())
                 + u32::from(self.single_video)
                 + u32::from(self.profile.dual_video()),
             tables: u64::from_be_bytes(self.table),
@@ -240,6 +258,7 @@ impl Parameters {
                 })
                 .collect(),
             cd: self.cd,
+            ld_pictures: self.ld_pictures.clone(),
             accessories: self.accessories,
             table: self.table,
         }
@@ -399,6 +418,8 @@ struct CoreScalars {
     memory_base: Option<MemoryBaseState>,
     #[id(14)]
     arcade: PceArcadeView,
+    #[id(15)]
+    pac: Option<PacState>,
 }
 
 #[derive(Clone, Copy)]
@@ -434,6 +455,7 @@ struct Layout {
     memory_base: bool,
     card_version: u16,
     arcade: bool,
+    pac: bool,
 }
 
 impl Layout {
@@ -442,6 +464,7 @@ impl Layout {
         memory_base: false,
         card_version: mapper::VERSION,
         arcade: false,
+        pac: false,
     };
 }
 
@@ -456,6 +479,7 @@ impl Parameters {
             memory_base: self.accessories.memory_base,
             card_version: mapper::version(self.profile.mapper),
             arcade: self.has_arcade(),
+            pac: self.ld_pictures.is_some(),
         }
     }
 }
@@ -491,6 +515,9 @@ macro_rules! instances {
         $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
         if layout.memory_base {
             $visit!(optional memory_base, MemoryBaseState, memory_base::PATH, memory_base::CHUNK, VERSION);
+        }
+        if layout.pac {
+            $visit!(optional pac, PacState, ld::PATH, ld::TAG, ld::VERSION);
         }
         $visit!(mix, SoundState, sound::PATH, sound::CHUNK, sound::VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
@@ -531,6 +558,7 @@ impl Machine {
             board: self.board,
             video: self.devices.video.save(),
             cd: cd.map(super::expansion::CdExpansion::save),
+            pac: cd.and_then(|cd| cd.drive.pac.as_ref()).map(|pac| pac.state),
             bram: self.devices.expansion.bram().map(|(_, gate)| gate),
             adpcm: cd.map_or_else(AdpcmView::default, |cd| cd.adpcm.state),
             super_ram: cd
@@ -575,13 +603,20 @@ impl Stateful for Machine {
         self.devices.input = Input::Pad(core.input);
         self.devices.sound.load(core.mix, &core.psg);
         match &mut self.devices.expansion {
-            Expansion::Cd(cd) => cd.restore(
-                core.cd.as_ref().expect("validated CD state"),
-                core.bram.expect("validated CD BRAM state"),
-                core.adpcm,
-                core.super_ram,
-                core.arcade,
-            ),
+            Expansion::Cd(cd) => {
+                cd.restore(
+                    core.cd.as_ref().expect("validated CD state"),
+                    core.bram.expect("validated CD BRAM state"),
+                    core.adpcm,
+                    core.super_ram,
+                    core.arcade,
+                );
+                let slot = cd.drive.pac_slot();
+                if let Some(pac) = &mut cd.drive.pac {
+                    pac.restore(core.pac.expect("validated NEC PAC state"), slot);
+                    self.devices.sound.restore_ld_audio(pac.audio());
+                }
+            }
             Expansion::Tennokoe2(backup) => {
                 backup.gate = core.bram.expect("validated backup state");
             }
@@ -611,6 +646,11 @@ impl Stateful for Machine {
             || s.single.is_some() != config.single_video
             || s.secondary.is_some() != config.profile.dual_video()
             || core.cd.is_some() != config.cd.is_some()
+            || match (&core.pac, &config.ld_pictures) {
+                (Some(pac), Some(pictures)) => !pac.valid(core.board.next_master, pictures),
+                (None, None) => false,
+                _ => true,
+            }
             || !core.super_ram.valid(config.cd)
             || !core.arcade.valid(config.has_arcade())
             || core.bram.is_some() != config.layout().expansion.has_bram()
@@ -818,6 +858,7 @@ impl Stateful for Machine {
     fn get_positional<R: Get>(&self, s: &mut PceScalars, r: &mut R) -> Result<(), StateError> {
         let layout = self.params.layout();
         s.core.cd = layout.expansion.has_cd().then(CdState::default);
+        s.core.pac = layout.pac.then(PacState::default);
         s.core.bram = layout.expansion.has_bram().then(BramState::default);
         s.core.memory_base = layout.memory_base.then(MemoryBaseState::default);
         s.single = self.params.single_video.then(Saved::default);
@@ -898,6 +939,7 @@ impl Stateful for Machine {
                 memory_base: s.core.memory_base.is_some(),
                 card_version: mapper::VERSION,
                 arcade: s.core.arcade.present(),
+                pac: s.core.pac.is_some(),
             }
         );
         append_video!(hash, s.single.is_some(), s.secondary.is_some());

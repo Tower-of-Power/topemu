@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native VCE spans and the master-clock presentation raster (ADR-0033 §4).
 
-use alloc::{vec, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc, vec, vec::Vec};
 use top_core::av::{self, FrameSink, PixelCode, SourceId};
 use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio, Time};
 
 use super::{Grid, ratio};
+use crate::mld::project::{blend, sample_width};
+use top_core::pce::ld::{
+    COMPOSITE_LINE_OFFSET, COMPOSITE_LINES, COMPOSITE_VCE_SAMPLE, COMPOSITE_WIDTH,
+};
+
+/// A host decoder for one immutable, admitted LD side slot and picture index.
+pub type PceLdVideo = Arc<dyn Fn(u8, u32) -> Option<Arc<[u8]>> + Send + Sync>;
+
 use crate::rewind::RewindPicture;
 
 pub const PCE_RASTER_WIDTH: u32 = 1365;
@@ -52,6 +60,8 @@ pub(super) struct Capture {
     pub pcm: Vec<[i16; 2]>,
     listening: Option<Vec<[i16; 2]>>,
     valid: bool,
+    ld_lines: Vec<av::PceLdLine>,
+    ld_dots: Vec<(u8, PixelCode)>,
 }
 
 impl Capture {
@@ -66,6 +76,8 @@ impl Capture {
             pcm: Vec::with_capacity(804),
             listening: None,
             valid: true,
+            ld_lines: Vec::new(),
+            ld_dots: Vec::new(),
         }
     }
 
@@ -88,6 +100,74 @@ impl Capture {
             spans: &self.spans,
             codes: &self.codes,
             select: &[],
+        }
+    }
+
+    pub fn render(&self, field: &av::Field<'_>, source: Option<&PceLdVideo>) -> Picture {
+        let native = Picture::render(field);
+        if !self.ld_lines.iter().any(|line| line.mode != 0) {
+            return native;
+        }
+        let mut pixels = vec![0; COMPOSITE_WIDTH * COMPOSITE_LINES * 4];
+        let mut pictures = BTreeMap::new();
+        for line in field.lines {
+            let raster = usize::from(line.raster);
+            if raster >= COMPOSITE_LINES - 1 {
+                continue;
+            }
+            let index = (raster + COMPOSITE_LINE_OFFSET) % COMPOSITE_LINES;
+            let row = &mut pixels[index * COMPOSITE_WIDTH * 4..][..COMPOSITE_WIDTH * 4];
+            let mix = self.ld_lines.get(raster).copied().unwrap_or_default();
+            let picture = mix.picture.and_then(|key| {
+                pictures
+                    .entry(key)
+                    .or_insert_with(|| {
+                        source
+                            .and_then(|decode| decode(key.0, key.1))
+                            .filter(|rgb| rgb.len() == 910 * 525 * 3)
+                    })
+                    .as_deref()
+            });
+            let y = (index + usize::from(mix.second) * COMPOSITE_LINES).min(524);
+            let mut dots = [(3, PixelCode(0)); COMPOSITE_WIDTH];
+            let first = line.first_span as usize;
+            for span in &field.spans[first..first + line.span_count as usize] {
+                let mut start = (span.start / Grid::MASTER) as usize;
+                let width = (span.period / Grid::MASTER) as usize;
+                for i in span.first as usize..span.first as usize + usize::from(span.count) {
+                    let a = start
+                        .saturating_sub(COMPOSITE_VCE_SAMPLE)
+                        .min(COMPOSITE_WIDTH);
+                    let b = (start + width)
+                        .saturating_sub(COMPOSITE_VCE_SAMPLE)
+                        .min(COMPOSITE_WIDTH);
+                    if let Some(&dot) = self.ld_dots.get(i) {
+                        dots[a..b].fill(dot);
+                    }
+                    start += width;
+                }
+            }
+            for (x, (word, (class, code))) in row.chunks_exact_mut(4).zip(dots).enumerate() {
+                if mix.mode == 0 {
+                    let start = (raster * PCE_RASTER_WIDTH as usize + x) * 4;
+                    word.copy_from_slice(&native.pixels[start..start + 4]);
+                    continue;
+                }
+                let mut console = u32::from_ne_bytes(rgb(code)).to_be_bytes();
+                let disc = picture.map_or([0; 3], |picture| {
+                    sample_width(picture, x, y, COMPOSITE_WIDTH)
+                });
+                for (channel, disc) in console[1..].iter_mut().zip(disc) {
+                    *channel = blend(*channel, disc, mix.weights[usize::from(class)]);
+                }
+                word.copy_from_slice(&u32::from_be_bytes(console).to_ne_bytes());
+            }
+        }
+        Picture {
+            pixels,
+            info: native.info,
+            lines: COMPOSITE_LINES as u32,
+            ld: true,
         }
     }
 
@@ -166,6 +246,20 @@ impl FrameSink for Capture {
         }
     }
 
+    fn pce_ld_line(&mut self, raster: u16, line: av::PceLdLine) {
+        let raster = usize::from(raster);
+        self.ld_lines.resize(raster + 1, av::PceLdLine::default());
+        self.ld_lines[raster] = line;
+    }
+
+    fn pce_ld_dot(&mut self, class: u8, overlay: PixelCode, span: av::Span, pixel: PixelCode) {
+        let index = self.codes.len();
+        self.span(span, &[pixel]);
+        if self.codes.len() != index {
+            self.ld_dots.push((class, overlay));
+        }
+    }
+
     fn pcm(&mut self, batch: av::PcmBatch<'_>) {
         if batch.frames.is_empty() {
             return;
@@ -194,6 +288,7 @@ pub(super) struct Picture {
     pixels: Vec<u8>,
     info: FieldInfo,
     lines: u32,
+    ld: bool,
 }
 
 impl Picture {
@@ -234,6 +329,7 @@ impl Picture {
         Self {
             pixels,
             lines,
+            ld: false,
             info: FieldInfo {
                 index: f.index,
                 start: Time::pce(f.start),
@@ -254,7 +350,10 @@ impl Picture {
     /// not a panel measurement.
     pub fn ghosted(&self, previous: &Self) -> Self {
         let mut shown = self.clone();
-        if self.lines == previous.lines && previous.info.index + 1 == self.info.index {
+        if self.ld == previous.ld
+            && self.lines == previous.lines
+            && previous.info.index + 1 == self.info.index
+        {
             for (new, old) in shown.pixels.iter_mut().zip(&previous.pixels) {
                 let blend = (u16::from(*new) * 3 + u16::from(*old)) / 4;
                 *new = u8::try_from(blend).expect("a weighted mean of two bytes");
@@ -264,6 +363,27 @@ impl Picture {
     }
 
     pub fn frame(&self, viewport: PceViewport) -> FrameRef<'_> {
+        if self.ld {
+            let pitch = COMPOSITE_WIDTH as u32 * 4;
+            let (x, y, width, height) = match viewport {
+                PceViewport::Active => (72, 33, 1032, 218),
+                PceViewport::FullRaster => (0, 0, COMPOSITE_WIDTH as u32, self.lines),
+            };
+            let start = y * pitch + x * 4;
+            let end = start + (height - 1) * pitch + width * 4;
+            return FrameRef {
+                pixels: &self.pixels[start as usize..end as usize],
+                width,
+                height,
+                pitch,
+                format: PixelFormat::Xrgb8888,
+                aspect: ratio(
+                    u64::from(width) * PCE_PIXEL_ASPECT.numerator,
+                    u64::from(height) * PCE_PIXEL_ASPECT.denominator.get(),
+                ),
+                field: Some(&self.info),
+            };
+        }
         let (width, height, aspect) = viewport.geometry(self.lines);
         let start = match viewport {
             PceViewport::Active => CROP_Y * PITCH + CROP_X * 4,
