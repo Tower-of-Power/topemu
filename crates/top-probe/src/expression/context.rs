@@ -74,6 +74,7 @@ pub enum Context<'a> {
         cpu: Cpu,
     },
     A5200(super::a5200::ExpressionContext<'a>),
+    Pce(super::pce::PceExpressionContext<'a>),
     Nes(NesExpressionContext<'a>),
     Pcfx(super::pcfx::PcfxExpressionContext<'a>),
     A7800(&'a dyn top_bus::a7800::A7800Probe),
@@ -184,6 +185,7 @@ impl Context<'_> {
             Self::SnesStop { .. }
             | Self::Nes(_)
             | Self::A5200(_)
+            | Self::Pce(_)
             | Self::A7800(_)
             | Self::Pcfx(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, .. } => system
@@ -239,6 +241,7 @@ impl Context<'_> {
             Self::SnesStop { .. }
             | Self::Nes(_)
             | Self::A5200(_)
+            | Self::Pce(_)
             | Self::A7800(_)
             | Self::Pcfx(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, cpu } => {
@@ -314,7 +317,7 @@ impl Context<'_> {
                 field,
                 operands,
             } => (*fact, *field, operands),
-            Self::Nes(_) | Self::A5200(_) | Self::A7800(_) => return None,
+            Self::A5200(_) | Self::Pce(_) | Self::Nes(_) | Self::A7800(_) => return None,
             Self::Pcfx(ctx) => return ctx.field(key),
             Self::SnesStop { system, cpu } => {
                 return match key {

@@ -196,6 +196,14 @@ impl<'a> Parser<'a> {
                     return Err(self.error(ParseError::Expected("cpu or a5200")));
                 }
                 PeekSpace::A5200
+            } else if self.selector == Selector::Pce {
+                PeekSpace::Pce {
+                    physical: match name {
+                        "cpu" | "logical" => false,
+                        "physical" => true,
+                        _ => return Err(self.error(ParseError::Expected("logical or physical"))),
+                    },
+                }
             } else if self.selector == Selector::Nes {
                 PeekSpace::Nes(
                     super::nes::space(name)
@@ -312,6 +320,10 @@ impl<'a> Parser<'a> {
             } else {
                 return Err(error(ParseError::UnknownName));
             }
+        } else if self.selector == Selector::Pce {
+            Op::PceOperand(
+                super::pce::Operand::parse(token).ok_or_else(|| error(ParseError::UnknownName))?,
+            )
         } else if self.selector == Selector::Nes {
             Op::NesOperand(
                 super::nes::NesOperand::parse(token)

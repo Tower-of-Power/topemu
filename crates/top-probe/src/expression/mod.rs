@@ -7,6 +7,7 @@ pub mod gb;
 pub mod lynx;
 pub mod nes;
 mod parser;
+pub mod pce;
 pub mod pcfx;
 mod register;
 mod snes;
@@ -58,6 +59,7 @@ pub enum Selector {
     A5200,
     A7800,
     Pcfx,
+    Pce,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +110,7 @@ enum Op {
     SnesRegister(SnesCpu, &'static str),
     NesOperand(NesOperand),
     A5200Operand(a5200::Operand),
+    PceOperand(pce::Operand),
     PcfxOperand(pcfx::Operand),
     A7800Position(A7800Position),
     Unary(Unary, u8),
@@ -135,6 +138,7 @@ enum PeekSpace {
     A5200,
     A7800(A7800Device),
     Pcfx { io: bool },
+    Pce { physical: bool },
 }
 
 impl PeekSpace {
@@ -143,7 +147,7 @@ impl PeekSpace {
             Self::Md(cpu) => cpu.mask(),
             Self::Snes(space) => space.mask(),
             Self::A5200 => 0xffff,
-            Self::Nes(_) | Self::A7800(_) | Self::Pcfx { .. } => u32::MAX,
+            Self::Nes(_) | Self::A7800(_) | Self::Pcfx { .. } | Self::Pce { .. } => u32::MAX,
         }
     }
 }
@@ -273,6 +277,12 @@ impl Expression {
                     .ok_or_else(|| error(Unavailable::NotCaptured)),
                 _ => Err(error(Unavailable::WrongCpu)),
             },
+            Op::PceOperand(operand) => match ctx {
+                Context::Pce(ctx) => operand
+                    .read(*ctx)
+                    .ok_or_else(|| error(Unavailable::NotCaptured)),
+                _ => Err(error(Unavailable::WrongCpu)),
+            },
             Op::NesOperand(operand) => ctx.nes_operand(operand).map_err(error),
             Op::PcfxOperand(operand) => match ctx {
                 Context::Pcfx(ctx) => Ok(operand.read(ctx)),
@@ -312,6 +322,12 @@ impl Expression {
                         PeekSpace::A5200 => match ctx {
                             Context::A5200(ctx) => {
                                 Ok((ctx.peek)(u16::try_from(address).map_err(|_| invalid())?))
+                            }
+                            _ => Err(Unavailable::WrongCpu),
+                        },
+                        PeekSpace::Pce { physical } => match ctx {
+                            Context::Pce(ctx) => {
+                                (ctx.peek)(physical, address).ok_or(Unavailable::NotCaptured)
                             }
                             _ => Err(Unavailable::WrongCpu),
                         },

@@ -43,6 +43,7 @@ pub enum System {
     Snes,
     Tdo,
     PcEngine,
+    SuperGrafx,
 }
 
 pub struct SystemInfo {
@@ -70,12 +71,13 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 24] = [
+    pub const ROWS: [Self; 25] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
         Self::PcEngine,
+        Self::SuperGrafx,
         Self::Fds,
         Self::GameBoy,
         Self::GameBoyColor,
@@ -130,6 +132,13 @@ impl System {
                 "PC Engine",
                 Color32::from_rgb(222, 112, 72),
                 "PCE",
+            ),
+            Self::SuperGrafx => info(
+                "nec.sgx",
+                "NEC - SuperGrafx",
+                "SuperGrafx",
+                Color32::from_rgb(196, 92, 116),
+                "SGX",
             ),
             Self::GameBoy => info(
                 "nintendo.gb",
@@ -231,11 +240,12 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 22] = [
+    pub const CATALOG: [Self; 23] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
         Self::PcEngine,
+        Self::SuperGrafx,
         Self::Fds,
         Self::GameBoy,
         Self::GameBoyColor,

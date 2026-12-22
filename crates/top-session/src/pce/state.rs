@@ -192,7 +192,7 @@ impl PceSession {
         self.states.predicted_picture = None;
         self.lcd_previous = None;
         self.lcd_shown = None;
-        self.debugger.timeline_changed();
+        self.debugger.timeline_changed(self.system.cut());
         self.movie = None;
         let cut = self.cut();
         self.field_ticks = self
