@@ -1515,7 +1515,7 @@ impl super::NgcdMachine {
         if !req.kind.is_write() || req.addr & 0xf0_0000 != 0xf0_0000 {
             return Ok(None);
         }
-        let hooks = exec.exec.hooks();
+        let hooks = exec.policy().hooks();
         let _drive = hooks.scope(Stage::CdDrive);
         let board = self.config.profile.board;
         let period = self.controls.drive.period(board);
@@ -1692,7 +1692,7 @@ impl super::NgcdMachine {
         let protection = self.config.options.protection;
         let system_sha256 = self.memory.firmware.identity.system_sha256;
         while self.controls.next_data.min(self.controls.next_comm) <= at {
-            let _scope = exec.exec.hooks().scope(Stage::CdDrive);
+            let _scope = exec.policy().hooks().scope(Stage::CdDrive);
             let data_at = self.controls.next_data;
             let comm_at = self.controls.next_comm;
             if data_at <= comm_at && data_at <= at {
@@ -1930,7 +1930,7 @@ impl super::NgcdMachine {
         let Some((frame, pair)) = self.controls.drive.audio_cursor() else {
             return Ok(());
         };
-        let hooks = exec.exec.hooks();
+        let hooks = exec.policy().hooks();
         let _drive = hooks.scope(Stage::CdDrive);
         let id = self
             .controls

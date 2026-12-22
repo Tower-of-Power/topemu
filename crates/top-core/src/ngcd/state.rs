@@ -538,6 +538,7 @@ fn terminal_wait(tx: &Transaction) -> bool {
 #[cfg(test)]
 #[test]
 fn legacy_empty_board_file_preserves_phase_and_queued_tray_input() {
+    use super::prelude::*;
     use alloc::{vec, vec::Vec};
 
     struct Bytes(Vec<u8>);
@@ -565,7 +566,7 @@ fn legacy_empty_board_file_preserves_phase_and_queued_tray_input() {
     let mut file = vec![0; 9 * 1024 * 1024];
     let len = system.save_ngcd_file(&mut file, &mut scratch).unwrap();
     file.truncate(len);
-    let controls = system.machine.sys.controls;
+    let controls = system.machine().controls;
     let mut old = LegacyBoardFile {
         controls: LegacyControls::seed(&controls),
         host: [None; HOST_CAPACITY],
@@ -602,10 +603,10 @@ fn legacy_empty_board_file_preserves_phase_and_queued_tray_input() {
         .load_ngcd_file(&file, &mut scratch, &mut file::Directory::new(32))
         .unwrap();
     assert_eq!(report.compatibility, file::Compatibility::Migrated);
-    assert_eq!(system.machine.sys.controls.next_comm, controls.next_comm);
-    assert_eq!(system.machine.sys.controls.drive.inserted, None);
+    assert_eq!(system.machine().controls.next_comm, controls.next_comm);
+    assert_eq!(system.machine().controls.drive.inserted, None);
     assert!(matches!(
-        system.machine.sys.host[0],
+        system.machine().host[0],
         Some(HostChange {
             at: 1234,
             source: InputSource::Tray,
