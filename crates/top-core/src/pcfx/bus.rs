@@ -4,7 +4,7 @@
 
 use alloc::boxed::Box;
 
-use top_bus::PcfxStorage;
+use top_bus::{PcfxBusRegion, PcfxStorage};
 use top_huc6270::Vdc;
 use top_hucpsg::Psg;
 use top_state::{MemBlock, Pod};
@@ -387,6 +387,45 @@ impl BoardBus {
             self.peek_target(target, space, address, Width::Byte, at)?
                 .to_le_bytes()[0],
         )
+    }
+
+    pub(super) fn debug_region(
+        &self,
+        space: Space,
+        address: u32,
+        width: Width,
+        write: bool,
+    ) -> PcfxBusRegion {
+        match self.decode(space, address, width, write) {
+            Target::Dram => PcfxBusRegion::Dram,
+            Target::DramHole => PcfxBusRegion::DramHole,
+            Target::Bios => PcfxBusRegion::Bios,
+            Target::Internal => PcfxBusRegion::InternalBackup,
+            Target::Card => PcfxBusRegion::FxBmp,
+            Target::Chip(..) => PcfxBusRegion::ChipIo,
+            Target::Data(..) if write => PcfxBusRegion::ApertureWrite,
+            Target::Data(..) | Target::ApertureWriteOnly => PcfxBusRegion::ApertureRead,
+            Target::Part => PcfxBusRegion::Expansion,
+            Target::IoHole => PcfxBusRegion::UnmappedIo,
+            Target::MemHole => PcfxBusRegion::Open,
+            _ => PcfxBusRegion::ControlIo,
+        }
+    }
+
+    pub(super) fn debug_read_backing(
+        &self,
+        region: PcfxBusRegion,
+        address: u32,
+        width: Width,
+    ) -> Option<(u32, Width)> {
+        let offset = match region {
+            PcfxBusRegion::Dram => return Some((address, width)),
+            PcfxBusRegion::Bios => return Some((address & 0xf_ffff, width)),
+            PcfxBusRegion::InternalBackup => self.internal.cell(address, width)?,
+            PcfxBusRegion::FxBmp => self.card.as_ref()?.cell(address, width)?,
+            _ => return None,
+        };
+        Some((u32::try_from(offset).ok()?, Width::Byte))
     }
 
     /// The physical cell(s) this beat addresses. Honor the backup gate on writes.

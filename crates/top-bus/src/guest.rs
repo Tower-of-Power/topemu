@@ -220,9 +220,12 @@ pub enum GuestDiagnosticKind {
     A7800SallyJam = 79,
     /// A configured POKEY remains in INIT while audio is driven.
     A7800PokeyHeldInInit = 80,
+    /// The V810 entered fatal HALT on a synchronous exception with NP set
+    /// (V810 spec, §3, Exceptions, IRQ, and HALT).
+    PcfxFatalException = 81,
 }
 
-const _: () = assert!((GuestDiagnosticKind::A7800PokeyHeldInInit as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::PcfxFatalException as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
     /// Whether this rule applies to the Atari Lynx family.
@@ -431,6 +434,7 @@ impl GuestDiagnosticKind {
             Self::A7800DummyBankSwitch => "a7800-dummy-bank-switch",
             Self::A7800SallyJam => "a7800-sally-jam",
             Self::A7800PokeyHeldInInit => "a7800-pokey-held-in-init",
+            Self::PcfxFatalException => "pcfx-fatal-exception",
         }
     }
 
@@ -494,6 +498,8 @@ pub enum GuestAccess {
     Fetch,
     Read,
     Write,
+    /// A synchronous CPU exception.
+    Exception,
 }
 
 /// The earlier write that set up the failure, such as the RV=1 write.
@@ -603,6 +609,8 @@ pub enum GuestDetail {
     None,
     /// This sound access was denied while Z80 RESET was asserted.
     SoundResetAsserted,
+    /// ECR cause of a fatal V810 exception.
+    PcfxFatal { code: u16 },
     /// Atari Lynx observation and the instruction responsible, when available.
     Lynx {
         pc: Option<u16>,

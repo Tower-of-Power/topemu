@@ -873,6 +873,10 @@ pub enum TraceRegisters {
         sp: u8,
         psw: u8,
     },
+    V810 {
+        gpr: [u32; 32],
+        psw: u32,
+    },
     /// The 6502 family's registers as an instruction starts. `PC` is the entry's own.
     Mos6502 {
         a: u8,
@@ -2442,6 +2446,54 @@ pub trait Probe {
     /// # Errors
     /// Returns the same admission errors as [`Self::lynx_faults_view`].
     fn clear_lynx_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the PC-FX timing collector is supported and active.
+    fn pcfx_timing_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_pcfx_timing(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
+    /// or `Unavailable` with timing collection disabled.
+    fn pcfx_timing_view(&self) -> Result<crate::pcfx_timing::PcfxTimingView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns the same errors as [`Self::pcfx_timing_view`].
+    fn clear_pcfx_timing(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the V810 guest fault detector is supported and active.
+    fn pcfx_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_pcfx_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
+    /// or `Unavailable` with detection disabled.
+    fn pcfx_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns the same errors as [`Self::pcfx_faults_view`].
+    fn clear_pcfx_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
