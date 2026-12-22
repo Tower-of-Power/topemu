@@ -17,8 +17,8 @@ use top_state::{
         Medium, PowerOn, Schema, Visitor,
     },
 };
-use top_time::{TdoStandard, TdoTimebase, Time};
 use top_tdo::audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState};
+use top_time::{TdoStandard, TdoTimebase, Time};
 
 use super::{
     bus::{self, TdoBoardState},
