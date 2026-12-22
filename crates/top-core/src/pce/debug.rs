@@ -144,7 +144,7 @@ pub(super) struct IoView {
 }
 
 impl IoView {
-    fn new(cpu: &Cpu, lines: Lines) -> Self {
+    pub(super) fn new(cpu: &Cpu, lines: Lines) -> Self {
         const RELOAD: usize = offset::<Io>(1, 1);
         const COUNT: usize = offset::<Io>(2, 1);
         const SCALE: usize = offset::<Io>(3, 2);
