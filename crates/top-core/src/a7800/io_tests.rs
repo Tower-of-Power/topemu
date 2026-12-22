@@ -318,3 +318,237 @@ fn gun_movie_replays_across_a_mid_field_restore() {
         assert_eq!(positional(&restored), expected);
     }
 }
+
+#[test]
+fn driving_and_trackball_resolve_shared_encoder_and_fire_levels() {
+    let mut system = machine([Controller::Driving, Controller::Trackball], IDLE);
+    submit(
+        &mut system,
+        100,
+        Input::Driving {
+            port: 0,
+            steps: 1,
+            fire: true,
+        },
+    );
+    submit(
+        &mut system,
+        100,
+        Input::Trackball {
+            port: 1,
+            dx: 1,
+            dy: 0,
+            fire: true,
+        },
+    );
+    run(&mut system, 101);
+    assert_eq!(peek(&system, SWCHA), 0xd6);
+    assert!(!high(&system, INPT4) && !high(&system, INPT5));
+    submit(
+        &mut system,
+        102,
+        Input::Trackball {
+            port: 1,
+            dx: -1,
+            dy: 1,
+            fire: false,
+        },
+    );
+    run(&mut system, 103);
+    assert_eq!(peek(&system, SWCHA), 0xd9);
+    assert!(high(&system, INPT5));
+}
+
+#[test]
+fn mice_use_their_own_pin_order() {
+    // Shared 2600 I/O items 38–39: single-source (Stella), adopted under U-1845.
+    let mut system = machine([Controller::StMouse, Controller::AmigaMouse], IDLE);
+    for port in 0..2 {
+        submit(
+            &mut system,
+            100,
+            Input::Mouse {
+                port,
+                dx: 1,
+                dy: 1,
+                fire: port == 1,
+            },
+        );
+    }
+    run(&mut system, 101);
+    assert_eq!(peek(&system, SWCHA), 0x5c);
+    assert!(high(&system, INPT4) && !high(&system, INPT5));
+}
+
+#[test]
+fn keypad_reads_row_changes_from_both_riot_registers() {
+    let mut system = machine([Controller::Keypad, Controller::None], IDLE);
+    submit(
+        &mut system,
+        100,
+        Input::Keypad {
+            port: 0,
+            rows: [0b100, 0, 0, 0],
+        },
+    );
+    run(&mut system, 101);
+    assert!(high(&system, INPT4));
+    poke(&mut system, SWCHA, 0);
+    assert!(high(&system, INPT4));
+    poke(&mut system, SWCHA + 1, 0x10);
+    assert!(!high(&system, INPT4));
+    poke(&mut system, SWCHA, 0x10);
+    assert!(high(&system, INPT4));
+}
+
+#[test]
+fn snes_adapter_latches_all_twelve_buttons_and_obeys_the_pin_six_supply() {
+    let mut system = machine([Controller::None, Controller::Snes2Atari], IDLE);
+    let buttons = 0x0a53;
+    submit(&mut system, 100, Input::Pad { port: 1, buttons });
+    run(&mut system, 101);
+    poke(&mut system, SWCHA, 3);
+    poke(&mut system, SWCHA + 1, 3);
+    poke(&mut system, SWCHA, 1);
+    // A changed host sample during the shift is visible on the next latch.
+    submit(
+        &mut system,
+        101,
+        Input::Pad {
+            port: 1,
+            buttons: 0,
+        },
+    );
+    run(&mut system, 102);
+    for bit in 0..16 {
+        assert_eq!(high(&system, INPT5), buttons & (1 << bit) == 0, "bit {bit}");
+        poke(&mut system, SWCHA, 0);
+        poke(&mut system, SWCHA, 1);
+    }
+    assert!(!high(&system, INPT5));
+    poke(&mut system, SWBCNT, 0x10);
+    assert!(high(&system, INPT5));
+    poke(&mut system, SWBCNT, 0);
+    assert!(!high(&system, INPT5));
+    poke(&mut system, SWCHA, 3);
+    assert!(high(&system, INPT5));
+}
+
+#[test]
+fn eeprom_acks_via_swcha_and_commits_on_stop() {
+    let mut system = machine([Controller::None, Controller::AtariVox], IDLE);
+    run(&mut system, 1000);
+    poke(&mut system, SWCHA, 12);
+    poke(&mut system, SWCHA + 1, 12);
+    // START by driving SDA low through SWACNT, then lower SCL.
+    poke(&mut system, SWCHA + 1, 8);
+    poke(&mut system, SWCHA, 8);
+    poke(&mut system, SWCHA + 1, 12);
+    poke(&mut system, SWCHA, 0);
+    for byte in [0xa0, 0, 0x22, 0x35] {
+        for bit in (0..8).rev() {
+            let sda = u8::from(byte & (1 << bit) != 0) << 2;
+            for pins in [sda, sda | 8, sda] {
+                poke(&mut system, SWCHA, pins);
+            }
+        }
+        poke(&mut system, SWCHA, 12);
+        assert_eq!(peek(&system, SWCHA) & 4, 0);
+        poke(&mut system, SWCHA, 4);
+        assert_eq!(peek(&system, SWCHA) & 4, 4);
+    }
+    assert_eq!(system.a7800_eeprom().unwrap()[0x22], 0xff);
+    for pins in [0, 8, 12] {
+        poke(&mut system, SWCHA, pins);
+    }
+    assert_eq!(system.a7800_eeprom().unwrap()[0x22], 0x35);
+}
+
+#[test]
+fn eeprom_file_retains_a_partial_transaction() {
+    let mut program = Vec::new();
+    let mut store = |value, register| program.extend_from_slice(&[0xa9, value, 0x8d, register, 2]);
+    for (value, register) in [(12, 0x80), (12, 0x81), (8, 0x80), (0, 0x80)] {
+        store(value, register);
+    }
+    for byte in [0xa0, 0, 0x22, 0x35] {
+        for bit in (0..8).rev() {
+            let sda = u8::from(byte & (1 << bit) != 0) << 2;
+            for pins in [sda, sda | 8, sda] {
+                store(pins, 0x80);
+            }
+        }
+        for pins in [4, 12, 4] {
+            store(pins, 0x80);
+        }
+    }
+    for pins in [0, 8, 12] {
+        store(pins, 0x80);
+    }
+    let idle = 0xf000 + u16::try_from(program.len()).unwrap();
+    let [lo, hi] = idle.to_le_bytes();
+    program.extend([0x4c, lo, hi]);
+    let controllers = [Controller::None, Controller::AtariVox];
+    let mut original = machine(controllers, &program);
+    let mut restored = machine(controllers, &program);
+    assert_eq!(original.a7800_eeprom().unwrap().len(), super::EEPROM_LEN);
+    run(&mut original, 603 * Clock::CPU_SLOW);
+    assert_eq!(original.a7800_eeprom().unwrap()[0x22], 0xff);
+    let mut tools = original.a7800_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let written = original.a7800_save_file(&mut bytes, &mut tools).unwrap();
+    let mut restore_tools = restored.a7800_file_tools().unwrap();
+    restored
+        .a7800_load_file(&bytes[..written], &mut restore_tools)
+        .unwrap();
+    run(&mut original, 800 * Clock::CPU_SLOW);
+    run(&mut restored, 800 * Clock::CPU_SLOW);
+    assert_eq!(restored.a7800_eeprom().unwrap()[0x22], 0x35);
+    assert_eq!(positional(&original), positional(&restored));
+}
+
+#[test]
+fn cold_eeprom_image_is_checked_and_bound_to_the_state_identity() {
+    use core::num::NonZeroU64;
+
+    use super::{PowerOnError, board::Bios};
+
+    let mut config = Config::default();
+    let mut bytes = vec![0xff; super::EEPROM_LEN];
+    let boot = |config, eeprom: Option<&[u8]>| {
+        let bios = vec![0xea; 4096];
+        let payload = vec![0x5a; 32_768];
+        System::<A7800>::power_on_expanded(
+            config,
+            &payload,
+            Bios::synthetic(&bios),
+            NonZeroU64::MIN,
+            None,
+            super::SaveMedia {
+                hsc: super::HscMedia::default(),
+                eeprom,
+            },
+        )
+    };
+    assert!(matches!(
+        boot(config, Some(&bytes)),
+        Err(PowerOnError::EepromSize { expected: None, .. })
+    ));
+    config.cartridge.controllers[1] = Controller::AtariVox;
+    assert!(matches!(
+        boot(config, Some(&bytes[..32])),
+        Err(PowerOnError::EepromSize {
+            expected: Some(super::EEPROM_LEN),
+            ..
+        })
+    ));
+    let erased = boot(config, None).unwrap();
+    assert_eq!(
+        erased.a7800_fingerprint(),
+        boot(config, Some(&bytes)).unwrap().a7800_fingerprint()
+    );
+    bytes[0x22] = 0x35;
+    let seeded = boot(config, Some(&bytes)).unwrap();
+    assert_eq!(seeded.a7800_eeprom(), Some(bytes.as_slice()));
+    assert_ne!(erased.a7800_fingerprint(), seeded.a7800_fingerprint());
+}

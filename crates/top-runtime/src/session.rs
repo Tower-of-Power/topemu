@@ -515,6 +515,17 @@ pub trait RuntimeSession {
         Err(top_host_api::DebugError::Unsupported)
     }
 
+    fn a7800_eeprom_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_a7800_eeprom(&mut self, _id: u64, _ack: WriteAck) {}
+    fn a7800_hsc_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_a7800_hsc(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn cd_bram_write(&mut self) -> Option<(u64, Vec<u8>, bool)> {
         None
     }
@@ -1148,6 +1159,19 @@ impl RuntimeSession for top_session::A7800Session {
     fn port_two_device(&self) -> Option<u32> {
         top_host_api::PortSet::device(self, 1)
     }
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::A7800Session::set_integrity_mode(self, enabled)
+    }
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.active_integrity_claim().is_some(), false)
+    }
+    fn a7800_hsc_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let (write, base) = self.hsc_write()?;
+        Some(save_image(write, base))
+    }
+    fn acknowledge_a7800_hsc(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_hsc(id, ack);
+    }
     fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let (write, base) = self.battery_write()?;
         Some(save_image(write, base))
@@ -1155,11 +1179,18 @@ impl RuntimeSession for top_session::A7800Session {
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_battery(id, ack);
     }
+    fn a7800_eeprom_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let (write, base) = self.eeprom_write()?;
+        Some(save_image(write, base))
+    }
+    fn acknowledge_a7800_eeprom(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_eeprom(id, ack);
+    }
 }
 
 impl RuntimeRewind for top_session::A7800Session {
     fn integrity_mode(&self) -> bool {
-        false
+        self.active_integrity_claim().is_some()
     }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         self.configure_rewind(bytes, fields)
