@@ -115,6 +115,7 @@ impl A7800Session {
             .map_err(positional_error)?;
         self.clear_rewind();
         self.detach_divergent_battery();
+        self.detach_divergent_hsc();
         self.after_restore();
         self.capture.clone_from(&checkpoint.capture);
         self.picture.clone_from(&checkpoint.picture);
@@ -203,8 +204,12 @@ impl A7800Session {
         {
             battery.detached = true;
         }
+        if context == StateContext::Netplay {
+            self.detach_hsc();
+        }
         self.clear_rewind();
         self.detach_divergent_battery();
+        self.detach_divergent_hsc();
         self.after_restore();
         Ok(())
     }
@@ -319,6 +324,7 @@ impl A7800Session {
                 .map_err(positional_error)
         })?;
         self.detach_divergent_battery();
+        self.detach_divergent_hsc();
         self.after_restore();
         self.picture = picture.as_deref().cloned().unwrap_or_default();
         self.picture.render(&self.presentation, self.region());

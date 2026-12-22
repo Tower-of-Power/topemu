@@ -94,6 +94,7 @@ pub use top_bus::{
     NeoDmaTarget, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, Size, SourceId,
     VdpDmaKind, VdpFifoEvent, VdpSpace,
 };
+pub use top_huc6270::{Port as Huc6270Port, Vdc as Huc6270};
 pub use top_m68000::DebugRegister as M68kDebugRegister;
 pub use top_opn2::EnvelopeStage as Opn2EnvelopeStage;
 pub use top_opnb::FmEnvelopeStage as OpnbFmEnvelopeStage;

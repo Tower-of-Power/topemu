@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 7800 content, firmware and per-title battery preflight for headless hosts.
+//! Atari 7800 content, firmware and confirmed saves preflight for headless hosts.
 
 use std::{
     fs, io,
@@ -8,23 +8,26 @@ use std::{
 };
 use top_content::firmware::{Folder, Slot};
 use top_core::{
-    a7800::{BiosRole, cartridge_battery_key},
+    a7800::{BiosRole, HscMedia, cartridge_battery_key},
     cartridge::a7800::Irq,
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_session::{
     A7800Session,
-    a7800::{Presentation, battery_filename},
+    a7800::{Presentation, battery_filename, hsc_filename},
 };
 
 pub use top_core::a7800::PowerOnError;
 pub use top_core::cartridge::a7800::{
-    BoardChoice, BoardConfig, Controller, Image, Mapper, Pokey, Ram, RamDecode, Region, Resolution,
-    ResolveError, Window, resolve,
+    BoardChoice, BoardConfig, Controller, Expansion, Image, Mapper, Pokey, Ram, RamDecode, Region,
+    Resolution, ResolveError, Window, resolve, resolve_with_expansion,
 };
 pub use top_session::a7800::{CROP_KEY, Crop, LaunchError, PowerOn, RUN_AHEAD_KEY};
 
-use crate::{Clock, FrameReceiver, Runtime, RuntimeOptions, driver::SavePath};
+use crate::{
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
+    driver::{AuxiliarySave, SavePath},
+};
 
 #[must_use]
 pub const fn firmware_slot(region: Region) -> Slot {
@@ -46,14 +49,43 @@ pub fn resolve_bios(
         Region::Ntsc => BiosRole::Ntsc,
         Region::Pal => BiosRole::Pal,
     };
+    resolve_firmware(
+        slot,
+        explicit,
+        folder,
+        PowerOnError::BiosMissing(role),
+        PowerOnError::BiosWrong(role),
+        PowerOnError::BiosAmbiguous(role),
+    )
+}
+
+/// Resolve the stand-alone High Score Cartridge firmware by role and hash.
+///
+/// # Errors
+/// Returns a typed missing, wrong or ambiguous firmware error, or a read error.
+pub fn resolve_hsc_rom(explicit: Option<&Path>, folder: Option<&Path>) -> io::Result<Vec<u8>> {
+    resolve_firmware(
+        Slot::A7800HscRom,
+        explicit,
+        folder,
+        PowerOnError::HscRomMissing,
+        PowerOnError::HscRomWrong,
+        PowerOnError::HscRomAmbiguous,
+    )
+}
+
+fn resolve_firmware(
+    slot: Slot,
+    explicit: Option<&Path>,
+    folder: Option<&Path>,
+    missing: PowerOnError,
+    wrong: PowerOnError,
+    ambiguous: PowerOnError,
+) -> io::Result<Vec<u8>> {
     if let Some(path) = explicit {
         return slot.read(path).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => {
-                io::Error::new(error.kind(), PowerOnError::BiosMissing(role))
-            }
-            io::ErrorKind::InvalidData => {
-                io::Error::new(error.kind(), PowerOnError::BiosWrong(role))
-            }
+            io::ErrorKind::NotFound => io::Error::new(error.kind(), missing),
+            io::ErrorKind::InvalidData => io::Error::new(error.kind(), wrong),
             _ => error,
         });
     }
@@ -65,12 +97,9 @@ pub fn resolve_bios(
     let mut candidates = folder.iter().flat_map(|folder| folder.candidates(slot));
     let image = candidates
         .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, PowerOnError::BiosMissing(role)))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, missing))?;
     if candidates.next().is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            PowerOnError::BiosAmbiguous(role),
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, ambiguous));
     }
     slot.read(&image.path)
 }
@@ -79,6 +108,9 @@ pub fn resolve_bios(
 pub const A7800_REGION_KEY: &str = "a7800_region";
 /// The cartridge sound chip override, per game.
 pub const A7800_SOUND_KEY: &str = "a7800_sound";
+/// Whether the High Score Cartridge sits under the game. The global value is
+/// `Config::a7800_hsc`; a game's own choice is stored under this key.
+pub const A7800_HSC_KEY: &str = "a7800_hsc";
 /// What is plugged into each jack.
 pub const A7800_PORT_KEYS: [&str; 2] = ["a7800_port_1", "a7800_port_2"];
 /// The difficulty switches at power-on, left then right.
@@ -270,6 +302,50 @@ impl Settings {
     }
 }
 
+/// Cold launch selection for the stand-alone High Score Cartridge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HscChoice {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl HscChoice {
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// The stored id of the choice.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    /// The choice a stored id names.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::Auto, Self::On, Self::Off]
+            .into_iter()
+            .find(|choice| choice.key() == key)
+    }
+
+    #[must_use]
+    pub const fn expansion(self) -> Option<Expansion> {
+        match self {
+            Self::Auto => None,
+            Self::On => Some(Expansion::HighScore),
+            Self::Off => Some(Expansion::None),
+        }
+    }
+}
+
 /// The 7800 rows of the settings window. The console and the jacks are read
 /// at boot; the crop and run-ahead apply at once. The jacks sit on the
 /// Controls tab, as the Atari 2600's do.
@@ -311,7 +387,7 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         category(
             "general",
             "General",
-            "Atari 7800: the TV standard, the difficulty switches and run-ahead.",
+            "Atari 7800: the TV standard, the difficulty switches, the High Score Cartridge and run-ahead.",
         ),
         category(
             "video",
@@ -362,6 +438,14 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             EnhancementClass::Configuration,
         )));
     }
+    rows.push(at_start(def(
+        "general",
+        A7800_HSC_KEY,
+        "High Score Cartridge",
+        "Plug the High Score Cartridge under the game, so that games that support it keep their scores. From the game follows its header or the catalogue. It needs the cartridge's ROM.",
+        &[("auto", "From the game"), ("on", "On"), ("off", "Off")],
+        EnhancementClass::MachineAltering,
+    )));
     rows.push(def(
         "general",
         RUN_AHEAD_KEY,
@@ -422,6 +506,9 @@ pub struct Prepared {
     bios: Vec<u8>,
     save_path: Option<PathBuf>,
     settings: Settings,
+    hsc: HscChoice,
+    hsc_rom: Option<Vec<u8>>,
+    hsc_path: Option<PathBuf>,
 }
 
 impl Prepared {
@@ -430,11 +517,31 @@ impl Prepared {
     pub fn new(
         image: Vec<u8>,
         board: BoardChoice,
-        explicit_bios: impl FnOnce(Slot) -> Option<PathBuf>,
+        explicit_bios: impl FnMut(Slot) -> Option<PathBuf>,
         firmware: Option<&Path>,
         saves: Option<&Path>,
     ) -> io::Result<Self> {
-        let resolved = resolve(&image, board).map_err(|error| {
+        Self::new_with_hsc(
+            image,
+            board,
+            HscChoice::Auto,
+            explicit_bios,
+            firmware,
+            saves,
+        )
+    }
+
+    /// # Errors
+    /// Refuses incompatible content and missing, ambiguous or invalid firmware.
+    pub fn new_with_hsc(
+        image: Vec<u8>,
+        board: BoardChoice,
+        hsc: HscChoice,
+        mut explicit_bios: impl FnMut(Slot) -> Option<PathBuf>,
+        firmware: Option<&Path>,
+        saves: Option<&Path>,
+    ) -> io::Result<Self> {
+        let resolved = resolve_with_expansion(&image, board, hsc.expansion()).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("Atari 7800 content: {error:?}"),
@@ -450,12 +557,24 @@ impl Prepared {
             cartridge_battery_key(*resolved.board(), resolved.image.payload)
                 .map(|key| folder.join(battery_filename(key)))
         });
+        let (hsc_rom, hsc_path) = if resolved.board().expansion == Expansion::HighScore {
+            let rom = resolve_hsc_rom(explicit_bios(Slot::A7800HscRom).as_deref(), firmware)?;
+            (
+                Some(rom),
+                saves.map(|folder| folder.join(hsc_filename(region))),
+            )
+        } else {
+            (None, None)
+        };
         Ok(Self {
             image,
             board,
             bios,
             save_path,
             settings: Settings::default(),
+            hsc,
+            hsc_rom,
+            hsc_path,
         })
     }
 
@@ -472,28 +591,31 @@ impl Prepared {
         self.save_path.as_deref()
     }
 
-    /// Power on once, with the saved battery, so that a refusal reaches the
-    /// player before a running game is replaced.
+    /// The High Score Cartridge's score store, when it is plugged in.
+    #[must_use]
+    pub fn hsc_path(&self) -> Option<&Path> {
+        self.hsc_path.as_deref()
+    }
+
+    /// Power on once, with the saved battery and scores, so that a refusal
+    /// reaches the player before a running game is replaced.
     ///
     /// # Errors
     /// Reports what [`Self::spawn`] would refuse.
     pub fn preflight(&self) -> Result<(), PreflightError> {
-        let battery = match &self.save_path {
-            Some(path) => match fs::read(path) {
-                Ok(bytes) => Some(bytes),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(PreflightError::Save(error)),
-            },
-            None => None,
+        let read = |path: Option<&Path>| match path.map(fs::read) {
+            Some(Ok(bytes)) => Ok(Some(bytes)),
+            Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
+                Err(PreflightError::Save {
+                    path: path.map(Path::to_path_buf).unwrap_or_default(),
+                    error,
+                })
+            }
+            _ => Ok(None),
         };
-        boot(
-            &self.image,
-            self.board,
-            &self.settings,
-            &self.bios,
-            battery.as_deref(),
-        )
-        .map(drop)
+        let battery = read(self.save_path())?;
+        let scores = read(self.hsc_path())?;
+        boot(self, battery.as_deref(), scores.as_deref()).map(drop)
     }
 
     /// # Errors
@@ -505,21 +627,21 @@ impl Prepared {
     ) -> io::Result<(Runtime, FrameReceiver)> {
         Runtime::spawn_with_auxiliary(
             clock,
-            self.save_path.map(SavePath::A7800Battery),
-            None,
+            self.save_path.clone().map(SavePath::A7800Battery),
+            self.hsc_path
+                .clone()
+                .map(|path| (path, AuxiliarySave::A7800Hsc)),
             options,
-            move |initial, _| {
-                boot(&self.image, self.board, &self.settings, &self.bios, initial).map_err(
-                    |error| match error {
-                        PreflightError::Save(error) => error,
-                        PreflightError::Content(text) => {
-                            io::Error::new(io::ErrorKind::InvalidData, text)
-                        }
-                        PreflightError::Launch(error) => {
-                            io::Error::new(io::ErrorKind::InvalidData, error)
-                        }
-                    },
-                )
+            move |initial, hsc_sram| {
+                boot(&self, initial, hsc_sram).map_err(|error| match error {
+                    PreflightError::Save { error, .. } => error,
+                    PreflightError::Content(text) => {
+                        io::Error::new(io::ErrorKind::InvalidData, text)
+                    }
+                    PreflightError::Launch(error) => {
+                        io::Error::new(io::ErrorKind::InvalidData, error)
+                    }
+                })
             },
         )
     }
@@ -528,31 +650,34 @@ impl Prepared {
 /// Why a 7800 cannot start.
 #[derive(Debug)]
 pub enum PreflightError {
-    Save(io::Error),
+    Save { path: PathBuf, error: io::Error },
     Content(String),
     Launch(LaunchError),
 }
 
 fn boot(
-    image: &[u8],
-    board: BoardChoice,
-    settings: &Settings,
-    bios: &[u8],
+    prepared: &Prepared,
     battery: Option<&[u8]>,
+    scores: Option<&[u8]>,
 ) -> Result<A7800Session, PreflightError> {
-    let resolved = resolve(image, board)
-        .map_err(|error| PreflightError::Content(format!("Atari 7800 content: {error:?}")))?;
-    let mut session = A7800Session::boot(
+    let resolved =
+        resolve_with_expansion(&prepared.image, prepared.board, prepared.hsc.expansion())
+            .map_err(|error| PreflightError::Content(format!("Atari 7800 content: {error:?}")))?;
+    let mut session = A7800Session::boot_with_hsc(
         &resolved,
-        settings.power,
-        Some(bios),
+        prepared.settings.power,
+        Some(&prepared.bios),
         battery,
+        HscMedia {
+            rom: prepared.hsc_rom.as_deref(),
+            sram: scores,
+        },
         top_cheats::Patches::new(),
         std::num::NonZeroU64::MIN,
     )
     .map_err(PreflightError::Launch)?;
-    session.set_presentation(settings.presentation.clone());
-    session.set_run_ahead(settings.run_ahead);
+    session.set_presentation(prepared.settings.presentation.clone());
+    session.set_run_ahead(prepared.settings.run_ahead);
     Ok(session)
 }
 
@@ -585,6 +710,14 @@ mod tests {
         };
         assert_eq!(board.mapper, Mapper::Linear);
         assert!(resolve(&image, BoardChoice::Explicit(board)).is_ok());
+    }
+
+    #[test]
+    fn the_high_score_choice_round_trips_its_id() {
+        for choice in [HscChoice::Auto, HscChoice::On, HscChoice::Off] {
+            assert_eq!(HscChoice::from_key(choice.key()), Some(choice));
+        }
+        assert_eq!(HscChoice::from_key("yes"), None);
     }
 
     #[test]
