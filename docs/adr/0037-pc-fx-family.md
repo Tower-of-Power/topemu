@@ -374,7 +374,9 @@ witness to `crates/top-core/tests/standalone_ids.rs`.
 composition uses epoch 2 and tie revision 2. VIDEO1 uses epoch 3 and video
 revision 2, keeping tie revision 2. Mounting the PSG uses epoch 4 and tie
 revision 3. Epoch 5 retains those revisions and adopts the target's SEL-only
-selection rule from the KING header. The fingerprint covers
+selection rule from the KING header. Epoch 6 and video revision 3 adopt the
+line phase, sync width and pseudo-DMA send settled by the media pass. The
+fingerprint covers
 board, BIOS SHA-1, FX-BMP fit, capacity and aperture, port count, disc-set
 manifest digests in order, patch digests, timing, tie, video-tap and mixer
 revisions, PSG profile, enhancements and cold-fill policy. The V810
@@ -476,6 +478,7 @@ HuEXE startup applies segments in table and file order at cold cut zero.
 The final file supplies the aligned entry, and the loader sets V810 r3 to
 `0xE00`. The loader policy, ordered images and entry are part of the card's
 state and replay identity. The console retains its existing layouts and epoch.
+Card epoch 2 and video revision 2 follow the media pass.
 Eligibility for integrity claims remains pending on both boards.
 
 ## 12. Rules CORE1 (#680) applies at the wiring

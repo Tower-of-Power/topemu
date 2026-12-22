@@ -134,7 +134,12 @@
 //! `CPO1` byte of its class, and it takes the priority, enable bit and `BLE` field of
 //! its class. A disabled class does not reveal the pixel the VDCs hid behind it.
 //!
-//! At 5 MHz the line is the first 256 dots after clock 0; at 7 MHz it is 341 and a part,
+//! A VDC enters its HDS period eight dots after `HSYNC` is released, so the picture starts
+//! at `release + (8 + 8 * (HDS + 1)) * divider`. The usual `HSR = 0202` at 5 MHz gives
+//! 1237 + 32 * 4 = 1365, which is KING dot 0. `HSR = 0402` at 7 MHz gives 1371, VDC dot 2
+//! of the line (ref).
+//!
+//! At 5 MHz the line is the first 256 dots from clock 0; at 7 MHz it is 341 and a part,
 //! sampled as described under Output.
 //!
 //! ## KING
@@ -288,8 +293,8 @@
 //!
 //! Choices this module makes where the text above is silent:
 //!
-//! - A dot at clock 0 belongs to the line that ends there, a dot at clock 1024 to the
-//!   line composed there.
+//! - A dot at clock 0 belongs to the line that starts there. A dot at clock 1024 is in
+//!   the blanking.
 //! - A change of dot clock keeps the clocks left to the next dot; the new divider
 //!   applies from the reload after it.
 //! - At 7 MHz the last samples can fall on a dot that arrives after clock 1024; they
@@ -975,10 +980,10 @@ impl Huc6261 {
     }
 
     /// One VDC dot: `lower` from the chip VDC-A's input, `upper` from VDC-B's.
-    /// Dots after clock 1024 of a line are not shown and are dropped.
+    /// Dots at clock 1024 of a line and after it are not shown and are dropped.
     pub fn vdc_dot(&mut self, lower: VdcPixel, upper: VdcPixel) {
         let n = usize::from(self.s.vdc_dots);
-        if !(1..=ACTIVE_CLOCKS).contains(&self.line_clock()) || n >= MAX_VDC_DOTS {
+        if self.line_clock() >= ACTIVE_CLOCKS || n >= MAX_VDC_DOTS {
             return;
         }
         let [lower, upper] = [lower, upper].map(|pixel| pixel.bits().to_be_bytes());

@@ -299,16 +299,18 @@ fn run_clock(core: &mut System<Pcfx>, clock: u64) {
 }
 
 fn io_write(core: &mut System<Pcfx>, clock: u64, address: u32, data: u16) {
-    core.submit_pcfx(
-        Time::pcfx(clock * Q),
-        PcfxHostEvent::Write {
-            space: PcfxSpace::Io,
-            address,
-            width: PcfxWidth::Half,
-            data: u32::from(data),
-        },
-    )
-    .unwrap();
+    let at = Time::pcfx(clock * Q);
+    let event = PcfxHostEvent::Write {
+        space: PcfxSpace::Io,
+        address,
+        width: PcfxWidth::Half,
+        data: u32::from(data),
+    };
+    if core.submit_pcfx(at, event).is_err() {
+        // The event queue is short: let the earlier clocks drain it.
+        run_clock(core, clock - 1);
+        core.submit_pcfx(at, event).unwrap();
+    }
 }
 
 fn king_reg(core: &mut System<Pcfx>, clock: u64, register: u16, data: u16) {

@@ -258,10 +258,16 @@ impl Vdc {
         tick.dot.then(|| self.dot())
     }
 
-    /// Assert the encoder's HSYNC. The exact pulse length gives the HSW
-    /// release deadline even when it is off the VDC dot grid.
+    /// Assert the encoder's HSYNC. HDS starts eight dots after the pulse
+    /// ends, which puts the display of `HSR = 0202` on KING dot 0 at 5 MHz.
+    /// The deadline is exact even when it is off the VDC dot grid.
     pub fn pcfx_hsync(&mut self, tick: RasterTick, clocks: u16) {
-        self.line_start(tick, Some(clocks));
+        // A full-width display ends on this clock. Finish it first, or the
+        // pulse would count as cutting it short and delay the sprite fetch.
+        if self.s.raster.h_edge == tick.master {
+            self.horizontal_edge(tick);
+        }
+        self.line_start(tick, Some(clocks + 8 * u16::from(tick.divider)));
     }
 
     /// Release the encoder's HSYNC after the edge's dot.

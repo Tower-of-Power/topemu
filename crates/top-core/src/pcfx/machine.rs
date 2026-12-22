@@ -54,7 +54,7 @@ pub(super) const CPU: u8 = PcfxMaster::Cpu as u8;
 pub(super) const KING: u8 = PcfxMaster::King as u8;
 const VIDEO: u8 = PcfxMaster::Video as u8;
 
-pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video-psg/epoch-5/tie-3/video-2/mixer-1";
+pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video-psg/epoch-6/tie-3/video-3/mixer-1";
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PcfxMaster::COUNT },
     { Resource::Global as usize + 1 },
@@ -410,7 +410,7 @@ impl System<Pcfx> {
             instance,
             &top_state::MachineIdentity {
                 fingerprint: id,
-                behaviour_epoch: if fxga { 1 } else { 5 },
+                behaviour_epoch: if fxga { 2 } else { 6 },
                 tables: TABLE.fingerprint(),
                 continuations: &continuations[..if fxga { 2 } else { 1 }],
                 host_event_capacity: 32,

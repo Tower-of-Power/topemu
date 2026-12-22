@@ -19,7 +19,7 @@ use top_core::{
     av::{FrameSink, Parity, PcmBatch, PixelCode, Span, pcfx::PcfxSample},
     pcfx::{
         Pcfx, PcfxBios, PcfxHostEvent, PcfxPortDevice, PcfxProfile, PcfxSaveStore, PcfxSpace,
-        PcfxTimebase, PcfxWidth,
+        PcfxTimebase, PcfxVdc, PcfxWidth,
         board::{PCFX_BIOS_SHA1, PCFX_FXGA_BIOS_SHA1},
         debug,
         huc6261::Yuv,
@@ -112,6 +112,14 @@ fn bios(mode: Mode, board: PcfxBoard) -> Option<PcfxBios> {
                 .expect("audio witness firmware"),
         );
     }
+    let path = bios_path(board)?;
+    Some(
+        firmware::pcfx::load_for_board(board, Some(&path))
+            .unwrap_or_else(|error| panic!("{error}")),
+    )
+}
+
+fn bios_path(board: PcfxBoard) -> Option<PathBuf> {
     let sha1 = match board {
         PcfxBoard::Console => PCFX_BIOS_SHA1[0],
         PcfxBoard::Fxga => PCFX_FXGA_BIOS_SHA1,
@@ -122,17 +130,29 @@ fn bios(mode: Mode, board: PcfxBoard) -> Option<PcfxBios> {
             .into_iter()
             .find(|path| path.is_file())
     });
-    let Some(path) = path.filter(|path| path.exists()) else {
+    let path = path.filter(|path| path.exists());
+    if path.is_none() {
         eprintln!("SKIP PC-FX: provide BIOS SHA-1 {sha1} via PCFX_BIOS_DIR or PCFX_BIOS");
-        return None;
-    };
-    Some(
-        firmware::pcfx::load_for_board(board, Some(&path))
-            .unwrap_or_else(|error| panic!("{error}")),
-    )
+    }
+    path
 }
 
-fn synthetic_disc(audio: bool) -> CdMedia {
+/// The BIOS boots a disc only if all 2,048 bytes of its first sector equal the
+/// copyright block in the ROM, so the synthetic disc borrows that block from
+/// the supplied image at run time.
+fn copyright_sector() -> Option<[u8; 2048]> {
+    const MARKER: &[u8] = b"PC-FX:Hu_CD-ROM ";
+    let rom = std::fs::read(bios_path(PcfxBoard::Console)?).unwrap();
+    let start = rom
+        .windows(MARKER.len() + 1)
+        .position(|window| window.starts_with(MARKER) && window[MARKER.len()] != 0)
+        .expect("copyright block in the BIOS");
+    Some(rom[start..start + 2048].try_into().unwrap())
+}
+
+/// An audio disc, or a bootable data disc for the given first sector.
+fn synthetic_disc(record: Option<[u8; 2048]>) -> CdMedia {
+    let audio = record.is_none();
     let count = if audio { 150 } else { 3 };
     let mut sectors = vec![
         CdSector {
@@ -149,10 +169,9 @@ fn synthetic_disc(audio: bool) -> CdMedia {
                 pair[2..].copy_from_slice(&(-sample).to_le_bytes());
             }
         }
-    } else {
-        let mut user = [[0; 2048]; 3];
-        let marker = b"PC-FX:Hu_CD-ROM TopEmu";
-        user[0][..marker.len()].copy_from_slice(marker);
+    }
+    if let Some(record) = record {
+        let mut user = [record, [0; 2048], [0; 2048]];
         user[1][..6].copy_from_slice(b"TopEmu");
         for (index, value) in [2u32, 1, LOAD, LOAD].into_iter().enumerate() {
             user[1][0x20 + index * 4..0x24 + index * 4].copy_from_slice(&value.to_le_bytes());
@@ -187,8 +206,8 @@ fn disc(mode: Mode) -> Option<(Box<[CdMedia]>, PcfxBoard)> {
     let disc = match mode {
         Mode::Menu => return Some((Box::default(), board)),
         Mode::HuExe => return Some((Box::default(), PcfxBoard::Fxga)),
-        Mode::Audio => synthetic_disc(true),
-        Mode::Synthetic => synthetic_disc(false),
+        Mode::Audio => synthetic_disc(None),
+        Mode::Synthetic => synthetic_disc(Some(copyright_sector()?)),
         Mode::Disc | Mode::FxgaDisc => {
             let path = env::var_os("PCFX_DISC")
                 .map(PathBuf::from)
@@ -698,6 +717,25 @@ fn report(
         "V810 exceptions code -> (count, last return PC, handler)={:x?}",
         trace.exceptions
     );
+    println!(
+        "PSW={:08x} interrupt [sources, mask, level 0, level 1]={:04x?}",
+        core.pcfx_v810().system_register(5),
+        [0xe00, 0xe40, 0xe80, 0xec0].map(|port| core.pcfx_peek(
+            PcfxSpace::Io,
+            port,
+            PcfxWidth::Half
+        ))
+    );
+    for vdc in [PcfxVdc::A, PcfxVdc::B] {
+        let chip = core.pcfx_vdc(vdc);
+        println!(
+            "{vdc:?} registers={:04x?} beam={:?}",
+            (0u8..20)
+                .map(|index| chip.peek_register(index).unwrap_or(0xffff))
+                .collect::<Vec<_>>(),
+            chip.beam()
+        );
+    }
     println!(
         "unmapped beats={} (up to {OPEN_LIMIT} distinct addresses listed)",
         trace.open_count

@@ -57,7 +57,7 @@ const FXGA_SCHEMA: Schema<u64> = Schema {
     version: 1,
     previous: None,
 };
-const FXGA_POLICY: &[u8] = b"pcfxga/aurora/epoch-1/tie-1/video-1/parallel-1";
+const FXGA_POLICY: &[u8] = b"pcfxga/aurora/epoch-2/tie-1/video-2/parallel-1";
 const MIXER_VERSION: u16 = soundbox::mixer::VERSION;
 
 pub struct Parameters {

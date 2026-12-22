@@ -144,7 +144,9 @@ impl BoardBus {
             divider,
             sync_dots: 0,
             frame_start: false,
-            vertical_sync: self.encoder.vsync(),
+            // `pcfx_vsync` applies the asserting edge at the raster wrap. Holding the
+            // level here would restart VSW on each line of the pulse.
+            vertical_sync: false,
             fallback_vblank: false,
             service: false,
             dot: false,

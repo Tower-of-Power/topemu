@@ -586,6 +586,12 @@ impl Vdc {
         }
     }
 
+    /// Populated words of a memory with either storage format, zero if absent.
+    #[must_use]
+    pub fn word_count(&self, key: u16) -> usize {
+        self.words(key).map_or(0, Words::len)
+    }
+
     /// Inspect a physically populated word with either storage format.
     #[must_use]
     pub fn peek_word(&self, key: u16, index: usize) -> Option<u16> {

@@ -148,7 +148,9 @@ impl King {
 
     pub(crate) fn write_scsi_pseudo(&mut self, byte: u8) {
         let pio = &mut self.state.pio;
-        if pio.direction == SEND && pio.drq {
+        // The latch also takes a byte written between the arm and the first DRQ.
+        // Retail CD code sends the first command byte that way.
+        if pio.direction == SEND {
             pio.drq = false;
             pio.outgoing = Some(byte);
         }
@@ -171,27 +173,32 @@ impl King {
         if self.state.regs[1] & (RST | ACK) != 0 || self.state.regs[0x0b] & DMA_ENABLE != 0 {
             return;
         }
-        if !target.req || !self.scsi_phase_matches(target) {
-            self.state.pio.drq = false;
-            self.state.pio.outgoing = None;
+        if self.state.pio.direction == SEND {
+            // Any phase the initiator drives will do, commands included. DRQ
+            // means the latch is empty, so it outlives REQ and the last byte's
+            // phase; clearing R02 DMA drops it.
+            if !target.req || target.phase.code() & 1 != 0 || self.state.regs[1] & 1 == 0 {
+                return;
+            }
+            if let Some(byte) = self.state.pio.outgoing.take() {
+                self.state.regs[0] = u32::from(byte);
+                self.settle_scsi(bus);
+                self.state.pio.ack = true;
+                self.settle_scsi(bus);
+            }
+            self.state.pio.drq = true;
             return;
         }
-        match (self.state.pio.direction, target.phase) {
-            (RECEIVE, ScsiPhase::DataIn) if self.state.regs[2] & DMA_MODE != 0 => {
-                self.state.pio.latch = self.state.scsi_data;
-                self.state.pio.drq = true;
-            }
-            (SEND, ScsiPhase::DataOut) if self.state.regs[1] & 1 != 0 => {
-                if let Some(byte) = self.state.pio.outgoing.take() {
-                    self.state.regs[0] = u32::from(byte);
-                    self.settle_scsi(bus);
-                    self.state.pio.ack = true;
-                    self.settle_scsi(bus);
-                } else {
-                    self.state.pio.drq = true;
-                }
-            }
-            _ => {}
+        if !target.req || !self.scsi_phase_matches(target) {
+            self.state.pio.drq = false;
+            return;
+        }
+        if self.state.pio.direction == RECEIVE
+            && target.phase == ScsiPhase::DataIn
+            && self.state.regs[2] & DMA_MODE != 0
+        {
+            self.state.pio.latch = self.state.scsi_data;
+            self.state.pio.drq = true;
         }
     }
 }
