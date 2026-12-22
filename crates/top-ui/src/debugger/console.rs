@@ -108,6 +108,7 @@ fn line_text(line: &ConsoleLine) -> String {
     let unit = match line.at.domain {
         DomainId::Gb => "GB ticks",
         DomainId::Gba => "GBA edges",
+        DomainId::A7800 => "Atari 7800 ticks",
         _ => "MD ticks",
     };
     format!("[{} {unit}] {}", line.at.edge, line.text)

@@ -294,7 +294,8 @@ fn inspect_disc(
             DiscIdentification::Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
             DiscIdentification::Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
             DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-            DiscIdentification::Unidentified
+            DiscIdentification::Identified(DiscFamily::PcFx)
+            | DiscIdentification::Unidentified
             | DiscIdentification::AudioOnly
             | DiscIdentification::Empty => None,
         };

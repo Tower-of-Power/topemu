@@ -578,6 +578,8 @@ mod domain_tests {
             DomainId::Pce,
             DomainId::Gba,
             DomainId::Jag,
+            DomainId::Pcfx,
+            DomainId::A7800,
         ]
         .into_iter()
         .enumerate()
@@ -591,7 +593,7 @@ mod domain_tests {
             };
             assert_eq!(restored, time);
         }
-        for tag in 16..=255 {
+        for tag in 18..=255 {
             assert_eq!(domain_from_u8(tag), None);
         }
     }

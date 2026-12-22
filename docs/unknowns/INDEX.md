@@ -61,7 +61,7 @@ U-1724 through U-1735 were filed from the [KING specification](../../crates/top-
 
 U-1700 through U-1711 were filed from the [V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643).
 
-U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721..U-1723 stay free for board implementation questions.
+U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722..U-1723 stay free for board implementation questions.
 
 U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21.
 
@@ -955,7 +955,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1649](U-1649-pce-memory-base-tail.md) | pce | Memory Base 128 trailer and identification | Exactly when do Memory Base 128 and Save-Kun restore downstream input after read and write, and how do their identification bits and upper-end addresses differ? | medium |
 | [U-1650](U-1650-pce-board-cold-state.md) | pce | Board revisions and cold state | Which HuC6280-family part is fitted to every retail board revision, and which RAM, latches and clocks have guaranteed electrical cold-start values? | medium |
 | [U-1651](U-1651-pce-expansion-id-and-firmware.md) | pce | CD expansion signatures and firmware | Which CD and backup parts assert the presence strap, what is the real BRAM gate state at power-on, and which System Card and Arcade signature addresses and mirrors are driven by each revision? | medium |
-| [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Populous, Tennokoe Bank and the bit-reversed TurboGrafx-16 dumps? | medium |
+| [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Tennokoe Bank and any other Populous pressing? | medium |
 | [U-1653](U-1653-pce-turbotap-child-clear.md) | pce | CLR edges behind a TurboTap | Which levels does a TurboTap drive to unselected sockets, and which CLR rises does a mouse, turbo pad or Pad 6 behind it see? | medium |
 | [U-1654](U-1654-pce-avenue-turbo-switches.md) | pce | Avenue Pad switches | Which buttons do the Avenue Pad turbo switches gate, and how does their counter behave? | low |
 | [U-1660](U-1660-pce-cd-bus-timing.md) | pce | CD bus | Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo? | high — command selection and reset recovery. |
@@ -1001,6 +1001,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1718](U-1718-pcfx-bus-access-corner-cases.md) | pcfx | bus and backup | What do gated, odd, byte-wide and unmapped accesses return? | low |
 | [U-1719](U-1719-pcfx-reset-scope.md) | pcfx | reset | What does a reset clear? | low |
 | [U-1720](U-1720-pcfx-fx-scsi-expansion-boot.md) | pcfx | expansion boot | What is the FX-SCSI adapter ROM and how does the firmware use it? | low |
+| [U-1721](U-1721-pcfx-boot-record-selection.md) | pcfx | disc boot record | How does the console BIOS pick the boot track and which record values does it refuse? | medium |
 | [U-1724](U-1724-pcfx-register-readback.md) | pcfx | KING register readback | Which unassigned indices and byte or upper-halfword accesses drive data, and what survives a hardware reset? | medium — Firmware and probes can branch on readback before setting every control. |
 | [U-1725](U-1725-pcfx-irq-acknowledge.md) | pcfx | KING IRQ acknowledgement | Which low and high status strobes clear subcode and raster, and which flags are visible when DMA END and phase mismatch coincide? | medium — The shared IRQ can retrigger indefinitely or lose the next transfer event. |
 | [U-1726](U-1726-pcfx-kbus-timing.md) | pcfx | KING K-BUS timing | What is the exact request-to-grant, visibility and CPU WAIT timing for each KRAM client? | high — Read-after-write, mixed graphics and streaming transfers can encounter different memory contents within one raster. |
@@ -1385,6 +1386,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2803](U-2803-jag-retail-boot-handoff.md) | jaguar | Firmware handoff | How do stock K and M console ROMs differ in startup timing and register state at normal cartridge handoff? | medium — stable reset-to-game timing across retail board profiles. |
 | [U-2804](U-2804-jag-stubulator-startup-and-debugger.md) | jaguar | Development board firmware | Which visible reset-to-ready states and ordinary Alpine host responses differ across stock Stubulator revisions? | low — development profile compatibility. |
 | [U-2805](U-2805-jag-ipl1-iack-pending-sources.md) | jaguar | CPU interrupt routing | When does IPL1 release or reassert across a level-2 acknowledge if two sources remain pending? | medium — back-to-back CPU interrupts when two Tom sources overlap. |
+| [U-2806](U-2806-jag-gpu-bootstrap-completion.md) | jaguar | Coprocessor reset | Which board-visible effect signals GPU bootstrap completion? | high — stock startup and first OP/blitter eligibility. |
 | [U-2810](U-2810-jag-grant-release-and-interrupt-ties.md) | jaguar | Arbitration | Which Tom edge makes a competing request, CPU interrupt assertion, INT2 effect or release visible to arbitration? | high — deterministic grants when a transfer ends as priority changes. |
 | [U-2811](U-2811-jag-refresh-threshold-and-op-stop.md) | jaguar | DRAM refresh | How do the eight-cycle threshold, OP STOP and a REFRATE write interact when they occur close together? | high — refresh stalls during busy lines and the first access after refresh. |
 | [U-2812](U-2812-jag-dram-bank-row-retention.md) | jaguar | DRAM timing | When does Tom close a page across bank swaps, ROM or I/O traffic, initial row access and refresh? | medium — page-hit and page-miss latency across changes in bank, owner or target. |
@@ -1394,6 +1396,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2816](U-2816-jag-external-master-daisy-chain.md) | jaguar | External arbitration | What are the request, grant and release delays for a real external master contending with Tom or Jerry? | low — accurate handoff to future external board masters. |
 | [U-2817](U-2817-jag-op-preemption-and-jerry-grant-errata.md) | jaguar | Bus errata | Which named retail Tom/Jerry revisions exhibit the documented OP preemption or short-grant errata? | medium — revision-specific failures under mixed-priority traffic. |
 | [U-2818](U-2818-jag-timing-fit-across-boards.md) | jaguar | Timing comparison | How closely do the fitted 68000 and contention costs agree across PAL and additional NTSC boards? | medium — portable timing validation across retail revisions. |
+| [U-2819](U-2819-jag-asic-effect-cost.md) | jaguar | Bus timing | How long do internal Tom and Jerry register beats take after select? | medium — ASIC effect and CPU wait placement. |
 | U-2835 | jaguar | OP timing | Where are bus grants, the pass deadline and GPU release sampled? | high — trace DRAM strobes, GPU IRQ3 and OBF against both display-start edges. |
 | U-2836 | jaguar | OP malformed lists | How do invalid type/depth, null or cyclic links, and misaligned headers behave? | medium — observe the last fetched phrase, writes and IRQ on synthetic malformed lists. |
 | U-2837 | jaguar | OP scaling | Which FIRSTPIX and remainder phases apply at clipping, zero scale and scaled RGB24? | medium — compare striped source pixels, line-buffer results and header writeback. |

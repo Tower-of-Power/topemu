@@ -54,7 +54,12 @@ impl Machine {
     fn deadline(&self, cut: u64, limit: u64) -> Option<u64> {
         let mut next = Deadline::new(limit);
         next.include(self.board.next_host());
-        next.include(self.devices.input.port().and_then(super::input::port::PortState::next_host));
+        next.include(
+            self.devices
+                .input
+                .port()
+                .and_then(super::input::port::PortState::next_host),
+        );
         next.include(Some(self.board.next_master));
         next.include(Some(self.devices.sound.next_edge()));
         next.include(Some(self.devices.video.next_edge()));
