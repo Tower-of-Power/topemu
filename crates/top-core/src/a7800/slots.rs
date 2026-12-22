@@ -274,6 +274,7 @@ impl Machine {
     ) -> Result<u64, (u64, Stop)> {
         let hz = self.parameters.timebase.ticks_per_second();
         let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
+        let listening = output.as_ref().and_then(|sink| sink.a7800_listening_mask());
         let mut cursor = from;
         let guns = self.bus.ports.has_gun();
         // A debugger cut between reads has already processed the other work
@@ -286,11 +287,11 @@ impl Machine {
             .saturating_add((Clock::TIA_COLOUR - cursor % Clock::TIA_COLOUR) % Clock::TIA_COLOUR);
         while cursor < trace.target {
             if self.bus.control.fallback() {
-                self.integrate_audio(cursor);
+                self.integrate_audio(cursor, listening, &mut output);
                 return Err((cursor, Stop::Atari2600Mode));
             }
             if self.bus.control.tia_video() && present_video {
-                self.integrate_audio(cursor);
+                self.integrate_audio(cursor, listening, &mut output);
                 self.normal_boundary(cursor);
                 return Err((cursor, Stop::TiaVideo));
             }
@@ -303,14 +304,19 @@ impl Machine {
                 break;
             }
             if at == cpu && !self.slot_fits(at) {
-                self.integrate_audio(at);
+                self.integrate_audio(at, listening, &mut output);
                 self.normal_boundary(at);
                 return Err((at, Stop::TimeExhausted));
             }
 
             self.normal_boundary(at);
-            self.integrate_audio(at);
+            self.integrate_audio(at, listening, &mut output);
             if at == audio {
+                if listening.is_some()
+                    && let Some(sink) = output.as_deref_mut()
+                {
+                    sink.a7800_listening_sample(self.mixer.width(hz));
+                }
                 let (first, sample) = self.mixer.close(hz);
                 if let Some(sink) = output.as_deref_mut() {
                     sink.pcm(PcmBatch {
@@ -373,7 +379,7 @@ impl Machine {
             }
             cursor = at + 1;
         }
-        self.integrate_audio(trace.target);
+        self.integrate_audio(trace.target, listening, &mut output);
         if !self.bus.control.fallback() {
             self.normal_boundary(trace.target);
         }

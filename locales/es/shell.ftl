@@ -1056,6 +1056,28 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM de Arcade Card
 shell-pce-arcade-ports = Puertos de Arcade Card
 
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = Avanzar una línea
+shell-debugger-pce-step-source-help = Ejecutar hasta la siguiente línea de código fuente, entrando en las llamadas
+shell-debugger-pce-console = Consola de depuración de PC Engine
+shell-debugger-pce-break-hint = archivo:línea, etiqueta o banco:desplazamiento
+shell-debugger-pce-symbols = Símbolos
+shell-debugger-pce-symbol-search = Nombre, dirección o archivo
+shell-debugger-pce-symbol-empty = No hay símbolos coincidentes.
+shell-debugger-pce-symbol-listing = Ir al listado
+shell-debugger-pce-symbol-break = Poner punto de interrupción
+shell-debugger-pce-symbol-memory = Abrir en memoria
+shell-debugger-pce-copy = Copiar todo
+shell-debugger-pce-clear = Borrar
+shell-debugger-pce-dropped = { $count } líneas descartadas
+shell-debugger-pce-waiting = Esperando la salida de depuración de PC Engine.
+shell-debugger-pce-print-address = Dirección de escritura
+shell-debugger-pce-print-enable = Activar regla de salida
+shell-debugger-pce-print-disable = Desactivar
+shell-debugger-pce-print-active = Mostrando escrituras en { $address }
+shell-debugger-pce-print-invalid = Introduce una dirección de CPU hexadecimal o banco:desplazamiento.
+shell-debugger-pce-console-line = [{ $edge } ciclos de PCE] { $text }
 ## PC Engine bus and IRQ timing.
 
 shell-pce-timing = Bus / IRQ
@@ -1380,3 +1402,11 @@ debug-a7800-guest-again = Volver a informar
 debug-a7800-guest-ram = Apaga y enciende la consola con este panel abierto para seguir la inicialización de la RAM.
 debug-a7800-guest-empty = Aún no hay observaciones.
 debug-a7800-guest-copy = Copiar prompt
+debug-a7800-audio = Audio de 7800
+debug-a7800-channel = Canal
+debug-a7800-timer = Temporizador
+debug-a7800-dac = DAC
+debug-a7800-pitch = Afinación
+debug-a7800-mute = Silenciar
+debug-a7800-solo = Solo
+debug-a7800-pitch-hint = Las notas de POKEY se calculan con el reloj rápido Φ2 nominal. Los ciclos lentos del bus pueden bajar la afinación.

@@ -198,6 +198,18 @@ impl Probe for A7800Session {
         A7800Session::clear_a7800_guest_faults(self)
     }
 
+    fn a7800_audio(&self) -> Result<top_host_api::A7800AudioView, DebugError> {
+        self.audio_view()
+    }
+
+    fn set_a7800_audio_panel(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.set_audio_panel(enabled)
+    }
+
+    fn set_a7800_audio_mix(&mut self, mix: top_host_api::A7800AudioMix) -> Result<(), DebugError> {
+        self.set_audio_mix(mix)
+    }
+
     fn a7800(&self) -> Option<&dyn A7800Probe> {
         self.admit_debug().ok()?;
         Some(self)

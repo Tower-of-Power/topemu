@@ -32,6 +32,7 @@ pub(crate) struct Parsed {
     pub rows: Vec<Row>,
     /// Symbols whose value is not a 16-bit address.
     pub skipped: usize,
+    pub pce_vectors: Option<u32>,
 }
 
 /// `key=value` pairs of one record. A quoted value may contain commas.
@@ -175,6 +176,7 @@ struct Info {
     scopes: BTreeMap<u32, Scope>,
     labels: BTreeMap<u32, Label>,
     lines: Vec<Line>,
+    pce_vectors: Option<u32>,
 }
 
 fn read(text_in: &str) -> Result<Info, String> {
@@ -219,6 +221,9 @@ impl Info {
                 let (Some(id), Some(start)) = (id, get_number(pairs, "start")) else {
                     return Err("invalid segment record");
                 };
+                if start == 0xfff6 && get(pairs, "name").and_then(text) == Some("VECTORS") {
+                    self.pce_vectors = get_number(pairs, "ooffs");
+                }
                 self.segments.insert(
                     id,
                     Segment {
@@ -420,5 +425,6 @@ pub(crate) fn parse(input: &str) -> Result<Parsed, String> {
         symbols,
         rows: info.rows()?,
         skipped,
+        pce_vectors: info.pce_vectors,
     })
 }

@@ -1056,6 +1056,28 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM da Arcade Card
 shell-pce-arcade-ports = Portas da Arcade Card
 
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = Avançar uma linha
+shell-debugger-pce-step-source-help = Executar até a próxima linha do código-fonte, entrando nas chamadas
+shell-debugger-pce-console = Console de depuração do PC Engine
+shell-debugger-pce-break-hint = arquivo:linha, rótulo ou banco:deslocamento
+shell-debugger-pce-symbols = Símbolos
+shell-debugger-pce-symbol-search = Nome, endereço ou arquivo
+shell-debugger-pce-symbol-empty = Nenhum símbolo correspondente.
+shell-debugger-pce-symbol-listing = Ir para a listagem
+shell-debugger-pce-symbol-break = Definir ponto de interrupção
+shell-debugger-pce-symbol-memory = Abrir na memória
+shell-debugger-pce-copy = Copiar tudo
+shell-debugger-pce-clear = Limpar
+shell-debugger-pce-dropped = { $count } linhas descartadas
+shell-debugger-pce-waiting = Aguardando a saída de depuração do PC Engine.
+shell-debugger-pce-print-address = Endereço de escrita
+shell-debugger-pce-print-enable = Ativar regra de saída
+shell-debugger-pce-print-disable = Desativar
+shell-debugger-pce-print-active = Exibindo escritas em { $address }
+shell-debugger-pce-print-invalid = Digite um endereço hexadecimal da CPU ou banco:deslocamento.
+shell-debugger-pce-console-line = [{ $edge } ciclos do PCE] { $text }
 ## PC Engine bus and IRQ timing.
 
 shell-pce-timing = Barramento / IRQ
@@ -1380,3 +1402,11 @@ debug-a7800-guest-again = Relatar novamente
 debug-a7800-guest-ram = Desligue e ligue o console com este painel aberto para acompanhar a inicialização da RAM.
 debug-a7800-guest-empty = Nenhuma observação até agora.
 debug-a7800-guest-copy = Copiar prompt
+debug-a7800-audio = Áudio do 7800
+debug-a7800-channel = Canal
+debug-a7800-timer = Temporizador
+debug-a7800-dac = DAC
+debug-a7800-pitch = Altura
+debug-a7800-mute = Silenciar
+debug-a7800-solo = Solo
+debug-a7800-pitch-hint = As notas do POKEY usam o clock rápido Φ2 nominal. Ciclos lentos do barramento podem baixar a altura das notas.

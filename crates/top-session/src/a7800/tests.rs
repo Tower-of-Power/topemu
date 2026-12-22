@@ -798,3 +798,58 @@ fn dma_budget_capture_replays_at_a_pending_opcode_and_releases_when_disabled() {
     assert!(A7800DmaCapture::from_probe(stopped.a7800().unwrap()).is_none());
     assert!(!stopped.debug_active());
 }
+
+#[test]
+fn atari7800_listening_mix_preserves_native_pcm_and_state() {
+    use top_host_api::{A7800AudioMix, WorkspaceCommand};
+
+    #[derive(Default)]
+    struct Playback(Vec<[i16; 2]>);
+    impl top_host_api::AudioSink for Playback {
+        fn push(&mut self, batch: PcmBatch<'_>) {
+            self.0.extend_from_slice(batch.frames);
+        }
+    }
+
+    fn listen(session: &mut A7800Session) -> Vec<[i16; 2]> {
+        let mut audio = Playback::default();
+        let outcome = session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut Sink,
+            },
+        );
+        assert_eq!(outcome, RunOutcome::FrameDone);
+        audio.0
+    }
+
+    let mut plain = fixture(|_| {});
+    let mut monitored = fixture(|_| {});
+    WorkspaceCommand::A7800AudioPanel(true)
+        .apply(&mut monitored)
+        .unwrap();
+    WorkspaceCommand::A7800AudioMix(A7800AudioMix { muted: 3, solo: 1 })
+        .apply(&mut monitored)
+        .unwrap();
+
+    let canonical = listen(&mut plain);
+    let muted = listen(&mut monitored);
+    assert_eq!(canonical.len(), muted.len());
+    assert!(canonical.iter().any(|&sample| sample != [0; 2]));
+    assert!(muted.iter().all(|&sample| sample == [0; 2]));
+    assert_eq!(monitored.native_pcm().unwrap().frames, canonical);
+    assert_eq!(monitored.digests(), plain.digests());
+    assert_eq!(monitored.state_hash(), plain.state_hash());
+
+    WorkspaceCommand::A7800AudioPanel(false)
+        .apply(&mut monitored)
+        .unwrap();
+    assert_eq!(listen(&mut monitored), listen(&mut plain));
+}

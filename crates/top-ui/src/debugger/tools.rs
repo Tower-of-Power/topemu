@@ -3,6 +3,7 @@
 mod a2600;
 mod a5200;
 mod a7800;
+mod a7800_audio;
 mod a7800_graphics;
 mod a7800_memory;
 mod a7800_guest;
@@ -124,6 +125,7 @@ pub(super) enum Panel {
     A7800Graphics,
     A7800Memory,
     A7800Guest,
+    A7800Audio,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -272,6 +274,7 @@ pub(super) enum Data {
     A7800Graphics(Option<Box<top_host_api::A7800GraphicsView>>),
     A7800Memory(Box<a7800_memory::Snapshot>),
     A7800Guest(Box<GuestFaultsView>),
+    A7800Audio(Box<top_host_api::A7800AudioView>),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -420,6 +423,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::A7800Graphics);
         panels.push(Panel::A7800Memory);
         panels.push(Panel::A7800Guest);
+        panels.push(Panel::A7800Audio);
     }
     panels
 }
@@ -439,6 +443,10 @@ impl Request {
 
     pub(super) fn a7800_guest(&self) -> bool {
         self.panel == Panel::A7800Guest
+    }
+
+    pub(super) fn a7800_audio(&self) -> bool {
+        self.panel == Panel::A7800Audio
     }
 
     pub(super) fn a5200_video(&self) -> bool {
@@ -749,6 +757,7 @@ impl Request {
             ),
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
             Panel::A7800Guest => Data::A7800Guest(Box::new(probe.a7800_guest_faults().ok()?)),
+            Panel::A7800Audio => Data::A7800Audio(Box::new(probe.a7800_audio().ok()?)),
         })
     }
 }
@@ -991,6 +1000,7 @@ impl Tools {
                 (Panel::A7800Symbols, "debug-a7800-symbols"),
                 (Panel::A7800Memory, "debug-a7800-memory"),
                 (Panel::A7800DmaBudget, "debug-a7800-dma-budget"),
+                (Panel::A7800Audio, "debug-a7800-audio"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
@@ -1307,6 +1317,7 @@ impl Tools {
             (Panel::PceTiming, Data::PceTiming(view)) => pce_timing::show(ui, view),
             (Panel::PceFaults, Data::PceFaults(view)) => pce_faults::show(ui, view.as_deref()),
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
+            (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
                 let Some(view) = view else {
