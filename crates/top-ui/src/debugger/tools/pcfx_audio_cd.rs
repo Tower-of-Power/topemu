@@ -123,7 +123,7 @@ pub(super) fn cd(ui: &mut Ui, view: &PcfxCdView) {
             cdb(ui, "", bytes, view.command_name);
         }
         ui.collapsing(t!("shell-pce-toc"), |ui| {
-            toc(ui, view.lead_out, &view.tracks)
+            toc(ui, view.lead_out, &view.tracks);
         });
         ui.collapsing(t!("shell-pcfx-king-registers"), |ui| {
             Grid::new("king-scsi-registers").show(ui, |ui| {

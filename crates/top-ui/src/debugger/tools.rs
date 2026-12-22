@@ -885,56 +885,18 @@ impl Tools {
             for (panel, id) in [
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
+                (Panel::PcfxAudio, "shell-pcfx-audio"),
+                (Panel::PcfxCd, "shell-pcfx-cd"),
+                (Panel::PcfxVideo, "debug-fx-video"),
+                (Panel::PcfxEvents, "debug-fx-events"),
+                (Panel::PceAudio, "shell-pce-audio"),
+                (Panel::PceFaults, "shell-pce-faults"),
+                (Panel::PceTiming, "shell-pce-timing"),
+                (Panel::PceCd, "shell-pce-cd"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
                 }
-            }
-            for (panel, label) in [
-                (Panel::PcfxAudio, top_i18n::t!("shell-pcfx-audio")),
-                (Panel::PcfxCd, top_i18n::t!("shell-pcfx-cd")),
-            ] {
-                if self.panels.contains(&panel) {
-                    ui.selectable_value(&mut self.panel, panel, label);
-                }
-            }
-            if self.panels.contains(&Panel::PcfxVideo) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PcfxVideo,
-                    top_i18n::t!("debug-fx-video"),
-                );
-            }
-            if self.panels.contains(&Panel::PcfxEvents) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PcfxEvents,
-                    top_i18n::t!("debug-fx-events"),
-                );
-            }
-            if self.panels.contains(&Panel::PceAudio) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PceAudio,
-                    top_i18n::t!("shell-pce-audio"),
-                );
-            }
-            if self.panels.contains(&Panel::PceFaults) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PceFaults,
-                    top_i18n::t!("shell-pce-faults"),
-                );
-            }
-            if self.panels.contains(&Panel::PceTiming) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PceTiming,
-                    top_i18n::t!("shell-pce-timing"),
-                );
-            }
-            if self.panels.contains(&Panel::PceCd) {
-                ui.selectable_value(&mut self.panel, Panel::PceCd, top_i18n::t!("shell-pce-cd"));
             }
         });
         if self.panel != before {

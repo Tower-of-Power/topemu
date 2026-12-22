@@ -150,7 +150,7 @@ pub(super) fn cd(ui: &mut Ui, view: &PceCdView) -> Option<WorkspaceCommand> {
     ScrollArea::vertical().show(ui, |ui| {
         drive(ui, view);
         ui.collapsing(t!("shell-pce-toc"), |ui| {
-            toc(ui, view.lead_out, &view.tracks)
+            toc(ui, view.lead_out, &view.tracks);
         });
         ui.collapsing(t!("shell-pce-commands"), |ui| {
             ui.weak(t!("shell-pce-tick"));
