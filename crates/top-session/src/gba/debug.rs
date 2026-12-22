@@ -428,7 +428,10 @@ impl GbaDebugMux {
             if step.fields >= STEP_LIMIT {
                 let mut hit = host_stop(
                     step.id,
-                    GbaEvent::Retired { at: stop.cut },
+                    GbaEvent::Retired {
+                        at: stop.cut,
+                        clock: 0,
+                    },
                     StopDetail::StepLimit {
                         unit: step.unit,
                         fields: step.fields,
@@ -579,6 +582,9 @@ impl GbaSession {
             .system
             .run_gba_field_with_freezes(field, target, state, &mut sink, mux, &freezes)?;
         mux.capture.retain(stop.cut.into());
+        if core::mem::take(&mut mux.capture.freeze_applied) {
+            self.gate.record_outside_write();
+        }
         mux.report(&stop, self.system.gba_field_target(field) == stop.cut);
         Ok(mux.last_stop.insert(stop))
     }
@@ -617,9 +623,24 @@ impl GbaSession {
     /// # Errors
     /// Refuses restricted or movie-controlled sessions or an invalid machine cut.
     pub fn advance_debugger(&mut self) -> Result<Option<StopReason>, DebugError> {
+        let slice = 4096 * GbaTimebase::MASTER_CYCLE;
+        self.advance_debugger_to(GbaCut::new(self.cut().edge().saturating_add(slice)))
+    }
+
+    /// Drive one remote-debugger slice without crossing the caller's horizon.
+    ///
+    /// # Errors
+    /// Refuses restricted or movie-controlled sessions or a past horizon.
+    pub fn advance_debugger_to(
+        &mut self,
+        horizon: GbaCut,
+    ) -> Result<Option<StopReason>, DebugError> {
+        if horizon < self.cut() {
+            return Err(DebugError::InvalidTarget);
+        }
         self.debugger().map_err(|_| DebugError::Refused)?;
         let slice = 4096 * GbaTimebase::MASTER_CYCLE;
-        let limit = GbaCut::new(self.cut().edge().saturating_add(slice));
+        let limit = horizon.min(GbaCut::new(self.cut().edge().saturating_add(slice)));
         let stopped = !self
             .run_debug(limit)
             .map_err(|_| DebugError::Unavailable)?

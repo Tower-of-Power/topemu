@@ -168,6 +168,7 @@ pub(super) enum Data {
         Option<Box<top_host_api::ProfilerView>>,
         ProfileSymbols,
         Option<Vec<top_host_api::A5200InterruptProfile>>,
+        Vec<(u32, top_host_api::GbaWaitCost)>,
     ),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
@@ -517,7 +518,12 @@ impl Request {
                         }
                     }
                 }
-                Data::GenericProfile(view, symbols, probe.a5200_interrupt_profile().ok())
+                Data::GenericProfile(
+                    view,
+                    symbols,
+                    probe.a5200_interrupt_profile().ok(),
+                    probe.gba_wait_costs(),
+                )
             }
             Panel::Profile if probe.ngp_profiler_enabled().is_some() => {
                 Data::NgpProfile(probe.ngp_profiler_view().ok().map(Box::new))
@@ -1024,10 +1030,10 @@ impl Tools {
                 }
                 cmd
             }
-            (Panel::Profile, Data::GenericProfile(view, symbols, handlers)) => {
+            (Panel::Profile, Data::GenericProfile(view, symbols, handlers, waits)) => {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
                 if let Some(view) = view {
-                    profile::show_generic(ui, probe, cpu, view, symbols, &mut self.hot_pcs);
+                    profile::show_generic(ui, probe, cpu, view, symbols, &mut self.hot_pcs, waits);
                     if let (Some(cpu), Some(handlers)) = (view.cpu(cpu.source), handlers.as_deref())
                     {
                         a5200::memory::profile(ui, cpu, handlers);

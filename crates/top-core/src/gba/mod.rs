@@ -111,7 +111,7 @@ impl Composition for Gba {
                         at,
                         committed: true,
                     } => exec.probe_committed(&event, Some(at.edge())),
-                    GbaEvent::Retired { at } => exec.probe_committed(
+                    GbaEvent::Retired { at, .. } => exec.probe_committed(
                         &ProbeEvent::InsnEnd {
                             master: 0,
                             at: at.edge(),

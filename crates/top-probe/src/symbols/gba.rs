@@ -202,7 +202,7 @@ fn text_symbol(line: &str, in_map: bool) -> Option<(u32, &str)> {
     (matches!(address >> 24, 2 | 3 | 8..=13)
         && !name.starts_with(['.', '*', '$'])
         && !name.contains(['(', ')', '/', '='])
-        && hex(name).is_none())
+        && !name.as_bytes().first().is_some_and(u8::is_ascii_digit))
     .then_some((address, name))
 }
 

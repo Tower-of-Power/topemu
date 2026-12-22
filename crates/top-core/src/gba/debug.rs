@@ -72,6 +72,7 @@ pub enum GbaWriter {
     Prefetch,
     Debugger,
     Cheat,
+    Freeze,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,16 +123,20 @@ pub enum GbaEvent {
     },
     Flow {
         at: GbaCut,
+        clock: u64,
         event: ArmDebugEvent,
         committed: bool,
     },
     Retired {
         at: GbaCut,
+        clock: u64,
     },
     Grant(GbaGrant),
-    /// The ARM consumed a fully buffered Game Pak fetch.
-    PrefetchHit {
+    /// ARM fetch served by the Game Pak prefetch queue or its in-flight fill.
+    PrefetchDemand {
         at: GbaCut,
+        cycles: u64,
+        buffered: bool,
     },
     /// Physical beat about to sample or write its endpoint.
     BeforeBeat(GbaBeat),
@@ -151,8 +156,8 @@ impl GbaEvent {
         match self {
             Self::Arm { at, .. }
             | Self::Flow { at, .. }
-            | Self::PrefetchHit { at }
-            | Self::Retired { at }
+            | Self::PrefetchDemand { at, .. }
+            | Self::Retired { at, .. }
             | Self::IrqRequest { at, .. } => at,
             Self::BeforeBeat(beat) | Self::VideoRetry(beat) | Self::Beat(beat) => beat.at,
             Self::Grant(receipt) => receipt.grant,
@@ -182,7 +187,7 @@ impl GbaEvent {
             Self::Retired { .. } => (GbaWriter::Arm, 4),
             Self::IrqRequest { .. } => (GbaWriter::Prefetch, 5),
             Self::Grant(receipt) => (receipt.writer, 6),
-            Self::PrefetchHit { .. } => (GbaWriter::Arm, 2),
+            Self::PrefetchDemand { .. } => (GbaWriter::Arm, 2),
         }
     }
 

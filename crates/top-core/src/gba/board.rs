@@ -1342,7 +1342,7 @@ impl Machine {
                         at: GbaCut::new(edge),
                         grant: GbaCut::new(edge),
                         seat: SeatId(0),
-                        writer: GbaWriter::Debugger,
+                        writer: GbaWriter::Freeze,
                         sequence: 0,
                         address,
                         ram: Some(freeze.region),
@@ -1980,11 +1980,12 @@ impl Machine {
                 GbaEvent::BeforeBeat(self.beat(tx, at, driven & mask(tx.beat_size())))
             });
         }
-        let hit = tx.prefetch && tx.buffered;
         let data = self.effect(at, &mut tx);
-        if hit {
-            emit(trace, || GbaEvent::PrefetchHit {
+        if tx.prefetch {
+            emit(trace, || GbaEvent::PrefetchDemand {
                 at: GbaCut::new(self.firmware.power.edge(at)),
+                cycles: at.saturating_sub(tx.beat_grant),
+                buffered: tx.buffered,
             });
         }
         if physical {
@@ -2738,6 +2739,7 @@ impl Bus for ArmPort<'_, '_, '_> {
 
     fn arm_debug(&mut self, at: u64, event: top_bus::arm::ArmDebugEvent) {
         emit(self.trace, || GbaEvent::Flow {
+            clock: at,
             at: GbaCut::new(self.power.edge(at.min(self.at))),
             event,
             committed: self.committed_here
@@ -2829,6 +2831,7 @@ impl Bus for ArmPort<'_, '_, '_> {
         // Internal work completes architecturally when charged, whose commit
         // is the current scheduler edge even if the next CPU edge is later.
         emit(self.trace, || GbaEvent::Retired {
+            clock: at,
             at: GbaCut::new(self.power.edge(at.min(self.at))),
         });
     }

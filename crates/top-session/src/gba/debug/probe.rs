@@ -13,7 +13,7 @@ use top_host_api::{
     SourceId, StepUnit, Time,
 };
 
-use super::capture::{ARM_MASK, EWRAM, IWRAM, Profile, RAM, dma_source};
+use super::capture::{EWRAM, IWRAM, Profile, RAM, dma_source};
 use crate::debug::{memory_search::Search, trace::TraceBuffer, writers::PhysicalWriters};
 use top_host_api::{
     FreezeEntry, GbaWaitCost, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
@@ -663,7 +663,6 @@ impl Probe for GbaSession {
             address,
             bytes,
         });
-        self.gate.record_outside_write();
         Ok(id)
     }
 
@@ -766,7 +765,7 @@ impl Probe for GbaSession {
         at: Time,
     ) -> Result<(), DebugError> {
         self.permit_debug()?;
-        if space != GBA_ARM_BUS || at != self.cut().into() {
+        if at != self.cut().into() {
             return Err(DebugError::InvalidTarget);
         }
         let size = match lanes {
@@ -775,10 +774,32 @@ impl Probe for GbaSession {
             15 if addr.trailing_zeros() >= 2 => Size::Long,
             _ => return Err(DebugError::InvalidTarget),
         };
+        let addr = match space {
+            GBA_ARM_BUS => address(addr)?,
+            EWRAM | IWRAM => {
+                let (base, region) = if space == EWRAM {
+                    (0x0200_0000, GbaRegion::Ewram)
+                } else {
+                    (0x0300_0000, GbaRegion::Iwram)
+                };
+                if addr
+                    .checked_add(size as u64)
+                    .is_none_or(|end| end > self.memory_len(space).unwrap_or_default())
+                {
+                    return Err(DebugError::InvalidTarget);
+                }
+                let bus = base + address(addr)?;
+                if self.system.gba_debug_ram_region(bus) != Some(region) {
+                    return Err(DebugError::Unavailable);
+                }
+                bus
+            }
+            _ => return Err(DebugError::InvalidTarget),
+        };
         self.debug_write(
             self.cut(),
             GbaDebugWrite {
-                address: address(addr)?,
+                address: addr,
                 size,
                 value: address(value)?,
             },
@@ -846,7 +867,7 @@ impl Probe for GbaSession {
 
     fn trace_cpus(&self) -> TraceCpuMask {
         if self.debugger_permitted() {
-            ARM_MASK
+            top_host_api::GBA_ARM_MASK
         } else {
             TraceCpuMask::NONE
         }
@@ -862,7 +883,7 @@ impl Probe for GbaSession {
     }
 
     fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
-        if config.is_some_and(|config| !config.is_valid_for(ARM_MASK)) {
+        if config.is_some_and(|config| !config.is_valid_for(top_host_api::GBA_ARM_MASK)) {
             return Err(DebugError::InvalidTarget);
         }
         let capture = &mut self.debugger().map_err(|_| DebugError::Refused)?.capture;
@@ -1020,7 +1041,7 @@ impl Probe for GbaSession {
 
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
         if config.is_some_and(|config| {
-            config != CdlConfig::default() && !config.cpus.is_valid_for(ARM_MASK)
+            config != CdlConfig::default() && !config.cpus.is_valid_for(top_host_api::GBA_ARM_MASK)
         }) {
             return Err(DebugError::InvalidTarget);
         }

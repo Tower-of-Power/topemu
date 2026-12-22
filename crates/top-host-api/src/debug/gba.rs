@@ -37,6 +37,12 @@ pub struct GbaSwiLog {
     pub dropped: u64,
 }
 
+/// The GBA's instruction trace and coverage selection.
+pub const GBA_ARM_MASK: super::TraceCpuMask = super::TraceCpuMask::from_bits(1 << 4);
+/// GBA-only coverage tags, interpreted in the ARM bus space.
+pub const GBA_CDL_ARM: super::CdlFlags = super::CdlFlags::from_bits(1 << 4);
+pub const GBA_CDL_THUMB: super::CdlFlags = super::CdlFlags::from_bits(1 << 5);
+
 /// Extra ARM bus cycles and buffered demand fetches, charged to one function.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GbaWaitCost {

@@ -554,7 +554,13 @@ fn decode_trace_instruction(
 
 fn show_cdl_page(ui: &mut Ui, probe: &dyn Probe, supported: TraceCpuMask, page: &CdlPage) {
     let (id, start, flags, symbols) = page;
-    let markers = cdl_cpu_markers(supported);
+    let markers = cdl_cpu_markers(
+        supported,
+        probe
+            .cpus()
+            .iter()
+            .any(|cpu| cpu.source == top_host_api::GBA_ARM),
+    );
     let cpus = if markers.is_empty() {
         String::new()
     } else {
@@ -597,7 +603,13 @@ fn preview(data: &[u8]) -> String {
     }
 }
 
-fn cdl_cpu_markers(supported: TraceCpuMask) -> Vec<(CdlFlags, char, &'static str)> {
+fn cdl_cpu_markers(supported: TraceCpuMask, gba: bool) -> Vec<(CdlFlags, char, &'static str)> {
+    if gba {
+        return vec![
+            (top_host_api::GBA_CDL_ARM, 'A', "A ARM"),
+            (top_host_api::GBA_CDL_THUMB, 'T', "T Thumb"),
+        ];
+    }
     let mut markers = Vec::new();
     if supported.contains(TraceCpuMask::M68K) {
         markers.push((CdlFlags::M68K, '6', "6 68000"));

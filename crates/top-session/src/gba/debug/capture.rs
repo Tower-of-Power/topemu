@@ -8,7 +8,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use top_core::gba::{ArmDebugEvent, GbaBeat, GbaEvent, GbaRegion, GbaTimebase, GbaWait, GbaWriter};
 use top_host_api::{
     AddressSpace, AppliedWrite, GBA_ARM, GbaWaitCost, MAX_PROFILE_FUNCTIONS, MAX_TRACE_BYTES,
-    SourceId, Time, TraceCpuMask, TraceEntry, TraceRegisters, WriterOrigin,
+    SourceId, Time, TraceEntry, TraceRegisters, WriterOrigin,
 };
 
 use crate::debug::{
@@ -18,7 +18,6 @@ use crate::debug::{
 
 use super::{Flow, T};
 
-pub(super) const ARM_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
 pub(super) const EWRAM: AddressSpace = AddressSpace(0x4742_4101);
 pub(super) const IWRAM: AddressSpace = AddressSpace(0x4742_4102);
 pub(super) const RAM: [(AddressSpace, usize); 2] = [(EWRAM, 0x40000), (IWRAM, 0x8000)];
@@ -31,6 +30,7 @@ pub(super) struct Capture {
     pub profile: Option<Profile>,
     pub writers: Option<PhysicalWriters>,
     pub search: Option<Search>,
+    pub freeze_applied: bool,
     pub console_address: Option<u32>,
     pub console: Option<ByteConsole>,
     pc: Option<u32>,
@@ -64,7 +64,10 @@ impl Capture {
     }
 
     pub fn observe(&mut self, event: GbaEvent, flow: &Flow) {
-        if let GbaEvent::Flow { at, event, .. } = event {
+        if let GbaEvent::Flow {
+            at, clock, event, ..
+        } = event
+        {
             match event {
                 ArmDebugEvent::Instruction { context, opcode } => {
                     self.pc = Some(context.pc);
@@ -92,7 +95,7 @@ impl Capture {
                         });
                     }
                     if let Some(profile) = &mut self.profile {
-                        profile.start(context.pc, at.edge(), flow);
+                        profile.start(context.pc, clock, flow);
                     }
                 }
                 ArmDebugEvent::Call { target, .. }
@@ -101,19 +104,21 @@ impl Capture {
                         profile.cpu.entered(target);
                     }
                 }
-                ArmDebugEvent::Retired(_) => {
-                    if let Some(profile) = &mut self.profile {
-                        profile.retire(at.edge());
-                    }
-                    self.pc = None;
-                }
+                ArmDebugEvent::Retired(_) => {}
             }
         }
-        if matches!(event, GbaEvent::PrefetchHit { .. })
+        if let GbaEvent::Retired { clock, .. } = event {
+            if let Some(profile) = &mut self.profile {
+                profile.retire(clock);
+            }
+            self.pc = None;
+        }
+        if let GbaEvent::PrefetchDemand {
+            cycles, buffered, ..
+        } = event
             && let Some(profile) = &mut self.profile
-            && profile.start.is_some()
         {
-            profile.pending.prefetch_hits = profile.pending.prefetch_hits.saturating_add(1);
+            profile.prefetch(cycles, buffered);
         }
         if let (Some(console), Some(address)) = (&mut self.console, self.console_address)
             && let GbaEvent::Arm {
@@ -134,6 +139,7 @@ impl Capture {
             console.byte(at.into(), data.to_le_bytes()[0]);
         }
         if let GbaEvent::Beat(beat) = event {
+            self.freeze_applied |= beat.writer == GbaWriter::Freeze;
             if let Some(profile) = &mut self.profile {
                 profile.beat(beat);
             }
@@ -155,7 +161,7 @@ impl Capture {
                             beat: u64::from(beat.sequence),
                         },
                     ),
-                    GbaWriter::Debugger | GbaWriter::Cheat => {
+                    GbaWriter::Debugger | GbaWriter::Cheat | GbaWriter::Freeze => {
                         (GBA_ARM, WriterOrigin::DebugMutation)
                     }
                     GbaWriter::Prefetch => return,
@@ -212,6 +218,18 @@ impl Profile {
         self.pending = GbaWaitCost::default();
     }
 
+    fn prefetch(&mut self, cycles: u64, buffered: bool) {
+        if self.start.is_some() {
+            if buffered {
+                self.pending.prefetch_hits = self.pending.prefetch_hits.saturating_add(1);
+            }
+            self.pending.rom_cycles = self
+                .pending
+                .rom_cycles
+                .saturating_add(cycles.saturating_sub(1));
+        }
+    }
+
     fn beat(&mut self, beat: GbaBeat) {
         if self.start.is_none() || beat.writer != GbaWriter::Arm {
             return;
@@ -233,7 +251,7 @@ impl Profile {
         let instruction = self
             .start
             .take()
-            .map(|(pc, start)| (pc, at.saturating_sub(start) / GbaTimebase::MASTER_CYCLE));
+            .map(|(pc, start)| (pc, at.saturating_sub(start)));
         self.cpu.retire(instruction, self.frames.iter().copied());
         if instruction.is_some()
             && let Some(entry) = self.frames.last().copied().or(self.root)
@@ -280,18 +298,20 @@ mod tests {
             data: 0,
         };
         profile.beat(beat);
-        profile.pending.prefetch_hits += 1;
+        profile.prefetch(1, true);
+        profile.prefetch(3, false);
         profile.beat(GbaBeat {
             writer: GbaWriter::Prefetch,
             wait: GbaWait::Prefetch,
             ..beat
         });
-        profile.retire(tick * 5);
+        profile.retire(5);
         assert_eq!(profile.cpu.view().total.ticks, 5);
         assert_eq!(
             profile.waits[&0x0800_0100],
             GbaWaitCost {
                 ewram_cycles: 2,
+                rom_cycles: 2,
                 prefetch_hits: 1,
                 ..GbaWaitCost::default()
             }
