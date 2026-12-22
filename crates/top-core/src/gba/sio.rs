@@ -258,9 +258,18 @@ pub(super) struct SerialBaseline {
     rcnt: u16,
     #[id(3)]
     end: Option<u64>,
+    #[id(4)]
+    pins_low: u8,
 }
 
 impl SerialBaseline {
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            pins_low: self.pins_low,
+            ..Self::default()
+        };
+    }
+
     pub(super) fn advance(&mut self, at: MasterCycle) -> u16 {
         if self.end != Some(at.0) {
             return 0;
@@ -270,9 +279,25 @@ impl SerialBaseline {
         if self.siocnt & 0x4000 != 0 { 1 << 7 } else { 0 }
     }
 
+    /// Deliver external levels without advancing the internal shift clock.
+    pub(super) fn receive(&mut self, pins: super::SioPins) -> u16 {
+        let low = pins.bits() ^ 0x0f;
+        let falling_si = low & !self.pins_low & 4 != 0;
+        self.pins_low = low;
+        if falling_si && self.rcnt & 0xc140 == 0x8100 {
+            super::power::SIO
+        } else {
+            0
+        }
+    }
+
     pub(super) fn read(&self, offset: u16) -> Option<u8> {
         let word = match offset & !1 {
             0x128 => self.siocnt,
+            0x134 if self.rcnt & 0xc000 == 0x8000 => {
+                let inputs = !(self.rcnt >> 4) & 0xf;
+                (self.rcnt & !inputs) | (u16::from(self.pins_low ^ 0xf) & inputs)
+            }
             0x134 => self.rcnt,
             0x136 | 0x142 | 0x15a => 0,
             _ => return None,
@@ -320,7 +345,8 @@ impl SerialBaseline {
     }
 
     pub(super) fn valid(&self, tick: u64) -> bool {
-        self.end.is_some() == (self.siocnt & 0x80 != 0)
+        self.pins_low <= 0xf
+            && self.end.is_some() == (self.siocnt & 0x80 != 0)
             && self
                 .end
                 .is_none_or(|end| (tick..=tick + 2048).contains(&end))

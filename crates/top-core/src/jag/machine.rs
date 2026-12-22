@@ -26,8 +26,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-5/tie-1";
-pub const EPOCH: u32 = 5;
+pub(super) const POLICY: &[u8] = b"jag/epoch-6/tie-1";
+pub const EPOCH: u32 = 6;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -134,7 +134,6 @@ impl JagMachine {
         d.include(self.bus.effect_deadline());
         d.include(self.bus.refresh_deadline());
         d.include(board.tom.deadline());
-        d.include(board.op.deadline());
         d.include(board.blitter.deadline());
         d.include(Some(
             board.jerry.deadline(self.params.grid.audio_48k_period()),
@@ -173,8 +172,10 @@ impl JagMachine {
         let mut signals = Signals::default();
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
+            board
+                .op
+                .sample_video(at, &board.tom.raster, board.state.unlocked, &mut self.bus);
         }
-        board.op.sample(at, &mut signals);
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
         }
@@ -188,7 +189,12 @@ impl JagMachine {
         self.bus.effect(at, board, run);
         board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
-        board.op.effects(at, &mut signals);
+        if board.state.next_system == at {
+            board.op.engine.tick_pixels(&mut board.tom.raster, at);
+        }
+        board
+            .op
+            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals);
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
         if let Some(cd) = &mut board.cd {
@@ -222,6 +228,11 @@ impl JagMachine {
         if !system_edge {
             return;
         }
+        self.tick_cpu(at, &inputs);
+        self.post_and_grant(at);
+    }
+
+    fn tick_cpu(&mut self, at: u64, inputs: &Inputs) {
         let until = at.saturating_add(1);
         if self.cpu.now() <= at {
             let mut port = Port {
@@ -230,7 +241,7 @@ impl JagMachine {
             };
             let stop = self.cpu.run(
                 &mut port,
-                &inputs,
+                inputs,
                 Limit {
                     until,
                     steps: u32::MAX,
@@ -247,8 +258,6 @@ impl JagMachine {
                 }
             }
         }
-
-        self.post_and_grant(at);
     }
 
     fn post_and_grant(&mut self, at: u64) {
