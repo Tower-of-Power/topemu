@@ -570,6 +570,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     save_diagnostic_logs: Some(config.save_diagnostic_logs),
                     enhanced_psg_running: self.game.as_ref().and_then(|game| game.enhanced_psg),
                     ngcd_card_prep,
+                    solar_light: self
+                        .gba_sensors
+                        .filter(|host| host.sensors.solar)
+                        .map(|host| host.solar),
                     master_volume: Some(top_ui::settings::MasterVolumePage {
                         percent: config.master_volume.percent(),
                         muted: config.master_volume.muted,

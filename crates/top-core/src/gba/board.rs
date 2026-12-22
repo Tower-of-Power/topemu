@@ -469,6 +469,8 @@ pub struct GbaCartConfig {
     pub rtc: RtcSeed,
     /// The board carries the 64 MiB Video Pak mapper.
     pub video_pak: bool,
+    /// The board carries the parallel tilt ADC.
+    pub tilt: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -493,10 +495,16 @@ fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
         SaveHardware::EepromUnresolved => (6, 0, 0),
     };
     let gpio = cart.gpio.map_or(0, |gpio| {
-        1 | u8::from(gpio.rtc) << 1 | u8::from(gpio.readback == GpioReadback::Merged) << 2
+        1 | u8::from(gpio.rtc) << 1
+            | u8::from(gpio.readback == GpioReadback::Merged) << 2
+            | u8::from(gpio.solar) << 3
+            | u8::from(gpio.gyro) << 4
+            | u8::from(gpio.rumble) << 5
     });
-    // Board layout bits. The mapper bit leaves older fingerprints unchanged.
-    let layout = u8::from(cart.mirroring) | u8::from(cart.video_pak) << 1;
+    // Board layout bits. Zero mapper, tilt and sensor bits leave older
+    // fingerprints unchanged.
+    let layout =
+        u8::from(cart.mirroring) | u8::from(cart.video_pak) << 1 | u8::from(cart.tilt) << 2;
     [chip, manufacturer, device, layout, gpio]
 }
 
@@ -586,6 +594,7 @@ impl GbaConfig {
             && self.cartridge.gpio.is_none()
             && self.cartridge.save.is_none()
             && !self.cartridge.video_pak
+            && !self.cartridge.tilt
     }
 }
 
@@ -1127,6 +1136,7 @@ impl Machine {
                             mirroring: config.cartridge.mirroring,
                             gpio: config.cartridge.gpio,
                             video_pak: config.cartridge.video_pak,
+                            tilt: config.cartridge.tilt,
                         },
                         CartCold {
                             save: config.cartridge.save.as_deref(),
@@ -1255,7 +1265,7 @@ impl Machine {
         self.devices
             .sound
             .reset_at(MasterCycle(at), GbaCut::new(edge));
-        self.devices.cart.reset();
+        self.devices.cart.reset(GbaCut::new(edge));
         self.dma = Dma::default();
         self.timers = Timers::default();
         self.apply_boot_preset();

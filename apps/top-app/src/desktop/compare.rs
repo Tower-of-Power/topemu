@@ -188,6 +188,16 @@ impl<P: InputProvider> InputProvider for Gated<P> {
     fn set_gun(&self, input: Option<top_host_api::GunInput>) {
         self.inner.set_gun(input);
     }
+    fn gba_sensors(&mut self) -> Option<top_runtime::gba_sensors::GbaSensorSample> {
+        if self.open() {
+            self.inner.gba_sensors()
+        } else {
+            None
+        }
+    }
+    fn set_gba_sensors(&self, sample: Option<top_runtime::gba_sensors::GbaSensorSample>) {
+        self.inner.set_gba_sensors(sample);
+    }
     fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
         if self.open() {
             let sent = &mut self.keys_sent;

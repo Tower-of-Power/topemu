@@ -15,7 +15,9 @@ use top_core::{
         cart::{self, BoardProfile, CartWiring},
     },
 };
-use top_host_api::{FieldInfo, FrameLayout, FrameRef, PixelFormat, PortDevice, Ratio, Time};
+use top_host_api::{
+    FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, Time,
+};
 
 mod debug;
 mod host;
@@ -128,6 +130,8 @@ pub struct GbaSession {
     predicted: Picture,
     prediction: Option<(NonZeroU8, top_core::gba::GbaSlot)>,
     history: Option<crate::rewind::Ring<Picture>>,
+    /// Motor level of the last confirmed field, empty on boards without one.
+    levels: Vec<Level>,
     stats: GbaFieldEvidence,
     debugger: Option<GbaDebugMux>,
     debug_state: Option<top_core::gba::GbaRunState>,
@@ -172,6 +176,7 @@ impl GbaSession {
                         mirroring: false,
                         gpio: None,
                         video_pak: false,
+                        tilt: false,
                     },
                 )
             },
@@ -187,6 +192,7 @@ impl GbaSession {
             mirroring: wiring.mirroring,
             gpio: wiring.gpio,
             video_pak: wiring.video_pak,
+            tilt: wiring.tilt,
             save: cold.save,
             rtc: cold.rtc,
         };
@@ -237,6 +243,7 @@ impl GbaSession {
             predicted: Picture::default(),
             prediction: None,
             history: None,
+            levels: Vec::new(),
             stats: GbaFieldEvidence::default(),
             debugger: None,
             debug_state: None,
@@ -361,6 +368,26 @@ impl GbaSession {
     /// Enable future-picture prediction using a private recovery Slot.
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
         self.prediction = depth.map(|depth| (depth, self.system.gba_slot()));
+    }
+
+    /// Motor duty over `[start, cut)`, from the on-time before that window.
+    fn rumble_strength(&self, start: GbaCut, on_before: u64) -> Option<u16> {
+        let on = self.system.gba_motor_on_edges()?;
+        let span = self.cut().edge().saturating_sub(start.edge());
+        let on = u128::from(on.saturating_sub(on_before));
+        let strength = (on * u128::from(u16::MAX))
+            .checked_div(u128::from(span))
+            .unwrap_or_default();
+        Some(u16::try_from(strength).unwrap_or(u16::MAX))
+    }
+
+    fn set_rumble_level(&mut self, strength: Option<u16>) {
+        self.levels.clear();
+        self.levels.extend(strength.map(|strength| Level::Rumble {
+            port: 0,
+            motor: RumbleMotor::Strong,
+            strength,
+        }));
     }
 
     #[must_use]

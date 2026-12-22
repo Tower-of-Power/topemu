@@ -58,6 +58,9 @@ pub struct GbaConfirmedField {
     pub cut: GbaCut,
     pub evidence: GbaFieldEvidence,
     pub state_hash: top_state::StateHash,
+    /// Motor duty of the field on rumble boards. Only confirmed fields reach
+    /// the host, so a rolled-back field never drives the motor.
+    pub rumble: Option<u16>,
     pub backup: Box<[u8]>,
     pub rtc: Option<RtcSeed>,
     picture: Picture,
@@ -269,6 +272,7 @@ impl GbaNetplay {
     ) -> Result<Pending, GbaNetplayError> {
         let mut start = self.session.checkpoint()?;
         let cut = self.session.cut();
+        let on_before = self.session.system.gba_motor_on_edges().unwrap_or_default();
         let run = (|| {
             for &input in input {
                 self.session
@@ -291,11 +295,13 @@ impl GbaNetplay {
                 return Err(error);
             }
         };
+        let rumble = self.session.rumble_strength(cut, on_before);
         let output = GbaConfirmedField {
             index,
             cut: self.session.cut(),
             evidence,
             state_hash,
+            rumble,
             backup: self.session.system.gba_backup_bytes().into(),
             rtc: self.session.system.gba_rtc(),
             picture: self.session.picture.clone(),

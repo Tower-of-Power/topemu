@@ -105,6 +105,8 @@ pub struct SettingsModel<'a> {
     pub cartridge: Option<&'a CartridgePage>,
     pub playback: Option<PlaybackPage<'a>>,
     pub master_volume: Option<MasterVolumePage>,
+    /// The light on a running cartridge's solar sensor, if it has one.
+    pub solar_light: Option<u8>,
     pub audio_latency: Option<AudioLatencyPage>,
     /// The global Audio page's output rows: driver, device and latency.
     pub audio_output: Option<&'a AudioOutputPage>,
@@ -326,6 +328,8 @@ pub enum SettingsEdit {
     },
     MasterVolume(u16),
     AudioMuted(bool),
+    /// Light on the solar sensor of the running cartridge, 0 to 255.
+    SolarLight(u8),
     AudioBufferTarget(u32),
     /// The SDL audio driver by name, or empty for automatic.
     AudioDriver(String),
@@ -1500,6 +1504,20 @@ impl OpenSettings {
             ui.add_space(space::XS);
             self.controls
                 .rewind_controller(ui, playback.rewind_controller);
+            design::divider(ui, space::SM);
+        }
+        if let Some(mut light) = model.solar_light {
+            let slider = design::slider(
+                ui,
+                egui::Slider::new(&mut light, 0..=u8::MAX)
+                    .text(t!("settings-solar-light-slider"))
+                    .show_value(false),
+            );
+            focus_ring(ui, &slider);
+            if slider.changed() {
+                edits.push(SettingsEdit::SolarLight(light));
+            }
+            ui.label(text::help(t!("settings-solar-light-help")));
             design::divider(ui, space::SM);
         }
         if model.hotkeys.is_some() {

@@ -1619,6 +1619,17 @@ fn gba_video_pipeline_identity() {
 }
 
 #[test]
+fn gba_sensor_identity() {
+    use top_core::gba::gba_sensor_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_sensor_layout();
+    assert_eq!((tag, version), (*b"GBAN", 1));
+    assert_eq!(layout, 0xef38_bd3c_896a_53ae);
+    file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_shared_tags_are_append_only() {
     use top_core::{
         av::SourceId,

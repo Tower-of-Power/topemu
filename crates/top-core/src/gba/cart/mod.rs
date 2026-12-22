@@ -98,10 +98,9 @@
 //! reader are in `top_cart::gba`. A [`video_pak`] board replaces the ROM data
 //! path with its mapper and accepts images up to [`video_pak::IMAGE_MAX`].
 //!
-//! Extension points: sensors (#515) add fields to [`GpioWiring`], drive and
-//! sample pins beside the RTC, take `apply_input` samples and decode tilt
-//! before the backup chip. The e-Reader (#527) overlays both buses at the
-//! same two places.
+//! The [`sensors`] devices drive and sample pins beside the RTC, take
+//! `apply_input` samples and decode tilt before the backup chip. Extension
+//! points: the e-Reader (#527) overlays both buses at the same two places.
 //!
 //! ## Independent test vectors
 //!
@@ -170,6 +169,7 @@ use self::{
     flash::Flash,
     gpio::{Gpio, GpioRegister},
     rtc::Rtc,
+    sensors::SensorState,
     video_pak::RegisterWrite,
 };
 use super::{
@@ -180,7 +180,7 @@ use super::{
 pub use self::{gpio::GpioReadback, rtc::RtcSeed, video_pak::VideoPakState};
 pub use top_cart::gba::{
     BoardProfile, CatalogRecord, FlashId, Header, Overrides, SaveHardware, SaveMarker,
-    SaveResolution, SaveSource, SaveStatus, header, resolve, scan_markers,
+    SaveResolution, SaveSource, SaveStatus, Sensors, header, resolve, scan_markers,
 };
 
 /// Largest image without a mapper.
@@ -190,10 +190,25 @@ const EEPROM_SMALL_ROM_MAX: usize = 16 << 20;
 const WINDOW_MASK: u32 = 0x01ff_ffff;
 
 /// Devices behind the GPIO overlay.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each device is wired independently"
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpioWiring {
     pub rtc: bool,
+    pub solar: bool,
+    pub gyro: bool,
+    pub rumble: bool,
     pub readback: GpioReadback,
+}
+
+/// The GPIO devices of the sensor state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SensorWiring {
+    pub(super) solar: bool,
+    pub(super) gyro: bool,
+    pub(super) rumble: bool,
 }
 
 /// Resolved board wiring, fixed for the life of the machine.
@@ -206,6 +221,32 @@ pub struct CartWiring {
     pub gpio: Option<GpioWiring>,
     /// The 64 MiB mapper of [`video_pak`] sits in front of the image.
     pub video_pak: bool,
+    /// The parallel tilt ADC of [`sensors`] on the backup bus.
+    pub tilt: bool,
+}
+
+impl CartWiring {
+    const fn sensor_pins(&self) -> SensorWiring {
+        match self.gpio {
+            Some(gpio) => SensorWiring {
+                solar: gpio.solar,
+                gyro: gpio.gyro,
+                rumble: gpio.rumble,
+            },
+            None => SensorWiring {
+                solar: false,
+                gyro: false,
+                rumble: false,
+            },
+        }
+    }
+
+    /// Whether the board has any device of the `GBAN` record.
+    #[must_use]
+    pub const fn has_sensors(&self) -> bool {
+        let pins = self.sensor_pins();
+        pins.solar || pins.gyro || pins.rumble || self.tilt
+    }
 }
 
 impl From<&BoardProfile> for CartWiring {
@@ -213,11 +254,20 @@ impl From<&BoardProfile> for CartWiring {
         Self {
             save: profile.save.hardware,
             mirroring: profile.mirroring,
-            gpio: profile.rtc.then_some(GpioWiring {
-                rtc: true,
-                readback: GpioReadback::Device,
+            gpio: (profile.rtc || profile.sensors.uses_gpio()).then_some(GpioWiring {
+                rtc: profile.rtc,
+                solar: profile.sensors.solar,
+                gyro: profile.sensors.gyro,
+                rumble: profile.sensors.rumble,
+                // Software must be able to preserve the motor output (quirk 2).
+                readback: if profile.sensors.gyro || profile.sensors.rumble {
+                    GpioReadback::Merged
+                } else {
+                    GpioReadback::Device
+                },
             }),
             video_pak: profile.video_pak,
+            tilt: profile.sensors.tilt,
         }
     }
 }
@@ -299,6 +349,7 @@ pub struct Cartridge {
     backup: Option<MemBlock>,
     scalars: CartScalars,
     video_pak: Option<VideoPakState>,
+    sensors: Option<SensorState>,
     /// Loader diagnostic, outside the machine state.
     eeprom_hint: Option<SaveHardware>,
 }
@@ -398,6 +449,7 @@ impl Cartridge {
                 },
             },
             video_pak: wiring.video_pak.then(VideoPakState::cold),
+            sensors: wiring.has_sensors().then(SensorState::cold),
             eeprom_hint: None,
         })
     }
@@ -422,6 +474,19 @@ impl Cartridge {
     pub fn load_video_pak(&mut self, src: &VideoPakState) {
         if let Some(pak) = &mut self.video_pak {
             *pak = *src;
+        }
+    }
+
+    /// The sensor record, on boards with sensors or a motor.
+    #[must_use]
+    pub const fn sensor_state(&self) -> Option<&SensorState> {
+        self.sensors.as_ref()
+    }
+
+    /// Assign a validated sensor record. Boards without one ignore it.
+    pub fn load_sensors(&mut self, src: &SensorState) {
+        if let Some(sensors) = &mut self.sensors {
+            *sensors = *src;
         }
     }
 
@@ -459,6 +524,14 @@ impl Cartridge {
         self.eeprom_hint = None;
     }
 
+    /// Stop the motor and clear sensor protocol progress at a console reset.
+    /// Call beside [`Self::reset`], which has no cut.
+    pub fn reset_sensors(&mut self, at: GbaCut) {
+        if let Some(sensors) = &mut self.sensors {
+            sensors.reset(at);
+        }
+    }
+
     /// The next cut at which the cartridge changes state by itself.
     #[must_use]
     pub const fn next_deadline(&self) -> Option<GbaCut> {
@@ -470,11 +543,18 @@ impl Cartridge {
         CartSignals::default()
     }
 
-    /// Host samples. No device on the supported boards takes one yet.
+    /// Host samples. Boards without the matching device ignore them.
     pub fn apply_input(&mut self, at: GbaCut, input: &CartInput) -> CartSignals {
+        let signals = self.advance(at);
         match input {
-            CartInput::Sensors(_) | CartInput::CardScan(_) => self.advance(at),
+            CartInput::Sensors(sample) => {
+                if let Some(sensors) = &mut self.sensors {
+                    sensors.sample(*sample);
+                }
+            }
+            CartInput::CardScan(_) => {}
         }
+        signals
     }
 
     fn eeprom_selected(&self, offset: u32) -> bool {
@@ -497,7 +577,11 @@ impl Cartridge {
     }
 
     fn gpio_drive(&self) -> u8 {
-        self.scalars.rtc.drive()
+        let sensors = self
+            .sensors
+            .as_ref()
+            .map_or(0, |sensors| sensors.drive(self.wiring.sensor_pins()));
+        self.scalars.rtc.drive() | sensors
     }
 
     pub(in crate::gba) fn cheat_address(
@@ -616,9 +700,17 @@ impl Cartridge {
                         self.scalars.eeprom.write(at, value & 1 != 0, width, blocks);
                     }
                 } else if let Some((register, wiring)) = self.gpio_register(offset) {
+                    let before = self.scalars.gpio.pins();
                     self.scalars.gpio.write(register, value);
-                    if register != GpioRegister::Control && wiring.rtc {
-                        signals.game_pak_irq |= self.scalars.rtc.pins(at, self.scalars.gpio.pins());
+                    if register != GpioRegister::Control {
+                        let after = self.scalars.gpio.pins();
+                        if wiring.rtc {
+                            signals.game_pak_irq |= self.scalars.rtc.pins(at, after);
+                        }
+                        let pins = self.wiring.sensor_pins();
+                        if let Some(sensors) = &mut self.sensors {
+                            signals.rumble = sensors.pins(at, pins, before, after);
+                        }
                     }
                 }
                 value
@@ -635,7 +727,12 @@ impl Cartridge {
         let data = match op {
             ByteOp::Read => self.peek_backup(address),
             ByteOp::Write(value) => {
-                if let Some(array) = &mut self.backup {
+                let tilt = self.wiring.tilt
+                    && self
+                        .sensors
+                        .as_mut()
+                        .is_some_and(|sensors| sensors.tilt_write(address, value));
+                if !tilt && let Some(array) = &mut self.backup {
                     if let Some((_, banks)) = flash_chip(self.wiring.save) {
                         self.scalars.flash.write(address, value, banks, array);
                     } else if self.wiring.save == SaveHardware::Sram32K {
@@ -652,6 +749,14 @@ impl Cartridge {
     #[must_use]
     pub fn peek_backup(&self, raw_addr: u32) -> u8 {
         let address = raw_addr & 0x0eff_ffff;
+        if self.wiring.tilt
+            && let Some(value) = self
+                .sensors
+                .as_ref()
+                .and_then(|sensors| sensors.tilt_read(address))
+        {
+            return value;
+        }
         let Some(array) = &self.backup else {
             return 0xff;
         };

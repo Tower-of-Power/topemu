@@ -2,7 +2,10 @@
 //! Common host entry points for the standalone GBA session.
 
 use alloc::vec;
-use top_core::gba::{GbaContent, GbaCut, GbaDebugView, GbaInput, GbaRegion, InputError, KeyMask};
+use top_core::gba::{
+    CartInput, GbaContent, GbaCut, GbaDebugView, GbaInput, GbaRegion, InputError, KeyMask,
+    SensorSample, U12,
+};
 use top_host_api::{
     AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, EnhancementClass, EventError,
     ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
@@ -57,7 +60,7 @@ impl CoreSession for GbaSession {
         self
     }
     fn levels(&self) -> Option<&[Level]> {
-        None
+        Some(&self.levels)
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
@@ -69,6 +72,18 @@ impl CoreSession for GbaSession {
             HostEventKind::Pad { port: 0, buttons } => {
                 GbaInput::Keys(gba_keys_from_host_buttons(buttons))
             }
+            HostEventKind::GbaSensors {
+                seat: 0,
+                solar,
+                gyro_z,
+                tilt_x,
+                tilt_y,
+            } => GbaInput::Cartridge(CartInput::Sensors(SensorSample {
+                solar,
+                gyro_z: U12::new(gyro_z).ok_or(EventError::Unsupported)?,
+                tilt_x: U12::new(tilt_x).ok_or(EventError::Unsupported)?,
+                tilt_y: U12::new(tilt_y).ok_or(EventError::Unsupported)?,
+            })),
             HostEventKind::Reset(ResetKind::Soft) => GbaInput::Reset,
             _ => return Err(EventError::Unsupported),
         };
@@ -85,6 +100,8 @@ impl CoreSession for GbaSession {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         out.video = VideoOut::None;
+        let start = self.cut();
+        let on_before = self.system.gba_motor_on_edges().unwrap_or_default();
         let mut stopped = false;
         let mut failed = false;
         let complete = if self.replay.is_some() {
@@ -107,6 +124,12 @@ impl CoreSession for GbaSession {
         };
         if complete && ctl.phase == ExecutionPhase::Retained && self.replay.is_none() {
             self.retained_cut = self.cut();
+        }
+        // Speculative phases never reach the motor, and the level is read
+        // before run-ahead prediction moves the machine.
+        if ctl.phase == ExecutionPhase::Retained && !failed {
+            let strength = self.rumble_strength(start, on_before);
+            self.set_rumble_level(strength);
         }
         if !failed && ctl.audio && complete && !self.capture.pcm.is_empty() {
             out.audio.push(PcmBatch {

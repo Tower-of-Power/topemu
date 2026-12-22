@@ -25,3 +25,5 @@
 # Cartridge input records and timestamped raw cheats (#503).
 47424142 6 75dec36896ad1687
 47424152 1 2f5dc8043b67c297
+# Cartridge sensors and motor, present only on their boards (C-SENSORS, #515).
+4742414e 1 ef38bd3c896a53ae

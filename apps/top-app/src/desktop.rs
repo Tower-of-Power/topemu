@@ -17,6 +17,7 @@ mod game_runtime;
 mod game_switch;
 mod gb_camera;
 mod gb_pair;
+mod gba_sensors;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod gl;
 mod guest;
@@ -510,6 +511,7 @@ fn event_loop(
             app.event(event);
         }
         app.sync_rumble(platform, window.has_input_focus());
+        app.sync_gba_sensors(platform, window);
         for event in batch.render {
             if app.gl_active() {
                 // SDL's renderer events; the window has no canvas now.
@@ -931,6 +933,8 @@ struct Desktop<I = SdlInput> {
     rumble: (u16, u16),
     rumble_applied: Option<(u8, u16, u16)>,
     rumble_refresh_at: Option<Instant>,
+    /// Sensors of the running Game Boy Advance cartridge, if it has any.
+    gba_sensors: Option<top_runtime::gba_sensors::GbaSensorHost>,
     input: I,
     gun_presses: gun::PointerState,
     clock: MonotonicClock,
@@ -1135,6 +1139,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             rumble: (0, 0),
             rumble_applied: None,
             rumble_refresh_at: None,
+            gba_sensors: None,
             input,
             gun_presses: gun::PointerState::default(),
             clock: MonotonicClock::default(),

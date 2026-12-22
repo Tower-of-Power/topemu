@@ -18,7 +18,7 @@ use top_time::Time;
 use super::{
     BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, MasterCycle, System,
     board::{ARM, Board, Machine},
-    cart::{CartScalars, Cartridge, VideoPakState},
+    cart::{CartScalars, Cartridge, VideoPakState, sensors::SensorState},
     cheats::Cheats,
     dma::Dma,
     firmware::Firmware,
@@ -41,6 +41,9 @@ const SERIAL: [u8; 4] = *b"GBAI";
 /// their layout and identity.
 const VIDEO_PAK: [u8; 4] = *b"GBAX";
 const VIDEO_PAK_VERSION: u16 = 1;
+/// Present only on boards with sensors or a motor, for the same reason.
+const SENSORS: [u8; 4] = *b"GBAN";
+const SENSORS_VERSION: u16 = 1;
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
@@ -76,6 +79,8 @@ pub struct Scalars {
     video_pak: Option<VideoPakState>,
     #[id(12)]
     cheats: Cheats,
+    #[id(13)]
+    sensors: Option<SensorState>,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
@@ -109,6 +114,12 @@ pub fn gba_video_pak_layout() -> ([u8; 4], u16, u64) {
         VIDEO_PAK_VERSION,
         file::layout::<VideoPakState>(),
     )
+}
+
+/// The optional sensor instance, outside [`layout_identity`] like the mapper.
+#[must_use]
+pub fn gba_sensor_layout() -> ([u8; 4], u16, u64) {
+    (SENSORS, SENSORS_VERSION, file::layout::<SensorState>())
 }
 
 #[must_use]
@@ -155,6 +166,7 @@ impl Machine {
             sio: self.devices.sio,
             video_pak: self.devices.cart.video_pak().copied(),
             cheats: self.cheats,
+            sensors: self.devices.cart.sensors().copied(),
         }
     }
 }
@@ -248,6 +260,9 @@ impl Stateful for Machine {
         if let Some(mapper) = &src.video_pak {
             self.devices.cart.load_video_pak(mapper);
         }
+        if let Some(sensors) = &src.sensors {
+            self.devices.cart.load_sensors(sensors);
+        }
         self.cheats = src.cheats;
         if let Some(cart) = &mut self.devices.cart.0 {
             cart.install_overlay(&self.cheats.active);
@@ -289,15 +304,24 @@ impl Stateful for Machine {
         if self.devices.cart.video_pak().is_some() {
             descriptor::<VideoPakState, W>(VIDEO_PAK, VIDEO_PAK_VERSION, w);
         }
+        if self.devices.cart.sensors().is_some() {
+            descriptor::<SensorState, W>(SENSORS, SENSORS_VERSION, w);
+        }
     }
 
     fn positional_scalar_len(&self) -> usize {
-        let base = Scalars::WIRE_LEN - <Option<VideoPakState>>::WIRE_LEN;
+        let base =
+            Scalars::WIRE_LEN - <Option<VideoPakState>>::WIRE_LEN - <Option<SensorState>>::WIRE_LEN;
         base + self
             .devices
             .cart
             .video_pak()
             .map_or(0, |_| VideoPakState::WIRE_LEN)
+            + self
+                .devices
+                .cart
+                .sensors()
+                .map_or(0, |_| SensorState::WIRE_LEN)
     }
 
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -314,6 +338,9 @@ impl Stateful for Machine {
         s.cheats.put(w);
         if let Some(mapper) = &s.video_pak {
             mapper.put(w);
+        }
+        if let Some(sensors) = &s.sensors {
+            sensors.put(w);
         }
     }
 
@@ -332,6 +359,10 @@ impl Stateful for Machine {
         s.video_pak = self.devices.cart.video_pak().copied();
         if let Some(mapper) = &mut s.video_pak {
             mapper.get(r)?;
+        }
+        s.sensors = self.devices.cart.sensors().copied();
+        if let Some(sensors) = &mut s.sensors {
+            sensors.get(r)?;
         }
         Ok(())
     }
@@ -372,6 +403,9 @@ impl Stateful for Machine {
                 scalar_hash(VIDEO_PAK, VIDEO_PAK, mapper),
             );
         }
+        if let Some(sensors) = &s.sensors {
+            f(SENSORS, SENSORS, scalar_hash(SENSORS, SENSORS, sensors));
+        }
     }
 
     fn validate(s: &Scalars, config: &GbaIdentity) -> Result<(), StateError> {
@@ -382,6 +416,7 @@ impl Stateful for Machine {
         s.cart.validate(config.save_hardware)?;
         if !s.cheats.valid(config, s.video_pak.is_some())
             || s.video_pak.is_some_and(|mapper| !mapper.valid())
+            || s.sensors.is_some_and(|sensors| !sensors.valid())
         {
             return Err(StateError::InvalidScalar);
         }
@@ -437,6 +472,9 @@ impl FileMachine for Machine {
         instance(v, CHEATS, 1, &mut s.cheats)?;
         if let Some(mapper) = &mut s.video_pak {
             instance(v, VIDEO_PAK, VIDEO_PAK_VERSION, mapper)?;
+        }
+        if let Some(sensors) = &mut s.sensors {
+            instance(v, SENSORS, SENSORS_VERSION, sensors)?;
         }
         Ok(())
     }

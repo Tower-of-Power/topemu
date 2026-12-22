@@ -384,6 +384,10 @@ settings-master-volume-slider = 音量
 settings-master-mute = ミュート
 # Context: Audio page, help under the master volume. Room: two lines.
 settings-master-volume-help = 100%で各システムの既定レベルになります。大きなピークは歪みを抑えるために和らげられます。
+# Context: Controls page, label of the solar sensor slider of a game. Room: ~20 characters.
+settings-solar-light-slider = 日光
+# Context: Controls page, help under the solar sensor slider. Room: two lines.
+settings-solar-light-help = 実行中のゲームの太陽センサーに当たる光。暗闇から快晴まで。
 
 ## Controls tab: help, reset and the How to use card's notes.
 
