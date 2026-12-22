@@ -1,0 +1,759 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PC Engine CPU workspace and the ADR-0013 exclusive-stop runner.
+//!
+//! The single armed observer supplies rule matching, stepping and writer
+//! coverage. A provisional pass is rewound before the core publishes retained
+//! picture, sound, rule actions or writes.
+
+use alloc::{boxed::Box, format, vec, vec::Vec};
+
+use top_core::{
+    Inspect, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
+    pce::{Pce, PceRead, PceSpace},
+};
+use top_host_api::{
+    AddressSpace, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location, PCE_CPU_NAME,
+    PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_MPR_SPACE, PCE_PHYSICAL_SPACE, PceBankAddress,
+    PceCodeAddress, Probe, Register, Rule, RuleHit, RuleId, RuleStatus, SourceId, StepUnit,
+    StopDetail, StopReason, Time, parse_pce_bank_address, parse_pce_hex,
+};
+use top_probe::{huc6280, listing::pce::physical_text};
+
+use super::PceSession;
+use crate::system::stopped;
+
+mod memory;
+mod rules;
+
+use self::{
+    memory::{MemoryTools, memory_space, register_rows},
+    rules::{RuleEntry, Step, StepTarget, Watch, Writers},
+};
+
+const CPUS: [DebugCpu; 1] = [DebugCpu {
+    source: PCE_CPU_SOURCE,
+    name: PCE_CPU_NAME,
+    address_digits: 4,
+    space: PCE_LOGICAL_SPACE,
+    ram_start: 0x2000,
+}];
+const SOURCES: [(SourceId, &str); 1] = [(PCE_CPU_SOURCE, PCE_CPU_NAME)];
+const LONGEST: usize = 7;
+
+pub(super) struct Debugger {
+    exec: Inspect<Watch>,
+    next_id: RuleId,
+    spaces: Vec<(AddressSpace, &'static str)>,
+    memory: MemoryTools,
+}
+
+impl Debugger {
+    pub(super) fn new(system: &System<Pce>) -> Box<Self> {
+        let mut spaces: Vec<_> = system
+            .pce_spaces()
+            .into_iter()
+            .filter(|space| space.len != 0)
+            .map(|space| (AddressSpace(space.id as u32), space.name))
+            .collect();
+        spaces.push((PCE_MPR_SPACE, "MPR page"));
+        for (space, name) in memory::EXTRA_RAM {
+            if system.pce_debug_bytes(space).is_some() {
+                spaces.push((AddressSpace(space as u32), name));
+            }
+        }
+        Box::new(Self {
+            exec: Inspect::trace(Watch::default(), TableKind::Fast),
+            next_id: 1,
+            spaces,
+            memory: MemoryTools::default(),
+        })
+    }
+
+    pub(super) fn armed(&self) -> bool {
+        self.exec
+            .obs
+            .rules
+            .values()
+            .any(|rule| !rule.status.disabled)
+            || self.exec.obs.step.is_some()
+            || self.exec.obs.writers.is_some()
+    }
+
+    pub(super) fn has_freezes(&self) -> bool {
+        !self.memory.freezes.is_empty()
+    }
+
+    pub(super) fn timeline_changed(&mut self, cut: Time) {
+        self.exec.invalidate_history();
+        self.exec.obs.restart(cut);
+        self.memory.timeline_changed();
+    }
+
+    fn allocate(&mut self) -> Result<RuleId, DebugError> {
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).ok_or(DebugError::Refused)?;
+        Ok(id)
+    }
+
+    fn project(
+        &mut self,
+        system: &System<Pce>,
+        hits: Vec<StopRequest<StopDetail>>,
+    ) -> Vec<DebugStop> {
+        self.exec.resume.replace(&hits);
+        let mut stops = Vec::new();
+        for hit in hits {
+            if self
+                .exec
+                .obs
+                .step
+                .is_some_and(|step| step.id == hit.rule_id)
+            {
+                self.exec.obs.step = None;
+            } else if hit.pending
+                && let StopSite::Probe(event) = hit.site
+            {
+                self.exec
+                    .obs
+                    .report_pending(event, hit.rule_id, hit.at, hit.occurrence);
+            }
+            let pc = match hit.site {
+                StopSite::Probe(ProbeEvent::Insn { pc, .. }) => {
+                    u16::try_from(pc).unwrap_or_default()
+                }
+                _ => system.pce_cpu().registers.pc,
+            };
+            stops.push(DebugStop {
+                source: PCE_CPU_SOURCE,
+                at: hit.at,
+                occurrence: hit.occurrence,
+                rule_id: hit.rule_id,
+                pending: hit.pending,
+                detail: hit.reason,
+                location: Some(location(system, pc)),
+                activity: None,
+            });
+        }
+        stops
+    }
+
+    fn field_step(&mut self, cut: Time) -> Option<DebugStop> {
+        let step = self
+            .exec
+            .obs
+            .step
+            .filter(|step| matches!(step.target, StepTarget::Field))?;
+        self.exec.obs.step = None;
+        Some(DebugStop {
+            source: PCE_CPU_SOURCE,
+            at: cut,
+            occurrence: 0,
+            rule_id: step.id,
+            pending: false,
+            detail: StopDetail::Step(step.unit),
+            location: None,
+            activity: None,
+        })
+    }
+}
+
+const fn read(value: PceRead) -> u8 {
+    match value {
+        PceRead::Driven(value) | PceRead::OpenBus(value) => value,
+    }
+}
+
+fn byte(system: &System<Pce>, address: u16) -> u8 {
+    read(system.pce_peek_logical(address).value)
+}
+
+fn row(system: &System<Pce>, address: PceCodeAddress) -> (ListingLine, u32) {
+    let mut bytes = [0; LONGEST];
+    let mpr = system.pce_cpu().registers.mpr;
+    let (pc, physical, max) = match address {
+        PceCodeAddress::Logical(pc) => {
+            for (offset, slot) in (0u16..).zip(&mut bytes) {
+                *slot = byte(system, pc.wrapping_add(offset));
+            }
+            (pc, system.pce_resolve_address(pc).physical, LONGEST)
+        }
+        PceCodeAddress::Physical(physical) => {
+            let max = usize::from(0x2000 - physical.offset()).min(LONGEST);
+            for (offset, slot) in (0u32..).zip(&mut bytes[..max]) {
+                *slot = read(system.pce_peek_physical(physical.physical() + offset).value);
+            }
+            (physical.offset(), physical, max)
+        }
+    };
+    let (length, text) = huc6280::decode(pc, &bytes[..max], &mpr).map_or_else(
+        || (1, format!(".db ${:02X}", bytes[0])),
+        |row| {
+            let text = if matches!(address, PceCodeAddress::Physical(_)) {
+                physical_text(&row, physical)
+            } else {
+                row.text
+            };
+            (row.bytes.len(), text)
+        },
+    );
+    let text = match address {
+        PceCodeAddress::Logical(_) => format!("{physical}  {text}"),
+        PceCodeAddress::Physical(_) => text,
+    };
+    (
+        ListingLine {
+            pc: address.pc(),
+            bytes: bytes[..length].to_vec(),
+            label: None,
+            text,
+            target: None,
+        },
+        u32::try_from(length).expect("at most seven bytes"),
+    )
+}
+
+fn location(system: &System<Pce>, pc: u16) -> Location {
+    let (line, _) = row(system, PceCodeAddress::Logical(pc));
+    Location {
+        pc: line.pc,
+        bytes: line.bytes,
+        complete: true,
+        label: None,
+    }
+}
+
+impl PceSession {
+    /// The observed instruction that last wrote a byte, including its
+    /// resolved store and MPR image at instruction start.
+    #[must_use]
+    pub fn pce_last_writer_instruction(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<top_core::pce::PceResolvedAddress> {
+        let (space, address) = self.last_writer_storage(space, address)?;
+        let storage = memory::storage(&self.system, memory_space(space)?, address)?;
+        self.debugger
+            .exec
+            .obs
+            .writers
+            .as_ref()?
+            .instruction(storage)
+    }
+
+    /// Run the current field to its rollover with the debugger armed.
+    /// `predicted` is the rollover expected at the start, for a stop reason.
+    /// `Ok` holds the stop that lands on the rollover, if one does.
+    ///
+    /// # Errors
+    /// The stop, when a rule or a step ends the run before the field does.
+    // The same boxed pair of slots as `inspect_to`.
+    #[allow(clippy::large_stack_arrays)]
+    pub(super) fn run_armed(&mut self, predicted: Time) -> Result<Option<StopReason>, StopReason> {
+        loop {
+            let from = self.cut();
+            let Some(mut capture) = self.take_capture() else {
+                return Err(stopped(from, predicted));
+            };
+            let [recovery, endpoint] = self
+                .inspection_slots
+                .get_or_insert_with(|| Box::new([self.system.slot(), self.system.slot()]))
+                .as_mut();
+            self.debugger.exec.stopping = true;
+            let outcome = self.system.run_pce_field_stoppable(
+                &mut self.debugger.exec,
+                recovery,
+                endpoint,
+                &mut capture,
+            );
+            self.capture = Some(capture);
+            let (reached, hits) = match outcome {
+                Core::Reached(_) => (true, Vec::new()),
+                Core::Stopped { stops, .. } => (false, stops),
+                _ => return Err(stopped(self.cut(), predicted)),
+            };
+            let cut = self.cut();
+            let rolled = reached
+                || cut != from
+                    && self
+                        .system
+                        .pce_field_info(cut)
+                        .is_some_and(|info| info.start == cut.edge);
+            let mut stops = self.debugger.project(&self.system, hits);
+            if rolled {
+                stops.extend(self.debugger.field_step(cut));
+            }
+            self.debugger.exec.obs.retained(cut);
+            if !stops.is_empty() {
+                let reason = StopReason {
+                    stops,
+                    step_pending: self.debugger.exec.obs.step.is_some(),
+                    ..stopped(cut, predicted)
+                };
+                return if rolled {
+                    Ok(Some(reason))
+                } else {
+                    Err(reason)
+                };
+            }
+            if rolled {
+                return Ok(None);
+            }
+            if self.pause.take_debug_pause() {
+                return Err(stopped(cut, predicted));
+            }
+        }
+    }
+}
+
+impl Probe for PceSession {
+    fn pce_audio_supported(&self) -> bool {
+        true
+    }
+
+    fn pce_cd_supported(&self) -> bool {
+        self.system.pce_cd_board().is_some()
+    }
+
+    fn pce_audio_view(&self) -> Result<top_host_api::PceAudioView, DebugError> {
+        Ok(crate::debug::pce_audio_cd::audio(
+            &self.system,
+            self.psg_muted,
+        ))
+    }
+
+    fn pce_cd_debug(&self) -> Result<top_host_api::PceCdView, DebugError> {
+        crate::debug::pce_audio_cd::cd(&self.system).ok_or(DebugError::Unsupported)
+    }
+
+    fn set_pce_psg_mute(&mut self, muted: [bool; 6]) -> Result<(), DebugError> {
+        self.psg_muted = muted;
+        Ok(())
+    }
+
+    fn set_pce_cd_trace(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if self.system.pce_trace_cd(enabled) {
+            Ok(())
+        } else {
+            Err(DebugError::Unsupported)
+        }
+    }
+
+    fn cpus(&self) -> &[DebugCpu] {
+        &CPUS
+    }
+
+    fn sources(&self) -> &[(SourceId, &'static str)] {
+        &SOURCES
+    }
+
+    fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        &self.debugger.spaces
+    }
+
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        memory::length(&self.system, space)
+    }
+
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        self.debugger
+            .spaces
+            .iter()
+            .filter_map(|&(id, _)| memory::editable(&self.system, id).map(|_| id))
+            .collect()
+    }
+
+    fn location(&self, master: SourceId) -> Result<Location, DebugError> {
+        check_source(master)?;
+        Ok(location(&self.system, self.system.pce_cpu().registers.pc))
+    }
+
+    fn listing(
+        &self,
+        master: SourceId,
+        pc: u32,
+        rows: usize,
+    ) -> Result<Vec<ListingLine>, DebugError> {
+        check_source(master)?;
+        let mut address = PceCodeAddress::from_pc(pc).ok_or(DebugError::InvalidTarget)?;
+        let mut out = Vec::new();
+        for _ in 0..rows {
+            let (line, length) = row(&self.system, address);
+            out.push(line);
+            let next = match address {
+                PceCodeAddress::Logical(pc) => u16::try_from(u32::from(pc) + length)
+                    .ok()
+                    .map(PceCodeAddress::Logical),
+                PceCodeAddress::Physical(physical) => {
+                    PceBankAddress::from_physical(physical.physical() + length)
+                        .map(PceCodeAddress::Physical)
+                }
+            };
+            let Some(next) = next else { break };
+            address = next;
+        }
+        Ok(out)
+    }
+
+    fn disassemble(
+        &self,
+        master: SourceId,
+        pc: u32,
+        bytes: &[u8],
+    ) -> Option<alloc::string::String> {
+        check_source(master).ok()?;
+        let mpr = self.system.pce_cpu().registers.mpr;
+        match PceCodeAddress::from_pc(pc)? {
+            PceCodeAddress::Logical(pc) => huc6280::decode(pc, bytes, &mpr).map(|row| row.text),
+            PceCodeAddress::Physical(physical) => huc6280::decode(physical.offset(), bytes, &mpr)
+                .map(|row| physical_text(&row, physical)),
+        }
+    }
+
+    fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
+        check_source(master)?;
+        Ok(register_rows(self.system.pce_cpu()))
+    }
+
+    fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        memory::peek(&self.system, space, address, out)
+    }
+
+    fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
+        let len = self.memory_len(space).ok_or(DebugError::Unsupported)?;
+        let text = text.trim();
+        let address = if space == PCE_PHYSICAL_SPACE && text.contains(':') {
+            parse_pce_bank_address(text).map(|address| u64::from(address.physical()))
+        } else {
+            parse_pce_hex(text)
+        };
+        address
+            .filter(|&address| address < len)
+            .ok_or(DebugError::InvalidTarget)
+    }
+
+    fn armed(&self) -> bool {
+        self.debugger.armed()
+    }
+
+    fn supports_navigation(&self, master: SourceId) -> bool {
+        master == PCE_CPU_SOURCE
+    }
+
+    fn io_space(&self, master: SourceId) -> Option<AddressSpace> {
+        (master == PCE_CPU_SOURCE).then_some(PCE_PHYSICAL_SPACE)
+    }
+
+    fn io_address_mask(&self, _: SourceId) -> u64 {
+        0x1f_ffff
+    }
+
+    fn supports_conditional_access(&self, master: SourceId) -> bool {
+        master == PCE_CPU_SOURCE
+    }
+
+    fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
+        self.debugger
+            .exec
+            .obs
+            .rules
+            .get(&id)
+            .map(|rule| rule.status)
+    }
+
+    fn rule_hits(&self) -> Vec<RuleHit> {
+        self.debugger.exec.obs.hits.iter().copied().collect()
+    }
+
+    fn rules(&self) -> Vec<(RuleId, Rule)> {
+        self.debugger
+            .exec
+            .obs
+            .rules
+            .iter()
+            .map(|(&id, entry)| (id, entry.rule.clone()))
+            .collect()
+    }
+
+    fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        if let Some((&id, _)) = self
+            .debugger
+            .exec
+            .obs
+            .rules
+            .iter()
+            .find(|(_, entry)| entry.rule == rule && !entry.status.disabled)
+        {
+            return Ok(id);
+        }
+        let entry = RuleEntry::compile(rule)?;
+        let id = self.debugger.allocate()?;
+        self.debugger.exec.obs.rules.insert(id, entry);
+        Ok(id)
+    }
+
+    fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+        let entry = RuleEntry::compile(rule)?;
+        if !self.debugger.exec.obs.rules.contains_key(&id) {
+            return Err(DebugError::UnknownRule);
+        }
+        let new = self.debugger.allocate()?;
+        self.debugger.exec.invalidate_rule(id);
+        self.debugger.exec.obs.rules.remove(&id);
+        self.debugger.exec.obs.rules.insert(new, entry);
+        Ok(new)
+    }
+
+    fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        if self
+            .debugger
+            .exec
+            .obs
+            .step
+            .is_some_and(|step| step.id == id)
+        {
+            self.debugger.exec.obs.step = None;
+        } else if self.debugger.exec.obs.rules.remove(&id).is_none() {
+            return Err(DebugError::UnknownRule);
+        }
+        self.debugger.exec.invalidate_rule(id);
+        Ok(())
+    }
+
+    fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        let registers = self.system.pce_cpu().registers;
+        let target = match unit {
+            StepUnit::Instruction { master } => {
+                check_source(master)?;
+                StepTarget::Next
+            }
+            StepUnit::Over { master } => {
+                check_source(master)?;
+                let opcode = huc6280::opcode(byte(&self.system, registers.pc));
+                if matches!(opcode.mnemonic, "JSR" | "BSR") {
+                    StepTarget::Over {
+                        pc: registers.pc.wrapping_add(u16::from(opcode.bytes)),
+                        stack: registers.s,
+                    }
+                } else {
+                    StepTarget::Next
+                }
+            }
+            StepUnit::Out { master } => {
+                check_source(master)?;
+                StepTarget::Out { stack: registers.s }
+            }
+            StepUnit::RunTo { master, pc } => {
+                check_source(master)?;
+                StepTarget::Address(PceCodeAddress::from_pc(pc).ok_or(DebugError::InvalidTarget)?)
+            }
+            StepUnit::Line => StepTarget::Line,
+            StepUnit::Field => StepTarget::Field,
+            _ => return Err(DebugError::Unsupported),
+        };
+        let id = self.debugger.allocate()?;
+        let start = self.cut().edge;
+        self.debugger.exec.obs.step = Some(Step {
+            id,
+            unit,
+            target,
+            start,
+        });
+        Ok(id)
+    }
+
+    fn pause(&mut self) -> Result<Time, DebugError> {
+        self.pause.take_debug_pause();
+        self.pause.take_field_pause();
+        self.debugger.exec.obs.step = None;
+        Ok(self.cut())
+    }
+
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.debugger.exec.obs.writers.is_some())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled != self.debugger.exec.obs.writers.is_some() {
+            self.debugger.exec.obs.writers = enabled.then(|| Writers::new(self.cut()));
+            self.debugger.exec.obs.forget_fetch();
+        }
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        if space == PCE_LOGICAL_SPACE || space == PCE_PHYSICAL_SPACE {
+            let (_, storage) = memory::mapped(&self.system, space, address)?;
+            let id = self.system.pce_storage_space(storage.id)?;
+            Some((AddressSpace(id as u32), u64::from(storage.offset)))
+        } else {
+            memory::storage(&self.system, memory_space(space)?, address)?;
+            Some((space, address))
+        }
+    }
+
+    fn last_writer(&self, space: AddressSpace, address: u64) -> Result<LastWriter, DebugError> {
+        let (space, address) = self
+            .last_writer_storage(space, address)
+            .ok_or(DebugError::InvalidTarget)?;
+        let storage = memory::storage(
+            &self.system,
+            memory_space(space).ok_or(DebugError::InvalidTarget)?,
+            address,
+        )
+        .ok_or(DebugError::InvalidTarget)?;
+        let writers = self
+            .debugger
+            .exec
+            .obs
+            .writers
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(writers.query(storage))
+    }
+
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        if lanes != 1 {
+            return Err(DebugError::InvalidTarget);
+        }
+        let byte = u8::try_from(value).map_err(|_| DebugError::InvalidTarget)?;
+        self.write_bytes(space, address, &[byte], at)
+    }
+
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        let cut = self.cut();
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at.edge < cut.edge {
+            return Err(DebugError::Refused);
+        }
+        self.edit_pce_memory(
+            space,
+            address,
+            bytes,
+            top_host_api::MutationOrigin::GdbWrite,
+        )
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.edit_pce_memory(
+            space,
+            address,
+            bytes,
+            top_host_api::MutationOrigin::UserEdit,
+        )
+    }
+
+    fn poke_registers(&mut self, pokes: &[top_host_api::RegisterPoke]) -> Result<(), DebugError> {
+        self.edit_pce_registers(pokes)
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.restore_pce_edit(true)
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.restore_pce_edit(false)
+    }
+
+    fn mutation_transcript(&self) -> Option<top_host_api::TranscriptView> {
+        Some(self.debugger.memory.transcript(&self.system))
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.debugger
+            .memory
+            .add_freeze(&self.system, space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.debugger.memory.remove_freeze(id)
+    }
+
+    fn freezes(&self) -> Vec<top_host_api::FreezeEntry> {
+        self.debugger.memory.freezes.clone()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.debugger.memory.freezes.clear();
+        Ok(())
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: top_host_api::MemorySearchRequest,
+    ) -> Result<top_host_api::MemorySearchSummary, DebugError> {
+        self.debugger.memory.search_start(&self.system, request)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: top_host_api::MemorySearchRefinement,
+    ) -> Result<top_host_api::MemorySearchSummary, DebugError> {
+        self.debugger.memory.search_refine(&self.system, refinement)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<top_host_api::MemorySearchPage, DebugError> {
+        self.debugger
+            .memory
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.debugger.memory.search = None;
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &top_host_api::MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.debugger
+            .memory
+            .freeze_result(&self.system, revision, address)
+    }
+}
+
+const fn check_source(source: SourceId) -> Result<(), DebugError> {
+    if source.0 == PCE_CPU_SOURCE.0 {
+        Ok(())
+    } else {
+        Err(DebugError::InvalidTarget)
+    }
+}

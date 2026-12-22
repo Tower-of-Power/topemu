@@ -307,6 +307,61 @@ fn master_clock_raster_preserves_mixed_dots_and_both_heights() {
 }
 
 #[test]
+fn debugger_breakpoint_stops_once_per_pass_and_leaves_the_machine_untouched() {
+    use top_host_api::{Rule, RuleSelector};
+
+    let mut plain = boot();
+    let mut debugged = boot();
+    frame(&mut plain, &mut Audio::default());
+    let rule = Rule {
+        source: PCE_CPU_SOURCE,
+        selector: RuleSelector::Instruction { pc: 0xe000 },
+    };
+    let probe = debugged.probe().expect("the PC Engine has a debugger");
+    let id = probe.set_rule(rule.clone()).unwrap();
+    assert_eq!(probe.set_rule(rule).unwrap(), id);
+    assert!(probe.armed());
+
+    let mut audio = Audio::default();
+    let mut run = |session: &mut PceSession| {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut Effects,
+        };
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        )
+    };
+    let RunOutcome::Stopped(first) = run(&mut debugged) else {
+        panic!("expected the entry breakpoint");
+    };
+    assert_eq!(first.stops[0].rule_id, id);
+    let registers = debugged.probe().unwrap().registers(PCE_CPU_SOURCE).unwrap();
+    assert!(
+        registers
+            .iter()
+            .any(|register| register.name == "PC" && register.value == 0xe000)
+    );
+    // The loop comes back to the same address on its next pass, later.
+    let RunOutcome::Stopped(second) = run(&mut debugged) else {
+        panic!("expected the breakpoint again");
+    };
+    assert_ne!(first.stops[0].at, second.stops[0].at);
+
+    debugged.probe().unwrap().clear_rule(id).unwrap();
+    assert_eq!(run(&mut debugged), RunOutcome::FrameDone);
+    assert_eq!(debugged.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(debugged.digests(), plain.digests());
+}
+
+#[test]
 fn supergrafx_session_exposes_both_vdcs_after_a_frame() {
     let mut rom = vec![0; 8192];
     rom[..2].copy_from_slice(&[0x80, 0xfe]);
@@ -397,4 +452,327 @@ fn only_file_restore_detaches_and_the_notice_identifies_the_private_store() {
     assert_eq!(session.export_save(store).unwrap(), original);
     assert_eq!(session.primary_save(store).unwrap(), changed);
     assert!(session.save_write(store).is_none());
+}
+
+fn run_debug(session: &mut PceSession, audio: &mut Audio) -> RunOutcome {
+    session.run_frame(
+        RunControl {
+            video: false,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio,
+            effects: &mut Effects,
+        },
+    )
+}
+
+#[test]
+fn debugger_qualifies_strobes_and_replays_same_cut_edits() {
+    use top_host_api::{
+        AccessFilter, AccessKind, AccessPhase, AccessSpace, LastWriter, PCE_MPR_SPACE,
+        PceBankAddress, PceCodeAddress, RegisterPoke, Rule, RuleOptions, RuleSelector, StopDetail,
+        WriterOrigin,
+    };
+
+    let mut rom = vec![0; 8192];
+    rom[..12].copy_from_slice(&[
+        0xa9, 0xf8, // LDA #$F8
+        0x53, 0x02, // TAM #$02
+        0xa9, 0x42, // LDA #$42
+        0x8d, 0x00, 0x20, // STA $2000
+        0x4c, 0x09, 0xe0, // JMP $E009
+    ]);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let mut session = PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let mut audio = Audio::default();
+    session.set_last_writer_tracking(true).unwrap();
+    let id = session
+        .set_rule(Rule {
+            source: PCE_CPU_SOURCE,
+            selector: RuleSelector::ConditionalAccess {
+                access: AccessFilter {
+                    space: AccessSpace::Architectural(PCE_MPR_SPACE),
+                    addresses: 1..=1,
+                    kind: AccessKind::Write,
+                    lanes: 1,
+                    phase: AccessPhase::Post,
+                    value: Some(0x42),
+                    status: Some(0),
+                },
+                options: RuleOptions {
+                    condition: Some("cpu.MPR1 == $f8 && peek8(physical, physical) == value".into()),
+                    once: true,
+                    ..RuleOptions::default()
+                },
+            },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_debug(&mut session, &mut audio) else {
+        panic!("watchpoint")
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert!(!stop.stops[0].pending);
+    assert!(matches!(
+        stop.stops[0].detail,
+        StopDetail::Access {
+            address: 1,
+            value: Some(0x42),
+            ..
+        }
+    ));
+    assert!(session.rule_status(id).unwrap().disabled);
+    let LastWriter::Covered { write, .. } = session.last_writer(PCE_LOGICAL_SPACE, 0x2000).unwrap()
+    else {
+        panic!("retained writer")
+    };
+    let physical = PceCodeAddress::Physical(PceBankAddress::new(0, 6).unwrap()).pc();
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: physical });
+    assert_eq!(
+        session.listing(PCE_CPU_SOURCE, physical, 1).unwrap()[0].text,
+        "STA $2000"
+    );
+
+    let pc = PceCodeAddress::Physical(PceBankAddress::new(0, 9).unwrap()).pc();
+    let id = session
+        .set_rule(Rule {
+            source: PCE_CPU_SOURCE,
+            selector: RuleSelector::Instruction { pc },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_debug(&mut session, &mut audio) else {
+        panic!("execute rule")
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    session.clear_rule(id).unwrap();
+    session
+        .poke_register(RegisterPoke {
+            master: PCE_CPU_SOURCE,
+            name: "MPR1",
+            value: 0xf9,
+        })
+        .unwrap();
+    session.undo_mutation().unwrap();
+    assert_eq!(session.system.pce_cpu().registers.mpr[1], 0xf8);
+    session.redo_mutation().unwrap();
+    assert_eq!(session.system.pce_cpu().registers.mpr[1], 0xf9);
+
+    session.edit_memory(PCE_WRAM_SPACE, 0, &[0x7b]).unwrap();
+    session.undo_mutation().unwrap();
+    let mut byte = [0];
+    session.peek(PCE_WRAM_SPACE, 0, &mut byte).unwrap();
+    assert_eq!(byte, [0x42]);
+    session.redo_mutation().unwrap();
+    session.peek(PCE_WRAM_SPACE, 0, &mut byte).unwrap();
+    assert_eq!(byte, [0x7b]);
+}
+
+#[test]
+fn debugger_steps_over_out_line_and_field() {
+    use top_host_api::{Rule, RuleSelector, StepUnit, StopDetail};
+
+    let mut rom = vec![0; 8192];
+    rom[..10].copy_from_slice(&[0x20, 0x06, 0xe0, 0x4c, 0x00, 0xe0, 0xea, 0x60, 0xea, 0xea]);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let mut session = PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let mut audio = Audio::default();
+    let bp = session
+        .set_rule(Rule {
+            source: PCE_CPU_SOURCE,
+            selector: RuleSelector::Instruction { pc: 0xe000 },
+        })
+        .unwrap();
+    assert!(matches!(
+        run_debug(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    session.clear_rule(bp).unwrap();
+    session
+        .poke_register(top_host_api::RegisterPoke {
+            master: PCE_CPU_SOURCE,
+            name: "MPR1",
+            value: 0xf8,
+        })
+        .unwrap();
+    let mut step = |session: &mut PceSession, unit: StepUnit| {
+        let id = session.step(unit).unwrap();
+        let RunOutcome::Stopped(stop) = run_debug(session, &mut audio) else {
+            panic!("step {unit:?}")
+        };
+        assert_eq!(stop.stops[0].rule_id, id);
+        assert_eq!(stop.stops[0].detail, StopDetail::Step(unit));
+        stop
+    };
+    let master = PCE_CPU_SOURCE;
+    step(&mut session, StepUnit::Over { master });
+    assert_eq!(session.system.pce_cpu().registers.pc, 0xe003);
+    step(&mut session, StepUnit::RunTo { master, pc: 0xe006 });
+    step(&mut session, StepUnit::Out { master });
+    assert_eq!(session.system.pce_cpu().registers.pc, 0xe003);
+    step(&mut session, StepUnit::Line);
+    assert_eq!(session.cut().edge % Grid::LINE, 0);
+    assert!(step(&mut session, StepUnit::Field).field_finalized);
+}
+
+#[test]
+fn debugger_freezes_a_current_physical_search_result() {
+    use top_host_api::{
+        DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+        MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+    };
+
+    let mut session = boot();
+    // First run admits reset, whose RAM initialization precedes the freeze.
+    frame(&mut session, &mut Audio::default());
+    session.edit_memory(PCE_WRAM_SPACE, 7, &[0x2a]).unwrap();
+    let result = session
+        .memory_search_start(MemorySearchRequest {
+            space: PCE_WRAM_SPACE,
+            address: 0,
+            len: 16,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Little,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Exact(0x2a),
+        })
+        .unwrap();
+    assert_eq!(session.memory_search_page(0, 1).unwrap().rows[0].address, 7);
+    session
+        .freeze_memory_search_result(&result.revision, 7)
+        .unwrap();
+    session.edit_memory(PCE_WRAM_SPACE, 7, &[0x19]).unwrap();
+    assert_eq!(
+        session.freeze_memory_search_result(&result.revision, 7),
+        Err(DebugError::Unavailable)
+    );
+    frame(&mut session, &mut Audio::default());
+    let mut byte = [0];
+    session.peek(PCE_WRAM_SPACE, 7, &mut byte).unwrap();
+    assert_eq!(byte, [0x2a]);
+    assert!(!session.mutation_transcript().unwrap().can_undo);
+}
+
+#[test]
+fn debugger_psg_mute_only_changes_host_playback() {
+    // Program channel 0 for direct DAC output, then loop at $E019.
+    let mut rom = vec![0; 8192];
+    let code = [
+        0xa9, 0xff, 0x53, 0x04, // MPR2 = I/O
+        0xa9, 0x00, 0x8d, 0x00, 0x48, // Select channel 0
+        0xa9, 0xff, 0x8d, 0x01, 0x48, // Master balance
+        0x8d, 0x05, 0x48, // Channel balance
+        0x8d, 0x04, 0x48, // Enable direct DAC with full volume
+        0xa9, 0x1f, 0x8d, 0x06, 0x48, // Set DAC code
+        0x4c, 0x19, 0xe0, // JMP to itself
+    ];
+    rom[..code.len()].copy_from_slice(&code);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let start = || PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let mut plain = start();
+    let mut muted = start();
+    let mut other = start();
+    let channel_zero = [true, false, false, false, false, false];
+    let channel_one = [false, true, false, false, false, false];
+    top_host_api::WorkspaceCommand::PcePsgMute(channel_zero)
+        .apply(&mut muted)
+        .unwrap();
+    top_host_api::WorkspaceCommand::PcePsgMute(channel_one)
+        .apply(&mut other)
+        .unwrap();
+    let mut expected = Audio::default();
+    let mut silent = Audio::default();
+    let mut unchanged = Audio::default();
+    frame(&mut plain, &mut expected);
+    frame(&mut muted, &mut silent);
+    frame(&mut other, &mut unchanged);
+    assert!(expected.samples.iter().any(|&pair| pair != [0; 2]));
+    assert_eq!(silent.first, expected.first);
+    assert_eq!(silent.samples.len(), expected.samples.len());
+    assert!(silent.samples.iter().all(|&pair| pair == [0; 2]));
+    assert_eq!(unchanged.samples, expected.samples);
+    assert_eq!(plain.digests(), muted.digests());
+    assert_eq!(plain.state_hash().unwrap(), muted.state_hash().unwrap());
+    assert_eq!(
+        state(&mut plain, StateContext::File),
+        state(&mut muted, StateContext::File)
+    );
+    let view = top_host_api::Probe::pce_audio_view(&muted).unwrap();
+    assert_eq!(view.muted, channel_zero);
+    assert!(view.voices[0].enabled && view.voices[0].dda_mode);
+    assert!(view.adpcm.is_none());
+}
+
+#[test]
+fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
+    use top_core::{
+        CdMedia, CdSector, CdTrack,
+        pce::cd::{CdBoard, CdUnit, FirmwareRole},
+    };
+    use top_host_api::{AddressSpace, DebugError, Probe};
+
+    let ram = AddressSpace(18);
+    let ports = AddressSpace(19);
+    let card = boot();
+    assert!(matches!(card.pce_cd_debug(), Err(DebugError::Unsupported)));
+    assert!(card.memory_len(ram).is_none());
+    assert!(card.memory_len(ports).is_none());
+
+    let firmware = vec![0; 0x4_0000];
+    let track = CdTrack {
+        start: 0,
+        index_one: 150,
+        data: true,
+    };
+    let sectors = vec![
+        CdSector {
+            raw: [0; 2352],
+            subcode: [0; 96]
+        };
+        151
+    ];
+    let disc = CdMedia::new(Box::new([track]), 151)
+        .unwrap()
+        .with_sectors(sectors.into_boxed_slice())
+        .unwrap();
+    let mut cd = PceSession::boot_cd(
+        PceProfile::default(),
+        CdBoot {
+            board: CdBoard {
+                unit: CdUnit::Duo,
+                firmware: FirmwareRole::ArcadeDuo,
+            },
+            firmware: &firmware,
+            discs: Box::new([disc]),
+            bram: None,
+        },
+        PceAccessories::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_eq!(cd.memory_len(ram), Some(0x20_0000));
+    assert_eq!(cd.memory_len(ports), Some(0x100));
+    assert!(cd.address_spaces().iter().any(|&(space, _)| space == ram));
+    let before = cd.state_hash().unwrap();
+    cd.set_pce_cd_trace(true).unwrap();
+    let snapshot = cd.pce_cd_debug().unwrap();
+    assert_eq!(snapshot.lead_out, Some(151));
+    assert_eq!(snapshot.tracks[0].index_one, 150);
+    assert_eq!(snapshot.phases.len(), 1);
+    assert!(snapshot.arcade.is_some());
+    assert!(cd.pce_audio_view().unwrap().adpcm.is_some());
+    let mut bytes = [0xff; 2];
+    cd.peek(ports, 0xfe, &mut bytes).unwrap();
+    assert_eq!(bytes, [0x10, 0x51]);
+    cd.peek(ram, 0x1f_fffe, &mut bytes).unwrap();
+    assert_eq!(bytes, [0; 2]);
+    assert!(matches!(
+        cd.peek(ram, 0x1f_ffff, &mut bytes),
+        Err(DebugError::InvalidTarget)
+    ));
+    assert_eq!(cd.state_hash().unwrap(), before);
 }

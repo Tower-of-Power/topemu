@@ -18,6 +18,7 @@ pub(crate) mod ld65;
 mod lyxass;
 pub mod nes;
 mod newcc65;
+pub mod pce;
 mod sdcc;
 mod source;
 pub mod v810;
