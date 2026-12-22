@@ -9,3 +9,6 @@ description = "NEC PC-FXGA HuC6273 Aurora graphics accelerator specification"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
