@@ -148,6 +148,7 @@
 //! | `BadChunkId` | CAS id byte outside `0x20..=0x7F` |
 //! | `BadBaudRate` | CAS `baud` of 0 |
 //! | `BadChunkLength` | CAS `fsk `/`pwml` odd, `pwms` not 2, `pwmc` not a multiple of 3 |
+//! | `UnsupportedPwm` | CAS `pwms`, `pwmc`, `pwml` or `pwmd` before #1836 |
 //! | `BadPwmParameter` | CAS rate 0, edge field 0 or 3, or a `pwmd` width of 0 |
 //! | `NotAtariExecutable` | XEX that is a `SpartaDOS` X relocatable or an MS-DOS/Windows program |
 //! | `XexAddressLimit` | XEX segment targets an address outside the virtual disk loader's supported RAM |
@@ -377,8 +378,10 @@
 //!     §C.1 p. 486.
 //! 11. Atari800 `src/binload.c:57-220`.
 
+pub mod cas;
 pub mod xex;
 
+pub use cas::TapeImage;
 pub use xex::{XexProgram, parse_xex};
 
 use alloc::{vec, vec::Vec};
@@ -422,6 +425,8 @@ pub enum MediaError {
     BadBaudRate,
     BadChunkLength,
     BadPwmParameter,
+    /// A CAS turbo block that requires PWM support (#1836).
+    UnsupportedPwm([u8; 4]),
     NotAtariExecutable,
     NoSegments,
     XexAddressLimit {
