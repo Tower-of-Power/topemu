@@ -1898,7 +1898,8 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7TI", 1),
             (*b"A7RI", 1),
             (*b"A7IO", 1),
-            (*b"A7AU", 1)
+            (*b"A7AU", 1),
+            (*b"A7CT", 1)
         ]
     );
     for (tag, version, layout) in layouts {
