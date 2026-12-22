@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Atari 810, 1050 and generic double-density disk drives
+//! # Atari 810, 1050, US Doubler, XF551 and generic double-density disk drives
 //!
 //! # Used in
 //!
 //! Atari 400, 800, 600XL, 800XL, 65XE, 800XE, 130XE and XEGS, NTSC and PAL,
-//! as `D1:` to `D4:` on SIO. Atari 810, Atari 1050 and a generic
-//! double-density drive (first milestone); US Doubler and XF551 high speed
-//! (later, not implemented).
+//! as `D1:` to `D4:` on SIO. Atari 810, Atari 1050, a generic double-density
+//! drive, a 1050 with the US Doubler and the XF551.
 //!
 //! # Overview
 //!
@@ -89,7 +88,9 @@
 //!
 //! 10. **High speed, US Doubler.** A command frame sent at the high rate
 //!     (POKEY divisor 10) makes every byte of that command high speed. Divisor
-//!     40 still works \[1 p.281].
+//!     40 still works \[1 p.281]. The model listens at both rates and takes
+//!     whichever frame is good. The `S`, `P` and `$3F` delays do not change
+//!     with the rate (U-3337).
 //! 11. **High speed by command bit 7 (XF551, generic).** The command frame and
 //!     its `ACK`/`NAK` use 19,200 baud; a frame sent at the high rate gets no
 //!     answer. Bit 7 of the command moves `Complete`/`Error`, both data frames
@@ -97,7 +98,8 @@
 //!     `$CE`, `$CF`, `$D0`, `$D2`, `$D3`, `$D7` and `$E6` (generic only) are
 //!     `$21`, `$22`, `$4E`, `$4F`, `$50`, `$52`, `$53`, `$57` and `$66` with
 //!     that bit. One exception: on the XF551 `$A1` stays at 19,200
-//!     \[2 `disk.cpp:508`, `816-865`, `2464-2470`].
+//!     \[2 `disk.cpp:508`, `816-865`, `2464-2470`]. A data frame follows the
+//!     `Complete` slot after `G` cycles at high rate (quirk 9).
 //!
 //! ## Commands
 //!
@@ -378,8 +380,10 @@
 //!   no interleave table.
 //! - U-3334: slot times the quirks do not give: a refused format, a read with
 //!   no disk, a disk changed during a command.
-//! - U-3335: which layouts the generic drive formats, and its answer to one it
-//!   cannot.
+//! - U-3335: which layouts the generic drive, US Doubler and XF551 format,
+//!   and their answer to one they cannot.
+//! - U-3337: high-speed delays the quirks do not give, and what the XF551
+//!   density change affects before a format.
 //!
 //! # References
 //!
@@ -405,8 +409,9 @@ const NAK: u8 = 0x4e;
 const COMPLETE: u8 = 0x43;
 const ERROR: u8 = 0x45;
 
-/// Cycles per revolution of every profile here.
+/// Cycles per revolution of every profile but the XF551.
 const REVOLUTION: u64 = 372_869;
+const XF551_REVOLUTION: u64 = 357_955;
 const SPIN_UP: u64 = 894_886;
 /// Command frame and standard data receive cell (quirk 1).
 const RX_CELL: u64 = 94;
@@ -414,6 +419,10 @@ const RX_CELL: u64 = 94;
 const COMMAND_TO_CONTROLLER: u64 = 5756;
 /// Inbound checksum stop cell to data ACK or NAK (quirk 8).
 const DATA_ACK_DELAY: u64 = 1530;
+/// The US Doubler's high-speed POKEY divisor, the answer to `$3F`.
+const HIGH_SPEED_INDEX: u8 = 10;
+/// ACK slot to the Complete of `$3F` (quirk 17).
+const INDEX_DELAY: u64 = 450;
 /// Data ACK to the Complete of a PERCOM write (quirk 16).
 const PERCOM_WRITE_DELAY: u64 = 450;
 const WRITE_DELAY: u64 = 10_000;
@@ -427,6 +436,7 @@ pub const FRAME_BYTES: usize = 8193;
 
 const PERCOM_SD: [u8; 12] = [0x28, 1, 0, 0x12, 0, 0, 0, 0x80, 0xff, 0, 0, 0];
 const PERCOM_ED: [u8; 12] = [0x28, 1, 0, 0x1a, 0, 4, 0, 0x80, 0xff, 0, 0, 0];
+const PERCOM_DD: [u8; 12] = [0x28, 1, 0, 0x12, 0, 4, 1, 0, 0xff, 0, 0, 0];
 const PERCOM_DSDD: [u8; 12] = [0x28, 1, 0, 0x12, 1, 4, 1, 0, 0xff, 0, 0, 0];
 
 /// The drive profile, a fixed property of the attached unit.
@@ -436,6 +446,9 @@ pub enum DriveModel {
     Atari1050,
     /// The generic double-density drive with a PERCOM block.
     DoubleDensity,
+    /// A 1050 with the US Doubler upgrade.
+    UsDoubler,
+    Xf551,
 }
 
 /// One column of the "Drive profiles" table, in slots.
@@ -457,6 +470,12 @@ struct Profile {
     senses_empty: bool,
     waits_long: bool,
     commands: &'static [u8],
+    /// Transmit cell and byte period at high speed, 0 for none.
+    high_t: u64,
+    high_b: u64,
+    /// Complete/Error to data at high speed.
+    gap: u64,
+    revolution: u64,
 }
 
 const ATARI_810: Profile = Profile {
@@ -476,6 +495,10 @@ const ATARI_810: Profile = Profile {
     senses_empty: false,
     waits_long: false,
     commands: &[0x21, 0x50, 0x52, 0x53, 0x57],
+    high_t: 0,
+    high_b: 0,
+    gap: 0,
+    revolution: REVOLUTION,
 };
 
 const ATARI_1050: Profile = Profile {
@@ -495,6 +518,10 @@ const ATARI_1050: Profile = Profile {
     senses_empty: true,
     waits_long: true,
     commands: &[0x21, 0x22, 0x50, 0x52, 0x53, 0x57],
+    high_t: 0,
+    high_b: 0,
+    gap: 0,
+    revolution: REVOLUTION,
 };
 
 const DOUBLE_DENSITY: Profile = Profile {
@@ -514,11 +541,38 @@ const DOUBLE_DENSITY: Profile = Profile {
     senses_empty: true,
     waits_long: false,
     commands: &[0x21, 0x22, 0x4e, 0x4f, 0x50, 0x52, 0x53, 0x57, 0x66],
+    high_t: 45,
+    high_b: 451,
+    gap: 0,
+    revolution: REVOLUTION,
 };
 
-/// Transmit cell and byte period of the generic drive at high speed.
-const HIGH_T: u64 = 45;
-const HIGH_B: u64 = 451;
+const US_DOUBLER: Profile = Profile {
+    t: 95,
+    b: 956,
+    percom: 787,
+    status: 447,
+    commands: &[0x21, 0x22, 0x3f, 0x4e, 0x4f, 0x50, 0x52, 0x53, 0x57, 0x66],
+    high_t: 34,
+    high_b: 394,
+    gap: 132,
+    ..ATARI_1050
+};
+
+const XF551: Profile = Profile {
+    t: 93,
+    b: 934,
+    status: 1987,
+    percom: 2076,
+    step: 10_739,
+    senses_empty: false,
+    commands: &[0x21, 0x22, 0x4e, 0x4f, 0x50, 0x52, 0x53, 0x57],
+    high_t: 45,
+    high_b: 451,
+    gap: 2112,
+    revolution: XF551_REVOLUTION,
+    ..ATARI_1050
+};
 
 impl DriveModel {
     const fn profile(self) -> &'static Profile {
@@ -526,18 +580,22 @@ impl DriveModel {
             Self::Atari810 => &ATARI_810,
             Self::Atari1050 => &ATARI_1050,
             Self::DoubleDensity => &DOUBLE_DENSITY,
+            Self::UsDoubler => &US_DOUBLER,
+            Self::Xf551 => &XF551,
         }
     }
 
     /// Bytes of the largest disk this mechanism formats: single density on
-    /// the 810, enhanced density on the 1050, and double sided double density
-    /// on the generic drive (quirk 34, U-3335).
+    /// the 810, enhanced density on the 1050, double density on the US
+    /// Doubler, and double sided double density on the XF551 and the generic
+    /// drive (quirk 34, U-3335).
     #[must_use]
     pub fn formattable(self) -> usize {
         let block = match self {
             Self::Atari810 => &PERCOM_SD,
             Self::Atari1050 => &PERCOM_ED,
-            Self::DoubleDensity => &PERCOM_DSDD,
+            Self::UsDoubler => &PERCOM_DD,
+            Self::Xf551 | Self::DoubleDensity => &PERCOM_DSDD,
         };
         geometry_of(block).map_or(0, payload)
     }
@@ -549,8 +607,12 @@ impl DriveModel {
             return Some((command, false));
         }
         let base = command & 0x7f;
-        (self == Self::DoubleDensity && command & 0x80 != 0 && commands.contains(&base))
-            .then_some((base, true))
+        // The XF551 formats `$A1` at 19,200 baud.
+        let high = !(self == Self::Xf551 && command == 0xa1);
+        (matches!(self, Self::DoubleDensity | Self::Xf551)
+            && command & 0x80 != 0
+            && commands.contains(&base))
+        .then_some((base, high))
     }
 }
 
@@ -740,6 +802,13 @@ pub struct DriveState {
     mount: u32,
     /// Manifest index of the inserted disk plus one, or 0 for none.
     inserted: u8,
+    /// US Doubler: the receiver and frame at the high rate (quirk 10).
+    fast_rx: Receiver,
+    fast_frame: [u8; 5],
+    fast_count: u8,
+    fast_end: u64,
+    /// The command ACK goes out at the high rate.
+    high_ack: bool,
 }
 
 pod_struct!(DriveState {
@@ -777,9 +846,14 @@ pod_struct!(DriveState {
     32 => weak: u32,
     33 => mount: u32,
     34 => inserted: u8,
+    35 => fast_rx: Receiver,
+    36 => fast_frame: [u8; 5],
+    37 => fast_count: u8 => 0..6,
+    38 => fast_end: u64,
+    39 => high_ack: bool,
 });
 
-/// One 810, 1050 or generic double-density unit on the bus.
+/// One drive unit on the bus.
 ///
 /// The caller runs it in tick order: [`Drive::transmit`] for the edges
 /// scheduled at a tick, then [`Drive::receive`] with the lines the computer
@@ -828,9 +902,13 @@ impl Drive {
             unit,
             slot,
             st: DriveState {
-                controller: 0xdf,
+                controller: if model == DriveModel::Xf551 {
+                    0xff
+                } else {
+                    0xdf
+                },
                 percom: PERCOM_SD,
-                angle: u32::try_from(seed % REVOLUTION).unwrap_or(0),
+                angle: u32::try_from(seed % model.profile().revolution).unwrap_or(0),
                 weak: weak.max(1),
                 ..DriveState::default()
             },
@@ -893,6 +971,7 @@ impl Drive {
             self.st.tx.deadline(),
             self.step_deadline(),
             self.st.rx.deadline(),
+            self.st.fast_rx.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -914,8 +993,9 @@ impl Drive {
         if asserted && !self.st.asserted {
             self.assert_command();
         }
+        let profile = self.model.profile();
         let cell = if self.st.high && matches!(self.st.phase, Phase::AckSlot | Phase::AwaitData) {
-            HIGH_T
+            profile.high_t
         } else {
             RX_CELL
         };
@@ -923,6 +1003,15 @@ impl Drive {
         while self.st.rx.deadline().is_some_and(|due| due <= now) {
             if let Some(byte) = self.st.rx.fire() {
                 self.admit(byte, disk.as_deref());
+            }
+        }
+        if self.model == DriveModel::UsDoubler {
+            let cell = profile.high_t * self.slot;
+            self.st.fast_rx.line(now, lines.sod, cell);
+            while self.st.fast_rx.deadline().is_some_and(|due| due <= now) {
+                if let Some(byte) = self.st.fast_rx.fire() {
+                    self.admit_fast(byte, disk.as_deref());
+                }
             }
         }
         if !asserted && self.st.asserted {
@@ -976,6 +1065,9 @@ impl Drive {
         ];
         if usize::from(state.inserted) > disks
             || !state.rx.valid()
+            || !state.fast_rx.valid()
+            || state.fast_end > LATEST
+            || u64::from(state.angle) >= self.model.profile().revolution
             || !state.tx.valid()
             || times.into_iter().any(|time| time > LATEST)
             || (state.motor_off > LATEST && state.motor_off != u64::MAX)
@@ -1001,15 +1093,20 @@ impl Drive {
             let edge = self.st.tx.deadline().filter(due);
             let step = self.step_deadline().filter(due);
             let sample = self.st.rx.deadline().filter(|&at| at < now);
-            let Some(at) = [edge, step, sample].into_iter().flatten().min() else {
+            let fast = self.st.fast_rx.deadline().filter(|&at| at < now);
+            let Some(at) = [edge, step, sample, fast].into_iter().flatten().min() else {
                 return;
             };
             if edge == Some(at) {
                 self.st.tx.fire();
             } else if step == Some(at) {
                 self.step(at, disk.as_deref_mut());
-            } else if let Some(byte) = self.st.rx.fire() {
-                self.admit(byte, disk.as_deref());
+            } else if sample == Some(at) {
+                if let Some(byte) = self.st.rx.fire() {
+                    self.admit(byte, disk.as_deref());
+                }
+            } else if let Some(byte) = self.st.fast_rx.fire() {
+                self.admit_fast(byte, disk.as_deref());
             }
         }
     }
@@ -1019,6 +1116,7 @@ impl Drive {
             self.st.collecting = true;
             self.st.negated = false;
             self.st.count = 0;
+            self.st.fast_count = 0;
         }
     }
 
@@ -1026,15 +1124,17 @@ impl Drive {
         if !self.st.collecting {
             return;
         }
-        match self.st.count {
-            0 => self.st.collecting = false,
-            count => {
-                self.st.negated = true;
-                self.st.negated_at = now;
-                if count == 5 {
-                    self.evaluate(disk);
-                }
-            }
+        if self.st.count == 0 && self.st.fast_count == 0 {
+            self.st.collecting = false;
+            return;
+        }
+        self.st.negated = true;
+        self.st.negated_at = now;
+        if self.st.count == 5 {
+            self.evaluate(false, disk);
+        }
+        if self.st.collecting && self.st.fast_count == 5 {
+            self.evaluate(true, disk);
         }
     }
 
@@ -1057,7 +1157,7 @@ impl Drive {
                 if self.st.count == 5 {
                     self.st.frame_end = byte.data_end;
                     if self.st.negated {
-                        self.evaluate(disk);
+                        self.evaluate(false, disk);
                     }
                 }
             }
@@ -1065,24 +1165,49 @@ impl Drive {
         }
     }
 
-    /// Acts on a complete frame at `t0`, the later of its last data cell and
-    /// the negation of COMMAND.
-    fn evaluate(&mut self, disk: Option<&Disk>) {
-        self.st.collecting = false;
-        let [device, command, aux1, aux2, sum] = self.st.frame;
-        if checksum(&self.st.frame[..4]) != sum || device != 0x30 + self.unit {
+    /// Takes one byte of a command frame at the high rate.
+    fn admit_fast(&mut self, byte: RxByte, disk: Option<&Disk>) {
+        if self.st.phase != Phase::Idle || !self.st.collecting || self.st.fast_count >= 5 {
             return;
         }
+        self.st.fast_frame[usize::from(self.st.fast_count)] = byte.byte;
+        self.st.fast_count += 1;
+        if self.st.fast_count == 5 {
+            self.st.fast_end = byte.data_end;
+            if self.st.negated {
+                self.evaluate(true, disk);
+            }
+        }
+    }
+
+    /// Acts on a complete frame at `t0`, the later of its last data cell and
+    /// the negation of COMMAND. A bad frame is silence, and leaves the other
+    /// rate's frame to finish.
+    fn evaluate(&mut self, fast: bool, disk: Option<&Disk>) {
+        let (frame, end) = if fast {
+            (self.st.fast_frame, self.st.fast_end)
+        } else {
+            (self.st.frame, self.st.frame_end)
+        };
+        let [device, command, aux1, aux2, sum] = frame;
+        // The XF551 wants COMMAND held to the end of the frame (quirk 4).
+        let early = self.model == DriveModel::Xf551 && self.st.negated_at < end;
+        if checksum(&frame[..4]) != sum || device != 0x30 + self.unit || early {
+            return;
+        }
+        self.st.collecting = false;
+        self.st.frame_end = end;
         let t0 = self.st.frame_end.max(self.st.negated_at);
         self.settle_motor(t0, disk);
         self.st.accepted_at = t0;
         self.st.accepted_mount = self.st.mount;
         self.st.sector = u16::from_le_bytes([aux1, aux2]);
         self.st.used_motor = false;
-        self.st.high = false;
+        self.st.high = fast;
+        self.st.high_ack = fast;
         self.st.length = 0;
         let profile = self.model.profile();
-        let Some((base, high)) = self.model.decode(command) else {
+        let Some((base, bit7)) = self.model.decode(command) else {
             self.nak();
             return;
         };
@@ -1092,7 +1217,7 @@ impl Drive {
             return;
         }
         self.st.command = base;
-        self.st.high = high;
+        self.st.high = fast || bit7;
         if base == 0x53 {
             self.load_status(disk);
         }
@@ -1137,7 +1262,8 @@ impl Drive {
     fn angle(&self, now: u64) -> u64 {
         let angle = u64::from(self.st.angle);
         if self.st.motor {
-            (angle + now.saturating_sub(self.st.motor_since) / self.slot) % REVOLUTION
+            let revolution = self.model.profile().revolution;
+            (angle + now.saturating_sub(self.st.motor_since) / self.slot) % revolution
         } else {
             angle
         }
@@ -1172,9 +1298,9 @@ impl Drive {
         match self.st.phase {
             Phase::Idle | Phase::AwaitData => {}
             Phase::Ack => {
-                self.send(now, ACK, false);
+                self.send(now, ACK, self.st.high_ack);
                 self.st.phase = Phase::AckSlot;
-                self.st.at = now + self.model.profile().b * self.slot;
+                self.st.at = now + self.period(self.st.high_ack);
             }
             Phase::AckSlot => self.acknowledged(now, disk.as_deref()),
             Phase::DataAck => {
@@ -1199,6 +1325,9 @@ impl Drive {
                 } else {
                     self.st.phase = Phase::Data;
                     self.st.index = 0;
+                    if self.st.high {
+                        self.st.at += self.model.profile().gap * self.slot;
+                    }
                 }
             }
             Phase::Data => {
@@ -1221,13 +1350,15 @@ impl Drive {
     }
 
     fn send(&mut self, now: u64, byte: u8, high: bool) {
-        let cell = if high { HIGH_T } else { self.model.profile().t };
+        let profile = self.model.profile();
+        let cell = if high { profile.high_t } else { profile.t };
         self.st.tx.send(now, byte, cell * self.slot);
     }
 
     /// The byte period in ticks.
     fn period(&self, high: bool) -> u64 {
-        let slots = if high { HIGH_B } else { self.model.profile().b };
+        let profile = self.model.profile();
+        let slots = if high { profile.high_b } else { profile.b };
         slots * self.slot
     }
 
@@ -1243,6 +1374,7 @@ impl Drive {
         }
         self.st.phase = Phase::Idle;
         self.st.high = false;
+        self.st.high_ack = false;
     }
 
     fn reply_at(&mut self, at: u64, reply: u8) {
@@ -1258,8 +1390,17 @@ impl Drive {
             0x53 => {
                 self.reply_at(now + (profile.status - profile.t) * self.slot, COMPLETE);
             }
+            0x3f => {
+                self.fill_frame(0, &[HIGH_SPEED_INDEX]);
+                self.st.length = 1;
+                self.reply_at(now + INDEX_DELAY * self.slot, COMPLETE);
+            }
             0x4e => {
-                let percom = self.st.percom;
+                let mut percom = self.st.percom;
+                if self.model == DriveModel::Xf551 {
+                    percom[1] = 0;
+                    percom[8] = 1;
+                }
                 self.fill_frame(0, &percom);
                 self.st.length = 12;
                 self.reply_at(now + (profile.percom - profile.t) * self.slot, COMPLETE);
@@ -1299,7 +1440,10 @@ impl Drive {
     fn data_acknowledged(&mut self, now: u64, disk: Option<&Disk>) {
         match self.st.command {
             0x4f => {
-                let block: [u8; 12] = core::array::from_fn(|i| self.inbox.bytes()[i]);
+                let mut block: [u8; 12] = core::array::from_fn(|i| self.inbox.bytes()[i]);
+                if self.model == DriveModel::Xf551 {
+                    block = xf551_percom(&block);
+                }
                 if geometry_of(&block).is_some() {
                     self.st.percom = block;
                     self.st.controller = STATUS_GOOD;
@@ -1334,7 +1478,7 @@ impl Drive {
         let wait = if self.model.profile().senses_empty {
             0
         } else {
-            self.start_motor(now, disk) + 2 * REVOLUTION
+            self.start_motor(now, disk) + 2 * self.model.profile().revolution
         };
         self.reply_at(now + wait * self.slot, ERROR);
     }
@@ -1371,7 +1515,8 @@ impl Drive {
         match self.model {
             DriveModel::Atari810 => one_side && geometry.sector_size == 128 && !copy.mfm,
             DriveModel::Atari1050 => one_side && geometry.sector_size == 128,
-            DriveModel::DoubleDensity => true,
+            DriveModel::UsDoubler => one_side && geometry.sector_size <= 256,
+            DriveModel::Xf551 | DriveModel::DoubleDensity => true,
         }
     }
 
@@ -1382,6 +1527,7 @@ impl Drive {
         };
         let geometry = disk.geometry();
         let head = self.angle(now);
+        let revolution = self.model.profile().revolution;
         let mut best: Option<Found> = None;
         let mut copies = 0;
         let mut bad_addresses = 0;
@@ -1396,10 +1542,10 @@ impl Drive {
                 continue;
             }
             let angle = copy.angle.map_or_else(
-                || untimed_angle(geometry, self.st.sector),
-                |units| u64::from(units) * REVOLUTION / u64::from(ANGLE_UNITS),
+                || untimed_angle(geometry, self.st.sector, revolution),
+                |units| u64::from(units) * revolution / u64::from(ANGLE_UNITS),
             );
-            let wait = (angle + REVOLUTION - head) % REVOLUTION;
+            let wait = (angle + revolution - head) % revolution;
             if best.as_ref().is_none_or(|found| wait < found.wait) {
                 best = Some(Found {
                     wait,
@@ -1425,7 +1571,10 @@ impl Drive {
 
     /// The status byte this drive derives from a 1050 value (quirk 28).
     fn derived_status(&self, status: u8) -> u8 {
-        if self.model == DriveModel::Atari1050 {
+        if matches!(
+            self.model,
+            DriveModel::Atari1050 | DriveModel::UsDoubler | DriveModel::Xf551
+        ) {
             return status;
         }
         let mut derived = (status & !0x40) | ((status & 0x20) << 1);
@@ -1461,7 +1610,7 @@ impl Drive {
             let retry = if profile.retry_1050 {
                 found.wait + whole + profile.step + profile.settle
             } else {
-                found.wait + REVOLUTION + whole
+                found.wait + profile.revolution + whole
             };
             self.st.at = now + retry * self.slot;
             return;
@@ -1571,7 +1720,7 @@ impl Drive {
         self.st.controller = STATUS_GOOD;
         self.st.failed = false;
         let verify = if self.st.command == 0x57 {
-            REVOLUTION
+            self.model.profile().revolution
         } else {
             0
         };
@@ -1600,10 +1749,14 @@ impl Drive {
             self.refuse_format(now, current);
             return;
         };
-        let single_density_only = self.model != DriveModel::DoubleDensity;
+        let forces_single = match self.model {
+            DriveModel::Atari810 | DriveModel::Atari1050 => true,
+            DriveModel::Xf551 => u16::from_be_bytes([self.st.percom[2], self.st.percom[3]]) >= 26,
+            DriveModel::UsDoubler | DriveModel::DoubleDensity => false,
+        };
         if self.st.command == 0x22 {
             self.st.percom = PERCOM_ED;
-        } else if self.st.command == 0x21 && single_density_only {
+        } else if self.st.command == 0x21 && forces_single {
             self.st.percom = PERCOM_SD;
         }
         let Some(geometry) = geometry_of(&self.st.percom) else {
@@ -1630,7 +1783,7 @@ impl Drive {
                 } else {
                     distance * profile.step + profile.settle
                 };
-                passes += ((delay - 1) / REVOLUTION + 2) * REVOLUTION;
+                passes += ((delay - 1) / profile.revolution + 2) * profile.revolution;
                 self.st.head = track;
             }
         }
@@ -1672,11 +1825,11 @@ impl Drive {
             drive |= 0x10;
         }
         if let Some(geometry) = geometry {
-            let double = self.model == DriveModel::DoubleDensity;
-            if double && geometry.sector_size >= 256 {
+            let two_sided = matches!(self.model, DriveModel::Xf551 | DriveModel::DoubleDensity);
+            if (two_sided || self.model == DriveModel::UsDoubler) && geometry.sector_size >= 256 {
                 drive |= 0x20;
             }
-            if double && geometry.sides > 1 {
+            if two_sided && geometry.sides > 1 {
                 drive |= 0x40;
             }
             if self.model != DriveModel::Atari810 && geometry.sectors_per_track == 26 {
@@ -1690,7 +1843,12 @@ impl Drive {
         } else {
             self.st.controller
         };
-        self.fill_frame(0, &[drive, controller, 0xe0, 0]);
+        let timeout = if self.model == DriveModel::Xf551 {
+            0xfe
+        } else {
+            0xe0
+        };
+        self.fill_frame(0, &[drive, controller, timeout, 0]);
         self.st.length = 4;
     }
 }
@@ -1706,7 +1864,7 @@ fn read_time(mfm: bool, len: u16) -> u64 {
 }
 
 /// Where a sector of an image without timing starts, in cycles (quirk 21).
-fn untimed_angle(geometry: Geometry, sector: u16) -> u64 {
+fn untimed_angle(geometry: Geometry, sector: u16, revolution: u64) -> u64 {
     const SD: [u8; 18] = [0, 9, 1, 10, 2, 11, 3, 12, 4, 13, 5, 14, 6, 15, 7, 16, 8, 17];
     const ED: [u8; 26] = [
         0, 13, 1, 14, 2, 15, 3, 16, 4, 17, 5, 18, 6, 19, 7, 20, 8, 21, 9, 22, 10, 23, 11, 24, 12,
@@ -1722,10 +1880,10 @@ fn untimed_angle(geometry: Geometry, sector: u16) -> u64 {
         (18, 256, _) => (&DD, 525_312),
         // No table: evenly spaced in order (U-3333).
         _ => {
-            return u64::try_from(index).unwrap_or(0) * REVOLUTION / u64::from(spt);
+            return u64::try_from(index).unwrap_or(0) * revolution / u64::from(spt);
         }
     };
-    u64::from(table[index]) * spacing * REVOLUTION / 10_000_000
+    u64::from(table[index]) * spacing * revolution / 10_000_000
 }
 
 /// The PERCOM block that describes `geometry`.
@@ -1746,6 +1904,23 @@ fn percom_of(geometry: Geometry) -> [u8; 12] {
         0,
         0,
     ]
+}
+
+/// The block the XF551 keeps for any block written to it (quirk 16).
+fn xf551_percom(block: &[u8; 12]) -> [u8; 12] {
+    let mut out = if u16::from_be_bytes([block[2], block[3]]) == 26 {
+        PERCOM_ED
+    } else if block[6] == 0 {
+        PERCOM_SD
+    } else {
+        let mut double = PERCOM_DD;
+        double[4] = u8::from(block[4] != 0);
+        double
+    };
+    out[1] = 0;
+    out[8] = 1;
+    out[9] = 0x41;
+    out
 }
 
 /// The disk a PERCOM block describes, or `None` for a rejected one (quirk 16).
@@ -1804,5 +1979,18 @@ mod tests {
         assert_eq!(DriveModel::Atari810.formattable(), 92_160);
         assert_eq!(DriveModel::Atari1050.formattable(), 133_120);
         assert_eq!(DriveModel::DoubleDensity.formattable(), 368_640);
+        assert_eq!(DriveModel::UsDoubler.formattable(), 184_320);
+        assert_eq!(DriveModel::Xf551.formattable(), 368_640);
+    }
+
+    #[test]
+    fn the_xf551_rewrites_any_percom_block() {
+        let written = [1, 9, 0, 9, 7, 0, 1, 0, 0, 0, 3, 3];
+        let kept = [0x28, 0, 0, 0x12, 1, 4, 1, 0, 1, 0x41, 0, 0];
+        assert_eq!(xf551_percom(&written), kept);
+        assert_eq!(DriveModel::Xf551.decode(0xa1), Some((0x21, false)));
+        assert_eq!(DriveModel::Xf551.decode(0xd2), Some((0x52, true)));
+        assert_eq!(DriveModel::Xf551.decode(0xe6), None);
+        assert_eq!(DriveModel::UsDoubler.decode(0xd2), None);
     }
 }

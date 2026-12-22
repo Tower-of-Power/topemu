@@ -113,8 +113,7 @@
 //!        high byte 1-bit width
 //! ```
 //!
-//! The `fsk ` id ends in a space. `pwm*` chunks are turbo formats, implemented
-//! in phase 4 of the M-A8 plan.
+//! The `fsk ` id ends in a space. `pwm*` chunks are turbo formats.
 //!
 //! ## XEX
 //!
@@ -148,7 +147,6 @@
 //! | `BadChunkId` | CAS id byte outside `0x20..=0x7F` |
 //! | `BadBaudRate` | CAS `baud` of 0 |
 //! | `BadChunkLength` | CAS `fsk `/`pwml` odd, `pwms` not 2, `pwmc` not a multiple of 3 |
-//! | `UnsupportedPwm` | CAS `pwms`, `pwmc`, `pwml` or `pwmd` before #1836 |
 //! | `BadPwmParameter` | CAS rate 0, edge field 0 or 3, or a `pwmd` width of 0 |
 //! | `NotAtariExecutable` | XEX that is a `SpartaDOS` X relocatable or an MS-DOS/Windows program |
 //! | `XexAddressLimit` | XEX segment targets an address outside the virtual disk loader's supported RAM |
@@ -318,12 +316,15 @@
 //!     `fsk ` edges fall at the rounded running total of all durations so far
 //!     (`d` units are `d * 3579545 / 1120000` samples); gaps round on their
 //!     own.
-//! 27. PWM (phase 4). `pwms` sets sample rate, edge (1 rising: first half is
+//! 27. PWM. `pwms` sets sample rate, edge (1 rising: first half is
 //!     level 0; 2 falling: level 1) and bit order (0x04: most significant
 //!     first). A `pwmc` record is `count` pulses of `width` samples, a `pwmd`
 //!     bit is one pulse of its width, each pulse two equal halves. `pwml` is a
 //!     list of alternating half-pulses starting at the edge level.
-//!     The `pwm*` rate defaults to 2000 Hz before any `pwms`.
+//!     The `pwm*` rate defaults to 2000 Hz before any `pwms`. The gap of
+//!     `pwmc` and `pwml` is mark, the edge and order before any `pwms` are
+//!     rising and least significant bit first, and edges fall at the rounded
+//!     running total of their chunk, as for `fsk ` (U-3348).
 //!
 //! ## XEX \[5]\[11]
 //!
@@ -353,6 +354,7 @@
 //! - U-3345: CAS leader and trailer lengths.
 //! - U-3346: processor and OS state an executable expects at launch.
 //! - U-3347: ATX files the layout does not settle.
+//! - U-3348: PWM gap level, format before `pwms`, rounding and playback.
 //!
 //! # References
 //!
@@ -427,8 +429,6 @@ pub enum MediaError {
     BadBaudRate,
     BadChunkLength,
     BadPwmParameter,
-    /// A CAS turbo block that requires PWM support (#1836).
-    UnsupportedPwm([u8; 4]),
     NotAtariExecutable,
     NoSegments,
     XexAddressLimit {
