@@ -76,7 +76,7 @@ pub struct GbaIoPanel {
     pub keys: [u16; 2],
     /// SIOCNT and RCNT.
     pub sio: [u16; 2],
-    /// SOUNDCNT_L, SOUNDCNT_H, SOUNDCNT_X and SOUNDBIAS.
+    /// `SOUNDCNT_L`, `SOUNDCNT_H`, `SOUNDCNT_X` and SOUNDBIAS.
     pub sound: [u16; 4],
     pub ie: u16,
     pub flags: u16,
