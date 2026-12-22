@@ -112,6 +112,7 @@ pub struct JagMachine {
     pub(super) cpu: M68000,
     pub(super) av: AvCapture,
     sideload: Option<Sideload>,
+    pub(super) play_decode: Option<[top_jrisc::PlayCache; 2]>,
     pub(super) play_spare: Option<alloc::boxed::Box<top_jrisc::Cpu>>,
 }
 
@@ -332,6 +333,10 @@ impl JagMachine {
         self.step_with_peripherals::<X, D, false>(at, run, debug, true, CpuWait::Clock);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The ordering of tied board phases is the scheduler contract"
+    )]
     pub(super) fn step_with_peripherals<X: Exec, D: Capture, const PLAY: bool>(
         &mut self,
         at: u64,
@@ -427,7 +432,7 @@ impl JagMachine {
         if video_edge {
             board.state.next_system = deadline(at, 1, self.bus.period);
         }
-        let system_edge = video_edge || (PLAY && at.is_multiple_of(self.bus.period));
+        let system_edge = video_edge || (PLAY && at % self.bus.period == 0);
         let jerry_write = system_edge
             && if PLAY {
                 play::risc_edge(
@@ -456,19 +461,19 @@ impl JagMachine {
         let same_ipl = inputs.ipl == board.state.ipl;
         // A blocked run posted the same request or tried the same active
         // transfer. Neither result can change until a grant or an effect.
-        let wait = if cpu_wait == CpuWait::Bus && same_ipl {
-            CpuWait::Bus
+        let (wait, main_io) = if cpu_wait == CpuWait::Bus && same_ipl {
+            (CpuWait::Bus, false)
         } else if PLAY && !self.bus.cpu_in_flight() && self.pending_ready_pc().is_none() {
             play::main_edge(self, at, cpu_wait, same_ipl)
         } else {
-            self.tick_cpu(at, &inputs, run, debug)
+            (self.tick_cpu(at, &inputs, run, debug), false)
         };
         let wait = if self.post_and_grant::<X, D, PLAY>(at, run, debug) || !same_ipl {
             CpuWait::Clock
         } else {
             wait
         };
-        (wait, jerry_write)
+        (wait, jerry_write || main_io)
     }
 
     fn clock_risc<D: Capture>(
@@ -577,7 +582,7 @@ impl JagMachine {
     }
 
     /// The upload waits for DRAM to be mapped at zero by the console ROM.
-    fn pending_ready_pc(&self) -> Option<u32> {
+    pub(super) fn pending_ready_pc(&self) -> Option<u32> {
         let state = &self.board.state;
         self.sideload
             .as_ref()
@@ -956,6 +961,8 @@ impl System<Jag> {
                 av: AvCapture::default(),
                 sideload,
                 cpu: M68000::power_on(cpu_config(grid), crate::cpu_identity::initial_main(), 0),
+                play_decode: (options.execution == ExecutionProfile::Play)
+                    .then(|| core::array::from_fn(|_| top_jrisc::PlayCache::default())),
                 play_spare: (options.execution == ExecutionProfile::Play)
                     .then(|| alloc::boxed::Box::new(top_jrisc::Cpu::new(top_jrisc::Variant::Gpu))),
             },

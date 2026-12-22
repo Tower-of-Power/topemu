@@ -18,8 +18,13 @@
 //! Collision control, large commands and non-DRAM slots use the slot
 //! schedule. DRAM prefixes already completed inline stay visible.
 //!
-//! Device effects precede tied DSP, GPU and 68000 work. Instruction groups
-//! apply memory effects at their first issue edge. Host collisions delay
+//! Device effects precede tied DSP, GPU and 68000 work. Between device
+//! deadlines each master runs a budget in this order. A device access or
+//! IRQ recognition is a sync point. Earlier masters can have spent more
+//! of the turn than a later master when it reaches a sync point. Ordinary
+//! memory is shared in this deterministic order, with no rollback.
+//! Instruction groups apply memory effects at their first issue edge.
+//! Host collisions delay
 //! instructions while a restored Exact transaction is still draining.
 //! Jerry and CD preserve the word strobes, receive latches, FIFO pairs
 //! and frame publications. A quiet word body is shifted arithmetically
@@ -49,9 +54,9 @@ use super::{
     state::Parameters,
 };
 
-const TURN_CLOCKS: u64 = 64;
+pub(super) const TURN_CLOCKS: u64 = 64;
 pub(super) const MAX_RISC_LEAD: u64 = 1024;
-pub(super) const IDENTITY: &[u8] = b"jag/play-v1/64clocks";
+pub(super) const IDENTITY: &[u8] = b"jag/play-v1";
 
 pub(super) const fn epoch(profile: ExecutionProfile) -> u32 {
     match profile {
@@ -95,14 +100,10 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                     }
                 };
                 let effect = machine.bus.effect_deadline().unwrap_or(u64::MAX);
-                let cpu_at = main_time(machine, system, wait);
-                let at = [
+                let device = [
                     due,
                     video_at,
                     effect,
-                    cpu_at,
-                    risc_time(&machine.board.gpu, system, period),
-                    risc_time(&machine.board.jerry.dsp, system, period),
                     machine.bus.refresh_deadline().unwrap_or(u64::MAX),
                     machine.bus.play_release_edge(system),
                     machine.board.blitter.deadline().unwrap_or(u64::MAX),
@@ -110,6 +111,11 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                 .into_iter()
                 .fold(end, u64::min)
                 .max(cursor);
+                let at = if system < device {
+                    actor_budget(machine, system, device, &mut wait)
+                } else {
+                    device
+                };
                 if at >= end {
                     break;
                 }
@@ -119,7 +125,7 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                 let peripheral = at >= due;
                 let serial_limit = at.saturating_add(u64::from(!peripheral));
                 sound::advance(&mut machine.board, period, cursor, serial_limit);
-                let reschedule = peripheral || machine.bus.peripheral_effect_at(at) || at == cpu_at;
+                let reschedule = peripheral || machine.bus.peripheral_effect_at(at);
                 let (next_wait, changed) = machine.step_with_peripherals::<X, (), true>(
                     at,
                     run,
@@ -144,11 +150,78 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
     }
 }
 
-fn risc_time(cpu: &Cpu, system: u64, period: u64) -> u64 {
-    if cpu.can_skip_idle_clocks() {
-        u64::MAX
-    } else {
-        cpu.now().saturating_mul(period).max(system)
+fn actor_budget(machine: &mut JagMachine, start: u64, mut until: u64, wait: &mut CpuWait) -> u64 {
+    let board = &mut machine.board;
+    let arbiter = &mut machine.bus;
+    let period = arbiter.period;
+    let clock = start / period;
+    let spare = machine.play_spare.as_mut().expect("Play core storage");
+    let decode = machine.play_decode.as_mut().expect("Play decode storage");
+    for (variant, cache) in [Variant::Dsp, Variant::Gpu].into_iter().zip(decode) {
+        let core = risc_core(board, variant);
+        if core.can_skip_idle_clocks() || core.now() >= until.div_ceil(period) {
+            continue;
+        }
+        if core.play_ready() {
+            core.align_play_clock(clock);
+            core::mem::swap(core, spare);
+            let mut port = bus::Risc {
+                board,
+                bus: arbiter,
+                at: start,
+                variant,
+                video: &mut machine.av.video,
+                reschedule: false,
+            };
+            spare.play_run(until.div_ceil(period), cache, &mut port);
+            core::mem::swap(risc_core(board, variant), spare);
+        }
+        until = until.min(deadline(0, core_clock(board, variant).max(clock), period));
+    }
+    let at = main_time(machine, start, *wait);
+    if at < until {
+        if machine.bus.cpu_in_flight() || machine.pending_ready_pc().is_some() {
+            return at;
+        }
+        let inputs = Inputs {
+            ipl: machine.board.state.ipl,
+            ..Inputs::default()
+        };
+        let mut port = bus::Main::<true> {
+            board: &mut machine.board,
+            bus: &mut machine.bus,
+            at,
+            until,
+            video: &mut machine.av.video,
+            reschedule: false,
+        };
+        match machine.cpu.run(
+            &mut port,
+            &inputs,
+            Limit {
+                until,
+                steps: u32::MAX,
+            },
+        ) {
+            top_bus::Stop::Dormant => *wait = machine.cpu_wait(at, top_bus::Stop::Dormant),
+            top_bus::Stop::Blocked => return until.min(machine.cpu.now().max(at)),
+            top_bus::Stop::Bound => {}
+        }
+    }
+    until
+}
+
+fn risc_core(board: &mut Board, variant: Variant) -> &mut Box<Cpu> {
+    match variant {
+        Variant::Dsp => &mut board.jerry.dsp,
+        Variant::Gpu => &mut board.gpu,
+    }
+}
+
+fn core_clock(board: &Board, variant: Variant) -> u64 {
+    match variant {
+        Variant::Dsp => board.jerry.dsp.now(),
+        Variant::Gpu => board.gpu.now(),
     }
 }
 
@@ -234,25 +307,27 @@ pub(super) fn main_edge(
     at: u64,
     wait: CpuWait,
     same_ipl: bool,
-) -> CpuWait {
+) -> (CpuWait, bool) {
     if machine.cpu.now() > at
         || at % machine.params.grid.m68000_period() != 0
         || !machine.bus.state.boost && machine.board.blitter.held_rank().is_some()
     {
-        return CpuWait::Clock;
+        return (CpuWait::Clock, false);
     }
     if wait == CpuWait::Dormant && same_ipl {
-        return machine.cpu_wait(at, top_bus::Stop::Dormant);
+        return (machine.cpu_wait(at, top_bus::Stop::Dormant), false);
     }
     let inputs = Inputs {
         ipl: machine.board.state.ipl,
         ..Inputs::default()
     };
-    let mut port = bus::Main {
+    let mut port = bus::Main::<false> {
         board: &mut machine.board,
         bus: &mut machine.bus,
         at,
         video: &mut machine.av.video,
+        until: at.saturating_add(1),
+        reschedule: false,
     };
     let stop = machine.cpu.run(
         &mut port,
@@ -262,8 +337,9 @@ pub(super) fn main_edge(
             steps: u32::MAX,
         },
     );
+    let reschedule = port.reschedule;
     machine
         .board
         .settle(at, &mut Signals::default(), &mut machine.bus);
-    machine.cpu_wait(at, stop)
+    (machine.cpu_wait(at, stop), reschedule)
 }

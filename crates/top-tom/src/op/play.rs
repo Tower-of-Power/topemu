@@ -61,12 +61,12 @@ impl Row {
         let Some(phrase) = self.plot else {
             return false;
         };
-        let [a, b, c, d, e, f, g, h] = phrase.to_be_bytes();
+        let bytes = phrase.to_be_bytes();
         let words = [
-            u16::from_be_bytes([a, b]),
-            u16::from_be_bytes([c, d]),
-            u16::from_be_bytes([e, f]),
-            u16::from_be_bytes([g, h]),
+            u16::from_be_bytes([bytes[0], bytes[1]]),
+            u16::from_be_bytes([bytes[2], bytes[3]]),
+            u16::from_be_bytes([bytes[4], bytes[5]]),
+            u16::from_be_bytes([bytes[6], bytes[7]]),
         ];
         if !raster.write_pass(pass, at, first, &words) {
             return false;

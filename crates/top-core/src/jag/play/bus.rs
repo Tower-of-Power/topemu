@@ -2,7 +2,7 @@
 //! Inline Play transfers through the exact board's decode and byte lanes.
 
 use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, Finish, SampleAt};
-use top_jrisc::{Cpu, Kind, PlayAccess, PlayMemory, PlayReply, Variant};
+use top_jrisc::{Cpu, Kind, PlayAccess, PlayMemory, PlayReply, Variant, Width};
 
 use super::video;
 
@@ -28,6 +28,30 @@ pub(super) struct Risc<'a> {
 }
 
 impl PlayMemory for Risc<'_> {
+    fn peek_code(&self, address: u32) -> Option<u16> {
+        if !self.quiet_operand(address, Width::Word, Kind::Fetch) {
+            return None;
+        }
+        let offset = (address & super::super::board::DRAM_MASK) as usize;
+        let bytes = self.board.dram.bytes().get(offset..offset + 2)?;
+        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn quiet_operand(&self, address: u32, width: Width, kind: Kind) -> bool {
+        let high = self.bus.state.memcon1 & 1 != 0;
+        let physical = if high {
+            address
+        } else {
+            address.wrapping_sub(0xc0_0000)
+        };
+        let limit = if kind == Kind::Write {
+            0x20_0000
+        } else {
+            0x80_0000
+        };
+        self.board.state.overlay_done && physical.saturating_add(width as u32) <= limit
+    }
+
     fn transfer(&mut self, source: &mut Cpu, access: PlayAccess) -> PlayReply {
         if access.local_device {
             let at = self.at;
@@ -76,10 +100,9 @@ impl PlayMemory for Risc<'_> {
         } else {
             9
         };
-        let wait = self.bus.play_wait(self.at, rank);
-        let (data, _, clocks) = self
-            .bus
-            .play_transfer(req, self.board, self.at, Some(source));
+        let at = source.now().saturating_mul(self.bus.period).max(self.at);
+        let wait = self.bus.play_wait(at, rank);
+        let (data, _, clocks) = self.bus.play_transfer(req, self.board, at, Some(source));
         PlayReply {
             data,
             clocks: clocks + wait,
@@ -94,11 +117,13 @@ impl PlayMemory for Risc<'_> {
     }
 }
 
-pub(super) struct Main<'a> {
+pub(super) struct Main<'a, const QUIET: bool> {
     pub board: &'a mut Board,
     pub bus: &'a mut Arbiter,
     pub at: u64,
     pub video: &'a mut VideoCapture,
+    pub until: u64,
+    pub reschedule: bool,
 }
 
 fn video_access(target: Target, address: u32) -> bool {
@@ -113,9 +138,13 @@ fn sync_video(board: &mut Board, bus: &Arbiter, at: u64, video: &mut VideoCaptur
     video::advance(board, bus.period, deadline(at, 1, bus.period), video);
 }
 
-impl Bus for Main<'_> {
+impl<const QUIET: bool> Bus for Main<'_, QUIET> {
     fn cycle(&mut self, req: &CycleReq) -> Access {
-        let at = self.at;
+        let at = if QUIET {
+            self.at.max(req.request.edge)
+        } else {
+            self.at
+        };
         let request = Request::cpu(*req);
         let target = self.board.decode(
             request.addr,
@@ -124,6 +153,20 @@ impl Bus for Main<'_> {
             req.fc,
             self.bus.state.memcon1,
         );
+        let immutable_rom = !req.kind.is_write()
+            && (target == Target::Expansion
+                || (target == Target::Cart
+                    && (self.board.cd.is_none() || self.bus.state.memcon1 & 7 != 3)));
+        if QUIET
+            && !immutable_rom
+            && !matches!(
+                target,
+                Target::Dram0 | Target::Dram1 | Target::Console | Target::Hole
+            )
+        {
+            return Access::Posted;
+        }
+        self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
         if video_access(target, request.addr) {
             sync_video(self.board, self.bus, at, self.video);
         }
@@ -164,7 +207,7 @@ impl Bus for Main<'_> {
         false
     }
     fn until(&self) -> u64 {
-        self.at.saturating_add(1)
+        self.until
     }
     fn charge(&mut self, nominal: u16) -> u32 {
         u32::from(nominal.max(1))

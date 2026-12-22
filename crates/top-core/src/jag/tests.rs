@@ -89,8 +89,11 @@ fn play_turns_are_guest_anchored_across_cuts_and_file_restore() {
         let mut slot = sys.slot();
         let requested = Time::jag(clocks * period + 7);
         let turn = sys.jag_turn_cut(requested).unwrap();
-        assert_eq!(turn.edge % (64 * period), 0);
-        assert!(turn.edge >= requested.edge && turn.edge - requested.edge < 64 * period);
+        assert_eq!(turn.edge % (super::play::TURN_CLOCKS * period), 0);
+        assert!(
+            turn.edge >= requested.edge
+                && turn.edge - requested.edge < super::play::TURN_CLOCKS * period
+        );
         assert!(matches!(sys.run_until(&mut Play, requested, &mut slot),
             RunOutcome::Reached(cut) if cut == turn));
     };

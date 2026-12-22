@@ -41,6 +41,17 @@ pub struct PlayReply {
 pub trait PlayMemory {
     fn transfer(&mut self, source: &mut Cpu, access: PlayAccess) -> PlayReply;
 
+    /// A side-effect-free view of external instruction memory. A real
+    /// fetch is still charged when the instruction starts.
+    fn peek_code(&self, _address: u32) -> Option<u16> {
+        None
+    }
+
+    /// Whether this operand uses ordinary memory and can stay in a turn.
+    fn quiet_operand(&self, _address: u32, _width: Width, _kind: Kind) -> bool {
+        false
+    }
+
     /// A native row written by the core. The board may mirror it for saves.
     fn sram_write(&mut self, _address: u32, _value: u32) {}
 }
@@ -50,6 +61,35 @@ pub enum PlayStep {
     Retired { clocks: u64 },
     Stopped,
     ExactPipeline,
+}
+
+/// Derived Play decode entries. The raw word is checked on every hit,
+/// including after a host write, self-modifying store or state restore.
+pub struct PlayCache {
+    entries: [Option<(Variant, u16, Decoded)>; 128],
+}
+
+impl Default for PlayCache {
+    fn default() -> Self {
+        Self {
+            entries: [None; 128],
+        }
+    }
+}
+
+impl PlayCache {
+    fn decode(&mut self, variant: Variant, pc: u32, word: u16) -> Decoded {
+        let entry = &mut self.entries[(pc as usize >> 1) & 127];
+        if let Some((chip, raw, inst)) = *entry
+            && chip == variant
+            && raw == word
+        {
+            return inst;
+        }
+        let inst = decode(variant, word);
+        *entry = Some((variant, word, inst));
+        inst
+    }
 }
 
 struct Retired {
@@ -100,25 +140,152 @@ impl Cpu {
             let at = self.pc();
             let (word, fetch) = self.play_fetch(bus, at);
             let inst = decode(self.variant(), word);
-            let retired = self.play_execute(bus, at, inst, false);
-            let mut clocks = fetch.saturating_add(retired.clocks);
-            if let Some((target, refill)) = retired.branch {
-                let slot = self.pc();
-                let (word, fee) = self.play_fetch(bus, slot);
-                let inst = decode(self.variant(), word);
-                let result = self.play_execute(bus, slot, inst, true);
-                clocks = clocks
-                    .saturating_add(fee)
-                    .saturating_add(result.clocks)
-                    .saturating_add(refill);
-                self.st.pc = target & ADDRESS & !1;
-            } else if let Some(reg) = retired.external_load {
-                clocks = clocks.saturating_add(self.play_overwrite(bus, reg));
-            }
-            clocks
+            fetch.saturating_add(self.play_instruction(bus, at, inst, None))
         };
         self.st.now = self.st.now.saturating_add(clocks);
         PlayStep::Retired { clocks }
+    }
+
+    /// Retire straight-line and branch groups until the next sync point.
+    /// The caller handles the instruction at the returned clock if it is
+    /// earlier than the requested end. No device callbacks occur in this run.
+    pub fn play_run(&mut self, until: u64, cache: &mut PlayCache, bus: &mut impl PlayMemory) {
+        if !self.running()
+            || !self.play_ready()
+            || self.interrupt_source().is_some()
+            || self.st.cpu_irq
+        {
+            return;
+        }
+        if self.st.words_ready != 0 || self.st.refill != 0 {
+            self.flush_fetch(self.pc());
+            self.st.refill = 0;
+        }
+        while self.st.now < until {
+            let pc = self.pc();
+            let Some(word) = self.peek_play_code(bus, pc) else {
+                break;
+            };
+            let inst = cache.decode(self.variant(), pc, word);
+            if !self.quiet_instruction(bus, pc, inst) {
+                break;
+            }
+            let slot =
+                if matches!(inst.op, Op::Jump | Op::Jr) && alu::condition(inst.b, self.flags()) {
+                    let slot_pc = pc.wrapping_add(2) & ADDRESS;
+                    let Some(raw) = self.peek_play_code(bus, slot_pc) else {
+                        break;
+                    };
+                    let slot = cache.decode(self.variant(), slot_pc, raw);
+                    if self.st.old_bank.is_some() || !self.quiet_instruction(bus, slot_pc, slot) {
+                        break;
+                    }
+                    Some(slot)
+                } else {
+                    None
+                };
+            let fetch = if self.own_sram(pc) {
+                0
+            } else {
+                self.play_fetch(bus, pc).1
+            };
+            let cost = self.play_instruction(bus, pc, inst, slot);
+            self.st.now = self.st.now.saturating_add(fetch.saturating_add(cost));
+        }
+    }
+
+    fn play_instruction(
+        &mut self,
+        bus: &mut impl PlayMemory,
+        pc: u32,
+        inst: Decoded,
+        cached_slot: Option<Decoded>,
+    ) -> u64 {
+        let retired = self.play_execute(bus, pc, inst, false);
+        if let Some((target, refill)) = retired.branch {
+            let slot = self.pc();
+            let (inst, fee) = if let Some(inst) = cached_slot {
+                let fee = if self.own_sram(slot) {
+                    0
+                } else {
+                    self.play_fetch(bus, slot).1
+                };
+                (inst, fee)
+            } else {
+                let (word, fee) = self.play_fetch(bus, slot);
+                (decode(self.variant(), word), fee)
+            };
+            let result = self.play_execute(bus, slot, inst, true);
+            self.st.pc = target & ADDRESS & !1;
+            return retired
+                .clocks
+                .saturating_add(fee)
+                .saturating_add(result.clocks)
+                .saturating_add(refill);
+        }
+        retired.clocks.saturating_add(
+            retired
+                .external_load
+                .map_or(0, |reg| self.play_overwrite(bus, reg)),
+        )
+    }
+
+    fn peek_play_code(&self, bus: &impl PlayMemory, pc: u32) -> Option<u16> {
+        let address = self.debug_fetch_address(pc);
+        if self.own_sram(address) {
+            let row = self.read_local(address)?.to_be_bytes();
+            let half = (address & 2) as usize;
+            Some(u16::from_be_bytes([row[half], row[half + 1]]))
+        } else {
+            bus.peek_code(address)
+        }
+    }
+
+    fn quiet_instruction(&self, bus: &impl PlayMemory, pc: u32, inst: Decoded) -> bool {
+        match inst.op {
+            Op::Movei => [2, 4].into_iter().all(|d| {
+                self.peek_play_code(bus, pc.wrapping_add(d) & ADDRESS)
+                    .is_some()
+            }),
+            Op::Loadb
+            | Op::Loadw
+            | Op::Load
+            | Op::Loadp
+            | Op::Load14
+            | Op::Load15
+            | Op::Load14q
+            | Op::Load15q
+            | Op::Storeb
+            | Op::Storew
+            | Op::Store
+            | Op::Storep
+            | Op::Store14
+            | Op::Store15
+            | Op::Store14q
+            | Op::Store15q => {
+                let bank = self.active_bank() << 5;
+                let register = bank | inst.b;
+                let s = self.register(bank | inst.a);
+                let d = self.register(register);
+                let result = ResultLatch {
+                    pc,
+                    register,
+                    ..ResultLatch::default()
+                };
+                self.memory_for(inst, s, d, result, false)
+                    .is_some_and(|(m, _)| {
+                        self.own_sram(m.address)
+                            || (!self.local_device(m.address)
+                            && self.control_offset(m.address).is_none()
+                            && bus.quiet_operand(m.address, m.width, m.kind)
+                            // An adjacent WAW MOVEI can need two literal
+                            // fetches past the end of SRAM.
+                            && (!self.own_sram(pc.wrapping_add(2) & ADDRESS)
+                                || self.own_sram(pc.wrapping_add(6) & ADDRESS)))
+                    })
+            }
+            _ => true,
+        }
     }
 
     fn play_fetch(&mut self, bus: &mut impl PlayMemory, pc: u32) -> (u16, u64) {

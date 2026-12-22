@@ -2,7 +2,9 @@
 //! Architectural comparisons against Exact. NOP spacing removes continued
 //! ALU and indexed-store races from the generated comparisons.
 
-use top_jrisc::{Bus, Cpu, Kind, PlayAccess, PlayMemory, PlayReply, PlayStep, Request, Variant};
+use top_jrisc::{
+    Bus, Cpu, Kind, PlayAccess, PlayCache, PlayMemory, PlayReply, PlayStep, Request, Variant,
+};
 
 const NOP: u16 = ins(57, 0, 0);
 
@@ -154,4 +156,38 @@ fn adjacent_external_load_wins_over_a_write_only_move() {
     );
     exact.set_register(0, 1, 0x4000);
     compare(exact, variant.sram_base() + 12, 0);
+}
+
+#[test]
+fn turns_match_retirement_across_a_rewritten_branch_loop() {
+    for chip in [Variant::Gpu, Variant::Dsp] {
+        let start = chip.sram_base();
+        let init = ins(35, 1, 1);
+        let mut single = cpu(chip, &[init, ins(2, 1, 1), ins(53, 30, 0), NOP]);
+        let mut batched = Cpu::from_state(single.state()).unwrap();
+        let mut cache = PlayCache::default();
+        for (until, step) in [(1, 7), (8, 3), (33, 5), (64, 9), (111, 1)] {
+            batched.play_run(until, &mut cache, &mut Memory);
+            while single.now() < until {
+                assert!(matches!(
+                    single.play_step(&mut Memory),
+                    PlayStep::Retired { .. }
+                ));
+            }
+            assert_eq!(batched.state(), single.state(), "{chip:?}, through {until}");
+            let row = u32::from(init) << 16 | u32::from(ins(2, step, 1));
+            assert!(single.write_local(start, row));
+            assert!(batched.write_local(start, row));
+        }
+    }
+}
+
+#[test]
+fn a_turn_stops_before_gpu_device_io() {
+    let mut gpu = cpu(Variant::Gpu, &[ins(35, 13, 2), ins(47, 1, 2), NOP]);
+    gpu.set_register(0, 1, 0xf0_2238);
+    gpu.play_run(100, &mut PlayCache::default(), &mut Memory);
+    assert_eq!(gpu.now(), 1);
+    assert_eq!(gpu.pc(), Variant::Gpu.sram_base() + 2);
+    assert_eq!(gpu.registers(0)[2], 13);
 }
