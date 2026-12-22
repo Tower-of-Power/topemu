@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
+use top_core::nes::prelude::*;
 use top_core::{
     System,
     nes::{Nes, NesBootMedia, NesConfig, NesHostEvent, NromCart},

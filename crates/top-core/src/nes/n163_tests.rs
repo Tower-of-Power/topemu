@@ -10,6 +10,7 @@ use top_cart::nes::{
 use top_state::{Pod, Put, StateError, StateHash, file, xxh64};
 use top_time::NesTimebase;
 
+use super::prelude::*;
 use super::{
     AudioStrobe, CpuReadResult, ExpansionAudioRouting, Mirroring, N163AudioLevel, N163Board, Nes,
     NesBoardTrait, NesBootMedia, NesCartState, NesConfig, NesConsoleProfile, state::NesScalars,
@@ -379,7 +380,7 @@ fn internal_sound_ram_battery_persists_with_and_without_external_wram() {
         sys.nes_internal_battery_ram(),
         Some(initial_sound.as_slice())
     );
-    assert!(!sys.machine.sys.cart.nvram_dirty());
+    assert!(!sys.machine().cart.nvram_dirty());
 
     // 2. NES 2.0 WITH 8 KiB external PRG-NVRAM + battery-backed internal 128B sound RAM.
     let rom_both = image(4, 4, 8, 0x70, true);
@@ -660,7 +661,7 @@ fn split_and_restored_n163_runs_match_audio_and_state_digests() {
     let mut source = System::<Nes>::nes_power_on_ines(config, &rom, INSTANCE).unwrap();
     let mut prefix_pcm = Pcm::default();
     run_audio(&mut source, split, &mut prefix_pcm);
-    let saved_cart = source.machine.sys.cart.save_state();
+    let saved_cart = source.machine().cart.save_state();
 
     let mut tools = source.nes_file_tools().unwrap();
     let mut portable = vec![0; tools.size_bound()];
@@ -678,7 +679,7 @@ fn split_and_restored_n163_runs_match_audio_and_state_digests() {
     from_file
         .nes_load_file(&portable[..len], &mut tools)
         .unwrap();
-    assert_eq!(from_file.machine.sys.cart.save_state(), saved_cart);
+    assert_eq!(from_file.machine().cart.save_state(), saved_cart);
     let mut file_pcm = Pcm {
         first: prefix_pcm.first,
         frames: prefix_pcm.frames.clone(),
@@ -693,7 +694,7 @@ fn split_and_restored_n163_runs_match_audio_and_state_digests() {
     // 2. Positional restore.
     let mut from_pos = System::<Nes>::nes_power_on_ines(config, &rom, INSTANCE).unwrap();
     from_pos.nes_decode(&positional, &mut scratch).unwrap();
-    assert_eq!(from_pos.machine.sys.cart.save_state(), saved_cart);
+    assert_eq!(from_pos.machine().cart.save_state(), saved_cart);
     let mut pos_pcm = Pcm {
         first: prefix_pcm.first,
         frames: prefix_pcm.frames.clone(),
@@ -705,7 +706,7 @@ fn split_and_restored_n163_runs_match_audio_and_state_digests() {
     // 3. Slot restore after mutating forward.
     run_video(&mut source, split + 40 * M2);
     source.load(&mut slot).unwrap();
-    assert_eq!(source.machine.sys.cart.save_state(), saved_cart);
+    assert_eq!(source.machine().cart.save_state(), saved_cart);
     let mut slot_pcm = prefix_pcm;
     run_audio(&mut source, end, &mut slot_pcm);
     assert_eq!(
@@ -747,7 +748,7 @@ fn invalid_n163_nesc_scalars_are_rejected_atomically() {
     let header = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
     let offset = header + NesScalars::CART_OFFSET;
 
-    let valid = source.machine.sys.cart.save_state();
+    let valid = source.machine().cart.save_state();
     assert_eq!(valid.kind, 7);
 
     let mut wrong_board = NesCartState::cold_nrom();

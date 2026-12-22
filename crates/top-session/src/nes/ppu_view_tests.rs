@@ -5,6 +5,7 @@
 
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
+use top_core::nes::prelude::*;
 use top_core::{
     System, Time,
     nes::{Mirroring, Nes, NesChrBankSelect, NesConfig, NesMemory, NesTimingProfile, PpuRevision},

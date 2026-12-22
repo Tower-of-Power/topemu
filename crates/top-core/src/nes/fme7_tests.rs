@@ -16,6 +16,7 @@ use super::{
     NesBoardTrait, NesCartState, NesConfig, NesConsoleProfile, Sunsoft5bAudio, Sunsoft5bState,
     scale_sunsoft5b, state::NesScalars,
 };
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System, Time};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -275,7 +276,7 @@ fn scheduler_witness_irq_wrap_vs_acknowledge_cycle() {
     let (sample, effect) = (1..32)
         .find_map(|cycle| {
             run(&mut timing, cycle * cycle_ticks + 1);
-            let (proposal, _, edges) = timing.machine.sys.cpu.in_flight()?;
+            let (proposal, _, edges) = timing.machine().cpu.in_flight()?;
             (proposal.pin_address == 0xa000).then(|| (edges.sample.unwrap(), edges.effect.unwrap()))
         })
         .expect("STA $A000 bus cycle");
@@ -286,26 +287,21 @@ fn scheduler_witness_irq_wrap_vs_acknowledge_cycle() {
         (write_cycle - 1, true, true), // Ack in t+1; the preceding cycle already saw IRQ.
     ] {
         let mut machine = boot(&code);
-        arm_irq(
-            &mut machine.machine.sys.cart,
-            u16::try_from(underflow - 1).unwrap(),
-        );
+        let count = u16::try_from(underflow - 1).unwrap();
+        tamper(&mut machine, |m| arm_irq(&mut m.cart, count));
         run(&mut machine, sample - cycle_ticks + 1);
         assert_eq!(
-            machine.machine.sys.sample_lines().irq_low,
+            machine.machine().sample_lines().irq_low,
             underflow < write_cycle
         );
         run(&mut machine, sample + 1);
-        assert_eq!(machine.machine.sys.sample_lines().irq_low, sampled);
+        assert_eq!(machine.machine().sample_lines().irq_low, sampled);
         if underflow < write_cycle {
-            assert_eq!(
-                machine.machine.sys.cart.save_state().fme7.irq_counter,
-                0xfffe
-            );
+            assert_eq!(machine.machine().cart.save_state().fme7.irq_counter, 0xfffe);
         }
         run(&mut machine, sample + cycle_ticks + 1);
-        let before = machine.machine.sys.cart.save_state().fme7;
-        assert!(!machine.machine.sys.sample_lines().irq_low);
+        let before = machine.machine().cart.save_state().fme7;
+        assert!(!machine.machine().sample_lines().irq_low);
         assert_eq!(before.irq_control, 0);
         if wrapped {
             assert!(before.irq_counter >= 0xfffe);
@@ -321,13 +317,15 @@ const END: u64 = 65_536;
 
 fn split_source() -> System<Nes> {
     let mut machine = boot(LOOP);
-    let cart = &mut machine.machine.sys.cart;
-    command(cart, 8, 0xc0);
-    assert_eq!(cart.write_cpu(0x7137, 0x5e, 0), None);
-    command(cart, 0, 6);
-    let mut ciram = CIRAM;
-    cart.write_ppu(0x234, 0x97, &mut ciram, 0);
-    arm_irq(cart, 900);
+    tamper(&mut machine, |m| {
+        let cart = &mut m.cart;
+        command(cart, 8, 0xc0);
+        assert_eq!(cart.write_cpu(0x7137, 0x5e, 0), None);
+        command(cart, 0, 6);
+        let mut ciram = CIRAM;
+        cart.write_ppu(0x234, 0x97, &mut ciram, 0);
+        arm_irq(cart, 900);
+    });
     machine
 }
 
@@ -340,7 +338,7 @@ fn digest(machine: &mut System<Nes>) -> StateHash {
 fn mapper_continuation_matches_across_file_positional_and_slot_restores() {
     let mut uninterrupted = split_source();
     run(&mut uninterrupted, END);
-    assert!(uninterrupted.machine.sys.cart.irq_asserted());
+    assert!(uninterrupted.machine().cart.irq_asserted());
     let expected = digest(&mut uninterrupted);
 
     let mut source = split_source();
@@ -361,7 +359,10 @@ fn mapper_continuation_matches_across_file_positional_and_slot_restores() {
     let mut pos_restored = boot(LOOP);
     pos_restored.nes_decode(&positional, &mut scratch).unwrap();
     run(&mut source, SPLIT + 250);
-    assert_eq!(source.machine.sys.cart.write_cpu(0x7137, 0, 0), None);
+    assert_eq!(
+        tamper(&mut source, |m| m.cart.write_cpu(0x7137, 0, 0)),
+        None
+    );
     source.load(&mut slot).unwrap();
 
     for mut restored in [file_restored, pos_restored, source] {
@@ -479,7 +480,7 @@ fn invalid_nesc_latches_are_rejected_atomically() {
     let positional_header_len = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
     let cart_offset = positional_header_len + NesScalars::CART_OFFSET;
 
-    let valid = source.machine.sys.cart.save_state();
+    let valid = source.machine().cart.save_state();
     let mut bad_command = valid;
     bad_command.fme7.command = 16;
     let mut non_cold_5b_on_silent_fme7 = valid;
@@ -823,7 +824,7 @@ fn encode_sunsoft5b_fixture(
     let positional_header_len = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
     let cart_offset = positional_header_len + NesScalars::CART_OFFSET;
 
-    let mut valid = source.machine.sys.cart.save_state();
+    let mut valid = source.machine().cart.save_state();
     valid.sunsoft5b = source.nes_sunsoft5b().unwrap().save_state();
     (portable, frame, start, positional, cart_offset, valid)
 }

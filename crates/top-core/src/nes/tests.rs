@@ -13,6 +13,11 @@ use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, StopSite, System, Tabl
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
+/// Edit the machine behind its bus, at the current cut.
+pub(super) fn tamper<T>(system: &mut System<Nes>, op: impl FnOnce(&mut NesMachine) -> T) -> T {
+    system.access(&owner::KEY).with_auxiliary(op)
+}
+
 /// Build a synthetic 16 KiB NROM-128 iNES 1.0 image from authored 6502 code placed at `$C000`.
 /// Zero copyrighted bytes.
 fn make_nrom128(
@@ -260,14 +265,14 @@ fn ppu_warmup_inhibits_ctrl_mask_scroll_addr_until_first_prerender() {
     run_to(&mut sys, 24 * 40);
     // Warm-up still active on line 0: PPUCTRL/PPUMASK/w unaffected, I/O latch captured $21.
     assert_eq!(sys.peek_cpu(0x2000), 0x21);
-    assert!(sys.machine.sys.ppu.state.in_warm_up());
-    assert_eq!(sys.machine.sys.ppu.state.ctrl, 0x00);
-    assert_eq!(sys.machine.sys.ppu.state.mask, 0x00);
-    assert!(!sys.machine.sys.ppu.state.write_toggle());
+    assert!(sys.machine().ppu.state.in_warm_up());
+    assert_eq!(sys.machine().ppu.state.ctrl, 0x00);
+    assert_eq!(sys.machine().ppu.state.mask, 0x00);
+    assert!(!sys.machine().ppu.state.write_toggle());
 
     // Advance past first pre-render dot 0 (261 * 341 * 8 = 712,008 ticks).
     run_to(&mut sys, 712_016);
-    assert!(!sys.machine.sys.ppu.state.in_warm_up());
+    assert!(!sys.machine().ppu.state.in_warm_up());
 }
 
 #[test]
@@ -299,15 +304,13 @@ fn ppu_vblank_set_clear_suppression_race_and_nmi_edge() {
     let vbl_clear_tick = (261u64 * 341 + 1) * 8;
     run_to(&mut sys, vbl_clear_tick + 8);
     assert!(!sys.raster_position().vblank);
-    assert!(!sys.machine.sys.ppu.state.in_warm_up());
+    assert!(!sys.machine().ppu.state.in_warm_up());
 
     // Enable NMI ($2000 = $80) during active display, then advance across next VBlank -> NMI fires.
-    sys.machine.sys.ppu.write_reg(
-        0x2000,
-        0x80,
-        NesTimingProfile::Ntsc,
-        &mut sys.machine.sys.cart,
-    );
+    tamper(&mut sys, |m| {
+        m.ppu
+            .write_reg(0x2000, 0x80, NesTimingProfile::Ntsc, &mut m.cart);
+    });
     let next_vbl = sys.next_frame_cut().edge;
     run_to(&mut sys, next_vbl + 24 * 20);
     assert_eq!(sys.peek_cpu(0x0010), 1);
@@ -504,11 +507,11 @@ fn apu_frame_counter_jitter_irq_window_and_4015_dummy_read() {
     let mut sys = System::<Nes>::nes_power_on(NesConfig::ntsc(), &rom, INSTANCE).unwrap();
     // Arm Frame IRQ flag artificially right before executing `LDA $4016,X`.
     run_to(&mut sys, 24 * 7); // reset finishes
-    sys.machine.sys.apu.flags |= 0x0c; // frame_irq_flag + frame_irq_line
-    assert!(sys.machine.sys.apu.irq_asserted());
+    tamper(&mut sys, |m| m.apu.flags |= 0x0c); // frame_irq_flag + frame_irq_line
+    assert!(sys.machine().apu.irq_asserted());
     run_to(&mut sys, 24 * 20);
     // Dummy read at $4015 acknowledged Frame IRQ!
-    assert!(!sys.machine.sys.apu.irq_asserted());
+    assert!(!sys.machine().apu.irq_asserted());
 }
 
 #[test]
@@ -643,7 +646,7 @@ fn stop_and_resume_around_2002_read_publishes_once_without_duplication() {
 
     // Baseline uninterrupted run.
     let mut baseline = System::<Nes>::nes_power_on(NesConfig::ntsc(), &rom, INSTANCE).unwrap();
-    baseline.machine.sys.ppu.state.flags = 1 << 1; // VBlank = 1 before $2002 read
+    tamper(&mut baseline, |m| m.ppu.state.flags = 1 << 1); // VBlank = 1 before $2002 read
     let mut base_exec = Inspect::trace(Read2002Observer::default(), TableKind::Exact);
     let mut base_slot = baseline.slot();
     assert_eq!(
@@ -658,7 +661,7 @@ fn stop_and_resume_around_2002_read_publishes_once_without_duplication() {
     // Stop on `Before` $2002 read, verify VBlank is STILL set at the stop cut, then resume.
     for (stop_before, stop_after) in [(true, false), (false, true)] {
         let mut sys = System::<Nes>::nes_power_on(NesConfig::ntsc(), &rom, INSTANCE).unwrap();
-        sys.machine.sys.ppu.state.flags = 1 << 1;
+        tamper(&mut sys, |m| m.ppu.state.flags = 1 << 1);
         let mut exec = Inspect::trace(
             Read2002Observer {
                 stop_on_before: stop_before,
