@@ -260,6 +260,13 @@ pub(crate) struct Tracks {
 }
 
 impl Tracks {
+    /// Empty the tracks for a new field of at most `codes` backdrop codes.
+    pub(super) fn start(&mut self, codes: usize) {
+        self.backdrop.clear();
+        self.edges.clear();
+        self.backdrop.reserve(codes);
+    }
+
     pub(crate) fn checkpoint(&mut self) {
         self.prefix = (
             self.backdrop.len(),
@@ -284,7 +291,7 @@ impl Tracks {
         }
     }
 
-    fn resolve(&mut self, field: &Field<'_>) -> Option<LdVideo<'_>> {
+    pub(super) fn resolve(&mut self, field: &Field<'_>) -> Option<LdVideo<'_>> {
         self.lines.clear();
         self.runs.clear();
         if !field.info.complete
@@ -343,18 +350,4 @@ pub struct LdVideo<'a> {
     pub backdrop: &'a [u8],
     pub lines: &'a [LdLine],
     pub runs: &'a [LdRun],
-}
-
-impl crate::MdOutput {
-    /// Start a new PAC field. Omit this on a stop/resume to retain all tracks.
-    pub fn start_ld_field(&mut self) {
-        let tracks = self.ld.get_or_insert_with(Default::default);
-        tracks.backdrop.clear();
-        tracks.edges.clear();
-        tracks.backdrop.reserve(self.codes.capacity());
-    }
-    /// Join the timed tracks to this output's completed canonical VDP field.
-    pub fn ld_video(&mut self, field: &Field<'_>) -> Option<LdVideo<'_>> {
-        self.ld.as_mut()?.resolve(field)
-    }
 }

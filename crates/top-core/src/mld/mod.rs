@@ -6,11 +6,38 @@
 //! field acceptance/projection/keying in [`video`], and disc-sound routing
 //! in [`audio`]. The MMI media format is documented in `top-content`'s
 //! `mmi` module.
+//!
+//! # Unit inventory
+//!
+//! No unit here touches the scheduler. The machine is
+//! `System<MdCd>` with `CdBoard::SegaPac`: the Mega CD composition owns the
+//! run loop, state chunk, clocks and Sub bus, and lends this module its PAC
+//! window.
+//!
+//! ```text
+//! Physical unit              Module                  Kernel  Neighbours it names
+//! PD6103A register window    bridge                  no      mcd (CdTrack)
+//! LaserDisc drive, stops     transport               no      none
+//! Disc sound routing         audio                   no      none
+//! Picture latch, faders      video                   no      none
+//! PAC tracks in MD output    output                  no      md (MdOutput)
+//! Disc side, both streams    media                   no      mcd (CdMedia, FrameSource, VbiTable)
+//! PAC boot ROM               firmware                no      mcd (CdRegion)
+//! Sub-bus PAC select         mod (sub_address)       no      none
+//! PAC board assembly         mcd (mod, pac, sub)     yes     owned by the Mega CD assembly
+//! ```
+//!
+//! Connectors: the PAC slot is `CdBoard` plus `Option<Bridge>` in `mcd`; the
+//! disc tray is `LdSide`. The PC Engine's NEC PAC (`pce::ld`) reuses
+//! `transport`, `LdSide` and `manifest_digest`. The player therefore needs a
+//! neutral home, together with the CD media types, before it can leave this
+//! crate.
 mod audio;
 pub(crate) use audio::Levels;
 mod bridge;
 mod firmware;
 mod media;
+mod output;
 pub(crate) mod transport;
 mod video;
 pub(crate) use bridge::{Access, Bridge, VideoInput};
