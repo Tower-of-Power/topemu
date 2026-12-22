@@ -21,9 +21,9 @@
 //! own bits and samples `DATA OUT` itself, so a rate mismatch fails as it does
 //! on hardware.
 //!
-//! All times are computer machine cycles (1,789,772.5 Hz NTSC, 1,773,447 Hz
-//! PAL), used unchanged for both standards (U-3320). One machine cycle is 90
-//! board ticks. The drives hold no CPU: each is a state machine over a
+//! All times are in slot units, using the same profile counts on NTSC and
+//! PAL (U-3320). The connector supplies the time grid. A slot on the
+//! computer is 90 board ticks (1,789,772.5 Hz NTSC, about 1,773,447 Hz PAL). The drives hold no CPU: each is a state machine over a
 //! command, a head, a spinning angle and a one-frame buffer. All of it is
 //! savestate data, and nothing reads host time or host randomness.
 //!
@@ -147,8 +147,9 @@
 //! ## Bus and framing
 //!
 //! 1. **Device receiver.** A falling edge on `DATA OUT` starts a byte. The
-//!    drive samples data bit `n` at `(n + 1.5) x Trx` after the edge and does
-//!    not check the stop bit \[2 `siomanager.cpp:948-964`]. It rearms at
+//!    drive samples data bit `n` at `(n + 1.5) x Trx` after the edge, stages
+//!    the byte at `8.5 x Trx` and admits it at `9 x Trx`. It does not check
+//!    the stop bit \[2 `siomanager.cpp:948-964`]. It rearms at
 //!    `9.5 x Trx`; if the line is still low, it waits for high first. `Trx` is
 //!    94 at standard speed, and the profile's high-speed cell (US Doubler 34,
 //!    XF551 and generic 45) at high speed. This is a choice: the reference
@@ -159,13 +160,16 @@
 //! 3. **Frame collection.** Asserting `COMMAND` empties the frame buffer. Bytes
 //!    decoded from then on are stored up to five; more are ignored. Bytes that
 //!    arrive after negation still count if at least one arrived while asserted.
-//!    The frame is evaluated at `t0`, the later of negation and the fifth byte.
+//!    The frame is evaluated at `t0`, the later of negation and the end
+//!    of the fifth byte's last data cell. On a tie, admit that byte before
+//!    processing negation. See the family ADR for the complete tie matrix
+//!    (U-3331).
 //!    With fewer than five bytes it is dropped at the next assertion
 //!    \[2 `siomanager.cpp:1674-1760`].
 //! 4. **Silence.** A wrong checksum, another device id, a unit that is not
 //!    attached or a wrong bit rate produces no byte at all \[1 p.223]
 //!    (official). The XF551 also ignores a frame whose `COMMAND` was negated
-//!    before the fifth byte ended \[3]
+//!    before the end of the fifth byte's last data cell \[3]
 //!    \[2 `siomanager.cpp:893`].
 //! 5. **Busy drives are deaf.** From an accepted frame until its last byte, a
 //!    drive ignores `COMMAND`. A drive waiting for a data frame waits forever
@@ -179,8 +183,8 @@
 //!    sector number. The reference sends the NAK of a bad *read* sector at `t0`
 //!    with no delay; we use the common rule (U-3326).
 //! 8. **Data frames to the drive.** The computer's payload plus checksum. The
-//!    `ACK` or `NAK` slot starts 1530 cycles after the end of the last byte. A
-//!    bad checksum gets `NAK` and ends the command with no `Complete`
+//!    `ACK` or `NAK` slot starts 1530 cycles after the checksum byte's stop
+//!    cell ends. A bad checksum gets `NAK` and ends the command with no `Complete`
 //!    \[2 `siomanager.cpp:967-990`].
 //! 9. **No gap after Complete/Error.** At standard speed the first data byte
 //!    takes the slot right after `C`/`E`, so the computer must keep receiving
@@ -323,7 +327,7 @@
 //! Condition                  image   810/generic   1050 class   result
 //! normal                      $FF        $FF           $FF         C
 //! data CRC error              $F7        $F7           $F7         E
-//! weak sector                 $F7        $F7           $F7         E
+//! weak sector with CRC error  $F7        $F7           $F7         E
 //! record not found             -         $EF           $EF         E
 //! missing data field (read)    -         $EF           $EF         E
 //! address field CRC error     $E7        $E7           $E7         E
@@ -390,8 +394,9 @@
 //!       or more than 80 tracks has no passes.
 //!     - All sectors read back as zero with the default placement
 //!       \[2 `disk.cpp:2438-2624`] (U-3327).
-//! 35. **Writes never touch the original image.** The stored sector goes to the
-//!     write delta owned by the session.
+//! 35. **Writes preserve the original image.** The drive applies its
+//!     mutation to the mounted disk's working delta at the device effect.
+//!     The session commits only confirmed generations of that delta.
 //!
 //! ## Program recorder
 //!
@@ -518,7 +523,8 @@
 //! space run of 10 samples     DATA IN stays 1
 //! space run of 11 samples     DATA IN drops
 //! p is driven at cycle 1 + 56 x p
-//! motor off at p=120          DATA IN 1; position stays at 120
+//! motor off before sample 120 DATA IN 1; next sample remains 120
+//! CPU motor-off on sample 120 sample 120 advances the transport, then DATA IN is released
 //! ```
 //!
 //! Printer, `t0 = 0`:
@@ -543,6 +549,7 @@
 //! - U-3328: identity of the generic double-density drive.
 //! - U-3329: which edge of the ACK byte the measured ACK delay refers to.
 //! - U-3330: printer response delays and unsupported commands.
+//! - U-3331: SIO sampling at coincident line and strobe boundaries.
 //!
 //! # References
 //!
