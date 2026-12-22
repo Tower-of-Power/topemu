@@ -78,3 +78,9 @@ pub struct A7800ProfileRow {
     pub instructions: u64,
     pub ticks: u64,
 }
+
+/// User-local source for the captured Atari 7800 cartridge payload.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct A7800DisassemblyExport {
+    pub source: alloc::string::String,
+}

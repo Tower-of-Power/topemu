@@ -32,7 +32,7 @@ use super::{
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
     firmware::Firmware,
-    ports::Pad,
+    ports::{Controller, Pad},
     state::{JagScalars, Parameters},
 };
 use crate::{
@@ -40,8 +40,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-14/tie-1";
-pub const EPOCH: u32 = 14;
+pub(super) const POLICY: &[u8] = b"jag/epoch-15/tie-1";
+pub const EPOCH: u32 = 15;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -149,6 +149,35 @@ pub(super) fn cpu_config(grid: JagTimebase) -> Config {
     }
 }
 
+impl Board {
+    /// The OP's pixel step, reporting stored words only to a debugger.
+    fn tick_pixels<D: Capture>(&mut self, at: u64, debug: &mut D) {
+        if !D::ENABLED {
+            self.op.engine.tick_pixels(&mut self.tom.raster, at);
+            return;
+        }
+        self.op
+            .engine
+            .tick_pixels_observed(&mut self.tom.raster, at, &mut |first, words| {
+                for (word, &value) in (first..).zip(words) {
+                    if let Ok(word) = u16::try_from(word) {
+                        debug.push(DebugEvent::OpWrite { word, value });
+                    }
+                }
+            });
+    }
+
+    fn observe_irqs<D: Capture>(&self, signals: &Signals, debug: &mut D) {
+        if D::ENABLED && signals.tom != 0 {
+            debug.push(DebugEvent::TomIrq {
+                sources: signals.tom,
+                hc: self.tom.raster.read(4).unwrap_or_default(),
+                vc: self.tom.raster.read(6).unwrap_or_default(),
+            });
+        }
+    }
+}
+
 impl JagMachine {
     pub(super) fn next(&self, from: u64, target: u64) -> Option<u64> {
         let board = &self.board;
@@ -205,7 +234,9 @@ impl JagMachine {
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
             observe_field(debug, &board.tom.raster, at, self.bus.period);
-            board.op.sample_video(at, &board.tom.raster, &mut self.bus);
+            board
+                .op
+                .sample_video(at, &board.tom.raster, &mut self.bus, debug);
         }
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
@@ -221,11 +252,11 @@ impl JagMachine {
         board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
         if board.state.next_system == at {
-            board.op.engine.tick_pixels(&mut board.tom.raster, at);
+            board.tick_pixels(at, debug);
         }
         board
             .op
-            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals);
+            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
         if let Some(cd) = &mut board.cd {
@@ -260,6 +291,7 @@ impl JagMachine {
             }
             board.jerry.tick(at, &mut self.bus, debug);
         }
+        board.observe_irqs(&signals, debug);
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
             return;
@@ -579,16 +611,69 @@ impl System<Jag> {
         )
     }
 
-    /// The held switches of port 0 or 1. Other ports read released.
+    /// The held switches of port 0 or 1: the pad, or tap socket 0. Other
+    /// ports read released.
     #[must_use]
     pub fn jag_pad(&self, port: u8) -> Pad {
-        self.machine.sys.board.ports.pad(port)
+        self.jag_socket_pad(port, 0)
+    }
+
+    /// The held switches of one tap socket.
+    #[must_use]
+    pub fn jag_socket_pad(&self, port: u8, socket: u8) -> Pad {
+        self.machine.sys.board.ports.pad(port, socket)
     }
 
     /// Apply a standard pad sample at the current exclusive cut. During
     /// reset the port adapter is responsible for preserving held switches.
     pub fn jag_set_pad(&mut self, port: u8, pad: Pad) {
-        self.machine.sys.board.ports.set_pad(port, pad);
+        self.jag_set_socket_pad(port, 0, pad);
+    }
+
+    /// Apply a pad sample to a tap socket at the current exclusive cut.
+    pub fn jag_set_socket_pad(&mut self, port: u8, socket: u8, pad: Pad) {
+        self.machine.sys.board.ports.set_pad(port, socket, pad);
+    }
+
+    /// The device plugged into port 0 or 1.
+    #[must_use]
+    pub fn jag_controller(&self, port: u8) -> Controller {
+        self.machine.sys.board.ports.controller(port)
+    }
+
+    /// Plug a device into a port at the current exclusive cut, with no
+    /// reset. False when the port does not take it.
+    pub fn jag_attach(&mut self, port: u8, controller: Controller) -> bool {
+        self.machine.sys.board.ports.attach(port, controller)
+    }
+
+    /// Plug or unplug a tap socket's pad at the current exclusive cut.
+    pub fn jag_attach_socket(&mut self, port: u8, socket: u8, connected: bool) -> bool {
+        self.machine
+            .sys
+            .board
+            .ports
+            .attach_socket(port, socket, connected)
+    }
+
+    /// Occupied tap sockets of a port, one bit each.
+    #[must_use]
+    pub fn jag_sockets(&self, port: u8) -> u8 {
+        self.machine.sys.board.ports.sockets(port)
+    }
+
+    /// Queue rotary or mouse motion in encoder states: `dx` right, `dy` up.
+    pub fn jag_move(&mut self, port: u8, dx: i32, dy: i32) {
+        self.machine.sys.board.ports.motion(port, dx, dy);
+    }
+
+    /// Held mouse buttons: bit 0 left, bit 1 right.
+    pub fn jag_set_mouse_buttons(&mut self, port: u8, buttons: u8) {
+        self.machine
+            .sys
+            .board
+            .ports
+            .set_mouse_buttons(port, buttons);
     }
 
     /// Schedule one reset before any other work at that reference tick.

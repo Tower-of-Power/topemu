@@ -340,6 +340,14 @@ impl Machine {
             } else {
                 None
             };
+            // The data sector this service may load, read before it does.
+            let data_due = match &self.devices.expansion {
+                Expansion::Cd(cd) => {
+                    let transfer = cd.drive.transfer();
+                    (transfer.deadline == Some(at)).then_some(transfer.next_lba)
+                }
+                _ => None,
+            };
             let (adpcm, cdda) = self.devices.expansion.service(at);
             if let Some(sample) = adpcm {
                 self.devices.sound.set_adpcm(at, sample);
@@ -359,6 +367,23 @@ impl Machine {
             drop(guard);
             if let Some(write) = adpcm_write {
                 fact(run, at, CD, write);
+            }
+            if pce_captures(run, Observer::wants_pce_capture)
+                && let Expansion::Cd(cd) = &self.devices.expansion
+            {
+                if let Some(lba) = data_due
+                    && cd.drive.transfer().next_lba != lba
+                {
+                    capture(run, CD, at, PceFact::CdSector { lba, audio: false });
+                }
+                if cdda.is_some()
+                    && let Some(lba) = cd.drive.audio_sector_started()
+                {
+                    capture(run, CD, at, PceFact::CdSector { lba, audio: true });
+                }
+                if let Some((address, nibble)) = cd.adpcm.consumed {
+                    capture(run, CD, at, PceFact::AdpcmNibble { address, nibble });
+                }
             }
         }
     }

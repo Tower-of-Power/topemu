@@ -157,7 +157,7 @@ impl Replay<'_> {
             self.walk.header.clear();
             return;
         }
-        let long = tag & 0x1f == 0;
+        let long = tag.trailing_zeros() >= 5;
         if bytes.len() < if long { 5 } else { 4 } {
             return;
         }
@@ -215,7 +215,7 @@ impl Replay<'_> {
             .get(usize::from(line))
             .map_or(0, |row| row[x / 2]);
         let index = palette_index(cell, self.regs[CTRL] & 3, x & 1 != 0);
-        let dac = self.regs[if index & 3 == 0 {
+        let dac = self.regs[if index.trailing_zeros() >= 2 {
             0
         } else {
             usize::from(index)
@@ -371,12 +371,16 @@ fn sheet(
                 let x = index % columns * tile + usize::from(byte) * dots_per_byte;
                 let y = index / columns * usize::from(rows) + usize::from(row);
                 for (cell_at, &cell) in cells[..used].iter().enumerate() {
-                    if cell & 3 == 0 {
+                    if cell.trailing_zeros() >= 2 {
                         continue;
                     }
                     for dot in 0..2 {
                         let selected = palette_index(cell, request.format.read_mode(), dot == 1);
-                        let selected = if selected & 3 == 0 { 0 } else { selected };
+                        let selected = if selected.trailing_zeros() >= 2 {
+                            0
+                        } else {
+                            selected
+                        };
                         pixels[y * width + x + cell_at * 2 + dot] = colour(selected);
                     }
                 }
@@ -428,7 +432,11 @@ impl super::A7800Session {
             .map(|&cell| {
                 // A 160 mode cell has one index, 320 modes show the left dot.
                 let index = palette_index(cell & 31, regs[CTRL] & 3, false);
-                colour(if index & 3 == 0 { 0 } else { index })
+                colour(if index.trailing_zeros() >= 2 {
+                    0
+                } else {
+                    index
+                })
             })
             .collect();
         let field_lines = usize::from(maria.region().field_lines());

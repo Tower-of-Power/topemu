@@ -300,7 +300,7 @@ pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use nvm::MemoryTrack;
 pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
 pub use options::{CdSpeed, ClockScale, JagOptions};
-pub use ports::Pad;
+pub use ports::{Controller, Pad};
 pub use save::{SaveImage, SaveKind};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools, STATE_SETTINGS};
 pub use top_time::{JagStandard, JagTimebase};

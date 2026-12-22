@@ -347,7 +347,7 @@ impl ConnectorSound {
     pub(super) fn debug_init_audio(&self, address: u16) -> Option<(usize, Option<u8>)> {
         let index = self.select(address)?;
         let view = self.chips[index].as_ref()?.debug_view();
-        let audc = (view.skctl & 3 == 0)
+        let audc = (view.skctl.trailing_zeros() >= 2)
             .then(|| {
                 view.audc
                     .into_iter()
