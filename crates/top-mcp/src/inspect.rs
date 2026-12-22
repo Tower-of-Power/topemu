@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Processors, registers, memory, disassembly and last writers.
+
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+use top_host_api::{LastWriter, Probe, RegisterPoke, WriterOrigin};
+
+use crate::{
+    Result, Server, ToolError,
+    args::{Address, Args},
+    catalog::{self, Space},
+    server::Output,
+};
+
+/// Bytes a client may read into its context in one call.
+const MAX_INLINE: u64 = 65_536;
+const MAX_FILE: u64 = 64 * 1024 * 1024;
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+pub(crate) fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
+    std::fs::write(Path::new(path), bytes)
+        .map_err(|error| ToolError(format!("Could not write {path}: {error}")))
+}
+
+pub(crate) fn list_cpus(server: &mut Server, _: &Args) -> Result<Output> {
+    let cpus = server.session()?.probe(|probe| {
+        Ok(catalog::cpus(probe)
+            .iter()
+            .map(|cpu| {
+                let pc = probe.location(cpu.source).ok().map(|location| location.pc);
+                json!({
+                    "id": cpu.id,
+                    "name": cpu.name,
+                    "address_bits": cpu.digits * 4,
+                    "pc": pc,
+                    "pc_hex": pc.map(|pc| format!("0x{pc:0width$x}", width = cpu.digits)),
+                    "conditions": probe.supports_conditional_access(cpu.source),
+                    "steps_over_calls": probe.supports_navigation(cpu.source),
+                })
+            })
+            .collect::<Vec<_>>())
+    })?;
+    Ok(json!({"cpus": cpus}).into())
+}
+
+pub(crate) fn registers(server: &mut Server, args: &Args) -> Result<Output> {
+    let want = args.text("cpu").map(str::to_owned);
+    let session = server.session()?;
+    let (cpu, registers, pc) = session.probe(move |probe| {
+        let cpu = catalog::find_cpu(probe, want.as_deref())?;
+        let registers = probe.registers(cpu.source)?;
+        let pc = probe.location(cpu.source).ok().map(|location| location.pc);
+        Ok((cpu, registers, pc))
+    })?;
+    let seen = session.seen.entry(cpu.id.clone()).or_default();
+    let mut rows = Vec::new();
+    let mut out = Map::new();
+    out.insert("cpu".into(), cpu.id.clone().into());
+    let mut named_pc = None;
+    for register in &registers {
+        let name = register.name.to_ascii_lowercase();
+        if name == "pc" {
+            named_pc = Some(register.value);
+        }
+        let changed = seen
+            .insert(register.name, register.value)
+            .is_some_and(|before| before != register.value);
+        let digits = usize::from(register.bits).div_ceil(4);
+        rows.push(json!({
+            "name": name,
+            "value": register.value,
+            "bits": register.bits,
+            "display": format!("0x{:0digits$x}", register.value),
+            "changed": changed,
+        }));
+        out.entry(name).or_insert_with(|| register.value.into());
+    }
+    let pc = pc.map(u64::from).or(named_pc);
+    if named_pc.is_none()
+        && let Some(pc) = pc
+    {
+        rows.push(json!({
+            "name": "pc",
+            "value": pc,
+            "bits": cpu.digits * 4,
+            "display": format!("0x{pc:0width$x}", width = cpu.digits),
+            "changed": false,
+        }));
+    }
+    out.insert("pc".into(), pc.into());
+    out.insert(
+        "pc_hex".into(),
+        pc.map(|pc| format!("0x{pc:0width$x}", width = cpu.digits))
+            .into(),
+    );
+    out.insert("pcDisplay".into(), pc.map(|pc| cpu.display(pc)).into());
+    out.insert("registers".into(), rows.into());
+    Ok(Value::Object(out).into())
+}
+
+pub(crate) fn write_registers(server: &mut Server, args: &Args) -> Result<Output> {
+    let want = args.text("cpu").map(str::to_owned);
+    let wanted = args
+        .any("values")
+        .and_then(Value::as_object)
+        .filter(|values| !values.is_empty())
+        .ok_or_else(|| ToolError::new("`values` must be an object such as {\"d0\": 1}."))?
+        .iter()
+        .map(|(name, value)| {
+            let value = match value {
+                Value::Number(number) => number.as_u64(),
+                Value::String(text) => crate::args::parse_number(text),
+                _ => None,
+            };
+            value
+                .map(|value| (name.clone(), value))
+                .ok_or_else(|| ToolError(format!("The value for `{name}` is not a number.")))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let cpu = server.session()?.probe(move |probe| {
+        let cpu = catalog::find_cpu(probe, want.as_deref())?;
+        let known = probe.registers(cpu.source)?;
+        let pokes = wanted
+            .iter()
+            .map(|(name, value)| {
+                known
+                    .iter()
+                    .find(|register| register.name.eq_ignore_ascii_case(name))
+                    .map(|register| RegisterPoke {
+                        master: cpu.source,
+                        name: register.name,
+                        value: *value,
+                    })
+                    .ok_or_else(|| ToolError(format!("The {} has no register `{name}`.", cpu.name)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        probe.poke_registers(&pokes)?;
+        Ok(cpu.id)
+    })?;
+    registers(server, &Args::default().with("cpu", cpu.into()))
+}
+
+/// Where a memory tool points: the named memory, or a processor's bus.
+fn place(
+    probe: &dyn Probe,
+    prefix: &str,
+    cpu: Option<&str>,
+    memory: Option<&str>,
+) -> Result<Space> {
+    match memory {
+        Some(memory) => {
+            let space = catalog::find_space(probe, prefix, memory)?;
+            if space.cpu.is_some() && space.base == 0 && space.len.is_none() {
+                let owner = catalog::find_cpu(probe, space.cpu.as_deref())?;
+                return catalog::bus(probe, &owner);
+            }
+            Ok(space)
+        }
+        None => catalog::bus(probe, &catalog::find_cpu(probe, cpu)?),
+    }
+}
+
+fn read(probe: &dyn Probe, place: &Space, start: u64, len: u64) -> Result<Vec<u8>> {
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| ToolError::new("The range is too long."))?;
+    if let Some(limit) = place.len.map(|len| place.base + len)
+        && end > limit
+    {
+        return Err(ToolError(format!(
+            "The range ends at 0x{end:x}, past the end of {} at 0x{limit:x}.",
+            place.name
+        )));
+    }
+    let size = usize::try_from(len).map_err(|_| ToolError::new("The range is too long."))?;
+    let mut bytes = vec![0; size];
+    if let Err(error) = probe.peek(place.id, start, &mut bytes) {
+        let first = (start..end)
+            .find(|&at| probe.peek(place.id, at, &mut [0]).is_err())
+            .unwrap_or(start);
+        return Err(ToolError(format!(
+            "{} cannot be read at 0x{first:x}. {}",
+            place.name,
+            ToolError::from(error)
+        )));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn read_tool(server: &mut Server, args: &Args) -> Result<Output> {
+    let file = args.text("path").map(str::to_owned);
+    let len = args.count(
+        "length",
+        16,
+        if file.is_some() { MAX_FILE } else { MAX_INLINE },
+    )?;
+    let address = args.address("address").unwrap_or(Address::Number(0));
+    let cpu = args.text("cpu").map(str::to_owned);
+    let memory = args.text("memory").map(str::to_owned);
+    let session = server.session()?;
+    let prefix = session.memory_prefix();
+    let (name, start, bytes) = session.probe(move |probe| {
+        let place = place(probe, &prefix, cpu.as_deref(), memory.as_deref())?;
+        let start = catalog::resolve_in(probe, &place, &address)?;
+        let bytes = read(probe, &place, start, len)?;
+        Ok((place.name, start, bytes))
+    })?;
+    let mut value = json!({
+        "memory": name,
+        "address": start,
+        "address_hex": format!("0x{start:06x}"),
+        "length": bytes.len(),
+    });
+    if let Some(path) = file {
+        write_file(&path, &bytes)?;
+        value["path"] = path.into();
+    } else {
+        value["hex"] = hex(&bytes).into();
+        value["bytes"] = bytes.into();
+    }
+    Ok(value.into())
+}
+
+pub(crate) fn write_tool(server: &mut Server, args: &Args) -> Result<Output> {
+    let bytes = args
+        .bytes("bytes")
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or_else(|| ToolError::new("`bytes` must hold at least one byte."))?;
+    let address = args
+        .address("address")
+        .ok_or_else(|| ToolError::new("`address` is required."))?;
+    let cpu = args.text("cpu").map(str::to_owned);
+    let memory = args.text("memory").map(str::to_owned);
+    let session = server.session()?;
+    let prefix = session.memory_prefix();
+    let cut = session.machine.cut();
+    let (name, start, written, back) = session.probe(move |probe| {
+        let place = place(probe, &prefix, cpu.as_deref(), memory.as_deref())?;
+        let start = catalog::resolve_in(probe, &place, &address)?;
+        // Editors take physical storage. The debugger write also takes a
+        // processor's bus on the systems that admit it.
+        if let Err(first) = probe.edit_memory(place.id, start, &bytes) {
+            probe
+                .write_bytes(place.id, start, &bytes, cut)
+                .map_err(|second| {
+                    let editable: Vec<String> = catalog::spaces(probe)
+                        .into_iter()
+                        .filter(|space| space.editable)
+                        .map(|space| space.name)
+                        .collect();
+                    ToolError(format!(
+                        "{} did not accept the write at 0x{start:x}. {} {} Writable memories: {}.",
+                        place.name,
+                        ToolError::from(first),
+                        ToolError::from(second),
+                        editable.join(", ")
+                    ))
+                })?;
+        }
+        let back = read(probe, &place, start, bytes.len() as u64).ok();
+        Ok((place.name, start, bytes, back))
+    })?;
+    Ok(json!({
+        "memory": name,
+        "address": start,
+        "length": written.len(),
+        // Null when the address cannot be read back.
+        "verified": back.map(|back| back == written),
+    })
+    .into())
+}
+
+pub(crate) fn list_memories(server: &mut Server, _: &Args) -> Result<Output> {
+    let session = server.session()?;
+    let prefix = session.memory_prefix();
+    let memories = session.probe(move |probe| {
+        Ok(catalog::spaces(probe)
+            .iter()
+            .enumerate()
+            .map(|(index, space)| {
+                json!({
+                    "handle": format!("{prefix}{index}"),
+                    "name": space.name,
+                    "bus_address": space.cpu.as_ref().map(|_| space.base),
+                    "size": space.len,
+                    "cpu": space.cpu,
+                    "writable": space.editable,
+                })
+            })
+            .collect::<Vec<_>>())
+    })?;
+    Ok(json!({"memories": memories}).into())
+}
+
+pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
+    let count = args.count("count", 16, 4096)?;
+    let want = args.text("cpu").map(str::to_owned);
+    let address = args.address("address");
+    let (cpu, lines) = server.session()?.probe(move |probe| {
+        let cpu = catalog::find_cpu(probe, want.as_deref())?;
+        let start = match &address {
+            Some(address) => u32::try_from(catalog::resolve(probe, cpu.space, address)?)
+                .map_err(|_| ToolError::new("The address is too large."))?,
+            None => probe.location(cpu.source)?.pc,
+        };
+        let rows = usize::try_from(count).unwrap_or(usize::MAX);
+        Ok((cpu.clone(), probe.listing(cpu.source, start, rows)?))
+    })?;
+    let instructions: Vec<Value> = lines
+        .iter()
+        .map(|line| {
+            let (mnemonic, operands) = split(&line.text);
+            json!({
+                "address": line.pc,
+                "address_hex": format!("0x{:0width$x}", line.pc, width = cpu.digits),
+                "display": cpu.display(line.pc.into()),
+                "bytes": hex(&line.bytes),
+                "size": line.bytes.len(),
+                "mnemonic": mnemonic,
+                "operands": operands,
+                "text": line.text,
+                "label": label(line.label.as_ref()),
+                "target": label(line.target.as_ref()),
+            })
+        })
+        .collect();
+    Ok(json!({"cpu": cpu.id, "instructions": instructions}).into())
+}
+
+pub(crate) fn split(text: &str) -> (&str, &str) {
+    text.split_once(char::is_whitespace)
+        .map_or((text, ""), |(mnemonic, operands)| {
+            (mnemonic, operands.trim_start())
+        })
+}
+
+pub(crate) fn label(label: Option<&(String, u32)>) -> Option<String> {
+    label.map(|(name, offset)| {
+        if *offset == 0 {
+            name.clone()
+        } else {
+            format!("{name}+0x{offset:x}")
+        }
+    })
+}
+
+pub(crate) fn track_writers(server: &mut Server, args: &Args) -> Result<Output> {
+    let enabled = args.flag("enabled", true);
+    server
+        .session()?
+        .probe(move |probe| Ok(probe.set_last_writer_tracking(enabled)?))?;
+    Ok(json!({"enabled": enabled}).into())
+}
+
+pub(crate) fn last_writer(server: &mut Server, args: &Args) -> Result<Output> {
+    let address = args
+        .address("address")
+        .ok_or_else(|| ToolError::new("`address` is required."))?;
+    let cpu = args.text("cpu").map(str::to_owned);
+    let memory = args.text("memory").map(str::to_owned);
+    let session = server.session()?;
+    let prefix = session.memory_prefix();
+    let value = session.probe(move |probe| {
+        if probe.last_writer_tracking() == Some(false) {
+            return Err(ToolError::new(
+                "Writers are not tracked yet. Call memory.track_writers, then run.",
+            ));
+        }
+        let place = place(probe, &prefix, cpu.as_deref(), memory.as_deref())?;
+        let start = catalog::resolve_in(probe, &place, &address)?;
+        let (space, offset) = probe
+            .last_writer_storage(place.id, start)
+            .unwrap_or((place.id, start));
+        Ok(match probe.last_writer(space, offset)? {
+            LastWriter::UnknownBeforeCoverage { from, through } => json!({
+                "known": false,
+                "covered_from": from.edge,
+                "covered_through": through.edge,
+            }),
+            LastWriter::Covered {
+                from,
+                through,
+                write,
+            } => {
+                let (origin, pc) = match write.origin {
+                    WriterOrigin::Unknown => ("unknown", None),
+                    WriterOrigin::DebugMutation => ("debugger", None),
+                    WriterOrigin::Echo => ("echo", None),
+                    WriterOrigin::Instruction { pc } => ("instruction", Some(pc)),
+                    WriterOrigin::Dma { .. } => ("dma", None),
+                };
+                json!({
+                    "known": true,
+                    "origin": origin,
+                    "source": probe
+                        .sources()
+                        .iter()
+                        .find(|(id, _)| *id == write.source)
+                        .map(|(_, name)| *name),
+                    "pc": pc,
+                    "pc_hex": pc.map(|pc| format!("0x{pc:06x}")),
+                    "value": write.value,
+                    "masterClock": write.at.edge,
+                    "covered_from": from.edge,
+                    "covered_through": through.edge,
+                })
+            }
+        })
+    })?;
+    Ok(value.into())
+}
