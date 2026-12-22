@@ -430,7 +430,7 @@ pub(super) fn seek_ticks(from: u32, to: u32) -> u64 {
     let time = match turns {
         ..=8_000 => 3_000_000 + half_turn,
         8_001..=16_000 => 3_660_000 + half_turn,
-        ..=64_400 => (3_660_000 + half_turn).saturating_add_signed(
+        16_001..=64_400 => (3_660_000 + half_turn).saturating_add_signed(
             (i64::try_from(turns).expect("bounded turn count") - 16_100) * 1666 / 80,
         ),
         _ => 8_000_000 + (turns - 64_400) * 1666 / 195,
