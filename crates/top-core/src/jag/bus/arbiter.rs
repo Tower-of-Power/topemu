@@ -336,6 +336,10 @@ impl Arbiter {
         }
     }
 
+    pub fn repeat_rows(&self, at: u64) -> Option<[Option<u32>; 2]> {
+        (self.state.release <= at).then_some(self.state.rows)
+    }
+
     pub fn play_wait(&self, at: u64, rank: u8) -> u64 {
         if rank > 6 {
             self.state

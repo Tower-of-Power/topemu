@@ -1522,20 +1522,30 @@ impl M68000 {
     }
 }
 
-impl Master for M68000 {
-    type Inputs = Inputs;
-
-    fn now(&self) -> u64 {
-        match self.st.pos {
-            Position::InCycle if self.sample_due_here() => self.st.inside.edge,
-            Position::InCycle => self.st.grant_at,
-            Position::Finish => self.st.finish_at.unwrap_or(self.st.grant_at),
-            Position::Boundary | Position::Pre | Position::Start => self.st.now,
-        }
+impl M68000 {
+    /// Run a Play budget with stable inputs. A repeated backward boundary
+    /// with the same CPU state and bus stamp can retire whole iterations.
+    /// The stamp must change across writes and omit variable-cost periods.
+    pub fn run_polling<B: Bus, T: Copy + Eq>(
+        &mut self,
+        bus: &mut B,
+        inputs: &Inputs,
+        limit: Limit,
+        stamp: impl Fn(&B, u64) -> Option<T>,
+    ) -> Stop {
+        debug_assert!(!B::OBSERVED && !B::COUNT_STEPS && limit.steps == u32::MAX);
+        self.run_inner::<B, T, true>(bus, inputs, limit, stamp)
     }
 
     #[allow(clippy::too_many_lines)] // One exhaustive, ordered phase dispatch.
-    fn run<B: Bus>(&mut self, bus: &mut B, inputs: &Inputs, limit: Limit) -> Stop {
+    fn run_inner<B: Bus, T: Copy + Eq, const REPEAT: bool>(
+        &mut self,
+        bus: &mut B,
+        inputs: &Inputs,
+        limit: Limit,
+        stamp: impl Fn(&B, u64) -> Option<T>,
+    ) -> Stop {
+        let mut repeat: Option<(Scalars, T)> = None;
         let mut steps = 0..limit.steps;
         while steps.next().is_some() {
             #[cfg(feature = "phase-measurement")]
@@ -1596,6 +1606,36 @@ impl Master for M68000 {
                 continue;
             }
             if self.st.pos == Position::Boundary {
+                if REPEAT
+                    && self.st.au.wrapping_sub(4) <= self.st.instr_pc
+                    && self.st.pending == 0
+                    && !self.st.trace
+                    && !self.st.stop_pending
+                    && let Some(token) = stamp(bus, self.st.now)
+                {
+                    let s = &mut self.st;
+                    if let Some((mut head, before)) = repeat
+                        && before == token
+                        && head.now < s.now
+                    {
+                        let clocks = s.now - head.now;
+                        let sequence = s.seq.wrapping_sub(head.seq);
+                        head.now = s.now;
+                        head.seq = s.seq;
+                        if head == *s {
+                            let iterations = (bound - s.now) / clocks;
+                            s.now += iterations * clocks;
+                            let bytes = iterations.to_le_bytes();
+                            let count =
+                                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                            s.seq = s.seq.wrapping_add(sequence.wrapping_mul(count));
+                            if s.now == bound {
+                                return Stop::Bound;
+                            }
+                        }
+                    }
+                    repeat = Some((*s, token));
+                }
                 self.boundary(bus, limit);
                 #[cfg(feature = "phase-measurement")]
                 bus.phase_step(phase_edge);
@@ -1693,6 +1733,23 @@ impl Master for M68000 {
             }
         }
         Stop::Bound
+    }
+}
+
+impl Master for M68000 {
+    type Inputs = Inputs;
+
+    fn now(&self) -> u64 {
+        match self.st.pos {
+            Position::InCycle if self.sample_due_here() => self.st.inside.edge,
+            Position::InCycle => self.st.grant_at,
+            Position::Finish => self.st.finish_at.unwrap_or(self.st.grant_at),
+            Position::Boundary | Position::Pre | Position::Start => self.st.now,
+        }
+    }
+
+    fn run<B: Bus>(&mut self, bus: &mut B, inputs: &Inputs, limit: Limit) -> Stop {
+        self.run_inner::<B, (), false>(bus, inputs, limit, |_, _| None)
     }
 
     fn skip_to(&mut self, edge: u64) {

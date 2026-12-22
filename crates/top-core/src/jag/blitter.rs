@@ -112,6 +112,11 @@ impl Blitter {
         self.engine.status() & !u32::from(self.play_busy())
     }
 
+    /// `B_CMD` stays busy until a burst's scheduled completion edge.
+    pub fn stable_play_status(&self) -> bool {
+        self.play_busy()
+    }
+
     fn play_busy(&self) -> bool {
         self.next_local.is_some() && !self.engine.active()
     }
