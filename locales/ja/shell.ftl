@@ -1014,70 +1014,135 @@ shell-pcfx-king-registers = KINGのSCSIレジスター
 shell-pcfx-cdda-pairs = CD-DAペア数 / 非ゼロのペア数
 shell-pcfx-scsi-status = SCSIステータス / センス情報
 
+# Context: Debugger tab: PC Engine sound generator and ADPCM state. Chip names stay as they are. Room: ~20 characters.
 shell-pce-audio = PSG / ADPCM
+# Context: Debugger tab: PC Engine CD drive state. Product name. Room: ~20 characters.
 shell-pce-cd = CD-ROM²
+# Context: Note beside the channel mute boxes: muting changes what is heard, not the emulation. Room: one line.
 shell-pce-listening = ミュートは再生音にのみ適用されます。
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-channel = チャンネル { $n }
+# Context: Checkbox: silence one sound channel. Room: ~12 characters.
 shell-pce-mute = ミュート
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-off = オフ
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-dda = DAC 直接出力
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-noise = ノイズ
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-wave = 波形
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-psg-counter = カウンター { $counter } · 周期 { $period }
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-wave-position = 波形 RAM [{ $position }] · { $wave }
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-playing = 再生中
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-stopped = 停止
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-paused = 一時停止
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-inactive = 非アクティブ
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-pointers = アドレス / 読み出し / 書き込み
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-length = 長さ
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-decoder = 予測値 / ステップインデックス
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-nibble = ニブル
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-low = 下位
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-high = 上位
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-buffers = 読み出し / 書き込みバッファー
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-adpcm-timing = 読み出し / 書き込み / DMA / 位相ティック
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-adpcm-phase = デコーダー位相
+# Context: Checkbox that starts recording CD bus phases and data sectors. Room: ~44 characters.
 shell-pce-cd-trace = CD のフェーズとデータセクターを記録
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-toc = ディスクの目次
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-commands = 最近のコマンド
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-unknown-command = 不明なコマンド
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-phases = フェーズ履歴
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sectors = データセクター履歴
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-columns = 基準ティック · LBA · MSF · 結果
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-read = 読み出し済み
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-unreadable = 読み出し不可
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-port = ポート
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-base = ベース
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-offset = オフセット
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-increment = 増分
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-address = アドレス
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-tick = 基準ティック
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-phase = バスフェーズ
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-position = 位置（LBA / MSF）
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-cd-sample = CD-DA サンプル / サブコードシンボル
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-disc = ディスク
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-tray-open = トレイ開
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-no-disc = ディスクなし
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-bram = BRAM
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-locked = ロック中
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-unlocked = ロック解除
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-next-sector = 次のデータセクター（LBA / MSF / ティック）
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-queue = 残りセクター / FIFO バイト数
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-fader = フェーダーレジスター / 残りティック
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-track = トラック
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-kind = 種類
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-data = データ
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-audio-track = オーディオ
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-lead-out = リードアウト
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-bus-free = バスフリー
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-command = コマンド
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-busy = ビジー
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-data-in = データ入力
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-status = ステータス
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-message-in = メッセージ入力
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade = アーケードカード
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade-ram = アーケードカード RAM
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade-ports = アーケードカードのポート
 
 ## Atari chip debugger pages (GTIA and POKEY).
@@ -1188,65 +1253,120 @@ shell-pokey-serial-busy = シリアル入力は受信中
 
 ## PC Engine debugger symbols and guest output
 
+# Context: Button: run to the next source line. Room: ~20 characters.
 shell-debugger-pce-step-source = ソースステップ
+# Context: Tooltip of the button that runs to the next source line. Room: one line.
 shell-debugger-pce-step-source-help = 呼び出し先に入り、次のソース行まで実行
+# Context: Window title: text printed by the running PC Engine program. Room: ~40 characters.
 shell-debugger-pce-console = PCエンジン デバッグコンソール
+# Context: Placeholder of the breakpoint field; the words show the accepted forms. Room: ~40 characters.
 shell-debugger-pce-break-hint = ファイル:行、ラベル、またはバンク:オフセット
+# Context: Window title: names from the program's symbol file. Room: ~20 characters.
 shell-debugger-pce-symbols = シンボル
+# Context: Placeholder of the symbol search field. Room: ~30 characters.
 shell-debugger-pce-symbol-search = 名前、アドレス、ファイル
+# Context: Symbol list: the search found nothing. Room: one line.
 shell-debugger-pce-symbol-empty = 一致するシンボルがありません。
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-listing = 逆アセンブリに移動
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-break = ブレークポイントを設定
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-memory = メモリで開く
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-copy = すべてコピー
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-clear = 消去
+# Context: Debug console: how many old lines were removed. Room: ~40 characters.
 shell-debugger-pce-dropped = { $count } 行を破棄
+# Context: Debug console: shown while nothing was printed. Room: one line.
 shell-debugger-pce-waiting = PCエンジンのデバッグ出力を待っています。
+# Context: Debug console field: CPU address whose writes are printed. Room: ~24 characters.
 shell-debugger-pce-print-address = 書き込みアドレス
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-print-enable = 出力ルールを有効化
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-print-disable = 無効化
+# Context: Debug console: which address is printed; $address is hexadecimal. Room: one line.
 shell-debugger-pce-print-active = { $address } への書き込みを出力中
+# Context: Debug console: the typed address was not understood. Room: one line.
 shell-debugger-pce-print-invalid = 16進数のCPUアドレス、またはバンク:オフセットを入力してください。
+# Context: One line of the debug console; $edge is a time and $text comes from the program. Room: one line.
 shell-debugger-pce-console-line = [PCE { $edge } ティック] { $text }
 ## PC Engine bus and IRQ timing.
 
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing = バス / IRQ
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-record = タイミングを記録
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-clear = 履歴を消去
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-counts = 記録の途切れ { $gaps } · 破棄した行: 待ち { $waits }、命令 { $instructions }、IRQ { $irqs }
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-unit = 時刻はマスタークロック単位です。新しい行から表示します。
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-waits = 映像バスの待ち時間
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-instructions = 速度切り替えとブロック転送
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-irqs = IRQ の遅延
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-access = アクセス
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-request = 要求
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-strobe = ストローブ
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-end = 完了
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-fixed = 固定待ち
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-contention = 競合待ち
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-read = 読み出し
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-write = 書き込み
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-start = 開始
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-duration = 所要時間
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-cycle = 初期サイクル
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-block-bytes = 読み出し / 書き込みバイト数
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-source = 発生元
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-asserted = アサート
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-eligible = 有効
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-accepted = 受理
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-handler = ハンドラー
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-timer = タイマー
 
 ## PC Engine debugger diagnostics and coverage export.
 
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults = ゲストの問題
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-record = 検出を有効にする
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-empty = 検出結果はまだありません。
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-pad = 選択から { $clocks } マスタークロックでパッドを読み出しました。通常は約 27 クロック待ちます。発生回数 { $count }。
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-palette = 表示中にパレットを書き換えました。実機では画面に乱れが出ることがあります。発生回数 { $count }。
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-block = ブロック転送中に { $irq } を検出し、その後解除されました。観測間隔は { $clocks } マスタークロックです。発生回数 { $count }。
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-copy = ca65 ソースをコピー
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-copied = バンク別のカバレッジを ca65 ソースとしてコピーしました。
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-export-error = カバレッジをエクスポートできませんでした。
 
 ## PC-FX debugger

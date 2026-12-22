@@ -968,11 +968,17 @@ pcfx-exe-invalid = Não foi possível carregar o programa de PC-FXGA: { $error }
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Escolha outro arquivo. O console grava a memória de backup neste.
 
+# Context: BIOS settings row: firmware of the NEC module for the Pioneer LaserActive. Product name. Room: ~44 characters.
 settings-bios-slot-pce-nec-pac = NEC PAC do LaserActive
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-missing = Nenhum firmware do NEC PAC foi encontrado.
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-invalid = Escolha uma imagem verificada de 512 KiB do firmware do NEC PAC.
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-region = O firmware selecionado ({ $found }) é de outra região.
+# Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
 pce-ld-bios-required = O LD-ROM² precisa do firmware do NEC PAC desta região.
+# Context: Launch failure: the LaserDisc image cannot be used. Room: one line.
 pce-ld-media-invalid = Não foi possível abrir a imagem do LD-ROM².
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).

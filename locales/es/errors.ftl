@@ -236,9 +236,9 @@ pce-cd-gex-conflicting-disc = Este disco contiene datos de arranque de Games Exp
 # Context: Note in the hardware summary of a started PC Engine CD when the Tennokoe 2 setting is ignored. Room: one line.
 pce-cd-tennokoe-unplugged = Tennokoe 2 está desconectada: la unidad de CD usa su puerto.
 # Context: Short notice after a PC Engine save memory was written to a file.
-pce-save-exported = Memoria de guardado exportada
+pce-save-exported = Guardado exportado
 # Context: Short notice after a PC Engine save memory was replaced by a file.
-pce-save-imported = Memoria de guardado importada
+pce-save-imported = Guardado importado
 # Context: Error when a PC Engine save memory cannot take an imported file. Room: a paragraph.
 pce-save-import-refused = La memoria no se sustituyó. Si cargaste un estado o si otro programa cambió el archivo de guardado, vuelve a iniciar el juego primero.
 # Context: Error when a save memory import is refused because Hardcore or integrity mode is on.

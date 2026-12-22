@@ -203,6 +203,9 @@ pub trait FrameSink {
     fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
         self.span(span, codes);
     }
+    /// A board reset restarted the raster at `origin`. A capture of whole
+    /// fields drops the picture of the field cut short. PCM stays contiguous.
+    fn field_restart(&mut self, _origin: u64) {}
     /// Canonical PCM from a board that mixes sound in the same pass as its
     /// picture. The default drops it, as a picture-only sink must.
     fn pcm(&mut self, _batch: PcmBatch<'_>) {}
@@ -276,6 +279,9 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
         self.video.raster_span(origin, span, codes);
+    }
+    fn field_restart(&mut self, origin: u64) {
+        self.video.field_restart(origin);
     }
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.audio.push(batch);

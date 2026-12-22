@@ -281,7 +281,7 @@
 //! | ORA/AND/EOR | Byte OR/AND/XOR, NZ |
 //! | BIT including #imm | N=operand bit 7, V=bit 6, Z tests A AND operand for zero |
 //! | TST | N=memory bit 7, V=bit 6, Z=(mask AND memory)==0 |
-//! | TSB/TRB | Result is old byte OR A / old byte AND complement of A. Write result. N/V are old byte bits 7/6. Z tests the result |
+//! | TSB/TRB | Result is old byte OR A / old byte AND complement of A. Write result. N/V are old byte bits 7/6. Z tests A AND old byte for zero, as every TSB/TRB vector in \[7] records |
 //! | RMBn/SMBn | Clear/set the selected memory bit, no arithmetic flags |
 //! | CLC/SEC, CLD/SED, CLI/SEI, CLV | Clear/set C, D or I, or clear V, as named |
 //! | SET | Set T for the next instruction |
@@ -792,8 +792,8 @@ mod micro;
 mod tables;
 
 pub use bus::{
-    Access, AccessKind, Bus, Direction, Event, Lines, Phase, Progress, Read, Retirement, Target,
-    Transfer,
+    Access, AccessKind, Bus, Direction, Event, Lines, Memory, MemoryRun, Phase, Progress, Read,
+    Retirement, Target, Transfer,
 };
 pub use cpu::{Cpu, Registers, Snapshot, Speed, translate};
 pub use io::Io;

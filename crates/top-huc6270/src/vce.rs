@@ -491,6 +491,100 @@ impl Vce {
         self.s.address = (self.s.address + 1) & PALETTE_MASK;
     }
 
+    /// First edge from [`Self::next_master`] that starts a line or a dot.
+    /// Earlier edges only move the position: see [`Self::skip`].
+    #[must_use]
+    pub const fn next_active(&self) -> u64 {
+        let s = &self.s;
+        if s.next_master == 0 {
+            return 0;
+        }
+        let target = if s.next_dot > s.h && s.next_dot < MASTER_CLOCKS_PER_LINE {
+            s.next_dot
+        } else {
+            MASTER_CLOCKS_PER_LINE
+        };
+        s.next_master + (target - s.h - 1) as u64
+    }
+
+    /// Next edge that starts a line.
+    #[must_use]
+    pub const fn next_line(&self) -> u64 {
+        if self.s.next_master == 0 {
+            0
+        } else {
+            self.s.next_master + (MASTER_CLOCKS_PER_LINE - self.s.h - 1) as u64
+        }
+    }
+
+    /// Take `edges` master edges, all before [`Self::next_active`].
+    pub fn skip(&mut self, edges: u16) {
+        debug_assert!(self.s.next_master + u64::from(edges) <= self.next_active());
+        self.s.next_master += u64::from(edges);
+        self.s.h += edges;
+        self.s.pending_period = 0;
+    }
+
+    /// The whole dots of this line that start before master edge `limit`:
+    /// the tick of the first one and their number. `None` if a partial dot,
+    /// a divider change or a line start comes first.
+    #[must_use]
+    pub fn dot_run(&self, limit: u64) -> Option<(RasterTick, u16)> {
+        let s = &self.s;
+        let divider = self.divider();
+        if s.next_master == 0 || s.next_dot <= s.h || !(s.split || divider == s.line_divider) {
+            return None;
+        }
+        let master = self.next_active();
+        let whole = MASTER_CLOCKS_PER_LINE.checked_sub(s.next_dot)? / u16::from(divider);
+        let before = limit.checked_sub(master)?.div_ceil(u64::from(divider));
+        let count = u16::try_from(before).map_or(whole, |before| before.min(whole));
+        let tick = RasterTick {
+            master,
+            h: s.next_dot,
+            line: s.line,
+            line_clocks: MASTER_CLOCKS_PER_LINE,
+            frame_lines: self.frame_lines(),
+            divider,
+            sync_dots: 0,
+            frame_start: false,
+            vertical_sync: false,
+            fallback_vblank: false,
+            service: false,
+            dot: true,
+        };
+        (count != 0).then_some((tick, count))
+    }
+
+    /// Advance over dots taken from [`Self::dot_run`] and latch their
+    /// colors, passing each code to `output`.
+    pub fn latch_dots(&mut self, first: RasterTick, pixels: &[Pixel], mut output: impl FnMut(u32)) {
+        let mut code = BLANK;
+        for pixel in pixels {
+            code = self.resolve(pixel.index(), pixel.layer());
+            output(code);
+        }
+        let Some(last) = u16::try_from(pixels.len())
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+        else {
+            return;
+        };
+        let offset = last * u16::from(first.divider);
+        self.s.h = first.h + offset;
+        self.s.next_dot = self.s.h + u16::from(first.divider);
+        self.s.next_master = first.master + u64::from(offset) + 1;
+        self.s.pending_period = 0;
+        self.s.held = NativeDot {
+            master: self.s.next_master - 1,
+            h: self.s.h,
+            line: self.s.line,
+            field: self.s.field,
+            period: first.divider,
+            code,
+        };
+    }
+
     /// Advance exactly one master edge, beginning with edge zero on reset.
     /// If `raster.dot` is true, call [`Self::latch_dot`] before a CPU effect
     /// at this edge or advancing again, even when the host discards output.
