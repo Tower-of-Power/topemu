@@ -396,6 +396,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             rom_sha1
         };
+        if staged.a5200_bios_fallback() {
+            self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
+        }
         Running {
             live_m92,
             diagnostic_run,

@@ -2405,6 +2405,10 @@ impl Staged {
         }
     }
 
+    pub(crate) fn a5200_bios_fallback(&self) -> bool {
+        matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
+    }
+
     pub(crate) fn a5200_jacks(
         &self,
     ) -> Option<(
