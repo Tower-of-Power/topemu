@@ -226,9 +226,10 @@ impl PcfxSession {
     /// fields. Live input is refused until playback passes the movie's end.
     ///
     /// # Errors
-    /// Refuses claims, another machine identity or an invalid checkpoint.
+    /// Refuses claims, an active recording or unfinished replay, another machine
+    /// identity and an invalid checkpoint.
     pub fn play_movie(&mut self, movie: &PcfxMovie) -> Result<(), StateError> {
-        if self.integrity_mode() {
+        if self.integrity_mode() || self.recording.is_some() || self.replaying() {
             return Err(StateError::Refused);
         }
         if movie.fingerprint != self.system.pcfx_replay_fingerprint() {
@@ -249,7 +250,12 @@ impl PcfxSession {
         self.playback.is_some()
     }
 
-    /// Whether a movie is replaying at or before the last cut it recorded.
+    /// Whether a movie still has something to replay.
+    pub(super) fn replaying(&self) -> bool {
+        self.playback.is_some() && !self.playback_finished()
+    }
+
+    /// Whether a movie has replayed all its inputs up to its end cut.
     pub(super) fn playback_finished(&self) -> bool {
         self.playback.as_ref().is_some_and(|playback| {
             playback.next().is_none() && self.cut().edge >= playback.movie.end.edge

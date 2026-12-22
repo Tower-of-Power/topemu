@@ -122,8 +122,12 @@ impl PcfxSession {
     /// partial cut the output prefix stays with the running session.
     ///
     /// # Errors
-    /// Refuses unsupported contexts and provisional cuts.
+    /// Refuses unsupported contexts, a movie with inputs left to replay (the
+    /// envelope holds no replay cursor; checkpoints do) and provisional cuts.
     pub fn save_bytes(&mut self, context: StateContext) -> Result<Vec<u8>, StateError> {
+        if self.replaying() {
+            return Err(StateError::Refused);
+        }
         let mut bytes = MAGIC.to_vec();
         let header = [
             VERSION,

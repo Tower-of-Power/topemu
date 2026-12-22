@@ -288,7 +288,12 @@ fn a_movie_replays_inputs_device_swaps_and_resets() {
         )
         .unwrap();
     field(&mut session);
-    let movie = session.finish_movie().unwrap();
+    // A recording is not thrown away for a playback.
+    let earlier = session.finish_movie().unwrap();
+    session.begin_movie().unwrap();
+    assert_eq!(session.play_movie(&earlier), Err(StateError::Refused));
+    assert!(session.finish_movie().is_some());
+    let movie = earlier;
     let expected = (session.cut(), session.state_hash().unwrap());
 
     let movie = PcfxMovie::decode(&movie.encode().unwrap()).unwrap();
@@ -296,6 +301,11 @@ fn a_movie_replays_inputs_device_swaps_and_resets() {
     let mut replay = boot(false);
     replay.play_movie(&movie).unwrap();
     assert_eq!(pad(&mut replay, 1), Err(EventError::Refused));
+    assert_eq!(
+        replay.save_bytes(StateContext::File),
+        Err(StateError::Refused)
+    );
+    assert_eq!(replay.play_movie(&movie), Err(StateError::Refused));
     while replay.cut().edge < movie.end().edge {
         field(&mut replay);
     }
