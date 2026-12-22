@@ -148,6 +148,5 @@ impl System<Pcfx> {
     }
 
     /// Maximum inclusive dot coordinate at the fastest encoder dot rate.
-    pub const PCFX_EVENT_LAST_DOT: u16 =
-        ((LINE_CLOCKS - 1) / super::huc6261::DOT_DIVIDER_7MHZ) as u16;
+    pub const PCFX_EVENT_LAST_DOT: u32 = (LINE_CLOCKS - 1) / super::huc6261::DOT_DIVIDER_7MHZ;
 }

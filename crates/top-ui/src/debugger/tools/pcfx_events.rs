@@ -136,7 +136,7 @@ impl Events {
         }
     }
 
-    fn map(&mut self, ui: &mut Ui, field: &PcfxEventField, rows: &[usize], last_dot: u16) {
+    fn map(&mut self, ui: &mut Ui, field: &PcfxEventField, rows: &[usize], last_dot: u32) {
         let mut positions = BTreeMap::new();
         for &i in rows {
             let beam = field.events[i].beam;

@@ -475,7 +475,7 @@ fn pcfx_event_capture_keeps_one_committed_write_across_stops() {
         .collect();
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].at.edge + 1, view.cut.edge);
-    assert!(writes[0].beam.dot <= view.last_dot);
+    assert!(u32::from(writes[0].beam.dot) <= view.last_dot);
     assert_eq!(stop(&mut session).stops[0].rule_id, rules[4]);
     field(&mut session);
     field(&mut play);
