@@ -2,3 +2,5 @@
 # Atari 5200 machine A520, behaviour epoch 1 (ADR-0036).
 # The first board chunk layout is registered by CORE1 (#483).
 41354244 1 db8676e6a78dabdf
+# Native GTIA and board PCM continuation (behaviour epoch 2).
+41354156 1 338b846a99341081
