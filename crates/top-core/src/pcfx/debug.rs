@@ -317,6 +317,19 @@ pub(super) fn instruction<X: Exec>(
     );
 }
 
+pub(super) fn cache_eviction<X: Exec>(run: &mut Execution<'_, X>, cpu: &top_v810::Cpu) {
+    if let Some(obs) = run
+        .exec
+        .observer()
+        .filter(|obs| obs.wants_pcfx_cache_evictions())
+    {
+        let evicted = cpu.pending_icache_eviction();
+        if evicted != 0 {
+            obs.pcfx_cache_eviction(evicted);
+        }
+    }
+}
+
 pub(super) fn retired<X: Exec>(
     run: &mut Execution<'_, X>,
     retirement: Retirement,

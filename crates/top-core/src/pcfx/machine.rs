@@ -799,16 +799,8 @@ impl PcfxMachine {
             if !self.complete_due(run, at) {
                 return;
             }
-            if X::OBSERVED
-                && let Some(obs) = run
-                    .exec
-                    .observer()
-                    .filter(|obs| obs.wants_pcfx_cache_evictions())
-            {
-                let evicted = self.cpu.pending_icache_eviction();
-                if evicted != 0 {
-                    obs.pcfx_cache_eviction(evicted);
-                }
+            if X::OBSERVED {
+                debug::cache_eviction(run, &self.cpu);
             }
             let event = {
                 let _scope = run.exec.hooks().scope(Stage::PcfxCpu);
