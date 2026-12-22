@@ -8,6 +8,7 @@ pub(crate) use adapter::AdapterWindow;
 pub(crate) use cd_adapter::CdPort;
 mod board;
 mod chips;
+pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
 pub(crate) use chips::ticks_per_second;
 mod debugger;
 pub(crate) use debugger::M68kPhaseRegisters;
@@ -450,40 +451,6 @@ impl System<Md> {
             .queue_reset(at.edge, asserted)?;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
-    }
-}
-
-pub(crate) fn continuation_identity() -> [u64; 2] {
-    [
-        continuation_digest(
-            top_m68000::ENTRIES
-                .iter()
-                .map(|entry| (entry.id, entry.continuation)),
-        ),
-        continuation_digest(
-            top_z80::ENTRIES
-                .iter()
-                .map(|entry| (entry.id, entry.continuation)),
-        ),
-    ]
-}
-
-fn continuation_digest(entries: impl Iterator<Item = (u16, u64)>) -> u64 {
-    entries.fold(0, |seed, (id, contract)| {
-        xxh64(xxh64(seed, &id.to_le_bytes()), &contract.to_le_bytes())
-    })
-}
-
-pub(crate) const fn initial_main() -> Registers {
-    Registers {
-        d: [0; 8],
-        a: [0; 7],
-        usp: 0,
-        ssp: 0,
-        sr: 0x2700,
-        au: 0,
-        ird: 0,
-        irc: 0,
     }
 }
 
