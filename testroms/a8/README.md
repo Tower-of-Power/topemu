@@ -1,6 +1,6 @@
 # Atari 8-bit test fixtures
 
-Use ca65 and ld65 from cc65 as external build tools.
+Use ca65 and ld65 from cc65 as external build tools. TopEmu links no cc65 code.
 
 ```sh
 make -C testroms/a8 OUT=/absolute/output/path
