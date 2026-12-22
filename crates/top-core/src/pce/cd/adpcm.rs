@@ -18,6 +18,7 @@ const PLAY: u8 = 0x20;
 const LOAD_LENGTH: u8 = 0x10;
 const HALF: u8 = 4;
 const END: u8 = 8;
+const MIDPOINT: u16 = 2048;
 const BASE_PERIOD: u64 = Grid::ADPCM_UNIT;
 const SERVICE: u64 = Grid::CD_SERVICE;
 const RAM_CYCLE: u64 = 72 * Grid::MASTER;
@@ -174,7 +175,7 @@ impl AdpcmView {
         }
     }
 
-    fn decode(&mut self, nibble: u8) -> i16 {
+    fn decode(&mut self, nibble: u8) -> u16 {
         let magnitude = nibble & 7;
         let step = STEPS[usize::from(self.step_index)];
         let delta = step / 8
@@ -187,7 +188,7 @@ impl AdpcmView {
             .step_index
             .saturating_add_signed(INDEX_DELTA[usize::from(magnitude)])
             .min(48);
-        self.predictor * 10
+        (self.predictor + 2048).unsigned_abs()
     }
 }
 
@@ -269,7 +270,7 @@ impl Adpcm {
         .min()
     }
 
-    pub fn service(&mut self, at: u64) -> Option<i16> {
+    pub fn service(&mut self, at: u64) -> Option<u16> {
         let sample = (self.state.next_sample() == Some(at)).then(|| self.sample(at));
         let s = &mut self.state;
         if s.read_at == Some(at) {
@@ -304,7 +305,7 @@ impl Adpcm {
         sample
     }
 
-    fn sample(&mut self, at: u64) -> i16 {
+    fn sample(&mut self, at: u64) -> u16 {
         let s = &mut self.state;
         s.rephase(at);
         s.phase -= s.period();
@@ -314,12 +315,12 @@ impl Adpcm {
             if !requested {
                 s.phase_at = None;
             }
-            return 0;
+            return MIDPOINT;
         }
         if !requested || (s.control & STOP_AT_END != 0 && s.length == 0) {
             s.playing = false;
             s.phase_at = None;
-            return 0;
+            return MIDPOINT;
         }
         if !s.playing {
             s.reset_decoder();

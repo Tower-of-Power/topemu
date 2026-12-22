@@ -126,10 +126,10 @@ impl Sound {
         }
     }
 
-    pub fn set_adpcm(&mut self, at: u64, sample: i16) {
+    pub fn set_adpcm(&mut self, at: u64, predictor: u16) {
         if let Self::Cd(mixer) = self {
             mixer
-                .set_adpcm(at, sample, |_, _| {})
+                .set_adpcm(at, Some(predictor), |_, _| {})
                 .expect("output closed before ADPCM update");
         }
     }

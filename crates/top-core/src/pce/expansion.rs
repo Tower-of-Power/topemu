@@ -291,7 +291,7 @@ impl Expansion {
         }
     }
 
-    pub fn service(&mut self, at: u64) -> (Option<i16>, Option<[i16; 2]>) {
+    pub fn service(&mut self, at: u64) -> (Option<u16>, Option<[i16; 2]>) {
         let Self::Cd(cd) = self else {
             return (None, None);
         };
