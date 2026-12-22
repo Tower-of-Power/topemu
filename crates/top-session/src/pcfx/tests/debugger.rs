@@ -16,6 +16,7 @@ fn program(assemble: impl FnOnce(&mut fixture::Asm)) -> PcfxSession {
     let mut asm = fixture::Asm::new();
     assemble(&mut asm);
     let load = PcfxBoot {
+        program: None,
         bios: PcfxBios::synthetic(fixture::boot_image(&asm.finish()).into_boxed_slice()).unwrap(),
         fxbmp: false,
         discs: Vec::new(),

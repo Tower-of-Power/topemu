@@ -83,6 +83,7 @@ top-svp = { path = "../top-svp" }
 top-huc6270 = { path = "../top-huc6270" }
 top-huc6271 = { path = "../top-huc6271" }
 top-huc6272 = { path = "../top-huc6272" }
+top-huc6273 = { path = "../top-huc6273" }
 top-v810 = { path = "../top-v810" }
 top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
@@ -95,7 +96,6 @@ top-a7800 = { path = "../top-a7800" }
 top-sms = { path = "../top-sms" }
 
 [dev-dependencies]
-top-huc6273 = { path = "../top-huc6273" }
 top-cart = { path = "../top-cart", features = ["identify"] }
 tempfile = "3"
 top-music = { path = "../top-music" }
