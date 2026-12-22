@@ -4,6 +4,7 @@ mod a2600;
 mod a5200;
 mod a7800;
 mod a7800_audio;
+mod a7800_disassembly;
 mod a7800_graphics;
 mod a7800_guest;
 mod a7800_memory;
@@ -1333,8 +1334,7 @@ impl Tools {
                 return super::a7800_source::show(&mut self.a7800_source, ui, probe, cpu, fetches);
             }
             (Panel::A7800Memory, Data::A7800Memory(view)) => {
-                self.a7800_memory.show(ui, view);
-                None
+                self.a7800_memory.show(ui, view, running)
             }
             (Panel::A5200DisplayList, Data::A5200DisplayList(view)) => {
                 self.a5200_display_list.show(ui, view);

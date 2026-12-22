@@ -23,6 +23,7 @@ use super::A7800Session;
 pub mod audio;
 mod collect;
 pub mod cpu_bus;
+mod disassembly;
 pub mod display_list;
 pub mod dma_budget;
 pub mod graphics;
@@ -297,8 +298,9 @@ impl Debugger {
     }
 
     pub(super) fn clear_history(&mut self, cut: Time) {
-        self.observer.collectors.memory.reset_history();
+        // Clear the old field before discarding the evidence it contributes.
         self.clear_field(cut);
+        self.observer.collectors.memory.reset_history();
         self.mutation.restored();
         self.observer.collectors.guest.restart(false);
         self.invalidate_resume();

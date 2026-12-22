@@ -1631,6 +1631,11 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// The journaled edit space for an installed physical Atari 7800 region.
+    fn a7800_memory_edit_space(&self, _region: A7800MemoryRegion) -> Option<AddressSpace> {
+        None
+    }
+
     /// Last covered writer to a physical Atari 7800 byte.
     fn a7800_physical_writer(&self, _address: A7800MemoryAddress) -> Option<LastWriter> {
         None
@@ -1642,6 +1647,11 @@ pub trait Probe {
 
     fn a7800_memory_cdl(&self) -> Option<(A7800Cdl, usize)> {
         None
+    }
+
+    /// DASM source generated from the active Atari 7800 Memory capture.
+    fn a7800_disassembly_export(&self) -> Result<A7800DisassemblyExport, DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     fn a7800_memory_profile(

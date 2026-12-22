@@ -1643,3 +1643,17 @@ debug-a7800-dli-delivered = DLI entregada
 debug-a7800-interrupt-latency = Entrada de { $pin } · { $ticks } ciclos
 debug-a7800-interrupt-unavailable = Entrada de { $pin } · latencia no disponible
 debug-a7800-gdb-client = Conecta con un cliente GDB local compatible con MOS 6502.
+
+debug-a7800-dasm-copy = Copiar código fuente DASM
+debug-a7800-dasm-copied = Se copió el desensamblado del cartucho al portapapeles.
+debug-a7800-dasm-error = No se pudo exportar el desensamblado del cartucho.
+
+debug-a7800-score-editor = Editor de récords
+debug-a7800-score-sram = Los juegos comparten este guardado. Los cambios del depurador se quedan en esta sesión.
+debug-a7800-pause-to-edit = Pausa para editar o congelar bytes.
+debug-a7800-select-to-edit = Selecciona un byte de la cuadrícula para editar o congelar un intervalo.
+debug-a7800-edit-bytes = Bytes hexadecimales
+debug-a7800-write-bytes = Escribir bytes
+debug-a7800-freeze-length = Bytes para congelar
+debug-a7800-freeze-bytes = Congelar bytes actuales
+debug-a7800-unfreeze = Descongelar

@@ -917,6 +917,16 @@ impl Probe for A7800Session {
         self.source_excerpt(pc, interleaved)
     }
 
+    fn a7800_memory_edit_space(
+        &self,
+        region: top_host_api::A7800MemoryRegion,
+    ) -> Option<AddressSpace> {
+        self.admit_debug().ok()?;
+        let space = mutation::region_space(region)?;
+        self.memory_len(space)?;
+        Some(space)
+    }
+
     fn a7800_physical_writer(
         &self,
         address: top_host_api::A7800MemoryAddress,
@@ -940,6 +950,10 @@ impl Probe for A7800Session {
 
     fn a7800_memory_cdl(&self) -> Option<(top_host_api::A7800Cdl, usize)> {
         super::memory::cdl(self.a7800()?)
+    }
+
+    fn a7800_disassembly_export(&self) -> Result<top_host_api::A7800DisassemblyExport, DebugError> {
+        super::disassembly::export(self)
     }
 
     fn a7800_memory_profile(

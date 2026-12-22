@@ -1695,3 +1695,17 @@ debug-a7800-dli-delivered = DLI delivered
 debug-a7800-interrupt-latency = { $pin } entry · { $ticks } ticks
 debug-a7800-interrupt-unavailable = { $pin } entry · latency unavailable
 debug-a7800-gdb-client = Connect with a local GDB client that supports MOS 6502.
+
+debug-a7800-dasm-copy = Copy DASM source
+debug-a7800-dasm-copied = Copied the cartridge disassembly to the clipboard.
+debug-a7800-dasm-error = Could not export the cartridge disassembly.
+
+debug-a7800-score-editor = High-score editor
+debug-a7800-score-sram = Games share this save. Debugger changes stay in this session.
+debug-a7800-pause-to-edit = Pause to edit or freeze bytes.
+debug-a7800-select-to-edit = Select a byte in the grid to edit or freeze a range.
+debug-a7800-edit-bytes = Hex bytes
+debug-a7800-write-bytes = Write bytes
+debug-a7800-freeze-length = Bytes to freeze
+debug-a7800-freeze-bytes = Freeze current bytes
+debug-a7800-unfreeze = Remove freeze
