@@ -295,6 +295,28 @@ impl JagMachine {
         .unwrap_or(u64::MAX)
     }
 
+    /// Board events independent of the recurring system edge. The quiet
+    /// span also has to end before a CPU clock or a possible bus grant.
+    fn play_event(&self, cursor: u64, target: u64, peripherals: u64) -> u64 {
+        let mut next = Deadline::new(target);
+        next.include(Some(peripherals));
+        next.include(self.bus.effect_deadline());
+        next.include(self.bus.refresh_deadline());
+        next.include(self.board.tom.deadline());
+        next.include(self.board.blitter.deadline());
+        next.next_at(cursor).unwrap_or(target)
+    }
+
+    fn play_quiet_limit(&self, at: u64, boundary: u64, wait: CpuWait) -> u64 {
+        let cpu_period = self.params.grid.m68000_period();
+        // The last clocks use the single-edge path's saturation rules.
+        let mut limit = boundary.min(u64::MAX - cpu_period);
+        if wait == CpuWait::Clock {
+            limit = limit.min(self.cpu.now());
+        }
+        self.bus.idle_limit(at, limit)
+    }
+
     pub(super) fn next(&self, from: u64, target: u64) -> Option<u64> {
         let board = &self.board;
         let mut d = Deadline::new(target);
@@ -641,16 +663,8 @@ impl JagMachine {
     /// Return the cursor immediately after the last clock consumed. Leave
     /// every event edge to the ordinary sample/effect/settle/grant path.
     fn skip_idle_clocks(&mut self, at: u64, boundary: u64, wait: CpuWait) -> Option<u64> {
-        let cpu_period = self.params.grid.m68000_period();
-        // The last clocks use the single-edge path's saturation rules.
-        let boundary = boundary.min(u64::MAX - cpu_period);
-        let limit = if wait == CpuWait::Clock {
-            boundary.min(self.cpu.now())
-        } else {
-            boundary
-        };
         let period = self.bus.period;
-        let span = self.bus.idle_limit(at, limit).saturating_sub(at);
+        let span = self.play_quiet_limit(at, boundary, wait).saturating_sub(at);
         if span <= period || !self.board.can_skip_clocks(at) {
             return None;
         }
@@ -669,6 +683,7 @@ impl JagMachine {
         let last = next - period;
         self.board.state.next_system = next;
         if wait == CpuWait::Dormant {
+            let cpu_period = self.params.grid.m68000_period();
             self.cpu
                 .skip_to(deadline(last - last % cpu_period, 1, cpu_period));
         }
@@ -706,12 +721,7 @@ impl Composition for Jag {
             let mut peripherals = machine.peripheral_deadline();
             let mut cpu_wait = CpuWait::Clock;
             loop {
-                let mut next = Deadline::new(run.target);
-                next.include(Some(peripherals));
-                next.include(machine.bus.effect_deadline());
-                next.include(machine.bus.refresh_deadline());
-                next.include(machine.board.blitter.deadline());
-                let boundary = next.next_at(cursor).unwrap_or(run.target);
+                let boundary = machine.play_event(cursor, run.target, peripherals);
                 let system = machine.board.state.next_system;
                 let at = cursor.max(system.min(boundary));
                 if at >= run.target {
