@@ -67,6 +67,15 @@ impl Fxga {
             .then_some(address & 0xf_ffff)
     }
 
+    pub(super) fn debugger_write_port(space: Space, address: u32, width: Width) -> Option<u32> {
+        let offset = Self::aurora_offset(space, address)?;
+        match width {
+            Width::Half if offset & 1 == 0 => Some(offset),
+            Width::Word if offset == 0 => Some(0),
+            _ => None,
+        }
+    }
+
     fn parallel_port(space: Space, address: u32) -> bool {
         space != Space::Io && (0xf800_0000..0xfff0_0000).contains(&address)
     }
@@ -146,5 +155,18 @@ impl Fxga {
         self.aurora
             .video_selected()
             .then(|| VdcPixel::from_bits(value))
+    }
+}
+
+impl crate::System<super::Pcfx> {
+    /// Borrow Aurora on a PC-FXGA board for passive inspection.
+    #[must_use]
+    pub fn pcfx_aurora(&self) -> Option<&HuC6273> {
+        self.machine
+            .sys
+            .bus
+            .fxga
+            .as_deref()
+            .map(|fxga| &fxga.aurora)
     }
 }

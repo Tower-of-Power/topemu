@@ -37,6 +37,7 @@ use crate::{
 
 use super::{PcfxSession, present};
 
+mod aurora;
 mod memory;
 mod video;
 
@@ -442,6 +443,23 @@ impl Probe for PcfxSession {
         Ok(video::capture(system, request))
     }
 
+    fn pcfx_aurora_supported(&self) -> bool {
+        self.pcfx_debug_system()
+            .is_some_and(|system| system.pcfx_aurora().is_some())
+    }
+
+    fn pcfx_aurora_view(
+        &self,
+        request: top_host_api::PcfxAuroraRequest,
+    ) -> Result<top_host_api::PcfxAuroraView, DebugError> {
+        let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
+        let recent = self
+            .debug
+            .as_deref()
+            .and_then(|debug| debug.exec.obs.events.as_deref());
+        aurora::capture(system, request, self.pcfx_events_tracking(), recent)
+    }
+
     fn pcfx_events_tracking(&self) -> Option<bool> {
         self.admit_debug().is_ok().then(|| {
             self.debug
@@ -487,7 +505,9 @@ impl Probe for PcfxSession {
             .obs
             .events
             .as_deref()
-            .map(|capture| capture.view(self.cut(), debug.events_epoch))
+            .map(|capture| {
+                capture.view(self.cut(), debug.events_epoch, self.pcfx_aurora_supported())
+            })
             .ok_or(DebugError::Unsupported)
     }
 

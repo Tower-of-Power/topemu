@@ -33,6 +33,7 @@ mod ngp;
 mod pce;
 mod pce_audio_cd;
 mod pcfx;
+mod pcfx_aurora;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -67,6 +68,7 @@ pub use ngp::*;
 pub use pce::*;
 pub use pce_audio_cd::*;
 pub use pcfx::*;
+pub use pcfx_aurora::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -1926,6 +1928,19 @@ pub trait Probe {
     /// # Errors
     /// Returns an admission error if the view is unavailable.
     fn pcfx_video_view(&self, _: PcfxVideoRequest) -> Result<PcfxVideoView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether a PC-FXGA graphics accelerator can be inspected.
+    fn pcfx_aurora_supported(&self) -> bool {
+        false
+    }
+
+    /// Capture one PC-FXGA graphics accelerator page at the current cut.
+    ///
+    /// # Errors
+    /// Returns an admission error if the requested page is unavailable.
+    fn pcfx_aurora_view(&self, _: PcfxAuroraRequest) -> Result<PcfxAuroraView, DebugError> {
         Err(DebugError::Unsupported)
     }
 

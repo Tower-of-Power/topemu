@@ -43,12 +43,12 @@ pub(super) fn capture(system: &System<Pcfx>, request: PcfxVideoRequest) -> PcfxV
     }
 }
 
-fn indexed(system: &System<Pcfx>, offset: u8, pen: u8) -> Yuv {
+pub(super) fn indexed(system: &System<Pcfx>, offset: u8, pen: u8) -> Yuv {
     let index = (u16::from(pen) + 2 * u16::from(offset)) & 1023;
     Yuv::from_palette(system.pcfx_peek_palette(index).unwrap_or_default())
 }
 
-fn opaque(yuv: Yuv) -> [u8; 4] {
+pub(super) fn opaque(yuv: Yuv) -> [u8; 4] {
     let [r, g, b] = yuv.to_rgb();
     [r, g, b, 255]
 }

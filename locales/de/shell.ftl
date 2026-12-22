@@ -1145,3 +1145,22 @@ debug-fx-block = Rainbow-Block { $marker } · { $state }
 debug-fx-input = Controlleranschlüsse
 debug-fx-system = Systemsteuerung
 debug-fx-timer = Timer
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = Bildpuffer { $buffer }
+debug-fxga-depth = Z-Puffer
+debug-fxga-texture = Textur-RAM
+debug-fxga-bank = Texturbank
+debug-fxga-beam = Aurora-Zeile { $line } · Bildpunkt { $dot }
+debug-fxga-front = Aktiver Bildpuffer: { $buffer }
+debug-fxga-depth-preview = Die Graustufe zeigt das obere Byte jedes Z-Werts.
+debug-fxga-texture-preview = Die Graustufen zeigen die rohen { $bits }-Bit-Texel.
+debug-fxga-results = Transformationsergebnisse
+debug-fxga-fifo = FIFO: { $used } / 32 Wörter
+debug-fxga-packet = Paket { $header } · Datenwörter { $received } / { $target }
+debug-fxga-recent = Letzte Befehle
+debug-fxga-no-commands = Seit Aufzeichnungsbeginn wurde kein Befehl abgeschlossen.
+debug-fxga-capture-commands = Starte die Ereignisaufzeichnung, um abgeschlossene Befehle zu erfassen.
+debug-fxga-state = Aurora-Puffer { $buffer } · IRQ-Ursachen { $causes }
+debug-fxga-command = Aurora-Befehl { $code } · { $words } Datenwörter
