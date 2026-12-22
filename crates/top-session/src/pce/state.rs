@@ -9,7 +9,7 @@ use top_core::{
 use top_host_api::{StateContext, StateError};
 use top_state::{HashCache, Scratch, StateHash};
 
-use super::{Capture, FrameDigests, Grid, PceSession, Picture};
+use super::{Capture, FrameDigests, Grid, PceSaveStore, PceSession, Picture};
 use crate::{
     RewindCapture, RewindResult,
     rewind::Ring,
@@ -144,10 +144,7 @@ impl PceSession {
 
     pub(super) fn load_bytes(&mut self, ctx: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         match ctx {
-            StateContext::File => {
-                let file = self.states.file(&self.system)?;
-                self.system.pce_load_file(bytes, file).map_err(file_error)?;
-            }
+            StateContext::File => return self.load_file_with_primary(bytes, [None; 3]),
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 self.system
                     .pce_decode(bytes, &mut self.states.scratch)
@@ -160,7 +157,34 @@ impl PceSession {
         Ok(())
     }
 
+    /// Restore a user File with the host's current shared images. Absent
+    /// entries use the session's primary mirrors. Settle outstanding
+    /// persistence offers before supplying a host snapshot.
+    ///
+    /// # Errors
+    /// Rejects invalid states or shared image lengths before changing the session.
+    pub fn load_file_with_primary(
+        &mut self,
+        bytes: &[u8],
+        primary: [Option<&[u8]>; 3],
+    ) -> Result<(), StateError> {
+        for (store, image) in PceSaveStore::ALL.into_iter().zip(primary) {
+            if image.is_some_and(|image| {
+                image.len() != store.byte_len() || self.export_save(store).is_none()
+            }) {
+                return Err(StateError::Invalid);
+            }
+        }
+        let file = self.states.file(&self.system)?;
+        self.system.pce_load_file(bytes, file).map_err(file_error)?;
+        self.check_restored_saves(primary);
+        self.clear_rewind();
+        self.restored();
+        Ok(())
+    }
+
     fn restored(&mut self) {
+        self.save_confirmable = None;
         self.capture = None;
         self.picture = None;
         self.digests = None;

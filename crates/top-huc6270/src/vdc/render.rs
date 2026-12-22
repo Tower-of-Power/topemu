@@ -1,7 +1,7 @@
 //! Display fetch windows, SATB search, tile decode and dot composition.
 
 use super::raster::{NEVER, Raster};
-use super::{CR, Layer, Pixel, RasterTick, Vdc};
+use super::{BusOwner, CR, Layer, Pixel, RasterTick, Vdc};
 use crate::state::wire_fields;
 use crate::{SATB_ENTRIES, SPRITE_CELLS_PER_LINE};
 
@@ -295,14 +295,18 @@ impl Vdc {
         let mode = self.s.raster.mwr & 3;
         let pattern = (bg.word << 4) | u16::from(bg.pattern_row);
         match bg.slot {
-            1 if mode != 3 => self.s.render.bg.word = self.fetch_vram(bg.bat_row + bg.column),
-            3 if mode == 3 => self.s.render.bg.word = self.fetch_vram(bg.bat_row + bg.column),
-            5 if mode != 3 => self.s.render.bg.pair = self.fetch_vram(pattern),
+            1 if mode != 3 => {
+                self.s.render.bg.word = self.fetch_vram(bg.bat_row + bg.column, BusOwner::Display);
+            }
+            3 if mode == 3 => {
+                self.s.render.bg.word = self.fetch_vram(bg.bat_row + bg.column, BusOwner::Display);
+            }
+            5 if mode != 3 => self.s.render.bg.pair = self.fetch_vram(pattern, BusOwner::Display),
             7 => {
                 let (first, second) = if mode == 3 {
-                    (self.fetch_vram(pattern), 0)
+                    (self.fetch_vram(pattern, BusOwner::Display), 0)
                 } else {
-                    (bg.pair, self.fetch_vram(pattern + 8))
+                    (bg.pair, self.fetch_vram(pattern + 8, BusOwner::Display))
                 };
                 self.decode_bg(first, second);
             }
@@ -411,17 +415,17 @@ impl Vdc {
             let planes = if (mwr >> 2) & 3 == 1 {
                 let pair = if cell.attributes & 0x40 == 0 { 0 } else { 32 };
                 [
-                    self.fetch_vram(cell.address + pair),
-                    self.fetch_vram(cell.address + pair + 16),
+                    self.fetch_vram(cell.address + pair, BusOwner::Display),
+                    self.fetch_vram(cell.address + pair + 16, BusOwner::Display),
                     0,
                     0,
                 ]
             } else {
                 [
-                    self.fetch_vram(cell.address),
-                    self.fetch_vram(cell.address + 16),
-                    self.fetch_vram(cell.address + 32),
-                    self.fetch_vram(cell.address + 48),
+                    self.fetch_vram(cell.address, BusOwner::Display),
+                    self.fetch_vram(cell.address + 16, BusOwner::Display),
+                    self.fetch_vram(cell.address + 32, BusOwner::Display),
+                    self.fetch_vram(cell.address + 48, BusOwner::Display),
                 ]
             };
             self.decode_sprite(cell, planes);
