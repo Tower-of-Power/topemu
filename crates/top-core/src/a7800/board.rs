@@ -469,7 +469,7 @@ impl Bios {
             .unwrap_or(0xff)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-bench"))]
     pub(super) fn synthetic(bytes: &[u8]) -> Self {
         Self(Box::from(bytes))
     }
@@ -525,6 +525,7 @@ pub(super) struct Bus {
     /// Fixed by the cartridge region; times the paddle capacitors.
     pub(super) standard: VideoStandard,
     pub(super) cart: Slot,
+    pub(super) hsc: Option<super::expansion::HighScore>,
     pub(super) sound: super::sound::ConnectorSound,
     pub(super) bios: Bios,
     #[cfg(test)]

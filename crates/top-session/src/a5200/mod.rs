@@ -27,6 +27,8 @@ use crate::{
 use present::Picture;
 
 mod debug;
+mod display_list;
+mod dma;
 mod memory;
 mod movie;
 mod observe;

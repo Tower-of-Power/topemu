@@ -52,6 +52,116 @@ fn system(seed: u64) -> System<Jag> {
     System::jag_power_on(firmware(Profile::default()), None, seed, NonZeroU64::MIN).unwrap()
 }
 
+#[test]
+fn explicit_stock_keeps_jaguar_state_and_execution_identity() {
+    let mut implicit = system(7);
+    let mut explicit = System::jag_power_on_with_options(
+        firmware(Profile::default()),
+        None,
+        alloc::sync::Arc::from([]),
+        7,
+        NonZeroU64::MIN,
+        super::JagOptions::default(),
+    )
+    .unwrap();
+    let at = 4096 * implicit.jag_timebase().system_period().get();
+    run(&mut implicit, &mut Play, at);
+    run(&mut explicit, &mut Play, at);
+    assert_eq!(implicit.jag_state_identity(), explicit.jag_state_identity());
+    let (mut scratch, mut cache) = implicit.hash_tools();
+    let expected = implicit.state_hash(&mut scratch, &mut cache).unwrap();
+    let (mut scratch, mut cache) = explicit.hash_tools();
+    assert_eq!(
+        explicit.state_hash(&mut scratch, &mut cache).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn scaled_console_uses_one_grid_and_preserves_physical_rates() {
+    for region in [super::JagStandard::Ntsc, super::JagStandard::Pal] {
+        let profile = Profile {
+            region,
+            ..Profile::default()
+        };
+        let mut fast = System::jag_power_on_with_options(
+            firmware(profile),
+            None,
+            alloc::sync::Arc::from([]),
+            0,
+            NonZeroU64::MIN,
+            super::JagOptions {
+                clock_scale: super::ClockScale::FiveFour,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let stock = System::jag_power_on(firmware(profile), None, 0, NonZeroU64::MIN).unwrap();
+        let actual = fast.jag_timebase();
+        let native = stock.jag_timebase();
+        assert_eq!(
+            actual.system_period().get() * 5,
+            native.system_period().get() * 4
+        );
+        assert_eq!(actual.m68000_period() * 5, native.m68000_period() * 4);
+        assert_eq!(actual.audio_48k_period(), native.audio_48k_period());
+        assert_eq!(actual.sector_period(true), native.sector_period(true));
+        assert_eq!(
+            actual.external_half_period(false),
+            native.external_half_period(false)
+        );
+        run(&mut fast, &mut Play, 4096 * actual.system_period().get());
+        assert_eq!(&fast.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
+        let mut tools = fast.jag_file_tools().unwrap();
+        let mut image = vec![0; tools.bound];
+        let len = fast.jag_save_file(&mut image, &mut tools).unwrap();
+        fast.jag_load_file(&image[..len], &mut tools).unwrap();
+    }
+}
+
+#[test]
+fn idle_branch_skip_is_observable_and_rechecks_after_reset() {
+    for enabled in [false, true] {
+        let mut sys = System::jag_power_on_with_options(
+            firmware(Profile::default()),
+            None,
+            alloc::sync::Arc::from([]),
+            0,
+            NonZeroU64::MIN,
+            super::JagOptions {
+                idle_loop_skip: enabled,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let period = sys.jag_timebase().system_period().get();
+        let reset = 2048 * period;
+        assert!(sys.jag_schedule_reset(Time::jag(reset)));
+        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut sys, &mut trace, 2 * reset);
+        let skips: Vec<_> = trace
+            .obs
+            .0
+            .iter()
+            .filter_map(|&(master, event)| match event {
+                Event::HardwareHypothesis {
+                    id: top_bus::HackId::JagIdleLoopSkip,
+                    at,
+                } if master == CPU => Some(at),
+                _ => None,
+            })
+            .collect();
+        if enabled {
+            assert!(skips.iter().any(|&at| at < reset));
+            assert!(skips.iter().any(|&at| at > reset));
+            assert!(!skips.contains(&reset));
+        } else {
+            assert!(skips.is_empty());
+        }
+        assert_eq!(&sys.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
+    }
+}
+
 #[derive(Default)]
 struct Trace(Vec<(u8, Event)>);
 
@@ -231,6 +341,8 @@ fn effects() -> (FittedBoard, Arbiter) {
         firmware(Profile::default()),
         None,
         alloc::sync::Arc::from([]),
+        super::JagTimebase::new(super::JagStandard::Ntsc, top_time::Ratio::IDENTITY).unwrap(),
+        super::CdSpeed::Native,
     );
     board.state.overlay_done = true;
     let mut bus = Arbiter::new(1);
@@ -1524,13 +1636,17 @@ mod cd {
     }
 
     fn with_disc(disc: CdMedia) -> System<Jag> {
+        with_speed(disc, super::super::CdSpeed::Native)
+    }
+
+    fn with_speed(disc: CdMedia, speed: super::super::CdSpeed) -> System<Jag> {
         let profile = Profile {
             board: Board::Cd,
             ..Profile::default()
         };
         let mut fw = firmware(profile);
         fw.expansion = Some(Image::new(&vec![0x5a; 0x4_0000]));
-        System::jag_power_on_with_discs(
+        System::jag_power_on_with_options(
             fw,
             Some(
                 super::super::Cartridge::parse(&[0xa5, 0xa5], super::super::CartridgeFormat::Raw)
@@ -1539,6 +1655,10 @@ mod cd {
             Arc::from([disc]),
             0,
             NonZeroU64::MIN,
+            super::super::JagOptions {
+                cd_speed: speed,
+                ..Default::default()
+            },
         )
         .unwrap()
     }
@@ -1779,6 +1899,69 @@ mod cd {
         assert!(signals.jerry_serial.is_none());
         assert_ne!(access(&mut sys, 0, None) & (1 << 14), 0);
         assert_eq!(access(&mut sys, 0x24, None), 0);
+    }
+
+    #[test]
+    fn fixed_data_speed_sustains_two_sectors_with_fifo_overrun() {
+        use super::super::CdSpeed;
+
+        for (speed, mode, double) in [
+            (CdSpeed::Native, 0x09, false),
+            (CdSpeed::Native, 0x0a, true),
+            (CdSpeed::X1, 0x0a, false),
+            (CdSpeed::X2, 0x09, true),
+            (CdSpeed::X2, 0x02, false),
+        ] {
+            let mut sys = with_speed(disc(true), speed);
+            let stock = with_disc(disc(true));
+            assert_eq!(
+                sys.jag_state_identity() == stock.jag_state_identity(),
+                speed == CdSpeed::Native
+            );
+            let grid = sys.jag_timebase();
+            let start = seek_msf(&mut sys, mode, 0);
+            let half = grid.external_half_period(double);
+            let end = start + 2 * grid.sector_period(double);
+            // Do not drain the 16-pair FIFO. The serializer continues
+            // through both sectors and clocks out the last bit.
+            for at in (start..=end + half).step_by(usize::try_from(half).unwrap()) {
+                assert!(sample(&mut sys, at).jerry_serial.is_some());
+            }
+            assert!(sample(&mut sys, end + 2 * half).jerry_serial.is_none());
+            for _ in 0..16 {
+                assert_eq!(access(&mut sys, 0x24, None), 0x1122_3344);
+            }
+            assert_eq!(access(&mut sys, 0x24, None), 0);
+        }
+    }
+
+    #[test]
+    fn retail_or_cartridge_launch_refuses_an_unqualified_cd_override() {
+        use super::super::{CdSpeed, JagBootError, JagOptions};
+
+        let mut cd = firmware(Profile {
+            board: Board::Cd,
+            ..Profile::default()
+        });
+        cd.console_class = Console::SeriesK;
+        for firmware in [firmware(Profile::default()), cd] {
+            for speed in [CdSpeed::X1, CdSpeed::X2] {
+                assert!(matches!(
+                    System::jag_power_on_with_options(
+                        firmware.clone(),
+                        None,
+                        Arc::from([]),
+                        0,
+                        NonZeroU64::MIN,
+                        JagOptions {
+                            cd_speed: speed,
+                            ..Default::default()
+                        },
+                    ),
+                    Err(JagBootError::CdSpeedUnavailable)
+                ));
+            }
+        }
     }
 
     #[test]

@@ -172,6 +172,39 @@ impl A5200Session {
 }
 
 impl Probe for A5200Session {
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        Some(
+            self.staging
+                .inspect
+                .as_ref()
+                .is_some_and(|inspect| inspect.obs.video.is_some()),
+        )
+    }
+
+    fn set_a5200_video_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if enabled {
+            self.debugger()
+                .obs
+                .video
+                .get_or_insert_with(Default::default);
+        } else if let Some(inspect) = &mut self.staging.inspect {
+            inspect.obs.video = None;
+            self.detach_idle_observer();
+        }
+        Ok(())
+    }
+
+    fn a5200_display_list(&self) -> Result<top_host_api::A5200DisplayListView, DebugError> {
+        self.admit_debug()?;
+        Ok(self.display_list_view())
+    }
+
+    fn a5200_dma(&self) -> Result<top_host_api::A5200DmaView, DebugError> {
+        self.admit_debug()?;
+        Ok(self.dma_view())
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         CPUS
     }
@@ -779,6 +812,7 @@ impl A5200Session {
         if let Some(inspect) = &mut self.staging.inspect
             && !inspect.obs.collect
             && !inspect.obs.memory.enabled()
+            && inspect.obs.video.is_none()
             && inspect.obs.stop_address.is_none()
             && inspect.obs.rules.is_empty()
             && inspect.obs.step.is_none()

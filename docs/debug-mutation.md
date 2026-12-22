@@ -995,7 +995,8 @@ The physical ROM image uses payload offsets, and BIOS and chip shadows
 collapse their bus mirrors. Shadow bytes are known after the corresponding
 guest write is observed. Memory search and freezes target physical DRAM.
 
-Use the 6502 register boundary and status mask (§4.4). A changed transaction
+Use the [shared 6502 register boundary and status mask](../crates/top-6502/src/cpu.rs)
+from §4.4. A changed transaction
 uses one epoch, one outside-write count and the shared transcript. It ends
 a cold-boot recording and cancels outstanding resume receipts and steps.
 Freezes reassert at a retained field start and preserve an armed step.

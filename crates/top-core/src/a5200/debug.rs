@@ -20,6 +20,12 @@ use super::{
 use crate::{Exec, ProbeEvent, System, exec::Execution};
 
 impl System<A5200> {
+    /// Raw character and player/missile storage selected by ANTIC.
+    #[must_use]
+    pub fn a5200_antic_memory_layout(&self) -> top_antic::MemoryLayout {
+        self.machine.sys.antic.debug_memory_layout()
+    }
+
     /// Physical ANTIC position at the exclusive cut.
     #[must_use]
     pub fn a5200_position(&self) -> Position {

@@ -21,6 +21,7 @@ pub use ngcd_card::{ngcd_card_is_blank, save_prepared_ngcd_card_if_blank};
 enum SaveSource {
     None,
     Regular,
+    A7800Battery,
     ProfileCard,
     PcfxBackup(PcfxSaveStore),
     Jag(usize),
@@ -45,6 +46,10 @@ pub(crate) type Reply = (u64, io::Result<()>);
 impl SaveWorker {
     pub(crate) fn start(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
         Self::start_impl(path, SaveSource::Regular, atomic_replace)
+    }
+
+    pub(crate) fn start_a7800_battery(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::A7800Battery, atomic_replace)
     }
 
     pub(crate) fn start_profile_card(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
@@ -105,12 +110,14 @@ impl SaveWorker {
             .name("top-save-io".into())
             .spawn(move || {
                 let mut card = None;
+                let mut battery = None;
                 // Keep the lock across atomic replacement of the battery file.
                 let mut _pcb_lock = None;
                 let mut pcb_image = None;
                 let initial = match source {
                     SaveSource::None => Ok(None),
                     SaveSource::Regular => read_optional(&path),
+                    SaveSource::A7800Battery => open_a7800_battery(&path, &mut battery),
                     SaveSource::ProfileCard => ProfileCard::open(&path).map(|(store, bytes)| {
                         card = Some(store);
                         bytes
@@ -150,10 +157,21 @@ impl SaveWorker {
                 }
                 for job in jobs {
                     let (id, result) = match job {
-                        Job::Full((id, bytes), extra, backup) => (
-                            id,
-                            write_full(&path, &bytes, extra, backup, card.as_mut(), &mut replace),
-                        ),
+                        Job::Full((id, bytes), extra, backup) => {
+                            let result = if let Some(battery) = &mut battery {
+                                battery.commit(&bytes)
+                            } else {
+                                write_full(
+                                    &path,
+                                    &bytes,
+                                    extra,
+                                    backup,
+                                    card.as_mut(),
+                                    &mut replace,
+                                )
+                            };
+                            (id, result)
+                        }
                         Job::Pcb(write) => {
                             let image = pcb_image.as_mut().expect("PCB save worker");
                             for page in write.pages {
@@ -244,6 +262,10 @@ fn write_full(
 }
 
 pub(crate) fn lock_pcb(path: &Path) -> io::Result<File> {
+    lock_battery(path, "This RAM cartridge battery is already mounted.")
+}
+
+fn lock_battery(path: &Path, busy: &'static str) -> io::Result<File> {
     fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -253,10 +275,7 @@ pub(crate) fn lock_pcb(path: &Path) -> io::Result<File> {
         .open(path.with_extension("ram.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
         if error.kind() == io::ErrorKind::WouldBlock {
-            io::Error::new(
-                error.kind(),
-                "This RAM cartridge battery is already mounted.",
-            )
+            io::Error::new(error.kind(), busy)
         } else {
             error
         }
@@ -273,6 +292,80 @@ fn read_pcb(path: &Path, capacity: usize) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     file.take(capacity as u64).read_to_end(&mut bytes)?;
     Ok(Some(bytes))
+}
+
+/// Exclusive, generation-checked writes to one Atari 7800 battery-backed store.
+pub struct A7800BatteryFile {
+    path: PathBuf,
+    _lock: File,
+    base: Option<Vec<u8>>,
+}
+
+impl A7800BatteryFile {
+    /// # Errors
+    /// Reports locked storage and initial read errors.
+    pub fn open(path: PathBuf) -> io::Result<Self> {
+        let lock = lock_battery(
+            &path,
+            "This Atari 7800 battery-backed store is already mounted.",
+        )?;
+        let base = Self::read(&path)?;
+        Ok(Self {
+            path,
+            _lock: lock,
+            base,
+        })
+    }
+
+    #[must_use]
+    pub fn initial(&self) -> Option<&[u8]> {
+        self.base.as_deref()
+    }
+
+    /// # Errors
+    /// Reports competing external changes or a failed atomic replacement.
+    pub fn commit(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let current = Self::read(&self.path)?;
+        if current.as_deref() == Some(bytes) {
+            // A retry can see a rename from an attempt whose directory sync failed.
+            let parent = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            sync_dir(parent)?;
+        } else {
+            if current != self.base {
+                return Err(io::Error::other(
+                    "Atari 7800 battery-backed store changed on disk",
+                ));
+            }
+            atomic_replace(&self.path, bytes)?;
+        }
+        self.base = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.take(32_769).read_to_end(&mut bytes)?;
+        if bytes.len() > 32_768 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Atari 7800 battery image exceeds the cartridge limit",
+            ));
+        }
+        Ok(Some(bytes))
+    }
+}
+
+fn open_a7800_battery(
+    path: &Path,
+    battery: &mut Option<A7800BatteryFile>,
+) -> io::Result<Option<Vec<u8>>> {
+    let store = battery.insert(A7800BatteryFile::open(path.to_owned())?);
+    Ok(store.initial().map(<[u8]>::to_vec))
 }
 
 fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -443,6 +536,23 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a7800_battery_checks_ownership_and_the_confirmed_base() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("battery.ram");
+        let first = [0xff; 2048];
+        let second = [0x34; 2048];
+        fs::write(&path, first).unwrap();
+        let mut store = A7800BatteryFile::open(path.clone()).unwrap();
+        assert_eq!(store.initial(), Some(first.as_slice()));
+        assert!(A7800BatteryFile::open(path.clone()).is_err());
+        store.commit(&second).unwrap();
+        store.commit(&second).unwrap();
+        fs::write(&path, first).unwrap();
+        assert!(store.commit(&[0x12; 2048]).is_err());
+        assert_eq!(fs::read(path).unwrap(), first);
+    }
 
     #[test]
     fn pcfx_writer_retries_a_failed_image_replace_after_reserving_its_generation() {
