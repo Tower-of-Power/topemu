@@ -11,7 +11,7 @@ use top_state::{MemBlock, MemClass, MemId};
 
 use super::{
     av::AudioCapture,
-    board::read_image,
+    board::{read_image, sync_risc_word},
     bus::{Arbiter, Beat, RiscPort},
     debug::{Capture, DebugEvent, observe_risc},
     firmware::Image,
@@ -152,13 +152,7 @@ impl Jerry {
     }
 
     fn sync_word(&mut self, addr: u32) {
-        if (RAM_BASE..=RAM_END).contains(&addr) {
-            if let Some(word) = self.dsp.read_local(addr) {
-                let index = ((addr - RAM_BASE) & !3) as usize;
-                let written = self.ram.write(index, &word.to_be_bytes());
-                debug_assert!(written);
-            }
-        }
+        sync_risc_word(&self.dsp, &mut self.ram, addr);
     }
 
     /// Return whether a local register write could have changed a deadline.
@@ -243,10 +237,11 @@ impl Jerry {
         .then_some(7)
     }
 
-    pub fn can_skip_clocks(&self, dint: bool) -> bool {
-        !self.host_busy
-            && self.control.is_none()
-            && self.chip.dint() == dint
-            && self.dsp.can_skip_idle_clocks()
+    pub const fn host_busy(&self) -> bool {
+        self.host_busy
+    }
+
+    pub fn irq_work_pending(&self, dint: bool) -> bool {
+        self.control.is_some() || self.dsp.cpu_irq_pending() || self.chip.dint() != dint
     }
 }

@@ -3365,3 +3365,86 @@ fn arbiter_reports_waiters_and_dram_row_changes() {
         ]
     );
 }
+
+const WINDOW_NOP: u16 = 57 << 10;
+const WINDOW_BRANCH: u16 = (53 << 10) | (30 << 5);
+
+fn install_window_program(sys: &mut System<Jag>, variant: Variant, code: &[u16]) {
+    let machine = &mut sys.machine.sys;
+    for (offset, &word) in (0..).zip(code) {
+        mmio(
+            &mut machine.board,
+            &mut machine.bus,
+            variant.sram_base() + 2 * offset,
+            word,
+            CycleKind::Write,
+            0,
+        );
+    }
+    let risc = match variant {
+        Variant::Gpu => &mut machine.board.gpu,
+        Variant::Dsp => &mut machine.board.jerry.dsp,
+    };
+    assert!(risc.write_local(variant.control_base() + 20, 1));
+}
+
+#[test]
+fn window_replays_gpu_self_modification_before_a_tied_dsp_access() {
+    fn make() -> System<Jag> {
+        let v = Variant::Gpu;
+        let base = v.sram_base();
+        let initial = u32::from(WINDOW_BRANCH) << 16 | u32::from(WINDOW_NOP);
+        let patched = u32::from(WINDOW_BRANCH) << 16 | u32::from(35_u16 << 10 | 7 << 5 | 7);
+        let mut sys = local_risc_program(
+            v,
+            &[47 << 10 | 1, 2 << 10 | 3, WINDOW_BRANCH, WINDOW_NOP],
+            &[(0, base + 4), (1, initial), (3, 0)],
+        );
+        install_window_program(
+            &mut sys,
+            Variant::Dsp,
+            &[46 << 10 | 1, 46 << 10 | 2 << 5 | 3, WINDOW_NOP],
+        );
+        let dsp = &mut sys.machine.sys.board.jerry.dsp;
+        for (reg, value) in [
+            (0, base + 4),
+            (1, patched >> 16),
+            (2, base + 6),
+            (3, patched & 0xffff),
+        ] {
+            dsp.set_register(0, reg, value);
+        }
+        sys
+    }
+
+    let trace = lockstep_each_system_clock(make, 72, |_, _| {});
+    assert!(trace.0.iter().any(|&(master, _)| master == DSP));
+}
+
+#[test]
+fn pit_irq_reaches_a_windowed_gpu_before_the_handler_runs() {
+    fn make() -> System<Jag> {
+        let v = Variant::Gpu;
+        let mut sys = local_risc_program(
+            v,
+            &[2 << 10 | 3, 53 << 10 | 30 << 5, WINDOW_NOP],
+            &[(31, v.sram_base() + 0x100)],
+        );
+        let board = &mut sys.machine.sys.board;
+        board.gpu.write_local(v.control_base(), 1 << (4 + 2));
+        board.gpu.write_local(
+            v.sram_base() + 32,
+            u32::from(35_u16 << 10 | 6 << 5 | 9) << 16 | u32::from(WINDOW_NOP),
+        );
+        board.sync_gpu_word(v.sram_base() + 32);
+        board.tom.raster.write(0x50, 1, u16::MAX);
+        board.tom.raster.write(0x52, 4, u16::MAX);
+        sys
+    }
+
+    let mut entered = false;
+    lockstep_each_system_clock(make, 32, |sys, _| {
+        entered |= sys.machine.sys.board.gpu.registers(0)[9] == 6;
+    });
+    assert!(entered);
+}

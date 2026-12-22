@@ -839,7 +839,7 @@ mod state;
 pub use bus::{Bus, Kind, Request, Width};
 pub use cpu::{
     Commit, Cpu, DebugFaults, DebugFlowFault, DebugTick, DirtySram, Issue, LocalRun, LocalStop,
-    Tick, Transfer,
+    LocalUndo, Tick, Transfer,
 };
 pub use decode::{Decoded, Op, decode};
 pub use disasm::{Disassembly, disassemble};

@@ -11,7 +11,7 @@ mod batch;
 mod memory;
 mod ports;
 
-pub use batch::{DirtySram, LocalRun, LocalStop};
+pub use batch::{DirtySram, LocalRun, LocalStop, LocalUndo};
 
 /// Opcode issue. For MOVEI this record is emitted when its final literal
 /// arrives, with both literal words and the original opcode address.
@@ -259,6 +259,12 @@ impl Cpu {
     /// Consume the CPUINT command for routing through Tom or Jerry.
     pub fn take_cpu_irq(&mut self) -> bool {
         core::mem::take(&mut self.st.cpu_irq)
+    }
+
+    /// Whether a CPUINT command still needs board delivery.
+    #[must_use]
+    pub const fn cpu_irq_pending(&self) -> bool {
+        self.st.cpu_irq
     }
 
     /// Consume the FLAGS W1C strobes observed since the last board settle.

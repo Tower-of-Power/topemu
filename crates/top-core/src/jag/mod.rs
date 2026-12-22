@@ -319,6 +319,7 @@ mod save;
 mod sideload;
 mod state;
 mod tom;
+mod window;
 
 pub use cart::{Cartridge, CartridgeFormat, CartridgeProfile};
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};

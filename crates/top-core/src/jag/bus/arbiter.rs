@@ -629,6 +629,22 @@ impl Arbiter {
         self.state.active.map(|g| g.effect)
     }
 
+    /// RISC host aperture reached by the beat completing at this edge.
+    pub fn risc_effect_at(&self, at: u64) -> Option<top_jrisc::Variant> {
+        let grant = self
+            .state
+            .active
+            .filter(|g| g.effect == at && g.beat.target == Target::Asic)?;
+        let addr = 0xe0_0000 | grant.beat.addr & 0x1f_ffff;
+        if super::super::gpu::selected(addr) {
+            Some(top_jrisc::Variant::Gpu)
+        } else if matches!(addr, 0xf1_a100..=0xf1_a123 | 0xf1_b000..=0xf1_cfff) {
+            Some(top_jrisc::Variant::Dsp)
+        } else {
+            None
+        }
+    }
+
     /// These targets can change a peripheral deadline even on reads, e.g.
     /// cartridge EEPROM clocks and Butch reply acknowledgement.
     pub fn peripheral_effect_at(&self, at: u64) -> bool {

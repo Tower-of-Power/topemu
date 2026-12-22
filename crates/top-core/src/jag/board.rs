@@ -439,14 +439,7 @@ impl Board {
     }
 
     pub fn sync_gpu_word(&mut self, addr: u32) {
-        if (0xf0_3000..=0xf0_3fff).contains(&addr) {
-            if let Some(word) = self.gpu.read_local(addr) {
-                let written = self
-                    .gpu_ram
-                    .write((addr as usize & 0x0fff) & !3, &word.to_be_bytes());
-                debug_assert!(written);
-            }
-        }
+        sync_risc_word(&self.gpu, &mut self.gpu_ram, addr);
     }
 
     pub fn settle(&mut self, at: u64, signals: &mut Signals, bus: &mut Arbiter) {
@@ -483,16 +476,24 @@ impl Board {
         bus.state.boost = !core::mem::take(&mut self.int2) && (raise || bus.state.boost);
     }
 
-    pub fn can_skip_clocks(&self, at: u64) -> bool {
-        !self.gpu_host_busy
-            && self.gpu.can_skip_idle_clocks()
-            && self.jerry.can_skip_clocks(self.state.dint)
+    pub fn can_skip_board_clocks(&self, at: u64) -> bool {
+        !self.jerry.irq_work_pending(self.state.dint)
             && self.int1.is_none()
             && !self.int2
             && !self.iack
             && self.cd.as_ref().is_none_or(|cd| !cd.chip.irq_pending())
             && self.blitter.can_skip_clocks()
             && self.op.can_skip_clocks(&self.tom.raster, at)
+    }
+}
+
+pub(super) fn sync_risc_word(cpu: &Cpu, ram: &mut MemBlock, addr: u32) {
+    let offset = addr.wrapping_sub(cpu.variant().sram_base());
+    if offset < cpu.variant().sram_size()
+        && let Some(word) = cpu.read_local(addr)
+    {
+        let written = ram.write((offset & !3) as usize, &word.to_be_bytes());
+        debug_assert!(written);
     }
 }
 

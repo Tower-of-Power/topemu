@@ -6,12 +6,12 @@
 //! the decision. Skip to the next such edge, preserving the divider even at
 //! cuts inside an otherwise quiet span.
 
-use alloc::{boxed::Box, vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use super::Cpu;
 use crate::decode::{Decoded, decode};
 use crate::state::{IMASK, NO_REG, STEP};
-use crate::{Kind, Variant, Width};
+use crate::{Continuation, Kind, Variant, Width};
 
 /// What ended a local execution window. The reported tick is still unprocessed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,10 +52,14 @@ impl DirtySram {
         }
     }
 
-    fn mark(&mut self, row: u32) {
+    fn mark(&mut self, row: u32) -> bool {
         let group = row / 64;
         self.groups |= 1 << group;
-        self.rows[group as usize & 31] |= 1 << (row % 64);
+        let bits = &mut self.rows[group as usize & 31];
+        let bit = 1 << (row % 64);
+        let first = *bits & bit == 0;
+        *bits |= bit;
+        first
     }
 
     /// The board can skip SRAM synchronization when this set is empty.
@@ -90,6 +94,14 @@ pub struct LocalRun {
     pub now: u64,
     pub stop: LocalStop,
     pub dirty: DirtySram,
+}
+
+/// Undo record for one speculative window, containing only scalar state and
+/// the first overwritten value of each written SRAM row.
+pub struct LocalUndo {
+    scalars: Continuation,
+    irq_cleared: u8,
+    rows: Vec<(usize, u32)>,
 }
 
 const SRAM_ROWS: usize = 2048;
@@ -141,6 +153,38 @@ impl Cpu {
     /// its request are handled by the ordinary tick at the boundary.
     /// The dirty rows hold their final values in SRAM at the returned tick.
     pub fn run_local(&mut self, until: u64) -> LocalRun {
+        self.run_local_inner::<false>(until, &mut Vec::new())
+    }
+
+    /// Run under the `run_local` contract and record enough state to rewind.
+    /// Stop at an external PC even while its refill delay is still pending,
+    /// since the PC can then change the core's board arbitration rank.
+    pub fn run_local_reversible(&mut self, until: u64) -> (LocalRun, LocalUndo) {
+        let mut undo = LocalUndo {
+            scalars: self.st.continuation(),
+            irq_cleared: self.irq_cleared,
+            rows: Vec::new(),
+        };
+        let run = self.run_local_inner::<true>(until, &mut undo.rows);
+        (run, undo)
+    }
+
+    /// Rewind a reversible window on the same core before committing any
+    /// board effects from it. Its decoded cache remains available.
+    pub fn undo_local(&mut self, undo: LocalUndo) {
+        self.st.restore_continuation(undo.scalars);
+        self.irq_cleared = undo.irq_cleared;
+        for (row, value) in undo.rows {
+            self.st.sram[row & (SRAM_ROWS - 1)] = value;
+            self.decoded.invalidate(row);
+        }
+    }
+
+    fn run_local_inner<const REVERSIBLE: bool>(
+        &mut self,
+        until: u64,
+        undo: &mut Vec<(usize, u32)>,
+    ) -> LocalRun {
         let mut dirty = DirtySram::new();
         let stop = if self.now() >= until {
             LocalStop::Deadline
@@ -148,7 +192,7 @@ impl Cpu {
             stop
         } else {
             loop {
-                match self.local_frontier(&mut dirty) {
+                match self.local_frontier::<REVERSIBLE>(&mut dirty, undo) {
                     Err(stop) => break stop,
                     Ok(changed) => {
                         self.st.now += 1;
@@ -199,7 +243,11 @@ impl Cpu {
             .then_some(LocalStop::Pipeline)
     }
 
-    fn local_frontier(&mut self, dirty: &mut DirtySram) -> Result<bool, LocalStop> {
+    fn local_frontier<const REVERSIBLE: bool>(
+        &mut self,
+        dirty: &mut DirtySram,
+        undo: &mut Vec<(usize, u32)>,
+    ) -> Result<bool, LocalStop> {
         if self.st.matrix.is_some() {
             return Err(LocalStop::Matrix);
         }
@@ -208,7 +256,7 @@ impl Cpu {
             || self
                 .fetch_address_unblocked()
                 .is_some_and(|address| !self.own_sram(address))
-            || (self.st.words_ready != 0 && !self.own_sram(self.pc()))
+            || ((REVERSIBLE || self.st.words_ready != 0) && !self.own_sram(self.pc()))
         {
             return Err(LocalStop::Gateway);
         }
@@ -225,15 +273,15 @@ impl Cpu {
         self.advance_divider();
         if let Some(memory) = local {
             self.st.local = None;
-            let data = self.service_local(memory);
-            self.finish_memory(memory, data);
             if memory.kind == Kind::Write && self.own_sram(memory.address) {
                 let row = (memory.address - self.variant().sram_base()) >> 2;
-                dirty.mark(row);
+                self.record_write::<REVERSIBLE>(row, dirty, undo);
                 if memory.width == Width::Phrase && self.own_sram(memory.address + 4) {
-                    dirty.mark(row + 1);
+                    self.record_write::<REVERSIBLE>(row + 1, dirty, undo);
                 }
             }
+            let data = self.service_local(memory);
+            self.finish_memory(memory, data);
         }
 
         let retiring = self.ready_result::<true>();
@@ -284,6 +332,18 @@ impl Cpu {
             fetched = true;
         }
         Ok(progressed || retiring.is_some() || late_operand || local.is_some() || fetched)
+    }
+
+    fn record_write<const REVERSIBLE: bool>(
+        &self,
+        row: u32,
+        dirty: &mut DirtySram,
+        undo: &mut Vec<(usize, u32)>,
+    ) {
+        if dirty.mark(row) && REVERSIBLE {
+            let index = row as usize & (SRAM_ROWS - 1);
+            undo.push((index, self.st.sram[index]));
+        }
     }
 
     #[expect(

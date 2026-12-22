@@ -360,3 +360,27 @@ fn host_sram_writes_can_replace_a_cached_instruction() {
         assert_eq!(batch.registers(0)[3], 9);
     }
 }
+
+#[test]
+fn reversible_window_restores_first_value_and_prefetch() {
+    let v = Variant::Gpu;
+    let base = v.sram_base();
+    let mut batch = program(
+        v,
+        &[ins(47, 1, 2), ins(47, 1, 3), ins(52, 4, 0), NOP],
+        false,
+    );
+    batch.set_register(0, 1, base + 4);
+    batch.set_register(0, 2, pair(ins(52, 4, 0), ins(35, 7, 5), false));
+    batch.set_register(0, 3, pair(ins(52, 4, 0), ins(35, 9, 5), false));
+    batch.set_register(0, 4, base);
+    let scalar = Cpu::from_state(batch.state()).unwrap();
+    let (run, undo) = batch.run_local_reversible(120);
+    assert_eq!(run.dirty.rows().collect::<Vec<_>>(), [1]);
+    assert_ne!(scalar.state(), batch.state());
+    batch.undo_local(undo);
+    assert_same(0, &scalar, &batch);
+
+    let mut scalar = scalar;
+    compare_windows(&mut scalar, &mut batch, 0, 13, 75);
+}
