@@ -136,7 +136,8 @@ impl Devices {
             Target::Psg(_) => Sound::peek(io.latch),
             Target::Timer => PortRead::driven(io.timer_read()),
             Target::Input => {
-                PortRead::driven(self.input.read(self.japanese, self.expansion.present()))
+                let pad = self.input.read(self.japanese, self.expansion.present());
+                PortRead::driven(self.memory_base.as_ref().map_or(pad, |base| base.read(pad)))
             }
             Target::Interrupt(register) => PortRead::driven(io.interrupt_read(register)),
             Target::Expansion => self.expansion.peek(physical),
@@ -167,13 +168,20 @@ impl Devices {
             }
             Target::Video(port) => self.video.write(port, data, at),
             Target::Psg(register) => self.sound.write(register, data, at),
-            Target::Input => PortWrite {
-                pins: self.input.write(data),
-                storage: None,
-            },
+            Target::Input => {
+                if let Some(base) = &mut self.memory_base {
+                    base.write(data & 3);
+                }
+                PortWrite {
+                    pins: self.input.write(data),
+                    storage: None,
+                }
+            }
             Target::Expansion => {
                 let effect = self.expansion.write(physical, data, at);
-                if self.expansion.present() && physical == super::expansion::FADER_PORT {
+                if self.expansion.installed_cd().is_some()
+                    && physical == super::expansion::FADER_PORT
+                {
                     self.sound.write_fader(at, data);
                 }
                 effect

@@ -64,6 +64,7 @@ pub(super) struct ProfileCard {
     generation_path: PathBuf,
     expected: u64,
     pcfx: Option<top_core::pcfx::PcfxSaveStore>,
+    length: usize,
 }
 
 impl ProfileCard {
@@ -116,6 +117,7 @@ impl ProfileCard {
                 generation_path,
                 expected,
                 pcfx,
+                length: expected_len,
             },
             initial,
         ))
@@ -144,6 +146,12 @@ impl ProfileCard {
             ));
         }
         Ok(Some(bytes))
+    }
+
+    fn read_shared_image(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        Self::read_image(path, self.length, |found| {
+            format!("Shared save must be {} bytes, got {found}", self.length)
+        })
     }
 
     fn pcfx_length_error(store: top_core::pcfx::PcfxSaveStore, found: u64) -> String {
@@ -205,7 +213,15 @@ impl ProfileCard {
         replace: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         if read_generation(&self.generation_path)? != self.expected {
-            return Err(io::Error::other(CardConflict(self.pcfx)));
+            let primary = if self.pcfx.is_none() {
+                self.read_shared_image(path)?
+            } else {
+                None
+            };
+            return Err(io::Error::other(CardConflict {
+                pcfx: self.pcfx,
+                primary,
+            }));
         }
         if let Some(store) = self.pcfx {
             if image.len() != store.capacity() {
@@ -214,6 +230,11 @@ impl ProfileCard {
             Self::read_image(path, store.capacity(), |found| {
                 Self::pcfx_length_error(store, found)
             })?;
+        } else {
+            if image.len() != self.length {
+                return Err(io::Error::from(io::ErrorKind::InvalidInput));
+            }
+            self.read_shared_image(path)?;
         }
         // Reserve the generation before replacing the card. If the second
         // rename fails, this writer can retry and older writers still detach.
@@ -266,11 +287,20 @@ fn read_generation(path: &Path) -> io::Result<u64> {
 }
 
 #[derive(Debug)]
-pub(super) struct CardConflict(Option<top_core::pcfx::PcfxSaveStore>);
+pub(crate) struct CardConflict {
+    pcfx: Option<top_core::pcfx::PcfxSaveStore>,
+    primary: Option<Vec<u8>>,
+}
+
+impl CardConflict {
+    pub(crate) fn primary(&self) -> Option<&[u8]> {
+        self.primary.as_deref()
+    }
+}
 
 impl std::fmt::Display for CardConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(store) = self.0 {
+        if let Some(store) = self.pcfx {
             write!(
                 f,
                 "another session advanced the shared PC-FX {} backup",

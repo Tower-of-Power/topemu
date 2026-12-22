@@ -5,7 +5,9 @@ use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System,
-    pce::{Machine, Pce, PceButtons, PceError, PceHostInput, PceProfile},
+    pce::{
+        Machine, Pce, PceAccessories, PceButtons, PceError, PceHostInput, PceProfile, cd::CdBoot,
+    },
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
@@ -24,13 +26,16 @@ use crate::{
 use video::{Capture, Picture};
 
 mod movie;
+mod save;
 mod state;
 #[cfg(test)]
 mod tests;
 mod video;
 
 pub use movie::{PceMovie, PceMovieEntry};
+pub use save::{PceSaveDetach, PceSaveDetachReason};
 pub use state::PceCheckpoint;
+pub use top_core::pce::PceSaveStore;
 pub use video::{PCE_CROP_REVISION, PCE_PIXEL_ASPECT, PCE_RASTER_WIDTH, PceViewport};
 
 pub const PCE_VIEWPORT_KEY: &str = "pce.viewport";
@@ -51,6 +56,8 @@ pub struct PceSession {
     system: System<Pce>,
     lineage: Arc<()>,
     states: state::States,
+    saves: [Option<save::Store>; 3],
+    save_confirmable: Option<Time>,
     capture: Option<Capture>,
     inspection_slots: Option<Box<[Slot<Machine>; 2]>>,
     picture: Option<Arc<Picture>>,
@@ -73,10 +80,44 @@ impl PceSession {
     /// # Errors
     /// Refuses an image that cannot populate the selected hardware profile.
     pub fn boot(profile: PceProfile, rom: &[u8], instance: NonZeroU64) -> Result<Self, PceError> {
-        let system = System::new_pce(profile, rom, instance)?;
+        Self::boot_with_accessories(profile, rom, PceAccessories::default(), instance)
+    }
+
+    /// Boot a `HuCard` with the supplied physical accessories.
+    ///
+    /// # Errors
+    /// Rejects incompatible media or an invalid machine layout.
+    pub fn boot_with_accessories(
+        profile: PceProfile,
+        rom: &[u8],
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        System::new_pce_with_accessories(profile, rom, accessories, instance).map(Self::from_system)
+    }
+
+    /// Boot a CD-capable machine with its resolved firmware and disc manifest.
+    ///
+    /// # Errors
+    /// Rejects incompatible media or fitted hardware.
+    pub fn boot_cd(
+        profile: PceProfile,
+        boot: CdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        System::new_pce_cd_with_accessories(profile, boot, accessories, instance)
+            .map(Self::from_system)
+    }
+
+    fn from_system(system: System<Pce>) -> Self {
+        let saves =
+            PceSaveStore::ALL.map(|store| system.pce_save_image(store).map(save::Store::new));
         let states = state::States::new(&system);
-        Ok(Self {
+        Self {
             system,
+            saves,
+            save_confirmable: None,
             lineage: Arc::new(()),
             states,
             capture: None,
@@ -102,7 +143,7 @@ impl PceSession {
                 systems: vec!["PC Engine".into(), "TurboGrafx-16".into()],
                 content_types: vec!["pce".into()],
             },
-        })
+        }
     }
 
     #[must_use]
@@ -461,6 +502,7 @@ impl CoreSession for PceSession {
         out.video = VideoOut::None;
         self.digests = None;
         self.cadence = None;
+        self.save_confirmable = None;
         self.states.predicted_picture = None;
         let from = self.cut();
         let Some(target) = self.system.pce_field_end() else {
@@ -482,6 +524,12 @@ impl CoreSession for PceSession {
         };
         let field = capture.field(info);
         let complete = field.info.complete;
+        if complete && ctl.phase != ExecutionPhase::Speculative {
+            self.save_confirmable = Some(end);
+            if ctl.phase == ExecutionPhase::Retained {
+                self.confirm_saves();
+            }
+        }
         let period = info.end - info.start;
         if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
             self.field_ticks = period;
