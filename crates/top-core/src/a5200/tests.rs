@@ -97,6 +97,12 @@ impl Rewind for BusTrace {
 
 impl Observer for BusTrace {
     type Reason = Vec<RuleMatch<()>>;
+    const ENABLED: bool = true;
+    const BUS_STREAMS: bool = false;
+
+    fn event(&mut self, _: u8, _: &top_bus::Event) {}
+    fn apply(&mut self, _: u16, _: &top_bus::Apply) {}
+
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
         self.events.push(*event);
         if let ProbeEvent::Before { addr, kind, .. } = *event
