@@ -664,38 +664,6 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
     if system == System::Atari5200 {
         return validate_a5200(patch);
     }
-    let in_ram = |address: u32, last: u32| -> bool {
-        match system {
-            System::MegaDrive => {
-                (0x00FF_0000..=last).contains(&address) && last <= 0x00FF_FFFF
-                    || (0x00A0_0000..=last).contains(&address) && last <= 0x00A0_1FFF
-            }
-            System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
-            System::Lynx => u16::try_from(last).is_ok(),
-            System::GameBoy => last == address && gb_ram_address(address),
-            System::Atari5200 => false,
-            System::Atari7800 => (0x1800..=last).contains(&address) && last <= 0x27ff,
-            System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
-            // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
-            // MVS backup RAM, cartridge RAM and the separate Z80 space are refused.
-            System::NeoGeo => (0x10_0000..=last).contains(&address) && last <= 0x10_FFFF,
-            // Work RAM and the shared RAM are separate views: a word may
-            // not straddle them.
-            System::NeoGeoPocket => {
-                (0x4000..=last).contains(&address) && last <= 0x6FFF
-                    || (0x7000..=last).contains(&address) && last <= 0x7FFF
-            }
-            System::Snes => snes_same_ram_window(address, last),
-            System::Nes => nes_same_ram_window(address, last),
-            System::PcEngine => pce_wram_offset(address).is_some_and(|first| {
-                pce_wram_offset(last).is_some_and(|end| end == first + (last - address))
-            }),
-            System::Tdo => {
-                address <= last && last <= 0x001F_FFFF
-                    || (0x0020_0000..=last).contains(&address) && last <= 0x002F_FFFF
-            }
-        }
-    };
     match (system, patch) {
         (System::MegaDrive, Patch::RomWord { address, .. }) => {
             if address % 2 != 0 {
@@ -748,7 +716,7 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             Err(DecodeError::OutOfRange("the byte-wide RAM"))
         }
         (_, Patch::RamByte { address, .. }) => {
-            if in_ram(address, address) {
+            if in_ram(system, address, address) {
                 Ok(())
             } else {
                 Err(DecodeError::OutOfRange("RAM"))
@@ -763,7 +731,7 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             let last = address
                 .checked_add(1)
                 .ok_or(DecodeError::OutOfRange("RAM"))?;
-            if in_ram(address, last) {
+            if in_ram(system, address, last) {
                 Ok(())
             } else {
                 Err(DecodeError::OutOfRange("RAM"))
@@ -771,6 +739,39 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
         }
         // A patch kind decoded for the other family.
         _ => Err(DecodeError::OutOfRange("this system's memory")),
+    }
+}
+
+fn in_ram(system: System, address: u32, last: u32) -> bool {
+    match system {
+        System::MegaDrive => {
+            (0x00FF_0000..=last).contains(&address) && last <= 0x00FF_FFFF
+                || (0x00A0_0000..=last).contains(&address) && last <= 0x00A0_1FFF
+        }
+        System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
+        System::Lynx => u16::try_from(last).is_ok(),
+        System::GameBoy => last == address && gb_ram_address(address),
+        System::Atari5200 => false,
+        System::Atari7800 => (0x1800..=last).contains(&address) && last <= 0x27ff,
+        System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
+        // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
+        // MVS backup RAM, cartridge RAM and the separate Z80 space are refused.
+        System::NeoGeo => (0x10_0000..=last).contains(&address) && last <= 0x10_FFFF,
+        // Work RAM and the shared RAM are separate views: a word may
+        // not straddle them.
+        System::NeoGeoPocket => {
+            (0x4000..=last).contains(&address) && last <= 0x6FFF
+                || (0x7000..=last).contains(&address) && last <= 0x7FFF
+        }
+        System::Snes => snes_same_ram_window(address, last),
+        System::Nes => nes_same_ram_window(address, last),
+        System::PcEngine => pce_wram_offset(address).is_some_and(|first| {
+            pce_wram_offset(last).is_some_and(|end| end == first + (last - address))
+        }),
+        System::Tdo => {
+            address <= last && last <= 0x001F_FFFF
+                || (0x0020_0000..=last).contains(&address) && last <= 0x002F_FFFF
+        }
     }
 }
 
