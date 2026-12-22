@@ -1,23 +1,23 @@
-# U-1759 — HuC6273 register offsets and reset values
+# U-1759 — HuC6273 register and unsupported access behavior
 
 ## Question
 
-Are the offsets and reset values taken from PCFXemu the ones in the manual figures?
+What are the observable values for undocumented reset bits, unsupported access widths, reserved offsets and malformed command encodings?
 
 ## Why it matters
 
-Every guest access depends on them.
+Guests can observe diagnostics and recovery paths even when ordinary operation avoids them.
 
 ## What the references say
 
-NEC manual describes each register; offsets and most reset values here come from PCFXemu (`single-source`).
+The original Japanese register figures establish functional access directions, fields and documented reset values. The chip manual reserves offset `0x40` and the board table calls it a PE test register. The unpacked texture diagram and prose give inconsistent width annotations. FIFO overflow retention, zero-byte macros, test internals and undefined register reads remain unverified.
 
-Sources and confidence are listed in [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md).
+The [Aurora specification](../../crates/top-huc6273/src/lib.rs) identifies the sources and confidence levels.
 
 ## How it could be settled
 
-Transcribe the manual figures in S-HuC6273.
+Read the registers before initialization and probe reserved lanes, result writes and interrupted command streams on a card.
 
 ## Current implementation choice
 
-Not implemented.
+None yet. The specification defines the documented behavior.
