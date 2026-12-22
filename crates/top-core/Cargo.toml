@@ -37,7 +37,6 @@ top-pokey = { path = "../top-pokey" }
 top-w65c816 = { path = "../top-w65c816" }
 top-gsu = { path = "../top-gsu" }
 top-hg51b = { path = "../top-hg51b" }
-top-huc6270 = { path = "../top-huc6270" }
 top-huc6280 = { path = "../top-huc6280" }
 top-hucpsg = { path = "../top-hucpsg" }
 top-spc700 = { path = "../top-spc700" }
