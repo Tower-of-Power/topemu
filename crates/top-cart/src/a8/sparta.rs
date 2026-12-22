@@ -2,6 +2,7 @@
 //! `SpartaDOS` X downstream slot and the related Atrax SDX decode (quirks 5–6).
 
 use alloc::boxed::Box;
+use top_time::Time;
 
 use super::{CartEdge, Claims, Driven, Select, Slot};
 
@@ -27,6 +28,24 @@ impl Sparta {
             mapping: Mapping::Local(0),
             downstream: downstream.map(Box::new),
         }
+    }
+
+    pub(super) fn downstream(&self) -> Option<&Slot> {
+        self.downstream.as_deref()
+    }
+
+    pub(super) fn downstream_mut(&mut self) -> Option<&mut Slot> {
+        self.downstream.as_deref_mut()
+    }
+
+    pub(super) fn advance(&mut self, time: Time) {
+        if let Some(slot) = &mut self.downstream {
+            slot.advance(time);
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.mapping = Mapping::Local(0);
     }
 
     pub(super) fn claims(&self) -> Claims {

@@ -246,6 +246,9 @@
 //! - U-3355: RAM-Cart latch readback and stock switch/jumper wiring.
 //! - U-3356: R-Time 8 writable clock registers and update status.
 //! - U-3357: alternate XEGS 64 KiB physical cold state.
+//! - U-3358: flash completion effects, busy status and F002BT timing.
+//! - U-3359: The!Cart chip profiles and compatibility interactions.
+//! - U-3360: R-Time 8 calendar layout and nibble boundaries.
 //!
 //! ## References
 //!
@@ -287,20 +290,32 @@
 
 mod cartridge;
 mod edge;
+mod flash;
 mod oss;
+mod ram;
 #[cfg(feature = "identify")]
 mod resolve;
+mod rtime;
 mod scheme;
 mod sparta;
+mod state;
+mod the_cart;
+mod tier2;
 
 pub use cartridge::{Cartridge, CartridgeError};
 pub use edge::{CartEdge, Claims, Driven, Select, Slot};
+pub use flash::{FlashDelta, FlashDeltaError};
+pub use ram::RamCartOptions;
 #[cfg(feature = "identify")]
 pub use resolve::{
     CandidateFamily, Fact, HeaderEvidence, HeaderRejection, Provenance, Resolution, ResolveError,
     resolve, resolve_with_family_candidates,
 };
+pub use rtime::{ClockSeed, RTime8, RTime8State};
 pub use scheme::{Geometry, Scheme, SlotConstraint};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tier2_tests;
