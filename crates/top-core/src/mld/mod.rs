@@ -19,7 +19,8 @@
 //! PD6103A register window    bridge                  no      mcd (CdTrack)
 //! LaserDisc drive, stops     transport               no      none
 //! Disc sound routing         audio                   no      none
-//! Picture latch, faders      video                   no      none
+//! Disc picture identity      picture                 no      none
+//! Overlay mix, field tracks  video                   no      none
 //! PAC tracks in MD output    output                  no      md (MdOutput)
 //! Disc side, both streams    media                   no      mcd (CdMedia, FrameSource, VbiTable)
 //! PAC boot ROM               firmware                no      mcd (CdRegion)
@@ -38,15 +39,17 @@ mod bridge;
 mod firmware;
 mod media;
 mod output;
+mod picture;
 pub(crate) mod transport;
 mod video;
 pub(crate) use bridge::{Access, Bridge, VideoInput};
 pub use firmware::SegaPacBios;
 pub(crate) use media::manifest_digest;
 pub use media::{LdFormat, LdRegions, LdSide};
+pub use picture::{LdRegion, PictureKey};
 pub(crate) use transport::Transport;
 pub(crate) use video::Tracks;
-pub use video::{LdLine, LdMix, LdRegion, LdRun, LdVideo, PictureKey};
+pub use video::{LdLine, LdMix, LdRun, LdVideo};
 
 pub(crate) const PROFILE: &str = "mld-sega-pac-ntsc-c4";
 
