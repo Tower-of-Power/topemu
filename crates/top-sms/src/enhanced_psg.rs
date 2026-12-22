@@ -87,10 +87,10 @@ use top_state::{Get, Pod, Put, StateError};
 
 use super::enhanced_psg_sine::QUARTER;
 
-pub(super) const TAG: [u8; 4] = *b"EPSG";
-pub(super) const VERSION: u16 = 1;
-pub(super) const REVISION: u16 = 1;
-pub(super) const IDENTITY: &[u8] = b"X-SMS-DEGA/1";
+pub const TAG: [u8; 4] = *b"EPSG";
+pub const VERSION: u16 = 1;
+pub const REVISION: u16 = 1;
+pub const IDENTITY: &[u8] = b"X-SMS-DEGA/1";
 const DELAY: usize = 4457;
 const ATTACK: u16 = 240;
 const TURN: u64 = 1 << 32;
@@ -106,7 +106,7 @@ const HARMONICS: [&[(u32, i64)]; 2] = [
 ];
 
 #[derive(Clone, Copy)]
-pub(super) struct EnhancedPsg {
+pub struct EnhancedPsg {
     phase: [u32; 2],
     age: [u16; 2],
     bypass: [bool; 2],
@@ -115,7 +115,7 @@ pub(super) struct EnhancedPsg {
     ring: [i16; DELAY],
     // A closing edge commits the old frame. A following positive span
     // evaluates the new interval after all coincident board events.
-    pub(super) due: bool,
+    pub due: bool,
 }
 
 impl Default for EnhancedPsg {
@@ -125,7 +125,7 @@ impl Default for EnhancedPsg {
 }
 
 impl EnhancedPsg {
-    pub(super) const RESET: Self = Self {
+    pub const RESET: Self = Self {
         phase: [0; 2],
         age: [0; 2],
         bypass: [true; 2],
@@ -185,7 +185,8 @@ impl EnhancedPsg {
         }
     }
 
-    pub(super) fn valid(&self) -> bool {
+    #[must_use]
+    pub fn valid(&self) -> bool {
         self.age.iter().all(|&age| age <= ATTACK)
             && usize::from(self.cursor) < DELAY
             && self
@@ -262,7 +263,7 @@ mod tests {
     use top_audio::{PsgMixer, grid_tick};
 
     use super::*;
-    use crate::sms::{TICK_RATE, audio::Audio};
+    use crate::{TICK_RATE, audio::Audio, board::SmsBoard};
 
     #[test]
     fn procedural_voice_acceptance_hashes() {
@@ -312,7 +313,7 @@ mod tests {
     #[test]
     fn slapback_delay_and_current_stereo_mask() {
         for polarity in [-1, 1] {
-            let board = crate::sms::SmsBoard::GameGear3155378Ntsc;
+            let board = SmsBoard::GameGear3155378Ntsc;
             let mut audio = Audio::power_on(board, true);
             audio.output = Some(alloc::vec::Vec::new());
             audio.advance_through(0, [1, 2], false, 0);
@@ -351,7 +352,7 @@ mod tests {
 
     #[test]
     fn reset_keeps_only_the_old_signal_before_its_tick() {
-        let board = crate::sms::SmsBoard::GameGear3155378Ntsc;
+        let board = SmsBoard::GameGear3155378Ntsc;
         let closing = grid_tick(1, TICK_RATE);
         for at in [closing / 2, closing] {
             let mut audio = Audio::power_on(board, true);

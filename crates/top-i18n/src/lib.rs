@@ -4,7 +4,9 @@
 //! # Overview
 //!
 //! Product text lives in Project Fluent catalogues under `locales/<tag>/`,
-//! one file per surface (`shell.ftl`, `library.ftl`, `settings.ftl`, ...).
+//! one file per surface (`shell.ftl`, `library.ftl`, `settings.ftl`, ...) and
+//! one per system family (`jag.ftl`, `gba.ftl`, ...) for text only that family
+//! shows. `build.rs` embeds every `.ftl` file it finds; none is registered.
 //! `en-US` is the source of truth: every other catalogue translates it, and
 //! a message missing from a translation falls back to it. The catalogues are
 //! embedded at build time, so a build always carries the text it shows.
@@ -59,7 +61,7 @@
 //!    do-not-translate list of `locales/glossary.txt`, and glyph coverage
 //!    by the fonts `top-ui` bundles. Length over about 1.4 times the English
 //!    is reported, never failed. `tools/i18n/sync.py` keeps
-//!    `locales/<tag>/sources.lock` and writes translation batches.
+//!    a `<name>.lock` beside each translated `<name>.ftl` and writes translation batches.
 //!
 //! # Known unknowns
 //!
