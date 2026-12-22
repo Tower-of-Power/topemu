@@ -23,6 +23,10 @@ pub enum PceSpace {
     Satb = 11,
     Palette = 12,
     VdcRegisters = 13,
+    Vram1 = 14,
+    Satb1 = 15,
+    VdcRegisters1 = 16,
+    VpcRegisters = 17,
 }
 
 #[derive(Clone, Copy)]
@@ -39,14 +43,14 @@ pub(super) enum Target {
 }
 
 impl Target {
-    pub const fn decode(physical: u32) -> Self {
+    pub const fn decode(physical: u32, wram_mask: usize) -> Self {
         match physical {
             0..=0x0f_ffff => Self::Card(physical as usize),
             0x10_0000..=0x10_ffff | 0x1e_e000..=0x1e_ffff | 0x1f_f800..=0x1f_ffff => {
                 Self::Expansion
             }
-            0x1f_0000..=0x1f_7fff => Self::Wram((physical & 0x1fff) as usize),
-            0x1f_e000..=0x1f_e3ff => Self::Video(video::Port::Vdc((physical & 3) as u8)),
+            0x1f_0000..=0x1f_7fff => Self::Wram(physical as usize & wram_mask),
+            0x1f_e000..=0x1f_e3ff => Self::Video(video::Port::Vdc((physical & 31) as u8)),
             0x1f_e400..=0x1f_e7ff => Self::Video(video::Port::Vce((physical & 7) as u8)),
             0x1f_e800..=0x1f_ebff => Self::Psg((physical & 15) as u8),
             0x1f_ec00..=0x1f_efff => Self::Timer,
@@ -124,7 +128,7 @@ impl Devices {
         if self.expansion.claims_slot_page(physical) {
             Target::Expansion
         } else {
-            Target::decode(physical)
+            Target::decode(physical, self.wram.bytes().len() - 1)
         }
     }
 

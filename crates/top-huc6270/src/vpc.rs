@@ -135,3 +135,205 @@
 
 /// Mask of each window width register. \[1]\[3]\[4]
 pub const WINDOW_WIDTH_MASK: u16 = 0x03ff;
+
+use crate::{Layer, Pixel};
+use top_state::Pod;
+
+/// Register and full-line dot continuation for one priority controller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct Vpc {
+    #[id(1)]
+    priority: [u8; 2],
+    #[id(2)]
+    widths: [u16; 2],
+    #[id(3)]
+    st_target: bool,
+    #[id(4)]
+    next_x: u16,
+}
+
+impl Default for Vpc {
+    fn default() -> Self {
+        Self {
+            priority: [0x11; 2],
+            widths: [0; 2],
+            st_target: false,
+            next_x: 0,
+        }
+    }
+}
+
+impl Vpc {
+    /// File chunk identifier.
+    pub const CHUNK_ID: [u8; 4] = *b"6202";
+    /// File layout version.
+    pub const CHUNK_VERSION: u16 = 1;
+
+    /// Read a VPC register at its offset in the video bank.
+    #[must_use]
+    pub const fn read(self, offset: u8) -> u8 {
+        match offset {
+            8 => self.priority[0],
+            9 => self.priority[1],
+            10 => self.widths[0].to_le_bytes()[0],
+            11 => self.widths[0].to_le_bytes()[1],
+            12 => self.widths[1].to_le_bytes()[0],
+            13 => self.widths[1].to_le_bytes()[1],
+            _ => 0,
+        }
+    }
+
+    /// Write a VPC register at its offset in the video bank.
+    pub fn write(&mut self, offset: u8, value: u8) {
+        match offset {
+            8 => self.priority[0] = value,
+            9 => self.priority[1] = value,
+            10..=13 => {
+                let window = usize::from((offset - 10) >> 1);
+                let mut bytes = self.widths[window].to_le_bytes();
+                bytes[usize::from(offset & 1)] = value;
+                self.widths[window] = u16::from_le_bytes(bytes) & WINDOW_WIDTH_MASK;
+            }
+            14 => self.st_target = value & 1 != 0,
+            _ => {}
+        }
+    }
+
+    /// Whether ST0, ST1 and ST2 are wired to the second VDC.
+    #[must_use]
+    pub const fn st_target(self) -> bool {
+        self.st_target
+    }
+
+    /// Both programmed window widths in register order.
+    #[must_use]
+    pub const fn widths(self) -> [u16; 2] {
+        self.widths
+    }
+
+    /// Both programmed priority bytes in register order.
+    #[must_use]
+    pub const fn priority(self) -> [u8; 2] {
+        self.priority
+    }
+
+    /// Full-line VCE dot coordinate of the next sample.
+    #[must_use]
+    pub const fn next_x(self) -> u16 {
+        self.next_x
+    }
+
+    /// Reset the window compare origin at the start of a VCE line.
+    pub const fn start_line(&mut self) {
+        self.next_x = 0;
+    }
+
+    /// Sample both VDC outputs and advance the full-line window coordinate.
+    pub fn clock_dot(&mut self, primary: Pixel, secondary: Pixel) -> Pixel {
+        let pixel = self.compose(self.next_x, primary, secondary);
+        self.next_x = self.next_x.saturating_add(1);
+        pixel
+    }
+
+    /// Return the priority nibble active at a full-line VCE dot coordinate.
+    #[must_use]
+    pub fn priority_at(self, x: u16) -> u8 {
+        let [one, two] = self.widths.map(|width| x < width.saturating_sub(16));
+        let byte = self.priority[usize::from(!two)];
+        if one { byte & 15 } else { byte >> 4 }
+    }
+
+    /// Select an indexed pixel before VCE palette lookup.
+    #[must_use]
+    pub fn compose(self, x: u16, primary: Pixel, secondary: Pixel) -> Pixel {
+        let priority = self.priority_at(x);
+        match priority & 3 {
+            0 => Pixel::BACKDROP,
+            1 => primary,
+            2 => secondary,
+            _ => {
+                let rank = |pixel: Pixel| match (priority >> 2, pixel.layer()) {
+                    (1, Layer::Sprite { .. }) | (2, Layer::Background) => 2,
+                    (_, Layer::Background | Layer::Sprite { .. }) => 1,
+                    _ => 0,
+                };
+                let first = rank(primary);
+                if first != 0 && first >= rank(secondary) {
+                    primary
+                } else {
+                    secondary
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BG0: Pixel = Pixel {
+        index: 1,
+        layer: Layer::Background,
+    };
+    const BG1: Pixel = Pixel {
+        index: 2,
+        layer: Layer::Background,
+    };
+    const OBJ0: Pixel = Pixel {
+        index: 0x101,
+        layer: Layer::Sprite { foreground: false },
+    };
+    const OBJ1: Pixel = Pixel {
+        index: 0x102,
+        layer: Layer::Sprite { foreground: true },
+    };
+
+    #[test]
+    fn windows_are_independent_and_use_exclusive_full_line_endpoints() {
+        let mut vpc = Vpc::default();
+        vpc.write(8, 0x21);
+        vpc.write(9, 0x43);
+        vpc.write(10, 17);
+        vpc.write(12, 19);
+        assert_eq!([0, 1, 2, 3].map(|x| vpc.priority_at(x)), [1, 2, 2, 4]);
+        vpc.write(10, 19);
+        vpc.write(12, 16);
+        assert_eq!([0, 2, 3].map(|x| vpc.priority_at(x)), [3, 3, 4]);
+    }
+
+    #[test]
+    fn priority_modes_use_source_layers_and_first_vdc_wins_equal_priority() {
+        let mut vpc = Vpc::default();
+        for (nibble, bg_obj, obj_bg) in [
+            (3, BG0, OBJ0),
+            (7, OBJ1, OBJ0),
+            (11, BG0, BG1),
+            (15, BG0, OBJ0),
+        ] {
+            vpc.write(9, nibble << 4);
+            assert_eq!(vpc.compose(0, BG0, OBJ1), bg_obj);
+            assert_eq!(vpc.compose(0, OBJ0, BG1), obj_bg);
+            assert_eq!(vpc.compose(0, OBJ0, OBJ1), OBJ0);
+            assert_eq!(vpc.compose(0, BG0, BG1), BG0);
+        }
+    }
+
+    #[test]
+    fn transparent_inputs_fall_through_and_use_the_enabled_fallback() {
+        let mut vpc = Vpc::default();
+        vpc.write(9, 0x30);
+        assert_eq!(vpc.compose(0, Pixel::BACKDROP, OBJ1), OBJ1);
+        assert_eq!(vpc.compose(0, BG0, Pixel::BORDER), BG0);
+        assert_eq!(
+            vpc.compose(0, Pixel::BACKDROP, Pixel::BORDER),
+            Pixel::BORDER
+        );
+        vpc.write(9, 0x10);
+        assert_eq!(vpc.compose(0, Pixel::BORDER, OBJ1), Pixel::BORDER);
+        vpc.write(9, 0x20);
+        assert_eq!(vpc.compose(0, OBJ0, Pixel::BORDER), Pixel::BORDER);
+        vpc.write(9, 0);
+        assert_eq!(vpc.compose(0, OBJ0, OBJ1), Pixel::BACKDROP);
+    }
+}
