@@ -27,6 +27,7 @@ zip = { version = "=9.9.0", default-features = false, features = ["bzip2", "defl
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["brotli", "bzip2", "deflate", "lz4", "ppmd", "zstd"] }
 
 [dev-dependencies]
+png = "0.18"
 sha2 = { version = "0.10", default-features = false }
 top-mmi-synth = { path = "../top-mmi-synth" }
 top-core = { path = "../top-core" }

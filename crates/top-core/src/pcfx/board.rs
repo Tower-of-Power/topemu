@@ -316,7 +316,7 @@
 //!     cleared by a reset; they are zero at power-on only (the K-port interrupt line does
 //!     drop, and comes back only at the next completion). `single-source (Mednafen)` \[1].
 //!     U-1719.
-//! 22. **BIOS rows.** The accepted boot ROMs are the console BIOS v1.00 and v1.01, 1 MiB
+//! 22. **BIOS rows.** The catalogued boot ROMs are the console BIOS v1.00 and v1.01, 1 MiB
 //!     each, identified by the SHA-1 values in [`PCFX_BIOS_SHA1`]. The ROM is mirrored every
 //!     1 MiB through F0000000-FFFFFFFF and ignores writes; reset and exception vectors sit in
 //!     its last 512 bytes. The PC-FXGA BIOS is not a console row (#668).
@@ -404,7 +404,7 @@ pub const PCFX_CHIP_IO_WRITE_WAIT: u32 = 2;
 
 /// BIOS ROM size in bytes.
 pub const PCFX_BIOS_SIZE: usize = 0x10_0000;
-/// SHA-1 of the accepted console boot ROMs, v1.00 then v1.01.
+/// SHA-1 of the catalogued console boot ROMs, v1.00 then v1.01.
 pub const PCFX_BIOS_SHA1: [&str; 2] = [
     "1a77fd83e337f906aecab27a1604db064cf10074",
     "8b662f7548078be52a871565e19511ccca28c5c8",

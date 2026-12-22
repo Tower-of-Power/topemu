@@ -262,15 +262,21 @@ fn stop_freezes_oscillator_and_resumes_after_an_async_cut() {
         let wake_flag = if sio { 1 << 7 } else { 1 << 12 };
         m.seed_firmware_io(0x200, Size::Word, wake_flag | 8);
         m.seed_firmware_io(0x132, Size::Word, 0x4001);
-        m.seed_firmware_io(0x134, Size::Word, 0x8100);
         m.seed_firmware_io(0x100, Size::Long, 0x00c0_f000);
-        m.seed_firmware_io(0x128, Size::Word, 0x4080);
+        if sio {
+            m.seed_firmware_io(0x134, Size::Word, 0x8100);
+        } else {
+            m.seed_firmware_io(0x128, Size::Word, 0x4081);
+        }
         let mut samples = Samples::default();
         sys.run_to(cut(200), &mut samples).unwrap();
         assert!(sys.machine.sys.firmware.power.stopped);
         let tick = sys.machine.sys.board.tick;
         let frozen_timer = peek(&sys, 0x0400_0100, Size::Word);
-        assert_eq!(peek(&sys, 0x0400_0128, Size::Word) & 0x80, 0x80);
+        assert_eq!(
+            peek(&sys, 0x0400_0128, Size::Word) & 0x80,
+            if sio { 0 } else { 0x80 }
+        );
         let mut slot = sys.gba_slot();
         sys.save_gba_slot(&mut slot).unwrap();
         let mut scratch = sys.gba_state_scratch();
@@ -295,7 +301,10 @@ fn stop_freezes_oscillator_and_resumes_after_an_async_cut() {
         assert_eq!(sys.machine.sys.board.tick, tick);
         assert_eq!(peek(&sys, 0x0400_0100, Size::Word), frozen_timer);
         assert_eq!(peek(&sys, 0x0400_0202, Size::Word), 0);
-        assert_eq!(peek(&sys, 0x0400_0128, Size::Word) & 0x80, 0x80);
+        assert_eq!(
+            peek(&sys, 0x0400_0128, Size::Word) & 0x80,
+            if sio { 0 } else { 0x80 }
+        );
         // The exclusive edge 3,750,001 includes 28 of the 131,072-edge PCM boundaries.
         assert_eq!(samples.0.len(), 28);
         assert!(samples.0.iter().all(|(_, pcm)| *pcm == [0, 0]));

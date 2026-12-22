@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 9);
+    assert_eq!(BEHAVIOUR_EPOCH, 10);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -183,6 +183,8 @@ fn jaguar_core_state_identity() {
         (*b"JJRY", 0x408a_cc79_17d9_7298),
         (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
         (*b"JCRT", 0xe203_d0cd_ca61_0512),
+        (*b"JBUT", 0xcdf4_8465_1ace_ed44),
+        (*b"JDRV", 0x454b_1395_c5ac_3be4),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
@@ -1636,7 +1638,7 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 4));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 5));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1644,19 +1646,27 @@ fn gba_standalone_board_identity() {
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
         [
-            (*b"GBAB", 4),
+            (*b"GBAB", 5),
             (*b"GBAD", 1),
             (*b"GBAT", 1),
             (*b"GBAV", 2),
             (*b"GBAS", 1),
             (*b"AGBP", 1),
             (*b"GBAC", 1),
-            (*b"GBAF", 1)
+            (*b"GBAF", 1),
+            (*b"GBAI", 1)
         ]
     );
     for (tag, version, layout) in layouts {
         file::assert_locked_layout(tag, version, layout);
     }
+}
+
+#[test]
+fn gba_link_identity() {
+    let (tag, version, digest) = top_core::gba::link::gba_link_layout();
+    assert_eq!((tag, version), (*b"GBLK", 1));
+    top_state::file::assert_locked_layout(tag, version, digest);
 }
 
 #[test]
@@ -1789,6 +1799,32 @@ fn pce_single_video_identity() {
 }
 
 #[test]
+fn pce_supergrafx_identity() {
+    use top_core::pce::PceProfile;
+
+    let rom = [0; 8192];
+    let mut base = System::new_pce(PceProfile::default(), &rom, INSTANCE).unwrap();
+    let sgx = System::new_pce(PceProfile::supergrafx(), &rom, INSTANCE).unwrap();
+    assert_ne!(sgx.pce_fingerprint(), base.pce_fingerprint());
+    assert_ne!(sgx.pce_schema_digest(), base.pce_schema_digest());
+    let mut tools = sgx.pce_file_tools().unwrap();
+    let mut image = vec![0; tools.bound];
+    let len = sgx.pce_save_file(&mut image, &mut tools).unwrap();
+    let chunks = file_chunks(&image[..len]);
+    assert_eq!(
+        chunks
+            .iter()
+            .filter(|&&chunk| chunk == (*b"6270", 1, 0xcc12_951f_abd4_0b76))
+            .count(),
+        2
+    );
+    assert!(chunks.contains(&(*b"6202", 1, 0x0302_bd85_ce6a_fd2a)));
+    let mut base_tools = base.pce_file_tools().unwrap();
+    assert!(base.pce_load_file(&image[..len], &mut base_tools).is_err());
+    assert!(base.pce_vdc(1).is_none());
+}
+
+#[test]
 fn pce_cd2_identity() {
     use top_core::pce::{
         PceProfile,
@@ -1908,7 +1944,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 4);
+    assert_eq!(base.behaviour_epoch(), 5);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
