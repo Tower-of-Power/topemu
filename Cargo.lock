@@ -3364,6 +3364,7 @@ dependencies = [
  "top-tia",
  "top-time",
  "top-tlcs900",
+ "top-tom",
  "top-upd77c25",
  "top-v810",
  "top-vdp",

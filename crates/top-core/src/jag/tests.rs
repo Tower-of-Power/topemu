@@ -684,3 +684,121 @@ fn jerry_routes_dint_and_dsp_timer_latches_independently() {
         1 << 8
     );
 }
+
+fn blitter_system() -> System<Jag> {
+    let mut fitted = firmware(Profile::default());
+    // Extend the mailbox program with ordinary 68000 longword MMIO writes.
+    let mut offset = 0x120;
+    for (reg, value) in [
+        (0x00, 0x1800_u32),
+        (0x04, 0x1818),
+        (0x0c, 2),
+        (0x24, 0x1700),
+        (0x28, 0x1818),
+        (0x3c, 0x1_0003),
+        (0x38, 0x0180_0001),
+    ] {
+        fitted.console.bytes[offset..offset + 2].copy_from_slice(&0x23fc_u16.to_be_bytes());
+        fitted.console.bytes[offset + 2..offset + 6].copy_from_slice(&value.to_be_bytes());
+        fitted.console.bytes[offset + 6..offset + 10]
+            .copy_from_slice(&(0xf0_2200_u32 + reg).to_be_bytes());
+        offset += 10;
+    }
+    fitted.console.bytes[offset..offset + 2].copy_from_slice(&[0x60, 0xfe]);
+    fitted.console = Image::new(&fitted.console.bytes);
+    let mut sys = System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap();
+    let board = &mut sys.machine.sys.board;
+    // The retail GPU bootstrap signal is outside this synthetic CPU fixture.
+    board.state.unlocked = true;
+    assert!(
+        board
+            .dram
+            .write(0x1700, &[0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18])
+    );
+    assert!(
+        board
+            .dram
+            .write(0x1800, &[0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7])
+    );
+    sys
+}
+
+#[test]
+fn blitter_arbiter_effect_cut_and_exact_play_restore() {
+    let mut dense = blitter_system();
+    let period = dense.jag_timebase().system_period().get();
+    let end = 2048 * period;
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut dense, &mut exact, end);
+    let cycles: Vec<_> = exact
+        .obs
+        .0
+        .iter()
+        .filter_map(|&(master, event)| match event {
+            Event::Cycle {
+                seq,
+                addr,
+                kind,
+                request,
+                grant,
+                effect,
+                ..
+            } if master == BLITTER => Some((seq, addr, kind, request, grant, effect)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cycles.len(), 3);
+    let [source, background, write] = cycles.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!((source.0, source.1, source.2), (0, 0x1700, CycleKind::Read));
+    assert_eq!(
+        (background.0, background.1, background.2),
+        (1, 0x1800, CycleKind::Read)
+    );
+    assert_eq!((write.0, write.1, write.2), (2, 0x1800, CycleKind::Write));
+    assert_eq!(
+        (
+            source.5 - source.4,
+            background.5 - background.4,
+            write.5 - write.4
+        ),
+        (2 * period, 9 * period, 2 * period)
+    );
+    assert_eq!(write.3, background.5 + period);
+    let original = [0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7];
+    let expected = [0xb0, 0xb1, 0x11, 0x12, 0x13, 0xb5, 0xb6, 0xb7];
+    assert_eq!(&dense.jag_dram()[0x1800..0x1808], &expected);
+    assert_eq!(dense.jag_blitter_status(), 0x805);
+
+    for split in [
+        source.4 + 1,
+        background.5 + 1,
+        write.5 - 1,
+        write.5,
+        write.5 + 1,
+    ] {
+        let mut sliced = blitter_system();
+        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut sliced, &mut trace, split);
+        assert_eq!(
+            &sliced.jag_dram()[0x1800..0x1808],
+            if split <= write.5 {
+                &original
+            } else {
+                &expected
+            }
+        );
+        assert_eq!(sliced.jag_blitter_status() & 1, u32::from(split > write.5));
+        let state = position(&sliced);
+        let mut rebound = blitter_system();
+        rebound
+            .jag_decode(&state, &mut rebound.state_scratch())
+            .unwrap();
+        run(&mut rebound, &mut Play, end);
+        run(&mut sliced, &mut trace, end);
+        assert_eq!(trace.obs.0, exact.obs.0);
+        assert_eq!(position(&rebound), position(&dense));
+        assert_eq!(position(&sliced), position(&dense));
+    }
+}
