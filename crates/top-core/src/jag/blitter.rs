@@ -46,7 +46,11 @@ impl Device for Blitter {
     fn effects(&mut self, at: u64, signals: &mut Signals) {
         if self.next_local == Some(at) {
             self.next_local = None;
-            self.complete(0, signals);
+            if self.engine.active() {
+                self.complete(0, signals);
+            } else {
+                signals.gpu |= 1 << 4;
+            }
         }
     }
 
@@ -70,10 +74,20 @@ impl Blitter {
         let offset = beat.addr - 0xf0_2200;
         if write {
             let (data, mask) = beat.word();
-            self.engine.write_word(offset & !1, data, mask);
+            if self.play_busy() {
+                self.engine.write_while_busy(offset & !1, data, mask);
+            } else {
+                self.engine.write_word(offset & !1, data, mask);
+            }
             None
         } else {
-            Some(beat.select_word(self.engine.read_word(offset & !1)))
+            let value = self.engine.read_word(offset & !1);
+            let low_command = offset & !1 == 0x3a;
+            Some(beat.select_word(if low_command && self.play_busy() {
+                value & !1
+            } else {
+                value
+            }))
         }
     }
 
@@ -90,12 +104,31 @@ impl Blitter {
     /// A running command keeps requesting through its internal ticks, so only
     /// higher ranks can enter. A collision stop releases the bus.
     pub fn held_rank(&self) -> Option<u8> {
-        (self.engine.active() && self.engine.action() != Action::Stopped)
+        (self.active() && self.engine.action() != Action::Stopped)
             .then(|| if self.bushi() { 5 } else { 10 })
     }
 
     pub fn status(&self) -> u32 {
-        self.engine.status()
+        self.engine.status() & !u32::from(self.play_busy())
+    }
+
+    fn play_busy(&self) -> bool {
+        self.next_local.is_some() && !self.engine.active()
+    }
+
+    pub fn can_burst(&self) -> bool {
+        self.engine.active() && self.next_local.is_none() && self.posted_at.is_none()
+    }
+
+    pub fn burst(
+        &mut self,
+        at: u64,
+        period: u64,
+        transfer: impl FnMut(Transfer) -> Option<(u64, u64)>,
+    ) {
+        if let Some(clocks) = self.engine.play_burst(transfer) {
+            self.next_local = Some(deadline(at, clocks, period));
+        }
     }
 
     pub fn unsupported(&self) -> Option<Unsupported> {
@@ -140,7 +173,7 @@ impl Blitter {
     }
 
     pub fn active(&self) -> bool {
-        self.engine.active()
+        self.engine.active() || self.play_busy()
     }
 
     pub fn can_skip_clocks(&self) -> bool {
@@ -205,9 +238,8 @@ impl Blitter {
     pub fn from_state(state: &State) -> Option<Self> {
         let engine = Engine::from_image(&state.image)?;
         let valid = match engine.action() {
-            Action::Idle | Action::Stopped => {
-                state.next_local.is_none() && state.posted_at.is_none()
-            }
+            Action::Idle => state.posted_at.is_none(),
+            Action::Stopped => state.next_local.is_none() && state.posted_at.is_none(),
             Action::Transfer(_) => state.next_local.is_none() && state.posted_at.is_some(),
             Action::Tick => state.next_local.is_some() && state.posted_at.is_none(),
         };
@@ -219,9 +251,11 @@ impl Blitter {
         })
     }
 
-    pub fn valid_at(&self, bus: &BusState, cut: u64, period: u64) -> bool {
-        self.next_local
-            .is_none_or(|t| t >= cut && t % period == 0 && t - cut < period)
+    pub fn valid_at(&self, bus: &BusState, cut: u64, period: u64, play: bool) -> bool {
+        (!self.play_busy() || play)
+            && self.next_local.is_none_or(|t| {
+                t >= cut && t % period == 0 && (self.play_busy() || t - cut < period)
+            })
             && self.posted_at.is_none_or(|t| t < cut && t % period == 0)
             && bus.matches_dma(BLITTER, self.posted_at.and_then(|t| self.request(t)))
     }
