@@ -1698,7 +1698,8 @@ impl DebugObserver for SnesObserver<'_> {
                 .filter(|fetch| fetch.profile_epoch == Some(self.profile_epoch))
                 .map(|fetch| (fetch.pc, fetch.at));
             profile.cpus[0].retire(
-                instruction.map(|(pc, start)| (pc, at.edge.saturating_sub(start.edge).saturating_add(1))),
+                instruction
+                    .map(|(pc, start)| (pc, at.edge.saturating_sub(start.edge).saturating_add(1))),
                 self.cpu_stack.frames().iter().map(|frame| frame.target_pc),
             );
         }
@@ -1907,7 +1908,8 @@ impl DebugObserver for SnesObserver<'_> {
                 .filter(|fetch| fetch.profile_epoch == Some(self.profile_epoch))
                 .map(|fetch| (u32::from(fetch.pc), fetch.at));
             profile.cpus[1].retire(
-                instruction.map(|(pc, start)| (pc, at.edge.saturating_sub(start.edge).saturating_add(1))),
+                instruction
+                    .map(|(pc, start)| (pc, at.edge.saturating_sub(start.edge).saturating_add(1))),
                 self.smp_stack.frames().iter().map(|frame| frame.target_pc),
             );
         }

@@ -175,6 +175,11 @@ impl PcfxSession {
         self.symbol_at(PCFX_V810, pc, None)
     }
 
+    pub(super) fn debugger_take_fault(&mut self) -> Option<top_host_api::guest::GuestDiagnostic> {
+        self.admit_debug().ok()?;
+        self.debug.as_deref_mut()?.exec.obs.capture.take_fault()
+    }
+
     pub(super) fn debugger_has_freezes(&self) -> bool {
         self.debug
             .as_deref()

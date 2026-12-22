@@ -10,7 +10,8 @@ use top_core::{
 use top_host_api::pcfx_timing::{PcfxElapsed, PcfxTimingView};
 
 #[derive(Clone, Default)]
-pub(in crate::debug::pcfx) struct Timing {
+pub(super) struct Timing {
+    pub(super) through: Option<Time>,
     grant: Option<(u16, Time)>,
     region: Option<PcfxBusRegion>,
     irq: Option<(u32, Time)>,
@@ -37,17 +38,21 @@ impl Timing {
 
     pub(super) fn trace(&mut self, item: PcfxTraceItem) {
         match item {
-            PcfxTraceItem::Grant { space, grant } if matches!(space, MEMORY | IO) => {
+            PcfxTraceItem::Grant {
+                space: space @ (MEMORY | IO),
+                grant,
+            } => {
                 self.grant = Some((space, grant.grant));
             }
-            PcfxTraceItem::Apply { space, effect } if matches!(space, MEMORY | IO) => {
-                match (self.grant.take(), self.region.take()) {
-                    (Some((granted, start)), Some(region)) if granted == space => {
-                        elapsed(self.waits.entry(region).or_default(), start, effect.at);
-                    }
-                    _ => self.bus_gaps = self.bus_gaps.saturating_add(1),
+            PcfxTraceItem::Apply {
+                space: space @ (MEMORY | IO),
+                effect,
+            } => match (self.grant.take(), self.region.take()) {
+                (Some((granted, start)), Some(region)) if granted == space => {
+                    elapsed(self.waits.entry(region).or_default(), start, effect.at);
                 }
-            }
+                _ => self.bus_gaps = self.bus_gaps.saturating_add(1),
+            },
             PcfxTraceItem::Apply {
                 space: IRQ_LINES,
                 effect,
@@ -97,6 +102,7 @@ impl Timing {
 
     pub(super) fn view(&self) -> PcfxTimingView {
         PcfxTimingView {
+            through: self.through,
             waits: self
                 .waits
                 .iter()

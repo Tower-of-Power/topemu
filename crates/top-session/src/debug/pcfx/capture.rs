@@ -42,12 +42,15 @@ struct Profile {
     frames: Vec<Frame>,
     handler: Option<(u32, u32)>,
     gaps: u64,
+    through: Option<Time>,
 }
 
 impl Profile {
     fn retire(&mut self, start: Option<(u32, Time)>, end: PcfxRetirement) {
-        self.totals
-            .retire(start, end.at, self.frames.iter().map(|frame| frame.entry));
+        self.totals.retire(
+            start.map(|(pc, at)| (pc, end.at.edge.saturating_sub(at.edge))),
+            self.frames.iter().map(|frame| frame.entry),
+        );
         match control_flow(end.first, end.extension) {
             ControlFlow::Call { len } => self.push(Frame {
                 entry: end.next_pc,
@@ -95,12 +98,18 @@ struct Start {
 }
 
 #[derive(Clone, Default)]
+struct Faults {
+    found: Option<GuestDiagnostic>,
+    pending: bool,
+}
+
+#[derive(Clone, Default)]
 struct Live {
     start: Option<Start>,
     registers: Option<(u32, u64, TraceRegisters)>,
     timing: Option<Timing>,
     profiler: Option<Box<Profile>>,
-    faults: Option<GuestFaultsView>,
+    faults: Option<Faults>,
 }
 
 struct Trace {
@@ -133,7 +142,6 @@ pub(crate) struct Capture {
     cdl_epoch: u64,
     cdl_ops: Vec<CdlOp>,
     profile_epoch: u64,
-    through: Option<Time>,
 }
 
 impl Capture {
@@ -174,7 +182,12 @@ impl Capture {
             }
         }
         if from != cut {
-            self.through = Some(cut);
+            if let Some(profile) = self.live.profiler.as_mut() {
+                profile.through = Some(cut);
+            }
+            if let Some(timing) = self.live.timing.as_mut() {
+                timing.through = Some(cut);
+            }
         }
     }
 
@@ -203,7 +216,6 @@ impl Capture {
     pub(crate) fn discontinuity(&mut self) {
         self.live.start = None;
         self.live.registers = None;
-        self.through = None;
         if let Some(trace) = self.trace.as_mut() {
             self.trace_epoch = self.trace_epoch.wrapping_add(1);
             trace.ring.clear(self.trace_epoch);
@@ -393,10 +405,11 @@ impl Capture {
         }
         if effect.sampled == 0
             && let Some(faults) = self.live.faults.as_mut()
-            && faults.found.is_empty()
+            && faults.found.is_none()
         {
             let [lo, hi, ..] = effect.written.to_le_bytes();
-            faults.found.push(GuestDiagnostic {
+            faults.pending = true;
+            faults.found = Some(GuestDiagnostic {
                 kind: GuestDiagnosticKind::PcfxFatalException,
                 cpu: GuestCpu::V810,
                 access: GuestAccess::Exception,
@@ -570,7 +583,7 @@ impl Capture {
         let profile = self.live.profiler.as_ref().ok_or(DebugError::Unavailable)?;
         Ok(ProfilerView {
             epoch: self.profile_epoch,
-            through: self.through,
+            through: profile.through,
             gaps: profile.gaps,
             tick_label: "reference ticks",
             cpus: vec![(PCFX_V810, profile.totals.view())],
@@ -595,14 +608,11 @@ impl Capture {
     pub(crate) fn timing_view(
         &self,
     ) -> Result<top_host_api::pcfx_timing::PcfxTimingView, DebugError> {
-        let mut view = self
-            .live
+        self.live
             .timing
             .as_ref()
-            .ok_or(DebugError::Unavailable)?
-            .view();
-        view.through = self.through;
-        Ok(view)
+            .map(Timing::view)
+            .ok_or(DebugError::Unavailable)
     }
 
     pub(super) fn timing_event(&mut self, item: PcfxTraceItem) {
@@ -623,18 +633,31 @@ impl Capture {
 
     pub(crate) fn set_faults(&mut self, enabled: bool) {
         if self.faults_enabled() != enabled {
-            self.live.faults = enabled.then(GuestFaultsView::default);
+            self.live.faults = enabled.then(Faults::default);
         }
     }
 
     pub(crate) fn clear_faults(&mut self) {
         if let Some(faults) = self.live.faults.as_mut() {
-            faults.found.clear();
+            *faults = Faults::default();
         }
     }
 
     pub(crate) fn fault_view(&self) -> Result<GuestFaultsView, DebugError> {
-        self.live.faults.clone().ok_or(DebugError::Unavailable)
+        let faults = self.live.faults.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(GuestFaultsView {
+            found: faults.found.into_iter().collect(),
+            ram_armed: false,
+        })
+    }
+
+    pub(crate) fn take_fault(&mut self) -> Option<GuestDiagnostic> {
+        let faults = self.live.faults.as_mut()?;
+        if core::mem::take(&mut faults.pending) {
+            faults.found
+        } else {
+            None
+        }
     }
 }
 

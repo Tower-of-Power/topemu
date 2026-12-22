@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_host_api::{
-    AccessFilter, AccessKind, AccessPhase, AccessSpace, LastWriter, MemorySearchEndian,
+    AccessFilter, AccessKind, AccessPhase, AccessSpace, CdlFlags, LastWriter, MemorySearchEndian,
     MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction, RuleOptions,
     RuleSelector, RuleTrigger, StepUnit, StopDetail, StopReason, WriterOrigin,
@@ -489,7 +489,6 @@ fn pcfx_replay_preserves_trace_evictions_cdl_and_timing() {
         passive.cdl_summary().unwrap()
     );
     let data = stepped.cdl_read(PCFX_DRAM, u64::from(RAM), 4).unwrap();
-    use top_host_api::CdlFlags;
     assert!(
         data.iter()
             .all(|flags| *flags == CdlFlags::DATA_READ | CdlFlags::DATA_WRITE)
@@ -527,7 +526,12 @@ fn pcfx_profiler_charges_the_callee_and_returns_to_the_caller() {
         asm.op16(0x10, 9, 2); // MOV 9, r2 (callee entry)
         asm.op16(0x06, 31, 0); // JMP [lp]
     });
-    session.step(StepUnit::RunTo { master: PCFX_V810, pc: BASE }).unwrap();
+    session
+        .step(StepUnit::RunTo {
+            master: PCFX_V810,
+            pc: BASE,
+        })
+        .unwrap();
     let _ = stop(&mut session);
     session.set_profiler(true).unwrap();
     let _ = field(&mut session);
@@ -577,6 +581,8 @@ fn pcfx_guest_detector_requires_fatal_exception_entry() {
         view.found[0].detail,
         GuestDetail::PcfxFatal { code: 0xff90 }
     );
+    assert_eq!(session.take_guest_diagnostics(), view.found);
+    assert!(session.take_guest_diagnostics().is_empty());
     session.clear_pcfx_faults().unwrap();
     assert!(session.pcfx_faults_view().unwrap().found.is_empty());
 }

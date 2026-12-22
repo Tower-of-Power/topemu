@@ -425,7 +425,10 @@ impl PcfxSession {
             debug.cancel_step();
         }
         debug.exec.invalidate_history();
-        if changes.iter().any(|change| matches!(change, MutationChange::Register { .. })) {
+        if changes
+            .iter()
+            .any(|change| matches!(change, MutationChange::Register { .. }))
+        {
             debug.exec.obs.capture.control_discontinuity();
         }
         debug.pending_hits.clear();
