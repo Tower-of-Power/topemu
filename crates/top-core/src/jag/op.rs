@@ -66,7 +66,7 @@ impl ObjectProcessor {
         self.engine.holds_bus().then_some(6)
     }
 
-    pub fn sample_video(&mut self, at: u64, raster: &Raster, unlocked: bool, bus: &mut Arbiter) {
+    pub fn sample_video(&mut self, at: u64, raster: &Raster, bus: &mut Arbiter) {
         let pass = raster.pass();
         if self.engine.pass().is_some() && self.engine.pass() != pass {
             self.engine.stop();
@@ -75,7 +75,7 @@ impl ObjectProcessor {
                 self.seq = self.seq.wrapping_add(1);
             }
         }
-        if let Some(pass) = pass.filter(|pass| unlocked && pass.start == at) {
+        if let Some(pass) = pass.filter(|pass| pass.start == at) {
             self.engine.begin(pass, raster.read(6).unwrap_or_default());
         }
     }
@@ -128,27 +128,16 @@ impl ObjectProcessor {
         })
     }
 
-    pub fn valid_at(
-        &self,
-        bus: &BusState,
-        raster: &Raster,
-        cut: u64,
-        period: u64,
-        unlocked: bool,
-    ) -> bool {
+    pub fn valid_at(&self, bus: &BusState, raster: &Raster, cut: u64, period: u64) -> bool {
         if self.engine.pass().is_some_and(|pass| {
-            !unlocked
-                || raster.pass() != Some(pass)
-                || pass.start >= cut
-                || pass.start % period != 0
+            raster.pass() != Some(pass) || pass.start >= cut || pass.start % period != 0
         }) {
             return false;
         }
         let Some(ready) = self.posted_at else {
             return bus.matches_dma(OP, None);
         };
-        unlocked
-            && ready < cut
+        ready < cut
             && ready % period == 0
             && if self.accepts_beat(ready) {
                 self.request(ready)
