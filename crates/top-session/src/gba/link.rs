@@ -45,6 +45,16 @@ pub struct GbaLinkSeatBoot {
     pub cold: GbaCartInputs,
 }
 
+impl GbaLinkSeatBoot {
+    /// Resolve the file identity before loading this seat's cold inputs.
+    #[must_use]
+    pub fn save_key(&self, seat: SeatId) -> Option<GbaSaveKey> {
+        let mut key = self.pak.as_ref()?.save_key();
+        key.seat = seat;
+        Some(key)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GbaLinkSeatIdentity {
     pub machine: GbaIdentity,
@@ -59,6 +69,7 @@ pub enum GbaLinkSessionError {
     Input(InputError),
     Run(GbaRunError),
     Busy,
+    MovieRequiresColdCut,
     InvalidMovie,
     IncompatibleMovie,
 }

@@ -49,8 +49,8 @@ impl GbaLinkSession {
         Ok(())
     }
 
-    /// Save a keyed File or native Positional image. A private checkpoint
-    /// also preserves the partial picture prefix and latest confirmed panels.
+    /// Save the machine as a keyed File or native Positional image. Use
+    /// [Self::checkpoint] to retain the picture prefix and confirmed panels.
     ///
     /// # Errors
     /// Refuses unsupported contexts and provisional cuts.

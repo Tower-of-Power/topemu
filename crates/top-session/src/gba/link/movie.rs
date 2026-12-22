@@ -32,6 +32,8 @@ pub struct GbaLinkMovieEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GbaLinkMovie {
     pub manifest: GbaLinkMovieManifest,
+    /// Exclusive final cut. Admissions at this cut remain queued in the
+    /// resulting machine; their effects fall outside the movie.
     pub end: GbaCut,
     pub events: Vec<GbaLinkMovieEvent>,
 }
@@ -151,22 +153,23 @@ impl GbaLinkSession {
         }
     }
 
-    fn movie_available(&self) -> bool {
-        self.cut().edge() == 0
-            && !self.saves_detached
-            && self.recording.is_none()
-            && self.replay.is_none()
-            && (0u8..)
-                .zip(&self.seats)
-                .all(|(seat, _)| self.system.gba_link_last_input_seq(SeatId(seat)).is_none())
+    fn check_movie_start(&self) -> Result<(), Error> {
+        if self.recording.is_some() || self.replay.is_some() {
+            return Err(Error::Busy);
+        }
+        let admitted = (0u8..)
+            .zip(&self.seats)
+            .any(|(seat, _)| self.system.gba_link_last_input_seq(SeatId(seat)).is_some());
+        if self.cut().edge() != 0 || self.saves_detached || admitted {
+            return Err(Error::MovieRequiresColdCut);
+        }
+        Ok(())
     }
 
     /// # Errors
     /// Requires the original cold cut before the first admission.
     pub fn start_recording(&mut self) -> Result<(), Error> {
-        if !self.movie_available() {
-            return Err(Error::Busy);
-        }
+        self.check_movie_start()?;
         self.clear_rewind();
         self.recording = Some(GbaLinkMovie {
             manifest: self.movie_manifest(),
@@ -185,9 +188,7 @@ impl GbaLinkSession {
     /// # Errors
     /// Requires a cold matching composition and a valid admission stream.
     pub fn start_playback(&mut self, movie: GbaLinkMovie) -> Result<(), Error> {
-        if !self.movie_available() {
-            return Err(Error::Busy);
-        }
+        self.check_movie_start()?;
         movie.validate()?;
         if movie.manifest != self.movie_manifest() {
             return Err(Error::IncompatibleMovie);
