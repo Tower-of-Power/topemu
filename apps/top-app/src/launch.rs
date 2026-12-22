@@ -2353,7 +2353,7 @@ impl Staged {
     }
 
     /// The save stores an Atari 7800 locks while it runs.
-    pub(crate) fn a7800_stores(&self) -> Vec<PathBuf> {
+    pub(crate) fn a7800_stores(&self) -> Vec<std::path::PathBuf> {
         match &self.launch {
             Launch::A7800(start) => start.stores().map(Path::to_path_buf).collect(),
             _ => Vec::new(),
