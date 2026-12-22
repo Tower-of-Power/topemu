@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Scoreboard collision windows"
 question: "Which physical register and raw index aliases stall, and when do indexed store data and write-only destinations race?"
 impact: high

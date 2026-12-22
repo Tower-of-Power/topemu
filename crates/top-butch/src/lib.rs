@@ -211,7 +211,11 @@
 //!    each 16-bit sample most-significant bit first. For little-endian
 //!    raw samples, swap the byte pair as it reaches the big-endian guest.
 //!    A raw pair `22 11 44 33` gives guest words `$1122, $3344` in that
-//!    order. Keep sector byte-order normalization at the image boundary so
+//!    order. Each 32-bit FIFO entry holds a right word and the left word
+//!    after it, so the first entry after a seek starts at byte 2 of the
+//!    sector. Discs are mastered for this: their markers sit at byte offsets
+//!    that leave remainder 2 when divided by 4 (observed on two retail
+//!    discs, consensus with \[4]). Keep sector byte-order normalization at the image boundary so
 //!    that the media model supplies equivalent BIN bytes. Convert those
 //!    bytes to Jaguar word order once at the Butch consumer boundary, as
 //!    specified by S-JAG-MEDIA and ADR-0035. Atari defines a partition

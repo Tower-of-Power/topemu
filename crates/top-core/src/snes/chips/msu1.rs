@@ -125,8 +125,22 @@ impl Msu1Scalars {
     #[must_use]
     pub fn power_on(manifest: &Msu1Manifest) -> Self {
         Self {
+            seek_latch: 0,
+            data_cursor: 0,
+            track_latch: 0,
+            current_track: 0,
+            track_frame: 0,
+            resume: None,
+            volume: 0,
+            playing: false,
+            repeat: false,
             track_error: !manifest.has_track(0),
-            ..Self::default()
+            data_busy_until: None,
+            audio_busy_until: None,
+            sample_edge: 1,
+            resampler_elapsed: 0,
+            resampler_area: [0; 2],
+            held: [0; 2],
         }
     }
 

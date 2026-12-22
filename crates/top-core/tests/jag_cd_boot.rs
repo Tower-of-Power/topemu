@@ -73,7 +73,8 @@ fn fixture_disc() -> CdMedia {
     let layout = CdLayout::new(Box::new(sessions), extents.into_boxed_slice()).unwrap();
 
     // See Butch note 7 and the Jaguar media probe for the public disc
-    // framing. Leading padding leaves room for the guest to arm its FIFO.
+    // framing. Leading padding leaves room for the guest to arm its FIFO, and
+    // the marker starts on a right word like on retail discs.
     let mut guest = b"ATRI".repeat(16);
     guest.extend_from_slice(b"ATARI APPROVED DATA HEADER ATRI ");
     guest.extend_from_slice(&ENTRY.to_be_bytes());
@@ -86,7 +87,7 @@ fn fixture_disc() -> CdMedia {
         };
         161
     ];
-    for (out, words) in sectors[157].raw[512..]
+    for (out, words) in sectors[157].raw[514..]
         .chunks_exact_mut(2)
         .zip(guest.chunks_exact(2))
     {

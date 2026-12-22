@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry: audio output"
 question: "Are the PWM DAC outputs connected on a retail board, and does `JOYSTICK` bit 8 clear mute the console?"
 impact: low

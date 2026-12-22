@@ -144,9 +144,10 @@
 //!    Leftmost words are at low addresses. CRY16 stores C in 15:12, R in
 //!    11:8 and intensity in 7:0. RGB16 stores R in 15:11, B in 10:6 and G
 //!    in 5:0. RGB24 holds 360 pixels per segment, each in address order
-//!    G, R, spare, B. The scanout ignores the spare byte. VARMOD in 16-bit
-//!    colour modes uses bit 0 as the tag: 0 selects CRY and 1 selects
-//!    RGB with G in 5:1. HDB1/2 may start two distinct segments in one line.
+//!    G, R, spare, B. The scanout ignores the spare byte. VARMOD acts
+//!    only with MODE 0 (CRY16), where bit 0 is the tag: 0 selects CRY and
+//!    1 selects RGB with G in 5:1. A released game sets it with RGB16 and
+//!    shows plain RGB16 (consensus with \[3]). HDB1/2 may start two distinct segments in one line.
 //!    Equal compares produce one swap. BGEN fills the consumed buffer with
 //!    BG after scanout in 16-bit colour modes. Virtual Jaguar clears its
 //!    working buffer before the OP pass and uses that same buffer for

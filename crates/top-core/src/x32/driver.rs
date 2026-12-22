@@ -1277,7 +1277,7 @@ pub(crate) struct Serial<
     pub irq_edges: &'a mut [Option<u64>; 3],
     pub sound_cart_end: &'a mut Option<u64>,
     pub overlay: &'a [u8],
-    pub boot_policy: super::map::BootPolicy,
+    pub strict: bool,
     pub main_service: super::cooperative::MainService,
     pub corrected_wdt: bool,
 }
@@ -1293,7 +1293,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             irq_edges: &mut self.irq_edges,
             sound_cart_end: &mut self.sound_cart_end,
             overlay: &self.overlay,
-            boot_policy: self.config.boot_policy,
+            strict: self.config.strict,
             main_service: self.config.main_service,
             corrected_wdt: self.config.corrected_wdt,
         }
@@ -1571,18 +1571,6 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             addr: physical,
             ..req
         };
-        if let Some(id) = self.boot_policy.access(self.map.aden, &req) {
-            let bit = crate::VideoHacks::STRICT.with(id, true).bits();
-            if self.map.boot_fired & bit == 0 {
-                self.map.boot_fired |= bit;
-                if X::OBSERVED {
-                    exec.event(
-                        req.master,
-                        &top_bus::Event::HardwareHypothesis { id, at: from },
-                    );
-                }
-            }
-        }
         let (target, data, word) = if super::map::ren_read(&translated) {
             let word = u16::from_be_bytes(
                 [0xa1_5100, 0xa1_5101].map(|a| self.map.read(self.overlay, &before, a)),
@@ -2533,7 +2521,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             || X::STEPPED
             || exec.exact()
             || (SPLIT && self.x.cart_read.is_some())
-            || self.boot_policy.strict
+            || self.strict
             || !self.x.pair.owner_entry_covered(from)
         {
             return None;
@@ -2825,18 +2813,6 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             #[cfg(test)]
             exec.path_hit(SchedulerPath::X32AdapterWindow);
             let effect = self.comm_cycle.pending_effect().unwrap_or(NEVER);
-            if effect == from
-                && self.boot_policy.strict
-                && let Some(id) = self
-                    .boot_policy
-                    .access(self.map.aden, self.comm_cycle.req())
-            {
-                exec.stop_device(
-                    from,
-                    crate::RenderError::DisabledHacks(crate::VideoHacks::STRICT.with(id, true)),
-                );
-                return from;
-            }
             let irq = next_irq(self.irq_edges);
             let irq = if PEER {
                 irq.min(self.x.pair.turns.vres_due.unwrap_or(NEVER))
@@ -3176,9 +3152,9 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                     u64::from(receipt.is_some()),
                 ));
             }
-            let mut window =
-                self.x
-                    .serial_window(self.map, self.overlay, self.boot_policy, self.main_service);
+            let mut window = self
+                .x
+                .serial_window(self.map, self.overlay, self.main_service);
             window.watchdog = watchdog;
             window.command_sample = (from, irq_before.command());
             window.ready = ready;
@@ -3488,10 +3464,9 @@ impl XIsland {
         &self,
         map: &'a mut super::map::Map,
         overlay: &'a [u8],
-        policy: super::map::BootPolicy,
         service: super::cooperative::MainService,
     ) -> crate::md::AdapterWindow<'a> {
-        crate::md::AdapterWindow::new(map, overlay, self.pair.comm, policy, service, None)
+        crate::md::AdapterWindow::new(map, overlay, self.pair.comm, service, None)
     }
 }
 

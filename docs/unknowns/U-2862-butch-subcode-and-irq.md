@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Subcode and Butch interrupts"
 question: "How are full subcode channels packed, which bits arm/ack frame-time and time-match, and when do CIRC errors and cleared interrupt sources reassert? Capture both SUBDATA registers, SBCNTRL, SB_TIME and Jerry external IRQ around known audio and CD+G subcode, time matches and a recoverable read error."
 impact: medium

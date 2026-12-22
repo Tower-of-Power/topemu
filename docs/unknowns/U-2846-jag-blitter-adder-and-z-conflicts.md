@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Carry gates, arithmetic conflicts and pixel depth inhibit"
 question: "Which carry combinations and mixed colour/Z operations produce silicon results that differ from the reference?"
 impact: medium

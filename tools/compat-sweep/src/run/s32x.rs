@@ -5,7 +5,7 @@ use std::{fs, num::NonZeroU64, path::Path};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use top_core::{Board, HackId, MdOptions, S32xFirmware, cartridge::Format};
+use top_core::{Board, MdOptions, S32xFirmware, cartridge::Format};
 use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut};
 use top_session::MdSettings;
 
@@ -60,7 +60,6 @@ struct Pass {
     pcm_peak: u16,
     first_picture_field: Option<u64>,
     last_picture_field: Option<u64>,
-    fired_hypotheses: Vec<String>,
     capture: Option<String>,
     capture_field: Option<u64>,
     host_seconds: f64,
@@ -387,18 +386,6 @@ fn checkpoint(path: &Path, report: &Value) -> Result<(), String> {
     fs::rename(next, path).map_err(|e| e.to_string())
 }
 
-fn fired(session: &Session, pass: &mut Pass) {
-    pass.fired_hypotheses.clear();
-    for (id, name) in [
-        (HackId::X32PreEnableComm, "HACK-0018"),
-        (HackId::X32ResetEnable, "HACK-0019"),
-    ] {
-        if session.fired_boot_hacks() & top_core::VideoHacks::STRICT.with(id, true).bits() != 0 {
-            pass.fired_hypotheses.push(name.into());
-        }
-    }
-}
-
 #[allow(clippy::too_many_lines)] // One field transaction owns capture, branches, and progress checkpoints.
 fn run(
     image: &[u8],
@@ -507,7 +494,6 @@ fn run(
         if let (Some((_, hash, strict_pass)), Some((capture, progress))) = (output, paths.as_ref())
         {
             if pass.fields % 60 == 0 {
-                fired(&session, &mut pass);
                 if let Some(last) = &last {
                     last.write(capture)?;
                     pass.capture = capture
@@ -518,9 +504,6 @@ fn run(
                 eprintln!("{hash} normal field {}", pass.fields);
             }
         }
-    }
-    if pass.status != "branch_state_error" {
-        fired(&session, &mut pass);
     }
     if let Some((capture, _)) = &paths {
         if let Some(last) = last {

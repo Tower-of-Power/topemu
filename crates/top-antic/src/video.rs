@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{Antic, AnticState};
+use crate::{Antic, AnticState, SLOTS_PER_LINE};
 use top_state::pod_struct;
 
 // Four colour clocks of reload latency fit in four machine slots, plus
@@ -65,6 +65,141 @@ pub(super) const fn hires(mode: u8) -> bool {
     matches!(mode, 2 | 3 | 15)
 }
 
+/// The mode's shifter width, repeat count and output for each pixel value.
+#[derive(Clone, Copy)]
+struct ShiftMode {
+    bits: u8,
+    delay: u8,
+    codes: [u8; 4],
+    palette_masks: [u8; 4],
+}
+
+impl ShiftMode {
+    const BLANK: Self = Self::new(0, 0, [0; 4], [0; 4]);
+    const LOW: Self = Self::new(2, 0, [0, 4, 5, 6], [0; 4]);
+    const HIGH: Self = Self::new(2, 0, [4, 5, 6, 7], [0; 4]);
+    const TEXT: Self = Self::new(2, 0, [0, 4, 5, 6], [0, 0, 0, u8::MAX]);
+    const MONO: Self = Self::new(1, 0, [0, 4, 0, 0], [0, u8::MAX, 0, 0]);
+
+    const fn new(bits: u8, delay: u8, codes: [u8; 4], palette_masks: [u8; 4]) -> Self {
+        Self {
+            bits,
+            delay,
+            codes,
+            palette_masks,
+        }
+    }
+}
+
+static SHIFT_MODES: [ShiftMode; 16] = [
+    ShiftMode::BLANK,
+    ShiftMode::BLANK,
+    ShiftMode::HIGH,
+    ShiftMode::HIGH,
+    ShiftMode::TEXT,
+    ShiftMode::TEXT,
+    ShiftMode::MONO,
+    ShiftMode::MONO,
+    ShiftMode {
+        delay: 3,
+        ..ShiftMode::LOW
+    },
+    ShiftMode {
+        delay: 1,
+        ..ShiftMode::MONO
+    },
+    ShiftMode {
+        delay: 1,
+        ..ShiftMode::LOW
+    },
+    ShiftMode::MONO,
+    ShiftMode::MONO,
+    ShiftMode::LOW,
+    ShiftMode::LOW,
+    ShiftMode::HIGH,
+];
+
+const PIXEL: u8 = 8;
+const VISIBLE: usize = 0;
+const BLANK: usize = 1;
+const EXTENDED: usize = 2;
+const EXTENDED_SYNC: usize = 3;
+const SYNC: usize = 4;
+const LINE_SLOTS: usize = SLOTS_PER_LINE as usize;
+
+type Aperture = [u8; LINE_SLOTS];
+
+// Aperture edges are all even, so both clocks in a slot use the same entry.
+static APERTURES: [[[Aperture; 4]; 2]; 5] = {
+    let mut tables = [[[[0; LINE_SLOTS]; 4]; 2]; 5];
+    let mut kind = 0;
+    while kind < tables.len() {
+        let mut high = 0;
+        while high < 2 {
+            let blank = if high == 0 { 2 } else { 3 };
+            let mut width = 0;
+            while width < 4 {
+                let (left, right) = [(0, 0), (32, 96), (24, 104), (22, 111)][width];
+                let mut cycle = 0;
+                while cycle < LINE_SLOTS {
+                    let within_aperture = cycle >= left && cycle < right;
+                    tables[kind][high][width][cycle] = match kind {
+                        SYNC => 1,
+                        EXTENDED_SYNC if !within_aperture => 1,
+                        EXTENDED | EXTENDED_SYNC if within_aperture => 4,
+                        VISIBLE if cycle >= 17 && cycle < 111 => {
+                            if within_aperture {
+                                PIXEL
+                            } else {
+                                0
+                            }
+                        }
+                        _ => blank,
+                    };
+                    cycle += 1;
+                }
+                width += 1;
+            }
+            high += 1;
+        }
+        kind += 1;
+    }
+    tables
+};
+
+pub(super) struct Scanline {
+    shifter: &'static ShiftMode,
+    aperture: &'static Aperture,
+    // Code to use for a scrolled zero pixel, or None without fine scroll.
+    scroll_zero: Option<u8>,
+}
+
+impl Scanline {
+    pub(super) fn new(s: &AnticState, sync: bool) -> Self {
+        let mode = s.mode();
+        let high = hires(mode);
+        let width = usize::from(s.dmactl & 3);
+        let visible = s.beam().visible();
+        let extended = !visible && s.pixels.hires_blank && width != 0;
+        let kind = match (visible, extended, sync) {
+            (_, true, true) => EXTENDED_SYNC,
+            (_, _, true) => SYNC,
+            (_, true, false) => EXTENDED,
+            (true, _, false) => VISIBLE,
+            _ => BLANK,
+        };
+        Self {
+            shifter: &SHIFT_MODES[usize::from(mode)],
+            aperture: &APERTURES[kind][usize::from(high || s.pixels.hires_blank)][width],
+            scroll_zero: (s.ir & 0x10 != 0 && s.hscroll & 1 != 0).then_some(if high {
+                4
+            } else {
+                0
+            }),
+        }
+    }
+}
+
 impl Pixels {
     pub(super) const CLEAR: Self = Self {
         pending: [Reload::EMPTY; 5],
@@ -116,7 +251,11 @@ impl Pixels {
     }
 
     fn reload(&mut self, cycle: u8, buffer: &[u8; 48]) {
-        let reload = core::mem::replace(&mut self.pending[usize::from(cycle % 5)], Reload::EMPTY);
+        let entry = &mut self.pending[usize::from(cycle % 5)];
+        if *entry == Reload::EMPTY {
+            return;
+        }
+        let reload = core::mem::replace(entry, Reload::EMPTY);
         self.shift |= match reload.kind {
             ReloadKind::Empty => return,
             ReloadKind::Glyph => reload.bits,
@@ -131,37 +270,26 @@ impl Pixels {
         self.repeat = 0;
     }
 
-    fn shift(&mut self, mode: u8) -> u8 {
-        if mode < 2 {
+    #[inline]
+    fn shift(&mut self, mode: &ShiftMode) -> u8 {
+        let bits = mode.bits;
+        if bits == 0 {
             return 0;
         }
-        let (bits, duration) = match mode {
-            8 if self.fast_mode8 => (2, 2),
-            8 => (2, 4),
-            9 => (1, 2),
-            10 => (2, 2),
-            6 | 7 | 11 | 12 => (1, 1),
-            _ => (2, 1),
-        };
         if self.repeat != 0 {
             self.repeat -= 1;
             return self.held;
         }
-        let (value, carry) = if self.remaining == 0 {
-            (0, 0)
+        let value = if self.remaining == 0 {
+            0
         } else {
-            (self.shift >> (8 - bits), duration - 1)
+            // Only mode 8 sets bit 1 of the delay. A fast reload halves it.
+            self.repeat = mode.delay & !(u8::from(self.fast_mode8) << 1);
+            usize::from(self.shift >> (8 - bits))
         };
         self.shift <<= bits;
         self.remaining = self.remaining.saturating_sub(bits);
-        self.repeat = carry;
-        self.held = match (mode, value) {
-            (2 | 3 | 15, _) => 4 + value,
-            (_, 0) => 0,
-            (6 | 7 | 9 | 11 | 12, _) => 4 + self.palette,
-            (4 | 5, 3) => 6 + self.palette,
-            (_, _) => 3 + value,
-        };
+        self.held = mode.codes[value] + (self.palette & mode.palette_masks[value]);
         self.held
     }
 }
@@ -193,49 +321,31 @@ impl AnticState {
 }
 
 impl Antic {
+    pub(super) fn update_video(&mut self) {
+        self.video = Scanline::new(&self.s, self.timing.sync_lines.contains(&self.s.line));
+    }
+
+    #[inline]
     pub(super) fn an(&mut self, odd: bool) -> u8 {
         let s = &mut self.s;
-        let x = 2 * s.cycle + u8::from(odd);
-        let mode = s.mode();
         if !odd {
             s.pixels.reload(s.cycle, &s.buffer);
         }
-        let raw = s.pixels.shift(mode);
+        // The shifter and previous-code latch advance even when video is blank.
+        let raw = s.pixels.shift(self.video.shifter);
         let previous = core::mem::replace(&mut s.pixels.prior, raw);
-        let width = s.dmactl & 3;
-        let visible = (8..248).contains(&s.line);
-        let extended = !visible && s.pixels.hires_blank && width != 0;
-        let blank = if hires(mode) || s.pixels.hires_blank {
-            3
-        } else {
-            2
-        };
-        let within_aperture = match width {
-            1 => (64..192).contains(&x),
-            2 => (48..208).contains(&x),
-            3 => (44..222).contains(&x),
-            _ => false,
-        };
-        if self.timing.sync_lines.contains(&s.line) && !(extended && within_aperture) {
-            return 1;
+        let output = self.video.aperture[usize::from(s.cycle)];
+        if output != PIXEL {
+            return output;
         }
-        if !(visible || extended && within_aperture) || !(34..222).contains(&x) {
-            return blank;
-        }
-        if extended {
-            return 4;
-        }
-        if !within_aperture {
-            return 0;
-        }
-        if s.ir & 0x10 != 0 && s.hscroll & 1 != 0 {
-            if hires(mode) && previous == 0 {
-                4
-            } else {
-                previous
-            }
-        } else {
-            raw
+        match self.video.scroll_zero {
+            Some(zero) if previous == 0 => zero,
+            Some(_) => previous,
+            None => raw,
         }
     }
 }
+
+#[cfg(test)]
+#[path = "video_reference.rs"]
+mod reference;

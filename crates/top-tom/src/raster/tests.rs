@@ -41,6 +41,47 @@ fn setup(mode: u16) -> Raster {
 }
 
 #[test]
+fn quiet_clocks_match_each_raster_and_pit_edge_after_restore() {
+    let mut plain = setup(0);
+    plain.write(VMODE, 0x0e01, u16::MAX);
+    plain.write(HP, 31, u16::MAX);
+    plain.write(0x38, 4, u16::MAX);
+    plain.write(0x3a, 0x408, u16::MAX);
+    plain.write(0x3c, 28, u16::MAX);
+    plain.write(0x30, 0x414, u16::MAX);
+    plain.write(0x32, 17, u16::MAX);
+    plain.write(PIT0, 3, u16::MAX);
+    plain.write(PIT1, 4, u16::MAX);
+    let mut batch = plain;
+    let mut at = 0;
+    let mut skipped = 0;
+    for cut in [7, 18, 30, 38, 63, 64, 79, 132, 163] {
+        while at < cut {
+            let clocks = batch.advance_quiet_clocks(cut - at);
+            if clocks == 0 {
+                assert_eq!(batch.tick(at, 1, &mut ()), plain.tick(at, 1, &mut ()));
+                assert_eq!(batch.tick_pit(), plain.tick_pit());
+                at += 1;
+            } else {
+                for edge in at..at + clocks {
+                    assert!(!plain.tick(edge, 1, &mut ()));
+                    assert!(!plain.tick_pit());
+                }
+                skipped += clocks;
+                at += clocks;
+            }
+            assert_eq!(batch, plain);
+        }
+        let mut bytes = Bytes(Vec::with_capacity(Raster::FILE_LEN));
+        batch.put_file(&mut bytes);
+        batch = Raster::new(true);
+        batch.get_file(&mut bytes.0.as_slice()).unwrap();
+        assert_eq!(batch, plain);
+    }
+    assert!(skipped > 0);
+}
+
+#[test]
 fn native_modes_have_pixel_exact_full_raster_and_resume_mid_dot() {
     for (mode, active) in [
         (0, [0x1100_abcd, 0x1100_0001, 0x1100_3e00, 0x1100_001f]),
@@ -48,6 +89,8 @@ fn native_modes_have_pixel_exact_full_raster_and_resume_mid_dot() {
         (4, [0x9000_0000; 4]),
         (6, [0x1101_abcd, 0x1101_0001, 0x1101_3e00, 0x1101_001f]),
         (0x100, [0x1102_abcd, 0x1102_0001, 0x1102_3e00, 0x1102_001f]),
+        // VARMOD has no effect on RGB16.
+        (0x106, [0x1101_abcd, 0x1101_0001, 0x1101_3e00, 0x1101_001f]),
     ] {
         for period in [3, 1 << 32] {
             let capture = |split| {

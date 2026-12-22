@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Tom colour"
 question: "What are the exact CRY coefficients, multiplier rounding and mixed-mode output bits?"
 impact: medium

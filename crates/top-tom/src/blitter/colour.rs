@@ -65,11 +65,14 @@ pub(super) fn select(regs: &Registers, source: u64, destination: u64) -> u64 {
         source
     };
     if cmd & ADDDSEL != 0 {
-        return match cmd {
-            _ if cmd & GOURD != 0 => intensity(regs).0,
-            _ if cmd & SRCSHADE != 0 => add(cmd, u64::from(delta) * 0x0001_0001_0001_0001, source),
-            _ if cmd & GOURZ != 0 => lanes(source, |lane, _| lane.wrapping_add(lane)),
-            _ => add(cmd, source, destination),
+        return if cmd & GOURD != 0 {
+            intensity(regs).0
+        } else if cmd & SRCSHADE != 0 {
+            add(cmd, u64::from(delta) * 0x0001_0001_0001_0001, source)
+        } else if cmd & GOURZ != 0 {
+            lanes(source, |lane, _| lane.wrapping_add(lane))
+        } else {
+            add(cmd, source, destination)
         };
     }
     if cmd & PATDSEL != 0 {

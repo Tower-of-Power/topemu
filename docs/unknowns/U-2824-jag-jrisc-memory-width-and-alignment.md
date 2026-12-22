@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Local width and external alignment"
 question: "What data and byte lanes are used for each misaligned access and each subword or phrase opcode targeting local SRAM?"
 impact: high

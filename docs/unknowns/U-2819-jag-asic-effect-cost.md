@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Bus timing"
 question: "How long do internal Tom and Jerry register beats take after select?"
 impact: medium
