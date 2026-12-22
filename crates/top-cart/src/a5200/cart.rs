@@ -6,7 +6,8 @@ use top_state::{StateError, pod_struct};
 
 use super::Scheme;
 
-/// Mapper state of any 5200 scheme. Unused registers are zero.
+/// Mapper state of any 5200 scheme. Unused registers are zero. Bounty Bob
+/// keeps the `$4000` and `$5000` window banks, `SuperCart` its bank in the first.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CartState {
     /// CART type ID of the mounted scheme.
@@ -45,20 +46,26 @@ pub trait Introspect {
     fn hotspots(&self) -> &'static [Hotspot];
 }
 
+const fn hotspot(first: u16, last: u16) -> Hotspot {
+    Hotspot {
+        first,
+        last,
+        on_read: true,
+        on_write: true,
+    }
+}
+
+static BOUNTY_BOB_HOTSPOTS: [Hotspot; 2] = [hotspot(0x4ff6, 0x4ff9), hotspot(0x5ff6, 0x5ff9)];
+static SUPER_CART_HOTSPOTS: [Hotspot; 1] = [hotspot(0xbfc0, 0xbfff)];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CartridgeError {
-    UnsupportedScheme(Scheme),
     Length { scheme: Scheme, len: usize },
 }
 
 impl core::fmt::Display for CartridgeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::UnsupportedScheme(scheme) => write!(
-                f,
-                "Atari 5200 cartridge type {} is not supported yet",
-                scheme.cart_type()
-            ),
             Self::Length { scheme, len } => write!(
                 f,
                 "Atari 5200 cartridge type {} cannot hold {len} bytes",
@@ -75,24 +82,27 @@ impl core::error::Error for CartridgeError {}
 pub struct Cartridge {
     scheme: Scheme,
     rom: Arc<[u8]>,
+    /// Live bank registers, laid out as in [`CartState`].
+    banks: [u8; 2],
 }
 
 impl Cartridge {
     /// Mount a payload without any transport header.
     ///
     /// # Errors
-    /// Refuses a scheme this build does not run and a payload of the wrong size.
+    /// Refuses a payload of the wrong size.
     pub fn new(scheme: Scheme, rom: Arc<[u8]>) -> Result<Self, CartridgeError> {
-        if scheme.linear_offset(0x8000).is_none() {
-            return Err(CartridgeError::UnsupportedScheme(scheme));
-        }
         if rom.len() != scheme.payload_len() {
             return Err(CartridgeError::Length {
                 scheme,
                 len: rom.len(),
             });
         }
-        Ok(Self { scheme, rom })
+        Ok(Self {
+            scheme,
+            rom,
+            banks: [0; 2],
+        })
     }
 
     /// The payload, in its original order.
@@ -101,12 +111,23 @@ impl Cartridge {
         &self.rom
     }
 
-    /// Reset bank state for a cold start. Fixed schemes have none.
-    pub fn power_on(&mut self) {}
+    /// Reset bank state for a cold start: every register selects bank 0.
+    pub fn power_on(&mut self) {
+        self.banks = [0; 2];
+    }
 
     /// A real bus read, including any bank switch it causes.
     pub fn read(&mut self, address: u16) -> Option<u8> {
-        self.peek(address)
+        if self.super_cart_banks().is_some() {
+            // The byte comes from the newly selected bank.
+            self.access(address);
+            self.peek(address)
+        } else {
+            // Bounty Bob still drives the old bank during the selecting read.
+            let byte = self.peek(address);
+            self.access(address);
+            byte
+        }
     }
 
     /// The byte a read would return, leaving the mapper alone.
@@ -115,26 +136,99 @@ impl Cartridge {
         self.window(address).map(|window| self.rom[window.offset])
     }
 
-    /// A real bus write. Fixed schemes ignore it.
-    pub fn write(&mut self, _address: u16, _data: u8) {}
+    /// A real bus write. Only the address matters. Fixed schemes ignore it.
+    pub fn write(&mut self, address: u16, _data: u8) {
+        self.access(address);
+    }
 
     #[must_use]
     pub fn state(&self) -> CartState {
         CartState {
             // Every CART type ID fits a byte.
             scheme: self.scheme as u8,
-            banks: [0; 2],
+            banks: self.banks,
         }
     }
 
     /// # Errors
     /// Rejects state from another scheme or with impossible banks, changing nothing.
     pub fn restore(&mut self, state: CartState) -> Result<(), StateError> {
-        if state == self.state() {
-            Ok(())
-        } else {
-            Err(StateError::InvalidScalar)
+        let limits = match self.scheme {
+            Scheme::BountyBob | Scheme::BountyBobFixedFirst => [4, 4],
+            _ => [self.super_cart_banks().unwrap_or(1), 1],
+        };
+        if state.scheme != self.state().scheme
+            || state.banks[0] >= limits[0]
+            || state.banks[1] >= limits[1]
+        {
+            return Err(StateError::InvalidScalar);
         }
+        self.banks = state.banks;
+        Ok(())
+    }
+
+    /// Bank count of a `SuperCart`, `None` for every other scheme.
+    const fn super_cart_banks(&self) -> Option<u8> {
+        match self.scheme {
+            Scheme::SuperCart64 => Some(2),
+            Scheme::SuperCart128 => Some(4),
+            Scheme::SuperCart256 => Some(8),
+            Scheme::SuperCart512 => Some(16),
+            _ => None,
+        }
+    }
+
+    /// The bank switch caused by a real access to `address`.
+    fn access(&mut self, address: u16) {
+        if let Some(count) = self.super_cart_banks() {
+            // Address bits 3:2 carry the two bank bits being replaced.
+            let [bank, _] = self.banks;
+            let bits = address.to_le_bytes()[0] & 0x0c;
+            let selected = match address {
+                0xbfc0..=0xbfcf => (bank & 0x03) | bits,
+                0xbfd0..=0xbfdf => (bank & 0x0c) | (bits >> 2),
+                0xbfe0..=0xbfff => count - 1,
+                _ => return,
+            };
+            // Bank counts are powers of two.
+            self.banks[0] = selected & (count - 1);
+        } else if matches!(self.scheme, Scheme::BountyBob | Scheme::BountyBobFixedFirst) {
+            let window = match address {
+                0x4ff6..=0x4ff9 => 0,
+                0x5ff6..=0x5ff9 => 1,
+                _ => return,
+            };
+            // The low nibble of each group runs 6 to 9.
+            self.banks[window] = (address.to_le_bytes()[0] & 0x0f) - 6;
+        }
+    }
+
+    /// The two 4 KiB windows and the fixed 8 KiB of types 7 and 159.
+    fn bounty_bob_window(&self, address: u16) -> Option<Window> {
+        // Payload offsets of the fixed extent and of the two bank groups.
+        let (fixed, groups) = if self.scheme == Scheme::BountyBobFixedFirst {
+            (0x0000, [0x2000, 0x6000])
+        } else {
+            (0x8000, [0x0000, 0x4000])
+        };
+        let window = match address {
+            0x4000..=0x4fff => 0,
+            0x5000..=0x5fff => 1,
+            0x8000..=0xbfff => {
+                return Some(Window {
+                    bank: 0,
+                    banks: 1,
+                    offset: fixed + usize::from(address & 0x1fff),
+                });
+            }
+            _ => return None,
+        };
+        let bank = self.banks[window];
+        Some(Window {
+            bank,
+            banks: 4,
+            offset: groups[window] + usize::from(bank) * 0x1000 + usize::from(address & 0x0fff),
+        })
     }
 }
 
@@ -144,6 +238,17 @@ impl Introspect for Cartridge {
     }
 
     fn window(&self, address: u16) -> Option<Window> {
+        if matches!(self.scheme, Scheme::BountyBob | Scheme::BountyBobFixedFirst) {
+            return self.bounty_bob_window(address);
+        }
+        if let Some(banks) = self.super_cart_banks() {
+            let bank = self.banks[0];
+            return (0x4000..0xc000).contains(&address).then(|| Window {
+                bank,
+                banks,
+                offset: usize::from(bank) * 0x8000 + usize::from(address - 0x4000),
+            });
+        }
         self.scheme.linear_offset(address).map(|offset| Window {
             bank: 0,
             banks: 1,
@@ -152,7 +257,11 @@ impl Introspect for Cartridge {
     }
 
     fn hotspots(&self) -> &'static [Hotspot] {
-        &[]
+        match self.scheme {
+            Scheme::BountyBob | Scheme::BountyBobFixedFirst => &BOUNTY_BOB_HOTSPOTS,
+            _ if self.super_cart_banks().is_some() => &SUPER_CART_HOTSPOTS,
+            _ => &[],
+        }
     }
 }
 
@@ -190,17 +299,6 @@ mod tests {
 
     #[test]
     fn mounting_and_restore_refusals_are_typed() {
-        for scheme in [
-            Scheme::BountyBob,
-            Scheme::BountyBobFixedFirst,
-            Scheme::SuperCart64,
-            Scheme::SuperCart512,
-        ] {
-            assert_eq!(
-                Cartridge::new(scheme, rom(scheme.payload_len())).unwrap_err(),
-                CartridgeError::UnsupportedScheme(scheme)
-            );
-        }
         assert!(matches!(
             Cartridge::new(Scheme::Linear8, rom(0x1000)),
             Err(CartridgeError::Length { len: 0x1000, .. })
@@ -209,5 +307,104 @@ mod tests {
         let state = cart.state();
         assert_eq!(cart.restore(state), Ok(()));
         assert!(cart.restore(CartState::default()).is_err());
+    }
+
+    /// Each 4 KiB chunk holds its own index.
+    fn chunked(scheme: Scheme) -> Cartridge {
+        let rom = (0..scheme.payload_len())
+            .map(|i| u8::try_from(i >> 12).unwrap())
+            .collect::<Vec<_>>();
+        Cartridge::new(scheme, rom.into()).unwrap()
+    }
+
+    #[test]
+    fn bounty_bob_reads_the_old_bank_then_switches() {
+        // First chunk of each bank group and of the fixed 8 KiB.
+        for (scheme, first, second, fixed) in [
+            (Scheme::BountyBob, 0, 4, 8),
+            (Scheme::BountyBobFixedFirst, 2, 6, 0),
+        ] {
+            let mut cart = chunked(scheme);
+            for (base, group) in [(0x4000, first), (0x5000, second)] {
+                let mut old = 0;
+                for bank in [3, 1, 2, 0] {
+                    let hotspot = base + 0x0ff6 + u16::from(bank);
+                    let before = cart.state();
+                    assert_eq!(cart.peek(hotspot), Some(group + old));
+                    assert_eq!(cart.state(), before);
+                    assert_eq!(cart.read(hotspot), Some(group + old));
+                    assert_eq!(cart.read(base), Some(group + bank));
+                    old = bank;
+                }
+                cart.write(base + 0x0ff9, 0);
+                assert_eq!(cart.peek(base), Some(group + 3));
+                for near in [0x0ff5, 0x0ffa] {
+                    cart.write(base + near, 0xff);
+                    cart.read(base + near);
+                    assert_eq!(cart.peek(base), Some(group + 3));
+                }
+            }
+            for (address, chunk) in [(0x8000, 0), (0x9000, 1), (0xa000, 0), (0xbfff, 1)] {
+                assert_eq!(cart.read(address), Some(fixed + chunk));
+            }
+            for undriven in [0x3fff, 0x6000, 0x7fff, 0xc000] {
+                assert_eq!(cart.read(undriven), None);
+            }
+
+            let saved = cart.state();
+            cart.power_on();
+            assert_eq!(cart.peek(0x4000), Some(first));
+            assert_eq!(cart.peek(0x5000), Some(second));
+            assert_eq!(cart.restore(saved), Ok(()));
+            assert_eq!(cart.peek(0x4000), Some(first + 3));
+            assert_eq!(cart.peek(0x5000), Some(second + 3));
+            let mut bad = saved;
+            bad.banks[1] = 4;
+            assert!(cart.restore(bad).is_err());
+            assert_eq!(cart.state(), saved);
+        }
+    }
+
+    #[test]
+    fn super_cart_reads_the_newly_selected_bank() {
+        for (scheme, count) in [
+            (Scheme::SuperCart64, 2u8),
+            (Scheme::SuperCart128, 4),
+            (Scheme::SuperCart256, 8),
+            (Scheme::SuperCart512, 16),
+        ] {
+            let mut cart = chunked(scheme);
+            let bank = |cart: &Cartridge| cart.window(0x4000).unwrap().bank;
+            // The top chunk of each 32 KiB bank.
+            let last_chunk = |bank: u8| bank * 8 + 7;
+            assert_eq!(bank(&cart), 0);
+            assert_eq!(cart.peek(0xbffd), Some(last_chunk(0)));
+            assert_eq!(bank(&cart), 0);
+            // The first boot read already selects the last bank.
+            assert_eq!(cart.read(0xbffd), Some(last_chunk(count - 1)));
+            assert_eq!(cart.read(0x4000), Some((count - 1) * 8));
+
+            // From all ones: clear the low pair, then set the high pair.
+            assert_eq!(cart.read(0xbfd0), Some(last_chunk((count - 1) & 0x0c)));
+            assert_eq!(cart.read(0xbfc4), Some(last_chunk(4 & (count - 1))));
+            cart.write(0xbfdc, 0);
+            assert_eq!(bank(&cart), 7 & (count - 1));
+            cart.write(0xbfc8, 0xff);
+            assert_eq!(bank(&cart), 11 & (count - 1));
+            cart.read(0xbfbf);
+            assert_eq!(bank(&cart), 11 & (count - 1));
+
+            let saved = cart.state();
+            cart.power_on();
+            assert_eq!(bank(&cart), 0);
+            cart.write(0xbfe0, 0);
+            assert_eq!(bank(&cart), count - 1);
+            assert_eq!(cart.restore(saved), Ok(()));
+            assert_eq!(bank(&cart), 11 & (count - 1));
+            let mut bad = saved;
+            bad.banks[0] = count;
+            assert!(cart.restore(bad).is_err());
+            assert_eq!(cart.state(), saved);
+        }
     }
 }

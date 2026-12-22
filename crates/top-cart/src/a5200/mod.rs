@@ -156,12 +156,12 @@
 //! - [`Cartridge::power_on`]: cold bank state.
 //! - [`Cartridge::state`] and [`Cartridge::restore`]: the mapper state as one
 //!   fixed-layout [`CartState`], embedded by the board in its savestate
-//!   chunk. New schemes reuse its two bank registers, so neither the board
-//!   nor its chunk layout changes when a scheme is added.
+//!   chunk. Banked schemes share its two bank registers, so neither the board
+//!   nor its chunk layout depends on the scheme.
 //! - [`Introspect`]: the bank behind an address and the hotspot list.
 //!
-//! A scheme known to the resolver and not yet mounted is refused by
-//! [`Cartridge::new`] with [`CartridgeError::UnsupportedScheme`].
+//! [`Cartridge::new`] mounts every [`Scheme`] and refuses only a payload of
+//! the wrong size.
 //!
 //! ## Heuristic definitions
 //!
