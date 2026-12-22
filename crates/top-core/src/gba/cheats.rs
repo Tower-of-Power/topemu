@@ -146,9 +146,6 @@ impl System<Gba> {
         at: GbaCut,
         patches: &[RawPatch],
     ) -> Result<(), GbaCheatError> {
-        for patch in patches {
-            patch.validate().map_err(GbaCheatError::Invalid)?;
-        }
         self.queue_cheat_operations(
             at,
             patches
@@ -184,7 +181,7 @@ impl System<Gba> {
     fn queue_cheat_operations(
         &mut self,
         at: GbaCut,
-        operations: impl Iterator<Item = (usize, Operation)>,
+        operations: impl ExactSizeIterator<Item = (usize, Operation)>,
     ) -> Result<(), GbaCheatError> {
         if at != self.gba_cut() || at.edge() == u64::MAX {
             return Err(GbaCheatError::WrongCut);
@@ -193,9 +190,18 @@ impl System<Gba> {
         if machine.cheats.pending.is_some() {
             return Err(GbaCheatError::AlreadyQueued);
         }
+        let mut operations = operations.peekable();
+        if operations.peek().is_some_and(|&(line, _)| line == 0)
+            && operations.len() > GBA_MAX_CHEATS
+        {
+            return Err(GbaCheatError::TooMany);
+        }
         let mut list = PatchList::default();
         let mut index = 0;
         for (line, mut op) in operations {
+            if let Operation::Patch(patch) = op {
+                patch.validate().map_err(GbaCheatError::Invalid)?;
+            }
             if let Operation::RomHalf { offset, value } = op {
                 let address = 0x0800_0000 | offset;
                 let physical = machine

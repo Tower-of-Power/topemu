@@ -164,6 +164,7 @@ impl Program {
     }
 
     /// Append another independently decoded list, preserving branch boundaries.
+    /// Diagnostics retain each list's original source line numbers.
     pub fn append(&mut self, other: Self) {
         self.ops.extend(other.ops);
         self.ids.extend(other.ids);
