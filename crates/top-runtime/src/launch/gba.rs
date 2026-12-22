@@ -33,7 +33,7 @@ pub use top_session::gba::{GbaPresentation, GbaScreen};
 use top_session::{
     WriteAck,
     gba::{
-        GbaCartInputs, GbaFirmware, GbaGamePak, GbaSession,
+        GbaCartInputs, GbaFirmware, GbaGamePak, GbaMultibootImage, GbaSession,
         saves::{GbaSaves, RtcTrailer, rtc_seed},
     },
 };
@@ -347,6 +347,10 @@ pub fn resolve_firmware(
                 vectors: BiosImage::Stock(_),
                 ..
             }
+            | GbaBoot::DirectMultiboot {
+                vectors: BiosImage::Stock(_),
+                ..
+            }
     );
     // `auto` falls back to the open BIOS for an unapproved image, so a chosen
     // file that was not used is an error rather than a silent substitution.
@@ -507,6 +511,9 @@ impl GbaDesktop {
         rtc: Option<&[u8]>,
     ) -> io::Result<Self> {
         let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+        if matches!(params.bios.boot, GbaBoot::DirectMultiboot { .. }) {
+            return Self::open_multiboot(&params, rom);
+        }
         let pak = resolve_pak(rom.into_boxed_slice(), params.overrides)?;
         let has_clock = pak.profile().rtc;
         let key = pak.save_key();
@@ -561,6 +568,33 @@ impl GbaDesktop {
         desktop.session.set_presentation(params.presentation);
         desktop.session.set_guest_diagnostics(true);
         Ok(desktop)
+    }
+
+    /// A multiboot image has no Game Pak, so no battery or clock. The app
+    /// starts it through the direct EWRAM preset.
+    fn open_multiboot(params: &GbaLaunchParams, rom: Vec<u8>) -> io::Result<Self> {
+        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+        let image = GbaMultibootImage::new(rom.into_boxed_slice())
+            .map_err(|_| invalid("A multiboot image must be 200 bytes to 256 KiB.".into()))?;
+        let source = if params.bios.is_open() {
+            GbaFirmwareSource::Open
+        } else {
+            GbaFirmwareSource::Stock
+        };
+        let mut session = GbaSession::launch_multiboot_direct(
+            GbaConsole::Agb001,
+            NonZeroU64::MIN,
+            &image,
+            source,
+            Some(&params.bios.bytes),
+        )
+        .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
+        session.set_presentation(params.presentation);
+        Ok(Self {
+            session,
+            saves: None,
+            clock_record: None,
+        })
     }
 
     #[must_use]
