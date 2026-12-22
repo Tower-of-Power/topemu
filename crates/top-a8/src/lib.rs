@@ -12,6 +12,7 @@ extern crate alloc;
 pub mod board;
 pub mod console;
 pub mod controller;
+pub mod controller_peripherals;
 pub mod drive;
 pub mod early_board;
 pub mod keyboard;
