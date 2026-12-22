@@ -529,7 +529,9 @@ impl Drive {
                 .layout()
                 .and_then(|layout| layout.track_at(at))
                 .is_some_and(|(_, track)| {
-                    at < track.index_one && track.raw_status(at) == Some(CdRawStatus::Unavailable)
+                    // A missing physical pregap is represented by virtual
+                    // time. Stored PCM can play even without exact BIN bytes.
+                    at < track.stored_start && track.virtual_pregap == CdRawStatus::Unavailable
                 });
             if missing_pregap
                 || media.read_normalized(at, &mut frame).is_err()

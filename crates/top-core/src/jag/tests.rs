@@ -1361,7 +1361,11 @@ mod cd {
         .unwrap()
     }
 
-    fn data_disc(virtual_status: CdRawStatus, program_raw: bool) -> (CdMedia, Vec<u8>) {
+    fn data_disc(
+        virtual_status: CdRawStatus,
+        stored_status: CdRawStatus,
+        program_raw: bool,
+    ) -> (CdMedia, Vec<u8>) {
         let first = disc(false);
         let original = first.layout().unwrap();
         let mut sessions = original.sessions().to_vec();
@@ -1388,7 +1392,7 @@ mod cd {
                 },
             ]
             .into_boxed_slice(),
-            stored_pregap: CdRawStatus::Stored,
+            stored_pregap: stored_status,
             virtual_pregap: virtual_status,
         };
         let empty = CdSector {
@@ -1632,7 +1636,7 @@ mod cd {
 
     #[test]
     fn cd_sync_and_payload_cross_stored_pregap_boundary() {
-        let (media, expected) = data_disc(CdRawStatus::Synthesized, true);
+        let (media, expected) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Stored, true);
         let mut sys = with_disc(media);
         let grid = sys.jag_timebase();
         let start = seek_msf(&mut sys, 0x0a, 4);
@@ -1668,7 +1672,7 @@ mod cd {
     fn cd_declared_and_missing_pregaps() {
         for mode in [1, 9] {
             for status in [CdRawStatus::Synthesized, CdRawStatus::Unavailable] {
-                let (media, _) = data_disc(status, true);
+                let (media, _) = data_disc(status, CdRawStatus::Stored, true);
                 let mut sys = with_disc(media);
                 let start = seek_msf(&mut sys, mode, 3);
                 let pins = sample(&mut sys, start).jerry_serial;
@@ -1679,11 +1683,25 @@ mod cd {
                 assert_eq!(access(&mut sys, 0x24, None), 0);
             }
         }
+
+        for mode in [1, 9] {
+            let (media, _) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Unavailable, true);
+            let mut sys = with_disc(media);
+            let start = seek_msf(&mut sys, mode, 4);
+            let pins = sample(&mut sys, start).jerry_serial;
+            let data = mode & 8 != 0;
+            assert_eq!(pins.is_none(), data);
+            assert_eq!(access(&mut sys, 0, None) & (1 << 14) != 0, data);
+            assert_eq!(
+                access(&mut sys, 0x24, None),
+                if data { 0 } else { 0x4154_5249 }
+            );
+        }
     }
 
     #[test]
     fn cd_unavailable_next_sector_finishes_last_good_serial_word() {
-        let (media, _) = data_disc(CdRawStatus::Synthesized, false);
+        let (media, _) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Stored, false);
         let mut sys = with_disc(media);
         let grid = sys.jag_timebase();
         let start = seek_msf(&mut sys, 9, 4);
@@ -1713,7 +1731,7 @@ mod cd {
 
     #[test]
     fn cd_midword_restore_preserves_jerry_pins_and_fifo() {
-        let (media, _) = data_disc(CdRawStatus::Synthesized, true);
+        let (media, _) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Stored, true);
         let mut baseline = with_disc(media.clone());
         let mut split = with_disc(media.clone());
         let mut restored = with_disc(media);
