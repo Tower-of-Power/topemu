@@ -358,6 +358,12 @@ pub struct State {
 }
 
 impl State {
+    /// Colour clock this continuation expects next, in beam order.
+    #[must_use]
+    pub const fn next_clock(&self) -> u8 {
+        self.next_x
+    }
+
     const POWER_ON: Self = Self {
         registers: Registers::ZERO,
         objects: [Object::IDLE; 8],
@@ -414,6 +420,12 @@ impl Gtia {
             config,
             state: State::POWER_ON,
         }
+    }
+
+    /// Current continuation for a board snapshot.
+    #[must_use]
+    pub const fn snapshot(&self) -> State {
+        self.state
     }
 
     /// Processes colour clock `x` with ANTIC's 3-bit `code`.

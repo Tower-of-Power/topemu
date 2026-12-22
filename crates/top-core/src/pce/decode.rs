@@ -143,7 +143,7 @@ impl Devices {
     pub fn read(&mut self, physical: u32, at: u64) -> PortRead {
         match self.decode(physical) {
             Target::Video(port) => self.video.read(port, at),
-            Target::Expansion => self.expansion.read(physical),
+            Target::Expansion => self.expansion.read(physical, at),
             _ => self.peek(physical, IoView::default()),
         }
     }
@@ -167,7 +167,13 @@ impl Devices {
                 pins: self.input.write(data),
                 storage: None,
             },
-            Target::Expansion => self.expansion.write(physical, data),
+            Target::Expansion => {
+                let effect = self.expansion.write(physical, data, at);
+                if self.expansion.present() && physical == super::expansion::FADER_PORT {
+                    self.sound.write_fader(at, data);
+                }
+                effect
+            }
             _ => PortWrite::IGNORED,
         }
     }
