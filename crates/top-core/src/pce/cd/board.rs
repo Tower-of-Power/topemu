@@ -113,6 +113,13 @@
 //! byte updates. Low version, reserved and readback differences are in
 //! U-1672. \[1]\[5]\[12]\[17]
 //!
+//! `TopEmu` follows Mesen2 for those differences: `$1AFC` and `$1AFD` stay
+//! undecoded and the command registers read back whole. The ports are
+//! implemented in `pce/mapper/arcade.rs`. A Pro card is selected with
+//! [`FirmwareRole::ArcadePro`] on any unit, a Duo card with
+//! [`FirmwareRole::ArcadeDuo`] on Super or Duo hardware. Both need the
+//! linear mapper, since the card is the slot occupant.
+//!
 //! ### 12. Disc and firmware evidence
 //!
 //! Licensed PC Engine CD media have a 128-byte boot record at sector 1
@@ -186,7 +193,7 @@ use top_state::{MemBlock, MemClass, MemId, Pod, file::Medium};
 
 use crate::CdMedia;
 use crate::pce::decode::{PortRead, PortWrite};
-use crate::pce::{PceBase, PceMapper, PceProfile, PceRegion};
+use crate::pce::{PceBase, PceError, PceMapper, PceProfile, PceRegion};
 
 pub(in crate::pce) const BRAM_PATH: [u8; 4] = *b"BRAM";
 pub(in crate::pce) const BRAM_CHUNK: [u8; 4] = *b"PCBR";
@@ -283,7 +290,17 @@ pub enum FirmwareRole {
     ArcadePro = 9,
     GamesExpressBlue = 10,
     GamesExpressGreen = 11,
+    /// Integrated System 3 with an Arcade Card Duo in the slot.
+    ArcadeDuo = 12,
 }
+
+/// SHA-1 of the Japanese Super System Card 3.0 image. A host fits
+/// [`FirmwareRole::ArcadePro`] with it: the Pro card's own ROM has no
+/// identified dump (U-1676).
+pub const ARCADE_PRO_FIRMWARE_SHA1: [u8; 20] = [
+    0x79, 0xf5, 0xff, 0x55, 0xdd, 0x10, 0x18, 0x7c, 0x7f, 0xd7, 0xb8, 0xda, 0xab, 0x0b, 0x3f, 0xfb,
+    0xd1, 0xf5, 0x6a, 0x2c,
+];
 
 impl FirmwareRole {
     #[must_use]
@@ -306,6 +323,28 @@ pub struct CdBoard {
 }
 
 impl CdBoard {
+    /// Whether an Arcade Card Pro or Duo is in the slot.
+    #[must_use]
+    pub const fn has_arcade_card(self) -> bool {
+        matches!(
+            self.firmware,
+            FirmwareRole::ArcadePro | FirmwareRole::ArcadeDuo
+        )
+    }
+
+    /// Refuse part combinations that no hardware can form.
+    pub(in crate::pce) fn admit(self, mapper: PceMapper) -> Result<(), PceError> {
+        if self.firmware == FirmwareRole::ArcadeDuo
+            && !matches!(self.unit, CdUnit::SuperCd | CdUnit::Duo)
+        {
+            return Err(PceError::ArcadeDuoNeedsSuperCd);
+        }
+        if self.has_arcade_card() && mapper != PceMapper::Linear {
+            return Err(PceError::ArcadeSlotOccupied);
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn super_provider(self) -> Option<SuperProvider> {
         match (self.firmware, self.unit) {
@@ -323,7 +362,7 @@ impl CdBoard {
             FirmwareRole::HuCard => true,
             FirmwareRole::GamesExpressBlue => len == 0x8000,
             FirmwareRole::GamesExpressGreen => len == 0x4000,
-            FirmwareRole::IntegratedSystem3 => {
+            FirmwareRole::IntegratedSystem3 | FirmwareRole::ArcadeDuo => {
                 matches!(self.unit, CdUnit::SuperCd | CdUnit::Duo) && len == 0x4_0000
             }
             _ => len == 0x4_0000,
@@ -503,7 +542,7 @@ impl SuperRam {
                 (4, [0, 0x55, 0xaa, 3])
             }
             // Arcade Card Pro shares the System 3 RAM/signature path. Its
-            // distinct 2 MiB store and ports are installed by #574.
+            // 2 MiB store and ports are `mapper::arcade`.
             Some(SuperProvider::SystemCard | SuperProvider::ArcadePro) => (4, [0, 0xaa, 0x55, 3]),
             None => return PortRead::OPEN,
         };
