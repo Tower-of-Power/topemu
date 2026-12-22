@@ -36,9 +36,8 @@ pub enum PceRevision {
 /// (`top_cart::pce::Prepared::mapper`).
 pub use top_cart::pce::Mapper as PceMapper;
 
-/// A base console with one digital pad and a resolved HuCard mapper. CORE1 fixtures
-/// and single-chip video share this wiring and select their video topology
-/// at construction. Cartridge bytes are already normalized to CPU order.
+/// Base settings for a board with one VDC/VCE and one digital pad. A CD
+/// composition supplies its expansion and normalized firmware separately.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PceProfile {
     pub base: PceBase,

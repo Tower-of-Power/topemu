@@ -144,11 +144,12 @@ fn run<C: Composition>(system: &mut System<C>, kind: TableKind, expected_sources
 
 #[test]
 fn jaguar_core_state_identity() {
-    use top_core::jag::{AUDIO_CHUNK, DEVICE_CHUNKS, Jag, JagMachine};
+    use top_core::jag::{AUDIO_CHUNK, BEHAVIOUR_EPOCH, DEVICE_CHUNKS, Jag, JagMachine};
     use top_state::{Stateful, file::locked_layout};
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
+    assert_eq!(BEHAVIOUR_EPOCH, 4);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -173,13 +174,17 @@ fn jaguar_core_state_identity() {
     for (tag, digest) in [
         (*b"JAGB", 0xd1cb_c3e3_8548_1429),
         (*b"JBUS", 0x7f2e_8aa9_7490_e732),
+        (*b"JBLT", 0x7ccc_9feb_5db0_ff90),
         (*b"JG68", 0x686e_e6c0_6b07_9e5d),
         (*b"JTOM", 0x4315_4564_94f6_ace5),
         (*b"JRIS", 0x3fb5_7584_32a6_0a16),
         (*b"JPRT", 0x2d68_ac50_cbae_e2df),
+        (*b"JJRY", 0x408a_cc79_17d9_7298),
+        (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
+    assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
 }
 
 #[test]
@@ -1050,10 +1055,10 @@ fn snes_board_identity() {
     use top_state::Stateful;
 
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SNES", 2));
-    assert_eq!(top_state::file::layout::<Scalars>(), 0xb2b1d4583ab47e51);
+    assert_eq!(top_state::file::layout::<Scalars>(), 0xb2b1_d458_3ab4_7e51);
     assert_eq!(
         top_state::file::layout::<top_w65c816::Cpu>(),
-        0xd33fa0d1bdceda8c
+        0xd33f_a0d1_bdce_da8c
     );
 
     let build = |board| {
@@ -1337,6 +1342,10 @@ fn file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The shared fixture witnesses both standalone and linked File layouts"
+)]
 fn lynx_standalone_and_link_identity() {
     use top_6502::Snapshot as Cpu65scSnapshot;
     use top_core::lynx::{
@@ -1594,9 +1603,10 @@ fn gba_video_pipeline_identity() {
     use top_agb_ppu::{AgbPpu, AgbPpuState};
     use top_state::{Stateful, file};
 
-    assert_eq!((AgbPpu::CHUNK, AgbPpu::VERSION), (*b"GBAV", 1));
+    assert_eq!((AgbPpu::CHUNK, AgbPpu::VERSION), (*b"GBAV", 2));
+    file::assert_locked_layout(AgbPpu::CHUNK, 1, 0x3cd9_b053_d2ac_6b84);
     let layout = file::layout::<AgbPpuState>();
-    assert_eq!(layout, 0x3cd9_b053_d2ac_6b84);
+    assert_eq!(layout, 0x53ac_056f_a58a_ca2f);
     file::assert_locked_layout(AgbPpu::CHUNK, AgbPpu::VERSION, layout);
 }
 
@@ -1621,14 +1631,14 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 1));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 2));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
             .iter()
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
-        [(*b"GBAB", 1), (*b"GBAD", 1), (*b"GBAT", 1)]
+        [(*b"GBAB", 2), (*b"GBAD", 1), (*b"GBAT", 1), (*b"GBAV", 2)]
     );
     for (tag, version, layout) in layouts {
         file::assert_locked_layout(tag, version, layout);
@@ -1666,6 +1676,37 @@ fn atari_5200_baseline_registration() {
     assert_eq!(a5200::FIELD_TICKS, 2_688_120);
     assert_eq!(a5200::FIELD_MAX, 2_698_380);
     assert_eq!(a5200::FIRST_FIELD_CUT, 2_544_480);
+}
+
+#[test]
+fn atari_5200_core1_file_layout() {
+    use top_core::a5200::{Config, FirmwareRole};
+    use top_core::cartridge::a5200::Scheme;
+    use top_state::file;
+
+    let system = System::a5200_power_on(
+        Config::default(),
+        Scheme::Linear4,
+        &[0; 4096],
+        FirmwareRole::Testboot,
+        Some(&[0; 2048]),
+        INSTANCE,
+    )
+    .unwrap();
+    let mut tools = system.a5200_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = system.a5200_save_file(&mut bytes, &mut tools).unwrap();
+    let chunks = file_chunks(&bytes[..len]);
+    for (tag, version, layout) in [
+        (*b"A5BD", 1, 0xdb86_76e6_a78d_abdf),
+        (*b"6502", 1, 0x0d08_9419_8535_c90f),
+        (*b"ANTC", 1, 0xf112_b374_a108_93fc),
+        (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
+        (*b"GTIA", 1, 0x60f4_6ab2_0957_77cf),
+    ] {
+        assert!(chunks.contains(&(tag, version, layout)));
+        file::assert_locked_layout(tag, version, layout);
+    }
 }
 
 #[test]
@@ -1732,6 +1773,65 @@ fn pce_single_video_identity() {
 }
 
 #[test]
+fn pce_cd1_identity() {
+    use top_core::pce::{
+        PceProfile,
+        cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+    };
+
+    let rom = [0; 8192];
+    let boot = CdBoot {
+        board: CdBoard {
+            unit: CdUnit::Ifu30,
+            firmware: FirmwareRole::HuCard,
+        },
+        firmware: &rom,
+        discs: Box::default(),
+        bram: None,
+    };
+    let sys = System::new_pce_cd_core1(PceProfile::default(), boot, INSTANCE).unwrap();
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0xfc, 0x15, 0xac, 0xfd, 0x61, 0x7c, 0xb5, 0x66, 0xd7, 0x4f, 0x9e, 0xfe, 0xfa, 0x16,
+            0x54, 0x05
+        ]
+    );
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let chunks = file_chunks(&file[..len]);
+    for expected in [
+        (*b"PCBR", 1, 0x8f70_4395_17c2_91a3),
+        (*b"PCCD", 1, 0xa851_d7bc_9c32_5434),
+        (*b"PCMX", 2, 0x7d59_5a3f_dbfa_26f4),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PCE CD instance {expected:?}"
+        );
+    }
+    let live_boot = CdBoot {
+        board: CdBoard {
+            unit: CdUnit::Ifu30,
+            firmware: FirmwareRole::HuCard,
+        },
+        firmware: &rom,
+        discs: Box::default(),
+        bram: None,
+    };
+    let live = System::new_pce_cd(PceProfile::default(), live_boot, INSTANCE).unwrap();
+    assert_ne!(sys.pce_fingerprint(), live.pce_fingerprint());
+    assert!(live.pce_video().is_some());
+    let mut live_tools = live.pce_file_tools().unwrap();
+    let mut image = vec![0; live_tools.bound];
+    let len = live.pce_save_file(&mut image, &mut live_tools).unwrap();
+    let chunks = file_chunks(&image[..len]);
+    assert!(chunks.contains(&(*b"PCCD", 1, 0xa851_d7bc_9c32_5434)));
+    assert!(chunks.contains(&(*b"6270", 1, 0x7677_1159_9a2e_84b2)));
+}
+
+#[test]
 fn pcfx_cd_target_chunk_identity() {
     use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
     use top_state::file;
@@ -1760,9 +1860,9 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     let base = boot(false);
     let fitted = boot(true);
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
-    assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 1));
+    assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 1);
+    assert_eq!(base.behaviour_epoch(), 2);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -1771,6 +1871,21 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     let mut tools = base.pcfx_file_tools().unwrap();
     let mut wire = vec![0; tools.bound];
     let len = base.pcfx_save_file(&mut wire, &mut tools).unwrap();
+    let chunks = file_chunks(&wire[..len]);
+    for expected in [
+        (*b"PCFB", 2, 0xae6d_1fd6_fa81_fd7c),
+        (*b"KING", 2, 0x6539_f832_bd5b_8a43),
+        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe),
+        (*b"RBOW", 1, 0x729d_200d_5427_cb48),
+        (*b"6230", 1, 0xf95b_c6a0_6a13_fdfc),
+        (*b"FXMX", 2, 0xf01d_4570_7299_0907),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PC-FX instance {expected:?}"
+        );
+        file::assert_locked_layout(expected.0, expected.1, expected.2);
+    }
     let mut other = boot(true);
     let mut other_tools = other.pcfx_file_tools().unwrap();
     assert!(

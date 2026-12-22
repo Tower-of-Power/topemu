@@ -130,8 +130,14 @@ impl Timing {
         }
     }
 
-    fn position(self, at: u64) -> u64 {
-        ((at - self.reset) / CLOCK + u64::from(RASTER_STEP_CLOCK - 1)) % u64::from(LINE_CLOCKS)
+    pub fn position(self, at: u64) -> u16 {
+        let clocks = (at - self.reset) / CLOCK;
+        let position = (clocks + u64::from(RASTER_STEP_CLOCK - 1)) % u64::from(LINE_CLOCKS);
+        u16::try_from(position).expect("position fits a scanline")
+    }
+
+    pub const fn long_field(self) -> bool {
+        !self.odd
     }
 
     pub fn peek(self, port: u32, width: Width, _at: u64) -> u16 {
@@ -242,7 +248,7 @@ impl Timing {
                 cut,
                 u64::from(LONG_FIELD_LINES) * LINE,
             )
-            || self.position(self.next) != expected_position
+            || u64::from(self.position(self.next)) != expected_position
         {
             return false;
         }

@@ -247,7 +247,7 @@ use top_bus::Size;
 use top_state::Pod;
 use top_time::gba::MasterCycle;
 
-use super::board::merge_bytes;
+use super::board::{low_halfword, merge_bytes};
 
 /// Partial standalone shifter. Full pin-level serial replaces this in #518.
 #[derive(Clone, Copy, Default, Pod)]
@@ -294,7 +294,8 @@ impl SerialBaseline {
                 match offset & !1 {
                     0x128 => {
                         let old = self.siocnt;
-                        self.siocnt = merge_bytes(u32::from(old), offset & 1, size, value) as u16;
+                        self.siocnt =
+                            low_halfword(merge_bytes(u32::from(old), offset & 1, size, value));
                         if self.siocnt & 0x80 == 0 {
                             self.end = None;
                         } else if old & 0x80 == 0 {
@@ -304,8 +305,12 @@ impl SerialBaseline {
                         }
                     }
                     0x134 => {
-                        self.rcnt =
-                            merge_bytes(u32::from(self.rcnt), offset & 1, size, value) as u16;
+                        self.rcnt = low_halfword(merge_bytes(
+                            u32::from(self.rcnt),
+                            offset & 1,
+                            size,
+                            value,
+                        ));
                     }
                     _ => {}
                 }

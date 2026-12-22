@@ -772,6 +772,9 @@
 
 pub mod ports;
 
+mod affine;
+mod bitmap;
+mod compose;
 mod memory;
 mod obj;
 mod state;

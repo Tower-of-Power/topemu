@@ -10,8 +10,7 @@
 //! bus map, command encodings, confidence levels and source references, and
 //! ADR-0037 sections 3 and 8 for timing and continuation state.
 
-use alloc::{boxed::Box, vec};
-use top_state::{MemId, StateError, file::Schema, pod_struct};
+use top_state::{MemBlock, MemClass, MemId, StateError, file::Schema, pod_struct};
 
 use crate::bus::{ScsiBus, ScsiInitiator, ScsiPhase, ScsiTarget};
 
@@ -186,11 +185,31 @@ pod_struct!(DriveState {
     35 => mute_pending: bool,
 });
 
+impl DriveState {
+    /// # Errors
+    /// Rejects inconsistent phase, FIFO and mode state.
+    pub fn validate(self) -> Result<(), StateError> {
+        if matches!(self.phase, 4 | 5)
+            || !self.mode.valid_window()
+            || (self.phase == ScsiPhase::DataIn as u8 && self.req && self.fifo_len == 0)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    /// Whether the physical tray is open.
+    #[must_use]
+    pub const fn tray_open(self) -> bool {
+        self.tray_open
+    }
+}
+
 /// CD transport and target state. The board supplies the mounted disc at the
 /// bus/clock boundary and validates its identity before restoring a snapshot.
 pub struct CdDrive {
     state: DriveState,
-    buffer: Box<[u8]>,
+    buffer: MemBlock,
 }
 
 impl Default for CdDrive {
@@ -207,7 +226,7 @@ impl CdDrive {
                 phase: ScsiPhase::BusFree as u8,
                 ..DriveState::default()
             },
-            buffer: vec![0; BUFFER].into_boxed_slice(),
+            buffer: MemBlock::new(BUFFER_ID, MemClass::Volatile, BUFFER),
         }
     }
 
@@ -218,22 +237,51 @@ impl CdDrive {
 
     #[must_use]
     pub fn buffer(&self) -> &[u8] {
+        self.buffer.bytes()
+    }
+
+    /// The tracked FIFO and audio staging block.
+    #[must_use]
+    pub const fn buffer_block(&self) -> &MemBlock {
         &self.buffer
+    }
+
+    /// Tracked staging memory for the board's state visitor.
+    pub const fn buffer_block_mut(&mut self) -> &mut MemBlock {
+        &mut self.buffer
     }
 
     /// # Errors
     /// Rejects an incorrect memory block size or invalid phase.
     pub fn restore(&mut self, state: DriveState, buffer: &[u8]) -> Result<(), StateError> {
-        if buffer.len() != BUFFER
-            || matches!(state.phase, 4 | 5)
-            || !state.mode.valid_window()
-            || (state.phase == ScsiPhase::DataIn as u8 && state.req && state.fifo_len == 0)
-        {
+        state.validate()?;
+        if buffer.len() != BUFFER {
             return Err(StateError::InvalidScalar);
         }
-        self.buffer.copy_from_slice(buffer);
+        let _ = self.buffer.write(0, buffer);
         self.state = state;
         Ok(())
+    }
+
+    /// Installs scalars already validated by the board's state visitor.
+    ///
+    /// # Errors
+    /// Rejects invalid drive continuation scalars.
+    pub fn load_state(&mut self, state: DriveState) -> Result<(), StateError> {
+        state.validate()?;
+        self.state = state;
+        Ok(())
+    }
+
+    /// Guest reset keeps the physical tray position and media-change latch.
+    pub fn reset(&mut self) {
+        self.state = DriveState {
+            phase: ScsiPhase::BusFree as u8,
+            tray_open: self.state.tray_open,
+            changed: self.state.changed,
+            ..DriveState::default()
+        };
+        let _ = self.buffer.fill(0, BUFFER, 0);
     }
 
     /// Notify the drive that the board changed the disc or tray position.
@@ -317,8 +365,8 @@ impl CdDrive {
     fn push(&mut self, bytes: &[u8]) {
         let start = (usize::from(self.state.fifo_read) + self.state.fifo_len as usize) & (FIFO - 1);
         let first = bytes.len().min(FIFO - start);
-        self.buffer[start..start + first].copy_from_slice(&bytes[..first]);
-        self.buffer[..bytes.len() - first].copy_from_slice(&bytes[first..]);
+        let _ = self.buffer.write(start, &bytes[..first]);
+        let _ = self.buffer.write(0, &bytes[first..]);
         self.state.fifo_len += u32::try_from(bytes.len()).unwrap_or_default();
     }
 
@@ -346,7 +394,7 @@ impl CdDrive {
         self.state.db = match self.phase() {
             ScsiPhase::BusFree => return,
             ScsiPhase::Command if self.state.read_left != 0 || self.state.header_pending => return,
-            ScsiPhase::DataIn => self.buffer[usize::from(self.state.fifo_read)],
+            ScsiPhase::DataIn => self.buffer.bytes()[usize::from(self.state.fifo_read)],
             ScsiPhase::Status => self.state.status,
             _ => 0,
         };
@@ -385,7 +433,8 @@ impl CdDrive {
                     .take(self.state.fifo_len as usize)
                     .enumerate()
                 {
-                    *dst = self.buffer[(usize::from(self.state.fifo_read) + i) & (FIFO - 1)];
+                    *dst =
+                        self.buffer.bytes()[(usize::from(self.state.fifo_read) + i) & (FIFO - 1)];
                 }
                 self.state.fifo_len = 0;
                 match self.state.mode.select(
