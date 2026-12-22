@@ -3,7 +3,6 @@
 
 use std::{
     ffi::OsString,
-    io::Write as _,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };

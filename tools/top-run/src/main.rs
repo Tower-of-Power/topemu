@@ -102,12 +102,24 @@ struct Audio {
     frames: Vec<[i16; 2]>,
 }
 
+impl Audio {
+    fn record(&mut self, first: u64, frames: &[[i16; 2]]) {
+        if self.frames.is_empty() {
+            self.first = first;
+        }
+        self.frames.extend_from_slice(frames);
+    }
+}
+
 impl AudioSink for Audio {
     fn push(&mut self, batch: PcmBatch<'_>) {
-        if self.frames.is_empty() {
-            self.first = batch.first;
-        }
-        self.frames.extend_from_slice(batch.frames);
+        self.record(batch.first, batch.frames);
+    }
+}
+
+impl top_host_api::AudioSink for Audio {
+    fn push(&mut self, batch: top_host_api::PcmBatch<'_>) {
+        self.record(batch.first, batch.frames);
     }
 }
 
