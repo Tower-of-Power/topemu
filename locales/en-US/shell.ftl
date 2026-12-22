@@ -997,6 +997,24 @@ shell-chip-hosted-core-version-description = Running via hosted libretro core { 
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
 
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = KING CD
+shell-pcfx-data-out = Data out
+shell-pcfx-message-out = Message out
+shell-pcfx-scanning = Scanning
+shell-pcfx-adpcm-timing = Nibble countdown / next base tick (half clocks)
+shell-pcfx-adpcm-words = ADPCM words fetched
+shell-pcfx-adpcm-word-nibble = Buffered word / next nibble
+shell-pcfx-adpcm-step = Pending increment / base ticks left
+shell-pcfx-next-audio = Next audio sector (LBA / MSF)
+shell-pcfx-next-read = Next data sector (LBA / MSF / clocks left)
+shell-pcfx-cd-sample = CD-DA sample index
+shell-pcfx-cdb = SCSI command bytes
+shell-pcfx-king-registers = KING SCSI registers
+shell-pcfx-cdda-pairs = CD-DA pairs / nonzero pairs
+shell-pcfx-scsi-status = SCSI status / sense
+
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²
 shell-pce-listening = Mute affects playback only.
