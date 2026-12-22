@@ -2140,122 +2140,238 @@ debug-a7800-unfreeze = Descongelar
 
 ## Atari Jaguar video viewers
 
+# Context: Title and menu item of the debugger panel for sound output.
 debug-jag-audio = Audio de Jaguar
+# Context: Title and menu item of the debugger panel for the CD unit.
 debug-jag-cd = Jaguar CD
+# Context: Title and menu item of the debugger panel for the save memories.
 debug-jag-saves = Dispositivos de guardado
+# Context: Title and menu item of the debugger panel for the controllers.
 debug-jag-ports = Puertos de mando
+# Context: Device panels when the emulation stopped where the device cannot be read.
 debug-jag-device-unavailable = Este dispositivo no está disponible en este punto.
+# Context: Audio panel label: the serial clock in use. SCLK is a register name.
 debug-jag-sclk = SCLK efectivo
+# Context: Audio panel, value of Effective SCLK: no clock is running.
 debug-jag-sclk-idle = Inactivo
+# Context: Audio panel, value of Effective SCLK: the Jerry chip makes the clock.
 debug-jag-sclk-internal = Reloj de Jerry
+# Context: Audio panel, value of Effective SCLK: the CD unit makes the clock.
 debug-jag-sclk-external = Reloj externo
+# Context: Audio panel, title of the graph with the console's sound. I²S is the link's name.
 debug-jag-i2s-output = Salida I²S
+# Context: Audio panel, title of the graph with the disc's sound. CD-DA is the format's name.
 debug-jag-cdda-input = Entrada CD-DA
+# Context: Audio panel graphs before any sound was recorded.
 debug-jag-no-audio = Esperando muestras de audio
+# Context: CD and audio panels, note above a list whose oldest entries are gone.
 debug-jag-history-cut = Se descartaron { $count } entradas antiguas
+# Context: CD panel label: the disc in the tray.
 debug-jag-disc = Disco
+# Context: CD panel, title of the list with waiting data. FIFO is the hardware's queue.
 debug-jag-fifo = FIFO (palabras de 32 bits)
+# Context: CD panel label: the half of a queue entry that is kept for the next read.
 debug-jag-fifo-low = Palabra baja retenida
+# Context: CD panel, title of one session's track list. TOC means table of contents.
 debug-jag-toc-session = TOC de la sesión { $session }
+# Context: CD panel, title of the log of messages with the drive. DSA is the link's name.
 debug-jag-dsa = Registro de comandos y respuestas DSA
+# Context: Drive log, kind of entry: sent to the drive.
 debug-jag-dsa-command = Comando
+# Context: Drive log, kind of entry: received from the drive.
 debug-jag-dsa-response = Respuesta
+# Context: CD panel, disc number in the list of sectors read.
 debug-jag-sector-disc = Disco { $disc }
+# Context: Save devices panel, section title: the save memory in the cartridge.
 debug-jag-cart-eeprom = EEPROM del cartucho
+# Context: Save devices panel, section title: the save memory in the CD unit.
 debug-jag-cd-eeprom = EEPROM del CD
+# Context: Save devices panel, section title. The product name of a save cartridge.
 debug-jag-memory-track = Memory Track
+# Context: Save devices panel, when the machine does not have this device.
 debug-jag-save-unfitted = Este dispositivo de guardado no está instalado.
+# Context: Save devices panel, size and number of the last change.
 debug-jag-save-size = { $bytes } bytes · generación { $generation }
+# Context: Save devices panel, label of the field to jump to a hexadecimal position.
 debug-jag-save-offset = Desplazamiento hex.
+# Context: Controller ports panel label: the button row that the game selected.
 debug-jag-port-latch = Registro de fila
+# Context: Controller ports panel, title of one port.
 debug-jag-port = Puerto { $port }
+# Context: Controller ports panel: nothing is connected.
 debug-jag-port-empty = Vacío
+# Context: Controller ports panel, device name: the console's own controller.
 debug-jag-port-pad = Mando Jaguar
+# Context: Controller ports panel, device name: an adapter for four controllers. A product name.
 debug-jag-port-tap = Team Tap
+# Context: Controller ports panel, device name: a controller with a turning knob.
 debug-jag-port-rotary = Mando giratorio
+# Context: Controller ports panel, device name: the knob controller with an identification part.
 debug-jag-port-rotary-id = Mando giratorio con diodo de ID
+# Context: Controller ports panel, device name: an Atari ST mouse.
 debug-jag-port-mouse-st = Ratón ST
+# Context: Controller ports panel, device name: a Commodore Amiga mouse.
 debug-jag-port-mouse-amiga = Ratón Amiga
+# Context: Controller ports panel, device name: an Amiga mouse on an adapter for the Atari ST.
 debug-jag-port-mouse-amiga-st = Ratón Amiga con adaptador ST
+# Context: Controller ports panel, state of a mouse or knob: position, movement left to report, buttons.
 debug-jag-port-encoder = Fase X/Y { $x }/{ $y } · pasos pendientes { $dx }/{ $dy } · botones { $buttons }
+# Context: Controller ports panel, title of the button grid. Pro buttons are extra buttons of a later controller.
 debug-jag-port-matrix = Filas 0–3 de la matriz · botones Pro
+# Context: Controller ports panel, one socket of the Team Tap adapter.
 debug-jag-port-socket = Toma { $socket }
 
+# Context: Tab and title of the viewer for the picture's objects.
 debug-jag-video-objects = Objetos
+# Context: Tab and title of the viewer for the two buffers of one screen line.
 debug-jag-video-line-buffers = Búferes de línea
+# Context: Tab and title of the palette viewer. CLUT is the hardware's name.
 debug-jag-video-clut = CLUT
+# Context: Tab and title of the viewer for the beam position and video interrupts.
 debug-jag-video-timing = Temporización de vídeo
+# Context: Video viewers when the emulation stopped where they cannot be read.
 debug-jag-video-unavailable = Los visores de vídeo no están disponibles en este punto.
+# Context: Objects viewer status line. OLP and OBF are register names.
 debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · { $lines } líneas grabadas
+# Context: Objects viewer before any line was recorded.
 debug-jag-video-no-pass = Aún no hay ninguna pasada de objetos. Ejecuta el juego o avanza paso a paso.
+# Context: Objects viewer while recording is off.
 debug-jag-video-start-frame = Inicia la captura y ejecuta un fotograma.
+# Context: Objects viewer hint above the recorded picture.
 debug-jag-video-click-pixel = Haz clic en un píxel para encontrar el objeto que lo dibujó. Una fila por línea grabada.
+# Context: Objects viewer button that saves the picture. The ellipsis means a file dialog follows.
 debug-jag-video-save-png = Guardar PNG…
+# Context: Objects viewer, title of the graph with the time spent on each line.
 debug-jag-video-line-cost = Coste por línea (ticks del sistema)
+# Context: Tooltip on one line of the cost graph. VC is the line counter, a phrase is eight bytes.
 debug-jag-video-line-row = VC { $vc } · { $objects } objetos · { $phrases } frases · { $ticks } ticks
+# Context: State of a recorded line: the object list is still being processed.
 debug-jag-video-line-running = en curso
+# Context: State of a recorded line: the time ran out before the list ended.
 debug-jag-video-line-cut-off = interrumpida
+# Context: Objects viewer, title of the list for the chosen line. VC is the line counter.
 debug-jag-video-list-at = Lista de objetos en VC { $vc }
+# Context: Objects viewer, note below a list that was shortened.
 debug-jag-video-omitted = { $count } objetos más sin mostrar.
+# Context: Object list header: where the object is in memory. Room: ~10 characters.
 debug-jag-video-col-address = Dirección
+# Context: Object list header: kind of object. Room: ~10 characters.
 debug-jag-video-col-type = Tipo
+# Context: Object list header: remaining lines. Room: ~8 characters.
 debug-jag-video-col-height = Altura
+# Context: Object list header: bits per pixel. Room: ~8 characters.
 debug-jag-video-col-depth = Profundidad
+# Context: Object list header: zoom factors. Room: ~10 characters.
 debug-jag-video-col-scale = Escala
+# Context: Object list header: option bits. Room: ~8 characters.
 debug-jag-video-col-flags = Indicadores
+# Context: Object list header: pixels written to the line. Room: ~8 characters.
 debug-jag-video-col-words = Palabras
+# Context: Object list header: time spent. Room: ~8 characters.
 debug-jag-video-col-ticks = Ticks
+# Context: Object list header: result of a branch object. Room: ~12 characters.
 debug-jag-video-col-branch = Salto
+# Context: Object list, condition of a branch object: the beam is in the second half of the line.
 debug-jag-video-second-half = 2.ª mitad
+# Context: Object list, condition of a branch object that is never true.
 debug-jag-video-never = nunca
+# Context: Object list, a branch object that was followed. $target is an address.
 debug-jag-video-taken = { $condition } → ${ $target } tomado
+# Context: Object list, a branch object that was not followed. $target is an address.
 debug-jag-video-not-taken = { $condition } → ${ $target } no tomado
+# Context: Details of the chosen object, first line. Header and link are its fields in memory.
 debug-jag-video-object-head = { $kind } en ${ $address } · cabecera ${ $header } · enlace ${ $link }
+# Context: Details of the chosen object, second line. pitch, dwidth, iwidth, index and firstpix are field names.
 debug-jag-video-object-data = Datos ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+# Context: Details of the chosen object when none of its lines were drawn. OP is the Object Processor.
 debug-jag-video-no-rows = El OP no llegó a las filas de este objeto.
+# Context: Details of the chosen object when it has no picture to show.
 debug-jag-video-no-bitmap = Sin vista previa del mapa de bits.
+# Context: Title of the chosen object's picture, read from the current memory.
 debug-jag-video-bitmap = Mapa de bits { $width }×{ $height } de la memoria actual
+# Context: Result of a click on the picture: the object that drew that pixel. VC is the line counter.
 debug-jag-video-pick-object = VC { $vc } palabra { $word }: objeto { $index }, { $kind } en ${ $address }
+# Context: Result of a click on the picture: the object is not in the shortened list.
 debug-jag-video-pick-past = VC { $vc } palabra { $word }: dibujada por un objeto fuera del límite de la lista
+# Context: Result of a click on the picture: only background is there.
 debug-jag-video-pick-none = VC { $vc } palabra { $word }: ningún objeto la escribió
+# Context: Line buffers viewer hint. VMODE is a register name.
 debug-jag-video-lines-help = 720 palabras cada uno, decodificadas con el VMODE actual. Haz clic en una palabra.
+# Context: Line buffers viewer, title of the buffer that is on screen now.
 debug-jag-video-buffer-scan = Búfer { $name } · en barrido
+# Context: Line buffers viewer, title of the buffer being filled. OP is the Object Processor.
 debug-jag-video-buffer-write = Búfer { $name } · búfer de escritura del OP
+# Context: Line buffers viewer, the chosen word in buffers A and B.
 debug-jag-video-word = Palabra { $word } · A ${ $a } · B ${ $b }
+# Context: Palette viewer, number and value of the chosen colour.
 debug-jag-video-entry = Entrada { $index } · ${ $value }
+# Context: Video timing viewer: current beam position. HC and VC are counter names.
 debug-jag-video-beam = Haz: HC { $hc } (mitad { $half }) · VC { $vc } (campo { $field })
+# Context: Video timing viewer, beam position of one interrupt, after its sources. HC and VC are counter names.
 debug-jag-video-irq-at = en: HC { $hc } (mitad { $half }) · VC { $vc } (campo { $field })
+# Context: Video timing viewer: interrupts the game turned on. INT1 is a register name.
 debug-jag-video-int-enabled = INT1 habilitadas: { $sources }
+# Context: Video timing viewer: interrupts that wait for the processor. INT1 is a register name.
 debug-jag-video-int-pending = INT1 pendientes: { $sources }
+# Context: Video timing viewer, interrupt source: the line counter.
 debug-jag-video-source-video = Vídeo
+# Context: Video timing viewer, interrupt source: a stop object of the Object Processor.
 debug-jag-video-source-op-stop = Parada del OP
+# Context: Video timing viewer: the list of interrupt sources is empty.
 debug-jag-video-none = ninguna
+# Context: Video timing viewer, title of the interrupt log.
 debug-jag-video-irqs = Interrupciones generadas, las más recientes primero
+# Context: Video timing viewer: recording is on and the interrupt log is empty.
 debug-jag-video-irqs-empty = Ninguna grabada.
+# Context: Video timing viewer: recording is off, so there is no interrupt log.
 debug-jag-video-irqs-start = Inicia la captura para grabarlas.
+# Context: Tab and title of the viewer for blitter commands. The blitter copies and fills memory.
 debug-jag-blit-log = Log del blitter
+# Context: Blitter log choice: show the previous complete field.
 debug-jag-blit-last-field = Último campo completo
+# Context: Blitter log choice: show the field that is still being drawn.
 debug-jag-blit-running-field = Campo en curso
+# Context: Blitter log status line: number of commands and their total time.
 debug-jag-blit-status = Órdenes: { $blits } · { $ticks } ticks
+# Context: Blitter log warning when recording began in the middle of a field.
 debug-jag-blit-partial = La captura empezó a mitad del campo; faltan las órdenes anteriores.
+# Context: Blitter log warning when there were too many commands to keep.
 debug-jag-blit-omitted = Registro cortado: no se guardaron { $count } órdenes más.
+# Context: Blitter log when the chosen field has no commands.
 debug-jag-blit-empty = Ninguna orden del blitter en este campo.
+# Context: One row of the blitter log: number, line, size, source and destination address generators, time.
 debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } ticks
+# Context: Blitter log, mark on a command that the game stopped.
 debug-jag-blit-aborted = abortada
+# Context: Details of the chosen blitter command. $bits lists hardware flag names.
 debug-jag-blit-mode = Orden ${ $command } · { $bits }
+# Context: Details of the chosen blitter command: colour shading and depth, each on or off.
 debug-jag-blit-shading = Gouraud: { $gouraud } · Z: { $depth }
+# Context: Value of Gouraud or Z in the blitter details.
 debug-jag-blit-on = sí
+# Context: Value of Gouraud or Z in the blitter details.
 debug-jag-blit-off = no
+# Context: Details of the chosen blitter command: where it reads. bpp means bits per pixel.
 debug-jag-blit-source = Origen A{ $generator }: base ${ $base } · píxel ({ $x }, { $y }) · { $bpp } bpp · ancho { $width } · paso X { $step }
+# Context: Details of the chosen blitter command: where it writes. bpp means bits per pixel.
 debug-jag-blit-destination = Destino A{ $generator }: base ${ $base } · píxel ({ $x }, { $y }) · { $bpp } bpp · ancho { $width } · paso X { $step }
+# Context: Value of X step in the blitter details: eight bytes at a time.
 debug-jag-blit-step-phrase = frase
+# Context: Value of X step in the blitter details: one pixel at a time.
 debug-jag-blit-step-pixel = píxel
+# Context: Value of X step in the blitter details: the position does not move.
 debug-jag-blit-step-hold = fijo
+# Context: Value of X step in the blitter details: a fractional amount set by the game.
 debug-jag-blit-step-increment = incremento
+# Context: Details of the chosen blitter command: time, memory accesses and beam position at the start.
 debug-jag-blit-cost = { $ticks } ticks del sistema · { $reads } lecturas · { $writes } escrituras · iniciada en HC { $hc } VC { $vc }
+# Context: Blitter details, title of the register table.
 debug-jag-blit-registers = Registros al iniciar
+# Context: Blitter viewer hint above the picture that marks a command's pixels.
 debug-jag-blit-overlay = Líneas de pantalla registradas. Los píxeles marcados muestran bytes escritos por esta orden; una escritura de frase cuenta los ocho bytes.
+# Context: Blitter viewer when the command wrote nothing that is on screen.
 debug-jag-blit-not-visible = Ninguna línea de pantalla registrada muestra los bytes escritos.
+# Context: Blitter viewer warning when a command wrote to too many places to record.
 debug-jag-blit-spans-cut = Los rangos escritos superaron el límite del registro; las marcas están incompletas.
 
 ## PC Engine event viewer (#603).
@@ -2327,42 +2443,75 @@ shell-debugger-pce-events-audio-sector = Sector CD-DA { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = Nibble ADPCM { $value } de { $address }
 
+# Context: Tab and title of the viewer that shows which chip used the main bus over time.
 debug-jag-bus-timeline = Arbitraje del bus
+# Context: Bus timeline when the emulation stopped where it cannot be read.
 debug-jag-bus-unavailable = La cronología del bus no está disponible en este punto.
+# Context: Bus timeline, the period on show.
 debug-jag-bus-field = Campo · ciclos { $start }–{ $end }
+# Context: Bus timeline warning when the field had too many entries. Occupancy is the summary table.
 debug-jag-bus-truncated = La cronología alcanzó el límite de registro. La ocupación abarca todo el campo.
+# Context: Bus timeline, bus owner: the memory refresh.
 debug-jag-bus-refresh = Refresco de DRAM
+# Context: Bus timeline table header with three columns.
 debug-jag-bus-columns = Ciclos de referencia · Dueño del bus · Maestros en espera
+# Context: Bus timeline, bus owner: nobody.
 debug-jag-bus-idle = Inactivo
+# Context: Bus timeline entry: a memory bank opened another row.
 debug-jag-bus-page = Banco de DRAM { $bank } · Apertura de fila { $row }
+# Context: Bus timeline, label of the field for a memory address.
 debug-jag-bus-address = Dirección de DRAM (hex)
+# Context: Bus timeline error below the address field.
 debug-jag-bus-invalid-address = Introduce una dirección de DRAM entre $000000 y $1FFFFF.
+# Context: Bus timeline button that shows the instruction that last wrote the address.
 debug-jag-bus-writer-pc = Ir a la última instrucción de escritura en { $pc }
+# Context: Bus timeline result: a chip wrote the address without a processor. DMA is that kind of transfer.
 debug-jag-bus-writer-dma = Última escritura: transferencia DMA { $beat } en el ciclo { $at }
+# Context: Bus timeline result: a write is known but not where it came from.
 debug-jag-bus-writer-unknown = Se registró la última escritura, pero se desconoce su instrucción de origen.
+# Context: Bus timeline result: no write since recording began.
 debug-jag-bus-writer-missing = No se ha registrado ninguna escritura en este byte desde el ciclo { $from }.
 
 debug-a7800-ym-status = Estado
 debug-a7800-ym-key-on = Operadores activos
 
+# Context: Button that starts the search for programming mistakes in the running game.
 debug-jag-fault-start = Iniciar detectores
+# Context: Button that stops the search for programming mistakes.
 debug-jag-fault-stop = Detener detectores
+# Context: Button on a finding that lets its rule report once more.
 debug-jag-fault-again = Volver a informar
+# Context: Note in the panel with programming mistakes.
 debug-jag-fault-coverage = Hasta cuatro avisos por regla. Al detener los detectores se borran los hallazgos.
+# Context: Panel with programming mistakes while its list is empty.
 debug-jag-fault-empty = Aún no se ha detectado nada.
+# Context: Finding, first line: which processor used which address.
 debug-jag-fault-at = { $cpu } en { $address }.
+# Context: Finding, second line: address of the instruction.
 debug-jag-fault-pc = Instrucción en { $pc }.
+# Context: Finding with advice: a jump outside the chip's own memory (SRAM).
 debug-jag-fault-jag-external-branch = Un salto desde memoria externa puede corromper las instrucciones precargadas. Mueve el salto a la SRAM local.
+# Context: Finding with advice: a jump right after another jump. The delay slot is the instruction after a jump.
 debug-jag-fault-jag-slot-branch = Un salto ocupó la ranura de retardo de un salto tomado. Mueve el segundo salto fuera de la ranura.
+# Context: Finding with advice. MOVEI and MOVE PC are instruction names. The delay slot is the instruction after a jump.
 debug-jag-fault-jag-slot-move = MOVEI o MOVE PC ocupó la ranura de retardo de un salto tomado. Mueve la instrucción fuera de la ranura.
+# Context: Finding with advice for step-by-step execution. MOVEI is an instruction name.
 debug-jag-fault-jag-step-movei = Ejecutar paso a paso un MOVEI externo puede vaciar la cola de precarga. Usa una copia en la SRAM local.
+# Context: Finding with advice: an address that is not a multiple of the data size.
 debug-jag-fault-jag-operand-alignment = Un operando RISC estaba desalineado. Usa la alineación natural.
+# Context: Finding with advice: a write used a value before it was ready.
 debug-jag-fault-jag-indexed-store = Una escritura indexada leyó un resultado pendiente. Fuerza primero una dependencia de lectura.
+# Context: Finding with advice: a late read replaces a newer value in the same register.
 debug-jag-fault-jag-load-overwrite = Una lectura externa pendiente tenía el mismo destino. Añade una dependencia de lectura antes de sobrescribir el registro.
+# Context: Finding with advice. DMAEN is the name of a control bit.
 debug-jag-fault-jag-dsp-dma-store = El DSP escribió una palabra larga en DRAM con DMAEN activo. Desactiva DMAEN antes de acceder a memoria externa.
+# Context: Finding with advice: the blitter was still busy. IDLE is the name of a status bit.
 debug-jag-fault-jag-active-blitter-write = Se modificaron registros del blitter durante una operación. Espera a IDLE antes de programarlos.
+# Context: Finding with advice: a picture object at a wrong address.
 debug-jag-fault-jag-object-alignment = La cabecera de un mapa de bits activo estaba desalineada. Alinea las cabeceras fijas a 16 bytes y las escaladas a 32 bytes.
+# Context: Finding with advice: a picture list without an end mark. STOP is an object name.
 debug-jag-fault-jag-object-no-stop = La lista de objetos terminó sin STOP. Termina la ruta recorrida con un objeto STOP de tipo 4.
+# Context: Finding with advice: the save memory was locked. EWEN is a command name.
 debug-jag-fault-jag-eeprom-protected = Un comando de programación llegó a una EEPROM protegida. Envía EWEN antes de programarla.
 
 ## Game Boy Advance link desk (ADR-0034 D14).
@@ -2463,16 +2612,29 @@ shell-debugger-profiler = Perfilador
 shell-debugger-capture-start = Iniciar captura
 shell-debugger-capture-stop = Detener captura
 shell-debugger-capture-clear = Borrar historial
+# Context: Profiler summary line. Both values are counts.
 shell-debugger-jag-profile-totals = { $instructions } instrucciones · { $ticks } ticks de referencia
+# Context: Profiler note that explains how a processor's time is counted.
 shell-debugger-jag-profile-time = Cuenta el tiempo desde que empieza la instrucción hasta que se retira. Los tiempos pueden solaparse.
+# Context: Profiler warning when the record has gaps. All values are counts.
 shell-debugger-jag-profile-loss = Perfil parcial · { $omitted } ejecuciones omitidas · { $unpaired } retiradas sin pareja · { $abandoned } inicios abandonados
+# Context: Profiler table header with three columns. Keep the spacing between them.
 shell-debugger-jag-profile-columns = Dirección      Veces        Ticks
+# Context: Title of the panel that shows how much each chip uses the main bus.
 shell-debugger-jag-load = Carga del bus
+# Context: Bus load panel, the measured period. $ticks is its length.
 shell-debugger-jag-load-field = Último campo de vídeo completo · { $ticks } ticks de referencia
+# Context: Bus load table header: the chip that uses the bus. Room: ~16 characters.
 shell-debugger-jag-load-master = Maestro
+# Context: Bus load table header: percentage of time on the bus. Room: ~16 characters.
 shell-debugger-jag-load-busy = Uso del bus
+# Context: Bus load table header: how often the chip got the bus. Room: ~16 characters.
 shell-debugger-jag-load-grants = Concesiones
+# Context: Bus load table header: time spent waiting for the bus. Room: ~16 characters.
 shell-debugger-jag-load-wait = Ticks de espera
+# Context: Bus load panel before the first measurement.
 shell-debugger-jag-load-waiting = Avanza un campo de vídeo completo para ver la carga del bus.
+# Context: Bus load table row: the chip that builds the picture. A hardware name.
 shell-debugger-jag-object-processor = Object Processor
+# Context: Bus load table row: the chip that copies and fills memory. A hardware name.
 shell-debugger-jag-blitter = Blitter

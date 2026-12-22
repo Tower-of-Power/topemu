@@ -375,8 +375,11 @@ jaguar-disc-ambiguous = O layout de sessões desta imagem admite mais de uma lei
 jaguar-disc-contradictory = O layout de sessões desta imagem contradiz as faixas. Use um dump verificado do disco.
 # Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
 jaguar-disc-flattened-hint = Se este for um jogo de Jaguar CD, a imagem perdeu o layout de sessões (CHD achatado); use o dump CUE/BIN.
+# Context: System name in launch messages, saved games and the library. A product name.
 jaguar-console = Jaguar
+# Context: System name for a Jaguar with the CD unit. A product name.
 jaguar-cd-console = Jaguar CD
+# Context: Name of the console's own controller in the controller settings.
 jaguar-standard-pad = Controle do Jaguar
 jaguar-port-empty = Nada conectado
 jaguar-team-tap = Team Tap
@@ -385,21 +388,37 @@ jaguar-rotary-identified = Controle giratório (detectável)
 jaguar-mouse-st = Mouse de Atari ST
 jaguar-mouse-amiga = Mouse de Amiga
 jaguar-mouse-amiga-st-adapter = Mouse de Amiga no adaptador ST
+# Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
 jaguar-launch-usage = topemu --jaguar --console ARQUIVO --wave ARQUIVO [--cart ARQUIVO] [--boot k|m|stub93|stub94|open] [--cd ARQUIVO] [--cd-eeprom ARQUIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+# Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
 jaguar-launch-read = Não foi possível ler { $role } de { $path }. { $error }
+# Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.
 jaguar-firmware-pairing = { $profile } não pode usar o firmware de console { $console } com a expansão { $expansion }.
+# Context: First sentence of the two firmware errors below. $role is the ROM's purpose, $image its name, $length its size.
 jaguar-firmware-expected = { $profile } precisa de { $role } ({ $image }, { $length } bytes)
+# Context: Launch error when a required ROM was not chosen. $expected is the sentence above.
 jaguar-firmware-missing = { $expected }. A imagem não foi fornecida.
+# Context: Launch error when a ROM file is not the expected one. $expected is the sentence above, $hash a SHA-1.
 jaguar-firmware-mismatch = { $expected }. A imagem fornecida tem { $length } bytes e SHA-1 { $hash }.
+# Context: Launch error for every other reason. $error is a technical text in English.
 jaguar-start-failed = Não foi possível iniciar o Jaguar. { $error }
+# Context: Launch error when the CD unit's EEPROM file has the wrong size.
 jaguar-cd-eeprom-size = A imagem da EEPROM do Jaguar CD precisa ter exatamente 128 bytes.
+# Context: Launch error for a fixed CD speed. Names the option CD data speed and its value Guest-controlled.
 jaguar-cd-speed-unqualified = Uma velocidade fixa de CD exige um firmware de Jaguar CD verificado para isso. Defina Velocidade de dados do CD como Controlada pelo jogo para continuar.
+# Context: Message when a saved state belongs to another machine setup. $slot is the slot number.
 jaguar-state-machine-mismatch = O slot { $slot } exige a placa, o firmware, a mídia e as configurações de máquina originais do Jaguar.
+# Context: Message when a saved state needs other save files. EEPROM and Memory Track are save devices.
 jaguar-state-save-mismatch = O slot { $slot } exige as imagens de EEPROM e Memory Track do início da sessão original.
+# Context: Message when a saved state cannot be read. $slot is the slot number.
 jaguar-state-invalid = Não foi possível carregar o slot { $slot }: o estado do Jaguar é inválido ou está danificado.
+# Context: Reason why a verified run cannot start: the CD data speed option is changed.
 jaguar-claim-cd-speed = Reivindicações de integridade exigem a velocidade de dados do CD controlada pelo jogo.
+# Context: Reason why a verified run cannot start: the console clock option is changed.
 jaguar-claim-clock-scale = Reivindicações de integridade exigem o clock original do Jaguar.
+# Context: Reason why a verified run cannot start: the idle-loop skip option is on.
 jaguar-claim-idle-loop = Reivindicações de integridade exigem que o salto de loop ocioso do Jaguar esteja desligado.
+# Context: Reason why a verified run cannot start with this firmware and game.
 jaguar-claim-unqualified = Esta combinação de firmware e disco ou cartucho do Jaguar ainda não foi verificada para reivindicações de integridade.
 
 ## Atari Jaguar, strings from earlier issues of the epic.
