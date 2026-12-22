@@ -126,15 +126,7 @@ impl Devices {
 
     pub fn peek(&self, physical: u32, io: IoView) -> PortRead {
         match self.decode(physical) {
-            Target::Card(address) => {
-                let (value, offset) = self.card.peek(address);
-                let storage = StorageByte {
-                    id: super::mapper::ROM,
-                    offset: u32::try_from(offset).unwrap_or_default(),
-                    lane: 0,
-                };
-                PortRead::stored(value, storage)
-            }
+            Target::Card(address) => self.card.peek(address),
             Target::Wram(offset) => PortRead::stored(self.wram.bytes()[offset], wram_byte(offset)),
             Target::Video(port) => self.video.peek(port),
             Target::Psg(_) => self.sound.peek(io.latch),

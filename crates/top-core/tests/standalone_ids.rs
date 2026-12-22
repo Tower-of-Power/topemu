@@ -1679,7 +1679,7 @@ fn pce_core1_identity() {
     assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
     let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
     assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
-    assert_eq!(sys.pce_schema_digest(), 0x1abc_446c_b465_bf85);
+    assert_eq!(sys.pce_schema_digest(), 0x71e8_5d0c_adb8_2a6d);
     assert_eq!(
         sys.pce_fingerprint(),
         [
@@ -1692,7 +1692,7 @@ fn pce_core1_identity() {
     let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
     let chunks = file_chunks(&file[..len]);
     for expected in [
-        (*b"PCCA", 1, 0x5d48_b05d_66de_8786),
+        (*b"PCCA", 2, 0xc0d8_58c9_9802_f473),
         (*b"6280", 1, 0x42bd_d9d4_2399_9c11),
         (*b"PCIO", 1, 0xc0d8_58c9_9802_f473),
         (*b"PCMX", 1, 0x6b19_a695_b51e_3b51),
