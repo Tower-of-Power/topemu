@@ -223,8 +223,16 @@ impl Vdc {
     /// the video-bus sample if a dot starts. Bus completions happen before
     /// raster events. CPU effects follow this call, per ADR-0033.
     pub fn clock(&mut self, tick: RasterTick) -> Option<Pixel> {
+        self.clock_bus(tick, false)
+    }
+
+    /// Clock the chip and record transfers. Populated writes are always
+    /// available in `bus_transfers`. Enable reads for bus tracing.
+    pub fn clock_bus(&mut self, tick: RasterTick, observe_reads: bool) -> Option<Pixel> {
+        self.transfer_count = 0;
+        self.observe_reads = observe_reads;
         let synced = self.s.raster.synced;
-        self.clock_bus(tick, 3);
+        self.clock_memory(tick, 3);
         self.update_position(tick);
         if tick.h == 0 || !synced {
             self.line_start(tick, None);
@@ -236,7 +244,9 @@ impl Vdc {
 
     /// Clock a PC-FX VDC. The board applies external sync after both dots.
     pub fn clock_pcfx(&mut self, tick: RasterTick, sync_edge: bool) -> Option<Pixel> {
-        self.clock_bus(tick, tick.divider);
+        self.transfer_count = 0;
+        self.observe_reads = false;
+        self.clock_memory(tick, tick.divider);
         if !self.s.raster.synced {
             self.pcfx_vsync();
         }
@@ -267,7 +277,7 @@ impl Vdc {
         self.enter_vsw();
     }
 
-    fn clock_bus(&mut self, tick: RasterTick, clocks: u8) {
+    fn clock_memory(&mut self, tick: RasterTick, clocks: u8) {
         if self.s.raster.synced {
             let dma_owns = self.s.transfer.dma();
             let cpu_due = tick.service && self.s.transfer.busy();

@@ -2,22 +2,22 @@
 
 ## Question
 
-How long do commands, sprites, clears and swaps take, and which causes assert the interrupt line?
+What are command, macro, sprite and clear latencies and contention rules, and on which cycles do busy flags and swap boundaries change?
 
 ## Why it matters
 
-Titles pace themselves on completion flags.
+Polling and draw ordering depend on elapsed machine time.
 
 ## What the references say
 
-NEC manual gives peak rates (`official`). PCFXemu fits lit-vertex cost to videos and never raises the interrupt (`single-source`).
+The manual documents interrupt causes, mask and clear behavior, clocked display events, swap/clear fences, restart delays and approximate throughput. It names Vblank and Vsync in different swap descriptions. Exact FIFO threshold re-arming, macro completion relative to downstream work, overlapping sprite starts, and hidden-clear validity sequencing need measurement. PCFXemu fits lit-vertex cost and posts status without asserting the board interrupt.
 
-Sources and confidence are listed in [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md).
+The [Aurora specification](../../crates/top-huc6273/src/lib.rs) identifies the sources and confidence levels.
 
 ## How it could be settled
 
-Timer-based test program on a card; frame counting from hardware video.
+Trace IRQ and busy observations against a card timer, including command macros around FIFO thresholds, sprite start during a swap and hidden-clear frames.
 
 ## Current implementation choice
 
-Not implemented.
+None yet. The specification defines the documented behavior.
