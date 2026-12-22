@@ -8,10 +8,10 @@ use sha2::{Digest, Sha256};
 use top_core::{
     System, Time,
     a7800::{
-        A7800, A7800TimingProfile, Config, DebugRun, HscMedia, RunError, Stop,
+        A7800, A7800TimingProfile, Config, DebugRun, HscMedia, Input, RunError, Stop,
         cartridge_battery_key,
     },
-    cartridge::a7800::{Conflicts, Resolution},
+    cartridge::a7800::{Conflicts, Controller, Resolution},
 };
 use top_host_api::{
     AddressSpace, AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase,
@@ -39,7 +39,9 @@ mod tests;
 pub use claims::{A7800ClaimIdentity, A7800Sealed};
 pub use durable::{battery_filename, eeprom_filename, hsc_filename};
 pub use movie::{A7800Movie, MovieEvent};
-pub use options::{ARTIFACT_KEY, CROP_KEY, PALETTE_KEY, RUN_AHEAD_KEY};
+pub use options::{
+    A7800_PORT_KEYS, ARTIFACT_KEY, CROP_KEY, PALETTE_KEY, RUN_AHEAD_KEY, a7800_controller_choice,
+};
 pub use presentation::{A7800Artifact, Crop, Presentation};
 pub use state::A7800Checkpoint;
 
@@ -120,7 +122,9 @@ pub struct A7800Session {
     predicted: Option<Picture>,
     presentation: Presentation,
     options: Vec<OptionDef>,
-    ports: [PortDevice; 2],
+    ports: [Vec<PortDevice>; 2],
+    /// What "From the game" plugs in.
+    authored: [Controller; 2],
     run_ahead: Option<NonZeroU8>,
     last_field: Option<FieldInfo>,
     last_stop: Option<RunError>,
@@ -262,7 +266,8 @@ impl A7800Session {
     fn from_system(system: System<A7800>, content_identity: [u8; 32]) -> Self {
         let options = options::schema();
         let eeprom = system.a7800_eeprom().map(durable::EepromStore::new);
-        let ports = input::devices(system.a7800_cartridge().configuration().controllers);
+        let ports = input::choices(system.a7800_eeprom().is_some());
+        let authored = system.a7800_cartridge().configuration().controllers;
         let states = Box::new(state::States::new(&system));
         Self {
             system,
@@ -270,6 +275,7 @@ impl A7800Session {
             content_identity,
             options,
             ports,
+            authored,
             cold: None,
             patches: top_cheats::Patches::new(),
             battery: None,
@@ -385,6 +391,12 @@ impl A7800Session {
         }
     }
 
+    /// The controllers "From the game" plugs in: those of the header or the
+    /// catalogue, without the player's choice.
+    pub fn set_authored_controllers(&mut self, controllers: [Controller; 2]) {
+        self.authored = controllers;
+    }
+
     fn power_cycle(&mut self) -> Result<(), EventError> {
         if self.movie.is_some() || self.speculative || self.active_integrity_claim().is_some() {
             return Err(EventError::Refused);
@@ -407,9 +419,20 @@ impl A7800Session {
         )
         .map_err(|_| EventError::Refused)?;
         cold.instance = instance;
+        let plugged = self.system.a7800_controllers();
         self.system = system;
         self.states.power_cycled(&self.system);
         self.input_submitted = false;
+        // Power does not unplug a controller. One swapped in since the start
+        // goes back, and keeps this boot out of a claim.
+        for (port, controller) in (0..).zip(plugged) {
+            if self.system.a7800_controllers()[usize::from(port)] != controller {
+                self.system
+                    .a7800_submit_input(Time::a7800(1), Input::Attach { port, controller })
+                    .map_err(|_| EventError::Refused)?;
+                self.input_submitted = true;
+            }
+        }
         self.picture = Picture::default();
         self.after_restore();
         if let Some(debugger) = &mut self.debugger {

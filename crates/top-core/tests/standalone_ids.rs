@@ -2082,7 +2082,7 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 3, 2, 7, 3)
+        (*b"A780", 4, 2, 7, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(

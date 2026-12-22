@@ -730,7 +730,7 @@ option-a7800-port-1-none = なし
 
 # Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
 option-a7800-port-2 = 右の端子
-    .help = この端子につなぐ機器です。
+    .help = この端子につなぐ機器です。SaveKey や AtariVox なしで始めたゲームで選んだ場合は、次回の起動から有効になります。
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-auto = ゲームに合わせる
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.

@@ -273,6 +273,18 @@
 //!     or PAL store. Both console regimes use their board's timing profile.
 //!     ADR-0038 durability rule.
 //!
+//! ## 9. Swapping controllers
+//!
+//! 33. A controller is unplugged and another plugged in by a timestamped
+//!     input, never by rebuilding the machine. The new device starts
+//!     released, samples still queued for the old one are dropped, and the
+//!     paddle capacitors keep their charge. The jacks are machine state;
+//!     the identity binds only the controllers fitted at power-on. Project
+//!     choice, the rule of 2600-IO.
+//! 34. The EEPROM can be plugged back only into a machine that had it at
+//!     power-on, because its store is opened then. Unplugging it resets its
+//!     serial interface and keeps the memory. Project choice.
+//!
 //! # Known unknowns
 //!
 //! - U-1842 — button-mode edge cases: A7800's held mode, INPT0–3 in

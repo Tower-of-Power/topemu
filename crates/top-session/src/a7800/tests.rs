@@ -175,6 +175,75 @@ fn the_artifact_option_is_read_back_and_leaves_the_machine_alone() {
 }
 
 #[test]
+fn a_controller_swap_applies_live_and_replays() {
+    let mut original = fixture(|_| {});
+    let identity = original.replay_identity();
+    run(&mut original);
+    original.begin_movie().unwrap();
+    original.set_option(A7800_PORT_KEYS[0], "driving").unwrap();
+    assert_eq!(original.value(A7800_PORT_KEYS[0]), Some("driving"));
+    assert_eq!(original.device(0), Some(769));
+    original
+        .submit_input(
+            Time {
+                edge: original.cut().edge + 2,
+                ..original.cut()
+            },
+            HostEventKind::AtariDriving {
+                port: 0,
+                steps: 1,
+                fire: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(original.replay_identity(), identity);
+    let movie = original.finish_movie().unwrap();
+    let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
+    assert_eq!(movie.entries().len(), 2);
+
+    let mut replay = fixture(|_| {});
+    movie.restore_start(&mut replay).unwrap();
+    movie.replay_due(&mut replay, &mut 0).unwrap();
+    assert_eq!(run(&mut original), run(&mut replay));
+    assert_eq!(original.state_hash(), replay.state_hash());
+    assert_eq!(replay.device(0), Some(769));
+
+    // "From the game" brings back what the session started with.
+    original.set_option(A7800_PORT_KEYS[0], "auto").unwrap();
+    assert_eq!(original.value(A7800_PORT_KEYS[0]), Some("proline"));
+}
+
+#[test]
+fn a_state_carries_the_controller() {
+    let mut original = fixture(|_| {});
+    original.set_option(A7800_PORT_KEYS[1], "joystick").unwrap();
+    run(&mut original);
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let bytes = original.save_bytes(context).unwrap();
+        let mut restored = fixture(|_| {});
+        restored.load_bytes(context, &bytes).unwrap();
+        assert_eq!(restored.value(A7800_PORT_KEYS[1]), Some("joystick"));
+    }
+}
+
+#[test]
+fn a_save_device_the_session_started_without_waits_for_the_next_start() {
+    let mut session = fixture(|_| {});
+    session.set_option(A7800_PORT_KEYS[1], "atarivox").unwrap();
+    assert_eq!(session.value(A7800_PORT_KEYS[1]), Some("proline"));
+    assert!(session.set_device(1, 1792).is_err());
+
+    let mut fitted = fixture(|config| config.cartridge.controllers[1] = Controller::AtariVox);
+    fitted.set_option(A7800_PORT_KEYS[1], "joystick").unwrap();
+    fitted.set_option(A7800_PORT_KEYS[1], "atarivox").unwrap();
+    assert_eq!(fitted.value(A7800_PORT_KEYS[1]), Some("atarivox"));
+    assert_eq!(
+        fitted.set_option(A7800_PORT_KEYS[0], "atarivox"),
+        Err(EventError::Unsupported)
+    );
+}
+
+#[test]
 fn restore_detaches_only_a_divergent_battery_branch() {
     use top_core::cartridge::a7800::{Ram, RamDecode, Window};
 

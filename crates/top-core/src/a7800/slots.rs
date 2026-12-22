@@ -285,7 +285,7 @@ impl Machine {
         let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let listening = output.as_ref().and_then(|sink| sink.a7800_listening_mask());
         let mut cursor = from;
-        let guns = self.bus.ports.has_gun();
+        let mut guns = self.bus.ports.has_gun();
         // A debugger cut between reads has already processed the other work
         // at the grant edge, including the first held CPU slot.
         if self.maria.dma_bus() == DmaBus::Granted && cursor < trace.target {
@@ -335,7 +335,11 @@ impl Machine {
                     });
                 }
             }
-            self.apply_inputs(at, &mut trace);
+            if at == input {
+                self.apply_inputs(at, &mut trace);
+                // A swap can plug the light gun in or out.
+                guns = self.bus.ports.has_gun();
+            }
             // The sensor reaches the TIA before a VBLANK write or a read on
             // this edge.
             if guns && at == dot && self.bus.ports.settle_guns() {
@@ -461,7 +465,7 @@ impl Machine {
         while let Some(edge) = self.board.inputs[0].filter(|edge| edge.at == at) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[HOST_SLOTS - 1] = None;
-            self.bus.ports.apply(edge, self.bus.riot.port_a_outputs());
+            self.bus.apply_input(edge);
             self.bus.publish_jacks(at);
             self.bus.publish_triggers();
             if trace.callback.is_some() {

@@ -539,6 +539,21 @@ impl Bus {
         self.ports.swcha() & self.serial.pins()
     }
 
+    /// Apply a queued input. Unplugging the save device resets its interface,
+    /// and plugging it back sees the lines as the guest holds them.
+    pub(super) fn apply_input(&mut self, edge: super::ports::InputEdge) {
+        let held = self.ports.holds_eeprom();
+        let outputs = self.riot.port_a_outputs();
+        self.ports.apply(edge, outputs);
+        if held != self.ports.holds_eeprom() {
+            self.serial = if held {
+                super::eeprom::Serial::COLD
+            } else {
+                super::eeprom::Serial::attached(outputs)
+            };
+        }
+    }
+
     pub(super) fn port_a_changed(
         &mut self,
         before: u8,
@@ -550,7 +565,9 @@ impl Bus {
             return;
         }
         self.ports.port_a_changed(before, after);
-        if let Some(image) = &mut self.eeprom {
+        if self.ports.holds_eeprom()
+            && let Some(image) = &mut self.eeprom
+        {
             self.serial
                 .publish(after, at, super::eeprom::busy_ticks(timebase), image);
         }

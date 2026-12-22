@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
 use top_a7800::Latches;
-use top_cart::a7800::Window;
+use top_cart::a7800::{Controller, Window};
 use top_maria::{DmaBus, LINE_CELLS, Maria};
 use top_pokey::PokeyState;
 use top_state::{
@@ -25,7 +25,7 @@ use super::{
     decode::{Control, Decode},
     eeprom::{self, Serial},
     expansion::{HSC_PATH, HighScore},
-    ports::{Device, Ports, jack_time},
+    ports::{Ports, jack_time},
     slots::{BoardState, CpuWait},
     sound::ConnectorSound,
     video::FrameEnd,
@@ -101,8 +101,9 @@ impl Parameters {
         self.config.power()
     }
 
-    fn devices(&self) -> [Device; 2] {
-        self.config.cartridge.controllers.map(Device::new)
+    /// Whether the save memory was fitted at power-on.
+    fn eeprom_slot(&self) -> bool {
+        self.config.cartridge.controllers[1] == Controller::AtariVox
     }
 
     fn hardware(&self) -> [u8; 4] {
@@ -448,7 +449,7 @@ impl Stateful for Machine {
                 register != 1 && !top_tia::audio::Audio::decodes(register)
             })
             || !s.ports.valid(
-                parameters.devices(),
+                parameters.eeprom_slot(),
                 s.riot.port_a_outputs(),
                 s.tia.timing.vblank_pins() & 0x80 != 0,
                 u64::MAX,
@@ -479,12 +480,12 @@ impl Stateful for Machine {
                     % u64::from(top_tia::LINE_CLOCKS)
             || !s.valid_calendar(
                 parameters.timebase,
-                parameters.devices(),
+                parameters.eeprom_slot(),
                 cut.edge,
                 consumed_through,
             )
             || !s.ports.valid(
-                parameters.devices(),
+                parameters.eeprom_slot(),
                 s.riot.port_a_outputs(),
                 s.tia.timing.vblank_pins() & 0x80 != 0,
                 jack_time(consumed_through),
@@ -583,7 +584,7 @@ const fn valid_control(control: Control) -> bool {
 
 impl Scalars {
     fn valid_serial(&self, parameters: &Parameters, at: u64) -> bool {
-        if parameters.devices()[1] == Device::Eeprom {
+        if self.ports.holds_eeprom() {
             self.serial.valid(
                 self.riot.port_a_outputs(),
                 at,
@@ -615,7 +616,7 @@ impl Scalars {
     fn valid_calendar(
         &self,
         timebase: A7800Timebase,
-        devices: [Device; 2],
+        eeprom_slot: bool,
         cut: u64,
         consumed_through: u64,
     ) -> bool {
@@ -639,9 +640,12 @@ impl Scalars {
                 }
         });
         let mut previous = Some(consumed_through);
+        let fits = self
+            .ports
+            .queue_valid(eeprom_slot, board.inputs.iter().flatten().copied());
         let ordered = board.inputs.iter().all(|edge| {
             if let Some(edge) = edge {
-                let valid = edge.valid(devices) && previous.is_some_and(|prior| prior <= edge.at);
+                let valid = previous.is_some_and(|prior| prior <= edge.at);
                 previous = Some(edge.at);
                 valid
             } else {
@@ -651,6 +655,7 @@ impl Scalars {
         });
         valid_boundary
             && ordered
+            && fits
             && (fallback || !self.board.control.tia_video() || board.tia_selected)
     }
 

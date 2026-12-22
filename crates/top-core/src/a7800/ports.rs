@@ -65,6 +65,8 @@ pub enum Input {
     /// The console's Pause button, a momentary switch the game reads. It does
     /// not pause the emulator.
     Pause { pressed: bool },
+    /// Unplug a jack and plug `controller` in (`io.rs` §9).
+    Attach { port: u8, controller: Controller },
 }
 
 const SNES_MASK: u16 = 0x0fff;
@@ -83,6 +85,7 @@ const DRIVING: u8 = 8;
 const KEYPAD: u8 = 10;
 const TRACKBALL: u8 = 12;
 const MOUSE: u8 = 14;
+const ATTACH: u8 = 16;
 /// Paddle and gun samples pack two 16-bit values and two flags.
 const PACKED: u64 = 1 << 34;
 
@@ -121,6 +124,48 @@ impl Device {
             Controller::AtariVox => Self::Eeprom,
             Controller::None | Controller::Mega7800 => Self::Empty,
         }
+    }
+
+    const fn controller(self) -> Controller {
+        match self {
+            Self::Empty => Controller::None,
+            Self::ProLine => Controller::ProLine,
+            Self::Joystick => Controller::Joystick,
+            Self::Paddles => Controller::Paddles,
+            Self::LightGun => Controller::LightGun,
+            Self::Trackball => Controller::Trackball,
+            Self::Driving => Controller::Driving,
+            Self::Keypad => Controller::Keypad,
+            Self::StMouse => Controller::StMouse,
+            Self::AmigaMouse => Controller::AmigaMouse,
+            Self::Snes2Atari => Controller::Snes2Atari,
+            Self::Eeprom => Controller::AtariVox,
+        }
+    }
+
+    fn from_value(value: u64) -> Option<Self> {
+        [
+            Self::Empty,
+            Self::ProLine,
+            Self::Joystick,
+            Self::Paddles,
+            Self::LightGun,
+            Self::Trackball,
+            Self::Driving,
+            Self::Keypad,
+            Self::StMouse,
+            Self::AmigaMouse,
+            Self::Snes2Atari,
+            Self::Eeprom,
+        ]
+        .into_iter()
+        .find(|&device| device as u64 == value)
+    }
+
+    /// Whether `port` can hold this device. The save device needs the right
+    /// jack and the memory fitted at power-on.
+    fn pluggable(self, port: usize, eeprom_slot: bool) -> bool {
+        self != Self::Eeprom || (port == 1 && eeprom_slot)
     }
 
     /// The shared 2600 device behind this jack. The others leave it open.
@@ -169,8 +214,29 @@ pub(super) struct InputEdge {
 }
 
 impl InputEdge {
-    pub(super) fn valid(self, devices: [Device; 2]) -> bool {
-        let device = devices[usize::from(self.target & 1)];
+    /// The jack this edge samples or attaches; the console switches have none.
+    fn jack(self) -> Option<usize> {
+        match self.target {
+            SWITCHES | PAUSE => None,
+            target => Some(usize::from(target & 1)),
+        }
+    }
+
+    /// The device this edge plugs in.
+    fn attaches(self) -> Option<(usize, Device)> {
+        if self.target & !1 != ATTACH {
+            return None;
+        }
+        Some((
+            usize::from(self.target & 1),
+            Device::from_value(self.value)?,
+        ))
+    }
+
+    /// Whether the edge fits `devices`, the jacks as they are when it lands.
+    pub(super) fn valid(self, devices: [Device; 2], eeprom_slot: bool) -> bool {
+        let port = usize::from(self.target & 1);
+        let device = devices[port];
         self.at < u64::MAX
             && match self.target {
                 SWITCHES => self.value & !0xc3 == 0,
@@ -192,6 +258,8 @@ impl InputEdge {
                         matches!(device, Device::StMouse | Device::AmigaMouse)
                             && self.value < 1 << 33
                     }
+                    ATTACH => Device::from_value(self.value)
+                        .is_some_and(|device| device.pluggable(port, eeprom_slot)),
                     _ => false,
                 },
             }
@@ -288,6 +356,10 @@ impl Ports {
             SWITCHES => self.switches = (self.switches & !0xc3) | low,
             PAUSE => self.switches = (self.switches & !8) | (low << 3),
             target => match target & !1 {
+                ATTACH => {
+                    let (_, device) = edge.attaches().expect("validated input edge");
+                    self.plug(port, device);
+                }
                 PAD => {
                     let buttons = u16::from_le_bytes([low, high]);
                     if self.devices[port] == Device::Joystick {
@@ -363,6 +435,41 @@ impl Ports {
         }
     }
 
+    /// Swap the device in a jack. The new one starts released; the paddle
+    /// capacitors keep their charge until the jacks are published again.
+    fn plug(&mut self, port: usize, device: Device) {
+        if self.devices[port] == device {
+            return;
+        }
+        self.devices[port] = device;
+        self.pads[port] = 0;
+        self.jacks[port].attach(device.jack());
+        self.guns[port] = Gun::default();
+        self.snes[port] = SnesShift::default();
+    }
+
+    /// Check an ordered queue against these jacks. An attach changes what the
+    /// later samples must match.
+    pub(super) fn queue_valid(
+        self,
+        eeprom_slot: bool,
+        edges: impl IntoIterator<Item = InputEdge>,
+    ) -> bool {
+        let mut devices = self.devices;
+        edges.into_iter().all(|edge| {
+            let valid = edge.valid(devices, eeprom_slot);
+            if let Some((port, device)) = edge.attaches() {
+                devices[port] = device;
+            }
+            valid
+        })
+    }
+
+    /// Whether the right jack holds the save device now.
+    pub(super) fn holds_eeprom(self) -> bool {
+        self.devices[1] == Device::Eeprom
+    }
+
     fn sample(&mut self, port: usize, outputs: u8, input: a2600::Input) {
         self.jacks[port].sample(
             A2600InputChange::from_input(input),
@@ -396,11 +503,12 @@ impl Ports {
         }
     }
 
-    /// Whether the saved jacks fit the configured devices, with no capacitor
-    /// ahead of `bound` in jack time.
-    pub(super) fn valid(self, devices: [Device; 2], outputs: u8, dumped: bool, bound: u64) -> bool {
+    /// Whether the saved jacks are ones this machine can hold, with no
+    /// capacitor ahead of `bound` in jack time.
+    pub(super) fn valid(self, eeprom_slot: bool, outputs: u8, dumped: bool, bound: u64) -> bool {
         let mates = mates(&self.jacks);
-        self.devices == devices
+        let devices = self.devices;
+        (0..2).all(|port| devices[port].pluggable(port, eeprom_slot))
             && self.switches & 0x34 == 0x34
             && (0..2).all(|port| {
                 let device = devices[port];
@@ -505,6 +613,25 @@ impl System<A7800> {
         self.machine.sys.bus.ports.switches
     }
 
+    /// The controllers in the two jacks once every queued attach has landed.
+    /// The configuration holds the ones fitted at power-on.
+    #[must_use]
+    pub fn a7800_controllers(&self) -> [Controller; 2] {
+        self.a7800_devices_at(u64::MAX).map(Device::controller)
+    }
+
+    fn a7800_devices_at(&self, at: u64) -> [Device; 2] {
+        let mut devices = self.machine.sys.bus.ports.devices;
+        for edge in self.machine.sys.board.inputs.iter().flatten() {
+            if edge.at <= at
+                && let Some((port, device)) = edge.attaches()
+            {
+                devices[port] = device;
+            }
+        }
+        devices
+    }
+
     /// Queue a board input. Equal-edge events retain submission order.
     ///
     /// # Errors
@@ -519,13 +646,14 @@ impl System<A7800> {
         {
             return Err(SubmitError::Past);
         }
+        let devices = self.a7800_devices_at(at.edge);
+        let eeprom_slot = self.machine.sys.bus.eeprom.is_some();
         let (target, value) = match input {
             Input::Pad {
                 port: port @ 0..=1,
                 buttons,
             } => {
-                let device = self.machine.sys.bus.ports.devices[usize::from(port)];
-                let mask = if device == Device::Snes2Atari {
+                let mask = if devices[usize::from(port)] == Device::Snes2Atari {
                     SNES_MASK
                 } else {
                     PAD_MASK
@@ -581,6 +709,12 @@ impl System<A7800> {
                     | (u64::from(right_difficulty_a) << 7),
             ),
             Input::Pause { pressed } => (PAUSE, u64::from(!pressed)),
+            Input::Attach {
+                port: port @ 0..=1,
+                controller,
+            } if controller != Controller::Mega7800 => {
+                (ATTACH + port, Device::new(controller) as u64)
+            }
             _ => return Err(SubmitError::Invalid),
         };
         let edge = InputEdge {
@@ -588,10 +722,24 @@ impl System<A7800> {
             target,
             value,
         };
-        if !edge.valid(self.machine.sys.bus.ports.devices) {
+        if !edge.valid(devices, eeprom_slot) {
             return Err(SubmitError::Invalid);
         }
         let queue = &mut self.machine.sys.board.inputs;
+        if let Some((port, _)) = edge.attaches() {
+            // What is still queued past the swap belonged to the unplugged
+            // device.
+            let mut kept = 0;
+            for index in 0..HOST_SLOTS {
+                if let Some(queued) = queue[index]
+                    && !(queued.at > edge.at && queued.jack() == Some(port))
+                {
+                    queue[kept] = Some(queued);
+                    kept += 1;
+                }
+            }
+            queue[kept..].fill(None);
+        }
         if queue[HOST_SLOTS - 1].is_some() {
             return Err(SubmitError::Full);
         }

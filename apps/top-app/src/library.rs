@@ -1292,8 +1292,9 @@ pub(crate) fn row_name(layout: Layout, port: Port, button: Button) -> String {
         Layout::Atari7800 => Some(A78_CONSOLE.as_slice()),
         _ => None,
     };
-    // The console's buttons are the left jack's; on the 7800 the right jack
-    // has its own Start, Select and X for a SNES2Atari adapter.
+    // The console's buttons are named on the left jack's rows; on the 7800 the
+    // right jack's rows keep their own Start, Select and X names for a
+    // SNES2Atari adapter.
     if let Some(rows) = console
         && (layout != Layout::Atari7800 || port == Port::One)
         && let Some((_, label)) = rows.iter().find(|(candidate, _)| *candidate == button)

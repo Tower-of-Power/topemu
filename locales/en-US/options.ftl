@@ -872,7 +872,7 @@ option-a7800-port-1-none = Nothing
 
 # Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
 option-a7800-port-2 = Right jack
-    .help = What is plugged into this jack.
+    .help = What is plugged into this jack. A SaveKey or AtariVox chosen for a game that started without one applies at the next start.
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-auto = From the game
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.

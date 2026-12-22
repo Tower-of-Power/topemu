@@ -80,7 +80,7 @@ pub use top_time::A7800TimingProfile;
 pub use video::{FrameBoundary, FrameEnd};
 
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
-pub const BEHAVIOUR_EPOCH: u32 = 3;
+pub const BEHAVIOUR_EPOCH: u32 = 4;
 pub const TIE_REVISION: u16 = 2;
 pub const POSITIONAL_REVISION: u16 = 7;
 pub const FRAME_CUT_REVISION: u16 = 3;

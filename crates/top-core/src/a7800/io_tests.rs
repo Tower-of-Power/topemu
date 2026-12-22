@@ -552,3 +552,79 @@ fn cold_eeprom_image_is_checked_and_bound_to_the_state_identity() {
     assert_eq!(seeded.a7800_eeprom(), Some(bytes.as_slice()));
     assert_ne!(erased.a7800_fingerprint(), seeded.a7800_fingerprint());
 }
+
+#[test]
+fn a_swap_is_an_input_that_the_state_carries() {
+    let mut original = machine([Controller::ProLine; 2], IDLE);
+    let pad = Input::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    let wheel = Input::Driving {
+        port: 0,
+        steps: 1,
+        fire: true,
+    };
+    // A sample still queued for the pad goes when the pad is unplugged.
+    submit(&mut original, 200, pad);
+    submit(
+        &mut original,
+        100,
+        Input::Attach {
+            port: 0,
+            controller: Controller::Driving,
+        },
+    );
+    assert_eq!(
+        original.a7800_controllers(),
+        [Controller::Driving, Controller::ProLine]
+    );
+    assert_eq!(
+        original.a7800_submit_input(Time::a7800(150), pad),
+        Err(SubmitError::Invalid)
+    );
+    submit(&mut original, 150, wheel);
+
+    let mut restored = machine([Controller::ProLine; 2], IDLE);
+    let mut tools = original.a7800_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let written = original.a7800_save_file(&mut bytes, &mut tools).unwrap();
+    let mut restore_tools = restored.a7800_file_tools().unwrap();
+    restored
+        .a7800_load_file(&bytes[..written], &mut restore_tools)
+        .unwrap();
+    assert_eq!(restored.a7800_controllers(), original.a7800_controllers());
+    assert_eq!(restored.a7800_fingerprint(), original.a7800_fingerprint());
+    run(&mut original, 300);
+    run(&mut restored, 300);
+    assert_eq!(positional(&original), positional(&restored));
+}
+
+#[test]
+fn the_save_device_needs_its_memory_from_power_on() {
+    let eeprom = |controller| Input::Attach {
+        port: 1,
+        controller,
+    };
+    let mut without = machine([Controller::ProLine; 2], IDLE);
+    assert_eq!(
+        without.a7800_submit_input(Time::a7800(1), eeprom(Controller::AtariVox)),
+        Err(SubmitError::Invalid)
+    );
+    let mut fitted = machine([Controller::ProLine, Controller::AtariVox], IDLE);
+    assert_eq!(
+        fitted.a7800_submit_input(
+            Time::a7800(1),
+            Input::Attach {
+                port: 0,
+                controller: Controller::AtariVox
+            }
+        ),
+        Err(SubmitError::Invalid)
+    );
+    submit(&mut fitted, 1, eeprom(Controller::Joystick));
+    run(&mut fitted, 100);
+    submit(&mut fitted, 100, eeprom(Controller::AtariVox));
+    run(&mut fitted, 200);
+    assert_eq!(fitted.a7800_controllers()[1], Controller::AtariVox);
+}
