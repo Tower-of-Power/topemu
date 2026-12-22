@@ -197,7 +197,7 @@
 //!    hardware comes from the chosen parts, so a stock v3 image can also
 //!    serve as the compatibility firmware for an internal Super CD or an
 //!    Arcade profile. That policy supplies no dump identity for the actual
-//!    soldered ROM or the Arcade Card Pro ROM.
+//!    soldered ROM or the Arcade Card Pro ROM (U-1676).
 //!
 //!    | Boot firmware | Length (bytes) | SHA-1 |
 //!    | --- | ---: | --- |
@@ -482,7 +482,7 @@ use super::{
         memory_base::{MemoryBase, MemoryBaseState},
         port::PortEvent,
     },
-    mapper::{self, SlotCard},
+    mapper::{self, SlotCard, arcade::PceArcadeView},
     profile::{PceMapper, PceProfile},
     sound::Sound,
     state::{BoardState, Parameters, StampedInput},
@@ -532,6 +532,12 @@ pub enum PceError {
     Device,
     CdMedia,
     CdUnavailable,
+    /// The Arcade Card Duo adds no 192 KiB, so it needs Super CD-ROM² or
+    /// Duo hardware. Original units take the Arcade Card Pro.
+    ArcadeDuoNeedsSuperCd,
+    /// The Arcade Card is the slot occupant: no banked `HuCard` mapper can
+    /// share it.
+    ArcadeSlotOccupied,
     GamesExpressHardware(cd::GamesExpressHardwareError),
 }
 
@@ -727,6 +733,9 @@ impl System<Pce> {
         accessories: PceAccessories,
         single_video: bool,
     ) -> Result<Self, PceError> {
+        if let Some(boot) = &boot {
+            boot.board.admit(profile.mapper)?;
+        }
         let dual_video = profile.dual_video();
         if dual_video && !single_video {
             return Err(PceError::State(top_state::StateError::InvalidScalar));
@@ -1014,6 +1023,32 @@ impl System<Pce> {
             .expansion
             .installed_cd()
             .map(|cd| cd.adpcm.ram.bytes())
+    }
+
+    /// Port and arithmetic registers of an installed Arcade Card.
+    #[must_use]
+    pub fn pce_arcade(&self) -> Option<PceArcadeView> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .arcade
+            .as_ref()
+            .map(|card| card.state)
+    }
+
+    /// Inspect the Arcade Card DRAM by linear offset, without a port access.
+    #[must_use]
+    pub fn pce_arcade_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .arcade
+            .as_ref()
+            .map(|card| card.ram.bytes())
     }
 
     /// Inspect the installed Super RAM even when its CPU window is disabled.
