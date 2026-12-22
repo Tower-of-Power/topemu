@@ -1024,21 +1024,37 @@ shell-chip-hosted-core-version-description = ホストされた libretro コア 
 shell-chip-hosted-core-serialization = { $base } { $note }
 
 ## PC-FX audio and CD debugger
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX sound chip. A hardware name. Room: ~16 characters.
 shell-pcfx-audio = SoundBox
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX disc drive and its KING controller. Room: ~16 characters.
 shell-pcfx-cd = KING CD
+# Context: KING CD debugger panel, value of the phase row: the SCSI data-out phase, host to drive. Also used by the PC Engine CD panel. Room: ~20 characters.
 shell-pcfx-data-out = データ出力
+# Context: KING CD debugger panel, value of the phase row: the SCSI message-out phase, host to drive. Also used by the PC Engine CD panel. Room: ~20 characters.
 shell-pcfx-message-out = メッセージ出力
+# Context: KING CD debugger panel, value of the CD-DA row: audio playback is in fast scan. Also used by the PC Engine CD panel. Room: ~16 characters.
 shell-pcfx-scanning = スキャン中
+# Context: SoundBox debugger panel, row label for two numbers: clocks to the next ADPCM nibble and the next tick of the base rate, both in half clocks. Room: ~48 characters.
 shell-pcfx-adpcm-timing = ニブルまでの残り刻み / 次の基準刻み（半クロック）
+# Context: SoundBox debugger panel, row label for a running count of the ADPCM words read from memory. Room: ~28 characters.
 shell-pcfx-adpcm-words = 読み出したADPCMワード数
+# Context: SoundBox debugger panel, row label of one ADPCM channel: the word being decoded and which 4-bit part of it comes next. Room: ~32 characters.
 shell-pcfx-adpcm-word-nibble = バッファ内のワード / 次のニブル
+# Context: SoundBox debugger panel, row label of one ADPCM channel: the change still to be applied to the output and the base ticks left to apply it. Room: ~36 characters.
 shell-pcfx-adpcm-step = 保留中の増分 / 残り基準刻み数
+# Context: KING CD debugger panel, row label: the next audio sector to play, as a block number and as minutes, seconds and frames. Keep LBA and MSF. Room: ~36 characters.
 shell-pcfx-next-audio = 次の音声セクター（LBA / MSF）
+# Context: KING CD debugger panel, row label: the next data sector to read, as a block number, as a disc time, and the clocks until it arrives. Keep LBA and MSF. Room: ~48 characters.
 shell-pcfx-next-read = 次のデータセクター（LBA / MSF / 残りクロック）
+# Context: KING CD debugger panel, row label: the position of the current sample inside its audio sector. Room: ~28 characters.
 shell-pcfx-cd-sample = CD-DAサンプル番号
+# Context: KING CD debugger panel, heading above the bytes and name of the last SCSI command. Room: ~32 characters.
 shell-pcfx-cdb = SCSIコマンドバイト
+# Context: KING CD debugger panel, title of a collapsible section listing the SCSI registers of the KING chip. Room: ~32 characters.
 shell-pcfx-king-registers = KINGのSCSIレジスター
+# Context: SoundBox debugger panel, row label for two running counts: stereo CD audio samples received, and those that were not silence. Also in the KING CD panel. Room: ~36 characters.
 shell-pcfx-cdda-pairs = CD-DAペア数 / 非ゼロのペア数
+# Context: KING CD debugger panel, row label for the drive's status byte and its sense (error) bytes. Room: ~28 characters.
 shell-pcfx-scsi-status = SCSIステータス / センス情報
 
 shell-pce-audio = PSG / ADPCM
@@ -1278,94 +1294,183 @@ shell-pce-cdl-export-error = カバレッジをエクスポートできません
 
 ## PC-FX debugger
 
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX video chips. Room: ~16 characters.
 debug-fx-video = ビデオ
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX chip event history. Room: ~16 characters.
 debug-fx-events = イベント
+# Context: PC-FX video debugger panel, VDC pages, page button that shows the background tiles in video memory. Room: ~10 characters.
 debug-fx-tiles = タイル
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks which group of 256 tiles to show. Room: ~14 characters.
 debug-fx-tile-page = タイルページ
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks the palette used to draw the tiles. Room: ~12 characters.
 debug-fx-palette = パレット
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks the sprite to show. Room: ~12 characters.
 debug-fx-sprite = スプライト
+# Context: PC-FX video debugger panel, position of the raster beam; $line is the raster line, $clock the clock inside that line. Room: ~28 characters.
 debug-fx-beam = 走査線 { $line } · クロック { $clock }
+# Context: PC-FX video debugger panel, title of the collapsible register list. Also a page button in the PC-FXGA Aurora panel. Room: ~14 characters.
 debug-fx-registers = レジスター
+# Context: PC-FX video debugger panel, HuC6261 page, column heading above the register names. Room: ~12 characters.
 debug-fx-register = レジスター
+# Context: PC-FX video debugger panel, button under a preview that saves it as a picture file; it opens a file picker. Room: ~16 characters.
 debug-fx-save-png = PNG を保存…
+# Context: PC-FX video debugger panel, warning shown under a preview when its picture file could not be made. Room: one line.
 debug-fx-png-error = PNG をエンコードできませんでした。
+# Context: PC-FX debugger panels, placeholder while the panel waits for its first data from the running console. Room: ~28 characters.
 debug-fx-reading = セッションを読み取り中…
+# Context: PC-FX video debugger panel, KING page, row label: the color mode number of the background layer. Room: ~16 characters.
 debug-fx-mode = モード
+# Context: PC-FX video debugger panel, KING and HuC6261 pages, label of a layer's drawing priority number. Room: ~14 characters.
 debug-fx-priority = 優先度
+# Context: PC-FX video debugger panel, KING page, row label for the horizontal and vertical scroll of the layer. Room: ~18 characters.
 debug-fx-scroll = スクロール X / Y
+# Context: PC-FX video debugger panel, KING page, row label: size and memory bases of the layer's main tile map. Room: ~18 characters.
 debug-fx-main = メインマップ
+# Context: PC-FX video debugger panel, KING page, row label: size and memory bases of the layer's second tile map. Room: ~18 characters.
 debug-fx-sub = サブマップ
+# Context: PC-FX video debugger panel, KING page, row label, answered On or Off: whether the layer repeats past its edges. Room: ~22 characters.
 debug-fx-wrap = 座標の折り返し
+# Context: PC-FX video debugger panel, KING page, row label of the rotation and scaling matrix; 8.8 is the fixed-point format, keep it. Room: ~24 characters.
 debug-fx-matrix = アフィン行列 (8.8)
+# Context: PC-FX video debugger panel, KING page, row label: the point the layer rotates and scales around. Room: ~20 characters.
 debug-fx-center = アフィン変換の中心
+# Context: PC-FX video debugger panel, KING page, title of the collapsible list of memory-fetch instructions. Also a filter checkbox in the PC-FX events panel. Room: ~22 characters.
 debug-fx-program = KING マイクロプログラム
+# Context: PC-FX video debugger panel, KING page, hint above the layer preview: the picture uses present memory and scroll values, not those of each past line. Room: one line.
 debug-fx-king-preview = 全行のプレビューに現在の KRAM と走査線ラッチを使用します。
+# Context: PC-FX video debugger panel, KRAM page, label of the address field; addresses count 16-bit words. Room: ~18 characters.
 debug-fx-word-address = ワードアドレス
+# Context: PC-FX video debugger panel, KRAM page, tooltip of the left arrow button. Room: ~20 characters.
 debug-fx-previous = 前のページ
+# Context: PC-FX video debugger panel, KRAM page, tooltip of the right arrow button. Room: ~20 characters.
 debug-fx-next = 次のページ
+# Context: PC-FX video debugger panel, KRAM page, line above the memory table; $page is a number, $bank is A or B. Room: ~28 characters.
 debug-fx-kram-location = ページ { $page } · バンク { $bank }
+# Context: PC-FX debugger panels, value of a yes/no row: the feature is on. Room: ~8 characters.
 debug-fx-on = オン
+# Context: PC-FX debugger panels, value of a yes/no row: the feature is off. Also the Rainbow decoder's state when it is disabled. Room: ~8 characters.
 debug-fx-off = オフ
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is waiting for work. Room: ~24 characters.
 debug-fx-idle = 待機
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is looking for the byte that starts a block. Room: ~24 characters.
 debug-fx-search-marker = マーカーを検索中
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the byte that tells the block's type. Also the row label for that byte. Room: ~24 characters.
 debug-fx-marker = ブロックマーカー
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the block's length. Room: ~24 characters.
 debug-fx-block-size = ブロックサイズを読み取り中
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the quantization tables. Room: ~24 characters.
 debug-fx-tables = テーブルを読み取り中
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder finished the block. Room: ~24 characters.
 debug-fx-complete = 完了
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the block's data is invalid. Room: ~24 characters.
 debug-fx-malformed = 不正なブロック
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: no valid block start was found. Also a row label answered On or Off. Room: ~24 characters.
 debug-fx-no-header = ヘッダーなし
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the data did not arrive in time. Room: ~24 characters.
 debug-fx-underrun = アンダーラン
+# Context: PC-FX video debugger panel, Rainbow page, row label: what the picture decoder is doing. Room: ~20 characters.
 debug-fx-phase = デコーダーの状態
+# Context: PC-FX video debugger panel, Rainbow page, row label for two numbers: lines left in the display window and the row being shown. Room: ~36 characters.
 debug-fx-window-row = ウィンドウ残量 / 出力行
+# Context: PC-FX video debugger panel, Rainbow page, row label for two numbers: bytes left in the block and bytes searched for its start. Room: ~32 characters.
 debug-fx-bytes = 残りバイト / スキャン済み
+# Context: PC-FX video debugger panel, Rainbow page, row label: pixels decoded from run-length data. Keep RLE. Room: ~20 characters.
 debug-fx-rle-pixels = RLE ピクセル
+# Context: PC-FX video debugger panel, Rainbow page, row label for three numbers: the JPEG decoder's column, block and bit position. Room: ~32 characters.
 debug-fx-jpeg-position = JPEG 列 / ブロック / ビット
+# Context: PC-FX video debugger panel, Rainbow page, row label answered On or Off: the decoder started again at a marker. Room: ~22 characters.
 debug-fx-marker-restart = マーカーによる再開
+# Context: PC-FX video debugger panel, Rainbow page, shown instead of the preview before any picture strip was decoded. Room: ~40 characters.
 debug-fx-no-strips = デコード済みの帯がありません。
+# Context: PC-FX video debugger panel, HuC6261 page, hint above the layer table: the rows follow the order in use, from the back layer to the front one. Room: one line.
 debug-fx-mixer-order = ラッチ済みの優先順 (奥から手前)。
+# Context: PC-FX video debugger panel, HuC6261 page, column heading above the layer names. Room: ~12 characters.
 debug-fx-plane = プレーン
+# Context: PC-FX video debugger panel, HuC6261 page, column heading answered On or Off: whether the layer is shown. Room: ~12 characters.
 debug-fx-enabled = 有効
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: which pair of blending factors the layer uses. Room: ~14 characters.
 debug-fx-blend-pair = ブレンド係数ペア
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the first palette entry of the layer. Room: ~18 characters.
 debug-fx-palette-offset = パレットオフセット
+# Context: PC-FX video debugger panel, HuC6261 page, layer name: the background of the two VDC chips. Room: ~20 characters.
 debug-fx-vdc-bg = VDC 背景
+# Context: PC-FX video debugger panel, HuC6261 page, layer name: the sprites of the two VDC chips. Room: ~20 characters.
 debug-fx-vdc-sprites = VDC スプライト
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the register value as last written. Room: ~12 characters.
 debug-fx-live = 現在値
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the register value the chip is using now. Room: ~12 characters.
 debug-fx-latched = ラッチ値
+# Context: PC-FX events debugger panel, button that starts recording events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-start = 記録を開始
+# Context: PC-FX events debugger panel, button that stops recording events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-stop = 記録を停止
+# Context: PC-FX events debugger panel, button that discards the recorded events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-clear = 履歴を消去
+# Context: PC-FX events debugger panel, hint shown while recording is off. "Start capture" is the button above it. Room: one line.
 debug-fx-capture-hint = 記録を開始してから実行またはステップ実行すると、イベントが記録されます。
+# Context: PC-FX events debugger panel, shown while recording is on but nothing was recorded. Room: one line.
 debug-fx-no-events = まだイベントが記録されていません。
+# Context: PC-FX events debugger panel, first choice of the Field list: always follow the newest field. Room: ~18 characters.
 debug-fx-latest = 最新のフィールド
+# Context: PC-FX events debugger panel, label of the list that picks the recorded video field (half of a frame). Room: ~10 characters.
 debug-fx-field-picker = フィールド
+# Context: PC-FX events debugger panel, entry of the Field list; $field is its number, $tick the machine time it started at. Room: ~36 characters.
 debug-fx-field = フィールド { $field } · ティック { $tick }
+# Context: PC-FX events debugger panel, warning when a field had more events than fit; $count is how many were lost. Room: ~32 characters.
 debug-fx-dropped = 欠落したイベント: { $count }
+# Context: PC-FX events debugger panel, filter checkbox: writes to chip registers. Room: ~16 characters.
 debug-fx-writes = チップへの書き込み
+# Context: PC-FX events debugger panel, filter checkbox: disc sectors read. Room: ~16 characters.
 debug-fx-sectors = CD セクター
+# Context: PC-FX events debugger panel, filter checkbox: picture blocks of the Rainbow chip. Room: ~18 characters.
 debug-fx-rainbow-blocks = Rainbow ブロック
+# Context: PC-FX events debugger panel, filter checkbox and event text: the console was reset. A noun. Room: ~12 characters.
 debug-fx-reset = リセット
+# Context: PC-FX events debugger panel, name of the picture that places the events of a field by line and dot. Room: ~18 characters.
 debug-fx-map = フィールドマップ
+# Context: PC-FX events debugger panel, note under the field map telling what its axes are. Keep the arrows. Room: ~48 characters.
 debug-fx-axes = 走査線 ↓ · ラスター切り替えからのドット →
+# Context: PC-FX events debugger panel, line above the event list; $count is the number of events left by the filters. Room: ~28 characters.
 debug-fx-event-count = 表示中のイベント: { $count }
+# Context: PC-FX events debugger panel, event detail, who made the write when it was not the console's processor: the emulator or debugger. Fills $actor of the next message. Room: ~12 characters.
 debug-fx-host = ホスト
+# Context: PC-FX events debugger panel, event detail of a write; $address is the hexadecimal address, $actor is "Host" or a V810 program address. Room: one line.
 debug-fx-writer = バスアドレス { $address } · 発行元 { $actor }
+# Context: PC-FX events debugger panel, event detail of a KING memory fetch; $word is the memory word address or a dash, $accepted is On or Off. Room: one line.
 debug-fx-fetch-detail = KRAM ワード { $word } · バンク一致 { $accepted }
+# Context: PC-FX events debugger panel, event detail, button that shows the instruction in the disassembly. Room: ~22 characters.
 debug-fx-listing = 逆アセンブリで表示
+# Context: PC-FX events debugger panel, added after a field's name: recording started in the middle of it. Room: ~10 characters.
 debug-fx-partial = 部分記録
+# Context: PC-FX events debugger panel, added after a field's name: the field has not ended yet. An adjective. Room: ~10 characters.
 debug-fx-open = 記録中
+# Context: PC-FX events debugger panel, event text: a register write; $chip is a chip name, $port and $value are hexadecimal. Room: ~48 characters.
 debug-fx-write = { $chip } 書き込み { $port } ← { $value }
+# Context: PC-FX events debugger panel, event text: the interrupt lines changed; $lines is hexadecimal, $level a number or a dash. Room: ~48 characters.
 debug-fx-irq = IRQ ライン { $lines } · V810 レベル { $level }
+# Context: PC-FX events debugger panel, event text: the processor took an interrupt; $code is its hexadecimal exception code. Room: ~32 characters.
 debug-fx-irq-accept = V810 が IRQ { $code } を受理
+# Context: PC-FX events debugger panel, event text: a DMA byte was acknowledged; $initiator is a chip name, $lane the byte's number, $address and $value are hexadecimal. Room: ~48 characters.
 debug-fx-ack = { $initiator } ACK バイト { $lane } · { $address } ← { $value }
+# Context: PC-FX events debugger panel, event text: added after a DMA event: no memory exists at the address written. Room: ~28 characters.
 debug-fx-unmapped = 未実装の書き込み先
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: a data sector. Room: ~10 characters.
 debug-fx-data = データ
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: only the sector's header was read. Room: ~10 characters.
 debug-fx-header = ヘッダー
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: an audio sector. Room: ~10 characters.
 debug-fx-audio = 音声
+# Context: PC-FX events debugger panel, event text: a disc sector was read; $lba is its block number, $kind is Data, Header or Audio. Room: ~32 characters.
 debug-fx-sector = CD セクター { $lba } · { $kind }
+# Context: PC-FX events debugger panel, event text: the KING chip ran a fetch instruction; $slot is its number, $instruction is hexadecimal, $dot the position on the line. Room: ~52 characters.
 debug-fx-slot = KING スロット { $slot } · { $instruction } · フェッチドット { $dot }
+# Context: PC-FX events debugger panel, event text: the Rainbow chip changed state on a picture block; $marker is hexadecimal, $state is a decoder state such as "Complete". Room: ~48 characters.
 debug-fx-block = Rainbow ブロック { $marker } · { $state }
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the gamepad ports. Room: ~20 characters.
 debug-fx-input = コントローラーポート
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the system control registers. Room: ~20 characters.
 debug-fx-system = システム制御
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the timer. Room: ~12 characters.
 debug-fx-timer = タイマー
 
 ## Atari 5200 video debugger
@@ -1445,21 +1550,37 @@ debug-a5200-no-events = レジスタ書き込みや割り込みは記録され�
 
 ## PC-FXGA debugger
 
+# Context: PC-FXGA Aurora debugger panel, page button for one of the two picture buffers; $buffer is 0 or 1. Room: ~20 characters.
 debug-fxga-buffer = 表示バッファー { $buffer }
+# Context: PC-FXGA Aurora debugger panel, page button for the depth buffer of the 3D chip. Room: ~12 characters.
 debug-fxga-depth = Z バッファー
+# Context: PC-FXGA Aurora debugger panel, page button for the texture memory. Room: ~14 characters.
 debug-fxga-texture = テクスチャー RAM
+# Context: PC-FXGA Aurora debugger panel, label of the number field that picks the part of texture memory to show. Room: ~16 characters.
 debug-fxga-bank = テクスチャーバンク
+# Context: PC-FXGA Aurora debugger panel, position of the Aurora chip's raster beam; $line is the line, $dot the dot. Room: ~28 characters.
 debug-fxga-beam = Aurora 走査線 { $line } · ドット { $dot }
+# Context: PC-FXGA Aurora debugger panel, which picture buffer is on screen; $buffer is 0 or 1. Room: ~20 characters.
 debug-fxga-front = 表示中のバッファー: { $buffer }
+# Context: PC-FXGA Aurora debugger panel, hint above the depth buffer preview: brightness stands for the upper 8 bits of the depth. Room: one line.
 debug-fxga-depth-preview = グレースケールは各 Z 値の上位バイトを表します。
+# Context: PC-FXGA Aurora debugger panel, hint above the texture preview: brightness stands for the stored value; $bits is the size of one texel in bits. Room: one line.
 debug-fxga-texture-preview = グレースケールは { $bits } ビットのテクセル値を表します。
+# Context: PC-FXGA Aurora debugger panel, title of the collapsible list with the results of the last 3D vertex transform. Room: ~24 characters.
 debug-fxga-results = 変換結果
+# Context: PC-FXGA Aurora debugger panel, FIFO page, how full the command queue is; $used is a number of words out of 32. Keep FIFO. Room: ~24 characters.
 debug-fxga-fifo = FIFO: { $used } / 32 ワード
+# Context: PC-FXGA Aurora debugger panel, FIFO page, the command being received; $header is hexadecimal, $received and $target count its words. Room: ~48 characters.
 debug-fxga-packet = パケット { $header } · データ { $received } / { $target } ワード
+# Context: PC-FXGA Aurora debugger panel, FIFO page, heading above the list of the last commands. Room: ~20 characters.
 debug-fxga-recent = 最近のコマンド
+# Context: PC-FXGA Aurora debugger panel, FIFO page, shown while recording is on but no command has completed. Room: one line.
 debug-fxga-no-commands = 記録中に完了したコマンドはありません。
+# Context: PC-FXGA Aurora debugger panel, FIFO page, hint shown while recording is off. Room: one line.
 debug-fxga-capture-commands = 完了したコマンドを記録するには、イベント記録を開始してください。
+# Context: PC-FX events debugger panel, event text: the PC-FXGA Aurora chip changed the buffer on screen or its interrupts; $buffer is 0 or 1, $causes is hexadecimal. Room: ~40 characters.
 debug-fxga-state = Aurora バッファー { $buffer } · IRQ 要因 { $causes }
+# Context: PC-FX events debugger panel, event text: the PC-FXGA Aurora chip completed a command; $code is its hexadecimal number, $words the count of words after its header. Also in the Aurora panel. Room: ~36 characters.
 debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワード
 
 ## Atari 5200 guest diagnostics

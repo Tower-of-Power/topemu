@@ -1027,21 +1027,37 @@ shell-chip-hosted-core-version-description = Ejecutando con el núcleo libretro 
 shell-chip-hosted-core-serialization = { $base } { $note }
 
 ## PC-FX audio and CD debugger
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX sound chip. A hardware name. Room: ~16 characters.
 shell-pcfx-audio = SoundBox
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX disc drive and its KING controller. Room: ~16 characters.
 shell-pcfx-cd = CD de KING
+# Context: KING CD debugger panel, value of the phase row: the SCSI data-out phase, host to drive. Also used by the PC Engine CD panel. Room: ~20 characters.
 shell-pcfx-data-out = Salida de datos
+# Context: KING CD debugger panel, value of the phase row: the SCSI message-out phase, host to drive. Also used by the PC Engine CD panel. Room: ~20 characters.
 shell-pcfx-message-out = Salida de mensajes
+# Context: KING CD debugger panel, value of the CD-DA row: audio playback is in fast scan. Also used by the PC Engine CD panel. Room: ~16 characters.
 shell-pcfx-scanning = En búsqueda
+# Context: SoundBox debugger panel, row label for two numbers: clocks to the next ADPCM nibble and the next tick of the base rate, both in half clocks. Room: ~48 characters.
 shell-pcfx-adpcm-timing = Cuenta atrás de nibble / siguiente pulso base (medios ciclos)
+# Context: SoundBox debugger panel, row label for a running count of the ADPCM words read from memory. Room: ~28 characters.
 shell-pcfx-adpcm-words = Palabras ADPCM leídas
+# Context: SoundBox debugger panel, row label of one ADPCM channel: the word being decoded and which 4-bit part of it comes next. Room: ~32 characters.
 shell-pcfx-adpcm-word-nibble = Palabra en búfer / siguiente nibble
+# Context: SoundBox debugger panel, row label of one ADPCM channel: the change still to be applied to the output and the base ticks left to apply it. Room: ~36 characters.
 shell-pcfx-adpcm-step = Incremento pendiente / pulsos base restantes
+# Context: KING CD debugger panel, row label: the next audio sector to play, as a block number and as minutes, seconds and frames. Keep LBA and MSF. Room: ~36 characters.
 shell-pcfx-next-audio = Siguiente sector de audio (LBA / MSF)
+# Context: KING CD debugger panel, row label: the next data sector to read, as a block number, as a disc time, and the clocks until it arrives. Keep LBA and MSF. Room: ~48 characters.
 shell-pcfx-next-read = Siguiente sector de datos (LBA / MSF / ciclos restantes)
+# Context: KING CD debugger panel, row label: the position of the current sample inside its audio sector. Room: ~28 characters.
 shell-pcfx-cd-sample = Índice de muestra de CD-DA
+# Context: KING CD debugger panel, heading above the bytes and name of the last SCSI command. Room: ~32 characters.
 shell-pcfx-cdb = Bytes del comando SCSI
+# Context: KING CD debugger panel, title of a collapsible section listing the SCSI registers of the KING chip. Room: ~32 characters.
 shell-pcfx-king-registers = Registros SCSI de KING
+# Context: SoundBox debugger panel, row label for two running counts: stereo CD audio samples received, and those that were not silence. Also in the KING CD panel. Room: ~36 characters.
 shell-pcfx-cdda-pairs = Pares CD-DA / pares distintos de cero
+# Context: KING CD debugger panel, row label for the drive's status byte and its sense (error) bytes. Room: ~28 characters.
 shell-pcfx-scsi-status = Estado / información de error SCSI
 
 shell-pce-audio = PSG / ADPCM
@@ -1281,94 +1297,183 @@ shell-pce-cdl-export-error = No se pudo exportar la cobertura.
 
 ## PC-FX debugger
 
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX video chips. Room: ~16 characters.
 debug-fx-video = Vídeo
+# Context: Debugger panel name, in the panel menu and on its tab: the PC-FX chip event history. Room: ~16 characters.
 debug-fx-events = Eventos
+# Context: PC-FX video debugger panel, VDC pages, page button that shows the background tiles in video memory. Room: ~10 characters.
 debug-fx-tiles = Mosaicos
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks which group of 256 tiles to show. Room: ~14 characters.
 debug-fx-tile-page = Página de mosaicos
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks the palette used to draw the tiles. Room: ~12 characters.
 debug-fx-palette = Paleta
+# Context: PC-FX video debugger panel, VDC pages, label of the number field that picks the sprite to show. Room: ~12 characters.
 debug-fx-sprite = Sprite
+# Context: PC-FX video debugger panel, position of the raster beam; $line is the raster line, $clock the clock inside that line. Room: ~28 characters.
 debug-fx-beam = Línea { $line } · Ciclo { $clock }
+# Context: PC-FX video debugger panel, title of the collapsible register list. Also a page button in the PC-FXGA Aurora panel. Room: ~14 characters.
 debug-fx-registers = Registros
+# Context: PC-FX video debugger panel, HuC6261 page, column heading above the register names. Room: ~12 characters.
 debug-fx-register = Registro
+# Context: PC-FX video debugger panel, button under a preview that saves it as a picture file; it opens a file picker. Room: ~16 characters.
 debug-fx-save-png = Guardar PNG…
+# Context: PC-FX video debugger panel, warning shown under a preview when its picture file could not be made. Room: one line.
 debug-fx-png-error = No se pudo codificar el PNG.
+# Context: PC-FX debugger panels, placeholder while the panel waits for its first data from the running console. Room: ~28 characters.
 debug-fx-reading = Leyendo la sesión…
+# Context: PC-FX video debugger panel, KING page, row label: the color mode number of the background layer. Room: ~16 characters.
 debug-fx-mode = Modo
+# Context: PC-FX video debugger panel, KING and HuC6261 pages, label of a layer's drawing priority number. Room: ~14 characters.
 debug-fx-priority = Prioridad
+# Context: PC-FX video debugger panel, KING page, row label for the horizontal and vertical scroll of the layer. Room: ~18 characters.
 debug-fx-scroll = Desplazamiento X / Y
+# Context: PC-FX video debugger panel, KING page, row label: size and memory bases of the layer's main tile map. Room: ~18 characters.
 debug-fx-main = Mapa principal
+# Context: PC-FX video debugger panel, KING page, row label: size and memory bases of the layer's second tile map. Room: ~18 characters.
 debug-fx-sub = Mapa secundario
+# Context: PC-FX video debugger panel, KING page, row label, answered On or Off: whether the layer repeats past its edges. Room: ~22 characters.
 debug-fx-wrap = Repetir coordenadas
+# Context: PC-FX video debugger panel, KING page, row label of the rotation and scaling matrix; 8.8 is the fixed-point format, keep it. Room: ~24 characters.
 debug-fx-matrix = Matriz afín (8.8)
+# Context: PC-FX video debugger panel, KING page, row label: the point the layer rotates and scales around. Room: ~20 characters.
 debug-fx-center = Centro afín
+# Context: PC-FX video debugger panel, KING page, title of the collapsible list of memory-fetch instructions. Also a filter checkbox in the PC-FX events panel. Room: ~22 characters.
 debug-fx-program = Microprograma de KING
+# Context: PC-FX video debugger panel, KING page, hint above the layer preview: the picture uses present memory and scroll values, not those of each past line. Room: one line.
 debug-fx-king-preview = La vista previa usa la KRAM y los valores de línea actuales en todas las filas.
+# Context: PC-FX video debugger panel, KRAM page, label of the address field; addresses count 16-bit words. Room: ~18 characters.
 debug-fx-word-address = Dirección de palabra
+# Context: PC-FX video debugger panel, KRAM page, tooltip of the left arrow button. Room: ~20 characters.
 debug-fx-previous = Página anterior
+# Context: PC-FX video debugger panel, KRAM page, tooltip of the right arrow button. Room: ~20 characters.
 debug-fx-next = Página siguiente
+# Context: PC-FX video debugger panel, KRAM page, line above the memory table; $page is a number, $bank is A or B. Room: ~28 characters.
 debug-fx-kram-location = Página { $page } · Banco { $bank }
+# Context: PC-FX debugger panels, value of a yes/no row: the feature is on. Room: ~8 characters.
 debug-fx-on = Activado
+# Context: PC-FX debugger panels, value of a yes/no row: the feature is off. Also the Rainbow decoder's state when it is disabled. Room: ~8 characters.
 debug-fx-off = Desactivado
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is waiting for work. Room: ~24 characters.
 debug-fx-idle = En reposo
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is looking for the byte that starts a block. Room: ~24 characters.
 debug-fx-search-marker = Buscando marcador
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the byte that tells the block's type. Also the row label for that byte. Room: ~24 characters.
 debug-fx-marker = Marcador de bloque
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the block's length. Room: ~24 characters.
 debug-fx-block-size = Leyendo el tamaño del bloque
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder is reading the quantization tables. Room: ~24 characters.
 debug-fx-tables = Leyendo las tablas
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the decoder finished the block. Room: ~24 characters.
 debug-fx-complete = Completo
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the block's data is invalid. Room: ~24 characters.
 debug-fx-malformed = Bloque incorrecto
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: no valid block start was found. Also a row label answered On or Off. Room: ~24 characters.
 debug-fx-no-header = Sin cabecera
+# Context: PC-FX video debugger panel, Rainbow page, decoder state: the data did not arrive in time. Room: ~24 characters.
 debug-fx-underrun = Datos insuficientes
+# Context: PC-FX video debugger panel, Rainbow page, row label: what the picture decoder is doing. Room: ~20 characters.
 debug-fx-phase = Fase del decodificador
+# Context: PC-FX video debugger panel, Rainbow page, row label for two numbers: lines left in the display window and the row being shown. Room: ~36 characters.
 debug-fx-window-row = Ventana restante / Fila de salida
+# Context: PC-FX video debugger panel, Rainbow page, row label for two numbers: bytes left in the block and bytes searched for its start. Room: ~32 characters.
 debug-fx-bytes = Bytes restantes / Examinados
+# Context: PC-FX video debugger panel, Rainbow page, row label: pixels decoded from run-length data. Keep RLE. Room: ~20 characters.
 debug-fx-rle-pixels = Píxeles RLE
+# Context: PC-FX video debugger panel, Rainbow page, row label for three numbers: the JPEG decoder's column, block and bit position. Room: ~32 characters.
 debug-fx-jpeg-position = Columna JPEG / Bloque / Bits
+# Context: PC-FX video debugger panel, Rainbow page, row label answered On or Off: the decoder started again at a marker. Room: ~22 characters.
 debug-fx-marker-restart = Reinicio por marcador
+# Context: PC-FX video debugger panel, Rainbow page, shown instead of the preview before any picture strip was decoded. Room: ~40 characters.
 debug-fx-no-strips = Aún no hay franjas decodificadas.
+# Context: PC-FX video debugger panel, HuC6261 page, hint above the layer table: the rows follow the order in use, from the back layer to the front one. Room: one line.
 debug-fx-mixer-order = Orden de prioridad fijado, de atrás hacia delante.
+# Context: PC-FX video debugger panel, HuC6261 page, column heading above the layer names. Room: ~12 characters.
 debug-fx-plane = Plano
+# Context: PC-FX video debugger panel, HuC6261 page, column heading answered On or Off: whether the layer is shown. Room: ~12 characters.
 debug-fx-enabled = Activado
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: which pair of blending factors the layer uses. Room: ~14 characters.
 debug-fx-blend-pair = Par de mezcla
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the first palette entry of the layer. Room: ~18 characters.
 debug-fx-palette-offset = Desplazamiento de paleta
+# Context: PC-FX video debugger panel, HuC6261 page, layer name: the background of the two VDC chips. Room: ~20 characters.
 debug-fx-vdc-bg = Fondo del VDC
+# Context: PC-FX video debugger panel, HuC6261 page, layer name: the sprites of the two VDC chips. Room: ~20 characters.
 debug-fx-vdc-sprites = Sprites del VDC
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the register value as last written. Room: ~12 characters.
 debug-fx-live = Actual
+# Context: PC-FX video debugger panel, HuC6261 page, column heading: the register value the chip is using now. Room: ~12 characters.
 debug-fx-latched = Fijado
+# Context: PC-FX events debugger panel, button that starts recording events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-start = Iniciar captura
+# Context: PC-FX events debugger panel, button that stops recording events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-stop = Detener captura
+# Context: PC-FX events debugger panel, button that discards the recorded events. Also in the PC-FXGA Aurora panel. Room: ~18 characters.
 debug-fx-clear = Borrar historial
+# Context: PC-FX events debugger panel, hint shown while recording is off. "Start capture" is the button above it. Room: one line.
 debug-fx-capture-hint = Inicia la captura y ejecuta o avanza paso a paso para recoger eventos.
+# Context: PC-FX events debugger panel, shown while recording is on but nothing was recorded. Room: one line.
 debug-fx-no-events = Aún no se han capturado eventos.
+# Context: PC-FX events debugger panel, first choice of the Field list: always follow the newest field. Room: ~18 characters.
 debug-fx-latest = Campo más reciente
+# Context: PC-FX events debugger panel, label of the list that picks the recorded video field (half of a frame). Room: ~10 characters.
 debug-fx-field-picker = Campo
+# Context: PC-FX events debugger panel, entry of the Field list; $field is its number, $tick the machine time it started at. Room: ~36 characters.
 debug-fx-field = Campo { $field } · Tick { $tick }
+# Context: PC-FX events debugger panel, warning when a field had more events than fit; $count is how many were lost. Room: ~32 characters.
 debug-fx-dropped = Eventos descartados: { $count }
+# Context: PC-FX events debugger panel, filter checkbox: writes to chip registers. Room: ~16 characters.
 debug-fx-writes = Escrituras en chips
+# Context: PC-FX events debugger panel, filter checkbox: disc sectors read. Room: ~16 characters.
 debug-fx-sectors = Sectores del CD
+# Context: PC-FX events debugger panel, filter checkbox: picture blocks of the Rainbow chip. Room: ~18 characters.
 debug-fx-rainbow-blocks = Bloques de Rainbow
+# Context: PC-FX events debugger panel, filter checkbox and event text: the console was reset. A noun. Room: ~12 characters.
 debug-fx-reset = Reinicio
+# Context: PC-FX events debugger panel, name of the picture that places the events of a field by line and dot. Room: ~18 characters.
 debug-fx-map = Mapa del campo
+# Context: PC-FX events debugger panel, note under the field map telling what its axes are. Keep the arrows. Room: ~48 characters.
 debug-fx-axes = Línea ↓ · Punto desde el flanco de barrido →
+# Context: PC-FX events debugger panel, line above the event list; $count is the number of events left by the filters. Room: ~28 characters.
 debug-fx-event-count = Eventos visibles: { $count }
+# Context: PC-FX events debugger panel, event detail, who made the write when it was not the console's processor: the emulator or debugger. Fills $actor of the next message. Room: ~12 characters.
 debug-fx-host = Anfitrión
+# Context: PC-FX events debugger panel, event detail of a write; $address is the hexadecimal address, $actor is "Host" or a V810 program address. Room: one line.
 debug-fx-writer = Dirección de bus { $address } · Iniciado por { $actor }
+# Context: PC-FX events debugger panel, event detail of a KING memory fetch; $word is the memory word address or a dash, $accepted is On or Off. Room: one line.
 debug-fx-fetch-detail = Palabra KRAM { $word } · Coincidencia de banco { $accepted }
+# Context: PC-FX events debugger panel, event detail, button that shows the instruction in the disassembly. Room: ~22 characters.
 debug-fx-listing = Mostrar en el listado
+# Context: PC-FX events debugger panel, added after a field's name: recording started in the middle of it. Room: ~10 characters.
 debug-fx-partial = Parcial
+# Context: PC-FX events debugger panel, added after a field's name: the field has not ended yet. An adjective. Room: ~10 characters.
 debug-fx-open = Abierto
+# Context: PC-FX events debugger panel, event text: a register write; $chip is a chip name, $port and $value are hexadecimal. Room: ~48 characters.
 debug-fx-write = Escritura en { $chip } { $port } ← { $value }
+# Context: PC-FX events debugger panel, event text: the interrupt lines changed; $lines is hexadecimal, $level a number or a dash. Room: ~48 characters.
 debug-fx-irq = Líneas IRQ { $lines } · Nivel del V810 { $level }
+# Context: PC-FX events debugger panel, event text: the processor took an interrupt; $code is its hexadecimal exception code. Room: ~32 characters.
 debug-fx-irq-accept = V810 aceptó IRQ { $code }
+# Context: PC-FX events debugger panel, event text: a DMA byte was acknowledged; $initiator is a chip name, $lane the byte's number, $address and $value are hexadecimal. Room: ~48 characters.
 debug-fx-ack = { $initiator } ACK byte { $lane } · { $address } ← { $value }
+# Context: PC-FX events debugger panel, event text: added after a DMA event: no memory exists at the address written. Room: ~28 characters.
 debug-fx-unmapped = Destino sin memoria
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: a data sector. Room: ~10 characters.
 debug-fx-data = Datos
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: only the sector's header was read. Room: ~10 characters.
 debug-fx-header = Cabecera
+# Context: PC-FX events debugger panel, event text: sector kind, fills $kind of the CD sector event: an audio sector. Room: ~10 characters.
 debug-fx-audio = Audio
+# Context: PC-FX events debugger panel, event text: a disc sector was read; $lba is its block number, $kind is Data, Header or Audio. Room: ~32 characters.
 debug-fx-sector = Sector del CD { $lba } · { $kind }
+# Context: PC-FX events debugger panel, event text: the KING chip ran a fetch instruction; $slot is its number, $instruction is hexadecimal, $dot the position on the line. Room: ~52 characters.
 debug-fx-slot = Ranura de KING { $slot } · { $instruction } · Punto de lectura { $dot }
+# Context: PC-FX events debugger panel, event text: the Rainbow chip changed state on a picture block; $marker is hexadecimal, $state is a decoder state such as "Complete". Room: ~48 characters.
 debug-fx-block = Bloque de Rainbow { $marker } · { $state }
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the gamepad ports. Room: ~20 characters.
 debug-fx-input = Puertos de mando
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the system control registers. Room: ~20 characters.
 debug-fx-system = Control del sistema
+# Context: PC-FX events debugger panel, event text: chip name, fills $chip of a write event: the timer. Room: ~12 characters.
 debug-fx-timer = Temporizador
 
 ## Atari 5200 video debugger
@@ -1448,21 +1553,37 @@ debug-a5200-no-events = No se registraron escrituras en registros ni interrupcio
 
 ## PC-FXGA debugger
 
+# Context: PC-FXGA Aurora debugger panel, page button for one of the two picture buffers; $buffer is 0 or 1. Room: ~20 characters.
 debug-fxga-buffer = Búfer de vídeo { $buffer }
+# Context: PC-FXGA Aurora debugger panel, page button for the depth buffer of the 3D chip. Room: ~12 characters.
 debug-fxga-depth = Búfer Z
+# Context: PC-FXGA Aurora debugger panel, page button for the texture memory. Room: ~14 characters.
 debug-fxga-texture = RAM de texturas
+# Context: PC-FXGA Aurora debugger panel, label of the number field that picks the part of texture memory to show. Room: ~16 characters.
 debug-fxga-bank = Banco de texturas
+# Context: PC-FXGA Aurora debugger panel, position of the Aurora chip's raster beam; $line is the line, $dot the dot. Room: ~28 characters.
 debug-fxga-beam = Línea de Aurora { $line } · Punto { $dot }
+# Context: PC-FXGA Aurora debugger panel, which picture buffer is on screen; $buffer is 0 or 1. Room: ~20 characters.
 debug-fxga-front = Búfer en pantalla: { $buffer }
+# Context: PC-FXGA Aurora debugger panel, hint above the depth buffer preview: brightness stands for the upper 8 bits of the depth. Room: one line.
 debug-fxga-depth-preview = La escala de grises muestra el byte alto de cada valor Z.
+# Context: PC-FXGA Aurora debugger panel, hint above the texture preview: brightness stands for the stored value; $bits is the size of one texel in bits. Room: one line.
 debug-fxga-texture-preview = La escala de grises muestra los téxeles brutos de { $bits } bits.
+# Context: PC-FXGA Aurora debugger panel, title of the collapsible list with the results of the last 3D vertex transform. Room: ~24 characters.
 debug-fxga-results = Resultados de la transformación
+# Context: PC-FXGA Aurora debugger panel, FIFO page, how full the command queue is; $used is a number of words out of 32. Keep FIFO. Room: ~24 characters.
 debug-fxga-fifo = FIFO: { $used } de 32 palabras
+# Context: PC-FXGA Aurora debugger panel, FIFO page, the command being received; $header is hexadecimal, $received and $target count its words. Room: ~48 characters.
 debug-fxga-packet = Paquete { $header } · Palabras de datos { $received } / { $target }
+# Context: PC-FXGA Aurora debugger panel, FIFO page, heading above the list of the last commands. Room: ~20 characters.
 debug-fxga-recent = Comandos recientes
+# Context: PC-FXGA Aurora debugger panel, FIFO page, shown while recording is on but no command has completed. Room: one line.
 debug-fxga-no-commands = No se han completado comandos durante la captura.
+# Context: PC-FXGA Aurora debugger panel, FIFO page, hint shown while recording is off. Room: one line.
 debug-fxga-capture-commands = Inicia la captura de eventos para registrar los comandos completados.
+# Context: PC-FX events debugger panel, event text: the PC-FXGA Aurora chip changed the buffer on screen or its interrupts; $buffer is 0 or 1, $causes is hexadecimal. Room: ~40 characters.
 debug-fxga-state = Búfer de Aurora { $buffer } · Causas de IRQ { $causes }
+# Context: PC-FX events debugger panel, event text: the PC-FXGA Aurora chip completed a command; $code is its hexadecimal number, $words the count of words after its header. Also in the Aurora panel. Room: ~36 characters.
 debug-fxga-command = Comando de Aurora { $code } · { $words } palabras de datos
 
 ## Atari 5200 guest diagnostics
