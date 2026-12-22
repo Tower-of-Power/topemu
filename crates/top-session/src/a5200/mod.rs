@@ -522,6 +522,9 @@ impl A5200Session {
         {
             return Err(stopped(cut, field.target));
         }
+        if target == cut {
+            return Ok(());
+        }
         self.play_interval(field, target)
     }
 

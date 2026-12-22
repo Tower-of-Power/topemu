@@ -624,6 +624,9 @@ const fn snes_same_ram_window(address: u32, last: u32) -> bool {
 /// # Errors
 /// Returns the range the address falls outside of.
 pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
+    if system == System::Atari5200 {
+        return validate_a5200(patch);
+    }
     let in_ram = |address: u32, last: u32| -> bool {
         match system {
             System::MegaDrive => {
@@ -633,7 +636,7 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
             System::Lynx => u16::try_from(last).is_ok(),
             System::GameBoy => last == address && gb_ram_address(address),
-            System::Atari5200 => address == last && last < 0x4000,
+            System::Atari5200 => false,
             System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
             // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
             // MVS backup RAM, cartridge RAM and the separate Z80 space are refused.
@@ -700,14 +703,6 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
                 ..
             },
         ) if address < 4 << 19 => Ok(()),
-        (
-            System::Atari5200,
-            Patch::RomByte {
-                address,
-                compare: None,
-                ..
-            },
-        ) if address >> 16 < 16 && (0x4000..=0xbfff).contains(&(address & 0xffff)) => Ok(()),
         (System::Atari2600, Patch::RamWord { .. }) => {
             Err(DecodeError::OutOfRange("the byte-wide RAM"))
         }
@@ -1167,6 +1162,18 @@ fn decode_atari_rom(code: &str) -> Result<Patch, DecodeError> {
             .map_err(|_| DecodeError::ValueTooWide)?,
         compare: None,
     })
+}
+
+fn validate_a5200(patch: Patch) -> Result<(), DecodeError> {
+    match patch {
+        Patch::RamByte { address, .. } if address < 0x4000 => Ok(()),
+        Patch::RomByte {
+            address,
+            compare: None,
+            ..
+        } if address >> 16 < 16 && (0x4000..=0xbfff).contains(&(address & 0xffff)) => Ok(()),
+        _ => Err(DecodeError::OutOfRange("Atari 5200 DRAM or banked ROM")),
+    }
 }
 
 fn decode_a5200_rom(code: &str) -> Result<Patch, DecodeError> {
