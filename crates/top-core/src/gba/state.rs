@@ -22,29 +22,28 @@ use super::{
     cheats::Cheats,
     dma::Dma,
     firmware::Firmware,
-    sio::SerialBaseline,
+    sio::Sio,
     sound::{Sound, SoundState},
     timers::Timers,
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 5;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 6;
 const BOARD: [u8; 4] = *b"GBAB";
-const BOARD_VERSION: u16 = 5;
+const BOARD_VERSION: u16 = 6;
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
 const CHEATS: [u8; 4] = *b"GBAR";
 const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
 const FIRMWARE: [u8; 4] = *b"GBAF";
+const SERIAL: [u8; 4] = *b"GBAI";
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
-#[retired(2, 4)]
+#[retired(2, 3, 4)]
 struct BoardChunk {
     #[id(1)]
     board: Board,
-    #[id(3)]
-    sio: SerialBaseline,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -68,12 +67,14 @@ pub struct Scalars {
     #[id(9)]
     firmware: Firmware,
     #[id(10)]
+    pub(super) sio: Sio,
+    #[id(11)]
     cheats: Cheats,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
 #[must_use]
-pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 10] {
+pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 11] {
     [
         (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
         (BOARD, BOARD_VERSION, file::layout::<BoardChunk>()),
@@ -88,6 +89,7 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 10] {
         (AgbApu::CHUNK, AgbApu::VERSION, file::layout::<AgbApu>()),
         (CART, 1, file::layout::<CartScalars>()),
         (FIRMWARE, 1, file::layout::<Firmware>()),
+        (SERIAL, 1, file::layout::<Sio>()),
         (CHEATS, 1, file::layout::<Cheats>()),
     ]
 }
@@ -103,6 +105,20 @@ pub fn layout_identity() -> [u8; 32] {
     sha.finalize().into()
 }
 
+impl Scalars {
+    pub(super) const fn wire_due(&self, tick: u64) -> u64 {
+        self.firmware.power.next(tick)
+    }
+
+    pub(super) const fn serial_paused(&self) -> bool {
+        self.firmware.power.waiting()
+    }
+
+    pub(super) const fn tick(&self) -> u64 {
+        self.board.board.tick
+    }
+}
+
 impl Machine {
     pub(super) fn scalars(&self) -> Scalars {
         let mut ppu = AgbPpuState::default();
@@ -113,15 +129,13 @@ impl Machine {
             sound,
             psg: *self.devices.sound.psg(),
             cpu: self.cpu.save_state(),
-            board: BoardChunk {
-                board: self.board,
-                sio: self.devices.sio,
-            },
+            board: BoardChunk { board: self.board },
             dma: self.dma,
             timers: self.timers,
             ppu,
             cart: self.devices.cart.scalars(),
             firmware: self.firmware,
+            sio: self.devices.sio,
             cheats: self.cheats,
         }
     }
@@ -207,7 +221,7 @@ impl Stateful for Machine {
         self.board = src.board.board;
         self.firmware = src.firmware;
         self.devices.ppu.load_scalars(&src.ppu);
-        self.devices.sio = src.board.sio;
+        self.devices.sio = src.sio;
         self.devices.sound.load_scalars(&src.sound);
         self.devices.sound.psg_mut().load_scalars(&src.psg);
         self.dma = src.dma;
@@ -245,6 +259,7 @@ impl Stateful for Machine {
         top_state::describe_instance::<AgbApu, W>(AgbApu::CHUNK, w);
         descriptor::<CartScalars, W>(CART, 1, w);
         descriptor::<Firmware, W>(FIRMWARE, 1, w);
+        descriptor::<Sio, W>(SERIAL, 1, w);
         descriptor::<Cheats, W>(CHEATS, 1, w);
     }
 
@@ -275,6 +290,7 @@ impl Stateful for Machine {
             FIRMWARE,
             scalar_hash(FIRMWARE, FIRMWARE, &s.firmware),
         );
+        f(SERIAL, SERIAL, scalar_hash(SERIAL, SERIAL, &s.sio));
         f(CHEATS, CHEATS, scalar_hash(CHEATS, CHEATS, &s.cheats));
     }
 
@@ -304,7 +320,7 @@ impl Stateful for Machine {
         if !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut, s.firmware.power)
             || !s.ppu.matches_board_cycle(MasterCycle(b.tick))
             || s.ppu.capture_armed() != s.dma.capture_armed()
-            || !s.board.sio.valid(b.tick)
+            || !s.sio.valid(b.tick)
             || !s.sound.valid_at(b.tick, cut.edge(), s.firmware.power)
             || s.cart.deadline().is_some_and(|due| due < cut)
             || s.cheats
@@ -335,6 +351,7 @@ impl FileMachine for Machine {
         instance(v, AgbApu::CHUNK, AgbApu::VERSION, &mut s.psg)?;
         instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)?;
         instance(v, FIRMWARE, 1, &mut s.firmware)?;
+        instance(v, SERIAL, 1, &mut s.sio)?;
         instance(v, CHEATS, 1, &mut s.cheats)
     }
 }

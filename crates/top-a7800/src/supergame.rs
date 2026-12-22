@@ -10,12 +10,17 @@ const fn extra(low: LowRom) -> usize {
     if matches!(low, LowRom::Extra) { 1 } else { 0 }
 }
 
+pub(super) const fn main_banks(low: LowRom, len: usize) -> usize {
+    (len / BANK).saturating_sub(extra(low))
+}
+
 pub(super) const fn valid_len(low: LowRom, len: usize) -> bool {
-    if matches!(low, LowRom::Extra) {
-        len == 9 * BANK
-    } else {
-        len == 8 * BANK
-    }
+    let banks = main_banks(low, len);
+    len % BANK == 0
+        && match low {
+            LowRom::LatchSelectedRam => matches!(banks, 16 | 32),
+            _ => matches!(banks, 4 | 8 | 16 | 32),
+        }
 }
 
 pub(super) fn offset(
@@ -28,7 +33,7 @@ pub(super) fn offset(
     let count = len / BANK;
     let selected = match address {
         0x4000..=0x7fff => match low {
-            LowRom::Unclaimed => return None,
+            LowRom::Unclaimed | LowRom::LatchSelectedRam => return None,
             LowRom::Extra => 0,
             LowRom::Penultimate => count - 2,
         },
@@ -44,7 +49,7 @@ pub(super) fn select(address: u16, data: u8, low: LowRom, len: usize) -> Option<
         return None;
     }
     let prefix = extra(low);
-    let main_mask = len / BANK - prefix - 1;
+    let main_mask = main_banks(low, len) - 1;
     u8::try_from((usize::from(data) & main_mask) + prefix).ok()
 }
 

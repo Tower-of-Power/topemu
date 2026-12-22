@@ -361,6 +361,8 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2803, Retail startup timing and handoff state](U-2803-jag-retail-boot-handoff.md). Capture ordinary startup and first game fetch with the same retail cartridge.
 - **Blocked** — [U-2805, IPL1 and interrupt acknowledge timing](U-2805-jag-ipl1-iack-pending-sources.md). Capture IPL1, IACK and INT1/INT2 with two pending sources.
 - **Blocked** — [U-2806, GPU bootstrap completion](U-2806-jag-gpu-bootstrap-completion.md). Passively observe the ordinary stock startup transition.
+- **Blocked** — [U-2807, Cartridge rejection observation](U-2807-jag-cart-rejection-observation.md). Compare retained retail startup traces with the visible rejection screen.
+- **Blocked** — [U-2808, Cartridge ROM decode](U-2808-jag-cart-rom-decode.md). Capture upper ROM1 reads on physical cartridge boards.
 - **Blocked** — [U-2819, Internal ASIC register effect cost](U-2819-jag-asic-effect-cost.md). Measure register strobes and CPU waits on Tom and Jerry.
 - **Blocked** — [U-2810, Grant, release and interrupt ties](U-2810-jag-grant-release-and-interrupt-ties.md). Sweep requester and CPU interrupt timing around a grant boundary.
 - **Blocked** — [U-2811, Refresh threshold and OP STOP](U-2811-jag-refresh-threshold-and-op-stop.md). Trace RAS and CAS at the refresh threshold and at OP STOP.
@@ -376,7 +378,7 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 
 - **Blocked** — [U-2835](U-2835-jag-op-bus-and-pass-deadline.md). Trigger OP passes while forcing page transitions and RELEASE changes. Correlate DRAM strobes, line-buffer writes, GPU IRQ3 and delayed OBF with the next HDB edge.
 - **Blocked** — [U-2836](U-2836-jag-op-malformed-lists.md). On a resettable fixture, issue null and cyclic links, misaligned headers, reserved object types and invalid depths. Record last fetched addresses and line-buffer or IRQ effects.
-- **Blocked** — U-2837. Draw striped objects across the buffer boundaries at fractional and zero scale. Sweep FIRSTPIX, reflect and 24-bit depth, then read the mutated phrases.
+- **Blocked** — [U-2837](U-2837-jag-op-scaling-edges.md). Draw striped objects across the buffer boundaries at fractional and zero scale. Sweep FIRSTPIX, reflect and 24-bit depth, then read the mutated phrases.
 - **Blocked** — U-2838. Seed A/B with distinct patterns, write through the current alias and 32-bit aperture immediately around both HDB events, and correlate reads and scanout with BGEN.
 - **Blocked** — U-2839. Sweep VDE, VI and HDB2 across field and blanking edges on NTSC and PAL boards. Capture HC/VC, CPU IRQ, sync and RGB.
 - **Blocked** — U-2840. Capture digital RGB ahead of the encoder for every CRY chroma at multiple intensities, including 0, 1, 254 and 255. Sweep bit 0 and green levels in VARMOD.

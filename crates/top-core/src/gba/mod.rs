@@ -14,6 +14,7 @@ pub mod firmware;
 mod frame;
 pub mod identity;
 pub mod irq;
+pub mod link;
 mod openbios;
 pub mod ports;
 mod power;
@@ -185,6 +186,35 @@ pub fn new_gba(config: GbaConfig) -> Result<System<Gba>, GbaConfigError> {
     Ok(System::new(synced))
 }
 
+fn queue_seat_input(
+    board: &mut board::Machine,
+    cut: GbaCut,
+    input: GbaInputEvent,
+) -> Result<(), InputError> {
+    let edge = input.at.edge();
+    if input.at < cut || edge == u64::MAX {
+        return Err(InputError::OutsideTimeline);
+    }
+    let b = &mut board.board;
+    if b.last_input
+        .is_some_and(|last| (edge, input.seq) <= (last.edge, last.seq))
+    {
+        return Err(InputError::OutOfOrder);
+    }
+    if matches!(input.input, GbaInput::Cartridge(_)) && board.devices.cart.0.is_none() {
+        return Err(InputError::UnsupportedInput);
+    }
+    let event = board::Input { edge, seq: input.seq, record: input.input.to_record() };
+    let next = b
+        .inputs
+        .iter_mut()
+        .find(|entry| entry.is_none())
+        .ok_or(InputError::QueueFull)?;
+    *next = Some(event);
+    b.last_input = Some(event);
+    Ok(())
+}
+
 impl System<Gba> {
     /// # Errors
     /// The firmware and media must match the configured standalone identity.
@@ -269,33 +299,8 @@ impl System<Gba> {
         if input.seat != SeatId(0) {
             return Err(InputError::WrongSeat);
         }
-        let edge = input.at.edge();
-        if input.at < self.gba_cut() || edge == u64::MAX {
-            return Err(InputError::OutsideTimeline);
-        }
-        let b = &mut self.machine.sys.board;
-        if b.last_input
-            .is_some_and(|last| (edge, input.seq) <= (last.edge, last.seq))
-        {
-            return Err(InputError::OutOfOrder);
-        }
-        if matches!(input.input, GbaInput::Cartridge(_))
-            && self.machine.sys.devices.cart.0.is_none()
-        {
-            return Err(InputError::UnsupportedInput);
-        }
-        let next = b
-            .inputs
-            .iter_mut()
-            .find(|entry| entry.is_none())
-            .ok_or(InputError::QueueFull)?;
-        let event = board::Input {
-            edge,
-            seq: input.seq,
-            record: input.input.to_record(),
-        };
-        *next = Some(event);
-        b.last_input = Some(event);
+        let cut = self.gba_cut();
+        queue_seat_input(&mut self.machine.sys, cut, input)?;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
     }

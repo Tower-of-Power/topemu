@@ -522,10 +522,34 @@ pub(super) struct Bus {
     pub(super) tia: Tia,
     pub(super) ports: Ports,
     pub(super) cart: Slot,
+    pub(super) sound: super::sound::ConnectorSound,
     pub(super) bios: Bios,
+    #[cfg(test)]
+    pub(super) test_pokey: Option<(top_pokey::Pokey, bool)>,
 }
 
 impl Bus {
+    // The slot calendar visits both connector edges in granted and held slots.
+    pub(super) fn clock_connector_half(&mut self) {
+        if self.control.fallback() {
+            return;
+        }
+        self.sound.clock_half();
+        #[cfg(test)]
+        if let Some((pokey, _)) = &mut self.test_pokey {
+            pokey.clock_half(|_| (false, false));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn connector_irq(&self) -> bool {
+        let asserted = self
+            .test_pokey
+            .as_ref()
+            .is_some_and(|(pokey, connected)| *connected && pokey.irq_asserted());
+        self.control.maria() && asserted
+    }
+
     pub(super) fn publish_triggers(&mut self) {
         self.tia.trigger.publish(
             self.ports

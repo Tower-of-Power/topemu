@@ -10,7 +10,7 @@ use super::{
     machine::BLITTER,
 };
 
-pub(super) const VERSION: u16 = 2;
+pub(super) const VERSION: u16 = 3;
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JBLT", [3, 3, 0, 0]);
 
 #[derive(Default)]
@@ -137,7 +137,9 @@ impl Blitter {
     pub fn from_state(state: &State) -> Option<Self> {
         let engine = Engine::from_image(&state.image)?;
         let valid = match engine.action() {
-            Action::Idle => state.next_local.is_none() && state.posted_at.is_none(),
+            Action::Idle | Action::Stopped => {
+                state.next_local.is_none() && state.posted_at.is_none()
+            }
             Action::Transfer(_) => state.next_local.is_none() && state.posted_at.is_some(),
             Action::Tick => state.next_local.is_some() && state.posted_at.is_none(),
         };

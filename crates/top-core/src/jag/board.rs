@@ -2,6 +2,10 @@
 //! Fitted board selects and peripheral effects. ASIC addresses passed to
 //! devices are canonical even under the reset overlay or ROMHI=0.
 
+use alloc::sync::Arc;
+
+use crate::CdMedia;
+
 use top_bus::{CycleKind, CycleStatus, Received};
 use top_jerry::{ChipSelect, chip_select};
 use top_jrisc::{Cpu, Variant};
@@ -11,7 +15,7 @@ use top_time::{JagStandard, JagTimebase, Ratio};
 use super::{
     blitter::Blitter,
     bus::{Arbiter, Beat, Target},
-    cart::Cart,
+    cart::{Cart, Cartridge},
     cdunit::CdUnit,
     device::{Device, Signals},
     firmware::{Firmware, Image},
@@ -63,7 +67,7 @@ pub(super) struct Board {
 }
 
 impl Board {
-    pub fn new(firmware: Firmware, cart: Option<Image>) -> Self {
+    pub fn new(firmware: Firmware, cart: Option<Cartridge>, discs: Arc<[CdMedia]>) -> Self {
         let grid =
             JagTimebase::new(firmware.profile.region, Ratio::IDENTITY).expect("stock Jaguar grid");
         Self {
@@ -86,8 +90,8 @@ impl Board {
             ),
             console: firmware.console,
             wave: firmware.wave,
-            cart: Cart { image: cart },
-            cd: firmware.expansion.map(|rom| CdUnit { rom }),
+            cart: Cart::new(cart, grid),
+            cd: firmware.expansion.map(|rom| CdUnit::new(rom, discs, grid)),
             gpu: Cpu::new(Variant::Gpu),
             tom: Tom::new(firmware.profile.region, grid),
             op: ObjectProcessor::default(),
@@ -117,7 +121,7 @@ impl Board {
         self.blitter.reset();
         self.jerry.reset(at);
         if let Some(cd) = &mut self.cd {
-            cd.reset();
+            cd.reset_at(at);
         }
     }
 
@@ -164,7 +168,9 @@ impl Board {
         let rom1 = addr.wrapping_sub(Self::rom1_base(memcon1));
         if rom1 < 0x60_0000 {
             return match rom1 {
-                0..=0x3_ffff if self.cd.is_some() => Target::Expansion,
+                0..=0x3_ffff if self.cd.as_ref().is_some_and(|cd| cd.chip.rom_selected()) => {
+                    Target::Expansion
+                }
                 0x5f_ff00..=0x5f_ffff if self.cd.is_some() => Target::Butch,
                 _ => Target::Cart,
             };

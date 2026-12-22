@@ -804,3 +804,141 @@ fn each_super_provider_boots_and_maps_192_kib_with_its_own_signature() {
         assert_eq!(sys.pce_peek_physical(0x0f_ffff).value, Read::Driven(48));
     }
 }
+
+#[test]
+fn games_express_cards_boot_on_ifu_super_cd_and_duo() {
+    const APERTURE: u32 = 0x0d_0000;
+    const SIGNATURE: u32 = 0x1f_f8c0;
+    const HACKER: &[u8] = b"HACKER CD ROM SYSTEM";
+    for (firmware, len, sentinel) in [
+        (FirmwareRole::GamesExpressBlue, 0x8000, 0x42),
+        (FirmwareRole::GamesExpressGreen, 0x4000, 0x65),
+    ] {
+        let mut rom = vec![0; len];
+        // Read a mirrored ROM byte through bank $67, write it to CD work
+        // RAM through bank $80, then loop in the boot ROM.
+        rom[..19].copy_from_slice(&[
+            0xa9, 0x67, 0x53, 4, 0xad, 0x00, 0x40, 0xaa, 0xa9, 0x80, 0x53, 4, 0x8a, 0x8d, 0x00,
+            0x40, 0x4c, 0x10, 0xe0,
+        ]);
+        rom[0x1ffe..0x2000].copy_from_slice(&0xe000u16.to_le_bytes());
+        rom[len - 0x2000] = sentinel;
+        let tracks = Box::new([CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        }]);
+        let mut sectors = vec![
+            CdSector {
+                raw: [0; 2352],
+                subcode: [0; 96]
+            };
+            167
+        ];
+        sectors[166].raw[24..44].copy_from_slice(HACKER);
+        let media = CdMedia::new(tracks, 167)
+            .unwrap()
+            .with_sectors(sectors.into_boxed_slice())
+            .unwrap();
+        for unit in [CdUnit::Ifu30, CdUnit::SuperCd, CdUnit::Duo] {
+            let board = CdBoard { unit, firmware };
+            let mut sys = System::new_pce_cd(
+                PceProfile::default(),
+                CdBoot {
+                    board,
+                    firmware: &rom,
+                    discs: Box::new([media.clone()]),
+                    bram: None,
+                },
+                NonZeroU64::MIN,
+            )
+            .unwrap();
+            let at = 1_000 * Grid::MASTER;
+            run_through(&mut sys, at);
+            assert_eq!(sys.pce_cd_board(), Some(board));
+            assert_eq!(sys.pce_cd_work_ram().unwrap()[0], sentinel, "{board:?}");
+            let mut sector = crate::Frame::default();
+            assert!(sys.pce_cd_peek_sector(16, &mut sector));
+            assert_eq!(&sector.raw[24..44], HACKER);
+            assert_eq!(sys.pce_peek_physical(APERTURE).value, Read::OpenBus(0xff));
+            assert_eq!(
+                sys.pce_peek_physical(SIGNATURE + 4).value,
+                Read::OpenBus(0xff)
+            );
+            assert_eq!(sys.pce_peek_physical(0x1f_fa00).value, Read::OpenBus(0xff));
+            if unit == CdUnit::Ifu30 {
+                assert!(sys.pce_super_ram().is_none());
+                assert_eq!(sys.pce_peek_physical(SIGNATURE).value, Read::OpenBus(0xff));
+            } else {
+                assert_eq!(sys.pce_super_ram().unwrap().len(), 192 * 1024);
+                assert_eq!(sys.pce_peek_physical(SIGNATURE + 3).value, Read::Driven(3));
+                let dev = &mut sys.machine.sys.devices;
+                dev.write(SIGNATURE, 0xaa, at);
+                dev.write(SIGNATURE, 0x55, at);
+                dev.write(APERTURE, 0x71, at);
+                assert_eq!(sys.pce_peek_physical(APERTURE).value, Read::Driven(0x71));
+                assert_eq!(sys.pce_cd_work_ram().unwrap()[0], sentinel);
+            }
+        }
+    }
+}
+
+#[test]
+fn games_express_constructor_rejects_unsupported_parts() {
+    use super::GamesExpressHardwareError::{
+        JapanesePcEngineRequired, LinearMapperRequired, TurboGrafxCd,
+    };
+    use crate::pce::{PceBase, PceError, PceMapper, PceRegion};
+
+    let default = PceProfile::default();
+    let rom = vec![0; 0x4000];
+    let boot = |profile, unit, firmware| {
+        System::new_pce_cd(
+            profile,
+            CdBoot {
+                board: CdBoard { unit, firmware },
+                firmware: &rom,
+                discs: Box::new([]),
+                bram: None,
+            },
+            NonZeroU64::MIN,
+        )
+        .err()
+    };
+    for (profile, unit, error) in [
+        (default, CdUnit::TurboGrafxCd, TurboGrafxCd),
+        (
+            PceProfile {
+                base: PceBase::TurboGrafx16,
+                ..default
+            },
+            CdUnit::SuperCd,
+            JapanesePcEngineRequired,
+        ),
+        (
+            PceProfile {
+                region: PceRegion::UnitedStates,
+                ..default
+            },
+            CdUnit::Duo,
+            JapanesePcEngineRequired,
+        ),
+        (
+            PceProfile {
+                mapper: PceMapper::Sf2,
+                ..default
+            },
+            CdUnit::Ifu30,
+            LinearMapperRequired,
+        ),
+    ] {
+        assert_eq!(
+            boot(profile, unit, FirmwareRole::GamesExpressGreen),
+            Some(PceError::GamesExpressHardware(error))
+        );
+    }
+    assert_eq!(
+        boot(default, CdUnit::Ifu30, FirmwareRole::GamesExpressBlue),
+        Some(PceError::RomSize)
+    );
+}

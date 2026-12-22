@@ -126,8 +126,9 @@
 //! 256 clocks. The hardware-only rows have open-bus reads and ignored
 //! writes in this reference model. The prototype IR slot reads zero
 //! because the serial decoder supplies a zero upper halfword with RCNT.
-//! Route the hardware-only rows to `sio.rs` when its device is present. That
-//! header defines serial register behavior and pin timing for TopEmu. \[2\]\[8\]
+//! The `sio.rs` device defines the implemented register masks and wire timing
+//! for Normal, Multiplayer and GPIO. The board supplies wait states and
+//! lane ordering. UART and JOY Bus are separate cuts. \[2\]\[8\]
 //!
 //! ## Behaviour and quirks
 //!
@@ -395,7 +396,7 @@ use top_time::{DomainId, Time};
 
 use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
-    MasterCycle, SaveHardware, SeatId,
+    MasterCycle, SaveHardware, SeatId, SioSignals,
     cart::{CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, RtcSeed},
     debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
     devices::{Devices, Slot},
@@ -404,7 +405,7 @@ use super::{
     frame::PixelOutput,
     irq::Irq,
     ports::{ByteOp, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow, RomOp},
-    power::{GAME_PAK, Power},
+    power::{GAME_PAK, Power, SIO},
     prefetch::Prefetch,
     timers::Timers,
 };
@@ -748,6 +749,12 @@ pub struct Machine {
     pub(super) timers: Timers,
     pub(super) mutation_admitted: bool,
     pub(super) cheats: super::cheats::Cheats,
+}
+
+pub(super) struct BusPhase {
+    pub(super) oscillator: bool,
+    gated: bool,
+    result: Option<(Transfer, u32)>,
 }
 
 pub(super) const fn reference(at: u64) -> u64 {
@@ -1245,42 +1252,101 @@ impl Machine {
         out: &mut dyn FrameSink,
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
     ) {
-        let at = self.board.tick;
+        let (mut serial, cart_irq) = self.begin_edge(edge, out, true);
+        let shift = self.stage_sio_clock(edge);
+        let wire = self.devices.sio.resolve_detached(shift);
+        serial.serial_irq |= wire.serial_irq;
+        serial.gpio_si_wake |= wire.gpio_si_wake;
+        let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace);
+        self.devices.sio.take_multi_start();
+        let wire = self.devices.sio.resolve_detached(false);
+        self.post_sio(edge, wire, phase.oscillator);
+        self.finish_edge(&phase, &mut trace);
+    }
+
+    pub(super) fn begin_edge(
+        &mut self,
+        edge: u64,
+        out: &mut dyn FrameSink,
+        detached: bool,
+    ) -> (SioSignals, u16) {
         self.publish_audio(edge, out);
-        let input_irq = self.apply_inputs(edge);
-        let oscillator = edge == self.firmware.power.next(at);
-        let field =
-            oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(at));
-        self.apply_cheats(edge, field, &mut trace);
+        self.apply_inputs(edge, detached)
+    }
+
+    pub(super) fn sio_running(&self, edge: u64) -> bool {
+        let power = self.firmware.power;
+        !power.waiting() || power.next(self.board.tick) == edge
+    }
+
+    pub(super) fn stage_sio_clock(&mut self, edge: u64) -> bool {
+        let tick = self.board.tick;
+        edge == self.firmware.power.next(tick) && self.devices.sio.clock_edge(MasterCycle(tick))
+    }
+
+    pub(super) fn post_sio(&mut self, edge: u64, signals: SioSignals, oscillator: bool) {
+        let enabled = self.board.irq.enabled();
+        if signals.gpio_si_wake && self.firmware.power.waiting() && enabled & SIO != 0 {
+            self.firmware
+                .power
+                .wake(edge, self.board.tick + u64::from(oscillator), enabled, SIO);
+            return;
+        }
+        if signals.serial_irq {
+            self.board.irq.request(SIO);
+        }
+    }
+
+    pub(super) fn bus_phase(
+        &mut self,
+        edge: u64,
+        out: &mut dyn FrameSink,
+        serial: SioSignals,
+        cart_irq: u16,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) -> BusPhase {
+        let at = self.board.tick;
         let was_stopped = self.firmware.power.stopped;
-        if oscillator {
-            self.step_oscillator(edge, at, input_irq, out, trace);
+        let oscillator = edge == self.firmware.power.next(at);
+        let sio_irq = if serial.serial_irq { SIO } else { 0 };
+        let field = oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(at));
+        self.apply_cheats(edge, field, trace);
+        let result = if oscillator {
+            self.oscillator_bus(edge, at, sio_irq | cart_irq, out, trace)
         } else {
-            let cart_irq = self.cart_edge(edge);
+            let cart_irq = cart_irq | self.cart_edge(edge);
             if self.firmware.power.waiting() {
-                let sources = self.board.irq.take_key_compare() | cart_irq | input_irq;
+                let sources = self.board.irq.take_key_compare() | cart_irq;
                 self.firmware
                     .power
                     .wake(edge, at, self.board.irq.enabled(), sources);
             } else {
-                self.board.irq.request(cart_irq | input_irq);
+                self.board.irq.request(cart_irq);
             }
-            self.mutate(edge, at, &mut trace);
-        }
-        if !was_stopped && self.firmware.power.stopped {
+            self.post_sio(edge, serial, false);
+            self.mutate(edge, at, trace);
+            None
+        };
+        // Gate after the current bus effect, before the next reference edge.
+        let gated = !was_stopped && self.firmware.power.stopped;
+        if gated {
             self.devices.sound.enter_stop_at(GbaCut::new(edge));
+        }
+        BusPhase {
+            oscillator,
+            gated,
+            result,
         }
     }
 
-    /// The reference scheduler enters here only on a running oscillator edge.
-    fn step_oscillator(
+    fn oscillator_bus(
         &mut self,
         edge: u64,
         at: u64,
         input_irq: u16,
         out: &mut dyn FrameSink,
-        mut trace: Option<&mut dyn FnMut(GbaEvent)>,
-    ) {
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) -> Option<(Transfer, u32)> {
         let cycle = MasterCycle(at);
         if self.firmware.power.waiting() {
             self.devices.sound.leave_stop(cycle, GbaCut::new(edge));
@@ -1322,7 +1388,6 @@ impl Machine {
             }
         }
         raises |= self.cart_edge(edge);
-        raises |= self.devices.sio.advance(cycle);
 
         self.devices.sound.clock_psg(cycle);
         self.timers.step(at, |id, bits| {
@@ -1338,23 +1403,35 @@ impl Machine {
         if self.devices.sound.next_deadline() == Some(cycle) {
             self.devices.sound.latch_pwm(cycle);
         }
-        raises |= self.prefetch_edge(at, &mut trace);
+        raises |= self.prefetch_edge(at, trace);
 
         self.board.irq = irq;
         self.board.irq.queue_key_compare();
         if raises != 0 {
             self.board.irq.request(raises);
-            emit(&mut trace, || GbaEvent::IrqRequest {
+            emit(trace, || GbaEvent::IrqRequest {
                 at: GbaCut::new(edge),
                 bits: raises,
             });
         }
-        self.mutate(edge, at, &mut trace);
+        self.mutate(edge, at, trace);
 
-        let result = self.apply_held(at, &mut trace);
+        self.apply_held(at, trace)
+    }
+
+    pub(super) fn finish_edge(
+        &mut self,
+        phase: &BusPhase,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        if !phase.oscillator {
+            return;
+        }
+        let at = self.board.tick;
+        let result = phase.result;
         if let Some((tx, data)) = result {
             if let Some(ch) = tx.dma_channel {
-                self.complete_dma(at, ch, tx, data, &mut trace);
+                self.complete_dma(at, ch, tx, data, trace);
             } else {
                 let cycle = Cycle {
                     grant: tx.grant,
@@ -1364,41 +1441,53 @@ impl Machine {
                     data,
                     status: tx.status,
                 };
-                self.arm_step(at, Some((tx.req.seq, cycle)), true, &mut trace);
+                self.arm_step(at, Some((tx.req.seq, cycle)), true, trace);
             }
         }
-        if !self.firmware.power.stopped {
+        if !phase.gated {
             self.start_new(
                 at,
                 result.is_some_and(|(tx, _)| tx.dma_channel.is_none()),
-                &mut trace,
+                trace,
             );
         }
         self.board.tick += 1;
     }
 
-    fn apply_inputs(&mut self, edge: u64) -> u16 {
-        let mut input_irq = 0;
+    fn apply_inputs(&mut self, edge: u64, detached: bool) -> (SioSignals, u16) {
+        let mut serial = SioSignals::default();
+        let mut cart_irq = 0;
         while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[INPUT_SLOTS - 1] = None;
             match GbaInput::from_record(input.record) {
                 Some(GbaInput::Keys(keys)) => self.board.irq.set_keys(keys.bits()),
-                Some(GbaInput::ExternalSio(pins)) => input_irq |= self.devices.sio.receive(pins),
+                Some(GbaInput::ExternalSio(pins)) => {
+                    self.devices.sio.external(pins);
+                    if detached {
+                        let shift = self.sio_running(edge);
+                        let signal = self.devices.sio.resolve_detached(shift);
+                        serial.serial_irq |= signal.serial_irq;
+                        serial.gpio_si_wake |= signal.gpio_si_wake;
+                    }
+                }
                 Some(GbaInput::Reset) => {
                     self.reset(edge);
-                    input_irq = 0;
+                    serial = SioSignals::default();
+                    cart_irq = 0;
                 }
                 Some(GbaInput::Cartridge(input)) => {
                     if let Some(cart) = &mut self.devices.cart.0 {
                         let signals = cart.apply_input(GbaCut::new(edge), &input);
-                        input_irq |= u16::from(signals.game_pak_irq) << 13;
+                        if signals.game_pak_irq {
+                            cart_irq |= GAME_PAK;
+                        }
                     }
                 }
                 None => {}
             }
         }
-        input_irq
+        (serial, cart_irq)
     }
 
     /// Row 1 of the same-edge table: close the audio window and publish the

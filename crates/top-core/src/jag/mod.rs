@@ -264,6 +264,7 @@ mod board;
 mod cart;
 mod cdunit;
 mod device;
+mod drive;
 mod firmware;
 mod gpu;
 mod jerry;
@@ -273,6 +274,7 @@ mod save;
 mod state;
 mod tom;
 
+pub use cart::{Cartridge, CartridgeFormat, CartridgeProfile};
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
 pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use ports::Pad;
@@ -294,8 +296,8 @@ impl crate::System<Jag> {
         self.machine.sys.board.blitter.status()
     }
 
-    /// The latest blitter launch rejected for deferred controls or reserved
-    /// address modes. The diagnostic remains available until reset.
+    /// The latest blitter launch rejected for a reserved generator mode.
+    /// The diagnostic remains available until reset.
     #[must_use]
     pub fn jag_blitter_unsupported(&self) -> Option<JagBlitterUnsupported> {
         self.machine.sys.board.blitter.unsupported()

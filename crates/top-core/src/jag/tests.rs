@@ -226,7 +226,11 @@ fn priorities_recheck_dma_bushi_boost_and_refresh() {
 }
 
 fn effects() -> (FittedBoard, Arbiter) {
-    let mut board = FittedBoard::new(firmware(Profile::default()), None);
+    let mut board = FittedBoard::new(
+        firmware(Profile::default()),
+        None,
+        alloc::sync::Arc::from([]),
+    );
     board.state.overlay_done = true;
     let mut bus = Arbiter::new(1);
     bus.state.memcon1 = 0x61;
@@ -895,6 +899,191 @@ fn blitter_computed_z_slots_and_pending_write_restore() {
 }
 
 #[test]
+fn blitter_collision_cut_restores_paused_bus_and_resumes_once() {
+    let make = || {
+        let mut sys = blitter_program(&[
+            (0x00, 0x1800),
+            (0x04, 0x1_1060), // 16bpp, pixel, depth one phrase after colour
+            (0x3c, 0x1_0002),
+            (0x40, 1), // First bit inhibits, second bit permits.
+            (0x58, 0x3344),
+            (0x68, 0x1122),
+            (0x78, 4),
+            (0x38, 0x0401_0020), // Font expansion, pattern, depth write.
+            (0x78, 5),
+        ]);
+        assert!(sys.machine.sys.board.dram.write(0x1800, &[0xab; 16]));
+        sys
+    };
+
+    let mut dense = make();
+    let period = dense.jag_timebase().system_period().get();
+    let end = 2048 * period;
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut dense, &mut exact, end);
+    let strobe_at = |address, word| {
+        exact
+            .obs
+            .0
+            .iter()
+            .find_map(|&(master, event)| match event {
+                Event::Cycle {
+                    addr,
+                    data,
+                    kind: CycleKind::Write,
+                    effect,
+                    ..
+                } if master == CPU && addr == address && data == word => Some(effect),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let launch = strobe_at(0xf0_223a, 0x20);
+    let resume = strobe_at(0xf0_227a, 5);
+    let transfers: Vec<_> = exact
+        .obs
+        .0
+        .iter()
+        .filter_map(|&(master, event)| match event {
+            Event::Cycle {
+                seq,
+                addr,
+                kind,
+                request,
+                grant,
+                effect,
+                ..
+            } if master == BLITTER => Some((seq, addr, kind, request, grant, effect)),
+            _ => None,
+        })
+        .collect();
+    let [colour, depth] = transfers.as_slice() else {
+        panic!("expected one colour and one Z write, got {transfers:?}");
+    };
+    assert_eq!(
+        (colour.0, colour.1, colour.2),
+        (0, 0x1802, CycleKind::Write)
+    );
+    assert_eq!((depth.0, depth.1, depth.2), (1, 0x180a, CycleKind::Write));
+    assert_eq!(colour.3, resume + 2 * period); // Held colour, then suppressed Z.
+    assert_eq!(depth.3, colour.5);
+    assert_eq!(depth.5 - depth.4, 2 * period);
+    assert_eq!(dense.jag_blitter_status(), 0x805);
+    assert_eq!(&dense.jag_dram()[0x1800..0x1804], &[0xab, 0xab, 0x11, 0x22]);
+    assert_eq!(&dense.jag_dram()[0x1808..0x180c], &[0xab, 0xab, 0x33, 0x44]);
+
+    for split in [launch + period + 1, resume] {
+        let mut sliced = make();
+        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut sliced, &mut trace, split);
+        assert_eq!(sliced.jag_blitter_status(), 0x2_1202);
+        assert_eq!(&sliced.jag_dram()[0x1800..0x1810], &[0xab; 16]);
+        assert!(!trace.obs.0.iter().any(|&(master, _)| master == BLITTER));
+
+        let bytes = position(&sliced);
+        let mut tools = sliced.jag_file_tools().unwrap();
+        let mut image = vec![0; tools.bound];
+        let len = sliced.jag_save_file(&mut image, &mut tools).unwrap();
+        let mut restored = make();
+        restored
+            .jag_decode(&bytes, &mut restored.state_scratch())
+            .unwrap();
+        assert_eq!(position(&restored), bytes);
+        restored.jag_load_file(&image[..len], &mut tools).unwrap();
+        assert_eq!(position(&restored), bytes);
+
+        run(&mut restored, &mut Play, end);
+        run(&mut sliced, &mut trace, end);
+        assert_eq!(trace.obs.0, exact.obs.0);
+        assert_eq!(position(&restored), position(&dense));
+        assert_eq!(position(&sliced), position(&dense));
+    }
+}
+
+#[test]
+fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
+    use super::device::Device;
+
+    let (mut board, mut bus) = effects();
+    bus.state.memcon2 = 0x1004; // 16-bit DRAM, big-endian lane order.
+    board.state.unlocked = true;
+    assert!(board.dram.write(0x1701, &[0x81, 2, 3, 4, 5, 6, 7, 8]));
+    assert!(board.dram.write(0x1800, &[0xbb; 8]));
+    for (offset, data) in [
+        (0x00, 0x1800_u32),
+        (0x04, 0x1818),
+        (0x24, 0x1700),
+        (0x28, 0x1818),
+        (0x30, 1),
+        (0x3c, 0x1_0008),
+        (0x68, 0x4142_4344),
+        (0x6c, 0x4546_4748),
+        (0x38, 0x2401_0004), // High-priority font prefetch.
+        (0x38, 0x0001_0000), // Program a normal priority fill while active.
+    ] {
+        for (delta, chunk) in [0, 2].into_iter().zip(data.to_be_bytes().chunks_exact(2)) {
+            let beat = Beat {
+                addr: 0xf0_2200 + offset + delta,
+                len: 2,
+                data: [chunk[0], chunk[1], 0, 0, 0, 0, 0, 0],
+                byte_enable: u8::MAX,
+                ..Beat::default()
+            };
+            board.blitter.access(beat, true, true);
+        }
+    }
+
+    bus.post(Request {
+        addr: 0x1a00,
+        ..request(OP, 0)
+    });
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let mut exec =
+        Execution::new_reference(&mut trace, Time::jag(64), Jag::table(TableKind::Exact));
+    let mut signals = Signals::default();
+    for at in 0..64 {
+        board.blitter.effects(at, &mut signals);
+        bus.effect(at, &mut board, &mut exec);
+        board.blitter.finish_bus(&mut bus, &mut signals);
+        board.blitter.post(at, &mut bus);
+        if let Some(owner) = bus.winner(at, board.blitter.bushi(), [false; 2], None) {
+            bus.grant(at, owner, &board);
+        }
+    }
+
+    let timing: Vec<_> = trace
+        .obs
+        .0
+        .iter()
+        .filter_map(|&(master, event)| match event {
+            Event::Cycle {
+                addr,
+                request,
+                grant,
+                effect,
+                ..
+            } => Some((master, addr, request, grant, effect)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        timing,
+        [
+            (BLITTER, 0x1701, 0, 0, 13),   // Five physical beats.
+            (BLITTER, 0x1800, 13, 13, 24), // Implicit background read.
+            (OP, 0x1a00, 0, 24, 29),       // Arbitration can proceed on turnaround.
+            (BLITTER, 0x1800, 25, 29, 40), // New row after OP, four beats.
+        ]
+    );
+    assert_eq!(
+        &board.dram.bytes()[0x1800..0x1808],
+        &[0x45, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0x44]
+    );
+    assert_eq!(board.blitter.status(), 0x805);
+    assert_eq!(signals.gpu & (1 << 4), 1 << 4);
+}
+
+#[test]
 fn tom_field_digest_survives_retained_capture_and_file_restore() {
     use top_bus::av::{FieldWriter, PixelCode, SourceId, SourceLine, SourceSpan};
 
@@ -975,5 +1164,479 @@ fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
     assert_eq!(&system.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
 }
 
+#[test]
+fn authored_boot_fixture_decides_cartridge_acceptance() {
+    // Use a signature stand-in defined by this synthetic firmware. The
+    // loader sees the same format and profile in both cases.
+    let mut boot = firmware(Profile::default());
+    let code = [
+        0x33, 0xfc, 0x00, 0x19, 0x00, 0xf0, 0x00, 0x00, // MEMCON1, ROMHI
+        0x0c, 0x79, 0x5a, 0x17, 0x00, 0x80, 0x04, 0x08, // CMPI.W #$5A17,$800408
+        0x66, 0x06, // BNE to refusal loop
+        0x4e, 0xf9, 0x00, 0x80, 0x20, 0x00, // JMP cartridge
+        0x60, 0xfe, // refusal loop
+    ];
+    boot.console.bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
+    boot.console = Image::new(&boot.console.bytes);
+    let mut cart = vec![0; 0x200a];
+    cart[0x400..0x404].copy_from_slice(&[4; 4]);
+    cart[0x404..0x408].copy_from_slice(&0x80_2000_u32.to_be_bytes());
+    cart[0x2000..].copy_from_slice(&[0x33, 0xfc, 0x58, 0x07, 0x00, 0x00, 0x10, 0x00, 0x60, 0xfe]);
+
+    for (signature, expected) in [(0, [0; 2]), (0x5a17_u16, RESULT)] {
+        cart[0x408..0x40a].copy_from_slice(&signature.to_be_bytes());
+        let cartridge = super::Cartridge::parse(&cart, super::CartridgeFormat::J64).unwrap();
+        let mut sys =
+            System::jag_power_on_cartridge(boot.clone(), Some(cartridge), 0, NonZeroU64::MIN)
+                .unwrap();
+        let mut slot = sys.slot();
+        let end = Time::jag(2048 * sys.jag_timebase().system_period().get());
+        assert!(matches!(
+            sys.jag_run_until_av(&mut Play, end, &mut slot, &mut (), &mut ()),
+            RunOutcome::Reached(cut) if cut == end
+        ));
+        assert_eq!(sys.jag_dram()[MAILBOX..MAILBOX + 2], expected);
+    }
+}
+
+#[test]
+fn cartridge_file_restores_mid_command_and_busy_save() {
+    use super::{SaveKind, device::Device};
+
+    let make = || {
+        System::jag_power_on(
+            firmware(Profile::default()),
+            Some(&[0x60, 0xfe]),
+            0,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut sys = make();
+    assert!(sys.jag_seed_save(SaveKind::Cartridge, &[0x33; 128]));
+    assert!(!sys.jag_seed_save(SaveKind::Cartridge, &[0; 127]));
+    let clock = |sys: &mut System<Jag>, data: u16, count: u8| {
+        let cart = &mut sys.machine.sys.board.cart;
+        for bit in (0..count).rev() {
+            let beat = super::bus::Beat {
+                addr: 0xf1_4801,
+                len: 1,
+                data: [u8::from(data & (1 << bit) != 0), 0, 0, 0, 0, 0, 0, 0],
+                byte_enable: 0x80,
+                ..super::bus::Beat::default()
+            };
+            assert_eq!(cart.mmio(beat, true, 0), None);
+        }
+    };
+    clock(&mut sys, 0x130, 9); // EWEN
+    sys.machine.sys.board.cart.reset();
+    clock(&mut sys, 0x145, 9); // WRITE word 5
+    clock(&mut sys, 0xab, 8);
+
+    let mut tools = sys.jag_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = sys.jag_save_file(&mut bytes, &mut tools).unwrap();
+    let mut restored = make();
+    restored.jag_load_file(&bytes[..len], &mut tools).unwrap();
+    clock(&mut restored, 0xcd, 8);
+    let save = restored.jag_save_image(SaveKind::Cartridge).unwrap();
+    assert_eq!(save.generation, 1);
+    assert_eq!(save.bytes[8..14], [0x33, 0x33, 0xab, 0xcd, 0x33, 0x33]);
+    assert!(!restored.machine.sys.board.cart.data_out());
+
+    let len = restored.jag_save_file(&mut bytes, &mut tools).unwrap();
+    let mut busy = make();
+    busy.jag_load_file(&bytes[..len], &mut tools).unwrap();
+    let device = &mut busy.machine.sys.board.cart;
+    let deadline = device.deadline().unwrap();
+    device.host_cut(deadline - 1);
+    assert!(!device.data_out());
+    device.host_cut(deadline);
+    assert!(device.data_out());
+}
+
 #[path = "op_tests.rs"]
 mod op_tests;
+
+mod cd {
+    use alloc::sync::Arc;
+
+    use top_bus::CycleKind;
+
+    use super::*;
+    use crate::{
+        CdIndex, CdLayout, CdMedia, CdRawStatus, CdSector, CdSession, CdTrack, CdTrackExtent,
+    };
+
+    fn disc(readable: bool) -> CdMedia {
+        let sessions = vec![
+            CdSession {
+                first_track: 1,
+                last_track: 1,
+                start: 150,
+                lead_out: 152,
+            },
+            CdSession {
+                first_track: 2,
+                last_track: 2,
+                start: 153,
+                lead_out: 155,
+            },
+        ];
+        let tracks: Vec<_> = sessions
+            .iter()
+            .map(|session| CdTrack {
+                start: session.start,
+                index_one: session.start,
+                data: false,
+            })
+            .collect();
+        let extents: Vec<_> = sessions
+            .iter()
+            .map(|session| CdTrackExtent {
+                start: session.start,
+                stored_start: session.start,
+                index_one: session.start,
+                program_end: session.lead_out,
+                raw_program_end: session.lead_out,
+                end: session.lead_out,
+                indices: vec![CdIndex {
+                    number: 1,
+                    absolute: session.start,
+                }]
+                .into_boxed_slice(),
+                stored_pregap: CdRawStatus::Stored,
+                virtual_pregap: CdRawStatus::Synthesized,
+            })
+            .collect();
+        let layout =
+            CdLayout::new(sessions.into_boxed_slice(), extents.into_boxed_slice()).unwrap();
+        let disc = CdMedia::with_layout(tracks.into_boxed_slice(), Arc::new(layout)).unwrap();
+        if !readable {
+            return disc;
+        }
+        let mut raw = [0; 2352];
+        for pair in raw.chunks_exact_mut(4) {
+            pair.copy_from_slice(&[0x22, 0x11, 0x44, 0x33]);
+        }
+        disc.with_sectors(
+            vec![
+                CdSector {
+                    raw,
+                    subcode: [0; 96]
+                };
+                5
+            ]
+            .into_boxed_slice(),
+        )
+        .unwrap()
+    }
+
+    fn expansion(readable: bool) -> System<Jag> {
+        let profile = Profile {
+            board: Board::Cd,
+            ..Profile::default()
+        };
+        let mut fw = firmware(profile);
+        fw.expansion = Some(Image::new(&vec![0x5a; 0x4_0000]));
+        System::jag_power_on_with_discs(
+            fw,
+            Some(
+                super::super::Cartridge::parse(&[0xa5, 0xa5], super::super::CartridgeFormat::Raw)
+                    .unwrap(),
+            ),
+            Arc::from([disc(readable)]),
+            0,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
+    fn access(sys: &mut System<Jag>, offset: u8, value: Option<u32>) -> u32 {
+        use super::super::device::Device;
+        let edge = sys.cut().edge;
+        let mut data = [0; 8];
+        data[..4].copy_from_slice(&value.unwrap_or_default().to_be_bytes());
+        let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+        let result = cd
+            .mmio(
+                Beat {
+                    target: Target::Butch,
+                    addr: 0xdf_ff00 + u32::from(offset),
+                    len: 4,
+                    data,
+                    byte_enable: 0xf0,
+                    lanes: 0xf0,
+                },
+                value.is_some(),
+                edge,
+            )
+            .unwrap();
+        if value.is_some() {
+            cd.effects(edge, &mut Signals::default());
+        }
+        u32::try_from(result).unwrap()
+    }
+
+    fn sample(sys: &mut System<Jag>, at: u64) -> Signals {
+        use super::super::device::Device;
+        sys.machine.set_cut(Time::jag(at));
+        let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+        let mut signals = Signals::default();
+        cd.sample(at, &mut signals);
+        cd.effects(at, &mut signals);
+        signals
+    }
+
+    fn command(sys: &mut System<Jag>, word: u16) -> u64 {
+        let cd = sys.machine.sys.board.cd.as_ref().unwrap();
+        let at = sys.cut().edge + cd.drive.turn();
+        access(sys, 8, Some(u32::from(word)));
+        assert_eq!(access(sys, 0, None) & (1 << 12), 0);
+        sample(sys, at);
+        assert_ne!(access(sys, 0, None) & (1 << 12), 0);
+        at
+    }
+
+    fn reply(sys: &mut System<Jag>) -> u16 {
+        let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
+        sample(sys, sys.cut().edge + turn);
+        assert_ne!(access(sys, 0, None) & (1 << 13), 0);
+        access(sys, 4, None);
+        assert_ne!(access(sys, 0, None) & (1 << 13), 0);
+        let value = access(sys, 8, None);
+        assert_eq!(access(sys, 0, None) & (1 << 13), 0);
+        u16::try_from(value & 0xffff).unwrap()
+    }
+
+    // The DSA reply dialect follows the single-source baseline in Butch notes 2–3.
+    #[test]
+    fn cd_transport_two_sessions_and_tray_generation() {
+        let mut sys = expansion(true);
+        let sector = sys.jag_timebase().sector_period(false);
+        sample(&mut sys, sector);
+        access(&mut sys, 4, Some(1 << 16));
+        command(&mut sys, 0x0301);
+        for expected in [0x2002, 0x2102, 0x2200, 0x2302, 0x2405, 0x0400] {
+            assert_eq!(reply(&mut sys), expected);
+        }
+        command(&mut sys, 0x1400);
+        for expected in [0x6001, 0x6101, 0x6200, 0x6302, 0x6400] {
+            assert_eq!(reply(&mut sys), expected);
+        }
+        let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
+        let next = sys.cut().edge + turn;
+        sample(&mut sys, next);
+        assert_eq!(access(&mut sys, 0, None) & (1 << 13), 0);
+        assert_eq!(access(&mut sys, 8, None), 0xffff_0400);
+
+        let seek = command(&mut sys, 0x0102);
+        command(&mut sys, 0x0200);
+        sample(&mut sys, seek + sector);
+        assert_eq!(reply(&mut sys), 0x0102);
+        assert_eq!(reply(&mut sys), 0x0200);
+        let seek = command(&mut sys, 0x0102);
+        assert!(sys.jag_set_cd_tray(true, Some(0)));
+        assert!(sys.jag_set_cd_tray(false, None));
+        sample(&mut sys, seek + sector + turn);
+        assert_eq!(access(&mut sys, 0, None) & (1 << 13), 0);
+        command(&mut sys, 0x0300);
+        assert_eq!(reply(&mut sys), 0x0408);
+
+        assert!(sys.jag_set_cd_tray(false, Some(0)));
+        command(&mut sys, 0x5400);
+        assert_eq!(reply(&mut sys), 0x5400);
+        let ready = sys
+            .machine
+            .sys
+            .board
+            .cd
+            .as_ref()
+            .unwrap()
+            .drive
+            .deadline()
+            .unwrap();
+        sample(&mut sys, ready);
+        command(&mut sys, 0x5400);
+        assert_eq!(reply(&mut sys), 0x5402);
+    }
+
+    #[test]
+    fn cd_native_data_cadence_audio_pins_and_bad_sector() {
+        for (mode, double) in [(0x01, false), (0x02, false), (0x09, false), (0x0a, true)] {
+            let mut sys = expansion(true);
+            let grid = sys.jag_timebase();
+            let sector = grid.sector_period(false);
+            sample(&mut sys, sector);
+            access(&mut sys, 0, Some((1 << 18) | 3));
+            access(&mut sys, 4, Some(1 << 16));
+            access(&mut sys, 0x10, Some(7));
+            command(&mut sys, 0x1500 | mode);
+            assert_eq!(reply(&mut sys), 0x1700 | mode);
+            let seek = command(&mut sys, 0x0101);
+            sample(&mut sys, seek + sector);
+            let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
+            let start = seek + sector + turn;
+            let half = grid.external_half_period(double);
+            let system = grid.system_period().get();
+            let mut jerry = top_jerry::Jerry::default();
+            jerry.write(0xa156, 0x14, 0xffff, start, system);
+            for edge in 0..=7 * 64 {
+                let at = start + edge * half;
+                let signal = sample(&mut sys, at);
+                assert!(signal.jerry_serial.is_some());
+                let _ = jerry.sample(at, system, signal.jerry_serial);
+                assert_eq!(signal.jerry, u8::from(edge == 7 * 64));
+            }
+            assert_eq!(jerry.read(0xa14e, start, system), Some(0x1122));
+            assert_eq!(jerry.read(0xa14a, start, system), Some(0x3344));
+            assert_ne!(access(&mut sys, 0, None) & (1 << 9), 0);
+            for port in [0x24, 0x28, 0x24, 0x28, 0x24, 0x28, 0x24, 0x28] {
+                assert_eq!(access(&mut sys, port, None), 0x1122_3344);
+            }
+            assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
+        }
+
+        let mut sys = expansion(false);
+        let sector = sys.jag_timebase().sector_period(false);
+        sample(&mut sys, sector);
+        access(&mut sys, 4, Some(1 << 16));
+        access(&mut sys, 0x10, Some(7));
+        command(&mut sys, 0x113c); // Invalid MSF seconds (60).
+        let bad_seek = command(&mut sys, 0x1200);
+        assert!(bad_seek > sector);
+        assert_eq!(reply(&mut sys), 0x0401);
+        let seek = command(&mut sys, 0x0101);
+        sample(&mut sys, seek + sector);
+        let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
+        let signals = sample(&mut sys, seek + sector + turn);
+        assert!(signals.jerry_serial.is_none());
+        assert_ne!(access(&mut sys, 0, None) & (1 << 14), 0);
+        assert_eq!(access(&mut sys, 0x24, None), 0);
+    }
+
+    #[test]
+    fn cd_speed_change_waits_for_the_next_sector() {
+        let mut sys = expansion(true);
+        let grid = sys.jag_timebase();
+        let sector = grid.sector_period(false);
+        let half = grid.external_half_period(false);
+        sample(&mut sys, sector);
+        access(&mut sys, 4, Some(1 << 16));
+        access(&mut sys, 0x10, Some(3));
+        command(&mut sys, 0x1509);
+        assert_eq!(reply(&mut sys), 0x1709);
+        let seek = command(&mut sys, 0x0101);
+        sample(&mut sys, seek + sector);
+        let turn = sys.machine.sys.board.cd.as_ref().unwrap().drive.turn();
+        let start = seek + sector + turn;
+
+        for edge in 0..sector / half {
+            let at = start + edge * half;
+            assert!(sample(&mut sys, at).jerry_serial.is_some());
+            let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+            if edge == 1 {
+                cd.drive.command(0x150a, at, &mut cd.chip);
+            }
+            assert_eq!(cd.drive.deadline(), Some(at + half));
+        }
+
+        let boundary = start + sector;
+        assert!(sample(&mut sys, boundary).jerry_serial.is_some());
+        let cd = sys.machine.sys.board.cd.as_ref().unwrap();
+        assert_eq!(
+            cd.drive.deadline(),
+            Some(boundary + grid.external_half_period(true))
+        );
+    }
+
+    #[test]
+    fn cd_midword_restore_preserves_jerry_pins_and_fifo() {
+        let mut baseline = expansion(true);
+        let mut restored = expansion(true);
+        let grid = baseline.jag_timebase();
+        let sector = grid.sector_period(false);
+        let half = grid.external_half_period(false);
+        let turn = baseline.machine.sys.board.cd.as_ref().unwrap().drive.turn();
+        let command_at = sector + 1;
+        run(&mut baseline, &mut Play, command_at);
+        baseline.machine.sys.board.jerry.chip.write(
+            0xa156,
+            0x14,
+            0xffff,
+            command_at,
+            grid.system_period().get(),
+        );
+        access(&mut baseline, 4, Some(1 << 16));
+        access(&mut baseline, 0x10, Some(7));
+        access(&mut baseline, 8, Some(0x0101));
+        let serial_at = command_at + sector + 2 * turn;
+        run(&mut baseline, &mut Play, serial_at + 13 * half);
+        let snapshot = position(&baseline);
+        restored
+            .jag_decode(&snapshot, &mut restored.state_scratch())
+            .unwrap();
+
+        let end = serial_at + 200 * half;
+        run(&mut baseline, &mut Play, end);
+        run(&mut restored, &mut Play, end);
+        assert_eq!(position(&restored), position(&baseline));
+        assert_eq!(access(&mut baseline, 0x24, None), 0x1122_3344);
+        assert_eq!(access(&mut restored, 0x28, None), 0x1122_3344);
+        let jerry = &restored.machine.sys.board.jerry.chip;
+        assert_eq!(
+            jerry.read(0xa14e, end, grid.system_period().get()),
+            Some(0x1122)
+        );
+        assert_eq!(
+            jerry.read(0xa14a, end, grid.system_period().get()),
+            Some(0x3344)
+        );
+    }
+
+    #[test]
+    fn cd_rom_selection_and_inflight_file_and_positional_parity() {
+        let mut exact = expansion(true);
+        let mut play = expansion(true);
+        let mut restored = expansion(true);
+        let system = exact.jag_timebase().system_period().get();
+        let turn = exact.machine.sys.board.cd.as_ref().unwrap().drive.turn();
+        for sys in [&mut exact, &mut play] {
+            let board = &sys.machine.sys.board;
+            assert_eq!(
+                board.decode(0x80_0000, CPU, CycleKind::Read, 5, 1),
+                Target::Expansion
+            );
+            access(sys, 0, Some(0));
+            assert_eq!(
+                sys.machine
+                    .sys
+                    .board
+                    .decode(0x80_0000, CPU, CycleKind::Read, 5, 1),
+                Target::Cart
+            );
+            access(sys, 0, Some(1 << 18));
+            access(sys, 4, Some(1 << 16));
+            access(sys, 8, Some(0x5400));
+        }
+
+        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut exact, &mut trace, turn + 10 * system);
+        run(&mut play, &mut Play, turn - 1);
+        let positional = position(&play);
+        restored
+            .jag_decode(&positional, &mut restored.state_scratch())
+            .unwrap();
+        let mut tools = play.jag_file_tools().unwrap();
+        let mut file = vec![0; tools.bound];
+        let size = play.jag_save_file(&mut file, &mut tools).unwrap();
+        run(&mut play, &mut Play, turn + 10 * system);
+        run(&mut restored, &mut Play, turn + 10 * system);
+        assert_eq!(position(&restored), position(&exact));
+        assert_eq!(position(&play), position(&exact));
+
+        restored.jag_load_file(&file[..size], &mut tools).unwrap();
+        run(&mut restored, &mut Play, turn + 10 * system);
+        assert_eq!(position(&restored), position(&exact));
+    }
+}

@@ -190,3 +190,388 @@
 //! \[10\] `MAME`, `src/mame/atari/jaguar.cpp`, `quickload_cb` and `cart_load`.
 //!
 //! \[11\] `VJ`, `src/core/jaguar.c:163-202`, `:1503-1665`.
+
+use top_state::{MemBlock, MemClass, MemId, Pod};
+
+/// Microwire parts in 16-bit organization.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Part {
+    #[default]
+    C46 = 1,
+    C56,
+    C66,
+    C76,
+    C86,
+}
+
+impl Part {
+    #[must_use]
+    pub const fn bytes(self) -> usize {
+        match self {
+            Self::C46 => 128,
+            Self::C56 => 256,
+            Self::C66 => 512,
+            Self::C76 => 1024,
+            Self::C86 => 2048,
+        }
+    }
+
+    const fn address_mask(self) -> u16 {
+        match self {
+            Self::C46 => 0x3f,
+            Self::C56 => 0x7f,
+            Self::C66 => 0xff,
+            Self::C76 => 0x1ff,
+            Self::C86 => 0x3ff,
+        }
+    }
+
+    const fn address_bits(self) -> u8 {
+        match self {
+            Self::C46 => 6,
+            Self::C56 | Self::C66 => 8,
+            Self::C76 | Self::C86 => 10,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum Phase {
+    #[default]
+    Idle = 0,
+    Command = 1,
+    Read = 2,
+    Write = 3,
+    WriteAll = 4,
+    Done = 5,
+}
+
+/// Serial continuation. Time is an absolute edge on the caller's emulated grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Continuation {
+    #[id(1)]
+    phase: Phase,
+    #[id(2)]
+    bits: u8,
+    #[id(3)]
+    shift: u16,
+    #[id(4)]
+    address: u16,
+    #[id(5)]
+    enabled: bool,
+    #[id(6)]
+    busy_until: u64,
+    #[id(7)]
+    pub generation: u64,
+}
+
+impl Continuation {
+    #[must_use]
+    pub fn valid_at(self, part: Option<Part>, at: u64, max_busy: u64) -> bool {
+        let Some(part) = part else {
+            return self == Self::default();
+        };
+        if usize::from(self.address) >= part.bytes() / 2 {
+            return false;
+        }
+        if self.busy_until != 0
+            && (self.phase != Phase::Idle
+                || !self.enabled
+                || self.busy_until < at
+                || self.busy_until - at > max_busy)
+        {
+            return false;
+        }
+        match self.phase {
+            Phase::Idle | Phase::Done => self.bits == 0 && self.shift == 0 && self.address == 0,
+            Phase::Command => self.bits < part.address_bits() + 2 && self.shift < 1 << self.bits,
+            Phase::Write | Phase::WriteAll => self.bits < 16 && self.shift < 1 << self.bits,
+            Phase::Read => self.bits <= 16,
+        }
+    }
+}
+
+/// Busy intervals in the caller's grid, rounded up to whole ticks.
+#[derive(Clone, Copy)]
+pub struct Timing {
+    pub write: u64,
+    pub erase: u64,
+    pub bulk: u64,
+}
+
+impl Timing {
+    #[must_use]
+    pub fn from_ticks_per_second(rate: u64) -> Self {
+        let ticks = |micros: u64| {
+            let ticks = (u128::from(rate) * u128::from(micros)).div_ceil(1_000_000);
+            u64::try_from(ticks).unwrap_or(u64::MAX)
+        };
+        Self {
+            write: ticks(1750),
+            erase: ticks(1000),
+            bulk: ticks(8000),
+        }
+    }
+}
+
+pub struct Eeprom {
+    part: Part,
+    timing: Timing,
+    state: Continuation,
+    pub memory: MemBlock,
+}
+
+impl Eeprom {
+    #[must_use]
+    pub fn new(part: Part, timing: Timing, id: MemId) -> Self {
+        let mut memory = MemBlock::new(id, MemClass::Durable, part.bytes());
+        let filled = memory.fill(0, part.bytes(), 0xff);
+        debug_assert!(filled);
+        Self {
+            part,
+            timing,
+            state: Continuation::default(),
+            memory,
+        }
+    }
+
+    #[must_use]
+    pub const fn continuation(&self) -> Continuation {
+        self.state
+    }
+
+    /// Install a continuation after the board has validated it against the fitted part.
+    pub fn restore(&mut self, state: Continuation) {
+        self.state = state;
+    }
+
+    /// A select pulse or console reset abandons the current serial command.
+    pub fn select(&mut self) {
+        self.clear_command(Phase::Idle);
+    }
+
+    fn clear_command(&mut self, phase: Phase) {
+        self.state.phase = phase;
+        self.state.bits = 0;
+        self.state.shift = 0;
+        self.state.address = 0;
+    }
+
+    #[must_use]
+    pub const fn deadline(&self) -> Option<u64> {
+        if self.state.busy_until == 0 {
+            None
+        } else {
+            Some(self.state.busy_until)
+        }
+    }
+
+    pub fn advance(&mut self, at: u64) {
+        if self.state.busy_until <= at {
+            self.state.busy_until = 0;
+        }
+    }
+
+    #[must_use]
+    pub const fn data_out(&self) -> bool {
+        if self.state.busy_until != 0 {
+            return false;
+        }
+        match self.state.phase {
+            Phase::Read if self.state.bits == 0 => false,
+            Phase::Read => (self.state.shift >> (16 - self.state.bits)) & 1 != 0,
+            _ => true,
+        }
+    }
+
+    /// One clock pulse. A Jaguar read strobe supplies zero on DI.
+    pub fn clock(&mut self, di: bool, at: u64) {
+        self.advance(at);
+        if self.state.busy_until != 0 {
+            return;
+        }
+        match self.state.phase {
+            Phase::Idle if di => self.state.phase = Phase::Command,
+            Phase::Command => {
+                self.shift_in(di);
+                if self.state.bits == self.part.address_bits() + 2 {
+                    self.command(at);
+                }
+            }
+            Phase::Read if self.state.bits == 16 => self.clear_command(Phase::Done),
+            Phase::Read => self.state.bits += 1,
+            Phase::Write | Phase::WriteAll => {
+                self.shift_in(di);
+                if self.state.bits == 16 {
+                    let all = self.state.phase == Phase::WriteAll;
+                    self.program(
+                        self.state.shift,
+                        all,
+                        if all {
+                            self.timing.bulk
+                        } else {
+                            self.timing.write
+                        },
+                        at,
+                    );
+                }
+            }
+            Phase::Idle | Phase::Done => {}
+        }
+    }
+
+    fn shift_in(&mut self, di: bool) {
+        self.state.bits += 1;
+        self.state.shift = (self.state.shift << 1) | u16::from(di);
+    }
+
+    fn command(&mut self, at: u64) {
+        let width = self.part.address_bits();
+        let command = self.state.shift;
+        self.clear_command(Phase::Done);
+        self.state.address = command & self.part.address_mask();
+        match command >> width {
+            1 => self.state.phase = Phase::Write,
+            2 => {
+                let offset = usize::from(self.state.address) * 2;
+                self.state.shift = u16::from_be_bytes([
+                    self.memory.get(offset).unwrap_or(0xff),
+                    self.memory.get(offset + 1).unwrap_or(0xff),
+                ]);
+                self.state.phase = Phase::Read;
+            }
+            3 => self.program(u16::MAX, false, self.timing.erase, at),
+            _ => match command >> (width - 2) {
+                1 => {
+                    self.state.address = 0;
+                    self.state.phase = Phase::WriteAll;
+                }
+                2 => self.program(u16::MAX, true, self.timing.bulk, at),
+                enable => {
+                    self.state.enabled = enable == 3;
+                    self.clear_command(Phase::Done);
+                }
+            },
+        }
+    }
+
+    fn program(&mut self, word: u16, all: bool, duration: u64, at: u64) {
+        let address = usize::from(self.state.address);
+        self.clear_command(Phase::Done);
+        if !self.state.enabled {
+            return;
+        }
+        let range = if all {
+            0..self.part.bytes() / 2
+        } else {
+            address..address + 1
+        };
+        for index in range {
+            let written = self.memory.set16w(index, word);
+            debug_assert!(written);
+        }
+        self.state.generation = self.state.generation.wrapping_add(1);
+        self.state.phase = Phase::Idle;
+        self.state.busy_until = at.saturating_add(duration);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chip(part: Part) -> Eeprom {
+        Eeprom::new(
+            part,
+            Timing::from_ticks_per_second(1_000_000),
+            MemId {
+                path: [6, 0, 0, 0],
+                key: 16,
+            },
+        )
+    }
+
+    fn send(chip: &mut Eeprom, bits: u16, count: u8, at: u64) {
+        for bit in (0..count).rev() {
+            chip.clock(bits & (1 << bit) != 0, at);
+        }
+    }
+
+    fn command(chip: &mut Eeprom, opcode: u16, address: u16, at: u64) {
+        chip.select();
+        chip.clock(false, at);
+        let width = chip.part.address_bits();
+        send(chip, ((4 | opcode) << width) | address, width + 3, at);
+    }
+
+    fn read(chip: &mut Eeprom, address: u16, at: u64) -> u16 {
+        command(chip, 2, address, at);
+        assert!(!chip.data_out());
+        let mut word = 0;
+        for _ in 0..16 {
+            chip.clock(false, at);
+            let bit = chip.data_out();
+            for _ in 0..10 {
+                assert_eq!(chip.data_out(), bit);
+            }
+            word = (word << 1) | u16::from(bit);
+        }
+        chip.clock(false, at);
+        assert!(chip.data_out());
+        word
+    }
+
+    #[test]
+    fn protection_busy_erase_and_power_cycle() {
+        let mut eeprom = chip(Part::C46);
+        command(&mut eeprom, 1, 5, 0);
+        send(&mut eeprom, 0xa5c3, 16, 0);
+        assert_eq!(read(&mut eeprom, 5, 0), 0xffff);
+
+        command(&mut eeprom, 0, 0x30, 0);
+        eeprom.select(); // Console reset uses the same serial reset and keeps EWEN.
+        command(&mut eeprom, 1, 5, 1);
+        send(&mut eeprom, 0xa5c3, 16, 1);
+        assert_eq!(eeprom.deadline(), Some(1751));
+        command(&mut eeprom, 2, 5, 1750);
+        assert!(!eeprom.data_out());
+        eeprom.advance(1751);
+        assert!(eeprom.data_out());
+        assert_eq!(read(&mut eeprom, 5, 1751), 0xa5c3);
+        assert_eq!(eeprom.memory.bytes()[10..12], [0xa5, 0xc3]);
+
+        let mut power_on = chip(Part::C46);
+        assert!(power_on.memory.write(0, eeprom.memory.bytes()));
+        command(&mut power_on, 3, 5, 0);
+        assert_eq!(read(&mut power_on, 5, 0), 0xa5c3);
+        command(&mut power_on, 0, 0x30, 0);
+        command(&mut power_on, 3, 5, 0);
+        assert_eq!(power_on.deadline(), Some(1000));
+        assert_eq!(read(&mut power_on, 5, 1000), 0xffff);
+        command(&mut power_on, 0, 0, 1000);
+        command(&mut power_on, 1, 5, 1000);
+        send(&mut power_on, 0, 16, 1000);
+        assert_eq!(read(&mut power_on, 5, 1000), 0xffff);
+    }
+
+    #[test]
+    fn bulk_commands_address_alias_and_partial_write_restore() {
+        let mut eeprom = chip(Part::C56);
+        command(&mut eeprom, 0, 0xc0, 0);
+        command(&mut eeprom, 0, 0x40, 0);
+        send(&mut eeprom, 0x12, 8, 0);
+        let state = eeprom.continuation();
+        assert!(state.valid_at(Some(Part::C56), 0, 8000));
+        let mut restored = chip(Part::C56);
+        restored.restore(state);
+        send(&mut restored, 0x34, 8, 1);
+        assert_eq!(restored.deadline(), Some(8001));
+        assert_eq!(read(&mut restored, 0x80, 8001), 0x1234);
+        assert_eq!(read(&mut restored, 0x7f, 8001), 0x1234);
+        command(&mut restored, 0, 0x80, 8002);
+        assert_eq!(restored.deadline(), Some(16_002));
+        assert_eq!(read(&mut restored, 0x7f, 16_002), 0xffff);
+    }
+}

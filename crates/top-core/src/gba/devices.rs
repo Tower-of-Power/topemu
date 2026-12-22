@@ -22,7 +22,7 @@ use super::{
     GbaCut,
     cart::{CartScalars, Cartridge},
     ports::{ByteOp, CartAccess, CartSignals, PakBeat, RomOp},
-    sio::SerialBaseline,
+    sio::Sio,
     sound::Sound,
 };
 
@@ -30,7 +30,7 @@ pub(super) struct Devices {
     pub(super) ppu: AgbPpu,
     pub(super) sound: Sound,
     pub(super) cart: Slot,
-    pub(super) sio: SerialBaseline,
+    pub(super) sio: Sio,
 }
 
 impl Devices {
@@ -39,7 +39,7 @@ impl Devices {
             ppu: AgbPpu::new(),
             sound: Sound::power_on(),
             cart: Slot(cart),
-            sio: SerialBaseline::default(),
+            sio: Sio::default(),
         }
     }
 }
