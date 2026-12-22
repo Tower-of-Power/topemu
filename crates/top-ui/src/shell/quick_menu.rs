@@ -4,8 +4,9 @@
 //! # Overview
 //!
 //! A pad-first list of what the player can do without leaving the game:
-//! Resume, Save state, Load state, Rewind, Reset, Controls, Settings and
-//! Back to library, in that order. The host owns the menu: it opens it,
+//! Resume, Save state, Load state, Rewind, Reset, Keypad, Controls, Settings
+//! and Back to library, in that order. Keypad is listed only for a console
+//! that has one (the Atari 5200). The host owns the menu: it opens it,
 //! pauses the session for it and says when the pause is acknowledged
 //! ([`QuickMenuModel::ready`]). This widget only draws the list and reports
 //! the item the player chose. The desktop shell and the living room (D3)
@@ -51,6 +52,7 @@ pub enum QuickMenuItem {
     LoadState,
     Rewind,
     Reset,
+    Keypad,
     Controls,
     Settings,
     BackToLibrary,
@@ -58,12 +60,13 @@ pub enum QuickMenuItem {
 
 impl QuickMenuItem {
     /// Every item, in the order the menu lists them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Resume,
         Self::SaveState,
         Self::LoadState,
         Self::Rewind,
         Self::Reset,
+        Self::Keypad,
         Self::Controls,
         Self::Settings,
         Self::BackToLibrary,
@@ -78,6 +81,7 @@ impl QuickMenuItem {
             Self::LoadState => "shell-menu-load-state",
             Self::Rewind => "shell-menu-rewind",
             Self::Reset => "shell-quick-menu-reset",
+            Self::Keypad => "shell-menu-keypad",
             Self::Controls => "shell-menu-controls",
             Self::Settings => "shell-quick-menu-settings",
             Self::BackToLibrary => "shell-menu-back-to-library",
@@ -97,9 +101,10 @@ impl QuickMenuItem {
             Self::LoadState => 2,
             Self::Rewind => 3,
             Self::Reset => 4,
-            Self::Controls => 5,
-            Self::Settings => 6,
-            Self::BackToLibrary => 7,
+            Self::Keypad => 5,
+            Self::Controls => 6,
+            Self::Settings => 7,
+            Self::BackToLibrary => 8,
         }
     }
 }
@@ -216,6 +221,10 @@ impl QuickMenu {
             let mut responses = Vec::with_capacity(QuickMenuItem::ALL.len());
             for item in QuickMenuItem::ALL {
                 let index = item.index();
+                // A console without a keypad does not list it.
+                if item == QuickMenuItem::Keypad && !enabled[index] {
+                    continue;
+                }
                 let selected = index == self.selected;
                 let button = egui::Button::selectable(selected, item.label())
                     .min_size(vec2(ui.available_width(), size::CONTROL))
@@ -235,7 +244,7 @@ impl QuickMenu {
                     self.selected = index;
                     chosen = Some(item);
                 }
-                responses.push(response);
+                responses.push((item, response));
             }
             if model.save_queued {
                 ui.add_space(space::SM);
@@ -255,8 +264,10 @@ impl QuickMenu {
             chosen = Some(self.selected());
         }
         let item = chosen?;
-        let response = responses.and_then(|mut responses| {
-            (item.index() < responses.len()).then(|| responses.swap_remove(item.index()))
+        let response = responses.and_then(|responses| {
+            responses
+                .into_iter()
+                .find_map(|(drawn, response)| (drawn == item).then_some(response))
         });
         Some(QuickMenuChoice { item, response })
     }
@@ -372,7 +383,7 @@ mod tests {
             assert_eq!(item.index(), position, "{item:?}");
         }
         assert_eq!(QuickMenuItem::ALL[0], QuickMenuItem::Resume);
-        assert_eq!(QuickMenuItem::ALL[7], QuickMenuItem::BackToLibrary);
+        assert_eq!(QuickMenuItem::ALL[8], QuickMenuItem::BackToLibrary);
     }
 
     #[test]
@@ -383,6 +394,7 @@ mod tests {
         enabled[QuickMenuItem::LoadState.index()] = false;
         menu.step(enabled, false);
         assert_eq!(menu.selected(), QuickMenuItem::Resume);
+        enabled[QuickMenuItem::Keypad.index()] = false;
         menu.step(enabled, true);
         assert_eq!(menu.selected(), QuickMenuItem::Rewind);
         for _ in 0..10 {

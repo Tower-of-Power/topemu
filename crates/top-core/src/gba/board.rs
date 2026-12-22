@@ -2644,6 +2644,19 @@ struct ArmPort<'b, 't, 'p> {
 impl Bus for ArmPort<'_, '_, '_> {
     const OBSERVED: bool = true;
 
+    fn wants_arm_debug(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    fn arm_debug(&mut self, at: u64, event: top_bus::arm::ArmDebugEvent) {
+        emit(self.trace, || GbaEvent::Flow {
+            at: GbaCut::new(self.power.edge(at.min(self.at))),
+            event,
+            committed: self.committed_here
+                || !matches!(event, top_bus::arm::ArmDebugEvent::Instruction { .. }),
+        });
+    }
+
     fn cycle(&mut self, req: &CycleReq) -> Access {
         if !valid_request(*req, self.at + 1)
             || req.master != ARM.master

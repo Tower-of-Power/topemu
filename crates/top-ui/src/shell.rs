@@ -401,6 +401,13 @@ pub enum ShellCommand {
     NeoGeoTest,
     NeoGeoService,
     OpenNeoGeoManager,
+    /// Show or hide the Atari 5200 on-screen keypad.
+    ToggleKeypad,
+    /// Open the keypad from a controller: it takes the pads until a key is
+    /// pressed or it closes.
+    OpenKeypadForPad,
+    /// Record the travel of port 1's joystick (Atari 5200).
+    CalibrateStick,
     ToggleFullscreen,
     Quit,
     OpenSettings,
@@ -1116,6 +1123,7 @@ impl Shell {
             QuickAction::LoadState => Hotkey::LoadSlot.enabled(&model, self.slot),
             QuickAction::Rewind => rewind,
             QuickAction::Reset => Hotkey::Reset.enabled(&model, self.slot),
+            QuickAction::Keypad => model.status.keypad,
             QuickAction::Resume
             | QuickAction::States
             | QuickAction::Controllers
@@ -1560,6 +1568,7 @@ impl Shell {
             QuickMenuItem::LoadState => Hotkey::LoadSlot.enabled(model, self.slot),
             QuickMenuItem::Rewind => rewind,
             QuickMenuItem::Reset => Hotkey::Reset.enabled(model, self.slot),
+            QuickMenuItem::Keypad => model.status.keypad,
         });
         let Some(choice) = self.quick_menu.show(ui, menu, enabled, !model.host_overlay) else {
             return;
@@ -1579,6 +1588,10 @@ impl Shell {
                 out.extend([ShellCommand::Reset, ShellCommand::CloseQuickMenu]);
             }
             QuickMenuItem::Rewind => out.push(ShellCommand::RewindField),
+            // The game plays on under the keypad.
+            QuickMenuItem::Keypad => {
+                out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenKeypadForPad]);
+            }
             // Settings open over the menu, which is there again after them.
             QuickMenuItem::Controls => out.push(ShellCommand::OpenControls),
             QuickMenuItem::Settings => out.push(ShellCommand::OpenSettings),
@@ -2220,6 +2233,22 @@ impl Shell {
                             &t!("shell-palette-neo-geo-manager"),
                             true,
                             ShellCommand::OpenNeoGeoManager,
+                            out,
+                        );
+                    }
+                    if model.status.keypad {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-keypad"),
+                            true,
+                            ShellCommand::ToggleKeypad,
+                            out,
+                        );
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-calibrate-stick"),
+                            true,
+                            ShellCommand::CalibrateStick,
                             out,
                         );
                     }

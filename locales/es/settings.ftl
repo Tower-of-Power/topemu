@@ -215,6 +215,7 @@ settings-value-adapters = Homebrew / adaptadores
 settings-cartridge-board-heading = { $kind ->
         [neogeo] Placa
         [a2600] Esquema del cartucho
+        [a5200] Tipo de cartucho
        *[cartridge] Placa del cartucho
     }
 # Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
@@ -950,3 +951,10 @@ pcfx-disc-fxga = Los discos de PC-FXGA no son compatibles.
 pcfx-disc-foreign = Un disco de este conjunto es de otro sistema.
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Elige otro archivo. La consola guarda en este su memoria de respaldo.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
+settings-cartridge-help-a5200 = Auto usa lo que se sabe del archivo. Elige un tipo si el juego no arranca o se ve mal.
+# Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
+settings-bios-slot-a5200-stock-bios = BIOS de Atari 5200
