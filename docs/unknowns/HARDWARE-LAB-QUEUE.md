@@ -249,10 +249,11 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 
 ## Neo Geo CD (`ngcd`)
 
-Only the DMA timing item is triaged here so far. The other Neo Geo CD unknowns
+Only the DMA timing and palette bus items are triaged here so far. The other Neo Geo CD unknowns
 (U-0700..U-0759) are not yet queued.
 
 - [U-0709 — DMA bus ownership, cycle cost and completion edge](U-0709-ngcd-dma-bus-timing.md) (LC8953 / LC98000 DMA; impact medium — replaces HACK-0023 and decides the qualified CD speeds. Synthetic CD-R program with one-word and sector-length transfers, narrow destinations, a coincident VBlank and a decoder transfer end, on one board of each controller family. Logic analyser on BR, BG, BGACK, AS, UDS, LDS, DTACK and IPL. An LSPC line-counter delta is a coarse self-measuring check of the sector-length hold. Batch with [U-0708](U-0708-ngcd-dma-program-semantics.md) operand cases, [U-0722](U-0722-decoder-irq-lifetime.md) decoder IRQ phasing and [U-0737](U-0737-ngcd-graphics-bus-ownership.md) DMA uploads, and record [U-0700](U-0700-ngcd-board-and-late-top-firmware.md) board markings)
+- [U-0734 — CD palette byte lanes and output arbitration](U-0734-lspc-palette-bus.md) (LSPC palette bus; impact medium — confirms the replicated byte write that replaced HACK-0025. Self-measuring CD-R program: write one byte at each of four consecutive palette addresses over a known fill and print the words, on a GRC top-loader, a GRZ top-loader and a CDZ. Then capture RGB and sync while moving palette strobes across active display)
 
 ## Neo Geo Pocket (`ngp`)
 

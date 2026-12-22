@@ -210,10 +210,10 @@ default = true
 [[hacks]]
 id = "HACK-0025"
 title = "Neo Geo CD palette byte-write lane"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
 issue = 732
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0026"
