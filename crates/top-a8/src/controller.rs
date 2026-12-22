@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 8-bit controller jack and its passive peripherals.
+//! Atari 8-bit controller jack and its peripherals.
 //!
 //! The connector carries active-low Up, Down, Left and Right on bits 0–3,
 //! an active-low trigger, and two independent potentiometer inputs.
@@ -11,6 +11,11 @@
 //!
 //! References: ADR-0039 §3 and the PORTB inputs and controllers note in
 //! `top-core/src/a8/mod.rs`.
+
+use crate::controller_peripherals::{
+    amiga_mouse::AmigaMouse, cx85::Cx85, koalapad::KoalaPad, st_mouse::StMouse,
+    trackball::Trackball, xg1::Xg1,
+};
 
 /// Digital joystick direction and its bit position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,29 +81,45 @@ pub enum ControllerDevice {
     Joystick(Joystick),
     /// Lower-numbered paddle first, in POT and Left/Right button order.
     Paddles([Paddle; 2]),
+    Trackball(Trackball),
+    StMouse(StMouse),
+    AmigaMouse(AmigaMouse),
+    Cx85(Cx85),
+    KoalaPad(KoalaPad),
+    Xg1(Xg1),
 }
 
 impl ControllerDevice {
-    /// Active-low Up, Down, Left and Right levels in bits 0 through 3.
+    /// Electrical levels of pins 1 through 4, in bits 0 through 3.
     #[must_use]
     pub const fn direction_levels(self) -> u8 {
-        let closed = match self {
-            Self::Empty => 0,
-            Self::Joystick(stick) => stick.directions,
+        match self {
+            Self::Empty => 15,
+            Self::Joystick(stick) => !stick.directions & 15,
             Self::Paddles([first, second]) => {
-                ((first.pressed as u8) << (Direction::Left as u8))
-                    | ((second.pressed as u8) << (Direction::Right as u8))
+                15 ^ ((first.pressed as u8) << (Direction::Left as u8))
+                    ^ ((second.pressed as u8) << (Direction::Right as u8))
             }
-        };
-        !closed & 0b1111
+            Self::Trackball(unit) => unit.direction_levels(),
+            Self::StMouse(unit) => unit.direction_levels(),
+            Self::AmigaMouse(unit) => unit.direction_levels(),
+            Self::Cx85(unit) => unit.direction_levels(),
+            Self::KoalaPad(unit) => unit.direction_levels(),
+            Self::Xg1(unit) => unit.direction_levels(),
+        }
     }
 
-    /// Active-low trigger level. True is released.
+    /// Electrical level of pin 6. True is inactive, including for the XG-1 sensor.
     #[must_use]
     pub const fn trigger_level(self) -> bool {
         match self {
             Self::Joystick(stick) => !stick.trigger_pressed,
-            Self::Empty | Self::Paddles(_) => true,
+            Self::Trackball(unit) => unit.trigger_level(),
+            Self::StMouse(unit) => unit.trigger_level(),
+            Self::AmigaMouse(unit) => unit.trigger_level(),
+            Self::Cx85(unit) => unit.trigger_level(),
+            Self::Xg1(unit) => unit.trigger_level(),
+            Self::Empty | Self::Paddles(_) | Self::KoalaPad(_) => true,
         }
     }
 
@@ -106,7 +127,13 @@ impl ControllerDevice {
     #[must_use]
     pub const fn pot_drives(self) -> [PotDrive; 2] {
         match self {
-            Self::Empty | Self::Joystick(_) => [PotDrive::Open; 2],
+            Self::Empty | Self::Joystick(_) | Self::Trackball(_) | Self::Xg1(_) => {
+                [PotDrive::Open; 2]
+            }
+            Self::StMouse(unit) => unit.pot_drives(),
+            Self::AmigaMouse(unit) => unit.pot_drives(),
+            Self::Cx85(unit) => unit.pot_drives(),
+            Self::KoalaPad(unit) => unit.pot_drives(),
             Self::Paddles([first, second]) => [first.pot_drive(), second.pot_drive()],
         }
     }

@@ -217,7 +217,8 @@
 //!   sensing. The rendered color contributes squared brightness,
 //!   using its low nibble plus 2 if the hue nibble is nonzero.
 //!   The separable weights across both dimensions are 1,2,1. Scale
-//!   the weighted sum by 289 and compare against 104. Accumulate
+//!   the weighted sum by 289. The provisional threshold is 104/289
+//!   on that scale (U-3379). Accumulate
 //!   down the window until the first qualifying row, at most once
 //!   per field. A pure black window stays idle. [7][13][15]
 //! - **Pulse and latch.** Altirra detects at the qualifying line's
@@ -262,6 +263,7 @@
 //! - U-3376 — CX85 power-on data, rollover timing and held-key selection.
 //! - U-3377 — Physical `KoalaPad` transfer and pen-up drive.
 //! - U-3378 — Physical XG-1 optical response and pulse timing.
+//! - U-3379 — XG-1 compatibility threshold units.
 //!
 //! ## References
 //!
@@ -284,3 +286,27 @@
 //!
 //! Provenance: Stage 1 research consulted Altirra and Atari800 source
 //! and published hardware references.
+
+pub mod amiga_mouse;
+pub mod cx85;
+pub mod koalapad;
+pub mod st_mouse;
+pub mod trackball;
+pub mod xg1;
+
+mod mouse_motion;
+
+use crate::controller::PotDrive;
+
+const STEP: i64 = 1 << 16;
+
+const fn nominal_pot(count: u32) -> PotDrive {
+    PotDrive::Position(count << 16)
+}
+
+const fn button_pot(pressed: bool) -> PotDrive {
+    nominal_pot(if pressed { 1 } else { 228 })
+}
+
+#[cfg(test)]
+mod tests;
