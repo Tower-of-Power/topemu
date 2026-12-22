@@ -3,8 +3,8 @@
 //!
 //! Later tools add their collectors in separate session modules. Subscribe to
 //! typed board events in `a5200_event` and to SALLY phases in `a5200_probe`.
-//! Add each collector's speculative mark to `A5200Mark`; replay discards
-//! discovery records before replaying the retained prefix. The corresponding
+//! Add each collector's speculative mark to `A5200Mark`. Replay discards
+//! discovery records before rebuilding the retained prefix. The corresponding
 //! workspace pages are registered in `top_ui::debugger::tools::panels`.
 //! A tool without an enabled collector should leave the session on Play.
 

@@ -427,3 +427,22 @@ fn pending_stop_waivers_apply_only_to_the_rules_already_reported() {
     assert_eq!(session.rule_status(first_id).unwrap().actions, 1);
     assert_eq!(session.rule_status(second_id).unwrap().actions, 1);
 }
+
+#[test]
+fn wsync_step_leaves_the_write_applied_and_records_the_held_slots() {
+    // LDA #0 / STA WSYNC / JMP $B005
+    let mut session = program(&[0xa9, 0, 0x8d, 0x0a, 0xd4, 0x4c, 5, 0xb0], 0xb000);
+    session.inspect(true, None).unwrap();
+    let hit = step(&mut session, StepUnit::Beam(BeamTarget::Wsync));
+    assert_eq!(hit.cut.edge, hit.stops[0].at.edge + 1);
+    assert!(session.beam().unwrap().held);
+    step(&mut session, StepUnit::Line);
+    assert!(!session.beam().unwrap().held);
+    assert!(session.a5200_events().iter().any(|e| {
+        e.detail
+            == Detail::Slot {
+                owner: Owner::Wsync,
+            }
+            && e.position.scanline == 0
+    }));
+}
