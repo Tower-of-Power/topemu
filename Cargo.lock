@@ -3124,6 +3124,7 @@ dependencies = [
  "top-bus",
  "top-cart",
  "top-cortexm",
+ "top-io",
  "top-state",
  "top-tia",
 ]
