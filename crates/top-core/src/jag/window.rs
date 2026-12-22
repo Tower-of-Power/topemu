@@ -25,14 +25,18 @@ pub(super) struct Window {
     span: Option<Span>,
     ordinary_at: Option<u64>,
     rollbacks: u32,
+    #[cfg(feature = "jag-play-stats")]
+    pub stats: super::RiscPlayStats,
 }
 
 impl Window {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             span: None,
             ordinary_at: None,
             rollbacks: 0,
+            #[cfg(feature = "jag-play-stats")]
+            stats: super::RiscPlayStats::default(),
         }
     }
 
@@ -60,6 +64,11 @@ impl Window {
             self.rollbacks = self.rollbacks.saturating_add(1);
             cpu.undo_local(span.undo);
             let until = cpu.now() + (at - span.start) / period;
+            #[cfg(feature = "jag-play-stats")]
+            {
+                self.stats.rollbacks += 1;
+                self.stats.replayed_ticks += until - cpu.now();
+            }
             let prefix = cpu.run_local(until);
             debug_assert_eq!((prefix.now, prefix.stop), (until, LocalStop::Deadline));
             Self::mirror(cpu, ram, &prefix.dirty);
@@ -95,6 +104,9 @@ impl Window {
         let clocks = target.saturating_sub(at).div_ceil(period).min(cap);
         let start = cpu.now();
         let (run, undo) = cpu.run_local_reversible(start + clocks);
+        #[cfg(feature = "jag-play-stats")]
+        self.stats
+            .record(&run, run.now - start, Some(undo.payload_bytes()));
         let end = deadline(at, run.now - start, period);
         if at == end {
             self.ordinary_at = Some(at);
@@ -123,7 +135,7 @@ pub(super) struct RiscWindows {
 }
 
 impl RiscWindows {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             gpu: Window::new(),
             dsp: Window::new(),

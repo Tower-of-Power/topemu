@@ -318,6 +318,10 @@ mod options;
 mod save;
 mod sideload;
 mod state;
+#[cfg(feature = "jag-play-stats")]
+mod stats;
+#[cfg(feature = "jag-play-stats")]
+pub use stats::{PlayStats, RiscPlayStats};
 mod tom;
 mod window;
 

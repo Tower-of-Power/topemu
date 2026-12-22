@@ -112,6 +112,8 @@ pub struct JagMachine {
     pub(super) cpu: M68000,
     pub(super) av: AvCapture,
     sideload: Option<Sideload>,
+    #[cfg(feature = "jag-play-stats")]
+    play_stats: super::PlayStats,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -315,6 +317,51 @@ impl Board {
 }
 
 impl JagMachine {
+    #[cfg(feature = "jag-play-stats")]
+    fn record_play_edge(&mut self, at: u64, due: bool, wait: CpuWait, windows: &RiscWindows) {
+        use super::stats::PlayEdge;
+
+        let board = &self.board;
+        let blitter_due = board.blitter.deadline() == Some(at);
+        self.play_stats.blitter_slots += u64::from(blitter_due);
+        if board.state.next_system != at {
+            self.play_stats.non_system_edges += 1;
+            return;
+        }
+        self.play_stats.raster_visits += 1;
+        self.play_stats.op_visits += 1;
+        let reason = if board.state.reset == Some(at) {
+            PlayEdge::Reset
+        } else if self.bus.effect_deadline() == Some(at) {
+            PlayEdge::BusEffect
+        } else if self.bus.refresh_deadline() == Some(at) {
+            PlayEdge::Refresh
+        } else if blitter_due {
+            PlayEdge::BlitterSlot
+        } else if due {
+            PlayEdge::Peripheral
+        } else if !windows.gpu.covers(at)
+            && (board.gpu_host_busy || !board.gpu.can_skip_idle_clocks())
+        {
+            PlayEdge::Gpu
+        } else if !windows.dsp.covers(at)
+            && (board.jerry.host_busy() || !board.jerry.dsp.can_skip_idle_clocks())
+        {
+            PlayEdge::Dsp
+        } else if wait == CpuWait::Clock && self.cpu.now() <= at {
+            PlayEdge::HostCpu
+        } else if self.bus.idle_limit(at, u64::MAX) == at {
+            PlayEdge::Arbitration
+        } else if !board.op.can_skip_clocks(&board.tom.raster, at) {
+            PlayEdge::Object
+        } else if board.can_skip_board_clocks(at) {
+            PlayEdge::Raster
+        } else {
+            PlayEdge::BoardLatch
+        };
+        self.play_stats.edge(reason);
+    }
+
     fn play_peripheral_deadline(&self) -> u64 {
         let board = &self.board;
         [
@@ -468,6 +515,10 @@ impl JagMachine {
             !board.op.idle()
         };
         if board.state.next_system == at && (D::ENABLED || X::OBSERVED || pixels_due) {
+            #[cfg(feature = "jag-play-stats")]
+            if windows.is_some() {
+                self.play_stats.op_pixel_visits += 1;
+            }
             board.tick_pixels(at, debug);
         }
         board
@@ -687,6 +738,10 @@ impl JagMachine {
             hold,
         );
         if let Some(owner) = owner {
+            #[cfg(feature = "jag-play-stats")]
+            if windows.is_some() {
+                self.play_stats.grants[usize::from(owner)] += 1;
+            }
             self.bus.grant_observed(at, owner, board, debug);
             if debug.load_enabled() {
                 debug.push(DebugEvent::BusGrant {
@@ -746,6 +801,11 @@ impl JagMachine {
         );
         if clocks == 0 {
             return None;
+        }
+        #[cfg(feature = "jag-play-stats")]
+        {
+            self.play_stats.raster_batches += 1;
+            self.play_stats.skipped_system_edges += clocks;
         }
         windows.skip_idle(&mut self.board, clocks);
         let next = deadline(at, clocks, period);
@@ -812,7 +872,11 @@ impl Composition for Jag {
                         cd.advance_play_serial(&mut machine.board.jerry.chip, at)
                     });
                 let due = at >= peripherals || cd_due;
+                #[cfg(feature = "jag-play-stats")]
+                machine.record_play_edge(at, due, cpu_wait, &windows);
                 let reschedule = due || machine.bus.peripheral_effect_at(at);
+                #[cfg(feature = "jag-play-stats")]
+                let previous_blitter = machine.board.blitter.stats_sequence();
                 let (wait, jerry_write) = machine.step_with_peripherals(
                     at,
                     run,
@@ -821,6 +885,10 @@ impl Composition for Jag {
                     cpu_wait,
                     Some(&mut windows),
                 );
+                #[cfg(feature = "jag-play-stats")]
+                if machine.board.blitter.stats_sequence() != previous_blitter {
+                    machine.play_stats.blitter_slots += 1;
+                }
                 cpu_wait = wait;
                 // DSP register writes bypass the main-bus effect phase.
                 if reschedule || jerry_write {
@@ -832,12 +900,24 @@ impl Composition for Jag {
                 cd.advance_play_serial(&mut machine.board.jerry.chip, run.target);
             }
             windows.sync_both(&mut machine.board, machine.bus.period);
+            #[cfg(feature = "jag-play-stats")]
+            {
+                machine.play_stats.gpu.accumulate(&windows.gpu.stats);
+                machine.play_stats.dsp.accumulate(&windows.dsp.stats);
+            }
         }
         machine.board.jerry.audio.advance(run.target);
     }
 }
 
 impl System<Jag> {
+    /// Diagnostic counters accumulated by Play since power-on.
+    #[cfg(feature = "jag-play-stats")]
+    #[must_use]
+    pub const fn jag_play_stats(&self) -> &super::PlayStats {
+        &self.machine.sys.play_stats
+    }
+
     /// Start the selected console and expansion from the ROM0 reset overlay.
     ///
     /// # Errors
@@ -981,6 +1061,8 @@ impl System<Jag> {
                 bus: Arbiter::new(grid.system_period().get()),
                 av: AvCapture::default(),
                 sideload,
+                #[cfg(feature = "jag-play-stats")]
+                play_stats: super::PlayStats::default(),
                 cpu: M68000::power_on(cpu_config(grid), crate::md::initial_main(), 0),
             },
             instance,

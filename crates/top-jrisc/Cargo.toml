@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Atari Jaguar GPU and DSP RISC core for TopEmu"
 
+[features]
+jag-play-stats = []
+
 [lints]
 workspace = true
 

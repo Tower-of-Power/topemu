@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+jag-play-stats = ["top-core/jag-play-stats"]
 a7800-bench = ["top-core/native-bench"]
 pac-test-fixtures = ["top-core/pac-test-fixtures"]
 md-bench = []

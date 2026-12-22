@@ -94,6 +94,9 @@ pub struct LocalRun {
     pub now: u64,
     pub stop: LocalStop,
     pub dirty: DirtySram,
+    /// Issued opcodes, with MOVEI counted at its first word.
+    #[cfg(feature = "jag-play-stats")]
+    pub instructions: u64,
 }
 
 /// Undo record for one speculative window, containing only scalar state and
@@ -102,6 +105,18 @@ pub struct LocalUndo {
     scalars: Continuation,
     irq_cleared: u8,
     rows: Vec<(usize, u32)>,
+}
+
+#[cfg(feature = "jag-play-stats")]
+impl LocalUndo {
+    /// Scalar checkpoint payload and the retained SRAM journal payload.
+    #[must_use]
+    pub fn payload_bytes(&self) -> (usize, usize) {
+        (
+            core::mem::size_of::<Continuation>() + 1,
+            core::mem::size_of_val(self.rows.as_slice()),
+        )
+    }
 }
 
 const SRAM_ROWS: usize = 2048;
@@ -185,6 +200,10 @@ impl Cpu {
         until: u64,
         undo: &mut Vec<(usize, u32)>,
     ) -> LocalRun {
+        #[cfg(feature = "jag-play-stats")]
+        {
+            self.local_instructions = 0;
+        }
         let mut dirty = DirtySram::new();
         let stop = if self.now() >= until {
             LocalStop::Deadline
@@ -213,6 +232,8 @@ impl Cpu {
             now: self.now(),
             stop,
             dirty,
+            #[cfg(feature = "jag-play-stats")]
+            instructions: self.local_instructions,
         }
     }
 
@@ -315,8 +336,13 @@ impl Cpu {
             let address = self.debug_fetch_address(self.pc());
             let variant = self.variant();
             let inst = self.decoded.instruction(variant, address, word);
-            self.can_issue::<true>(inst, bank, retiring_reg)
-                && self.issue::<false>(inst, bank, word, None, None)
+            let issued = self.can_issue::<true>(inst, bank, retiring_reg)
+                && self.issue::<false>(inst, bank, word, None, None);
+            #[cfg(feature = "jag-play-stats")]
+            {
+                self.local_instructions += u64::from(issued);
+            }
+            issued
         } else {
             false
         };

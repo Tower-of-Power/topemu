@@ -88,6 +88,8 @@ pub struct Cpu {
     st: State,
     irq_cleared: u8,
     decoded: batch::DecodeCache,
+    #[cfg(feature = "jag-play-stats")]
+    local_instructions: u64,
 }
 
 impl Cpu {
@@ -140,6 +142,8 @@ impl Cpu {
             },
             irq_cleared: 0,
             decoded: batch::DecodeCache::new(),
+            #[cfg(feature = "jag-play-stats")]
+            local_instructions: 0,
         }
     }
 
@@ -154,6 +158,8 @@ impl Cpu {
             st: *st,
             irq_cleared: 0,
             decoded: batch::DecodeCache::new(),
+            #[cfg(feature = "jag-play-stats")]
+            local_instructions: 0,
         })
     }
 

@@ -139,6 +139,11 @@ impl Blitter {
         })
     }
 
+    #[cfg(feature = "jag-play-stats")]
+    pub const fn stats_sequence(&self) -> u32 {
+        self.seq
+    }
+
     pub fn active(&self) -> bool {
         self.engine.active()
     }

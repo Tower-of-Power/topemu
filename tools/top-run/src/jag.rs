@@ -32,7 +32,7 @@ use top_session::{
 
 use super::pce::{write_output, write_ppm, write_wav};
 
-pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] [--state-in FILE] [--state-out FILE] [--probe] [--video] [--peek 68000|gpu|dsp:ADDRESS:LENGTH]... [--list 68000|gpu|dsp:ADDRESS:ROWS]...\n         [--watch 68000|gpu|dsp:ADDRESS]... [--trace 68000|gpu|dsp[@PC]:STEPS] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
+pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] [--state-in FILE] [--state-out FILE] [--probe] [--video] [--stats] [--peek 68000|gpu|dsp:ADDRESS:LENGTH]... [--list 68000|gpu|dsp:ADDRESS:ROWS]...\n         [--watch 68000|gpu|dsp:ADDRESS]... [--trace 68000|gpu|dsp[@PC]:STEPS] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
 
 const KEYS: [(&str, u16); 9] = [
     ("b", 1),
@@ -109,6 +109,7 @@ struct Options {
     watches: Vec<(SourceId, AddressSpace, u64)>,
     trace: Option<Trace>,
     exact: bool,
+    stats: bool,
 }
 
 impl Options {
@@ -126,6 +127,7 @@ impl Options {
                 "--developer" => out.developer = true,
                 "--pal" => out.pal = true,
                 "--exact" => out.exact = true,
+                "--stats" => out.stats = true,
                 "--probe" => out.probe = true,
                 "--video" => out.video = true,
                 _ => {
@@ -180,6 +182,12 @@ impl Options {
             || out.disc.is_some() && out.cd_bios.is_none()
         {
             return Err(USAGE.into());
+        }
+        if out.stats && !cfg!(feature = "jag-play-stats") {
+            return Err("--stats requires the jag-play-stats feature".into());
+        }
+        if out.stats && out.exact {
+            return Err("--stats is available for Play runs only".into());
         }
         out.inputs.sort_by_key(|input| input.field);
         Ok(out)
@@ -481,6 +489,20 @@ fn play(options: &Options, session: &mut JagSession) -> Result<(), String> {
         }
     }
     let speed = started.elapsed();
+    #[cfg(feature = "jag-play-stats")]
+    if options.stats {
+        let stats = session.play_stats();
+        eprintln!("jag_stats_grant_order=cpu,gpu,dsp,op,blitter,refresh");
+        eprintln!(
+            "jag_stats_edge_order={}",
+            top_core::jag::PlayStats::EDGE_REASONS.join(",")
+        );
+        eprintln!(
+            "jag_stats_stop_order={}",
+            top_core::jag::RiscPlayStats::STOP_REASONS.join(",")
+        );
+        eprintln!("jag_play_stats={stats:#?}");
+    }
     eprintln!(
         "{} fields in {:.1} s ({:.1} fields/s)",
         options.fields,

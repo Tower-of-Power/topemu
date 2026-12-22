@@ -155,6 +155,13 @@ pub struct JagSession {
 }
 
 impl JagSession {
+    /// Cumulative diagnostic counters for this session's Jaguar Play work.
+    #[cfg(feature = "jag-play-stats")]
+    #[must_use]
+    pub fn play_stats(&self) -> &top_core::jag::PlayStats {
+        self.system.jag_play_stats()
+    }
+
     /// Start the resolved firmware with an optional native cartridge image.
     ///
     /// # Errors
