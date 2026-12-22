@@ -1222,3 +1222,22 @@ debug-a5200-entry = 割り込みルーチン開始
 debug-a5200-screen = 画面
 debug-a5200-budget-description = CPU サイクル／記録したサイクル。DLI の走査線は画面の集計にも含まれます。
 debug-a5200-no-events = レジスタ書き込みや割り込みは記録されていません。
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = 表示バッファー { $buffer }
+debug-fxga-depth = Z バッファー
+debug-fxga-texture = テクスチャー RAM
+debug-fxga-bank = テクスチャーバンク
+debug-fxga-beam = Aurora 走査線 { $line } · ドット { $dot }
+debug-fxga-front = 表示中のバッファー: { $buffer }
+debug-fxga-depth-preview = グレースケールは各 Z 値の上位バイトを表します。
+debug-fxga-texture-preview = グレースケールは { $bits } ビットのテクセル値を表します。
+debug-fxga-results = 変換結果
+debug-fxga-fifo = FIFO: { $used } / 32 ワード
+debug-fxga-packet = パケット { $header } · データ { $received } / { $target } ワード
+debug-fxga-recent = 最近のコマンド
+debug-fxga-no-commands = 記録中に完了したコマンドはありません。
+debug-fxga-capture-commands = 完了したコマンドを記録するには、イベント記録を開始してください。
+debug-fxga-state = Aurora バッファー { $buffer } · IRQ 要因 { $causes }
+debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワード

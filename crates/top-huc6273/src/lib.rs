@@ -716,6 +716,7 @@
 extern crate std;
 
 mod command;
+mod debug;
 mod fifo;
 mod geometry;
 mod light;
@@ -727,6 +728,7 @@ mod timing;
 mod transform;
 mod video;
 
+pub use debug::{DebugPlane, DebugView, RetiredCommand};
 pub use pixel::{
     ColorSource, DisplayControl, ImageOp, PixelEngine, PixelState, SUBPIXEL_BITS, Source,
     SwapTrigger, TextureMemory, Vertex, Work,

@@ -103,12 +103,11 @@ pub(super) fn image(
             .collect(),
     );
     let command = if ui.button(t!("debug-fx-save-png")).clicked() {
-        match crate::vdp::png(&color) {
-            Ok(bytes) => Some(Command::SavePng { name, bytes }),
-            Err(_) => {
-                ui.colored_label(ui.visuals().warn_fg_color, t!("debug-fx-png-error"));
-                None
-            }
+        if let Ok(bytes) = crate::vdp::png(&color) {
+            Some(Command::SavePng { name, bytes })
+        } else {
+            ui.colored_label(ui.visuals().warn_fg_color, t!("debug-fx-png-error"));
+            None
         }
     } else {
         None

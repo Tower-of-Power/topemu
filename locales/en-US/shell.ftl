@@ -1277,3 +1277,22 @@ shell-debugger-jag-load-wait = Wait ticks
 shell-debugger-jag-load-waiting = Run through a complete video field to see bus load.
 shell-debugger-jag-object-processor = Object Processor
 shell-debugger-jag-blitter = Blitter
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = Display buffer { $buffer }
+debug-fxga-depth = Z buffer
+debug-fxga-texture = Texture RAM
+debug-fxga-bank = Texture bank
+debug-fxga-beam = Aurora line { $line } · Dot { $dot }
+debug-fxga-front = Front buffer: { $buffer }
+debug-fxga-depth-preview = Grayscale shows the high byte of each Z value.
+debug-fxga-texture-preview = Grayscale shows the raw { $bits }-bit texels.
+debug-fxga-results = Transform results
+debug-fxga-fifo = FIFO: { $used } / 32 words
+debug-fxga-packet = Packet { $header } · Body words { $received } / { $target }
+debug-fxga-recent = Recent commands
+debug-fxga-no-commands = No commands have retired during capture.
+debug-fxga-capture-commands = Start event capture to record completed commands.
+debug-fxga-state = Aurora buffer { $buffer } · IRQ causes { $causes }
+debug-fxga-command = Aurora command { $code } · { $words } body words
