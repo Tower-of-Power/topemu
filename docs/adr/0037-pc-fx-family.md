@@ -356,6 +356,8 @@ TOPP. Paths are four ASCII bytes, block keys start at 1, traversal is in
 | `FXIN` | `INPT` | Device per port, pad words, mouse accumulators, K-port control, END, latches, deadline. |
 | `FXBI` | `BKUP` | Internal write generation. Key 1 32 KiB cells. |
 | `FXBM` | `BMP0` | FX-BMP write generation. Key 1 card cells. Present only when fitted. |
+| `AURA` v1 | `AURA` | Card only. Aurora front end, pixel and sprite engines. Keys 1–4 hold textures, the two frame buffers and depth. |
+| `FXGA` v1 | `FXGA` | Card only. Debugger parallel latch. |
 
 A chip crate supplies `Pod` scalars and stamped blocks; the board owns
 traversal, chunk IDs and paths. A chunk appears when its cut lands, and the CORE1 profile without it
@@ -365,7 +367,7 @@ the fixture `FXMX` v1 chunk carried the anchored silence sample ordinal. A devic
 added must not be inserted silently into an older identity's manifest.
 
 Lock rows are append-only: `schemas/pcfx.lock` (new) for PC-FX chunks,
-`schemas/shared.lock` for `V810`, `6270`, `RBOW` and `PCPS`. #680 adds the PC-FX
+`schemas/shared.lock` for `V810`, `6270`, `RBOW`, `PCPS` and `AURA`. #680 adds the PC-FX
 witness to `crates/top-core/tests/standalone_ids.rs`.
 
 **Identity.** CORE1 uses behaviour epoch 1 and tie revision 1. The KING/CD
@@ -430,7 +432,8 @@ command.
 | Accelerated CD: any read or seek rate above the drive contract | Refused. Off by default. |
 | Unqualified timing: overclock, wait removal, instant Rainbow or DMA options, sprite-limit removal | Refused. Each is off by default. |
 | A profile not yet accepted by §12 (including every CORE1 fixture profile) | No claim is offered. |
-| Unknown BIOS, `Fxga` board | Refused at admission. |
+| Unknown BIOS | Refused at boot. |
+| `Fxga` board | No integrity claim until qualification. |
 | Informed presentation | Refused in v1, as ADR-0005 decides. |
 
 Debug spaces are separate for V810 memory and I/O, plus main RAM, ROM, both
@@ -521,6 +524,7 @@ revision and epoch.
 
 - [V810](../../crates/top-v810/src/lib.rs),
   [board](../../crates/top-core/src/pcfx/board.rs),
+  [Aurora](../../crates/top-huc6273/src/lib.rs),
   [KING](../../crates/top-huc6272/src/lib.rs),
   [HuC6261](../../crates/top-core/src/pcfx/huc6261.rs),
   [Rainbow](../../crates/top-huc6271/src/lib.rs),
