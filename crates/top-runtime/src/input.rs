@@ -43,7 +43,7 @@ pub enum Button {
     R,
 }
 
-const BUTTONS: [Button; 12] = [
+pub(crate) const BUTTONS: [Button; 12] = [
     Button::B,
     Button::Y,
     Button::Select,
@@ -1158,6 +1158,16 @@ impl Input {
         }
     }
 
+    /// Read the controls from another provider.
+    pub(crate) fn set_provider(&mut self, provider: impl InputProvider + 'static) {
+        self.provider = Box::new(provider);
+    }
+
+    /// Whether the session reads a whole keyboard matrix.
+    pub(crate) fn reads_matrix(&self) -> bool {
+        self.board == InputBoard::Sc
+    }
+
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
         self.bindings = bindings;
         self.profiles = profiles;
@@ -1969,7 +1979,7 @@ impl Input {
     }
 }
 
-fn apply_change(pressed: &mut BTreeSet<Control>, change: ControlChange) {
+pub(crate) fn apply_change(pressed: &mut BTreeSet<Control>, change: ControlChange) {
     if change.pressed {
         pressed.insert(change.control);
     } else {

@@ -302,6 +302,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-runtime": FOUNDATION | {
         "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
         "top-sound-rig", "top-content", "top-systems", "top-libretro-host",
+        "top-workbench",
     },
     # Debugger panels (ADR-0013/0014) read probe listings/symbols; the
     # Music mode module edits the top-music model (ADR-0018 D1).
