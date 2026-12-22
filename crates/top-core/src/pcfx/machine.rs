@@ -313,7 +313,7 @@ impl System<Pcfx> {
         Self::pcfx_boot(profile, bios, instance, discs, None)
     }
 
-    /// Cold start an ordered HuEXE program on the card, with an empty tray.
+    /// Cold start an ordered `HuEXE` program on the card, with an empty tray.
     ///
     /// # Errors
     /// Refuses a non-card profile, wrong firmware or state initialization failure.

@@ -50,7 +50,7 @@ impl PcfxLaunch {
         })
     }
 
-    /// Resolve ordered HuEXE files and the required card firmware.
+    /// Resolve ordered `HuEXE` files and the required card firmware.
     ///
     /// # Errors
     /// Reports an invalid upload or missing or invalid card firmware.

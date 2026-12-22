@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Deterministic PC-FXGA HuEXE001 startup (Aurora spec quirk 28, U-1754).
+//! Deterministic PC-FXGA `HuEXE001` startup (Aurora spec quirk 28, U-1754).
 //!
 //! At cold cut zero, copy segments in table and file order, zero-fill
 //! unbacked bytes, then start the final image at `__start`, `main`, or
