@@ -2,10 +2,11 @@
 //! Address priority and INPTCTRL routing for the map specified in `board.rs`.
 
 use top_6502::Direction;
+use top_maria::{DmaAccess, DmaMemory};
 use top_state::Pod;
 use top_time::A7800Timebase;
 
-use super::{BusMaster, Machine, video::FrameEnd};
+use super::{BusMaster, Machine, board::Bus, video::FrameEnd};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub(super) struct Control {
@@ -22,6 +23,10 @@ impl Control {
 
     pub(super) const fn maria(self) -> bool {
         self.bits & 2 != 0
+    }
+
+    pub(super) const fn dma_allowed(self) -> bool {
+        self.maria() && self.writes == 2
     }
 
     const fn bios(self) -> bool {
@@ -116,23 +121,65 @@ impl Decode {
     }
 }
 
+impl Bus {
+    fn peek(&self, decode: Decode, master: BusMaster, maria_status: u8) -> u8 {
+        #[cfg(test)]
+        if decode.target == Target::Cart
+            && decode.address == 0xa000
+            && let Some(bank) = self.test_bank
+        {
+            return bank | if master == BusMaster::Maria { 0x80 } else { 0 };
+        }
+        match decode.target {
+            Target::Sram => self.ram.bytes()[usize::from(decode.address)],
+            Target::Bios => self.bios.read(decode.address),
+            Target::Tia => self.tia_read(decode.address),
+            Target::Maria => {
+                if decode.address == 8 {
+                    maria_status
+                } else {
+                    0
+                }
+            }
+            Target::Riot => self
+                .riot
+                .peek(decode.address, self.ports.swcha(), self.ports.switches),
+            Target::Cart => self
+                .cart
+                .read(master, decode.address)
+                .unwrap_or(self.residue),
+            Target::Open => self.residue,
+        }
+    }
+
+    pub(super) fn dma_memory(&mut self, maria_status: u8) -> impl DmaMemory + '_ {
+        MariaMemory {
+            bus: self,
+            maria_status,
+        }
+    }
+}
+
+struct MariaMemory<'a> {
+    bus: &'a mut Bus,
+    maria_status: u8,
+}
+
+impl DmaMemory for MariaMemory<'_> {
+    fn read_dma(&mut self, access: DmaAccess) -> u8 {
+        let decode = Decode::new(self.bus.control, access.address, BusMaster::Maria, true);
+        let data = self.bus.peek(decode, BusMaster::Maria, self.maria_status);
+        self.bus.residue = data;
+        data
+    }
+}
+
 impl Machine {
     pub(super) fn peek(&self, decode: Decode, address: u16, master: BusMaster) -> u8 {
         if matches!(master, BusMaster::Maria) && address < 0x20 {
             return 0;
         }
-        let bus = &self.bus;
-        match decode.target {
-            Target::Sram => bus.ram.bytes()[usize::from(decode.address)],
-            Target::Bios => bus.bios.read(decode.address),
-            Target::Tia => bus.tia_read(decode.address),
-            Target::Maria => self.maria.read_register(decode.address),
-            Target::Riot => bus
-                .riot
-                .peek(decode.address, bus.ports.swcha(), bus.ports.switches),
-            Target::Cart => bus.cart.read(master, decode.address).unwrap_or(bus.residue),
-            Target::Open => bus.residue,
-        }
+        self.bus.peek(decode, master, self.maria.read_register(8))
     }
 
     pub(super) fn transfer(
@@ -162,12 +209,16 @@ impl Machine {
         let control = self.bus.control;
         if decoded.inptctrl {
             self.bus.control.write(data);
-            self.maria.set_board_enabled(self.bus.control.maria());
-            if self.bus.control.fallback() {
-                self.board.end_frame(at + 1, FrameEnd::Atari2600HandOff);
+            self.maria.set_board_enabled(self.bus.control.dma_allowed());
+            if !self.bus.control.dma_allowed() {
+                self.board.dma_grant = None;
+                self.board.nmi_edge = false;
             }
             if self.bus.control.tia_video() {
                 self.board.tia_selected = true;
+            }
+            if self.bus.control.fallback() {
+                self.board.end_frame(at + 1, FrameEnd::Atari2600HandOff);
             }
         }
         match decoded.target {
@@ -186,8 +237,25 @@ impl Machine {
                     self.bus.tia.pending = Some([register, data]);
                 }
             }
-            // #669: cartridge writes, including writes under the read-only BIOS overlay.
-            Target::Cart | Target::Bios | Target::Open => {}
+            Target::Cart => {
+                // #669 installs the cartridge strobe, including writes under
+                // the read-only BIOS overlay. Exercise the same select with
+                // a test connector before the mapper and POKEY land.
+                #[cfg(test)]
+                {
+                    if let Some(bank) = &mut self.bus.test_bank
+                        && decoded.address & 0xfff0 == 0xff80
+                    {
+                        *bank = decoded.address.to_le_bytes()[0] & 7;
+                    }
+                    if let Some((pokey, _)) = &mut self.bus.test_pokey
+                        && decoded.address == 0x044e
+                    {
+                        pokey.write(14, data);
+                    }
+                }
+            }
+            Target::Bios | Target::Open => {}
         }
         self.bus.publish_triggers();
     }

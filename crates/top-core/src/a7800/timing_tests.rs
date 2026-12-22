@@ -1,0 +1,734 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use alloc::{vec, vec::Vec};
+
+use top_bus::av::{PixelCode, Span};
+use top_maria::{Cutoff, FetchKind};
+use top_time::Time;
+
+use super::super::{A7800, A7800TimingProfile, RunError, System, tests::fixture};
+use super::*;
+
+const LINE: u64 = Clock::MARIA_LINE;
+const DOT: u64 = Clock::MARIA_DOT;
+const REQUEST: u64 = 16 * LINE + 28 * DOT;
+
+fn idle() -> System<A7800> {
+    fixture(
+        A7800TimingProfile::Ntsc,
+        &[
+            0xa9, 2, 0x85, 8, 0x85, 8, // Enable MARIA and open the two-write HALT gate.
+            0x4c, 6, 0xf0,
+        ],
+    )
+}
+
+fn with_list(flags: u8, next_flags: u8) -> System<A7800> {
+    let mut system = idle();
+    let m = &mut system.machine.sys;
+    m.maria.write_register(0x2c, 0x18);
+    m.maria.write_register(0x30, 0);
+    m.maria.write_register(0x3c, 0x40);
+    assert!(m.bus.ram.write(0, &[flags, 0x19, 0, next_flags, 0x19, 0]));
+    assert!(m.bus.ram.write(0x100, &[0, 0]));
+    system
+}
+
+fn advance(system: &mut System<A7800>, end: u64) {
+    system.a7800_run_until(Time::a7800(end)).unwrap();
+}
+
+fn collect(system: &mut System<A7800>, end: u64) -> Vec<BoardEvent> {
+    let mut events = vec![];
+    system
+        .a7800_run_observed(Time::a7800(end), None, &mut |event| {
+            events.push(event);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    events
+}
+
+// Prepare an actual Sally microcycle. Only its grant phase is injected;
+// the board still performs the transfer, sampling and arbitration.
+fn proposal(prefix: &[u8], a: u8) -> Cpu<Sally> {
+    let mut cpu = Cpu::new(Registers {
+        pc: 0xf100,
+        s: 0xff,
+        a,
+        ..Registers::ZERO
+    });
+    for (cycle, &byte) in prefix.iter().enumerate() {
+        let id = cpu.proposal().unwrap().id;
+        let g = cycle as u64 * 88;
+        cpu.grant(id, g, Timing::timed(g + 77, g + 77, g + 88))
+            .unwrap();
+        cpu.effect(id, g + 77, |_| byte).unwrap();
+        cpu.sample(id, g + 77, Lines::default()).unwrap();
+        cpu.complete(id, g + 88).unwrap();
+    }
+    cpu
+}
+
+fn inject(system: &mut System<A7800>, g: u64, prefix: &[u8], a: u8) {
+    advance(system, g);
+    let m = &mut system.machine.sys;
+    m.cpu = proposal(prefix, a);
+    m.board.slot = None;
+    m.arbitrate(g, &mut None);
+}
+
+fn first_dma(events: &[BoardEvent]) -> (u64, DmaAccess, u8) {
+    events
+        .iter()
+        .find_map(|&event| match event {
+            BoardEvent::DmaRead {
+                at, access, data, ..
+            } => Some((at, access, data)),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn pass(events: &[BoardEvent]) -> DmaPass {
+    events
+        .iter()
+        .find_map(|&event| match event {
+            BoardEvent::DmaComplete { pass, .. } => Some(pass),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn halt_after_fast_read_or_slow_write_and_before_the_next_grant() {
+    for (prefix, period, addr, direction) in [
+        (&[0xad, 0x40, 0x18][..], 88, 0x1840, Direction::Read),
+        (&[0x8d, 0x80, 2][..], 132, 0x0280, Direction::Write(0x47)),
+    ] {
+        for end in REQUEST - 1..=REQUEST + 1 {
+            let mut system = with_list(1, 0);
+            inject(&mut system, end - period, prefix, 0x47);
+            let events = collect(&mut system, REQUEST + 200);
+            let grant = if end < REQUEST { end + 88 } else { end };
+            assert_eq!(first_dma(&events).0, grant);
+            assert!(events.iter().any(|e| matches!(e, BoardEvent::CpuStrobe { at, proposal, .. }
+                if *at == end - 11 && proposal.pin_address == addr && proposal.direction == direction)));
+            assert!(events.iter().any(
+                |e| matches!(e, BoardEvent::CpuHold { at, end, wait: CpuWait::Halt, .. }
+                if *at == grant && *end == grant + 88)
+            ));
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, BoardEvent::CpuStrobe { at, .. } if *at >= grant))
+            );
+        }
+    }
+}
+
+#[test]
+fn rmw_write_loses_grant_but_retries_after_halt() {
+    for end in REQUEST - 1..=REQUEST + 1 {
+        let mut system = with_list(0, 0);
+        // INC $1840 has an old-value dummy write followed by the new value.
+        inject(&mut system, end - 88, &[0xee, 0x40, 0x18, 0x42], 0);
+        let events = collect(&mut system, REQUEST + 132);
+        assert_eq!(
+            system.a7800_peek(BusMaster::Sally, 0x1840),
+            if end < REQUEST { 0x43 } else { 0x42 }
+        );
+        if end >= REQUEST {
+            assert!(events.iter().any(
+                |e| matches!(e, BoardEvent::CpuHold { proposal, wait: CpuWait::Halt, .. }
+                if proposal.direction == Direction::Write(0x43))
+            ));
+        }
+        advance(&mut system, REQUEST + 1200);
+        assert_eq!(system.a7800_peek(BusMaster::Sally, 0x1840), 0x43);
+    }
+}
+
+#[test]
+fn palette_background_and_ctrl_take_effect_at_the_starting_dot() {
+    let t = 17 * LINE + 136 * DOT;
+    for (register, value, cell, old, new) in [
+        (0x21, 0x45, 1, 0x94, 0x45),
+        (0x20, 0x45, 0, 0x94, 0x45),
+        (0x3c, 0x80, 1, 0x94, 0x04),
+    ] {
+        for effect in t - 1..=t + 1 {
+            let mut system = idle();
+            inject(&mut system, effect - 77, &[0x85, register], value);
+            let m = &mut system.machine.sys;
+            m.maria.write_register(0x21, 0x94);
+            m.maria.write_register(0x20, 0x94);
+            assert!(m.line_ram.write(0, &[cell; 2 * LINE_CELLS]));
+            let dots = collect(&mut system, t + DOT + 1);
+            let dac = |tick| {
+                dots.iter()
+                    .find_map(|event| match event {
+                        BoardEvent::MariaDot { at, sample, .. } if *at == tick => {
+                            Some(sample.code.dac)
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            assert_eq!(dac(t - DOT), old);
+            assert_eq!(dac(t), if effect <= t { new } else { old });
+            assert_eq!(dac(t + DOT), new);
+        }
+    }
+}
+
+#[test]
+fn ctrl_write_straddles_dot_28_while_the_cpu_owns_the_bus() {
+    for effect in REQUEST - 1..=REQUEST + 1 {
+        let mut system = with_list(0, 0);
+        inject(&mut system, effect - 77, &[0x85, 0x3c], 0x60);
+        let events = collect(&mut system, REQUEST + 24);
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, BoardEvent::DmaRead { .. })),
+            effect > REQUEST
+        );
+    }
+}
+
+#[test]
+fn mapper_hotspot_strobe_under_bios_is_visible_to_the_first_dma_read() {
+    for end in REQUEST - 1..=REQUEST + 1 {
+        let mut system = with_list(0, 0);
+        let m = &mut system.machine.sys;
+        m.maria.write_register(0x2c, 0xa0);
+        m.bus.test_bank = Some(0);
+        // Shift the sequence by one cycle in the late case: the same
+        // hotspot write is pending when HALT wins instead of in flight.
+        let (prefix, g) = if end > REQUEST {
+            (&[0x8d, 0x83][..], end - 88)
+        } else {
+            (&[0x8d, 0x83, 0xff][..], end - 88)
+        };
+        inject(&mut system, g, prefix, 0x47);
+        // The injected operand read needs the actual high byte from BIOS.
+        // Idle BIOS bytes at F102 are EA, so redirect that read to a seeded ROM byte.
+        if end > REQUEST {
+            let m = &mut system.machine.sys;
+            let mut rom = m.bus.bios.bytes().to_vec();
+            rom[0x102] = 0xff;
+            m.bus.bios = super::super::Bios::synthetic(&rom);
+        }
+        assert_eq!(system.a7800_peek(BusMaster::Sally, 0xff83), 0xea);
+        let events = collect(&mut system, REQUEST + 175);
+        let (grant, access, data) = first_dma(&events);
+        assert!(grant >= REQUEST);
+        assert_eq!(
+            (access.address, access.ordinal, data),
+            (0xa000, 0, if end > REQUEST { 0x80 } else { 0x83 })
+        );
+        assert_eq!(system.a7800_peek(BusMaster::Sally, 0xa000), data & 7);
+        assert_eq!(system.a7800_peek(BusMaster::Sally, 0xff83), 0xea);
+    }
+}
+
+#[test]
+fn wsync_rearms_on_dot_zero_and_tia_wsync_does_not_hold_sally() {
+    let t = 17 * LINE;
+    for effect in t - 1..=t + 1 {
+        let mut system = idle();
+        inject(&mut system, effect - 77, &[0x85, 0x24], 0);
+        system.machine.sys.maria.write_register(0x24, 0);
+        let events = collect(&mut system, t + 200);
+        assert_eq!(system.a7800_maria().wsync_wait(), effect >= t);
+        assert_eq!(
+            events.iter().any(|e| matches!(
+                e,
+                BoardEvent::CpuHold {
+                    wait: CpuWait::Rdy,
+                    ..
+                }
+            )),
+            effect >= t
+        );
+    }
+    let mut system = idle();
+    inject(&mut system, t - 77, &[0x06, 0x24, 0], 0);
+    let consecutive = collect(&mut system, t + 200);
+    assert_eq!(
+        consecutive
+            .iter()
+            .filter(|e| matches!(e, BoardEvent::CpuStrobe { proposal, .. }
+        if proposal.pin_address == 0x24 && matches!(proposal.direction, Direction::Write(_))))
+            .count(),
+        2
+    );
+
+    let mut system = idle();
+    inject(&mut system, t - 121, &[0x85, 0x02], 3);
+    let tia = collect(&mut system, t + 200);
+    assert!(!tia.iter().any(|e| matches!(e, BoardEvent::CpuHold { .. })));
+}
+
+#[test]
+fn dli_crosses_a_held_slot_at_its_charged_deadline() {
+    // First-entry DLI is independent of the lookahead bit. An empty
+    // offset-zero lead-in costs 16+8 dots and releases at dot 52.
+    let release = REQUEST + 24 * DOT;
+    for boundary in release - 1..=release + 1 {
+        let mut system = with_list(0x80, 0);
+        let grant = boundary - 6 * 88;
+        inject(&mut system, grant - 88, &[], 0);
+        let trace = collect(&mut system, release + 2000);
+        let first = first_dma(&trace).0;
+        assert!((REQUEST..REQUEST + 88).contains(&first));
+        assert_eq!(pass(&trace).release_dot * DOT, release);
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|e| **e == BoardEvent::Dli { at: release })
+                .count(),
+            1
+        );
+        let resumed = if boundary < release {
+            boundary + 88
+        } else {
+            boundary
+        };
+        assert!(
+            trace
+                .iter()
+                .any(|e| matches!(e, BoardEvent::CpuStrobe { at, .. } if *at == resumed + 77))
+        );
+    }
+}
+
+#[test]
+fn incoming_dli_is_read_on_the_outgoing_zone_last_pass_even_with_rdy() {
+    let mut system = with_list(0, 0x80);
+    let outgoing = REQUEST + LINE;
+    advance(&mut system, outgoing - 1);
+    system.machine.sys.maria.write_register(0x24, 0);
+    let events = collect(&mut system, outgoing + LINE - 28 * DOT);
+    let pass = pass(&events);
+    assert!(pass.dli);
+    assert_eq!(pass.charged_dots, 16 + 8 + 17);
+    assert!(events.iter().any(
+        |e| matches!(e, BoardEvent::DmaRead { access, data: 0x80, .. }
+        if access.kind == FetchKind::Dll && access.address == 0x1803)
+    ));
+    assert!(events.contains(&BoardEvent::Dli {
+        at: pass.release_dot * DOT
+    }));
+    assert!(events.iter().any(
+        |e| matches!(e, BoardEvent::CpuHold { wait: CpuWait::Rdy, at, .. }
+        if *at >= pass.release_dot * DOT)
+    ));
+}
+
+#[test]
+fn dli_held_on_brk_status_push_uses_the_sally_cycle_five_rule() {
+    let mut system = with_list(0x80, 0);
+    // BRK fetch, padding, PCH and PCL have committed, selecting IRQ/BRK.
+    // Grant finishes the stolen pre-status slot at dot 28.
+    let t = REQUEST;
+    advance(&mut system, t - 1);
+    let m = &mut system.machine.sys;
+    m.cpu = proposal(&[0x00, 0, 0, 0], 0);
+    m.board.slot = Some(CpuSlot {
+        grant: t - 88,
+        end: t,
+        control: m.bus.control,
+        decode: Decode::new(m.bus.control, 0x01fd, BusMaster::Sally, false),
+        wait: Some(CpuWait::Halt),
+        captured: None,
+    });
+    let events = collect(&mut system, t + 1600);
+    assert!(events.iter().any(|e| matches!(e, BoardEvent::Dli { .. })));
+    let vectors: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            BoardEvent::CpuStrobe { proposal, .. } if proposal.pin_address >= 0xfffa => {
+                Some(proposal.pin_address)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(vectors, [0xfffe, 0xffff]);
+}
+
+#[test]
+fn inptctrl_effect_commits_mux_and_gates_same_edge_ownership() {
+    let t = REQUEST;
+    for effect in t - 1..=t + 1 {
+        let mut system = with_list(0x80, 0);
+        // Keep the board unlocked so the third write can close the gate.
+        inject(&mut system, effect - 121, &[0x85, 8], 8);
+        let trace = collect(&mut system, t + 24);
+        assert!(
+            trace
+                .iter()
+                .any(|e| matches!(e, BoardEvent::MariaDot { at, selected, .. }
+            if *at == t && *selected == (effect > t)))
+        );
+        assert!(
+            !trace
+                .iter()
+                .any(|e| matches!(e, BoardEvent::DmaRead { .. }))
+        );
+        assert_eq!(system.a7800_inptctrl(), 8);
+        assert_eq!(system.a7800_maria().dma_bus(), DmaBus::Idle);
+    }
+}
+
+#[test]
+fn slow_phase_carries_through_a_charged_spill_and_wsync_release() {
+    // 123 direct bytes in five short headers charge 425 dots.
+    let list = [
+        0, 0x21, 0x1a, 0, 0, 0x21, 0x1a, 0, 0, 0x21, 0x1a, 0, 0, 0x23, 0x1a, 0, 0, 0x3f, 0x1a, 0,
+        0, 0,
+    ];
+    let t = REQUEST + LINE;
+    for end in t - 1..=t + 1 {
+        let mut system = with_list(2, 0);
+        assert!(system.machine.sys.bus.ram.write(0x100, &list));
+        inject(&mut system, end - 132, &[0x8d, 0x80, 2], 0x47);
+        system.machine.sys.maria.write_register(0x24, 0);
+        let next_line = 18 * LINE;
+        let events = collect(&mut system, next_line + 178);
+        let (g, p) = events
+            .iter()
+            .find_map(|e| match e {
+                BoardEvent::DmaComplete { at, pass } => Some((*at, *pass)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (p.charged_dots, p.cutoff, p.release_dot * DOT),
+            (425, Cutoff::None, next_line + 2 * DOT)
+        );
+        let grant = g + (next_line + 2 * DOT - g).div_ceil(88) * 88;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, BoardEvent::CpuStrobe { at, .. } if *at == grant + 77))
+        );
+        assert!(!system.a7800_maria().wsync_wait());
+    }
+}
+
+fn pokey_before_timer() -> top_pokey::Pokey {
+    let mut chip = top_pokey::Pokey::new();
+    chip.write(15, 3);
+    chip.write(8, 0x40); // Channel 1 at the input clock.
+    chip.write(0, 0);
+    chip.write(9, 0);
+    chip.write(14, 1);
+    for _ in 0..512 {
+        let mut next = chip.clone();
+        next.clock_half(|_| (false, false));
+        if next.irq_asserted() {
+            return chip;
+        }
+        chip = next;
+    }
+    panic!("channel 1 did not underflow");
+}
+
+#[test]
+fn timer_and_irqen_order_at_cpu_sample_even_with_a_disconnected_pin() {
+    let t = 6000;
+    for write in t - 1..=t + 1 {
+        for connected in [false, true] {
+            let mut system = idle();
+            let prefix: &[u8] = if write == t { &[0x8d, 0x4e, 4] } else { &[] };
+            inject(&mut system, t - 77, prefix, 0);
+            advance(&mut system, t - 1);
+            let m = &mut system.machine.sys;
+            m.bus.test_pokey = Some((pokey_before_timer(), connected));
+            if write < t {
+                let d = Decode::new(m.bus.control, 0x044e, BusMaster::Sally, false);
+                m.transfer(d, 0x044e, Direction::Write(0), write);
+            }
+            // Timer clock, optional addressed IRQEN effect, then Sally sample.
+            let events = collect(&mut system, t + 1);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, BoardEvent::CpuSample { at, lines }
+                if *at == t && lines.irq_low == (write > t && connected)))
+            );
+            let m = &mut system.machine.sys;
+            let (chip, _) = m.bus.test_pokey.as_ref().unwrap();
+            assert_eq!(chip.read(14) & 1 == 0, write > t);
+            if write > t {
+                let d = Decode::new(m.bus.control, 0x044e, BusMaster::Sally, false);
+                m.transfer(d, 0x044e, Direction::Write(0), write);
+                assert!(!m.bus.connector_irq());
+            }
+        }
+    }
+}
+
+#[test]
+fn fallback_on_last_tick_publishes_the_hand_off_once() {
+    let mut system = idle();
+    let t = system.a7800_timebase().maria_field();
+    inject(&mut system, t - 1 - 121, &[0x85, 8], 0xfd);
+    assert_eq!(
+        system.a7800_run_until(Time::a7800(t + 100)),
+        Err(RunError::Stopped {
+            cut: Time::a7800(t),
+            reason: Stop::Atari2600Mode
+        })
+    );
+    let receipt = system.a7800_boundary().unwrap();
+    assert_eq!(receipt.sequence, 1);
+    assert_eq!(receipt.end, t);
+    assert_eq!(receipt.reason, FrameEnd::Atari2600HandOff);
+    assert!(!receipt.field_info(A7800TimingProfile::Ntsc).aligned);
+    assert_eq!(system.a7800_next_frame_cut(), None);
+}
+
+#[test]
+fn holey_direct_bytes_and_indirect_characters_keep_distinct_bus_costs() {
+    let mut system = with_list(0x40, 0);
+    let m = &mut system.machine.sys;
+    m.maria.write_register(0x34, 0x90);
+    // Direct: $8fff is driven while $9000/$9001 are holes. Indirect:
+    // each map byte drives the bus and both resulting patterns are holes.
+    assert!(
+        m.bus
+            .ram
+            .write(0x100, &[0xff, 0x3d, 0x8f, 0, 0, 0x20, 0x1a, 0x3e, 8, 0, 0])
+    );
+    assert!(m.bus.ram.write(0x200, &[0x01, 0x02]));
+    let trace = collect(&mut system, REQUEST + 177);
+    let units: Vec<_> = trace
+        .iter()
+        .filter_map(|event| match event {
+            BoardEvent::DmaRead { access, .. }
+                if matches!(access.kind, FetchKind::Map | FetchKind::Graphics) =>
+            {
+                Some((access.kind, access.address))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        units,
+        [
+            (FetchKind::Graphics, 0x8fff),
+            (FetchKind::Map, 0x1a00),
+            (FetchKind::Map, 0x1a01)
+        ]
+    );
+    assert_eq!(pass(&trace).charged_dots, 16 + 8 + 3 + 3 + 10 + 3 + 8);
+}
+
+#[test]
+fn long_list_keeps_final_admitted_byte_and_cuts_off_the_rest() {
+    let mut system = with_list(1, 0);
+    let m = &mut system.machine.sys;
+    // 16 + 4*(8+31*3) = 420. The fifth short header and first
+    // graphics byte finish for 431 dots. No second graphics byte.
+    let mut list = [0; 22];
+    for (i, header) in list[..20].chunks_exact_mut(4).enumerate() {
+        header.copy_from_slice(&[0, 0x21, 0x1a, u8::try_from(i).unwrap()]);
+    }
+    assert!(m.bus.ram.write(0x100, &list));
+    let trace = collect(&mut system, REQUEST + 176);
+    let p = pass(&trace);
+    assert_eq!((p.charged_dots, p.cutoff), (431, Cutoff::Graphics));
+    assert_eq!(p.release_dot * DOT, 17 * LINE);
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|e| matches!(e, BoardEvent::DmaRead { access, .. }
+        if access.kind == FetchKind::Graphics))
+            .count(),
+        125
+    );
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Capture {
+    // Normalize publication chunks to the joined timestamped stream.
+    pixels: Vec<(u16, u64, PixelCode)>,
+    pcm: Vec<(u64, [i16; 2])>,
+}
+
+impl FrameSink for Capture {
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        self.pixels.extend(
+            codes
+                .iter()
+                .enumerate()
+                .map(|(i, &code)| (span.raster, span.start + i as u64 * span.period, code)),
+        );
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.pcm.extend(
+            batch
+                .frames
+                .iter()
+                .enumerate()
+                .map(|(i, &frame)| (batch.first + i as u64, frame)),
+        );
+    }
+}
+
+fn observed(
+    system: &mut System<A7800>,
+    end: u64,
+    capture: &mut Capture,
+    trace: &mut Vec<BoardEvent>,
+    stop_after_read: bool,
+) -> Result<Time, RunError> {
+    system.a7800_run_observed(Time::a7800(end), Some(capture), &mut |event| {
+        trace.push(event);
+        if stop_after_read && matches!(event, BoardEvent::DmaRead { .. }) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+fn positional(system: &System<A7800>) -> Vec<u8> {
+    let mut state = vec![0; system.a7800_positional_len()];
+    system
+        .a7800_encode(&mut state, &mut system.state_scratch())
+        .unwrap();
+    state
+}
+
+fn replay_fixture() -> System<A7800> {
+    let mut system = with_list(0x81, 0x80);
+    let m = &mut system.machine.sys;
+    m.maria.write_register(0x21, 0xd8);
+    m.maria.write_register(0x34, 0x1c);
+    m.maria.write_register(0x3c, 0x50); // A wide indirect character.
+    assert!(m.bus.ram.write(0x100, &[0, 0x20, 0x1a, 0x3f, 0, 0, 0]));
+    assert!(m.bus.ram.write(0x200, &[0x22]));
+    assert!(m.bus.ram.write(0x522, &[0x55, 0xff]));
+    system
+}
+
+fn restore(system: &mut System<A7800>, form: u8) {
+    match form {
+        0 => {
+            let mut slot = system.slot();
+            system.save(&mut slot).unwrap();
+            system.load(&mut slot).unwrap();
+        }
+        1 => {
+            let state = positional(system);
+            system
+                .a7800_decode(&state, &mut system.state_scratch())
+                .unwrap();
+        }
+        _ => {
+            let mut tools = system.a7800_file_tools().unwrap();
+            let mut state = vec![0; tools.bound];
+            let used = system.a7800_save_file(&mut state, &mut tools).unwrap();
+            system.a7800_load_file(&state[..used], &mut tools).unwrap();
+        }
+    }
+}
+
+#[test]
+fn split_and_restored_dma_and_pixel_cuts_match_play() {
+    let end = 19 * LINE;
+    let mut batched = replay_fixture();
+    let mut expected = Capture::default();
+    let mut events = vec![];
+    observed(&mut batched, end, &mut expected, &mut events, false).unwrap();
+    let state = positional(&batched);
+
+    let mut play = replay_fixture();
+    let mut output = Capture::default();
+    play.a7800_run_until_av(Time::a7800(end), &mut output)
+        .unwrap();
+    assert_eq!(output, expected);
+    assert_eq!(positional(&play), state);
+
+    let (grant, _, _) = first_dma(&events);
+    let first_pixel = 17 * LINE + 134 * DOT;
+    let release = pass(&events).release_dot * DOT;
+    for form in 0..3 {
+        let mut split = replay_fixture();
+        let mut joined = Capture::default();
+        let mut stepped = vec![];
+        for cut in [
+            REQUEST - 1,
+            REQUEST,
+            grant.max(REQUEST),
+            grant + 1,
+            release - 1,
+            release,
+            release + 1,
+            first_pixel - 1,
+            first_pixel,
+            first_pixel + 1,
+            end,
+        ] {
+            loop {
+                match observed(&mut split, cut, &mut joined, &mut stepped, true) {
+                    Ok(_) => break,
+                    Err(RunError::Stopped {
+                        cut: partial,
+                        reason: Stop::MariaDmaRead,
+                    }) => {
+                        assert!(partial.edge < cut);
+                        restore(&mut split, form);
+                    }
+                    Err(other) => panic!("unexpected board stop: {other:?}"),
+                }
+            }
+            restore(&mut split, form);
+        }
+        assert_eq!(stepped, events);
+        assert_eq!(joined, expected);
+        assert_eq!(split.a7800_boundary(), batched.a7800_boundary());
+        assert_eq!(positional(&split), state);
+    }
+}
+
+#[test]
+#[ignore = "M-A78 general check: fill golden"]
+fn maria_timing_oracle_golden() {
+    extern crate std;
+    let path =
+        std::env::var_os("TOP_A7800_MARIA_TIMING_ROM").expect("path to the authored Maria fixture");
+    let payload = std::fs::read(path).unwrap();
+    // Use the fixture's own reset vector in a synthetic locked 7800 board.
+    let mut system = System::<A7800>::power_on(
+        super::super::Config::default(),
+        &payload,
+        super::super::Bios::synthetic(&[0; 4096]),
+        core::num::NonZeroU64::MIN,
+    )
+    .unwrap();
+    let m = &mut system.machine.sys;
+    m.bus.control = Control { bits: 7, writes: 2 };
+    m.maria.set_board_enabled(true);
+    let mut capture = Capture::default();
+    let field = system.a7800_timebase().maria_field();
+    system
+        .a7800_run_until_av(Time::a7800(field * 2), &mut capture)
+        .unwrap();
+    assert_ne!(system.a7800_peek(BusMaster::Sally, 0x0040), 0);
+    let cropped: Vec<_> = capture
+        .pixels
+        .iter()
+        .filter(|(line, at, _)| (16..259).contains(line) && at % LINE >= 134 * DOT && *at >= field)
+        .map(|(_, _, code)| code.0.to_le_bytes()[0])
+        .collect();
+    panic!(
+        "replace with qualified oracle digest for the NTSC native crop: {:016x}",
+        top_state::xxh64(0, &cropped)
+    );
+}

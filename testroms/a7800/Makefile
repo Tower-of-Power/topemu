@@ -39,3 +39,12 @@ $(OUT)/mailbox-valid.bin: $(OUT)/mailbox-unsigned.bin $(SIGNER) | check-out
 
 $(OUT)/mailbox-invalid.bin: $(OUT)/mailbox-unsigned.bin $(SIGNER) | check-out
 	$(PYTHON) $(SIGNER) invalidate "$<" "$@"
+
+.PHONY: maria-timing
+maria-timing: $(OUT)/maria-timing.bin
+
+$(OUT)/maria-timing.o: maria-timing.s | check-out $(OUT)
+	$(CA65) -o "$@" "$<"
+
+$(OUT)/maria-timing.bin: $(OUT)/maria-timing.o maria16k.cfg | check-out $(OUT)
+	$(LD65) -C maria16k.cfg -o "$@" "$<"

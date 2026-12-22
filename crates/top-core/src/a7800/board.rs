@@ -523,9 +523,33 @@ pub(super) struct Bus {
     pub(super) ports: Ports,
     pub(super) cart: Flat,
     pub(super) bios: Bios,
+    #[cfg(test)]
+    pub(super) test_pokey: Option<(top_pokey::Pokey, bool)>,
+    #[cfg(test)]
+    pub(super) test_bank: Option<u8>,
 }
 
 impl Bus {
+    // #679 installs the cart POKEY here. The board visits both edges in
+    // every slot, including HALT and RDY, while the 7800 slot is selected.
+    pub(super) fn clock_connector_half(&mut self) {
+        if self.control.fallback() {
+            return;
+        }
+        #[cfg(test)]
+        if let Some((pokey, _)) = &mut self.test_pokey {
+            pokey.clock_half(|_| (false, false));
+        }
+    }
+
+    pub(super) fn connector_irq(&self) -> bool {
+        #[cfg(test)]
+        if let Some((pokey, connected)) = &self.test_pokey {
+            return *connected && self.control.maria() && pokey.irq_asserted();
+        }
+        false
+    }
+
     pub(super) fn publish_triggers(&mut self) {
         self.tia.trigger.publish(
             self.ports
