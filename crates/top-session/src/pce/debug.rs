@@ -4,6 +4,10 @@
 //! The single armed observer supplies rule matching, stepping and writer
 //! coverage. A provisional pass is rewound before the core publishes retained
 //! picture, sound, rule actions or writes.
+//!
+//! The video views and the raster log (#597) live in `video_debug`. The log is
+//! one more capture consumer: it sees retained execution only, and a load or
+//! rewind empties it.
 
 use alloc::{boxed::Box, format, vec::Vec};
 
@@ -618,6 +622,40 @@ impl Probe for PceSession {
         self.pce_code(false)
             .ok_or(DebugError::Unavailable)?
             .clear_faults()
+    }
+
+    fn pce_video_supported(&self) -> bool {
+        self.system.pce_video().is_some()
+    }
+
+    fn pce_video_view(&self, chip: u8) -> Result<top_host_api::PceVideoDebug, DebugError> {
+        super::video_debug::snapshot(&self.system, chip)
+    }
+
+    fn pce_raster_tracking(&self) -> Option<bool> {
+        self.system
+            .pce_video()
+            .is_some()
+            .then(|| self.debugger.exec.obs.raster.recording())
+    }
+
+    fn set_pce_raster_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.debugger.exec.obs.raster.set(enabled);
+        Ok(())
+    }
+
+    fn clear_pce_raster_history(&mut self) -> Result<(), DebugError> {
+        self.debugger.exec.obs.raster.clear();
+        Ok(())
+    }
+
+    fn pce_raster_log(&self) -> Result<top_host_api::PceRasterLog, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .raster
+            .log()
+            .ok_or(DebugError::Refused)
     }
 
     fn pce_timing_supported(&self) -> bool {

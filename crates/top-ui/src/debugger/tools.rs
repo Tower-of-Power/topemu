@@ -23,6 +23,7 @@ mod ngp;
 mod pce_audio_cd;
 mod pce_faults;
 mod pce_timing;
+mod pce_video;
 mod pcfx_audio_cd;
 mod pcfx_aurora;
 mod pcfx_events;
@@ -110,6 +111,8 @@ pub(super) enum Panel {
     Hardware,
     /// Game Boy PPU memory and registers.
     GbPpu,
+    /// PC Engine VDC viewers and raster log (#597).
+    PceVideo,
     /// Super NES PPU viewers (`#959`).
     SnesPpu,
     SnesRegisters,
@@ -133,6 +136,7 @@ pub(super) struct Request {
     ym2610_export_vgm: bool,
     snes_sample: Option<u8>,
     snes_spc_download: bool,
+    pce_chip: u8,
     gb_events_selected: Option<(u16, u16)>,
     lynx_events_selected: Option<u16>,
     a5200_selected: Option<u16>,
@@ -173,6 +177,11 @@ pub(super) enum Data {
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
     GbPpu(Result<Box<top_host_api::GbPpuView>, DebugError>),
     SnesPpu(Result<Box<top_host_api::SnesPpuView>, DebugError>),
+    PceVideo {
+        view: Result<Box<top_host_api::PceVideoDebug>, DebugError>,
+        tracking: Option<bool>,
+        log: Option<Box<top_host_api::PceRasterLog>>,
+    },
     SnesRegisters(Box<top_host_api::SnesRegisterView>),
     SnesAudio(Box<snes_hw::AudioData>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
@@ -319,6 +328,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.gb_ppu_supported() {
         panels.push(Panel::GbPpu);
+    }
+    if probe.pce_video_supported() {
+        panels.push(Panel::PceVideo);
     }
     if probe.snes_hw_supported() {
         panels.extend([Panel::SnesRegisters, Panel::SnesAudio]);
@@ -527,6 +539,14 @@ impl Request {
             }
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::GbPpu => Data::GbPpu(probe.gb_ppu_view().map(Box::new)),
+            Panel::PceVideo => Data::PceVideo {
+                view: probe
+                    .pce_video_view(self.pce_chip)
+                    .or_else(|_| probe.pce_video_view(0))
+                    .map(Box::new),
+                tracking: probe.pce_raster_tracking(),
+                log: probe.pce_raster_log().ok().map(Box::new),
+            },
             Panel::SnesPpu => Data::SnesPpu(probe.snes_ppu_view().map(Box::new)),
             Panel::SnesRegisters => Data::SnesRegisters(Box::new(probe.snes_register_view().ok()?)),
             Panel::SnesAudio => Data::SnesAudio(Box::new(snes_hw::AudioData {
@@ -742,6 +762,7 @@ pub(super) struct Tools {
     hardware_page: ngp::Page,
     gb_ppu: gb_ppu::Viewer,
     snes_ppu: snes_ppu::Viewer,
+    pce_video: pce_video::Viewer,
     snes_audio: snes_hw::AudioPanel,
     k2ge: crate::k2ge::Viewer,
     mix: top_host_api::NgpMixControl,
@@ -770,6 +791,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Lspc, None),
             (Panel::GbPpu, None),
             (Panel::SnesPpu, None),
+            (Panel::PceVideo, None),
             (Panel::PcfxVideo, None),
             (Panel::SnesRegisters, None),
             (Panel::Hardware, Some(ngp::Page::Graphics)),
@@ -867,6 +889,7 @@ impl Tools {
                 .flatten(),
             snes_spc_download: self.panel == Panel::SnesAudio
                 && self.snes_audio.download_requested(),
+            pce_chip: self.pce_video.chip(),
 
             gb_events_selected: (self.panel == Panel::GbEvents)
                 .then(|| self.gb_events.selected_pc())
@@ -890,6 +913,7 @@ impl Tools {
             self.panel = Panel::Cpu;
         }
         let before = self.panel;
+        let pce_video_tab = top_i18n::t!("shell-debugger-pce-tab");
         let profiler = top_i18n::t!("shell-debugger-profiler");
         let jag_load = top_i18n::t!("shell-debugger-jag-load");
         ui.horizontal_wrapped(|ui| {
@@ -926,6 +950,7 @@ impl Tools {
                 (Panel::Hardware, "Hardware"),
                 (Panel::GbPpu, "PPU"),
                 (Panel::SnesPpu, "PPU"),
+                (Panel::PceVideo, pce_video_tab.as_str()),
                 (Panel::SnesRegisters, "SNES registers"),
                 (Panel::SnesAudio, "SNES audio"),
                 (Panel::Bios, "BIOS calls"),
@@ -1065,6 +1090,24 @@ impl Tools {
                     }
                 }
                 None
+            }
+            (
+                Panel::PceVideo,
+                Data::PceVideo {
+                    view,
+                    tracking,
+                    log,
+                },
+            ) => {
+                return if let Ok(view) = view {
+                    if self.pce_video.chip() >= view.chips {
+                        self.pce_video.reset_chip();
+                    }
+                    self.pce_video.show(ui, view, *tracking, log.as_deref())
+                } else {
+                    ui.label(top_i18n::t!("shell-debugger-pce-unavailable"));
+                    None
+                };
             }
             (Panel::SnesRegisters, Data::SnesRegisters(view)) => {
                 snes_hw::registers(ui, view);

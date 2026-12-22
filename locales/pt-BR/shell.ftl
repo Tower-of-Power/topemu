@@ -1385,3 +1385,130 @@ debug-a5200-unbanked = Sem banco
 debug-a5200-profile-interrupts = Rotinas de interrupção
 debug-a5200-bank-cost = { $name } · { $instructions } instruções · { $ticks } ciclos do relógio mestre
 debug-a5200-handler-cost = { $source } em { $address } · { $entries } entradas · { $ticks } ciclos mestre, com sub-rotinas
+
+## PC Engine video viewers (#597).
+
+# Context: Video debugger tab of a PC Engine game. Room: ~10 characters.
+shell-debugger-pce-tab = Vídeo
+# Context: PC Engine video panel while the other video chip is being read. Room: one line.
+shell-debugger-pce-reading = Lendo a sessão…
+# Context: PC Engine video panel when the viewers cannot be read. Room: one line.
+shell-debugger-pce-unavailable = Os visualizadores de vídeo não estão disponíveis neste ponto.
+# Context: Button that picks one of the two video chips of a SuperGrafx; VDC is the chip name. Room: ~8 characters.
+shell-debugger-pce-vdc = VDC { $number }
+# Context: Page button in the PC Engine video panel: tile graphics. Room: ~12 characters.
+shell-debugger-pce-tiles = Tiles
+# Context: Page button and table column: color palette. Room: ~12 characters.
+shell-debugger-pce-palette = Paleta
+# Context: Page button: chip registers. Room: ~12 characters.
+shell-debugger-pce-registers = Registradores
+# Context: Page button: per-line raster information. Room: ~12 characters.
+shell-debugger-pce-raster = Raster
+# Context: Choice of which tiles to show: the background's. Room: ~24 characters.
+shell-debugger-pce-background-tiles = Tiles de fundo
+# Context: Choice of which tiles to show: the 16×16 sprite blocks. Room: ~24 characters.
+shell-debugger-pce-sprite-cells = Blocos de sprites
+# Context: Palette picker entry; $number is 0–15. Room: ~14 characters.
+shell-debugger-pce-palette-number = Paleta { $number }
+# Context: Checkbox: draw sprite cells from the second pair of bit planes. Room: ~28 characters.
+shell-debugger-pce-plane-pair = Segundo par de planos
+# Context: Tooltip of a sprite cell; $cell and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-cell-hover = Bloco { $cell } · palavra { $address } da VRAM
+# Context: Tooltip of a background tile; $tile and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-tile-hover = Tile { $tile } · palavra { $address } da VRAM
+# Context: Size of the background map (BAT) in tiles. Room: one line.
+shell-debugger-pce-bat-size = BAT: { $width }×{ $height } tiles
+# Context: Legend of the outline drawn on the map; BXR and BYR are register names. Room: one line.
+shell-debugger-pce-bat-window = Contorno: janela da tela em BXR/BYR, dando a volta nas bordas do mapa
+# Context: Tooltip of a map cell; $tile is a hexadecimal number. Room: one line.
+shell-debugger-pce-bat-hover = Coluna { $column }, linha { $row } · tile { $tile } · paleta { $palette }
+# Context: Sprite page: no screen line exceeds the sprite limit. Room: one line.
+shell-debugger-pce-no-overflow = Nenhuma linha tem mais de 16 blocos de sprite.
+# Context: Sprite page warning; $lines is a list such as 3–5, 9. Room: one line.
+shell-debugger-pce-overflow-lines = Linhas acima do limite de sprites: { $lines }
+# Context: Slider that picks the screen line to inspect. Room: ~20 characters.
+shell-debugger-pce-display-line = Linha da tela
+# Context: Sprite use of the chosen screen line. Room: one line.
+shell-debugger-pce-line-load = Linha { $line }: { $cells } blocos pedidos, no máximo { $limit } exibidos
+# Context: Note under the sprite counts; SATB is the sprite table. Room: two lines.
+shell-debugger-pce-selection-note = Seleção na ordem da SATB. Um apagamento curto pode descartar mais blocos.
+# Context: Sprite table column: the sprite picture. Room: ~10 characters.
+shell-debugger-pce-image = Imagem
+# Context: Sprite table column: width and height. Room: ~10 characters.
+shell-debugger-pce-size = Tamanho
+# Context: Sprite table column: pattern number. Room: ~10 characters.
+shell-debugger-pce-pattern = Padrão
+# Context: Sprite table column: priority over the background. Room: ~12 characters.
+shell-debugger-pce-priority = Prioridade
+# Context: Sprite table column: mirroring. Room: ~10 characters.
+shell-debugger-pce-flip = Espelho
+# Context: Sprite table column: state on the chosen screen line. Room: ~14 characters.
+shell-debugger-pce-on-line = Nesta linha
+# Context: Sprite priority value: drawn over the background. Room: ~10 characters.
+shell-debugger-pce-front = Na frente
+# Context: Sprite priority value: drawn behind the background. Room: ~10 characters.
+shell-debugger-pce-behind = Atrás
+# Context: Sprite state on the line: displayed. Room: ~12 characters.
+shell-debugger-pce-shown = Exibido
+# Context: Sprite state on the line: cut by the sprite limit. Room: ~12 characters.
+shell-debugger-pce-sprite-dropped = Descartado
+# Context: Sprite state on the line: half cut by the sprite limit. Room: ~16 characters.
+shell-debugger-pce-partly-dropped = Metade cortada
+# Context: Heading over the background colors. Room: ~28 characters.
+shell-debugger-pce-background-palettes = Paletas de fundo
+# Context: Heading over the sprite colors. Room: ~28 characters.
+shell-debugger-pce-sprite-palettes = Paletas de sprites
+# Context: Tooltip of a color; $index and $value are hexadecimal numbers. Room: one line.
+shell-debugger-pce-entry = Entrada { $index } · valor { $value }
+# Context: Raster page: where the beam stopped; clocks are master clocks. Room: one line.
+shell-debugger-pce-beam = Linha { $line }, clock { $clocks }, contador de raster { $counter }
+# Context: Programmed horizontal display window in dots. Room: one line.
+shell-debugger-pce-horizontal = Horizontal: sinc. { $sync }, início { $start }, largura { $width }, fim { $end } pontos
+# Context: Programmed vertical display window in lines. Room: one line.
+shell-debugger-pce-vertical = Vertical: sinc. { $sync }, início { $start }, altura { $height }, fim { $end } linhas
+# Context: Burst mode (display off for the whole field) is active. Room: one line.
+shell-debugger-pce-burst-on = Modo burst: ligado
+# Context: Burst mode is not active. Room: one line.
+shell-debugger-pce-burst-off = Modo burst: desligado
+# Context: Registers of the VRAM copy (DMA); values are hexadecimal. Room: one line.
+shell-debugger-pce-vram-dma = DMA de VRAM: origem { $source }, destino { $destination }, tamanho { $length }
+# Context: Sprite table copy that runs when requested. Room: one line.
+shell-debugger-pce-satb-once = DMA da SATB: origem { $source }, sob pedido
+# Context: Sprite table copy that runs every field. Room: one line.
+shell-debugger-pce-satb-repeat = DMA da SATB: origem { $source }, a cada campo
+# Context: Button that starts recording per-line information. Room: ~20 characters.
+shell-debugger-pce-start-capture = Iniciar captura
+# Context: Button that stops the recording. Room: ~20 characters.
+shell-debugger-pce-stop-capture = Parar captura
+# Context: Button that empties the recording. Room: ~20 characters.
+shell-debugger-pce-clear-capture = Limpar histórico
+# Context: Note under the recording buttons. Room: two lines.
+shell-debugger-pce-capture-hint = Execute ou avance após iniciar. Parar ou carregar um estado descarta as linhas.
+# Context: Checkbox: show the field before the one in progress. Room: ~28 characters.
+shell-debugger-pce-previous-field = Mostrar campo anterior
+# Context: Heading of the recorded lines; $field is the field number. Room: one line.
+shell-debugger-pce-field = Campo { $field }
+# Context: Raster table column: video line. Room: ~8 characters.
+shell-debugger-pce-line = Linha
+# Context: Raster table column: the chip's raster counter. Room: ~10 characters.
+shell-debugger-pce-counter = Contador
+# Context: Raster table column: display, blanking or burst. Room: ~10 characters.
+shell-debugger-pce-state = Estado
+# Context: Raster table column: clock of the line where the raster interrupt fired. Room: ~12 characters.
+shell-debugger-pce-compare-clock = Clock do RCR
+# Context: Raster table value: burst mode. Room: ~10 characters.
+shell-debugger-pce-burst = Burst
+# Context: Raster table value: picture lines. Room: ~10 characters.
+shell-debugger-pce-display = Imagem
+# Context: Raster table value: lines outside the picture. Room: ~10 characters.
+shell-debugger-pce-blanking = Apagado
+# Context: SuperGrafx priority chip: width of one of its two windows. Room: one line.
+shell-debugger-pce-window = Largura da janela { $number }: { $width }
+# Context: SuperGrafx: which video chip the ST0, ST1 and ST2 instructions write. Room: one line.
+shell-debugger-pce-st-target = ST0–ST2 escrevem no VDC { $number }
+# Context: Button that saves the shown graphics as a PNG file. Room: ~16 characters.
+shell-debugger-pce-save-png = Salvar PNG…
+# Context: Context menu item: copy the picture. Room: ~24 characters.
+shell-debugger-pce-copy-image = Copiar imagem
+# Context: Context menu item: save the picture. Room: ~24 characters.
+shell-debugger-pce-save-image = Salvar imagem…

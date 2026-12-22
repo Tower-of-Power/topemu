@@ -11,6 +11,8 @@ pub enum WorkspaceCommand {
     ClearBus,
     Raster(bool),
     ClearRaster,
+    PceRaster(bool),
+    ClearPceRaster,
     NeoBus(bool),
     JagLoad(bool),
     StopJagCapture,
@@ -189,6 +191,8 @@ impl WorkspaceCommand {
             Self::ClearNgpBios => probe.clear_ngp_bios_log(),
             Self::GbConsole(config) => probe.set_gb_console(config),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
+            Self::PceRaster(on) => probe.set_pce_raster_tracking(on),
+            Self::ClearPceRaster => probe.clear_pce_raster_history(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::JagLoad(on) => probe.set_jag_load(on),
             Self::StopJagCapture => {
