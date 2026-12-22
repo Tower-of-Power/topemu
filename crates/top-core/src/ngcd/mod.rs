@@ -18,7 +18,7 @@ mod tests;
 
 use crate::{
     Composition, Exec, Execution, Frame, MediaFault, Resource, ResourceTable, Rewind, RunFault,
-    RunOutcome, SubmitError, System, TableKind,
+    RunOutcome, Scratch, SubmitError, System, TableKind,
     profile::{Hooks, Stage},
 };
 use alloc::boxed::Box;
@@ -26,12 +26,17 @@ use audio::Audio;
 use board::{CARD, Controls, Memory, PCM};
 use core::num::NonZeroU64;
 use sha2::{Digest, Sha256};
+use state::{FileConfig, validate_cut};
 use top_bus::{
     CycleReq, EdgeRule, Event, Filter, InputKind, Limit, Master, ProbeEvent, Received, Receiver,
     RecordPhase, Size, Stop, Transaction,
 };
 use top_m68000::{Config, Inputs, M68000};
-use top_state::{MachineIdentity, Slot, StateError, Synced, pod_enum, pod_struct};
+use top_state::{
+    Form, MachineIdentity, Slot, StateError, Stateful, Synced,
+    file::{self, Directory, Error, LoadReport, MediaPolicy},
+    pod_enum, pod_struct,
+};
 use top_time::{ClockDef, DomainId, Ratio, Time, Timebase};
 use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 
@@ -1305,5 +1310,119 @@ impl System<Ngcd> {
             });
         }
         outcome
+    }
+}
+
+impl System<Ngcd> {
+    /// The resolved fingerprint, behaviour epoch and positional schema.
+    #[must_use]
+    pub const fn ngcd_state_identity(&self) -> ([u8; 16], u32, u64) {
+        (
+            self.machine.configuration_fingerprint(),
+            self.machine.behaviour_epoch(),
+            self.machine.schema_digest(),
+        )
+    }
+
+    /// # Errors
+    /// Rejects an unrepresentable File size or directory bound.
+    pub fn ngcd_file_requirements(
+        &self,
+        scratch: &mut Scratch<NgcdMachine>,
+    ) -> Result<(usize, usize), Error> {
+        let config = FileConfig::new(&self.machine.sys);
+        config.with_identity(|identity| file::buffer_requirements(&self.machine, identity, scratch))
+    }
+
+    #[must_use]
+    pub const fn ngcd_positional_size(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// # Errors
+    /// Rejects a provisional cut or a short output buffer.
+    pub fn save_ngcd_positional(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NgcdMachine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// # Errors
+    /// Invalid or incompatible images leave the machine unchanged.
+    pub fn load_ngcd_positional(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<NgcdMachine>,
+    ) -> Result<(), StateError> {
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            bytes,
+            scratch,
+            |scalars, profile, cut| {
+                NgcdMachine::validate(scalars, profile)?;
+                validate_cut(scalars, cut)
+            },
+        )?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+}
+
+impl System<Ngcd> {
+    /// Save a portable NGCD File, including both prepared lines and the picture.
+    ///
+    /// # Errors
+    /// Reports an invalid cut, a schema mismatch or a short output buffer.
+    pub fn save_ngcd_file(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NgcdMachine>,
+    ) -> Result<usize, Error> {
+        let config = FileConfig::new(&self.machine.sys);
+        config.with_identity(|identity| file::encode(&self.machine, identity, out, scratch))
+    }
+
+    /// Save a portable NGCD File with frontend slot metadata.
+    ///
+    /// # Errors
+    /// Reports an invalid cut, a schema mismatch or a short output buffer.
+    pub fn save_ngcd_file_with_session(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NgcdMachine>,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        let config = FileConfig::new(&self.machine.sys);
+        config.with_identity(|identity| {
+            file::encode_with_session(&self.machine, identity, out, scratch, chunks)
+        })
+    }
+
+    /// Restore a compatible portable NGCD File.
+    ///
+    /// # Errors
+    /// A malformed or incompatible image leaves the machine unchanged.
+    pub fn load_ngcd_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<NgcdMachine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, Error> {
+        let config = FileConfig::new(&self.machine.sys);
+        let report = config.with_identity(|identity| {
+            file::decode(
+                &mut self.machine,
+                identity,
+                input,
+                scratch,
+                directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
     }
 }
