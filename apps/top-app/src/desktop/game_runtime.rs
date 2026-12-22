@@ -362,6 +362,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             Err(error) => self.report(error),
                         }
                     }
+                    (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
+                        match atomic_replace(&path, &bytes) {
+                            Ok(()) => self.notify(t!("pce-save-exported"), 2.),
+                            Err(error) => self.report(error),
+                        }
+                    }
+                    (Some(Pending::ImportPceSave), Ok(_)) => {
+                        self.notify(t!("pce-save-imported"), 2.);
+                    }
+                    (Some(Pending::ImportPceSave), Err(error)) => {
+                        let message = match error {
+                            CommandError::State(top_host_api::StateError::Refused) => {
+                                t!("pce-save-import-integrity")
+                            }
+                            _ => t!("pce-save-import-refused"),
+                        };
+                        self.report(message);
+                    }
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify("Exported backup RAM".into(), 2.),

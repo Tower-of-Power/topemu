@@ -218,6 +218,47 @@ jaguar-firmware-mismatch = { $expected }. The supplied image has { $length } byt
 jaguar-start-failed = Could not start Jaguar. { $error }
 
 jaguar-cd-eeprom-size = The Jaguar CD EEPROM image must contain exactly 128 bytes.
+
+## PC Engine CD.
+
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-japan-only = This CD setup exists only for the Japanese PC Engine. Set Console to PC Engine or Auto.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-super-japan-only = The Super CD-ROM² unit was only made for the Japanese PC Engine. For a TurboGrafx-16, choose the CD drive Duo or TurboGrafx-CD.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-lt-japan-only = The PC Engine LT is a Japanese console. Set Console to PC Engine or Auto.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-duo-supergrafx = There is no Duo with SuperGrafx hardware. Choose another CD drive or another console.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-duo-needs-super-cd = The Arcade Card Duo needs a Super CD-ROM² unit or a Duo. Change the CD drive, or use the Arcade Card Pro.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-turbografx = The Games Express cards do not work with the TurboGrafx-CD unit. Use Super CD-ROM² or a Duo.
+# Context: Launch-failure reason: the needed PC Engine CD boot card has no file; $card names it. Room: a paragraph.
+pce-cd-card-missing = { $card } is not among your BIOS files. Add it under Settings → BIOS.
+# Context: Launch-failure reason: the chosen boot card file cannot be used; $card names the card, $reason says what is wrong. Room: a paragraph.
+pce-cd-card-invalid = The file chosen for { $card } cannot be used. { $reason }
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-slot-occupied = The Arcade Card uses the card slot, which is already taken.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-start-failed = The PC Engine CD could not be started with this setup.
+# Context: Launch-failure reason: a Games Express card was chosen for a disc of another publisher. Room: a paragraph.
+pce-cd-gex-other-disc = This disc is not a Games Express disc. Set CD System Card to Auto.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-conflicting-disc = This disc carries both Games Express and licensed boot data, so no Games Express card can be chosen for it.
+# Context: Note in the hardware summary of a started PC Engine CD when the Tennokoe 2 setting is ignored. Room: one line.
+pce-cd-tennokoe-unplugged = The Tennokoe 2 is unplugged: the CD unit uses its port.
+# Context: Short notice after a PC Engine save memory was written to a file.
+pce-save-exported = Save memory exported
+# Context: Short notice after a PC Engine save memory was replaced by a file.
+pce-save-imported = Save memory imported
+# Context: Error when a PC Engine save memory cannot take an imported file. Room: a paragraph.
+pce-save-import-refused = The save memory was not replaced. After a state was loaded, or when another program changed the save file, start the game again first.
+# Context: Error when a save memory import is refused because Hardcore or integrity mode is on.
+pce-save-import-integrity = Save memory cannot be imported in Hardcore mode.
+# Context: Error when a save memory is exported over the file the running game writes.
+pce-save-export-live = That is the file the running game saves to. Choose another name or folder.
+# Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
+pce-save-wrong-size = The file is { $actual } bytes; this save memory is { $expected } bytes.
 jaguar-cd-speed-unqualified = Fixed CD speeds require a qualified Jaguar CD firmware row. Select native CD speed to continue.
 jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar firmware, board and machine options.
 jaguar-claim-cd-speed = Integrity claims require guest-controlled Jaguar CD data speed.

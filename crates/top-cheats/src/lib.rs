@@ -1558,6 +1558,7 @@ pub enum AdmitError {
     NoCodes,
     /// A code did not decode, or lies outside the system's RAM.
     Code(DecodeError),
+    GbaList(gba::ListError),
 }
 
 impl fmt::Display for AdmitError {
@@ -1568,6 +1569,7 @@ impl fmt::Display for AdmitError {
             Self::UnknownKind => f.write_str("Unknown code type."),
             Self::NoCodes => f.write_str("This entry has no codes."),
             Self::Code(error) => error.fmt(f),
+            Self::GbaList(error) => error.fmt(f),
         }
     }
 }
@@ -1584,13 +1586,7 @@ pub fn admit_index_entry(
     rom_sha1: &[u8; 20],
     entry: &IndexEntry<'_>,
 ) -> Result<Vec<Patch>, AdmitError> {
-    if rom_sha1 == &[0u8; 20] || entry.served_for == [0u8; 20] || entry.validated == Some([0u8; 20])
-    {
-        return Err(AdmitError::PlaceholderHash);
-    }
-    if &entry.served_for != rom_sha1 || entry.validated.is_some_and(|hash| &hash != rom_sha1) {
-        return Err(AdmitError::HashMismatch);
-    }
+    check_index_hash(rom_sha1, entry)?;
     let kind = Kind::from_key(entry.kind).ok_or(AdmitError::UnknownKind)?;
     if entry.codes.is_empty() {
         return Err(AdmitError::NoCodes);
@@ -1604,4 +1600,43 @@ pub fn admit_index_entry(
             Ok(patch)
         })
         .collect()
+}
+
+fn check_index_hash(rom_sha1: &[u8; 20], entry: &IndexEntry<'_>) -> Result<(), AdmitError> {
+    if rom_sha1 == &[0u8; 20] || entry.served_for == [0u8; 20] || entry.validated == Some([0u8; 20])
+    {
+        return Err(AdmitError::PlaceholderHash);
+    }
+    if &entry.served_for != rom_sha1 || entry.validated.is_some_and(|hash| &hash != rom_sha1) {
+        return Err(AdmitError::HashMismatch);
+    }
+    Ok(())
+}
+
+/// Admit one complete GBA games-index entry using the shared ROM hash gate.
+/// A generic `par` or `game-shark` label uses safe device-format detection.
+/// Explicit Action Replay format keys can also select unmarked or raw lists.
+///
+/// # Errors
+/// Returns the hash, kind or first source-line error.
+pub fn admit_gba_index_entry(
+    rom_sha1: &[u8; 20],
+    entry: &IndexEntry<'_>,
+) -> Result<gba::Program, AdmitError> {
+    check_index_hash(rom_sha1, entry)?;
+    if entry.codes.is_empty() {
+        return Err(AdmitError::NoCodes);
+    }
+    let text = entry.codes.join("\n");
+    if let Some(kind @ (Kind::Ram | Kind::Rom)) = Kind::from_key(entry.kind) {
+        return gba::decode_raw_list(kind, &text).map_err(AdmitError::GbaList);
+    }
+    let format = match gba::DeviceFormat::from_key(entry.kind) {
+        Some(format) => format,
+        None if matches!(entry.kind, "auto" | "par" | "game-shark") => {
+            gba::detect_device(&text).map_err(AdmitError::GbaList)?
+        }
+        None => return Err(AdmitError::UnknownKind),
+    };
+    gba::decode_device(format, &text).map_err(AdmitError::GbaList)
 }

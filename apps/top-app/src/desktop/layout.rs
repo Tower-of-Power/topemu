@@ -970,6 +970,11 @@ fn status_bar<'a>(
                 )
         });
         model.cd = game.and_then(|g| g.cd.as_ref()).map(|cd| &cd.reading);
+        model.pce_saves = game
+            .and_then(|g| g.pce_saves.as_ref())
+            .map_or([false; 3], |(_, files)| {
+                std::array::from_fn(|i| files[i].is_some())
+            });
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));
@@ -1367,8 +1372,14 @@ fn select_disc_family(
             DiscFamily::Tdo,
             DiscFamily::PcFx,
             DiscFamily::JaguarCd,
+            DiscFamily::PceCd,
         ],
-        _ => vec![DiscFamily::NeoGeoCd, DiscFamily::Sega, DiscFamily::Tdo],
+        _ => vec![
+            DiscFamily::NeoGeoCd,
+            DiscFamily::Sega,
+            DiscFamily::Tdo,
+            DiscFamily::PceCd,
+        ],
     };
     let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
     let body = problem.message();

@@ -17,6 +17,7 @@ mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod gba;
 mod huc6270;
 mod jag_load;
 mod lspc;
@@ -56,6 +57,7 @@ pub use gb_apu::*;
 pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
+pub use gba::*;
 pub use huc6270::*;
 pub use jag_load::*;
 pub use lspc::*;
@@ -140,6 +142,8 @@ pub enum RuleSelector {
         access: AccessFilter,
         options: RuleOptions,
     },
+    /// GBA logical ARM access, with an optional exact transfer width.
+    GbaWatch(GbaWatch),
     Field {
         index: u64,
     },
@@ -1509,6 +1513,40 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    /// Game Boy Advance BIOS logging support and current capture state.
+    fn gba_swi_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// The current session must admit GBA debug observation.
+    fn set_gba_swi_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// The current session must admit GBA debug observation.
+    fn clear_gba_swi_log(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Capture must be enabled in an admitted GBA session.
+    fn gba_swi_log(&self) -> Result<GbaSwiLog, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// GBA stops at IRQ and synchronous exception entry, respectively.
+    fn gba_exception_stops(&self) -> Option<(bool, bool)> {
+        None
+    }
+
+    /// # Errors
+    /// The current session must admit GBA debug observation.
+    fn set_gba_exception_stops(&mut self, _irq: bool, _exception: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether Atari 5200 video observations are enabled, if supported.
     fn a5200_video_tracking(&self) -> Option<bool> {
         None

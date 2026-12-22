@@ -395,11 +395,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let cheat_sha1 = if staged.tdo_titles().is_some() || staged.pcfx().is_some() {
             diagnostic_media.content_sha1()
         } else {
-            rom_sha1
+            staged.pce_disc_sha1().map(String::from).or(rom_sha1)
         };
         if staged.a5200_bios_fallback() {
             self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
         }
+        let pce_saves = staged.pce_saves();
         Running {
             live_m92,
             diagnostic_run,
@@ -444,6 +445,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             slots: std::array::from_fn(|_| None),
             pending_ra_save: HashMap::new(),
             pending: HashMap::new(),
+            pce_saves,
             pause_intent: None,
             stop: None,
             queued_save: None,

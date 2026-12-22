@@ -17,7 +17,7 @@ use top_runtime::{
 use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
-use crate::launch::{a2600, gb, neogeo, ngcd, ngp, pcfx, tdo};
+use crate::launch::{a2600, gb, neogeo, ngcd, ngp, pcecd, pcfx, tdo};
 
 pub(crate) const FOLDER: &str = "folder";
 const OPEN_BOOT: &str = "Built-in open boot ROM";
@@ -242,6 +242,7 @@ enum Picker {
     GameBoy(top_content::firmware::gb::Role),
     Pocket(top_content::firmware::ngp::Role),
     NeoGeo(top_content::firmware::neogeo::Role),
+    PceCard(pcecd::Card),
 }
 
 type Choice = (Picker, io::Result<Option<PathBuf>>);
@@ -353,7 +354,8 @@ impl Settings {
                     .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger))
                     .or_else(|| gb::bios_role(key).map(Picker::GameBoy))
                     .or_else(|| ngp::bios_role(key).map(Picker::Pocket))
-                    .or_else(|| neogeo::bios_role(key).map(Picker::NeoGeo));
+                    .or_else(|| neogeo::bios_role(key).map(Picker::NeoGeo))
+                    .or_else(|| pcecd::Card::from_key(key).map(Picker::PceCard));
             }
             BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
             BiosEdit::UseOpenGb(key) => {
@@ -391,7 +393,8 @@ impl Settings {
             | Picker::Supercharger
             | Picker::GameBoy(_)
             | Picker::Pocket(_)
-            | Picker::NeoGeo(_) => {
+            | Picker::NeoGeo(_)
+            | Picker::PceCard(_) => {
                 choose_firmware(window, finished)?;
             }
         }
@@ -421,6 +424,7 @@ impl Settings {
             Picker::GameBoy(role) => role.id(),
             Picker::Pocket(role) => ngp::bios_key(role),
             Picker::NeoGeo(role) => neogeo::bios_key(role),
+            Picker::PceCard(card) => card.key(),
         };
         let result = match picker {
             Picker::Folder => fs::read_dir(path).map(|_| ()),
@@ -436,6 +440,7 @@ impl Settings {
             Picker::GameBoy(role) => gb::inspect_bios(role, path),
             Picker::Pocket(role) => ngp::inspect_bios(role, path),
             Picker::NeoGeo(role) => neogeo::inspect_bios(role, path),
+            Picker::PceCard(card) => pcecd::inspect_bios(card, path),
         };
         let value = result.and_then(|()| {
             path.to_str()
@@ -470,6 +475,7 @@ impl Settings {
             || gb::bios_role(key).is_some()
             || ngp::bios_role(key).is_some()
             || neogeo::bios_role(key).is_some()
+            || pcecd::Card::from_key(key).is_some()
             || ngcd::Slot::from_key(key).is_some()
             || tdo::Slot::from_key(key).is_some()
             || key == pcfx::BIOS
@@ -658,6 +664,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Atari5200 => key == Slot::A5200Stock.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
+        System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
         System::Snes => {
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
         }
@@ -778,6 +785,7 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page.rows.extend(gb::bios_rows(config, directory));
     page.rows.extend(ngp::bios_rows(config, directory));
     page.rows.extend(neogeo::bios_rows(config, directory));
+    page.rows.extend(pcecd::bios_rows(config, directory));
     page
 }
 
