@@ -381,8 +381,14 @@ pub(crate) enum A7800Problem {
 fn a7800_text(locale: &LocaleSnapshot, problem: A7800Problem) -> String {
     match problem {
         A7800Problem::BiosMissing(slot) => {
-            let slot = slot_name(locale, slot);
-            t!(locale => "error-a7800-bios-missing", slot = slot.as_str())
+            let name = slot_name(locale, slot);
+            // The High Score Cartridge is optional hardware, so it can also
+            // be unplugged.
+            if slot == top_runtime::firmware::Slot::A7800HscRom {
+                t!(locale => "error-a7800-hsc-missing", slot = name.as_str())
+            } else {
+                t!(locale => "error-a7800-bios-missing", slot = name.as_str())
+            }
         }
         A7800Problem::BiosWrong(slot) => {
             let slot = slot_name(locale, slot);

@@ -15,8 +15,8 @@ use top_runtime::{
     config::Config,
     launch::a7800::{
         self as rt, A7800_BOARDS, A7800_FROM_CATALOGUE, A7800_FROM_HEADER, BoardChoice,
-        BoardConfig, Image, LaunchError, Mapper, Pokey, PowerOnError, PreflightError, Region,
-        Resolution, ResolveError, Window,
+        BoardConfig, Expansion, Image, LaunchError, Mapper, Pokey, PowerOnError, PreflightError,
+        Region, Resolution, ResolveError, Window,
     },
 };
 use top_session::AUTO_BOARD;
@@ -47,6 +47,14 @@ pub(crate) struct A7800Start {
 }
 
 impl A7800Start {
+    /// The stores the running console locks: the cartridge battery and the
+    /// High Score Cartridge's scores, which every game shares.
+    pub(super) fn stores(&self) -> impl Iterator<Item = &Path> {
+        [self.prepared.save_path(), self.prepared.hsc_path()]
+            .into_iter()
+            .flatten()
+    }
+
     pub(super) const fn region_label(&self) -> &'static str {
         region_label(self.region)
     }
@@ -63,7 +71,7 @@ impl A7800Start {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
-        if let Some(parent) = self.prepared.save_path().and_then(Path::parent) {
+        for parent in self.stores().filter_map(Path::parent) {
             std::fs::create_dir_all(parent)?;
         }
         self.prepared.clone().spawn(clock, options)
@@ -108,6 +116,27 @@ fn chosen(config: &Config, key: &str, bytes: &[u8]) -> BoardChoice {
     })
 }
 
+/// The High Score Cartridge choice of a game: its own, else the global one.
+fn hsc_choice(config: &Config, key: &str) -> rt::HscChoice {
+    pbc_option(config, key, rt::A7800_HSC_KEY)
+        .and_then(rt::HscChoice::from_key)
+        .unwrap_or(config.a7800_hsc)
+}
+
+/// The game's board as the header, the catalogue and the player's choices
+/// describe it.
+fn resolve<'a>(
+    config: &Config,
+    key: &str,
+    bytes: &'a [u8],
+) -> Result<Resolution<'a>, ResolveError> {
+    rt::resolve_with_expansion(
+        bytes,
+        chosen(config, key, bytes),
+        hsc_choice(config, key).expansion(),
+    )
+}
+
 /// The payload length without the A78 envelope.
 fn payload_len(bytes: &[u8]) -> usize {
     Image::parse(bytes).map_or(bytes.len(), |image| image.payload.len())
@@ -142,14 +171,10 @@ fn resolve_problem(error: ResolveError) -> Problem {
     Problem::a7800(problem, format!("Atari 7800: {error:?}"))
 }
 
-fn slot_of(region: Region) -> Slot {
-    rt::firmware_slot(region)
-}
-
 /// Turn a preparation error into the player's words. The BIOS refusals are
 /// typed inside the I/O error.
 fn prepare_problem(error: &io::Error, region: Region, path: &Path) -> Problem {
-    let slot = slot_of(region);
+    let slot = rt::firmware_slot(region);
     let problem = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<PowerOnError>())
@@ -157,6 +182,9 @@ fn prepare_problem(error: &io::Error, region: Region, path: &Path) -> Problem {
             PowerOnError::BiosMissing(_) => Some(A7800Problem::BiosMissing(slot)),
             PowerOnError::BiosWrong(_) => Some(A7800Problem::BiosWrong(slot)),
             PowerOnError::BiosAmbiguous(_) => Some(A7800Problem::BiosAmbiguous(slot)),
+            PowerOnError::HscRomMissing => Some(A7800Problem::BiosMissing(Slot::A7800HscRom)),
+            PowerOnError::HscRomWrong => Some(A7800Problem::BiosWrong(Slot::A7800HscRom)),
+            PowerOnError::HscRomAmbiguous => Some(A7800Problem::BiosAmbiguous(Slot::A7800HscRom)),
             _ => None,
         });
     match problem {
@@ -165,9 +193,12 @@ fn prepare_problem(error: &io::Error, region: Region, path: &Path) -> Problem {
     }
 }
 
-fn preflight_problem(error: PreflightError, save: &Path, rom: &Path) -> Problem {
+fn preflight_problem(error: PreflightError, save: &Path, scores: &Path, rom: &Path) -> Problem {
     match error {
-        PreflightError::Save(error) => crate::load_error::from_start(&error, save),
+        PreflightError::Save { path, error } => crate::load_error::from_start(&error, &path),
+        PreflightError::Launch(LaunchError::Board(PowerOnError::HscSramSize(actual))) => {
+            crate::load_error::battery_size(scores, actual, 2048)
+        }
         PreflightError::Launch(LaunchError::Board(PowerOnError::BatterySize { .. })) => {
             Problem::typed(
                 ProblemKind::BatterySize {
@@ -223,6 +254,9 @@ fn describe(board: &BoardConfig) -> String {
     if board.ym2151 {
         parts.push("YM2151".into());
     }
+    if board.expansion == Expansion::HighScore {
+        parts.push("High Score Cartridge".into());
+    }
     parts.push(region_label(board.region).into());
     parts.join(" · ")
 }
@@ -274,7 +308,7 @@ pub(super) fn stage(
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let choice = chosen(config, &key, &bytes);
     let picked = saved_board(config, &key).is_some_and(|board| A7800_BOARDS.contains(&board));
-    let (region, board) = match rt::resolve(&bytes, choice) {
+    let (region, board) = match resolve(config, &key, &bytes) {
         Ok(resolved) => (
             resolved.board().region,
             build_board_status(resolution, &resolved, picked),
@@ -299,9 +333,10 @@ pub(super) fn stage(
 
     let bios_dir = folders.path(DataFolder::Bios, config);
     let saves_dir = folders.path(DataFolder::Saves, config);
-    let prepared = rt::Prepared::new(
+    let prepared = rt::Prepared::new_with_hsc(
         bytes.clone(),
         choice,
+        hsc_choice(config, &key),
         |slot| crate::bios::path(config, slot.key()).map(Path::to_path_buf),
         Some(&bios_dir),
         Some(&saves_dir),
@@ -309,10 +344,12 @@ pub(super) fn stage(
     .map_err(|error| refuse(prepare_problem(&error, region, &source.path)))?
     .with_settings(rt::Settings::read(|name| pbc_option(config, &key, name)));
     let save = prepared.save_path().map(Path::to_path_buf);
+    let scores = prepared.hsc_path().map(Path::to_path_buf);
     prepared.preflight().map_err(|error| {
         refuse(preflight_problem(
             error,
             save.as_deref().unwrap_or(&source.path),
+            scores.as_deref().unwrap_or(&source.path),
             &source.path,
         ))
     })?;
@@ -344,7 +381,7 @@ pub(super) fn stage(
 /// The board in words, for the library's details; `None` when the image does
 /// not resolve.
 pub(crate) fn describe_board_short(config: &Config, key: &str, bytes: &[u8]) -> Option<String> {
-    let resolved = rt::resolve(bytes, chosen(config, key, bytes)).ok()?;
+    let resolved = resolve(config, key, bytes).ok()?;
     Some(describe(resolved.board()))
 }
 
@@ -384,7 +421,7 @@ pub(crate) fn cartridge_page(page: &mut CartridgePage, config: &Config, key: &st
         rt::sound_option(),
         pbc_option(config, key, rt::A7800_SOUND_KEY).map(str::to_owned),
     ));
-    match rt::resolve(bytes, chosen(config, key, bytes)) {
+    match resolve(config, key, bytes) {
         Ok(resolved) => {
             page.in_use = describe(resolved.board());
             page.problem = false;

@@ -399,7 +399,17 @@ fn conflict(game: &Running, staged: &launch::Staged) -> Option<String> {
     if staged.live_m92() || staged.pcb_path().is_some() {
         return Some("Screen 2 cannot use a cartridge in a physical slot.".into());
     }
+    if shares_a7800_store(game, staged) {
+        return Some("Screen 2 cannot share an Atari 7800's saved scores.".into());
+    }
     shares_files(game, staged)
+}
+
+fn shares_a7800_store(game: &Running, staged: &launch::Staged) -> bool {
+    staged
+        .a7800_stores()
+        .iter()
+        .any(|store| game.a7800_stores.contains(store))
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
@@ -573,6 +583,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let compare = self.compare.as_ref()?;
         if staged.xband().is_some() || staged.is_xband() || staged.is_linked() {
             return Some("Compare cannot run beside an XBAND modem or linked Game Gears.".into());
+        }
+        if shares_a7800_store(&compare.running, staged) {
+            return Some("Screen 2 holds the saved scores this game needs.".into());
         }
         shares_files(&compare.running, staged)
     }

@@ -659,6 +659,8 @@ struct Running {
     title: String,
     files: crate::folders::GameFiles,
     pcb_path: Option<PathBuf>,
+    /// An Atari 7800's locked stores, released before another game takes them.
+    a7800_stores: Vec<PathBuf>,
     core: crate::GameRuntime,
     audio_owner: Option<SdlAudio>,
     /// Open while this session takes the controllers (`compare`).

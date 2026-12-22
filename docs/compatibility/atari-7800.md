@@ -22,6 +22,9 @@ compatibility sweep has been run.
   file's header, or the cartridge database. When nothing names it, or the header and the
   database disagree, a dialog asks and the choice is kept for the game. The sound chip
   (POKEY) can be chosen in the same section.
+- **High Score Cartridge.** It sits under the game when the file or the cartridge
+  database says so, or when the settings turn it on. It needs its own ROM on the BIOS
+  page. Every game shares one score store per TV standard.
 - **Console switches.** Power, Reset, Select, Pause and the two difficulty switches are
   on a bar under the picture, in a Console menu and on hotkeys. The 7800 has no soft
   reset: Power turns the console off and on.
@@ -34,7 +37,6 @@ compatibility sweep has been run.
 ## Not yet covered
 
 - A palette choice and the composite artifact filter.
-- The High Score Cartridge (issue #704).
 - The other controllers (issue #725).
 - Cheats and achievements.
 

@@ -641,7 +641,9 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Tdo => tdo::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
-        System::Atari7800 => key == Slot::A7800NtscBios.key() || key == Slot::A7800PalBios.key(),
+        System::Atari7800 => [Slot::A7800NtscBios, Slot::A7800PalBios, Slot::A7800HscRom]
+            .into_iter()
+            .any(|slot| key == slot.key()),
         System::Lynx => key == Slot::LynxBoot.key(),
         // HuCards need no firmware.
         System::PcEngine | System::SuperGrafx => false,

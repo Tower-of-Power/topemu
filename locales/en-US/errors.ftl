@@ -228,10 +228,12 @@ jaguar-claim-unqualified = This Jaguar firmware and media combination is still a
 
 # Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
 error-a7800-bios-missing = { $slot } was not found. Choose it in Settings → BIOS.
-# Context: Launch-failure reason: the file chosen for an Atari 7800 BIOS slot is not that BIOS; $slot names it. Room: a paragraph.
-error-a7800-bios-wrong = The file selected for { $slot } is not that BIOS. Choose a verified image in Settings → BIOS.
+# Context: Launch-failure reason: the file chosen for an Atari 7800 firmware slot is not that image; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = The file selected for { $slot } is not the expected image. Choose a verified one in Settings → BIOS.
 # Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
 error-a7800-bios-ambiguous = More than one file in the BIOS folder could be { $slot }. Choose one in Settings → BIOS.
+# Context: Launch-failure reason: the High Score Cartridge is plugged in and its ROM is missing; $slot names the ROM. Room: a paragraph.
+error-a7800-hsc-missing = { $slot } was not found. Choose it in Settings → BIOS, or set High Score Cartridge to Off in the settings.
 # Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
 error-a7800-firmware-image = This file is a console BIOS or the High Score Cartridge ROM, not a game.
 # Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.

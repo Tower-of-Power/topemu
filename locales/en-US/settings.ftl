@@ -743,6 +743,8 @@ settings-bios-slot-lynx-boot = Atari Lynx boot ROM
 settings-bios-slot-a7800-ntsc-bios = Atari 7800 NTSC BIOS
 # Context: BIOS page: name of the Atari 7800 PAL BIOS slot. Room: ~40 characters.
 settings-bios-slot-a7800-pal-bios = Atari 7800 PAL BIOS
+# Context: BIOS page: name of the ROM slot of the Atari 7800 High Score Cartridge, a product name. Room: ~40 characters.
+settings-bios-slot-a7800-hsc-rom = Atari 7800 High Score Cartridge ROM
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 

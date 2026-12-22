@@ -211,10 +211,12 @@ error-libretro-core-incompatible = Este núcleo libretro não é compatível com
 
 # Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
 error-a7800-bios-missing = { $slot } não foi encontrada. Escolha o arquivo em Configurações → BIOS.
-# Context: Launch-failure reason: the file chosen for an Atari 7800 BIOS slot is not that BIOS; $slot names it. Room: a paragraph.
-error-a7800-bios-wrong = O arquivo escolhido para { $slot } não é essa BIOS. Escolha uma imagem verificada em Configurações → BIOS.
+# Context: Launch-failure reason: the file chosen for an Atari 7800 firmware slot is not that image; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = O arquivo escolhido para { $slot } não é a imagem esperada. Escolha uma verificada em Configurações → BIOS.
 # Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
 error-a7800-bios-ambiguous = Mais de um arquivo na pasta de BIOS pode ser { $slot }. Escolha um em Configurações → BIOS.
+# Context: Launch-failure reason: the High Score Cartridge is plugged in and its ROM is missing; $slot names the ROM. Room: a paragraph.
+error-a7800-hsc-missing = { $slot } não foi encontrada. Escolha o arquivo em Configurações → BIOS, ou desligue o cartucho High Score nas configurações.
 # Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
 error-a7800-firmware-image = Este arquivo é uma BIOS de console ou a ROM do cartucho High Score, não um jogo.
 # Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.

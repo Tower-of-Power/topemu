@@ -546,6 +546,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             } else {
                 std::borrow::Cow::Borrowed(&config.options)
             };
+            // The High Score Cartridge's global choice has its own setting.
+            let mut global = global;
+            if !config.a7800_hsc.is_default() {
+                global.to_mut().insert(
+                    top_runtime::launch::a7800::A7800_HSC_KEY.into(),
+                    config.a7800_hsc.key().into(),
+                );
+            }
             let running_options: Option<&dyn top_host_api::OptionSet> =
                 self.game.as_ref().map(|game| {
                     game.hosted.as_ref().map_or_else(

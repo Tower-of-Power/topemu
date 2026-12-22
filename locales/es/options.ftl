@@ -744,3 +744,13 @@ option-a7800-sound-pokey-dual = Dos POKEY
 option-a7800-sound-pokey-0800 = POKEY en $0800
 # Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
 option-a7800-sound-pokey-4000 = POKEY en $4000
+
+# Context: Atari 7800 General tab, the High Score Cartridge, a product name: an add-on that keeps games' scores. Room: ~24 characters.
+option-a7800-hsc = High Score Cartridge
+    .help = Conecta el High Score Cartridge bajo el juego para que los juegos compatibles guarden sus puntuaciones. Según el juego sigue su cabecera o la base de datos de cartuchos. Necesita la ROM del cartucho.
+# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+option-a7800-hsc-auto = Según el juego
+# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+option-a7800-hsc-on = Sí
+# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+option-a7800-hsc-off = No

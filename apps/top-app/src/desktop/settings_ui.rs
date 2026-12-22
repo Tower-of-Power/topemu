@@ -809,6 +809,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             change.value,
             change.apply,
         ));
+        // The global High Score Cartridge choice is a typed setting, which the
+        // command-line hosts read too. A game's own choice is an option.
+        if change.game.is_none() && change.key == top_runtime::launch::a7800::A7800_HSC_KEY {
+            self.config.settings.a7800_hsc = change
+                .value
+                .as_deref()
+                .and_then(top_runtime::launch::a7800::HscChoice::from_key)
+                .unwrap_or_default();
+            self.config.settings.options.remove(&change.key);
+            return Ok(());
+        }
         let cd_region_changed =
             change.game.is_none() && matches!(change.key.as_str(), "md_region" | "md_board");
         if let Some(game) = &mut self.game
@@ -1107,11 +1118,14 @@ fn cartridge_revision(
             launch::pbc_option(config, key, &option.key)
         );
     }
-    // The 7800 page adds its sound chip row after the image resolves.
+    // The 7800 page adds its sound chip row after the image resolves, and
+    // names the High Score Cartridge when it is plugged in.
     let _ = write!(
         revision,
-        ":{:?}",
-        launch::pbc_option(config, key, top_runtime::launch::a7800::A7800_SOUND_KEY)
+        ":{:?}:{:?}:{:?}",
+        launch::pbc_option(config, key, top_runtime::launch::a7800::A7800_SOUND_KEY),
+        launch::pbc_option(config, key, top_runtime::launch::a7800::A7800_HSC_KEY),
+        config.a7800_hsc
     );
     revision
 }

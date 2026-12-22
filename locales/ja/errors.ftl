@@ -211,10 +211,12 @@ error-libretro-core-incompatible = この libretro コアは { -product-name } �
 
 # Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
 error-a7800-bios-missing = { $slot } が見つかりません。設定 → BIOS で選んでください。
-# Context: Launch-failure reason: the file chosen for an Atari 7800 BIOS slot is not that BIOS; $slot names it. Room: a paragraph.
-error-a7800-bios-wrong = { $slot } に選んだファイルはその BIOS ではありません。設定 → BIOS で確認済みのイメージを選んでください。
+# Context: Launch-failure reason: the file chosen for an Atari 7800 firmware slot is not that image; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = { $slot } に選んだファイルは必要なイメージではありません。設定 → BIOS で確認済みのものを選んでください。
 # Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
 error-a7800-bios-ambiguous = BIOS フォルダーに { $slot } の候補が複数あります。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the High Score Cartridge is plugged in and its ROM is missing; $slot names the ROM. Room: a paragraph.
+error-a7800-hsc-missing = { $slot } が見つかりません。設定 → BIOS で選ぶか、設定で High Score Cartridge をオフにしてください。
 # Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
 error-a7800-firmware-image = このファイルは本体の BIOS か High Score Cartridge の ROM で、ゲームではありません。
 # Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.
