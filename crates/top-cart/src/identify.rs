@@ -3,7 +3,7 @@
 
 use sha1::{Digest, Sha1};
 
-use crate::{Image, ImageError, a2600, a7800, lynx, ngp, sms};
+use crate::{Image, ImageError, a2600, a7800, cart_envelope, lynx, ngp, sms};
 
 /// A file this build recognises and does not run, named by its contents
 /// (or, for a disc's text files, its extension).
@@ -1606,17 +1606,20 @@ fn a8_raw_name(name: FileName<'_>) -> bool {
 }
 
 fn cart_family(head: &[u8], len: u64) -> Option<Family> {
-    if len <= 16 || !head.starts_with(b"CART") || head.get(12..16) != Some(&[0; 4]) {
+    let (_, header) = cart_envelope::split(head).ok()?;
+    let header = header?;
+    if len <= cart_envelope::HEADER_LEN as u64 || header.reserved != 0 {
         return None;
     }
     // A type ID routes the envelope to its family. The owning resolver
     // verifies checksum, payload geometry and mapper support.
-    let type_id = u32::from_be_bytes(*head.get(4..)?.first_chunk()?);
-    Some(if crate::a5200::Scheme::from_cart_type(type_id).is_some() {
-        Family::Atari5200
-    } else {
-        Family::Atari8Bit
-    })
+    Some(
+        if crate::a5200::Scheme::from_cart_type(header.type_id).is_some() {
+            Family::Atari5200
+        } else {
+            Family::Atari8Bit
+        },
+    )
 }
 
 fn a8_family_header(name: FileName<'_>, head: &[u8], len: u64) -> Option<Family> {
