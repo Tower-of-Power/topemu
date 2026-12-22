@@ -418,7 +418,7 @@ fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Gro
         let label = ui.label("Space");
         let name = space_name(view, *space).unwrap_or("Unavailable");
         egui::ComboBox::from_id_salt("space")
-            .selected_text(name)
+            .selected_text(memory_label(name))
             .show_ui(ui, |ui| {
                 for cpu in view.cpus() {
                     if ui.selectable_value(space, cpu.space, cpu.name).clicked() {
@@ -428,7 +428,7 @@ fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Gro
                 for &(id, name) in view.address_spaces() {
                     if !view.cpus().iter().any(|cpu| cpu.space == id)
                         && view.memory_len(id).is_some_and(|length| length != 0)
-                        && ui.selectable_value(space, id, name).clicked()
+                        && ui.selectable_value(space, id, memory_label(name)).clicked()
                     {
                         ui.close();
                     }
@@ -450,6 +450,15 @@ fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Gro
             .labelled_by(label.id)
             .on_hover_text("Big-endian byte order");
     });
+}
+
+fn memory_label(name: &'static str) -> egui::WidgetText {
+    use top_probe::symbols::pce::{ARCADE_PORTS, ARCADE_RAM};
+    match name {
+        ARCADE_RAM => top_i18n::t!("shell-pce-arcade-ram").into(),
+        ARCADE_PORTS => top_i18n::t!("shell-pce-arcade-ports").into(),
+        _ => name.into(),
+    }
 }
 
 fn space_name(view: &View, space: AddressSpace) -> Option<&'static str> {

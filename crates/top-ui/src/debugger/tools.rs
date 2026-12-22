@@ -16,6 +16,7 @@ mod neo_bus;
 mod neo_events;
 pub(super) mod neo_system;
 mod ngp;
+mod pce_audio_cd;
 mod profile;
 mod render;
 mod search;
@@ -75,6 +76,8 @@ pub(super) enum Panel {
     Ym2610,
     GbApu,
     LynxAudio,
+    PceAudio,
+    PceCd,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
     /// Guest-fault detectors for Atari 2600 and Game Boy.
@@ -170,6 +173,8 @@ pub(super) enum Data {
     },
     GbApu(Option<Box<GbApuView>>),
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
+    PceAudio(Box<top_host_api::PceAudioView>),
+    PceCd(Box<top_host_api::PceCdView>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,
@@ -284,6 +289,12 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.lspc_supported() {
         panels.push(Panel::Lspc);
+    }
+    if probe.pce_audio_supported() {
+        panels.push(Panel::PceAudio);
+    }
+    if probe.pce_cd_supported() {
+        panels.push(Panel::PceCd);
     }
     if probe.lynx_audio_supported() {
         panels.push(Panel::LynxAudio);
@@ -480,6 +491,8 @@ impl Request {
                     fix,
                 }
             }
+            Panel::PceAudio => Data::PceAudio(Box::new(probe.pce_audio_view().ok()?)),
+            Panel::PceCd => Data::PceCd(Box::new(probe.pce_cd_debug().ok()?)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Ym2610 => {
@@ -752,6 +765,16 @@ impl Tools {
                     ui.selectable_value(&mut self.panel, panel, name);
                 }
             }
+            if self.panels.contains(&Panel::PceAudio) {
+                ui.selectable_value(
+                    &mut self.panel,
+                    Panel::PceAudio,
+                    top_i18n::t!("shell-pce-audio"),
+                );
+            }
+            if self.panels.contains(&Panel::PceCd) {
+                ui.selectable_value(&mut self.panel, Panel::PceCd, top_i18n::t!("shell-pce-cd"));
+            }
         });
         if self.panel != before {
             // A panel chosen by hand leaves the preset (UX-A6).
@@ -964,6 +987,8 @@ impl Tools {
                     fix.as_deref(),
                 );
             }
+            (Panel::PceAudio, Data::PceAudio(view)) => pce_audio_cd::audio(ui, view),
+            (Panel::PceCd, Data::PceCd(view)) => pce_audio_cd::cd(ui, view),
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
