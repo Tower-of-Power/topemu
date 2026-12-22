@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Direct Jaguar launch and generation-checked durable stores.
 
-use std::{io, num::NonZeroU64, path::PathBuf};
+use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
     Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Expansion,
@@ -39,7 +39,7 @@ impl JagLaunch {
             let mut session = JagSession::boot_with_options(
                 self.firmware,
                 self.cartridge,
-                Default::default(),
+                Arc::from([]),
                 0,
                 NonZeroU64::MIN,
                 (&self.label, &self.pad_label),
