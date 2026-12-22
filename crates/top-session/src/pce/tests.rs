@@ -305,3 +305,21 @@ fn master_clock_raster_preserves_mixed_dots_and_both_heights() {
         assert_eq!(field.spans[0].start, 120 * Grid::MASTER);
     }
 }
+
+#[test]
+fn supergrafx_session_exposes_both_vdcs_after_a_frame() {
+    let mut rom = vec![0; 8192];
+    rom[..2].copy_from_slice(&[0x80, 0xfe]);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let profile = PceProfile::supergrafx();
+    let mut session = PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap();
+    let info = frame(&mut session, &mut Audio::default());
+    assert!(info.complete);
+    assert_eq!(session.profile(), profile);
+    let core = session.machine();
+    assert_eq!(
+        core.pce_vdc(0).unwrap().raster.beam,
+        core.pce_vdc(1).unwrap().raster.beam
+    );
+    assert_eq!(core.pce_vpc().unwrap().widths, [0; 2]);
+}

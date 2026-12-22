@@ -558,7 +558,7 @@ impl Devices {
 
     pub fn reset(&mut self, at: u64) -> Option<u8> {
         assert!(
-            self.wram.fill(0, mapper::PAGE, 0),
+            self.wram.fill(0, self.wram.bytes().len(), 0),
             "reset covers the fixed WRAM block"
         );
         self.card.reset();
@@ -569,7 +569,7 @@ impl Devices {
 }
 
 impl System<Pce> {
-    /// Build a single-VDC PC Engine from a normalized HuCard image using the selected mapper.
+    /// Build a PC Engine family board from a normalized HuCard image using the selected mapper.
     /// CPU bootstrap and vector observations are due at the initial cut.
     ///
     /// # Errors
@@ -627,6 +627,10 @@ impl System<Pce> {
         boot: Option<CdBoot<'_>>,
         single_video: bool,
     ) -> Result<Self, PceError> {
+        let dual_video = profile.dual_video();
+        if dual_video && !single_video {
+            return Err(PceError::State(top_state::StateError::InvalidScalar));
+        }
         let card = SlotCard::new(rom, profile.mapper)?;
         let mut params = Parameters::new(profile, card.bytes(), single_video);
         let expansion = if let Some(boot) = boot {
@@ -646,12 +650,16 @@ impl System<Pce> {
             board: BoardState::default(),
             devices: Devices {
                 japanese: profile.japanese(),
-                wram: MemBlock::new(WRAM, MemClass::Volatile, mapper::PAGE),
+                wram: MemBlock::new(
+                    WRAM,
+                    MemClass::Volatile,
+                    mapper::PAGE * if dual_video { 4 } else { 1 },
+                ),
                 card,
                 input: Input::Pad(PadState::default()),
                 expansion,
                 video: if single_video {
-                    Video::single()
+                    Video::fitted(dual_video)
                 } else {
                     Video::Blank(Raster::default())
                 },
