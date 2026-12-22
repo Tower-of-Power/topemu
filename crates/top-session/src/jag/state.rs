@@ -21,7 +21,7 @@ const KEYPAD_PORT: u8 = 5;
 
 fn file(context: StateContext) -> Result<bool, StateError> {
     match context {
-        StateContext::File => Ok(true),
+        StateContext::File | StateContext::Netplay => Ok(true),
         StateContext::SameInstance | StateContext::SameBinary => Ok(false),
         _ => Err(StateError::Unsupported),
     }
@@ -140,12 +140,22 @@ impl JagSession {
             let mut tools = self.system.jag_file_tools().map_err(file_error)?;
             self.system
                 .jag_load_file(core, &mut tools)
-                .map_err(file_error)?;
+                .map_err(|error| match error {
+                    file::Error::Identity(super::STATE_SETTINGS) => {
+                        StateError::IncompatibleOption(super::STATE_SETTINGS)
+                    }
+                    _ => file_error(error),
+                })?;
         } else {
             let mut scratch = self.system.state_scratch();
             self.system
                 .jag_decode(core, &mut scratch)
-                .map_err(positional_error)?;
+                .map_err(|error| match error {
+                    top_state::StateError::Identity => {
+                        StateError::IncompatibleOption(super::STATE_SETTINGS)
+                    }
+                    _ => positional_error(error),
+                })?;
         }
         if pending
             .front()
@@ -157,6 +167,8 @@ impl JagSession {
             return Err(StateError::Invalid);
         }
 
+        self.recording = None;
+        self.playback = None;
         self.events = pending;
         self.field = None;
         self.video.invalidate_prefix();
@@ -169,7 +181,7 @@ impl JagSession {
                 journal.restored(image);
             }
         }
-        self.private = false;
+        self.private = context == StateContext::Netplay;
         Ok(())
     }
 

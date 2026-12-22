@@ -563,6 +563,43 @@ impl M68000 {
         }
     }
 
+    /// Advance one CPU clock at a quiescent BRA.S -2 boundary for an
+    /// opt-in board shortcut. The caller must attest that the program
+    /// window is immutable and wake the CPU before any external change
+    /// can go unobserved. Skipping branch bus cycles changes contention.
+    pub fn skip_idle_branch_clock(
+        &mut self,
+        at: u64,
+        inputs: &Inputs,
+        immutable_branch: impl FnOnce(u32) -> bool,
+    ) -> bool {
+        let s = &mut self.st;
+        if s.now != at
+            || s.pos != Position::Boundary
+            || s.run_state != RunState::Running
+            || s.stop_pending
+            || s.retiring
+            || s.trace
+            || s.sr & TRACE != 0
+            || s.pending != 0
+            || s.reset_seen != inputs.reset.edge_id
+            || inputs.reset.level != 0
+            || inputs.ipl.level != 0
+            || s.ir != 0x60fe
+        {
+            return false;
+        }
+        let Some(next) = at.checked_add(self.cfg.clock.period.get()) else {
+            return false;
+        };
+        let pc = s.au.wrapping_sub(4) & 0x00ff_ffff;
+        if next == u64::MAX || pc & 1 != 0 || !immutable_branch(pc) {
+            return false;
+        }
+        s.now = next;
+        true
+    }
+
     /// Refill the prefetch triple from already-validated words. `au`,
     /// `instr_pc` and every other scalar stay untouched. Debug-only;
     /// never called during Play.

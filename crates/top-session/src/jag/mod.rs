@@ -7,25 +7,36 @@ use core::num::NonZeroU64;
 use top_core::{
     CdMedia, Play, Slot, System,
     jag::{
-        Board, Cartridge, CartridgeFormat, Firmware, Jag, JagBootError, JagMachine, JagStandard,
-        SaveImage, SaveKind,
+        Board, Cartridge, CartridgeFormat, ClockScale, Firmware, Jag, JagBootError, JagMachine,
+        JagOptions, JagStandard, SaveImage, SaveKind,
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
-    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PortDevice, PortSet, Probe, ResetKind, RunControl,
-    RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
-    StopReason, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase,
+    FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryMap, OptionCategory, OptionDef, OptionSet, PortDevice, PortSet, Probe, ResetKind,
+    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
+    StateToken, StopReason, Time, VideoOut,
 };
 
 use crate::{PauseHandle, WriteAck, md::NoMemory};
 
 mod debug;
 mod input;
+mod movie;
+mod options;
 mod presentation;
 mod saves;
 mod state;
+
+pub use movie::JagMovie;
+pub use options::{
+    CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
+    IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity, UNQUALIFIED_CLAIM_REFUSAL,
+};
+
+/// Stable identifier for host diagnostics on identity mismatch.
+pub const STATE_SETTINGS: &str = top_core::jag::STATE_SETTINGS;
 
 const INPUT_LIMIT: usize = 1024;
 type InputQueue = VecDeque<(Time, Input)>;
@@ -74,6 +85,10 @@ pub struct JagSession {
     disc_count: u32,
     info: CoreInfo,
     pad: PortDevice,
+    categories: Vec<OptionCategory>,
+    options: Vec<OptionDef>,
+    recording: Option<JagMovie>,
+    playback: Option<movie::Playback>,
 }
 
 impl JagSession {
@@ -131,12 +146,44 @@ impl JagSession {
         label: &str,
         pad_label: &str,
     ) -> Result<Self, JagBootError> {
+        Self::boot_with_options(
+            firmware,
+            cartridge,
+            discs,
+            seed,
+            instance,
+            (label, pad_label),
+            JagOptions::default(),
+        )
+    }
+
+    /// Start a session with immutable options resolved for this launch.
+    ///
+    /// # Errors
+    /// The core refused the firmware, media set, or a requested option.
+    pub fn boot_with_options(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        discs: Arc<[CdMedia]>,
+        seed: u64,
+        instance: NonZeroU64,
+        (label, pad_label): (&str, &str),
+        options: JagOptions,
+    ) -> Result<Self, JagBootError> {
         let disc_count = u32::try_from(discs.len()).map_err(|_| JagBootError::CdMedia)?;
-        let system = System::jag_power_on_with_discs(firmware, cartridge, discs, seed, instance)?;
+        let cd_override_available = JagOptions::cd_override_available(&firmware);
+        let system =
+            System::jag_power_on_with_options(firmware, cartridge, discs, seed, instance, options)?;
         let saves = SaveKind::ALL.map(|kind| system.jag_save_image(kind).map(saves::Journal::new));
         let board = system.jag_profile().board;
+        let (categories, options) =
+            options::schema(options, board == Board::Cd, cd_override_available);
         Ok(Self {
             recovery: system.slot(),
+            categories,
+            options,
+            recording: None,
+            playback: None,
             system,
             events: VecDeque::new(),
             field: None,
@@ -239,13 +286,26 @@ impl JagSession {
         }
     }
 
+    fn next_input(&self) -> Option<(Time, Input)> {
+        self.playback
+            .as_ref()
+            .map_or_else(|| self.events.front().copied(), movie::Playback::next)
+    }
+
     fn apply_inputs(&mut self) {
         let cut = self.cut();
-        while let Some((at, input)) = self.events.front().copied() {
+        while let Some((at, input)) = self.next_input() {
             if at != cut {
                 break;
             }
-            self.events.pop_front();
+            if let Some(playback) = &mut self.playback {
+                playback.cursor += 1;
+            } else {
+                self.events.pop_front();
+                if let Some(movie) = &mut self.recording {
+                    movie.events.push((at, input));
+                }
+            }
             match input {
                 Input::Pad { port, buttons } => {
                     let pad = input::with_buttons(self.system.jag_pad(port), buttons);
@@ -309,11 +369,16 @@ impl JagSession {
 
     fn advance(&mut self, ctl: RunControl, audio: &mut dyn top_host_api::AudioSink) -> RunOutcome {
         let start = self.cut();
+        let movie_end = self.playback.as_ref().map(|playback| playback.movie.end());
+        if movie_end == Some(start) {
+            return self.stopped(start);
+        }
         let initial_count = self.system.jag_fields_completed();
         let cap = start
             .edge
             .saturating_add(2 * self.system.jag_nominal_field_ticks())
             .min(u64::MAX - 1);
+        let cap = movie_end.map_or(cap, |end| cap.min(end.edge));
         let field = *self.field.get_or_insert(FieldRun {
             start,
             count: initial_count,
@@ -334,7 +399,7 @@ impl JagSession {
             // Debugger pausing occurs at deterministic exclusive subcuts.
             let quantum = self.system.jag_nominal_field_ticks() / 64;
             let mut end = target.edge.min(from.edge.saturating_add(quantum));
-            if let Some((next, _)) = self.events.front() {
+            if let Some((next, _)) = self.next_input() {
                 end = end.min(next.edge);
             }
             let end = Time::jag(end);
@@ -373,6 +438,13 @@ impl CoreSession for JagSession {
 
     fn av_info(&self) -> AvInfo {
         let pal = self.system.jag_profile().region == JagStandard::Pal;
+        let fps = if pal { 50 } else { 60 };
+        let fps = match self.system.jag_options().clock_scale {
+            ClockScale::Stock => presentation::ratio(fps, NonZeroU64::MIN),
+            ClockScale::FiveFour => {
+                presentation::ratio(fps * 5, NonZeroU64::new(4).unwrap_or(NonZeroU64::MIN))
+            }
+        };
         let (width, height) = self
             .video
             .size()
@@ -383,7 +455,7 @@ impl CoreSession for JagSession {
             max_width: presentation::MAX,
             max_height: presentation::MAX,
             aspect: presentation::ASPECT,
-            fps: presentation::ratio(if pal { 50 } else { 60 }, NonZeroU64::MIN),
+            fps,
             sample_rate: presentation::PCM_RATE,
         }
     }
@@ -405,6 +477,9 @@ impl CoreSession for JagSession {
     }
 
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        if self.playback.is_some() {
+            return Err(EventError::Refused);
+        }
         let at = event.at.unwrap_or(self.cut());
         if !self.system.jag_timebase().is_live(at) {
             return Err(EventError::Unsupported);
@@ -487,7 +562,24 @@ impl CoreSession for JagSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport::default()
+        let options = self.system.jag_options();
+        let mut report = IntegrityReport {
+            options: options::values(options)
+                .into_iter()
+                .filter(|&(key, _)| {
+                    key != CD_SPEED_KEY || self.system.jag_profile().board == Board::Cd
+                })
+                .map(|(key, value)| (key.into(), value.into()))
+                .collect(),
+            ..IntegrityReport::default()
+        };
+        if options.idle_loop_skip {
+            report.hacks.push("HACK-0030".into());
+        }
+        if options::option_claim_refusal(options).is_some() {
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        report
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
         Some(self)
@@ -524,13 +616,19 @@ impl MediaControl for JagSession {
 
 impl OptionSet for JagSession {
     fn categories(&self) -> &[OptionCategory] {
-        &[]
+        &self.categories
     }
     fn schema(&self) -> &[OptionDef] {
-        &[]
+        &self.options
     }
-    fn value(&self, _: &str) -> Option<&str> {
-        None
+    fn value(&self, key: &str) -> Option<&str> {
+        self.options
+            .iter()
+            .any(|entry| entry.key == key)
+            .then_some(())?;
+        options::values(self.system.jag_options())
+            .into_iter()
+            .find_map(|(name, value)| (key == name).then_some(value))
     }
 }
 
@@ -555,3 +653,6 @@ impl PortSet for JagSession {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
