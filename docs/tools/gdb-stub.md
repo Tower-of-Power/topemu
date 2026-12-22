@@ -1,8 +1,8 @@
 # GDB stub (`top-run --gdb` and `topemu --gdb`)
 
 TopEmu exposes a single-client GDB Remote Serial Protocol (RSP) stub
-over a loopback TCP listener for the Mega Drive 68000 and the Neo Geo
-family 68000, standalone (`top-run --gdb`, Mega Drive) and attached to a
+over a loopback TCP listener for the Mega Drive 68000, the Neo Geo
+family 68000 and the [PC-FX V810](#pc-fx-v810), standalone (`top-run --gdb`, Mega Drive) and attached to a
 live desktop session (`topemu --gdb`, Mega Drive and Neo Geo CD).
 It supports register and memory inspection, instruction breakpoints,
 data watchpoints, and admitted register/memory writes (subject to the
@@ -69,8 +69,9 @@ once a Mega Drive session is running (defaulting to `127.0.0.1:2345`
 when `ADDR` is omitted). Passing `0` as the port lets the OS choose a
 free loopback port and prints `gdb: listening on <bound_addr>`. Pass
 `--gdb-read-only` to enforce read-only mode (`E30` on mutating packets).
-Non-loopback addresses, sessions that are neither Mega Drive nor Neo Geo CD
-(Power Base Converter included), and `--headless*` modes are refused.
+Non-loopback addresses, sessions with no GDB target (Power Base Converter
+included), and `--headless*` modes are refused. PC-FX attaches through this
+path too.
 
 - **Attach:** connecting a GDB client pauses a running desktop session
   at the current canonical cut so `?`, `g`, `m`, `Z`, `M`, `P`, `G`,
@@ -205,7 +206,83 @@ instead of reaching it, and entering a claim drops the GDB-owned rules.
   `top-run --gdb` still loads a Mega Drive cartridge only; the Neo Geo CD
   attaches through the desktop (`topemu --gdb` with a disc).
 
+## PC-FX V810
+
+`System<Pcfx>` attaches through `topemu --gdb`. It uses the shared packet
+handler with the V810 descriptor in `crates/top-runtime/src/gdb/v810.rs`.
+`top-run --gdb` does not load PC-FX media.
+
+### Client qualification
+
+No build or run of any client was done for this record; every claim below
+comes from reading sources. Pinned versions:
+
+- **L**: SupernaviX `v810-llvm` (an LLVM fork with a V810 LLDB),
+  commit `3e96e97e6bdb2dedbfcd0f212cf44d4310c6bd60`, release
+  `llvm-v810-2026-11-30`:
+  `lldb/source/Plugins/ABI/V810/ABIV810.cpp`,
+  `lldb/source/Plugins/Process/gdb-remote/ProcessGDBRemote.cpp`,
+  `lldb/source/Target/Platform.cpp`, `lldb/source/Utility/ArchSpec.cpp`.
+- **G**: GNU GDB 16.3, `gdb/v850-tdep.c` and `bfd/cpu-v850.c`.
+- **T**: `jbrandwood/v810-gcc`, commit
+  `7d37f0ed46d862c81e309136b441994f18a0af25` (binutils and GCC patches;
+  no GDB patch).
+
+| Claim | Source | Confidence |
+|-------|--------|------------|
+| LLDB knows the `v810` architecture: little-endian, 4-byte addresses, 2-byte minimum instruction | L `ArchSpec.cpp` | high (source) |
+| Register order: `r0`..`r31`, `eipc`, `eipsw`, `fepc`, `fepsw`, `ecr`, `psw`, `pir`, `tkcw`, `chcw`, `adtre`, `sr29`, `sr30`, `sr31`, `pc` (numbers 0..45) | L `ABIV810.cpp` | high (source) |
+| Every register is 4 bytes; `r2` is the frame pointer, `r3` the stack pointer, `r31` the link register | L `ABIV810.cpp` | high (source) |
+| `g`/`G`/`p`/`P` values are little-endian, the target byte order | L `ArchSpec.cpp`, RSP rule | high |
+| LLDB reads `target.xml` and takes the register list from it | L `ProcessGDBRemote.cpp` | medium (needs XML support in the build) |
+| LLDB has no V810 trap opcode, so `Z0` carries kind `0` | L `Platform.cpp` | medium (inferred, not observed) |
+| Public GDB has no V810 target; its v850 targets use 66 registers with `pc` at 64 and `sr6`..`sr31` after `psw` | G, T | high for G, medium for "no other patched GDB" |
+
+A stock v850 GDB is **not** supported: only its first 38 registers
+(`r0`..`r31`, `eipc`..`psw`) line up, so it would misread `pc`
+(`U-1723`).
+
+### Behaviour
+
+- **Registers.** `PC`, `PSW`, `EIPC`, `EIPSW`, `FEPC`, `FEPSW`, the GPRs,
+  `ADTRE` and `CHCW` (only its `ICE` bit) are writable. `ECR`, `PIR` and
+  `TKCW` are read-only; `sr29`..`sr31` read as `xxxxxxxx`; writes to any of
+  these answer `E30`. An odd `PC` answers `E22`. The core drops the low bit
+  of `EIPC`/`FEPC`/`ADTRE` and reserved `PSW` bits. A write away from an
+  instruction boundary answers `E14`. A `G` packet submits only changed
+  registers, as one transaction.
+- **Memory.** One 32-bit address space: the V810 memory space. I/O space is
+  not reachable. Reads are side-effect-free peeks. `M`/`X` write main RAM
+  and backup memory only, atomically; ROM, ports, open bus and ranges that
+  cross a storage edge answer `E30`. A written backup store stops
+  persisting for the session.
+- **Breakpoints.** `Z0`/`Z1` with kind `0` or `2` at an even address.
+- **Watchpoints.** `Z2`/`Z3`/`Z4` match CPU accesses by start address; the
+  stub widens a range to its first word and filters byte lanes. A range
+  that crosses a word boundary takes every lane, so it can also stop on a
+  neighbouring byte of the first word.
+- **Claims.** An integrity claim disables the stub and drops its rules.
+- **Reverse execution** is not offered.
+
+### Connecting
+
+With the V810 LLDB, and an ELF of the program for symbols:
+
+```text
+topemu GAME.cue --gdb 127.0.0.1:2345
+lldb program.elf
+(lldb) gdb-remote 127.0.0.1:2345
+(lldb) register read
+(lldb) breakpoint set --address 0x8000
+(lldb) watchpoint set expression -w write -s 2 -- 0x1000
+(lldb) continue
+(lldb) thread step-inst
+(lldb) memory read --size 4 --count 4 0x1000
+```
+
 ## Limitations
+
+The list below describes the 68000 targets.
 
 - Only the 68000, one thread, and one client session are supported (the Neo
   Geo family's Z80 is not exposed).

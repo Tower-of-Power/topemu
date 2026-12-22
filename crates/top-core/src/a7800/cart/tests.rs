@@ -354,3 +354,72 @@ fn states_refuse_another_configuration_of_the_same_payload_atomically() {
     assert!(other.a7800_load_file(&file[..len], &mut tools).is_err());
     assert_eq!(other.a7800_cartridge().selected_bank(), Some(2));
 }
+
+#[test]
+fn high_score_overlays_extended_bankset_for_both_masters() {
+    use crate::a7800::{HscMedia, expansion::HighScore};
+    use top_cart::a7800::Expansion;
+
+    let mut payload = vec![0x11; 0x1a000];
+    payload[0xd000..].fill(0x22);
+    let hsc = HighScore::with_sram(HscMedia {
+        rom: Some(&[0x76; 4096]),
+        sram: None,
+    })
+    .unwrap();
+    let mut system = System::<A7800>::assemble(
+        Config {
+            cartridge: BoardConfig {
+                bankset: true,
+                expansion: Expansion::HighScore,
+                controllers: [
+                    top_cart::a7800::Controller::ProLine,
+                    top_cart::a7800::Controller::AtariVox,
+                ],
+                ..BoardConfig::default()
+            },
+            ..Config::default()
+        },
+        &payload,
+        Bios::synthetic(&[0xea; 4096]),
+        NonZeroU64::MIN,
+        None,
+        Some(hsc),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        system.a7800_eeprom().unwrap().len(),
+        crate::a7800::EEPROM_LEN
+    );
+    let mut scratch = system.state_scratch();
+    let mut wire = vec![0; system.a7800_positional_len()];
+    system.a7800_encode(&mut wire, &mut scratch).unwrap();
+    let mut tools = system.a7800_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = system.a7800_save_file(&mut file, &mut tools).unwrap();
+    for positional in [true, false] {
+        let hsc = system.machine.sys.bus.hsc.as_mut().unwrap();
+        hsc.write_sram(0x1000, 0x42);
+        if positional {
+            system.a7800_decode(&wire, &mut scratch).unwrap();
+        } else {
+            system.a7800_load_file(&file[..len], &mut tools).unwrap();
+        }
+        assert_eq!(system.a7800_hsc_sram().unwrap()[0], 0xff);
+    }
+
+    let machine = &mut system.machine.sys;
+    machine.bus.control = Control { bits: 7, writes: 2 };
+    for (address, value) in [(0x1000, 0x42), (0x17ff, 0x88), (0x3fff, 0)] {
+        let decode = Decode::new(machine.bus.control, address, BusMaster::Sally, false);
+        machine.transfer(decode, address, Direction::Write(value), 0);
+    }
+    for (master, game) in [(BusMaster::Sally, 0x11), (BusMaster::Maria, 0x22)] {
+        assert_eq!(system.a7800_peek(master, 0x1000), 0x42);
+        assert_eq!(system.a7800_peek(master, 0x17ff), 0x88);
+        assert_eq!(system.a7800_peek(master, 0x3000), 0x76);
+        assert_eq!(system.a7800_peek(master, 0x3fff), 0x76);
+        assert_eq!(system.a7800_peek(master, 0x4000), game);
+    }
+}

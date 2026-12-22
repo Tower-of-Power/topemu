@@ -61,7 +61,7 @@ U-1724 through U-1735 were filed from the [KING specification](../../crates/top-
 
 U-1700 through U-1711 were filed from the [V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643).
 
-U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722 covers the VDC port and DMA service phase (#682); U-1723 remains free for board implementation questions.
+U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722 covers the VDC port and DMA service phase (#682); U-1723 covers the V810 GDB client (T-FX-GDB #773).
 
 U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21.
 
@@ -957,6 +957,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1650](U-1650-pce-board-cold-state.md) | pce | Board revisions and cold state | Which HuC6280-family part is fitted to every retail board revision, and which RAM, latches and clocks have guaranteed electrical cold-start values? | medium |
 | [U-1651](U-1651-pce-expansion-id-and-firmware.md) | pce | CD expansion signatures and firmware | Which CD and backup parts assert the presence strap, what is the real BRAM gate state at power-on, and which System Card and Arcade signature addresses and mirrors are driven by each revision? | medium |
 | [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Tennokoe Bank and any other Populous pressing? | medium |
+| [U-1653](U-1653-pce-pad-select-settling.md) | pce | Controller select settling | How long after changing SEL or CLR is the new pad nibble reliable? | medium |
 | [U-1660](U-1660-pce-cd-bus-timing.md) | pce | CD bus | Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo? | high — command selection and reset recovery. |
 | [U-1661](U-1661-pce-cd-irq-qualification.md) | pce | CD IRQ2 | At what bus events do transfer-ready and transfer-done set or clear, and which register accesses have independent IRQ effects? | high — data-transfer and status handlers. |
 | [U-1662](U-1662-pce-cdda-meter-latch.md) | pce | CD-DA meter | Which port toggles the channel and which captures the value, how long is re-latch inhibited, and what sample magnitude is returned? | low — sample displays and polling. |
@@ -1004,6 +1005,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1720](U-1720-pcfx-fx-scsi-expansion-boot.md) | pcfx | expansion boot | What is the FX-SCSI adapter ROM and how does the firmware use it? | low |
 | [U-1721](U-1721-pcfx-boot-record-selection.md) | pcfx | disc boot record | How does the console BIOS pick the boot track and which record values does it refuse? | medium |
 | [U-1722](U-1722-pcfx-vdc-port-quantum.md) | pcfx | VDC ports and DMA | Which dots admit a CPU or DMA memory beat, including across a dot-clock change? | medium — VRAM visibility and completion IRQ timing. |
+| [U-1723](U-1723-v810-gdb-client.md) | pcfx | V810 GDB client | Does a GDB build with a V810 target exist, what layout does it use, and does the V810 LLDB behave as its sources suggest? | low — external debugging only. |
 | [U-1724](U-1724-pcfx-register-readback.md) | pcfx | KING register readback | Which unassigned indices and byte or upper-halfword accesses drive data, and what survives a hardware reset? | medium — Firmware and probes can branch on readback before setting every control. |
 | [U-1725](U-1725-pcfx-irq-acknowledge.md) | pcfx | KING IRQ acknowledgement | Which low and high status strobes clear subcode and raster, and which flags are visible when DMA END and phase mismatch coincide? | medium — The shared IRQ can retrigger indefinitely or lose the next transfer event. |
 | [U-1726](U-1726-pcfx-kbus-timing.md) | pcfx | KING K-BUS timing | What is the exact request-to-grant, visibility and CPU WAIT timing for each KRAM client? | high — Read-after-write, mixed graphics and streaming transfers can encounter different memory contents within one raster. |

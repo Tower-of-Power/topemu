@@ -70,6 +70,23 @@ generations cannot be distinguished. Z80 IM0 interrupt instructions can
 lose attribution, reflected in the loss counters. Load
 [symbols](debug-symbols.md) to identify function entries.
 
+### PC-FX timing and capture
+
+**Bus / Cache / IRQ** measures V810 beats from grant to actual application,
+including device retries, and groups them by decoded bus region. IRQ latency
+starts when the board presents a level at the CPU pin and ends at first
+acceptance, including any time spent masked in the V810. Unpaired events
+increment the gap counters. Cache occupancy counts valid sub-blocks even
+while lookup is disabled. Evictions count demand refills that replace a
+valid tag. Software invalidate, restore and reset do not count as evictions.
+
+The V810 trace uses the words that retired, including cache hits. Code / data
+shows physical DRAM, BIOS and fitted backup storage. The profiler measures
+reference ticks from instruction issue to retirement, including the board
+waits in that interval, and follows observed calls and exception entries.
+The optional guest detector reports a fatal synchronous exception with
+PSW.NP set, as documented in the V810 specification.
+
 ### Neo Geo guest-fault detectors
 
 On the Neo Geo family the probe also offers passive guest-fault detectors
@@ -154,3 +171,24 @@ field boundaries. The transcript can undo or redo the newest memory or
 register change at the same cut. Edits through CPU addresses resolve to
 writable storage when admitted. Use the linear Arcade Card RAM and ADPCM RAM
 views to edit those stores directly.
+
+**Trace** records the bytes fetched by the HuC6280, with optional registers and
+MPRs. The bank prefix comes from the opcode fetch. SF2 window banks keep the
+MPR bank in the low byte. A non-default backing adds one plus the cartridge's
+512 KiB chunk number in the high byte.
+
+**Code / data** attributes accesses to backing bytes. Mirrors share coverage.
+Different backing banks behind the same mapper window keep separate flags.
+**Copy ca65 source** exports the fitted ROM in 8 KiB segments in storage order,
+with covered instructions and per-byte flags in comments. The byte directives
+preserve aliases, overlaps and instructions spanning two banks.
+
+**Profile** counts master clocks from the start of each instruction through
+retirement, including waits. It tracks calls, returns and interrupt frames
+with bank-qualified entries. Interrupt entry time before the first handler
+instruction is outside the profile.
+
+**Guest faults** reports controller reads below the usual select delay,
+palette writes during active output, and eligible IRQ1 or IRQ2 pulses that
+were sampled and withdrew during a block transfer. These findings do not
+change guest execution.

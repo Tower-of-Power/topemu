@@ -153,6 +153,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             request
         };
+        let a5200_video = game.family == top_content::Family::Atari5200
+            && request.as_ref().is_some_and(ViewRequest::a5200_video);
+        if !status.rewinding && a5200_video != game.a5200_video_capture {
+            let action = top_host_api::WorkspaceCommand::A5200Video(a5200_video);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a5200_video_capture = a5200_video,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
@@ -247,6 +256,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         for line in self.achievements.drain_logs() {
                             self.diagnostic(format_args!("{line}"));
                         }
+                    }
+                    (Some(Pending::EnableIntegrity), Err(CommandError::Debug(DebugError::IntegrityOption(reason))))
+                        if crate::launch::jag::game_key(&game.key) =>
+                    {
+                        let message = match reason {
+                            top_session::jag::CD_SPEED_CLAIM_REFUSAL => t!("jaguar-claim-cd-speed"),
+                            top_session::jag::CLOCK_SCALE_CLAIM_REFUSAL => t!("jaguar-claim-clock-scale"),
+                            top_session::jag::IDLE_LOOP_CLAIM_REFUSAL => t!("jaguar-claim-idle-loop"),
+                            _ => t!("jaguar-claim-unqualified"),
+                        };
+                        self.report(message);
                     }
                     (pending, Err(CommandError::PauseRateLimited { frames_remaining })) => {
                         #[allow(clippy::cast_precision_loss)]
@@ -430,6 +450,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         "Slot {} needs the same Mega EverDrive PRO virtual SD card. Restore the original folder contents and set TOP_PRO_SD before starting Tower.",
                         slot.get()
                     )),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SETTINGS),
+                        ))),
+                    ) => self.report(t!("jaguar-state-machine-mismatch", slot = slot.get())),
                     // The cut moved between the check and the save: at a
                     // Developer stop inside a field, say why; anywhere
                     // else, wait for the next completed field (UX-A3).

@@ -271,6 +271,8 @@ shell-menu-export-tennokoe-bank = Export Tennokoe Bank…
 shell-menu-import-memory-base = Import Memory Base 128…
 # Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
 shell-menu-export-memory-base = Export Memory Base 128…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = Export FX-BMP card…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = Developer tools
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
@@ -1060,3 +1062,298 @@ shell-pce-message-in = Message in
 shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = Arcade Card RAM
 shell-pce-arcade-ports = Arcade Card ports
+
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = Step source
+shell-debugger-pce-step-source-help = Run to the next source line, entering calls
+shell-debugger-pce-console = PC Engine debug console
+shell-debugger-pce-break-hint = file:line, label or bank:offset
+shell-debugger-pce-symbols = Symbols
+shell-debugger-pce-symbol-search = Name, address, or file
+shell-debugger-pce-symbol-empty = No matching symbols.
+shell-debugger-pce-symbol-listing = Jump to listing
+shell-debugger-pce-symbol-break = Set breakpoint
+shell-debugger-pce-symbol-memory = Open in memory
+shell-debugger-pce-copy = Copy all
+shell-debugger-pce-clear = Clear
+shell-debugger-pce-dropped = { $count } lines dropped
+shell-debugger-pce-waiting = Waiting for PC Engine debug output.
+shell-debugger-pce-print-address = Write address
+shell-debugger-pce-print-enable = Enable print rule
+shell-debugger-pce-print-disable = Disable
+shell-debugger-pce-print-active = Printing writes to { $address }
+shell-debugger-pce-print-invalid = Enter a hexadecimal CPU address or bank:offset.
+shell-debugger-pce-console-line = [{ $edge } PCE ticks] { $text }
+## PC Engine bus and IRQ timing.
+
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing = Bus / IRQ
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-record = Record timing
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-clear = Clear history
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-counts = Gaps { $gaps } · Evicted rows { $waits } waits, { $instructions } instructions, { $irqs } IRQs
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-unit = Times in master clocks. Newest rows first.
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-waits = Video waits
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-instructions = Speed changes and block transfers
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-irqs = IRQ latency
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-access = Access
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-request = Request
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-strobe = Strobe
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-end = End
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-fixed = Fixed
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-contention = Contention
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-read = Read
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-write = Write
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-start = Start
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-duration = Duration
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-cycle = Initial cycle
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-block-bytes = Read / written bytes
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-source = Source
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-asserted = Asserted
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-eligible = Eligible
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-accepted = Accepted
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-handler = Handler
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-timer = Timer
+
+## PC Engine debugger diagnostics and coverage export.
+
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults = Guest faults
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-record = Run detectors
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-empty = No findings yet.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-pad = Pad read { $clocks } master clocks after selection. Software typically waits about 27 clocks. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-palette = Palette write during active display. This can cause visible artifacts on hardware. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-block = { $irq } was sampled and then withdrawn during a block transfer. Observed for { $clocks } master clocks. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-copy = Copy ca65 source
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-copied = Copied the banked coverage as ca65 source.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-export-error = Could not export the coverage.
+
+## PC-FX debugger
+
+debug-fx-video = Video
+debug-fx-events = Events
+debug-fx-tiles = Tiles
+debug-fx-tile-page = Tile page
+debug-fx-palette = Palette
+debug-fx-sprite = Sprite
+debug-fx-beam = Line { $line } · Clock { $clock }
+debug-fx-registers = Registers
+debug-fx-register = Register
+debug-fx-save-png = Save PNG…
+debug-fx-png-error = Could not encode the PNG.
+debug-fx-reading = Reading session…
+debug-fx-mode = Mode
+debug-fx-priority = Priority
+debug-fx-scroll = Scroll X / Y
+debug-fx-main = Main map
+debug-fx-sub = Sub-map
+debug-fx-wrap = Wrap coordinates
+debug-fx-matrix = Affine matrix (8.8)
+debug-fx-center = Affine center
+debug-fx-program = KING microprogram
+debug-fx-king-preview = Preview uses the current KRAM and line latches for every row.
+debug-fx-word-address = Word address
+debug-fx-previous = Previous page
+debug-fx-next = Next page
+debug-fx-kram-location = Page { $page } · Bank { $bank }
+debug-fx-on = On
+debug-fx-off = Off
+debug-fx-idle = Idle
+debug-fx-search-marker = Seeking marker
+debug-fx-marker = Block marker
+debug-fx-block-size = Reading block size
+debug-fx-tables = Reading tables
+debug-fx-complete = Complete
+debug-fx-malformed = Malformed block
+debug-fx-no-header = No header
+debug-fx-underrun = Underrun
+debug-fx-phase = Decoder phase
+debug-fx-window-row = Window remaining / Output row
+debug-fx-bytes = Bytes remaining / Scanned
+debug-fx-rle-pixels = RLE pixels
+debug-fx-jpeg-position = JPEG column / Block / Bits
+debug-fx-marker-restart = Marker restart
+debug-fx-no-strips = No decoded strips yet.
+debug-fx-mixer-order = Latched priority order, back to front.
+debug-fx-plane = Plane
+debug-fx-enabled = Enabled
+debug-fx-blend-pair = Blend pair
+debug-fx-palette-offset = Palette offset
+debug-fx-vdc-bg = VDC background
+debug-fx-vdc-sprites = VDC sprites
+debug-fx-live = Live
+debug-fx-latched = Latched
+debug-fx-start = Start capture
+debug-fx-stop = Stop capture
+debug-fx-clear = Clear history
+debug-fx-capture-hint = Start capture, then run or step to collect events.
+debug-fx-no-events = No events captured yet.
+debug-fx-latest = Latest field
+debug-fx-field-picker = Field
+debug-fx-field = Field { $field } · Tick { $tick }
+debug-fx-dropped = Events dropped: { $count }
+debug-fx-writes = Chip writes
+debug-fx-sectors = CD sectors
+debug-fx-rainbow-blocks = Rainbow blocks
+debug-fx-reset = Reset
+debug-fx-map = Field map
+debug-fx-axes = Line ↓ · Dot from raster edge →
+debug-fx-event-count = Events shown: { $count }
+debug-fx-host = Host
+debug-fx-writer = Bus address { $address } · Initiated by { $actor }
+debug-fx-fetch-detail = KRAM word { $word } · Bank match { $accepted }
+debug-fx-listing = Show in listing
+debug-fx-partial = Partial
+debug-fx-open = Open
+debug-fx-write = { $chip } write { $port } ← { $value }
+debug-fx-irq = IRQ lines { $lines } · V810 level { $level }
+debug-fx-irq-accept = V810 accepted IRQ { $code }
+debug-fx-ack = { $initiator } ACK byte { $lane } · { $address } ← { $value }
+debug-fx-unmapped = Unpopulated destination
+debug-fx-data = Data
+debug-fx-header = Header
+debug-fx-audio = Audio
+debug-fx-sector = CD sector { $lba } · { $kind }
+debug-fx-slot = KING slot { $slot } · { $instruction } · Fetch dot { $dot }
+debug-fx-block = Rainbow block { $marker } · { $state }
+debug-fx-input = Controller ports
+debug-fx-system = System control
+debug-fx-timer = Timer
+
+## Atari 5200 video debugger
+
+debug-a5200-wait = Run or step the Atari 5200 to capture video activity.
+debug-a5200-screen-memory = LMS screen memory
+debug-a5200-charset = Character set
+debug-a5200-player-missile = Player/missile
+debug-a5200-single-line = Single-line resolution
+debug-a5200-double-line = Double-line resolution
+debug-a5200-missiles = Missiles
+debug-a5200-player = Player { $number }
+debug-a5200-blank = Blank × { $count }
+debug-a5200-mode = Mode { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = Refresh
+debug-a5200-dl = Display list
+debug-a5200-lms = LMS
+debug-a5200-name = Character code
+debug-a5200-data = Character data
+debug-a5200-name-data = Character code and data
+debug-a5200-playfield = Playfield
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = Idle
+debug-a5200-unobserved = Unobserved
+debug-a5200-register-write = Register write
+debug-a5200-nmi = NMI
+debug-a5200-irq = POKEY IRQ
+debug-a5200-grid = DMA map
+debug-a5200-dma = ANTIC DMA
+debug-a5200-events = Events
+debug-a5200-budget = Cycle budget
+debug-a5200-listing = Show in listing
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = NMI edge
+debug-a5200-entry = Interrupt entry
+debug-a5200-screen = Screen
+debug-a5200-budget-description = CPU cycles / observed cycles. DLI lines are also counted in the screen budget.
+debug-a5200-no-events = No register writes or interrupts captured.
+
+shell-debugger-profiler = Profiler
+shell-debugger-capture-start = Start capture
+shell-debugger-capture-stop = Stop capture
+shell-debugger-capture-clear = Clear history
+shell-debugger-jag-profile-totals = { $instructions } instructions · { $ticks } reference ticks
+shell-debugger-jag-profile-time = Counts time from instruction start to retirement. Instruction times can overlap.
+shell-debugger-jag-profile-loss = Partial profile · { $omitted } omitted executions · { $unpaired } unpaired retirements · { $abandoned } abandoned starts
+shell-debugger-jag-profile-columns = Address   Executions        Ticks
+shell-debugger-jag-load = Bus load
+shell-debugger-jag-load-field = Last complete video field · { $ticks } reference ticks
+shell-debugger-jag-load-master = Master
+shell-debugger-jag-load-busy = Bus share
+shell-debugger-jag-load-grants = Grants
+shell-debugger-jag-load-wait = Wait ticks
+shell-debugger-jag-load-waiting = Run through a complete video field to see bus load.
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = Display buffer { $buffer }
+debug-fxga-depth = Z buffer
+debug-fxga-texture = Texture RAM
+debug-fxga-bank = Texture bank
+debug-fxga-beam = Aurora line { $line } · Dot { $dot }
+debug-fxga-front = Front buffer: { $buffer }
+debug-fxga-depth-preview = Grayscale shows the high byte of each Z value.
+debug-fxga-texture-preview = Grayscale shows the raw { $bits }-bit texels.
+debug-fxga-results = Transform results
+debug-fxga-fifo = FIFO: { $used } / 32 words
+debug-fxga-packet = Packet { $header } · Body words { $received } / { $target }
+debug-fxga-recent = Recent commands
+debug-fxga-no-commands = No commands have retired during capture.
+debug-fxga-capture-commands = Start event capture to record completed commands.
+debug-fxga-state = Aurora buffer { $buffer } · IRQ causes { $causes }
+debug-fxga-command = Aurora command { $code } · { $words } body words
+
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = Guest faults
+debug-a5200-fault-start = Start detectors
+debug-a5200-fault-stop = Stop detectors
+debug-a5200-fault-clear = Clear findings
+debug-a5200-fault-cold = Start at power-on to check for RAM reads before the first write.
+debug-a5200-fault-empty = Nothing found yet.
+debug-a5200-observation = Observation
+debug-a5200-fault = Possible guest fault
+debug-a5200-copy-prompt = Copy prompt
+debug-a5200-fault-list = ANTIC reached the end of a 1 KiB display list page and read the next byte from the start of the same page. This can be deliberate.
+debug-a5200-fault-screen = ANTIC reached the end of a 4 KiB screen data page and read the next byte from the start of the same page. This can be deliberate.
+debug-a5200-fault-base = The value written to PMBASE or CHBASE sets bits that ANTIC ignores at this alignment.
+debug-a5200-fault-dli = A display list interrupt arrived while an earlier one was still running. Check that the handler returns before the next interrupt.
+debug-a5200-fault-vbi = The vertical blank handler was still running at the next vertical blank. Check how much work it does before returning.
+debug-a5200-fault-vector = The interrupt handler read a byte of its RAM vector before anything had written it. Set both bytes before enabling the interrupt.
+debug-a5200-fault-irq = The same POKEY interrupt source stayed pending across three entries. Check where the handler acknowledges that source.
+debug-a5200-fault-pot = The game read a POT register while its scan was still running. Wait for that channel’s bit in ALLPOT to clear if you need the final value.
+debug-a5200-fault-ram = The CPU read RAM before anything had written that byte. Check where the program initializes it.
+debug-a5200-fault-stack = More than 256 stack bytes were still in use, so a push overwrote a live byte. Check for unbalanced pushes or calls that never return.
+debug-a5200-fault-jam = SALLY fetched a JAM instruction and stopped executing. Check the instruction and how control reached it.
+debug-a5200-fault-hotspot = A write reached a cartridge bank selector during an indexed store from outside the selector range or a dummy write. Check the address and whether the bank switch was intended.
+debug-a5200-fault-facts = Address { $address } · Frame { $frame } · Line { $line } · Slot { $slot }
+debug-a5200-fault-value = Value { $value }
+debug-a5200-fault-pc = CPU instruction { $pc }
+debug-a5200-prompt-observation = Help me check whether this Atari 5200 behavior is intentional and explain what the hardware does.
+debug-a5200-prompt-fault = Help me trace the cause of this Atari 5200 finding and suggest a change if needed.

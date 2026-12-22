@@ -69,13 +69,7 @@ const fn hex(text: &str) -> [u8; 32] {
     out
 }
 
-/// Board a PC-FX disc is made for.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PcfxBoard {
-    Console,
-    /// PC-FXGA only. No machine can be built for it yet.
-    Fxga,
-}
+pub use top_core::pcfx::PcfxBoard;
 
 /// The fields of sector 1 of the boot record, as stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,8 +99,6 @@ pub enum PcfxRecordFault {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcfxBootVerdict {
     Bootable,
-    /// The title needs the PC-FXGA board, which is not supported.
-    UnsupportedFxga,
     Invalid(PcfxRecordFault),
 }
 
@@ -169,13 +161,11 @@ fn probe_with(
     disc.record = Some(record);
     if fxga.contains(&digest) {
         disc.board = PcfxBoard::Fxga;
-        disc.verdict = PcfxBootVerdict::UnsupportedFxga;
-    } else {
-        disc.verdict = match check(&record, blocks) {
-            Ok(()) => PcfxBootVerdict::Bootable,
-            Err(fault) => PcfxBootVerdict::Invalid(fault),
-        };
     }
+    disc.verdict = match check(&record, blocks) {
+        Ok(()) => PcfxBootVerdict::Bootable,
+        Err(fault) => PcfxBootVerdict::Invalid(fault),
+    };
     Ok(Some(disc))
 }
 
@@ -244,7 +234,7 @@ mod tests {
         let digest: [u8; 32] = Sha256::digest(sectors.as_flattened()).into();
         let disc = run(&sectors, 10, &[digest]);
         assert_eq!(disc.board, PcfxBoard::Fxga);
-        assert_eq!(disc.verdict, PcfxBootVerdict::UnsupportedFxga);
+        assert_eq!(disc.verdict, PcfxBootVerdict::Bootable);
         assert_eq!(hex(&"0f".repeat(32)), [15; 32]);
     }
 }

@@ -716,6 +716,7 @@
 extern crate std;
 
 mod command;
+mod debug;
 mod fifo;
 mod geometry;
 mod light;
@@ -727,6 +728,7 @@ mod timing;
 mod transform;
 mod video;
 
+pub use debug::{DebugPlane, DebugView, RetiredCommand};
 pub use pixel::{
     ColorSource, DisplayControl, ImageOp, PixelEngine, PixelState, SUBPIXEL_BITS, Source,
     SwapTrigger, TextureMemory, Vertex, Work,
@@ -835,9 +837,7 @@ impl HuC6273 {
     /// # Errors
     /// Rejects inconsistent engine state.
     pub fn load_state(&mut self, state: &AuroraState) -> Result<(), StateError> {
-        state.front.validate()?;
-        state.pixel.validate()?;
-        state.sprite.validate()?;
+        state.validate()?;
         self.pixel.load_state(state.pixel)?;
         self.sprite.load_state(state.sprite)?;
         self.front = state.front;

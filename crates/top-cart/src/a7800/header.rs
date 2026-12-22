@@ -169,6 +169,8 @@ impl Header {
         };
         if expansion & 1 != 0 || (version < 4 && board.ym2151) {
             board.expansion = Expansion::Xm;
+        } else if self.save_flags() & 1 != 0 {
+            board.expansion = Expansion::HighScore;
         }
         Ok(board)
     }

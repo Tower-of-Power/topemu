@@ -23,3 +23,7 @@ Read the gate-array version and Aurora config on both retail variants and verify
 The front end takes explicit bank-count, texel-width and revision straps. The
 default uses the manual’s nominal 16 banks and 9-bit texels, with revision zero
 for the unspecified revision. Bank accesses wrap at the populated capacity.
+
+Phase G uses the documented 2 MiB main RAM and 1 MiB KRAM with 4-Mbit DRAM
+mode, nominal 9-bit/16-bank Aurora straps, and a zero gate-array version
+until retail readbacks can be captured.

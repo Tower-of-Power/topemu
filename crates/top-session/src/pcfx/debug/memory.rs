@@ -260,7 +260,11 @@ impl PcfxSession {
         if at.edge < cut.edge {
             return Err(DebugError::Refused);
         }
-        let (space, address) = if space == PCFX_MEMORY && !bytes.is_empty() {
+        // An empty write (the RSP `X0,0:` probe) changes nothing.
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let (space, address) = if space == PCFX_MEMORY {
             let addr = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
             let end = addr
                 .checked_add(u32::try_from(bytes.len() - 1).map_err(|_| DebugError::InvalidTarget)?)
@@ -425,6 +429,12 @@ impl PcfxSession {
             debug.cancel_step();
         }
         debug.exec.invalidate_history();
+        if changes
+            .iter()
+            .any(|change| matches!(change, MutationChange::Register { .. }))
+        {
+            debug.exec.obs.capture.control_discontinuity();
+        }
         debug.pending_hits.clear();
         debug.epoch = debug.epoch.wrapping_add(1);
         let epoch = debug.epoch;

@@ -5,14 +5,16 @@
 use alloc::{boxed::Box, string::String, vec::Vec};
 use top_core::{
     Inspect, Slot, System, TableKind, Time,
-    pcfx::{PCFX_CPU_MASTER, Pcfx, PcfxMachine, PcfxProbeContext, PcfxSpace},
+    pcfx::{PCFX_CPU_MASTER, Pcfx, PcfxBusState, PcfxMachine, PcfxProbeContext, PcfxSpace},
 };
 use top_host_api::{
-    AddressSpace, AppliedWrite, DebugCpu, DebugError, DebugStop, FreezeEntry, LastWriter,
-    ListingLine, Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchRevision, MemorySearchSummary, Probe, Register, RegisterPoke, Rule, RuleHit,
-    RuleHitCategory, RuleId, RuleStatus, SourceId, StepUnit, StopDetail, StopReason,
-    TranscriptView, WriterOrigin,
+    AddressSpace, AppliedWrite, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, DebugStop,
+    FreezeEntry, GuestFaultsView, LastWriter, ListingLine, Location, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe,
+    ProfilerView, Register, RegisterPoke, Rule, RuleHit, RuleHitCategory, RuleId, RuleSelector,
+    RuleStatus, SourceId, SourceView, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask,
+    TraceLogView, TranscriptView, WriterOrigin,
+    pcfx_timing::{PcfxBusReceipt, PcfxTimingView},
 };
 use top_probe::{
     expression::{Context, pcfx::PcfxExpressionContext},
@@ -20,12 +22,14 @@ use top_probe::{
 };
 
 use crate::{
-    PhysicalMemorySearch, PhysicalWriters,
+    PhysicalCdlSpace, PhysicalMemorySearch, PhysicalWriters,
     debug::{
         mutation::MutationLog,
         pcfx::{
             InstalledRule, MAX_HITS, MAX_RULES, Match, PcfxInspect, PcfxObserver, STEP_FIELD_LIMIT,
-            Step, WriteEffect, compile,
+            Step, WriteEffect,
+            capture::{Capture, V810_MASK},
+            compile,
         },
     },
     system::{cd_outcome, stopped},
@@ -33,7 +37,10 @@ use crate::{
 
 use super::{PcfxSession, present};
 
+mod aurora;
 mod memory;
+mod symbols;
+mod video;
 
 pub const PCFX_V810: SourceId = SourceId(PCFX_CPU_MASTER as u32);
 pub const PCFX_DRAM: AddressSpace = AddressSpace(0);
@@ -70,6 +77,7 @@ pub(super) struct PcfxDebug {
     freezes: Vec<FreezeEntry>,
     journal: MutationLog,
     epoch: u64,
+    events_epoch: u64,
 }
 
 impl PcfxDebug {
@@ -84,6 +92,7 @@ impl PcfxDebug {
             freezes: Vec::new(),
             journal: MutationLog::default(),
             epoch: 0,
+            events_epoch: 0,
         }
     }
 
@@ -107,6 +116,8 @@ impl PcfxDebug {
 
     fn collecting(&self) -> bool {
         self.exec.obs.stopping()
+            || self.exec.obs.capture.active()
+            || self.exec.obs.events.is_some()
             || self.writers.is_some()
             || self.exec.obs.active_rules().next().is_some()
     }
@@ -139,6 +150,15 @@ impl PcfxDebug {
         }
         writers.retain(cut);
     }
+
+    fn retain(&mut self, from: Time, cut: Time) {
+        self.exec.obs.capture.retain(from, cut);
+        self.advance_writers(cut);
+        if from != cut {
+            self.pending_hits.clear();
+            self.journal.mark_historical();
+        }
+    }
 }
 
 impl PcfxSession {
@@ -150,6 +170,29 @@ impl PcfxSession {
 
     fn debug_mut(&mut self) -> &mut PcfxDebug {
         self.debug.get_or_insert_with(|| Box::new(PcfxDebug::new()))
+    }
+
+    fn debug_capture(&self) -> Option<&Capture> {
+        self.debug.as_deref().map(|debug| &debug.exec.obs.capture)
+    }
+
+    fn active_capture(&self) -> Result<&Capture, DebugError> {
+        self.admit_debug()?;
+        self.debug_capture().ok_or(DebugError::Unavailable)
+    }
+
+    fn capture_mut(&mut self) -> Result<&mut Capture, DebugError> {
+        self.admit_debug()?;
+        Ok(&mut self.debug_mut().exec.obs.capture)
+    }
+
+    fn debug_label(&self, pc: u32) -> Option<(String, u32)> {
+        self.symbol_at(PCFX_V810, pc, None)
+    }
+
+    pub(super) fn debugger_take_fault(&mut self) -> Option<top_host_api::guest::GuestDiagnostic> {
+        self.admit_debug().ok()?;
+        self.debug.as_deref_mut()?.exec.obs.capture.take_fault()
     }
 
     pub(super) fn debugger_has_freezes(&self) -> bool {
@@ -164,6 +207,10 @@ impl PcfxSession {
             debug.exec.invalidate_history();
             debug.slots = None;
             debug.exec.obs.reset_timeline();
+            if let Some(capture) = debug.exec.obs.events.as_deref_mut() {
+                *capture = crate::debug::pcfx_events::Capture::new(cut.edge);
+                debug.events_epoch = debug.events_epoch.wrapping_add(1);
+            }
             debug.pending_hits.clear();
             debug.search = None;
             debug.epoch = debug.epoch.wrapping_add(1);
@@ -200,7 +247,22 @@ impl PcfxSession {
 
     fn install(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        let installed = InstalledRule::compile(rule)?;
+        let installed = if matches!(rule.selector, RuleSelector::SourceLine { .. }) {
+            cpu(rule.source)?;
+            let mut rule = rule;
+            let pcs = self.bind_source_line(&mut rule)?;
+            let debug = self.debug_mut();
+            if let Some(id) = debug.exec.obs.line_rule(&pcs, old) {
+                return if old.is_none() {
+                    Ok(id)
+                } else {
+                    Err(DebugError::InvalidTarget)
+                };
+            }
+            InstalledRule::lines(rule, pcs)
+        } else {
+            InstalledRule::compile(rule)?
+        };
         let debug = self.debug_mut();
         if let Some(old) = old {
             if !debug.exec.obs.rules.contains_key(&old) {
@@ -224,7 +286,7 @@ impl PcfxSession {
                 pc,
                 bytes: row.bytes,
                 complete: true,
-                label: None,
+                label: self.debug_label(pc),
             };
         }
         let bytes = (0..4).map_while(|i| peek(pc.wrapping_add(i))).collect();
@@ -232,7 +294,7 @@ impl PcfxSession {
             pc,
             bytes,
             complete: false,
-            label: None,
+            label: self.debug_label(pc),
         }
     }
 
@@ -256,29 +318,27 @@ impl PcfxSession {
         let field = self.capture.field;
         let (video, pcm) = self.capture.sinks();
         let mut output = present::DebugOutput { video, pcm };
+        debug.exec.obs.capture.begin();
         debug.exec.stopping = debug.exec.obs.stopping();
         let outcome = if debug.exec.stopping {
             let (recovery, endpoint) = debug
                 .slots
                 .get_or_insert_with(|| (self.system.slot(), self.system.slot()));
-            self.system.run_pcfx_field_stoppable(
+            Ok(self.system.run_pcfx_field_stoppable(
                 &mut debug.exec,
                 field,
                 recovery,
                 endpoint,
                 &mut output,
-            )
+            ))
         } else {
-            // Last writer alone needs one retained pass and no snapshots.
-            let outcome = self
+            // Passive collection needs one retained pass and no snapshots.
+            match self
                 .system
-                .run_pcfx_field(&mut debug.exec, field, &mut output);
-            match outcome {
-                top_core::RunOutcome::Reached(cut) => top_core::RunOutcome::Reached(cut),
-                outcome => {
-                    self.capture.prefix = Some(output.video.prefix());
-                    return self.debugger_unexpected(outcome, from, target);
-                }
+                .run_pcfx_field(&mut debug.exec, field, &mut output)
+            {
+                top_core::RunOutcome::Reached(cut) => Ok(top_core::RunOutcome::Reached(cut)),
+                outcome => Err(outcome),
             }
         };
         self.capture.prefix = Some(output.video.prefix());
@@ -286,11 +346,14 @@ impl PcfxSession {
         let Some(debug) = self.debug.as_deref_mut() else {
             return Ok(None);
         };
-        debug.advance_writers(cut);
-        if from != cut {
-            debug.pending_hits.clear();
-            debug.journal.mark_historical();
+        if let Some(capture) = debug.exec.obs.events.as_deref_mut() {
+            capture.finish(cut, self.system.pcfx_event_field());
         }
+        debug.retain(from, cut);
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(outcome) => return cd_outcome(outcome, cut, target, 0).map(|()| None),
+        };
         let mut reason = stopped(cut, target);
         match outcome {
             top_core::RunOutcome::Reached(_) => Ok(None),
@@ -340,23 +403,6 @@ impl PcfxSession {
         }
     }
 
-    fn debugger_unexpected(
-        &mut self,
-        outcome: top_core::RunOutcome<Vec<top_core::RuleMatch<Match>>>,
-        from: Time,
-        target: Time,
-    ) -> Result<Option<StopReason>, StopReason> {
-        let cut = self.cut();
-        if let Some(debug) = self.debug.as_deref_mut() {
-            debug.advance_writers(cut);
-            if cut != from {
-                debug.journal.mark_historical();
-                debug.pending_hits.clear();
-            }
-        }
-        cd_outcome(outcome, cut, target, 0).map(|()| None)
-    }
-
     pub(super) fn debugger_field_end(&mut self, target: Time, report: &mut Option<StopReason>) {
         let cut = self.cut();
         let Some(debug) = self.debug.as_deref_mut() else {
@@ -401,6 +447,86 @@ fn cpu(master: SourceId) -> Result<(), DebugError> {
 }
 
 impl Probe for PcfxSession {
+    fn pcfx_video_supported(&self) -> bool {
+        self.pcfx_debug_system().is_some()
+    }
+
+    fn pcfx_video_view(
+        &self,
+        request: top_host_api::PcfxVideoRequest,
+    ) -> Result<top_host_api::PcfxVideoView, DebugError> {
+        let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
+        Ok(video::capture(system, request))
+    }
+
+    fn pcfx_aurora_supported(&self) -> bool {
+        self.pcfx_debug_system()
+            .is_some_and(|system| system.pcfx_aurora().is_some())
+    }
+
+    fn pcfx_aurora_view(
+        &self,
+        request: top_host_api::PcfxAuroraRequest,
+    ) -> Result<top_host_api::PcfxAuroraView, DebugError> {
+        let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
+        let recent = self
+            .debug
+            .as_deref()
+            .and_then(|debug| debug.exec.obs.events.as_deref());
+        aurora::capture(system, request, self.pcfx_events_tracking(), recent)
+    }
+
+    fn pcfx_events_tracking(&self) -> Option<bool> {
+        self.admit_debug().is_ok().then(|| {
+            self.debug
+                .as_deref()
+                .is_some_and(|debug| debug.exec.obs.events.is_some())
+        })
+    }
+
+    fn set_pcfx_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        if enabled {
+            self.debug_mut()
+                .exec
+                .obs
+                .events
+                .get_or_insert_with(|| Box::new(crate::debug::pcfx_events::Capture::new(cut.edge)));
+        } else if let Some(debug) = self.debug.as_deref_mut()
+            && debug.exec.obs.events.take().is_some()
+        {
+            debug.events_epoch = debug.events_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn clear_pcfx_events(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        if let Some(debug) = self.debug.as_deref_mut()
+            && let Some(capture) = debug.exec.obs.events.as_deref_mut()
+        {
+            *capture = crate::debug::pcfx_events::Capture::new(cut.edge);
+            debug.events_epoch = debug.events_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn pcfx_events_view(&self) -> Result<top_host_api::PcfxEventsView, DebugError> {
+        self.admit_debug()?;
+        let debug = self.debug.as_deref().ok_or(DebugError::Unsupported)?;
+        debug
+            .exec
+            .obs
+            .events
+            .as_deref()
+            .map(|capture| {
+                capture.view(self.cut(), debug.events_epoch, self.pcfx_aurora_supported())
+            })
+            .ok_or(DebugError::Unsupported)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }
@@ -474,11 +600,11 @@ impl Probe for PcfxSession {
         })
         .into_iter()
         .map(|row| ListingLine {
+            label: self.name_at(row.pc),
+            target: row.target.and_then(|target| self.name_at(target)),
             pc: row.pc,
             bytes: row.bytes,
             text: row.text,
-            label: None,
-            target: None,
         })
         .collect())
     }
@@ -486,6 +612,28 @@ impl Probe for PcfxSession {
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
         cpu(master).ok()?;
         v810::decode_bytes(pc, bytes).map(|row| row.text)
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        cpu(master).ok()?;
+        self.name_at(pc)
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        self.name_in_space(space, offset)
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.source_excerpt(master, pc, interleaved)
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.break_at_name(name)
     }
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
@@ -555,6 +703,164 @@ impl Probe for PcfxSession {
 
     fn field_info(&self) -> Option<top_host_api::FieldInfo> {
         self.picture.info
+    }
+
+    fn trace_cpus(&self) -> TraceCpuMask {
+        V810_MASK
+    }
+
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.debug_capture().and_then(Capture::trace_config)
+    }
+
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        if config.is_some_and(|config| !config.is_valid_for(V810_MASK)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.capture_mut()?.set_trace(config);
+        Ok(())
+    }
+
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        self.admit_debug()?;
+        Ok(self
+            .debug_capture()
+            .map_or_else(TraceLogView::default, Capture::trace_view))
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.capture_mut()?.clear_trace()
+    }
+
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.debug_capture().and_then(Capture::cdl_config)
+    }
+
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if config.is_some_and(|config| !config.cpus.is_valid_for(V810_MASK)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let spaces: Vec<_> = [PCFX_DRAM, PCFX_BIOS, PCFX_INTERNAL_BACKUP, PCFX_FXBMP]
+            .into_iter()
+            .filter_map(|space| {
+                Some(PhysicalCdlSpace {
+                    space,
+                    len: self.debug_storage(space).ok()?.len(),
+                    writable: space != PCFX_BIOS,
+                })
+            })
+            .collect();
+        self.capture_mut()?.set_cdl(config, &spaces);
+        Ok(())
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.active_capture()?.cdl_read(space, offset, len)
+    }
+
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        self.admit_debug()?;
+        Ok(self
+            .debug_capture()
+            .map_or_else(CdlSummary::default, Capture::cdl_summary))
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.capture_mut()?.clear_cdl()
+    }
+
+    fn profiler_enabled(&self) -> Option<bool> {
+        Some(self.debug_capture().is_some_and(Capture::profiler_enabled))
+    }
+
+    fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.capture_mut()?.set_profiler(enabled);
+        Ok(())
+    }
+
+    fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        let mut view = self.active_capture()?.profiler_view()?;
+        for (_, cpu) in &mut view.cpus {
+            for function in &mut cpu.functions {
+                function.symbol = self.debug_label(function.entry.pc).map(|(mut name, _)| {
+                    let mut end = name.len().min(top_host_api::MAX_PROFILE_SYMBOL_BYTES);
+                    while !name.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    name.truncate(end);
+                    name
+                });
+            }
+        }
+        Ok(view)
+    }
+
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        self.capture_mut()?.clear_profiler()
+    }
+
+    fn pcfx_timing_tracking(&self) -> Option<bool> {
+        Some(self.debug_capture().is_some_and(Capture::timing_enabled))
+    }
+
+    fn set_pcfx_timing(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.capture_mut()?.set_timing(enabled);
+        Ok(())
+    }
+
+    fn pcfx_timing_view(&self) -> Result<PcfxTimingView, DebugError> {
+        let mut view = self.active_capture()?.timing_view()?;
+        let cpu = self.system.pcfx_v810();
+        (view.cache_valid_entries, view.cache_valid_subblocks) = cpu.icache_occupancy();
+        view.cache_enabled = cpu.system_register(24) & 2 != 0;
+        view.receipt = self
+            .system
+            .pcfx_bus_state()
+            .and_then(|(state, grant, effect)| {
+                let (beat, applied) = match state {
+                    PcfxBusState::Granted(granted) => (granted.beat, false),
+                    PcfxBusState::Applied(granted, _) => (granted.beat, true),
+                    PcfxBusState::Request(_) => return None,
+                };
+                Some(PcfxBusReceipt {
+                    address: beat.address,
+                    grant,
+                    effect,
+                    applied,
+                })
+            });
+        Ok(view)
+    }
+
+    fn clear_pcfx_timing(&mut self) -> Result<(), DebugError> {
+        self.capture_mut()?.clear_timing()
+    }
+
+    fn pcfx_faults_tracking(&self) -> Option<bool> {
+        Some(self.debug_capture().is_some_and(Capture::faults_enabled))
+    }
+
+    fn set_pcfx_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.capture_mut()?.set_faults(enabled);
+        Ok(())
+    }
+
+    fn pcfx_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        self.active_capture()?.fault_view()
+    }
+
+    fn clear_pcfx_faults(&mut self) -> Result<(), DebugError> {
+        if self.pcfx_faults_tracking() != Some(true) {
+            return Err(DebugError::Unavailable);
+        }
+        self.capture_mut()?.clear_faults();
+        Ok(())
     }
 
     fn armed(&self) -> bool {

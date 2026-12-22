@@ -678,12 +678,14 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod debug;
+pub use debug::MemoryLayout;
 mod dma;
 mod sequencer;
 mod video;
 
 use core::ops::Range;
-use dma::REFRESH;
+use dma::{GLYPH, NAME, REFRESH};
 use top_state::{StateError, Stateful, pod_struct};
 
 /// Number of machine cycles on every scan line.
@@ -756,6 +758,19 @@ pub struct SlotStart {
     /// Read this effective address before completing the pre-CPU phase.
     /// This includes any early playfield address mask.
     pub special_address: Option<u16>,
+}
+
+/// ANTIC's physical bus operation in an open slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DmaKind {
+    Refresh,
+    DisplayList,
+    Lms,
+    CharacterName,
+    CharacterData,
+    CharacterNameAndData,
+    Playfield,
+    PlayerMissile,
 }
 
 /// ANTIC's sample to the GTIA player/missile input.
@@ -1259,6 +1274,38 @@ impl Antic {
             refresh,
             special_address,
         }
+    }
+
+    /// Classify the opening strobe, including refresh and phantom P/M slots.
+    #[must_use]
+    pub const fn opening_dma(&self) -> Option<DmaKind> {
+        match self.s.active.special {
+            Special::Opcode => Some(DmaKind::DisplayList),
+            Special::OperandLow | Special::OperandHigh if self.s.ir & 0x0f == 1 => {
+                Some(DmaKind::DisplayList)
+            }
+            Special::OperandLow | Special::OperandHigh => Some(DmaKind::Lms),
+            Special::None if self.s.active.playfield & REFRESH != 0 => Some(DmaKind::Refresh),
+            Special::None => None,
+            _ => Some(DmaKind::PlayerMissile),
+        }
+    }
+
+    /// Classify a real transfer on the second half of the same slot.
+    #[must_use]
+    pub const fn transfer_dma(&self) -> DmaKind {
+        match self.s.active.playfield & (NAME | GLYPH) {
+            0 => DmaKind::Playfield,
+            NAME => DmaKind::CharacterName,
+            GLYPH => DmaKind::CharacterData,
+            _ => DmaKind::CharacterNameAndData,
+        }
+    }
+
+    /// Whether a WSYNC write is still holding RDY low.
+    #[must_use]
+    pub const fn waiting_for_wsync(&self) -> bool {
+        self.s.wsync_line.is_some()
     }
 
     /// Apply the optional special read result and emit even AN and P/M.

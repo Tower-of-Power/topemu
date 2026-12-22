@@ -103,10 +103,13 @@ pub enum Layout {
     Nes,
     /// PC Engine / `TurboGrafx`-16: D-pad, II, I, Select and Run.
     PcEngine,
+    /// PC-FX pad: D-pad, I-VI, Select, Run and the two MODE switches; or the
+    /// PC-FX mouse.
+    PcFx,
 }
 
 impl Layout {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -120,6 +123,7 @@ impl Layout {
         Self::Libretro,
         Self::Nes,
         Self::PcEngine,
+        Self::PcFx,
     ];
 
     #[must_use]
@@ -146,6 +150,7 @@ impl Layout {
             Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
             Self::Nes => ("nes_bindings", "game_nes_bindings"),
             Self::PcEngine => ("pce_bindings", "game_pce_bindings"),
+            Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
         }
     }
 
@@ -157,7 +162,9 @@ impl Layout {
         if self == Self::Libretro {
             return default_libretro_bindings();
         }
-        if self == Self::Snes {
+        // Twelve buttons on two ports: I on A, II on B, III on Y, IV on X,
+        // V on L, VI on R and Run on Start. The MODE switches start unbound.
+        if matches!(self, Self::Snes | Self::PcFx) {
             return default_snes_bindings();
         }
         if self == Self::Nes {
@@ -1131,7 +1138,18 @@ impl Input {
                 self.profiles.active_pads(&self.bindings, profiles),
             )
         });
-        let masks = |pressed: &BTreeSet<Control>, capture| pad_masks(bindings, pressed, capture);
+        // The PC-FX MODE switches sit above the twelve pad buttons, so they
+        // bind per device rather than through the shared rows.
+        let extra = (self.layout == Layout::PcFx).then_some(&self.profiles);
+        let masks = |pressed: &BTreeSet<Control>, capture| {
+            let mut masks = pad_masks(bindings, pressed, capture);
+            if let Some(extra) = extra {
+                for (port, mask) in masks.iter_mut().enumerate() {
+                    *mask = extra.buttons(port, profiles[port], *mask, pressed, capture);
+                }
+            }
+            masks
+        };
         if self.board == InputBoard::Sc {
             let capture = self.provider.poll_with_sc_capture(field, &mut |change| {
                 apply_change(&mut self.pressed, change);
@@ -1345,6 +1363,27 @@ impl Input {
             })?;
             // Until a second pointer exists the chained Justifier is offscreen.
             // The one-gun session refuses secondary samples; do not send one.
+        }
+        if self.layout == Layout::PcFx && profiles.contains(&Some(Profile::PcfxMouse)) {
+            let mouse = self.provider.mouse();
+            for (port, profile) in [0, 1].into_iter().zip(profiles) {
+                if profile == Some(Profile::PcfxMouse) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Mouse {
+                            port,
+                            dx: i32::from(mouse.delta[0]),
+                            dy: -i32::from(mouse.delta[1]),
+                            buttons: self.profiles.pointer(
+                                port as usize,
+                                profile,
+                                mouse.buttons,
+                                &self.pressed,
+                            ),
+                        },
+                    })?;
+                }
+            }
         }
         if self.layout == Layout::MasterSystem {
             let input = self.provider.gun().unwrap_or_default();
