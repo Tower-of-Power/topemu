@@ -165,7 +165,7 @@ pub enum PowerOnError {
 impl fmt::Display for PowerOnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BiosMissing(role) => write!(f, "missing {}", role.slot()),
+            Self::BiosMissing(role) => write!(f, "BIOS missing: requires {}", role.slot()),
             Self::BiosWrong(role) => write!(
                 f,
                 "no candidate matches the {} length and SHA-1",
