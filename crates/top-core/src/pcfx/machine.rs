@@ -668,12 +668,8 @@ impl PcfxMachine {
                 monitor.advance(at, emit);
             }
         }
-        // KING and Aurora each take one step on this shared master-clock
-        // deadline. Advance Aurora before the same-edge encoder pins.
-        if at == self.clock.king_at
-            && let Some(fxga) = &mut self.bus.fxga
-        {
-            fxga.aurora.advance(1);
+        if at == self.clock.king_at {
+            self.clock_aurora(run, at);
         }
         if at % Q == 0 {
             let _scope = hooks.scope(Stage::PcfxVideo);
@@ -744,6 +740,40 @@ impl PcfxMachine {
         self.bus.kport.service(at);
     }
 
+    /// Advance Aurora on KING's master-clock deadline, before same-edge video pins.
+    fn clock_aurora<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+        if self.bus.fxga.is_none() {
+            return;
+        }
+        let observe = if X::OBSERVED {
+            run.exec.observer().filter(|obs| obs.wants_pcfx_events())
+        } else {
+            None
+        };
+        let beam = observe
+            .as_ref()
+            .map(|_| self.bus.event_beam_before_video(at));
+        if let Some(fxga) = self.bus.fxga.as_deref_mut() {
+            if let (Some(obs), Some(beam)) = (observe, beam) {
+                fxga.aurora.advance_observed(1, |command| {
+                    events::emit(
+                        obs,
+                        at,
+                        beam,
+                        PcfxEventKind::AuroraCommand {
+                            opcode: command.opcode,
+                            option: command.option,
+                            words: command.words,
+                            prefix: command.prefix,
+                        },
+                    );
+                });
+            } else {
+                fxga.aurora.advance(1);
+            }
+        }
+    }
+
     fn king_clock<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, output: DriveOutput) {
         self.clock.king_at += Q;
         let beam = (X::OBSERVED
@@ -795,15 +825,20 @@ impl PcfxMachine {
         if X::OBSERVED
             && let Some(obs) = run.exec.observer().filter(|obs| obs.wants_pcfx_events())
         {
+            let beam = self.bus.event_beam(at);
             events::emit(
                 obs,
                 at,
-                self.bus.event_beam(at),
+                beam,
                 PcfxEventKind::Irq {
                     lines,
                     level: pins.irq,
                 },
             );
+            if let Some(fxga) = self.bus.fxga.as_deref() {
+                let (front, causes) = fxga.aurora.debug_outputs();
+                events::emit(obs, at, beam, PcfxEventKind::AuroraState { front, causes });
+            }
         }
         if before != pins {
             if X::OBSERVED {

@@ -49,6 +49,7 @@ pub use top_huc6272::{
     bus::ScsiPhase,
     scsi::{DriveView, Playback},
 };
+pub use top_huc6273::DebugPlane as AuroraDebugPlane;
 pub use top_v810::{
     BusState as PcfxBusState, Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth,
 };

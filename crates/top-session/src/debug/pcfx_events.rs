@@ -6,6 +6,7 @@ use top_core::{System, Time, pcfx::Pcfx};
 use top_host_api::{PcfxEvent, PcfxEventField, PcfxEventKind, PcfxEventsView};
 
 const FIELDS: usize = 3;
+const RECENT_COMMANDS: usize = 32;
 // Two KING slots per fetch dot over the active picture, plus other devices.
 const EVENTS_PER_FIELD: usize = 160_000;
 
@@ -14,11 +15,13 @@ pub(crate) struct Mark {
     len: usize,
     lost: u32,
     irq: Option<(u8, Option<u8>)>,
+    aurora: Option<(u8, u16)>,
 }
 
 pub(crate) struct Capture {
     fields: VecDeque<PcfxEventField>,
     pending: Vec<PcfxEvent>,
+    recent_commands: VecDeque<PcfxEvent>,
     mark: Mark,
     started: u64,
 }
@@ -28,6 +31,7 @@ impl Capture {
         Self {
             fields: VecDeque::new(),
             pending: Vec::new(),
+            recent_commands: VecDeque::new(),
             mark: Mark::default(),
             started,
         }
@@ -39,6 +43,12 @@ impl Capture {
                 return;
             }
             self.mark.irq = Some((lines, level));
+        }
+        if let PcfxEventKind::AuroraState { front, causes } = event.kind {
+            if self.mark.aurora == Some((front, causes)) {
+                return;
+            }
+            self.mark.aurora = Some((front, causes));
         }
         if self.pending.len() < EVENTS_PER_FIELD {
             self.pending.push(event);
@@ -62,6 +72,12 @@ impl Capture {
     pub(crate) fn finish(&mut self, cut: Time, (index, start, end): (u64, u64, u64)) {
         let pending = core::mem::take(&mut self.pending);
         for event in pending.iter().filter(|event| event.at.edge < cut.edge) {
+            if matches!(event.kind, PcfxEventKind::AuroraCommand { .. }) {
+                if self.recent_commands.len() == RECENT_COMMANDS {
+                    self.recent_commands.pop_front();
+                }
+                self.recent_commands.push_back(*event);
+            }
             let beam = event.beam;
             let field = self.field(beam.field, beam.field_start);
             if field.events.len() < EVENTS_PER_FIELD {
@@ -99,11 +115,16 @@ impl Capture {
         self.fields.back_mut().expect("field was just ensured")
     }
 
-    pub(crate) fn view(&self, cut: Time, epoch: u64) -> PcfxEventsView {
+    pub(crate) fn recent_aurora_commands(&self) -> Vec<PcfxEvent> {
+        self.recent_commands.iter().rev().copied().collect()
+    }
+
+    pub(crate) fn view(&self, cut: Time, epoch: u64, aurora: bool) -> PcfxEventsView {
         PcfxEventsView {
             epoch,
             cut,
             last_dot: System::<Pcfx>::PCFX_EVENT_LAST_DOT,
+            aurora,
             fields: self.fields.iter().cloned().collect(),
         }
     }
