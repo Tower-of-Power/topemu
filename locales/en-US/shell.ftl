@@ -986,3 +986,21 @@ shell-chip-hosted-core-description = Running via hosted libretro core { $name }.
 shell-chip-hosted-core-version-description = Running via hosted libretro core { $name } { $version }.
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
+
+shell-debugger-profiler = Profiler
+shell-debugger-capture-start = Start capture
+shell-debugger-capture-stop = Stop capture
+shell-debugger-capture-clear = Clear history
+shell-debugger-jag-profile-totals = { $instructions } instructions · { $ticks } reference ticks
+shell-debugger-jag-profile-time = Counts time from instruction start to retirement. Instruction times can overlap.
+shell-debugger-jag-profile-loss = Partial profile · { $omitted } omitted executions · { $unpaired } unpaired retirements · { $abandoned } abandoned starts
+shell-debugger-jag-profile-columns = Address   Executions        Ticks
+shell-debugger-jag-load = Bus load
+shell-debugger-jag-load-field = Last complete video field · { $ticks } reference ticks
+shell-debugger-jag-load-master = Master
+shell-debugger-jag-load-busy = Bus share
+shell-debugger-jag-load-grants = Grants
+shell-debugger-jag-load-wait = Wait ticks
+shell-debugger-jag-load-waiting = Run through a complete video field to see bus load.
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter

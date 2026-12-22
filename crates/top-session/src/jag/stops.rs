@@ -2,7 +2,7 @@
 //! Match debugger rules against scheduler phases and retain only effects
 //! before the resulting exclusive cut.
 
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 
 use top_core::{
     CycleKind, CycleStatus, ProbeEvent,
@@ -13,11 +13,13 @@ use top_host_api::{
     SourceId, StepUnit, StopDetail, Time, WriterOrigin,
 };
 
-use super::debug::{GPU, GPU_SPACE, MAX_ADDRESS};
-use crate::{M68K, M68K_SPACE};
+use super::{
+    debug::{DSP, GPU, MAX_ADDRESS, source_space},
+    metrics::{Load, Profile},
+};
+use crate::M68K;
 
 const WRITES: usize = 32_768;
-pub(super) const DSP: SourceId = SourceId(debug::DSP as u32 + 32);
 pub(super) const OP: SourceId = SourceId(debug::OP as u32 + 32);
 pub(super) const BLITTER: SourceId = SourceId(debug::BLITTER as u32 + 32);
 
@@ -65,6 +67,7 @@ impl Step {
 
 #[derive(Clone, Copy)]
 struct Operand {
+    master: u8,
     pc: u32,
     logical: u32,
     address: u32,
@@ -100,7 +103,7 @@ impl Writes {
     ) {
         let source = source(access.master);
         let at = Time::jag(at);
-        let origin = if matches!(source, M68K | GPU) {
+        let origin = if matches!(source, M68K | GPU | DSP) {
             access
                 .pc
                 .or_else(|| {
@@ -174,6 +177,9 @@ impl StopMatches {
 pub(super) struct Debug {
     pub rules: Vec<(RuleId, Rule)>,
     pub writes: Option<Writes>,
+    pub profile: Option<Box<Profile>>,
+    pub load: Option<Box<Load>>,
+    pub profile_epoch: u64,
     next_id: RuleId,
     progress: Progress,
     trial: Progress,
@@ -183,7 +189,11 @@ pub(super) struct Debug {
 
 impl Debug {
     pub fn active(&self) -> bool {
-        !self.rules.is_empty() || self.progress.step.is_some() || self.writes.is_some()
+        !self.rules.is_empty()
+            || self.progress.step.is_some()
+            || self.writes.is_some()
+            || self.profile.is_some()
+            || self.load.is_some()
     }
 
     pub fn id(&mut self) -> RuleId {
@@ -219,11 +229,18 @@ impl Debug {
         self.stops.resume.clear();
     }
 
-    pub fn restored(&mut self, cut: Time) {
+    pub fn restored(&mut self, cut: Time, hold: (Option<u8>, u64)) {
         self.invalidate_resume();
         self.progress = Progress::default();
         self.trial = Progress::default();
         self.writes = self.writes.as_ref().map(|_| Writes::new(cut));
+        if let Some(profile) = &mut self.profile {
+            self.profile_epoch = self.profile_epoch.wrapping_add(1);
+            profile.restart(self.profile_epoch, cut);
+        }
+        if let Some(load) = &mut self.load {
+            **load = Load::new(cut, hold);
+        }
     }
 
     pub fn begin(&mut self, target: Time, pending_input: bool) {
@@ -233,6 +250,12 @@ impl Debug {
     }
 
     pub fn finish(&mut self, cut: Time) -> Vec<DebugStop> {
+        if let Some(profile) = &mut self.profile {
+            profile.through(cut);
+        }
+        if let Some(load) = &mut self.load {
+            load.through(cut.edge);
+        }
         self.stops.resume.retain(|key| key.at == cut);
         if cut.edge != self.stops.at {
             return Vec::new();
@@ -273,11 +296,11 @@ impl Debug {
     }
 
     fn watch(&mut self, at: u64, ordinal: u64, access: DebugAccess, phase: AccessPhase) {
-        let (source, space) = match access.master {
-            debug::CPU => (M68K, AccessSpace::Architectural(M68K_SPACE)),
-            debug::GPU => (GPU, AccessSpace::Architectural(GPU_SPACE)),
-            _ => return,
+        let source = source(access.master);
+        let Ok(space) = source_space(source) else {
+            return;
         };
+        let space = AccessSpace::Architectural(space);
         let Some(kind) = access_kind(access.kind) else {
             return;
         };
@@ -345,25 +368,23 @@ impl Debug {
             DebugEvent::Cpu(ProbeEvent::Insn { pc, .. }) => {
                 self.breakpoint(at, ordinal, M68K, pc & MAX_ADDRESS);
             }
-            DebugEvent::RiscStart {
-                variant: Variant::Gpu,
-                pc,
-                ..
-            } => {
-                self.breakpoint(at, ordinal, GPU, pc);
+            DebugEvent::RiscStart { variant, pc, .. } => {
+                self.breakpoint(at, ordinal, source(risc_master(variant)), pc);
             }
             DebugEvent::CpuWriteIssue { sequence, pc } => {
                 progress.cpu_writer = Some((sequence, pc));
             }
             DebugEvent::RiscOperand {
-                variant: Variant::Gpu,
+                variant,
                 pc,
                 logical,
                 address,
                 kind,
                 width,
             } => {
+                let master = risc_master(variant);
                 progress.operands.push_back(Operand {
+                    master,
                     pc,
                     logical,
                     address,
@@ -373,7 +394,7 @@ impl Debug {
                     at,
                     ordinal,
                     DebugAccess {
-                        master: debug::GPU,
+                        master,
                         address: logical,
                         width,
                         lanes: u8::MAX << (8 - width),
@@ -390,7 +411,8 @@ impl Debug {
             DebugEvent::Access(access) => self.watch(at, ordinal, access, AccessPhase::Post),
             DebugEvent::RiscAccess(mut access) => {
                 if let Some(index) = progress.operands.iter().position(|op| {
-                    Some(op.pc) == access.pc
+                    op.master == access.master
+                        && Some(op.pc) == access.pc
                         && op.address == access.address
                         && op.kind == access.kind
                 }) && let Some(operand) = progress.operands.remove(index)
@@ -419,6 +441,10 @@ impl Debug {
 }
 
 impl Debugger for Debug {
+    fn load_enabled(&self) -> bool {
+        self.load.is_some()
+    }
+
     fn check(&mut self, at: u64, events: &[DebugEvent]) -> Option<u64> {
         // A host event due at this boundary has not reached the board yet.
         // Discover pending starts after the session admits that event.
@@ -428,32 +454,25 @@ impl Debugger for Debug {
             events
         };
         let mut progress = self.progress.clone();
-        let mut cpu_ordinal = 0;
-        let mut gpu_ordinal = 0;
+        let mut ordinals = [0; 3];
         for &event in events {
-            let ordinal = match event {
-                DebugEvent::RiscStart { .. }
-                | DebugEvent::RiscOperand { .. }
-                | DebugEvent::RiscAccess(_)
-                | DebugEvent::Access(DebugAccess {
-                    master: debug::GPU, ..
-                })
-                | DebugEvent::AccessStart(DebugAccess {
-                    master: debug::GPU, ..
-                }) => {
-                    let ordinal = gpu_ordinal;
-                    gpu_ordinal += 1;
-                    ordinal
+            let master = match event {
+                DebugEvent::RiscStart { variant, .. } | DebugEvent::RiscOperand { variant, .. } => {
+                    Some(risc_master(variant))
                 }
-                DebugEvent::Cpu(ProbeEvent::Insn { .. })
-                | DebugEvent::AccessStart(_)
-                | DebugEvent::Access(_) => {
-                    let ordinal = cpu_ordinal;
-                    cpu_ordinal += 1;
-                    ordinal
-                }
-                _ => 0,
+                DebugEvent::AccessStart(access)
+                | DebugEvent::Access(access)
+                | DebugEvent::RiscAccess(access) => Some(access.master),
+                DebugEvent::Cpu(ProbeEvent::Insn { .. }) => Some(debug::CPU),
+                _ => None,
             };
+            let ordinal = master
+                .and_then(|master| ordinals.get_mut(usize::from(master)))
+                .map_or(0, |next| {
+                    let ordinal = *next;
+                    *next += 1;
+                    ordinal
+                });
             self.observe(at, ordinal, event, &mut progress);
             if let Some(step) = &mut progress.step {
                 advance_step(step, at, event);
@@ -475,6 +494,16 @@ impl Debugger for Debug {
                 }
             }
         }
+        if let Some(profile) = &mut self.profile {
+            for &event in events {
+                profile.event(at, event);
+            }
+        }
+        if let Some(load) = &mut self.load {
+            for &event in events {
+                load.event(at, event);
+            }
+        }
         core::mem::swap(&mut self.progress, &mut self.trial);
     }
 }
@@ -483,7 +512,18 @@ fn advance_step(step: &mut Step, at: u64, event: DebugEvent) {
     if matches!(step.wait, Wait::Boundary { .. }) {
         return;
     }
-    match (step.source(), event) {
+    let source_id = step.source();
+    match event {
+        DebugEvent::RiscIrq { variant, .. }
+        | DebugEvent::RiscHandler { variant, .. }
+        | DebugEvent::RiscRetire { variant, .. }
+            if source(risc_master(variant)) != source_id =>
+        {
+            return;
+        }
+        _ => {}
+    }
+    match (source_id, event) {
         (
             M68K,
             DebugEvent::Cpu(ProbeEvent::Accept {
@@ -491,13 +531,7 @@ fn advance_step(step: &mut Step, at: u64, event: DebugEvent) {
                 ..
             }),
         )
-        | (
-            GPU,
-            DebugEvent::RiscIrq {
-                variant: Variant::Gpu,
-                ..
-            },
-        ) => {
+        | (_, DebugEvent::RiscIrq { .. }) => {
             step.wait = Wait::Interrupt(Some(Time::jag(at)));
         }
         (
@@ -522,13 +556,7 @@ fn advance_step(step: &mut Step, at: u64, event: DebugEvent) {
             };
             step.wait = Wait::Boundary { at, cut, detail };
         }
-        (
-            GPU,
-            DebugEvent::RiscHandler {
-                variant: Variant::Gpu,
-                pc,
-            },
-        ) => {
+        (_, DebugEvent::RiscHandler { pc, .. }) => {
             let accepted_at = match step.wait {
                 Wait::Interrupt(at) => at,
                 _ => None,
@@ -539,14 +567,7 @@ fn advance_step(step: &mut Step, at: u64, event: DebugEvent) {
                 detail: Boundary::Handler { pc, accepted_at },
             };
         }
-        (
-            GPU,
-            DebugEvent::RiscRetire {
-                variant: Variant::Gpu,
-                pc,
-                branch,
-            },
-        ) => match step.wait {
+        (_, DebugEvent::RiscRetire { pc, branch, .. }) => match step.wait {
             Wait::Retirement
                 if branch && matches!(step.unit, StepUnit::BranchAndDelaySlot { .. }) =>
             {
@@ -606,7 +627,15 @@ pub(super) fn source(master: u8) -> SourceId {
     match master {
         debug::CPU => M68K,
         debug::GPU => GPU,
+        debug::DSP => DSP,
         _ => SourceId(u32::from(master) + 32),
+    }
+}
+
+pub(super) const fn risc_master(variant: Variant) -> u8 {
+    match variant {
+        Variant::Gpu => debug::GPU,
+        Variant::Dsp => debug::DSP,
     }
 }
 
@@ -628,6 +657,7 @@ pub(super) fn covers(access: DebugAccess, address: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jag::GPU_SPACE;
     use top_host_api::RuleAction;
 
     const BRANCH: u32 = 0xf0_3000;

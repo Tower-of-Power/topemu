@@ -23,12 +23,13 @@ use crate::{PauseHandle, WriteAck, md::NoMemory};
 
 mod debug;
 mod input;
+mod metrics;
 mod presentation;
 mod saves;
 mod state;
 mod stops;
 
-pub use debug::{GPU, GPU_SPACE};
+pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE};
 
 const INPUT_LIMIT: usize = 1024;
 type InputQueue = VecDeque<(Time, Input)>;
