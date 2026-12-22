@@ -880,11 +880,12 @@ fn atx(sectors: &[(u8, u8, u16, u8)], weak: &[(u8, u16)]) -> DiskMedia {
 }
 
 /// Reads `sector` and returns the reply, the data and the controller status.
+/// The slowest read, a missing sector on the 810, takes 30 revolutions.
 fn read(rig: &mut Rig, at: u64, sector: u16) -> (u8, Vec<u8>, u8) {
     let t0 = rig.command(at, b'R', sector);
     rig.idle();
     let (_, result, data) = reply(&rig.take(t0));
-    let controller = rig.status(at + 30 * R)[1];
+    let controller = rig.status(at + 35 * R)[1];
     (result, data, controller)
 }
 
