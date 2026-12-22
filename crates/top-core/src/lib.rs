@@ -21,6 +21,7 @@ pub mod a7800;
 mod access;
 mod cd_layout;
 mod cdrom;
+pub mod cpu_identity;
 mod diagnostics;
 mod exec;
 pub mod gb;
