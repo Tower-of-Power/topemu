@@ -1,6 +1,6 @@
 //! Display fetch windows, SATB search, tile decode and dot composition.
 
-use super::raster::{NEVER, Raster};
+use super::raster::{NEVER, Raster, first_from};
 use super::{BusOwner, CR, Layer, Pixel, RasterTick, Vdc};
 use crate::state::wire_fields;
 use crate::{SATB_ENTRIES, SPRITE_CELLS_PER_LINE};
@@ -354,10 +354,7 @@ impl Render {
         } else {
             [NEVER; 2]
         };
-        [self.search_at, bg[0], bg[1]]
-            .into_iter()
-            .filter(|&at| at >= now)
-            .fold(NEVER, u64::min)
+        first_from(now, [self.search_at, bg[0], bg[1]])
     }
 
     pub(super) const fn sprite_slot_reserved(&self, now: u64) -> bool {

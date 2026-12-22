@@ -6,8 +6,10 @@ use crate::{
     instruction_len, psw, state::Frame,
 };
 
-/// More clocks than any refill, load or store with waits of up to 8 lasts.
-const LONGEST_DATA: u32 = 32;
+/// Longest wait [`Memory::access`] may report.
+const LONGEST_WAIT: u8 = 4;
+/// More clocks than any refill, load or store lasts, both beats waiting.
+const LONGEST_DATA: u32 = 14;
 /// More clocks than any branch lasts.
 const LONGEST_BRANCH: u32 = 5;
 
@@ -27,7 +29,7 @@ pub trait Memory: Bus {
     fn serves(&self, address: u32, width: Width, write: bool) -> bool;
 
     /// Grant and apply one beat. Returns the data read and the clocks from
-    /// grant to effect, at most 8.
+    /// grant to effect, at most 4.
     fn access(&mut self, address: u32, width: Width, write: Option<u32>) -> (u32, u8);
 }
 
@@ -42,27 +44,29 @@ impl Cpu {
             || self.s.halt != Halt::Running
             || self.s.reset_pending
             || self.s.held_irq.is_some()
-            || !self.cache_active(bus)
         {
             return run;
         }
-        // No instruction taken here changes these PSW bits.
+        // No instruction taken here changes these PSW bits, or the cache's.
+        let cached = self.cache_active(bus);
         let level = (self.s.psw & psw::I) >> 16;
-        if self.s.psw & psw::AE != 0
-            || (self.s.nmi_pending && self.s.psw & psw::NP == 0)
+        if (self.s.nmi_pending && self.s.psw & psw::NP == 0)
             || (self.s.psw & (psw::NP | psw::EP | psw::ID) == 0
                 && self.s.lines.irq.is_some_and(|irq| u32::from(irq) >= level))
         {
             return run;
         }
+        let trap = (self.s.psw & psw::AE != 0).then_some(self.s.adtre);
         // Wherever this stops, the phase says what the ordinary path does next.
-        while let Some(first) = self.leap_fetch(bus, &mut run, limit, 0) {
+        while trap != Some(self.s.pc)
+            && let Some(first) = self.leap_fetch(bus, &mut run, limit, 0, cached)
+        {
             let mut tail = 0;
             if instruction_len(first) == 4 {
                 self.s.frame.first = first;
                 self.s.phase = Phase::Tail;
                 run.issued = true;
-                let Some(word) = self.leap_fetch(bus, &mut run, limit, 2) else {
+                let Some(word) = self.leap_fetch(bus, &mut run, limit, 2, cached) else {
                     break;
                 };
                 tail = word;
@@ -124,8 +128,18 @@ impl Cpu {
         run: &mut Leap,
         limit: u32,
         offset: u32,
+        cached: bool,
     ) -> Option<u16> {
         let address = self.s.pc.wrapping_add(offset);
+        if !cached {
+            if run.clocks + LONGEST_DATA >= limit || !bus.serves(address, Width::Half, false) {
+                return None;
+            }
+            let (data, wait) = bus.access(address, Width::Half, None);
+            run.clocks += u32::from(wait) + offset; // The tail takes 2 more clocks.
+            self.s.sequence = self.s.sequence.wrapping_add(1);
+            return Some(halfword(data, 0));
+        }
         if let Some(word) = self.s.cache.lookup(address) {
             return Some(word);
         }
@@ -136,6 +150,7 @@ impl Cpu {
             return None;
         }
         let (mut data, wait) = bus.access(base, width, None);
+        debug_assert!(wait <= LONGEST_WAIT);
         run.clocks += u32::from(wait) + if split { 3 } else { 2 };
         self.s.sequence = self.s.sequence.wrapping_add(1);
         if split {
@@ -174,8 +189,10 @@ impl Cpu {
             self.s.sequence = self.s.sequence.wrapping_add(1);
         }
         debug_assert!(matches!(transfer.use_, Use::Load | Use::Store));
+        debug_assert!(wait <= LONGEST_WAIT);
         self.data_complete(transfer, data);
         clocks += u32::from(self.s.clocks);
+        debug_assert!(clocks < LONGEST_DATA);
         self.s.clocks = 0;
         self.commit_data();
         Some(clocks)
