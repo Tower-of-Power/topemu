@@ -16,6 +16,7 @@ pub enum PcfxChip {
     System,
     Irq,
     Timer,
+    Aurora,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,7 +39,7 @@ pub enum PcfxSector {
 pub enum PcfxEventKind {
     Write {
         chip: PcfxChip,
-        port: u16,
+        port: u32,
         value: u32,
         size: Size,
         address: u32,
@@ -77,6 +78,16 @@ pub enum PcfxEventKind {
     RainbowBlock {
         marker: u8,
         phase: u8,
+    },
+    AuroraCommand {
+        opcode: u8,
+        option: u8,
+        words: u8,
+        prefix: [u16; 4],
+    },
+    AuroraState {
+        front: u8,
+        causes: u16,
     },
     Reset,
 }
