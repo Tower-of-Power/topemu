@@ -222,7 +222,7 @@
 //! - U-1949 — CX53 gain, integration and timing under changing motion.
 //! - U-1950 — period adapter transfer functions and timing.
 //! - U-1951 — physical power-on distributions and reset state across boards.
-//! - U-1958 — nominal NTSC vertical sync edges (provisional lines 251–253).
+//! - U-1959 — nominal NTSC vertical sync edges (provisional lines 251–253).
 //!
 //! ## References
 //!

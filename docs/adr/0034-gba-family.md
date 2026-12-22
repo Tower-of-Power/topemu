@@ -153,7 +153,11 @@ held transaction. Use it for every `try_read_port` attempt and the final
 `finish_read` data sample, including both grants of a split word.
 `PpuSignals` carries IRQ bits, H/VBlank, capture request and capture control
 strobes. `AgbPixelSink` receives ordered `(at, x: u16, y: u16, bgr555: u16)`
-with emission at a master-cycle edge. The board converts to reference
+with emission at a master-cycle edge. When `capture_control` reports
+`SampleArm`, the board calls `latch_capture` with DMA3's pre-bus enable and
+special timing state. On `EndField`, clear DMA3 enable if still enabled.
+When `capture_line` is set, post the ordinary DMA3 capture request. The
+board converts output to reference
 time and canonical spans. #484 implements a board-local counter shell on
 this seam, including line edges. #489 replaces it with the real device.
 

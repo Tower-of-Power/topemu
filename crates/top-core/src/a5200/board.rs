@@ -34,7 +34,7 @@ const STOCK_BIOS: [[u8; 20]; 2] = [
     ],
 ];
 
-// Nominal three-line sync interval. See U-1958 for the unresolved board edges.
+// Nominal three-line sync interval. See U-1959 for the unresolved board edges.
 pub(super) const NTSC_SYNC: core::ops::Range<u16> = 251..254;
 
 /// The physical 5200 board. Firmware revision is selected independently.

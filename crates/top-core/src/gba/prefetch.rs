@@ -75,7 +75,7 @@ impl Prefetch {
         if width == 0 || delta % width != 0 || delta / width >= u32::from(self.count) {
             return None;
         }
-        let consumed = (delta / width + 1) as u8;
+        let consumed = u8::try_from(delta / width + 1).ok()?;
         let result = self.words[usize::from((self.index + consumed - 1) & 7)];
         self.index = (self.index + consumed) & 7;
         self.head = addr.wrapping_add(width);
