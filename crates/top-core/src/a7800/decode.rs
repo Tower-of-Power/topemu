@@ -49,7 +49,7 @@ impl Control {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 #[repr(u8)]
-pub(super) enum Target {
+pub enum Target {
     Tia = 0,
     Maria = 1,
     Sram = 2,
@@ -146,7 +146,7 @@ impl Bus {
         }
     }
 
-    pub(super) fn dma_memory(&mut self, maria_status: u8, at: u64) -> impl DmaMemory + '_ {
+    pub(super) fn dma_memory(&mut self, maria_status: u8, at: u64) -> MariaMemory<'_> {
         MariaMemory {
             bus: self,
             maria_status,
@@ -155,10 +155,32 @@ impl Bus {
     }
 }
 
-struct MariaMemory<'a> {
+pub(super) struct MariaMemory<'a> {
     bus: &'a mut Bus,
     maria_status: u8,
     at: u64,
+}
+
+impl MariaMemory<'_> {
+    pub(super) fn target(&self, access: DmaAccess) -> Option<super::DmaTarget> {
+        if access.forced_zero() {
+            return None;
+        }
+        let decode = Decode::new(self.bus.control, access.address, BusMaster::Maria, true);
+        let cart_rom =
+            if decode.target == Target::Cart && self.bus.sound.read(decode.address).is_none() {
+                self.bus
+                    .cart
+                    .mapped_rom_offset(BusMaster::Maria, decode.address)
+            } else {
+                None
+            };
+        Some(super::DmaTarget {
+            device: decode.target,
+            device_address: decode.address,
+            cart_rom,
+        })
+    }
 }
 
 impl DmaMemory for MariaMemory<'_> {

@@ -138,6 +138,7 @@ pub struct Resolution<'a> {
     pub role: MediaRole,
     pub conflicts: Conflicts,
     board: BoardConfig,
+    catalogued_game: bool,
 }
 
 impl Resolution<'_> {
@@ -145,6 +146,12 @@ impl Resolution<'_> {
     #[must_use]
     pub const fn board(&self) -> &BoardConfig {
         &self.board
+    }
+
+    /// The resolved board matches a catalogue entry for this exact game payload.
+    #[must_use]
+    pub const fn is_catalogued_game(&self) -> bool {
+        self.catalogued_game
     }
 }
 
@@ -576,6 +583,9 @@ fn resolve_with_evidence(
         role,
         board,
         conflicts,
+        catalogued_game: role == MediaRole::Game
+            && select(header, facts, BoardChoice::Catalogue)
+                .is_ok_and(|(catalogue, _)| board == catalogue),
         identity: Identity {
             bytes: payload.len() as u64,
             sha256: Sha256::digest(payload).into(),
