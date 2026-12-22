@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 5200 session checkpoints and transactional external state loads.
 
-use super::*;
+use alloc::vec::Vec;
+use top_core::{
+    ProbeEvent, ResumeSet, Slot,
+    a5200::{A5200Field, Machine},
+    av,
+};
+use top_host_api::{StateContext, StateError, Time};
+
+use super::A5200Session;
+use crate::{
+    Capture, FrameDigests,
+    state::{file_error, positional_error},
+};
 
 /// A same-instance snapshot of the machine, partial output and observer journal.
 pub struct A5200Checkpoint {
@@ -10,7 +22,7 @@ pub struct A5200Checkpoint {
     capture: Capture,
     digests: Option<FrameDigests>,
     journal: Vec<ProbeEvent>,
-    resume: Option<(Option<u16>, top_core::ResumeSet)>,
+    resume: Option<(Option<u16>, ResumeSet)>,
 }
 
 impl A5200Session {

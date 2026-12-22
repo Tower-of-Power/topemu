@@ -7,7 +7,7 @@ use top_core::{
     Inspect, Play, ProbeEvent, Scratch, Slot, System, TableKind,
     a5200::{
         A5200, A5200Field, A5200FileTools, COLOUR_TICKS, Config, Controller, Device, Error,
-        FirmwareRole, Input, Machine, SLOT_TICKS, TICKS_PER_SECOND,
+        FirmwareRole, Input, Machine, TICKS_PER_SECOND,
     },
     av,
     cartridge::a5200::{Provenance, Resolution},
@@ -22,7 +22,7 @@ use top_host_api::{
 
 use crate::{
     Capture, FrameDigests, IntegrityClaim, NativeSession, SessionSystem, Surface,
-    state::{file_error, positional_error},
+    state::positional_error,
     system::{SAMPLE_RATE, stopped},
 };
 use present::Picture;

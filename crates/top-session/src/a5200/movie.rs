@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Cold-start Atari 5200 movies and peer identity (ADR-0036 §§6–8).
 
-use top_host_api::a5200::{ControllerInput, MovieInput, MovieTrackball};
+use alloc::vec::Vec;
+use top_core::{
+    a5200::{A5200Field, Controller, Device, FirmwareRole, Input, SLOT_TICKS},
+    cartridge::a5200::Provenance,
+};
+use top_host_api::{
+    StateError, StopReason, Time,
+    a5200::{ControllerInput, MovieInput, MovieTrackball},
+};
+
 use top_state::{Put, Xxh64, file::DEFAULT_SEED};
 
-use super::*;
+use super::A5200Session;
+use crate::{IntegrityClaim, state::positional_error, system::stopped};
 
 pub const A5200_FRAME_CUT: u8 = 1;
 const INPUT_FORMAT: u8 = 1; // Tags are append-only under this record width.
