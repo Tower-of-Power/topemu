@@ -160,6 +160,7 @@ impl Window {
 pub(super) struct RiscWindows {
     pub gpu: Window,
     pub dsp: Window,
+    pub frontier: u64,
 }
 
 impl RiscWindows {
@@ -167,10 +168,11 @@ impl RiscWindows {
         Self {
             gpu: Window::new(),
             dsp: Window::new(),
+            frontier: 0,
         }
     }
 
-    pub fn prepare(&mut self, board: &mut Board, mut limit: WindowLimit) -> u64 {
+    pub fn prepare(&mut self, board: &mut Board, mut limit: WindowLimit) {
         let certified = limit.certified;
         let busy = board.jerry.host_busy();
         if certified > limit.at {
@@ -186,10 +188,11 @@ impl RiscWindows {
         let dsp = self
             .dsp
             .prepare(&mut board.jerry.dsp, &mut board.jerry.ram, limit, busy);
-        gpu.min(dsp)
+        self.frontier = gpu.min(dsp);
     }
 
     pub fn sync(&mut self, board: &mut Board, variant: Variant, period: u64) {
+        self.frontier = 0;
         let at = board.state.next_system;
         match variant {
             Variant::Gpu => self

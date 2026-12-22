@@ -28,7 +28,7 @@ use super::{
     CdSpeed, JagOptions, JagTimebase, Profile,
     av::AvCapture,
     board::Board,
-    bus::{Arbiter, Beat, Port, ReadyPort, RiscPort, deadline},
+    bus::{Arbiter, Beat, Port, ReadyPort, RiscPort, arbiter::DeadlineOwner, deadline},
     cart::{Cartridge, CartridgeFormat},
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
@@ -360,24 +360,6 @@ impl JagMachine {
             PlayEdge::BoardLatch
         };
         self.play_stats.edge(reason);
-    }
-
-    fn play_peripheral_deadline(&self) -> u64 {
-        let board = &self.board;
-        [
-            board.state.reset,
-            Some(board.jerry.deadline(self.params.grid.audio_48k_period())),
-            board.ports.deadline(),
-            board.cart.deadline(),
-            board
-                .cd
-                .as_ref()
-                .and_then(|cd| cd.play_deadline(&board.jerry.chip)),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(u64::MAX)
     }
 
     /// Board events independent of the recurring system edge. The quiet
@@ -839,6 +821,73 @@ impl JagMachine {
     }
 }
 
+// Host inputs and restore start a new Play pass. Within the pass each
+// peripheral's deadline is refreshed by its own sample or bus effect.
+struct PlayDeadlines {
+    jerry: u64,
+    cart: Option<u64>,
+    cd: Option<u64>,
+    next: u64,
+}
+
+impl PlayDeadlines {
+    fn new(board: &Board, audio_period: u64) -> Self {
+        let mut deadlines = Self {
+            jerry: board.jerry.deadline(audio_period),
+            cart: board.cart.deadline(),
+            cd: Self::cd_deadline(board),
+            next: u64::MAX,
+        };
+        deadlines.refresh_min(board);
+        deadlines
+    }
+
+    fn cd_deadline(board: &Board) -> Option<u64> {
+        board
+            .cd
+            .as_ref()
+            .and_then(|cd| cd.play_deadline(&board.jerry.chip))
+    }
+
+    fn refresh_min(&mut self, board: &Board) {
+        self.next = [
+            self.cart,
+            self.cd,
+            board.state.reset,
+            board.ports.deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(self.jerry, u64::min);
+    }
+
+    fn update(
+        &mut self,
+        machine: &JagMachine,
+        at: u64,
+        owner: DeadlineOwner,
+        cd_due: bool,
+        jerry_write: bool,
+    ) {
+        let board = &machine.board;
+        let audio_period = machine.params.grid.audio_48k_period();
+        if self.jerry <= at || jerry_write || owner == DeadlineOwner::Jerry {
+            self.jerry = board.jerry.deadline(audio_period);
+        }
+        if self.cart.is_some_and(|t| t <= at) || owner == DeadlineOwner::Cart {
+            self.cart = board.cart.deadline();
+        }
+        if cd_due
+            || self.cd.is_some_and(|t| t <= at)
+            || matches!(owner, DeadlineOwner::Cd | DeadlineOwner::Jerry)
+            || jerry_write
+        {
+            self.cd = Self::cd_deadline(board);
+        }
+        self.refresh_min(board);
+    }
+}
+
 impl Composition for Jag {
     type Machine = JagMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Jag;
@@ -866,22 +915,28 @@ impl Composition for Jag {
         } else {
             // Scoped to this pass so restore, host writes and topology
             // changes between calls always start from the device state.
-            let mut peripherals = machine.play_peripheral_deadline();
+            let mut peripherals =
+                PlayDeadlines::new(&machine.board, machine.params.grid.audio_48k_period());
             let mut cpu_wait = CpuWait::Clock;
             let mut windows = RiscWindows::new();
             loop {
-                let boundary = machine.play_event(cursor, run.target, peripherals);
+                let boundary = machine.play_event(cursor, run.target, peripherals.next);
                 let system = machine.board.state.next_system;
                 let at = cursor.max(system.min(boundary));
                 if at >= run.target {
                     break;
                 }
                 if at == system {
-                    let limit = machine.play_window_limit(at, boundary, run.target, cpu_wait);
-                    let risc = windows.prepare(&mut machine.board, limit);
-                    if let Some(after) =
-                        machine.skip_quiet_clocks(at, boundary.min(risc), cpu_wait, &windows)
-                    {
+                    if at >= windows.frontier {
+                        let limit = machine.play_window_limit(at, boundary, run.target, cpu_wait);
+                        windows.prepare(&mut machine.board, limit);
+                    }
+                    if let Some(after) = machine.skip_quiet_clocks(
+                        at,
+                        boundary.min(windows.frontier),
+                        cpu_wait,
+                        &windows,
+                    ) {
                         cursor = after;
                         continue;
                     }
@@ -890,10 +945,11 @@ impl Composition for Jag {
                     machine.board.cd.as_mut().is_some_and(|cd| {
                         cd.advance_play_serial(&mut machine.board.jerry.chip, at)
                     });
-                let due = at >= peripherals || cd_due;
+                let due = at >= peripherals.next || cd_due;
                 #[cfg(feature = "jag-play-stats")]
                 machine.record_play_edge(at, due, cpu_wait, &windows);
-                let reschedule = due || machine.bus.peripheral_effect_at(at);
+                let owner = machine.bus.deadline_owner_at(at);
+                let resetting = machine.board.state.reset == Some(at);
                 #[cfg(feature = "jag-play-stats")]
                 let previous_blitter = machine.board.blitter.stats_sequence();
                 let (wait, jerry_write) = machine.step_with_peripherals(
@@ -910,8 +966,11 @@ impl Composition for Jag {
                 }
                 cpu_wait = wait;
                 // DSP register writes bypass the main-bus effect phase.
-                if reschedule || jerry_write {
-                    peripherals = machine.play_peripheral_deadline();
+                if resetting {
+                    peripherals =
+                        PlayDeadlines::new(&machine.board, machine.params.grid.audio_48k_period());
+                } else if due || owner != DeadlineOwner::None || jerry_write {
+                    peripherals.update(machine, at, owner, cd_due, jerry_write);
                 }
                 cursor = at + 1;
             }

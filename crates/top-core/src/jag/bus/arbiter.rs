@@ -220,6 +220,14 @@ impl Default for BusState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::jag) enum DeadlineOwner {
+    None,
+    Cd,
+    Cart,
+    Jerry,
+}
+
 pub(in crate::jag) struct Arbiter {
     pub state: BusState,
     pub period: u64,
@@ -648,16 +656,21 @@ impl Arbiter {
         }
     }
 
-    /// These targets can change a peripheral deadline even on reads, e.g.
-    /// cartridge EEPROM clocks and Butch reply acknowledgement.
-    pub fn peripheral_effect_at(&self, at: u64) -> bool {
-        self.state.active.is_some_and(|grant| {
-            grant.effect == at
-                && matches!(
-                    grant.beat.target,
-                    Target::Asic | Target::Butch | Target::Cart
-                )
-        })
+    pub fn deadline_owner_at(&self, at: u64) -> DeadlineOwner {
+        let Some(grant) = self.state.active.filter(|grant| grant.effect == at) else {
+            return DeadlineOwner::None;
+        };
+        match grant.beat.target {
+            Target::Butch | Target::Cart => DeadlineOwner::Cd,
+            Target::Asic => match 0xe0_0000 | grant.beat.addr & 0x1f_ffff {
+                0xf1_4000..=0xf1_5fff => DeadlineOwner::Cart,
+                0xf1_0000..=0xf1_a0ff | 0xf1_a124..=0xf1_afff | 0xf1_e000..=0xf1_ffff => {
+                    DeadlineOwner::Jerry
+                }
+                _ => DeadlineOwner::None,
+            },
+            _ => DeadlineOwner::None,
+        }
     }
 
     pub fn refresh_deadline(&self) -> Option<u64> {
