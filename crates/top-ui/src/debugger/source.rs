@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Command, describe, hex, listing_address, listing_row, mono};
+use super::{Command, describe, hex, listing_row, mono};
 use egui::{Align, Button, CollapsingHeader, Label, RichText, ScrollArea, Ui};
 use top_host_api::{
     DebugCpu, Location, Rule, RuleId, RuleSelector, SourceId, SourceRow, SourceView,
@@ -166,7 +166,7 @@ fn disassembly(ui: &mut Ui, cpu: &DebugCpu, current: Option<&Location>, row: &So
                 ui,
                 instruction,
                 [0, hex(&instruction.bytes).len()],
-                listing_address(cpu, instruction.pc),
+                super::listing_address(cpu, instruction.pc),
                 here,
                 false,
             );
