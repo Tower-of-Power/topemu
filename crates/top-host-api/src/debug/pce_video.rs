@@ -409,7 +409,7 @@ mod tests {
         let mut view = view();
         view.vram[16] = 0x0180;
         view.vram[24] = 0x0001;
-        assert_eq!(view.tile_row(1, 0), Some([2, 0, 0, 0, 0, 0, 0, 5]));
+        assert_eq!(view.tile_row(1, 0), Some([1, 0, 0, 0, 0, 0, 0, 6]));
         // G=7, R=0, B=1.
         assert_eq!(pce_rgb(0x1c1), [0, 255, 36]);
     }

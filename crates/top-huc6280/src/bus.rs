@@ -133,6 +133,30 @@ pub trait Bus {
     fn observe(&mut self, _transfer: Transfer) {}
 }
 
+/// Memory with no wait, pin or schedule effect, for [`Cpu::run_memory`].
+///
+/// [`Cpu::run_memory`]: crate::Cpu::run_memory
+pub trait Memory {
+    /// `None` refuses the access and must leave everything unchanged.
+    fn load(&mut self, physical: u32) -> Option<u8>;
+
+    /// `false` refuses the access and must leave everything unchanged.
+    fn store(&mut self, physical: u32, data: u8) -> bool;
+}
+
+/// What [`Cpu::run_memory`] did.
+///
+/// [`Cpu::run_memory`]: crate::Cpu::run_memory
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryRun {
+    /// Master clocks used. The last one ends a bus cycle.
+    pub ticks: u32,
+    /// Completed transfers.
+    pub transfers: u32,
+    /// The last cycle accepted (`true`) or entered (`false`) an interrupt.
+    pub interrupt: Option<bool>,
+}
+
 /// Individual continuation phases are visible for scheduling and debugging.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, top_state::Pod)]
 #[repr(u8)]

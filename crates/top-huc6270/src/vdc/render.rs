@@ -301,6 +301,37 @@ impl Render {
             })
     }
 
+    /// Earliest pending background slot, background end or sprite search.
+    pub(super) fn next_event(&self) -> u64 {
+        let background = if self.bg.live() {
+            self.bg.next.min(self.bg.end)
+        } else {
+            NEVER
+        };
+        background.min(self.search_at)
+    }
+
+    /// First pending edge that does not fall on a dot of the grid at `first`.
+    pub(super) fn off_grid(&self, first: RasterTick) -> u64 {
+        let off = |edge: u64| {
+            let on = edge
+                .checked_sub(first.master)
+                .is_some_and(|gap| gap % u64::from(first.divider) == 0);
+            if on { NEVER } else { edge }
+        };
+        let background = if self.bg.live() {
+            off(self.bg.next).min(off(self.bg.end))
+        } else {
+            NEVER
+        };
+        let search = if self.search_at == NEVER {
+            NEVER
+        } else {
+            off(self.search_at)
+        };
+        background.min(search)
+    }
+
     pub(super) fn end_line(&mut self) {
         self.bg.next = NEVER;
         self.search_at = NEVER;
