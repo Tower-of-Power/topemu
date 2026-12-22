@@ -542,8 +542,10 @@
 #![deny(clippy::float_arithmetic)]
 
 mod chip;
+mod inspect;
 mod priority;
 
 pub use chip::{
     ColourClock, Config, DmaSlot, Gtia, LINE_CLOCKS, Resolved, Standard, State, Variant,
 };
+pub use inspect::{Inspection, Layer, Signals, size_factor};

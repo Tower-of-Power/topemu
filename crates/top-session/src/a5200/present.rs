@@ -233,7 +233,7 @@ fn ladder(sample: u32) -> i32 {
         .sum()
 }
 
-fn colour(palette: &A5200Palette, index: usize) -> u32 {
+pub(super) fn colour(palette: &A5200Palette, index: usize) -> u32 {
     if let A5200Palette::Custom(entries) = palette {
         return entries[index] & 0xff_ffff;
     }

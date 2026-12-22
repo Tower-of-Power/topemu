@@ -19,7 +19,7 @@ use super::{
     BiosImage, CartInput, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaInput, MasterCycle,
     System,
     board::{ARM, Board, Machine},
-    cart::{CartScalars, Cartridge, VideoPakState, ereader::ReaderState},
+    cart::{CartScalars, Cartridge, VideoPakState, ereader::ReaderState, sensors::SensorState},
     cheats::Cheats,
     dma::Dma,
     firmware::Firmware,
@@ -46,6 +46,9 @@ const VIDEO_PAK: [u8; 4] = *b"GBAX";
 const VIDEO_PAK_VERSION: u16 = 1;
 pub(super) const READER: [u8; 4] = *b"GBAE";
 const READER_VERSION: u16 = 1;
+/// Present only on boards with sensors or a motor, for the same reason.
+const SENSORS: [u8; 4] = *b"GBAN";
+const SENSORS_VERSION: u16 = 1;
 /// Present only on machines with the developer log ports.
 const LOG_PORTS: [u8; 4] = *b"GBAL";
 const LOG_PORTS_VERSION: u16 = 1;
@@ -87,6 +90,8 @@ pub struct Scalars {
     #[id(13)]
     reader: Option<ReaderState>,
     #[id(14)]
+    sensors: Option<SensorState>,
+    #[id(15)]
     log_ports: Option<LogPortsState>,
 }
 
@@ -121,6 +126,12 @@ pub fn gba_video_pak_layout() -> ([u8; 4], u16, u64) {
         VIDEO_PAK_VERSION,
         file::layout::<VideoPakState>(),
     )
+}
+
+/// The optional sensor instance, outside [`layout_identity`] like the mapper.
+#[must_use]
+pub fn gba_sensor_layout() -> ([u8; 4], u16, u64) {
+    (SENSORS, SENSORS_VERSION, file::layout::<SensorState>())
 }
 
 /// Optional e-Reader instance, selected by the machine wiring.
@@ -184,6 +195,7 @@ impl Machine {
             video_pak: self.devices.cart.video_pak().copied(),
             cheats: self.cheats,
             reader: self.devices.cart.0.as_ref().and_then(|cart| cart.reader),
+            sensors: self.devices.cart.sensors().copied(),
             log_ports: self.log_ports_state(),
         }
     }
@@ -214,13 +226,37 @@ impl Machine {
         }
         Ok(())
     }
+
+    pub(super) fn describe_sensors<W: Put>(&self, w: &mut W) {
+        if self.devices.cart.sensors().is_some() {
+            descriptor::<SensorState, W>(SENSORS, SENSORS_VERSION, w);
+        }
+    }
+
+    pub(super) fn sensors_wire_len(&self) -> usize {
+        self.devices
+            .cart
+            .sensors()
+            .map_or(0, |_| SensorState::WIRE_LEN)
+    }
+
+    pub(super) fn get_sensors<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
+        s.sensors = self.devices.cart.sensors().copied();
+        if let Some(sensors) = &mut s.sensors {
+            sensors.get(r)?;
+        }
+        Ok(())
+    }
 }
 
 impl Scalars {
-    // The link composition keeps the pre-reader seat record byte-for-byte.
+    // The link composition keeps the base seat record byte-for-byte: the
+    // optional reader and sensor records follow it only on their boards.
     // Linked machines refuse the log ports.
-    pub(super) const LINK_BASE_LEN: usize =
-        Self::WIRE_LEN - <Option<ReaderState>>::WIRE_LEN - <Option<LogPortsState>>::WIRE_LEN;
+    pub(super) const LINK_BASE_LEN: usize = Self::WIRE_LEN
+        - <Option<ReaderState>>::WIRE_LEN
+        - <Option<SensorState>>::WIRE_LEN
+        - <Option<LogPortsState>>::WIRE_LEN;
 
     pub(super) fn put_link<W: Put>(&self, w: &mut W) {
         self.cpu.put(w);
@@ -236,6 +272,7 @@ impl Scalars {
         self.video_pak.put(w);
         self.cheats.put(w);
         self.put_reader(w);
+        self.put_sensors(w);
     }
 
     pub(super) fn get_link<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
@@ -256,6 +293,12 @@ impl Scalars {
     fn put_reader<W: Put>(&self, w: &mut W) {
         if let Some(reader) = &self.reader {
             reader.put(w);
+        }
+    }
+
+    fn put_sensors<W: Put>(&self, w: &mut W) {
+        if let Some(sensors) = &self.sensors {
+            sensors.put(w);
         }
     }
 }
@@ -353,6 +396,9 @@ impl Stateful for Machine {
         if let Some(cart) = &mut self.devices.cart.0 {
             cart.reader = src.reader;
         }
+        if let Some(sensors) = &src.sensors {
+            self.devices.cart.load_sensors(sensors);
+        }
         if let (Some(ports), Some(state)) = (&mut self.log_ports, src.log_ports) {
             ports.state = state;
             ports.discard();
@@ -399,6 +445,7 @@ impl Stateful for Machine {
             descriptor::<VideoPakState, W>(VIDEO_PAK, VIDEO_PAK_VERSION, w);
         }
         self.describe_reader(w);
+        self.describe_sensors(w);
         if self.log_ports.is_some() {
             descriptor::<LogPortsState, W>(LOG_PORTS, LOG_PORTS_VERSION, w);
         }
@@ -408,6 +455,7 @@ impl Stateful for Machine {
         let base = Scalars::WIRE_LEN
             - <Option<VideoPakState>>::WIRE_LEN
             - <Option<ReaderState>>::WIRE_LEN
+            - <Option<SensorState>>::WIRE_LEN
             - <Option<LogPortsState>>::WIRE_LEN;
         base + self
             .devices
@@ -415,6 +463,7 @@ impl Stateful for Machine {
             .video_pak()
             .map_or(0, |_| VideoPakState::WIRE_LEN)
             + self.reader_wire_len()
+            + self.sensors_wire_len()
             + self
                 .log_ports
                 .as_ref()
@@ -437,6 +486,7 @@ impl Stateful for Machine {
             mapper.put(w);
         }
         s.put_reader(w);
+        s.put_sensors(w);
         if let Some(ports) = &s.log_ports {
             ports.put(w);
         }
@@ -459,6 +509,7 @@ impl Stateful for Machine {
             mapper.get(r)?;
         }
         self.get_reader(s, r)?;
+        self.get_sensors(s, r)?;
         s.log_ports = self.log_ports_state();
         if let Some(ports) = &mut s.log_ports {
             ports.get(r)?;
@@ -505,6 +556,9 @@ impl Stateful for Machine {
                 scalar_hash(VIDEO_PAK, VIDEO_PAK, mapper),
             );
         }
+        if let Some(sensors) = &s.sensors {
+            f(SENSORS, SENSORS, scalar_hash(SENSORS, SENSORS, sensors));
+        }
         if let Some(ports) = &s.log_ports {
             f(
                 LOG_PORTS,
@@ -523,6 +577,7 @@ impl Stateful for Machine {
         if !s.cheats.valid(config, s.video_pak.is_some())
             || s.reader.is_some_and(|reader| !reader.valid())
             || s.video_pak.is_some_and(|mapper| !mapper.valid())
+            || s.sensors.is_some_and(|sensors| !sensors.valid())
             || s.log_ports.is_some_and(|ports| !ports.valid())
         {
             return Err(StateError::InvalidScalar);
@@ -536,7 +591,9 @@ impl Stateful for Machine {
     }
 
     fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
-        if s.reader.is_some() != self.reader_state().is_some() {
+        if s.reader.is_some() != self.reader_state().is_some()
+            || s.sensors.is_some() != self.devices.cart.sensors().is_some()
+        {
             return Err(StateError::InvalidScalar);
         }
         let scheduled = s.board.board.inputs.iter().flatten().filter_map(|input| {
@@ -615,6 +672,9 @@ impl FileMachine for Machine {
         instance(v, CHEATS, CHEATS_VERSION, &mut s.cheats)?;
         if let Some(mapper) = &mut s.video_pak {
             instance(v, VIDEO_PAK, VIDEO_PAK_VERSION, mapper)?;
+        }
+        if let Some(sensors) = &mut s.sensors {
+            instance(v, SENSORS, SENSORS_VERSION, sensors)?;
         }
         if let Some(ports) = &mut s.log_ports {
             instance(v, LOG_PORTS, LOG_PORTS_VERSION, ports)?;

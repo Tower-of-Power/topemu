@@ -16,6 +16,7 @@ use top_host_api::{
 use super::{
     debug::{DSP, GPU, MAX_ADDRESS, source_space},
     metrics::{Load, Profile},
+    video_debug::Recorder,
 };
 use crate::M68K;
 
@@ -177,8 +178,11 @@ impl StopMatches {
 pub(super) struct Debug {
     pub rules: Vec<(RuleId, Rule)>,
     pub writes: Option<Writes>,
+    pub track_writes: bool,
+    pub video: Option<Recorder>,
     pub profile: Option<Box<Profile>>,
     pub load: Option<Box<Load>>,
+    pub bus_timeline: Option<Box<Load>>,
     pub profile_epoch: u64,
     next_id: RuleId,
     progress: Progress,
@@ -194,6 +198,16 @@ impl Debug {
             || self.writes.is_some()
             || self.profile.is_some()
             || self.load.is_some()
+            || self.bus_timeline.is_some()
+            || self.video.is_some()
+    }
+
+    pub fn sync_writes(&mut self, cut: Time) {
+        if self.track_writes || self.bus_timeline.is_some() {
+            self.writes.get_or_insert_with(|| Writes::new(cut));
+        } else {
+            self.writes = None;
+        }
     }
 
     pub fn id(&mut self) -> RuleId {
@@ -241,6 +255,10 @@ impl Debug {
         if let Some(load) = &mut self.load {
             **load = Load::new(cut, hold);
         }
+        if let Some(timeline) = &mut self.bus_timeline {
+            **timeline = Load::new(cut, hold).with_timeline();
+        }
+        self.video = self.video.as_ref().map(|_| Recorder::default());
     }
 
     pub fn begin(&mut self, target: Time, pending_input: bool) {
@@ -255,6 +273,9 @@ impl Debug {
         }
         if let Some(load) = &mut self.load {
             load.through(cut.edge);
+        }
+        if let Some(timeline) = &mut self.bus_timeline {
+            timeline.through(cut.edge);
         }
         self.stops.resume.retain(|key| key.at == cut);
         if cut.edge != self.stops.at {
@@ -442,7 +463,11 @@ impl Debug {
 
 impl Debugger for Debug {
     fn load_enabled(&self) -> bool {
-        self.load.is_some()
+        self.load.is_some() || self.bus_timeline.is_some()
+    }
+
+    fn bus_timeline_enabled(&self) -> bool {
+        self.bus_timeline.is_some()
     }
 
     fn check(&mut self, at: u64, events: &[DebugEvent]) -> Option<u64> {
@@ -502,6 +527,16 @@ impl Debugger for Debug {
         if let Some(load) = &mut self.load {
             for &event in events {
                 load.event(at, event);
+            }
+        }
+        if let Some(timeline) = &mut self.bus_timeline {
+            for &event in events {
+                timeline.event(at, event);
+            }
+        }
+        if let Some(video) = &mut self.video {
+            for &event in events {
+                video.retain(at, event);
             }
         }
         core::mem::swap(&mut self.progress, &mut self.trial);

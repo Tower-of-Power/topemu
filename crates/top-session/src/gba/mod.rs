@@ -16,11 +16,14 @@ use top_core::{
         cart::{self, BoardProfile, CartWiring},
     },
 };
-use top_host_api::{FieldInfo, FrameLayout, FrameRef, PixelFormat, PortDevice, Ratio, Time};
+use top_host_api::{
+    FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, Time,
+};
 
 pub mod cards;
 mod console;
 mod debug;
+mod faults;
 mod host;
 mod integrity;
 pub mod link;
@@ -143,8 +146,15 @@ pub struct GbaSession {
     cadence: Option<(u64, bool)>,
     prediction: Option<(NonZeroU8, top_core::gba::GbaSlot)>,
     history: Option<crate::rewind::Ring<Picture>>,
+    /// Motor level of the last confirmed field, empty on boards without one.
+    levels: Vec<Level>,
     stats: GbaFieldEvidence,
     debugger: Option<GbaDebugMux>,
+    faults: Option<faults::Faults>,
+    missing_save_marker: bool,
+    freezes: alloc::vec::Vec<top_host_api::FreezeEntry>,
+    next_freeze: u64,
+    symbols: alloc::sync::Arc<top_probe::symbols::gba::GbaSymbols>,
     debug_state: Option<top_core::gba::GbaRunState>,
     recording: Option<GbaMovie>,
     replay: Option<movie::Playback>,
@@ -204,6 +214,8 @@ impl GbaSession {
         } else {
             [0; 20]
         };
+        let missing_save_marker = config.identity.save_hardware != cart::SaveHardware::None
+            && cart::scan_markers(&config.rom).is_empty();
         let qualification = integrity::Qualification::of(&config);
         let system = System::<Gba>::new_gba(config)?;
         let cold = GbaCartInputs {
@@ -228,8 +240,14 @@ impl GbaSession {
             cadence: None,
             prediction: None,
             history: None,
+            levels: Vec::new(),
             stats: GbaFieldEvidence::default(),
             debugger: None,
+            faults: None,
+            missing_save_marker,
+            freezes: alloc::vec::Vec::new(),
+            next_freeze: 0,
+            symbols: alloc::sync::Arc::default(),
             debug_state: None,
             recording: None,
             replay: None,
@@ -337,6 +355,9 @@ impl GbaSession {
             return Err(GbaCheatError::Refused);
         }
         self.system.queue_gba_cheats(at, patches)?;
+        if let Some(faults) = &mut self.faults {
+            faults.invalidate_wram();
+        }
         self.gate.invalidate_cold_boot();
         self.record(GbaMutation::Cheats(patches.into()));
         Ok(())
@@ -357,6 +378,9 @@ impl GbaSession {
             return Err(GbaCheatError::Refused);
         }
         self.system.queue_gba_cheat_program(at, program)?;
+        if let Some(faults) = &mut self.faults {
+            faults.invalidate_wram();
+        }
         self.gate.invalidate_cold_boot();
         if self.recording.is_some() {
             self.record(GbaMutation::CheatProgram(program.operations().collect()));
@@ -392,6 +416,26 @@ impl GbaSession {
     /// Enable future-picture prediction using a private recovery Slot.
     pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
         self.prediction = depth.map(|depth| (depth, self.system.gba_slot()));
+    }
+
+    /// Motor duty over `[start, cut)`, from the on-time before that window.
+    fn rumble_strength(&self, start: GbaCut, on_before: u64) -> Option<u16> {
+        let on = self.system.gba_motor_on_edges()?;
+        let span = self.cut().edge().saturating_sub(start.edge());
+        let on = u128::from(on.saturating_sub(on_before));
+        let strength = (on * u128::from(u16::MAX))
+            .checked_div(u128::from(span))
+            .unwrap_or_default();
+        Some(u16::try_from(strength).unwrap_or(u16::MAX))
+    }
+
+    fn set_rumble_level(&mut self, strength: Option<u16>) {
+        self.levels.clear();
+        self.levels.extend(strength.map(|strength| Level::Rumble {
+            port: 0,
+            motor: RumbleMotor::Strong,
+            strength,
+        }));
     }
 
     /// The canonical picture of the last complete field, without presentation.
@@ -444,11 +488,16 @@ impl GbaSession {
     }
 
     fn run_unobserved(&mut self, limit: Option<GbaCut>) -> Result<(), GbaRunError> {
+        self.run_prefix(limit, false)
+    }
+
+    fn run_prefix(&mut self, limit: Option<GbaCut>, retained: bool) -> Result<(), GbaRunError> {
         let field = *self
             .capture
             .field
             .get_or_insert_with(|| self.system.gba_field());
-        let mut sink = self.capture.sink();
+        let faults = if retained { self.faults.as_mut() } else { None };
+        let mut sink = self.capture.sink_with_faults(faults);
         if let Some(limit) = limit {
             self.system.run_gba_field_prefix(field, limit, &mut sink)?;
         } else {
@@ -491,6 +540,7 @@ struct Capture {
     arena: GbaVideoArena,
     prefix: Option<av::FieldPrefix>,
     pcm: Vec<[i16; 2]>,
+    monitor_pcm: Vec<[i16; 2]>,
     first_pcm: u64,
     log: console::Log,
 }
@@ -504,7 +554,10 @@ impl Capture {
         writer
     }
 
-    fn sink(&mut self) -> CaptureSink<'_> {
+    fn sink_with_faults<'a>(
+        &'a mut self,
+        faults: Option<&'a mut faults::Faults>,
+    ) -> CaptureSink<'a> {
         let mut writer = self.arena.writer();
         if let Some(prefix) = self.prefix {
             writer.resume(prefix);
@@ -517,6 +570,7 @@ impl Capture {
             prefix: &mut self.prefix,
             pcm: &mut self.pcm,
             first: &mut self.first_pcm,
+            faults,
             log: &mut self.log,
         }
     }
@@ -527,6 +581,7 @@ struct CaptureSink<'a> {
     prefix: &'a mut Option<av::FieldPrefix>,
     pcm: &'a mut Vec<[i16; 2]>,
     first: &'a mut u64,
+    faults: Option<&'a mut faults::Faults>,
     log: &'a mut console::Log,
 }
 
@@ -543,6 +598,16 @@ impl FrameSink for CaptureSink<'_> {
 
     fn raster_span(&mut self, origin: u64, span: av::Span, codes: &[av::PixelCode]) {
         self.writer.raster_span(origin, span, codes);
+    }
+
+    fn wants_gba_guest_facts(&self) -> bool {
+        self.faults.is_some()
+    }
+
+    fn gba_guest_fact(&mut self, fact: top_host_api::guest::GbaGuestFact) {
+        if let Some(faults) = &mut self.faults {
+            faults.observe(fact);
+        }
     }
 
     fn debug_log(&mut self, edge: u64, level: Option<u8>, text: &[u8]) {
@@ -630,6 +695,7 @@ fn launch_config(
                     mirroring: false,
                     gpio: None,
                     video_pak: false,
+                    tilt: false,
                     ereader: None,
                 },
             )
@@ -646,6 +712,7 @@ fn launch_config(
         mirroring: wiring.mirroring,
         gpio: wiring.gpio,
         video_pak: wiring.video_pak,
+        tilt: wiring.tilt,
         ereader: wiring.ereader,
         save: cold.save,
         rtc: cold.rtc,

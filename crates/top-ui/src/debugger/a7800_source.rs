@@ -8,7 +8,9 @@ use top_i18n::t;
 use super::Command;
 
 pub(super) fn is_sally(cpu: &DebugCpu) -> bool {
-    cpu.name == "SALLY" && cpu.source == SourceId::from(top_host_api::A7800Device::Sally)
+    cpu.name == "SALLY"
+        && cpu.source == SourceId::from(top_host_api::A7800Device::Sally)
+        && cpu.ram_start == 0x1800
 }
 
 pub(super) fn step(ui: &mut Ui, stopped: bool, master: SourceId) -> Option<Command> {

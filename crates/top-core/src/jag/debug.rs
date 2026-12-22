@@ -6,11 +6,16 @@ use alloc::vec::Vec;
 use top_bus::{CycleKind, CycleStatus, ProbeEvent};
 use top_time::Time;
 
-pub use top_bus::InputKind;
+pub use top_bus::{InputKind, av::jag::JagSample};
 pub use top_jrisc::Cpu as RiscCpu;
 pub use top_jrisc::{Decoded, Disassembly, Op, Variant, decode, disassemble};
+pub use top_tom::{
+    colour,
+    op::Stage as OpStage,
+    raster::{Bank, Raster},
+};
 
-pub use super::machine::{BLITTER, CPU, DSP, GPU, OP};
+pub use super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 use super::{
     Jag, JagMachine,
     board::{DRAM_MASK, risc_local},
@@ -52,6 +57,16 @@ pub enum DebugEvent {
     BusRelease {
         end: u64,
     },
+    /// Masters with ready requests still queued after arbitration.
+    BusWaiting {
+        mask: u8,
+    },
+    /// A DRAM beat selected a different row in its bank.
+    BusPage {
+        bank: u8,
+        row: u32,
+        address: u32,
+    },
     RiscStart {
         variant: Variant,
         pc: u32,
@@ -91,11 +106,47 @@ pub enum DebugEvent {
         access: DebugAccess,
         lanes: u8,
     },
+    /// The OP latched a display start. A previous pass has already ended.
+    OpPass {
+        vc: u16,
+        hc: u16,
+        olp: u32,
+        vmode: u16,
+    },
+    /// One phrase the OP read or wrote back. `next` is the header address
+    /// the list continues at when this phrase finished an object. `taken`
+    /// marks a type-3 header whose condition held.
+    OpPhrase {
+        stage: OpStage,
+        address: u32,
+        data: u64,
+        next: Option<u32>,
+        taken: bool,
+    },
+    /// One native word the OP stored in the line buffer.
+    OpWrite {
+        word: u16,
+        value: u16,
+    },
+    /// `cut_off` is set when the next display start stopped an unfinished list.
+    OpPassEnd {
+        cut_off: bool,
+    },
+    /// Tom interrupt sources raised at this tick, as INT1 bits.
+    TomIrq {
+        sources: u8,
+        hc: u16,
+        vc: u16,
+    },
 }
 
 /// A phase can be inspected at the current cut before it is retained.
 /// A returned stop edge may be this phase's edge or a later boundary.
 pub trait Debugger {
+    fn bus_timeline_enabled(&self) -> bool {
+        false
+    }
+
     fn load_enabled(&self) -> bool {
         false
     }
@@ -105,6 +156,12 @@ pub trait Debugger {
 }
 
 pub(super) trait Capture {
+    fn bus_timeline_enabled(&self) -> bool {
+        false
+    }
+
+    fn bus_waiting(&mut self, _mask: u8) {}
+
     const ENABLED: bool;
     fn push(&mut self, event: DebugEvent);
     fn load_enabled(&self) -> bool {
@@ -121,12 +178,28 @@ impl Capture for () {
 struct Phase {
     events: Vec<DebugEvent>,
     load: bool,
+    bus_timeline: bool,
+    waiting: Option<u8>,
 }
 
 impl Capture for Phase {
+    fn bus_timeline_enabled(&self) -> bool {
+        self.bus_timeline
+    }
+
+    fn bus_waiting(&mut self, mask: u8) {
+        if self.waiting != Some(mask) {
+            self.waiting = Some(mask);
+            self.push(DebugEvent::BusWaiting { mask });
+        }
+    }
+
     const ENABLED: bool = true;
 
     fn push(&mut self, event: DebugEvent) {
+        if matches!(event, DebugEvent::Reset) {
+            self.waiting = None;
+        }
         self.events.push(event);
     }
 
@@ -257,6 +330,8 @@ impl JagMachine {
         let mut phase = Phase {
             events: Vec::new(),
             load: debugger.load_enabled(),
+            bus_timeline: debugger.bus_timeline_enabled(),
+            waiting: None,
         };
         let mut cut = debugger
             .check(from, &[])
@@ -295,6 +370,24 @@ impl System<Jag> {
     #[must_use]
     pub fn jag_debug_m68k_in_irq(&self) -> bool {
         self.machine.sys.cpu.debug_interrupt_pending()
+    }
+
+    #[must_use]
+    pub fn jag_debug_raster(&self) -> &Raster {
+        &self.machine.sys.board.tom.raster
+    }
+
+    /// INT1 pending and enabled source bits.
+    #[must_use]
+    pub fn jag_debug_int1(&self) -> (u8, u8) {
+        self.machine.sys.board.tom.int1()
+    }
+
+    /// The programmed object list start and the OBF flag.
+    #[must_use]
+    pub fn jag_debug_op(&self) -> (u32, bool) {
+        let engine = &self.machine.sys.board.op.engine;
+        (engine.olp(), engine.object_flag())
     }
 
     #[must_use]

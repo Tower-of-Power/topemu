@@ -38,6 +38,17 @@ pub(super) fn physical(space: AddressSpace) -> Result<A7800Memory, DebugError> {
     }
 }
 
+pub(super) fn region_space(region: top_host_api::A7800MemoryRegion) -> Option<AddressSpace> {
+    use top_host_api::A7800MemoryRegion;
+    match region {
+        A7800MemoryRegion::ConsoleRam => Some(BASE_RAM),
+        A7800MemoryRegion::RiotRam => Some(RIOT_RAM),
+        A7800MemoryRegion::CartridgeRam => Some(CART_RAM),
+        A7800MemoryRegion::HscSram => Some(HSC_SRAM),
+        _ => None,
+    }
+}
+
 fn address_space(space: A7800Memory) -> AddressSpace {
     match space {
         A7800Memory::BaseRam => BASE_RAM,
@@ -121,9 +132,8 @@ impl A7800Session {
         bytes: &[u8],
         origin: MutationOrigin,
     ) -> Result<(), DebugError> {
-        // A changing edit is explicit debugger entry and ends the claim.
-        // Validate first so refusals and no-op edits leave it intact.
-        self.check_debug_cut()?;
+        // A claim refuses the write; opening the debugger is what ends one.
+        self.admit_debug()?;
         if bytes.len() > MAX_SINGLE_TXN_BYTES {
             return Err(DebugError::InvalidTarget);
         }
@@ -164,7 +174,7 @@ impl A7800Session {
         &mut self,
         pokes: &[RegisterPoke],
     ) -> Result<(), DebugError> {
-        self.check_debug_cut()?;
+        self.admit_debug()?;
         let pokes = pokes
             .iter()
             .map(|poke| {
@@ -209,7 +219,6 @@ impl A7800Session {
         if changes.is_empty() {
             return;
         }
-        self.integrity_gate.leave();
         self.integrity_gate.record_outside_write();
         self.predicted = None;
         let cut = self.cut();

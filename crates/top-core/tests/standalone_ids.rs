@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 14);
+    assert_eq!(BEHAVIOUR_EPOCH, 15);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 2));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -192,6 +192,7 @@ fn jaguar_core_state_identity() {
     assert_eq!(locked_layout(*b"JAGB", 2), Some(0x0192_bd14_c09a_0a8b));
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
     assert_eq!(locked_layout(*b"JPRT", 2), Some(0x2d2b_896e_b842_51aa));
+    assert_eq!(locked_layout(*b"JPRT", 3), Some(0x78e9_d24d_63ab_c5e0));
     assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
     assert_eq!(locked_layout(*b"JBLT", 3), Some(0x0954_df23_f040_5f37));
     assert_eq!(locked_layout(*b"JOPR", 2), Some(0xa96f_913a_66f8_e7d5));
@@ -1618,6 +1619,17 @@ fn gba_video_pipeline_identity() {
     let layout = file::layout::<AgbPpuState>();
     assert_eq!(layout, 0x53ac_056f_a58a_ca2f);
     file::assert_locked_layout(AgbPpu::CHUNK, AgbPpu::VERSION, layout);
+}
+
+#[test]
+fn gba_sensor_identity() {
+    use top_core::gba::gba_sensor_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_sensor_layout();
+    assert_eq!((tag, version), (*b"GBAN", 1));
+    assert_eq!(layout, 0xef38_bd3c_896a_53ae);
+    file::assert_locked_layout(tag, version, layout);
 }
 
 #[test]

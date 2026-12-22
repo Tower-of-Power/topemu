@@ -221,6 +221,7 @@ pub(super) fn stage(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(problem),
     };
 
@@ -248,6 +249,7 @@ pub(super) fn stage(
                 a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
+                a7800_board: None,
                 problem: Box::new(ambiguous_geometry_problem(bytes.len())),
             });
         }

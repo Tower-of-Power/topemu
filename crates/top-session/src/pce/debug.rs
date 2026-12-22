@@ -658,6 +658,29 @@ impl Probe for PceSession {
             .ok_or(DebugError::Refused)
     }
 
+    fn pce_events_tracking(&self) -> Option<bool> {
+        Some(self.debugger.exec.obs.events.recording())
+    }
+
+    fn set_pce_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.debugger.exec.obs.events.set(enabled);
+        Ok(())
+    }
+
+    fn clear_pce_events(&mut self) -> Result<(), DebugError> {
+        self.debugger.exec.obs.events.clear();
+        Ok(())
+    }
+
+    fn pce_events_view(&self) -> Result<top_host_api::PceEventsView, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .events
+            .view(self.system.pce_vdc(1).is_some())
+            .ok_or(DebugError::Refused)
+    }
+
     fn pce_timing_supported(&self) -> bool {
         true
     }

@@ -11,7 +11,8 @@
 //! Solar comparison, gyro serial shifting and rumble are driven by
 //! GPIO writes. The tilt ADC is on the parallel backup bus and uses the
 //! cartridge PHI line. Session inputs provide deterministic light/ADC
-//! values and the session consumes motor transitions. \[1]\[2]\[3]\[4]
+//! values. The cartridge signals motor transitions and keeps the on-time the
+//! session reports to the host. \[1]\[2]\[3]\[4]
 //!
 //! ## Register / port map
 //!
@@ -70,11 +71,22 @@
 //!    GBATEK measures X around 2AFh–477h (center 392h) and Y around
 //!    2C3h–480h (center 3A0h). Distinguish representable codes from typical
 //!    physical range. Slot orientation/calibration belongs to the session.
+//!    Writes of other values to the two control offsets are dropped and
+//!    never reach the backup chip.
 //! 4. **Rumble (documented, corroborated by mGBA, \[1]\[3]).** Motor state
 //!    is on for a driven high GPIO 3 and off for low or input (pulldown).
 //!    Maintain the level across unrelated pin activity. Deliver the level
 //!    change with emulated time to the host. This is a sustained logic level.
 //!    A cart without the motor must not emit motor output.
+//!
+//! ## Implementation
+//!
+//! [`SensorState`] is the `GBAN` record, present only on boards with one of
+//! these devices, so other machines keep their layout and identity. It holds
+//! the last session sample, the solar counter, the gyro shift register, the
+//! tilt latches and the motor level. Motor on-time is a running total of
+//! emulated edges, from which a host derives the duty of a confirmed field
+//! without changing machine state.
 //!
 //! ## Independent test vectors
 //!
@@ -115,3 +127,216 @@
 //! [NanoBoyAdvance]: https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
+
+use top_state::Pod;
+
+use super::SensorWiring;
+use crate::gba::{GbaCut, RumbleTransition, SensorSample};
+
+/// Solar GPIO pins.
+const SOLAR_CLOCK: u8 = 1;
+const SOLAR_RESET: u8 = 2;
+/// Gyro GPIO pins.
+const GYRO_START: u8 = 1;
+const GYRO_CLOCK: u8 = 2;
+/// Motor GPIO pin.
+const MOTOR: u8 = 8;
+
+/// The tilt registers in the 0E region.
+const TILT_ARM: u32 = 0x0e00_8000;
+const TILT_COMMIT: u32 = 0x0e00_8100;
+const TILT_X_LOW: u32 = 0x0e00_8200;
+const TILT_X_HIGH: u32 = 0x0e00_8300;
+const TILT_Y_LOW: u32 = 0x0e00_8400;
+const TILT_Y_HIGH: u32 = 0x0e00_8500;
+const TILT_READY: u8 = 0x80;
+
+/// The `GBAN` record: sensor latches, GPIO progress and motor level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct SensorState {
+    #[id(1)]
+    solar: u8,
+    #[id(2)]
+    gyro_z: u16,
+    #[id(3)]
+    tilt_x: u16,
+    #[id(4)]
+    tilt_y: u16,
+    #[id(5)]
+    solar_count: u8,
+    #[id(6)]
+    gyro_shift: u16,
+    #[id(7)]
+    tilt_armed: bool,
+    #[id(8)]
+    latched_x: u16,
+    #[id(9)]
+    latched_y: u16,
+    #[id(10)]
+    motor: bool,
+    /// Edge of the last motor-on transition, zero while off.
+    #[id(11)]
+    motor_since: u64,
+    /// Edges the motor ran before that transition.
+    #[id(12)]
+    motor_total: u64,
+}
+
+impl Default for SensorState {
+    fn default() -> Self {
+        Self::cold()
+    }
+}
+
+impl SensorState {
+    /// Power-on latches with the neutral sample.
+    #[must_use]
+    pub fn cold() -> Self {
+        let sample = SensorSample::default();
+        Self {
+            solar: sample.solar,
+            gyro_z: sample.gyro_z.get(),
+            tilt_x: sample.tilt_x.get(),
+            tilt_y: sample.tilt_y.get(),
+            solar_count: 0,
+            gyro_shift: 0,
+            tilt_armed: false,
+            latched_x: 0,
+            latched_y: 0,
+            motor: false,
+            motor_since: 0,
+            motor_total: 0,
+        }
+    }
+
+    /// Latch one session sample.
+    pub(super) fn sample(&mut self, sample: SensorSample) {
+        self.solar = sample.solar;
+        self.gyro_z = sample.gyro_z.get();
+        self.tilt_x = sample.tilt_x.get();
+        self.tilt_y = sample.tilt_y.get();
+    }
+
+    /// Console reset. The sample belongs to the session and the on-time total
+    /// stays monotonic; protocol progress and the motor return to power-on.
+    pub(super) fn reset(&mut self, at: GbaCut) {
+        self.set_motor(at, false);
+        self.solar_count = 0;
+        self.gyro_shift = 0;
+        self.tilt_armed = false;
+        self.latched_x = 0;
+        self.latched_y = 0;
+    }
+
+    /// Fan a GPIO write out to the devices. `before` and `after` are the pin
+    /// levels the console drives, inputs reading low.
+    pub(super) fn pins(
+        &mut self,
+        at: GbaCut,
+        wiring: SensorWiring,
+        before: u8,
+        after: u8,
+    ) -> Option<RumbleTransition> {
+        let fell = before & !after;
+        if wiring.solar {
+            if after & SOLAR_RESET != 0 {
+                self.solar_count = 0;
+            } else if fell & SOLAR_CLOCK != 0 {
+                self.solar_count = self.solar_count.wrapping_add(1);
+            }
+        }
+        if wiring.gyro {
+            if after & GYRO_START != 0 {
+                self.gyro_shift = self.gyro_z;
+            } else if fell & GYRO_CLOCK != 0 {
+                self.gyro_shift <<= 1;
+            }
+        }
+        if wiring.rumble {
+            self.set_motor(at, after & MOTOR != 0)
+        } else {
+            None
+        }
+    }
+
+    /// Levels the devices drive on the GPIO inputs.
+    pub(super) const fn drive(&self, wiring: SensorWiring) -> u8 {
+        let mut pins = 0;
+        if wiring.solar && self.solar_count > u8::MAX - self.solar {
+            pins |= 8;
+        }
+        if wiring.gyro && self.gyro_shift & 0x8000 != 0 {
+            pins |= 4;
+        }
+        pins
+    }
+
+    /// A tilt register write. Returns whether the address is one.
+    pub(super) fn tilt_write(&mut self, address: u32, value: u8) -> bool {
+        match address {
+            TILT_ARM => {
+                if value == 0x55 {
+                    self.tilt_armed = true;
+                }
+            }
+            TILT_COMMIT => {
+                if value == 0xaa && self.tilt_armed {
+                    self.tilt_armed = false;
+                    self.latched_x = self.tilt_x;
+                    self.latched_y = self.tilt_y;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// A tilt register read, `None` at other addresses.
+    pub(super) const fn tilt_read(&self, address: u32) -> Option<u8> {
+        let [x_low, x_high] = self.latched_x.to_le_bytes();
+        let [y_low, y_high] = self.latched_y.to_le_bytes();
+        Some(match address {
+            TILT_X_LOW => x_low,
+            TILT_X_HIGH => TILT_READY | x_high,
+            TILT_Y_LOW => y_low,
+            TILT_Y_HIGH => y_high,
+            _ => return None,
+        })
+    }
+
+    fn set_motor(&mut self, at: GbaCut, active: bool) -> Option<RumbleTransition> {
+        if active == self.motor {
+            return None;
+        }
+        if active {
+            self.motor_since = at.edge();
+        } else {
+            self.motor_total = self.motor_on_edges(at);
+            self.motor_since = 0;
+        }
+        self.motor = active;
+        Some(RumbleTransition { at, active })
+    }
+
+    /// Edges the motor has run up to `at`.
+    #[must_use]
+    pub const fn motor_on_edges(&self, at: GbaCut) -> u64 {
+        if self.motor {
+            self.motor_total
+                .saturating_add(at.edge().saturating_sub(self.motor_since))
+        } else {
+            self.motor_total
+        }
+    }
+
+    /// Reject values the devices cannot latch.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        self.gyro_z <= 0x0fff
+            && self.tilt_x <= 0x0fff
+            && self.tilt_y <= 0x0fff
+            && self.latched_x <= 0x0fff
+            && self.latched_y <= 0x0fff
+            && (self.motor || self.motor_since == 0)
+    }
+}

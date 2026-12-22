@@ -64,7 +64,7 @@
 //!   and the `.w` suffix. Behaviour confirmed on DASM 2.20.18 output
 //!   (fixtures in `crates/top-probe/tests/fixtures/a2600/export`).
 
-use super::{A2600Symbols, MAX_BYTES};
+use super::{A2600Symbols, MAX_BYTES, Symbol, a7800::A7800Symbols};
 use crate::mos6502::{self, Mode};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -91,6 +91,8 @@ pub const CDL_OPERAND: u8 = 1 << 1;
 pub const CDL_DATA_READ: u8 = 1 << 2;
 /// A data write: the logger's `DATA_WRITE` bit.
 pub const CDL_DATA_WRITE: u8 = 1 << 3;
+
+const MARIA_STRUCTURE: u8 = 1 << 4;
 
 /// Equal bytes in a row that make a `ds.b` instead of `.byte` rows.
 const MIN_RUN: usize = 16;
@@ -173,12 +175,10 @@ enum Reference {
 struct Layout<'a> {
     image: &'a [u8],
     flags: &'a [u8],
-    /// Bytes of one bank.
-    unit: usize,
+    banks: Vec<Bank>,
+    atari_7800: bool,
     /// The row that starts at each offset.
     items: Vec<Option<Item>>,
-    /// The bus address each bank ran at.
-    base: Vec<u16>,
 }
 
 /// The bank size the output uses for `bank_len`.
@@ -189,29 +189,41 @@ fn unit_of(bank_len: u32) -> usize {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Bank {
+    start: usize,
+    end: usize,
+    base: u16,
+    vectors: bool,
+}
+
 impl<'a> Layout<'a> {
-    fn new(image: &'a [u8], flags: &'a [u8], unit: usize) -> Self {
+    fn new(image: &'a [u8], flags: &'a [u8], banks: Vec<Bank>, atari_7800: bool) -> Self {
         let mut layout = Self {
             image,
             flags,
-            unit,
+            banks,
             items: vec![None; image.len()],
-            base: Vec::new(),
+            atari_7800,
         };
-        let mut start = 0;
-        while start < image.len() {
-            let end = (start + unit).min(image.len());
-            layout.base.push(window_base(image, start, end, unit));
-            layout.itemize(start, end);
-            start = end;
+        for index in 0..layout.banks.len() {
+            layout.itemize(layout.banks[index]);
         }
         layout
     }
 
-    fn itemize(&mut self, start: usize, end: usize) {
+    fn itemize(
+        &mut self,
+        Bank {
+            start,
+            end,
+            vectors,
+            ..
+        }: Bank,
+    ) {
         // The three vector words of a whole bank, when nothing executed there.
-        let vectors = end - start == self.unit
-            && self.unit >= 8
+        let vectors = vectors
+            && end - start >= 6
             && self.flags[end - 6..end]
                 .iter()
                 .all(|flag| flag & (CDL_CODE | CDL_OPERAND) == 0);
@@ -223,7 +235,7 @@ impl<'a> Layout<'a> {
                 }
                 return;
             }
-            if self.flags[at] & CDL_CODE != 0
+            if self.flags[at] & (CDL_CODE | MARIA_STRUCTURE) == CDL_CODE
                 && let Some(len) = self.instruction_at(at, end)
             {
                 let pc = self.pc(at);
@@ -251,28 +263,29 @@ impl<'a> Layout<'a> {
         let marked = at + len <= end
             && self.flags[at + 1..at + len]
                 .iter()
-                .all(|flag| flag & CDL_OPERAND != 0 && flag & CDL_CODE == 0);
+                .all(|flag| flag & (CDL_OPERAND | CDL_CODE | MARIA_STRUCTURE) == CDL_OPERAND);
         marked.then_some(len)
     }
 
     fn bank_of(&self, at: usize) -> usize {
-        at / self.unit
+        self.banks.partition_point(|bank| bank.end <= at)
     }
 
     /// The bus address of the byte at image offset `at`.
-    #[allow(clippy::cast_possible_truncation, reason = "a bank is at most 4 KiB")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a span fits in the 16-bit address space"
+    )]
     fn pc(&self, at: usize) -> u16 {
-        self.base[self.bank_of(at)].wrapping_add((at % self.unit) as u16)
+        let bank = self.banks[self.bank_of(at)];
+        bank.base.wrapping_add((at - bank.start) as u16)
     }
 
-    /// The image offset the bus address `raw` means in the bank of the
-    /// instruction at `at`, if that is the start of a row.
+    /// The image offset of a bus address in the same span, at a row start.
     fn target(&self, at: usize, raw: u16) -> Option<usize> {
-        let bank = self.bank_of(at);
-        let start = bank * self.unit;
-        let end = (start + self.unit).min(self.image.len());
-        let reached = start + usize::from(raw.checked_sub(self.base[bank])?);
-        (reached < end && self.items[reached].is_some()).then_some(reached)
+        let bank = self.banks[self.bank_of(at)];
+        let reached = bank.start + usize::from(raw.checked_sub(bank.base)?);
+        (reached < bank.end && self.items[reached].is_some()).then_some(reached)
     }
 
     /// What the operand of the row `row` at `at` refers to.
@@ -287,7 +300,7 @@ impl<'a> Layout<'a> {
                 let raw = word();
                 if let Some(target) = self.target(at, raw) {
                     Reference::Target(target)
-                } else if raw <= 0x1fff && raw & 0x1000 == 0 {
+                } else if self.is_external_symbol_address(raw) {
                     Reference::Address(raw)
                 } else {
                     Reference::Number
@@ -299,6 +312,14 @@ impl<'a> Layout<'a> {
             | Mode::IndexedIndirect
             | Mode::IndirectIndexed => Reference::Address(u16::from(row.bytes[1])),
             Mode::Implied | Mode::Accumulator | Mode::Immediate => Reference::Number,
+        }
+    }
+
+    fn is_external_symbol_address(&self, address: u16) -> bool {
+        if self.atari_7800 {
+            address < 0x4000
+        } else {
+            address <= 0x1fff && address & 0x1000 == 0
         }
     }
 
@@ -485,20 +506,20 @@ struct Names {
 }
 
 impl Names {
-    fn new(layout: &Layout<'_>, symbols: &A2600Symbols) -> Self {
+    fn new<'a>(
+        layout: &Layout<'_>,
+        symbols: impl Iterator<Item = Symbol<'a>>,
+        unqualified: impl Fn(u16) -> Option<usize>,
+    ) -> Self {
         let mut names = Self {
             labels: BTreeMap::new(),
             claimed: BTreeSet::new(),
         };
-        let single = layout.image.len() <= layout.unit;
-        for symbol in symbols.entries() {
+        for symbol in symbols {
             let place = symbol.place;
             let at = match place.image {
                 Some(image) => usize::try_from(image).ok(),
-                None if single && place.address & 0x1000 != 0 => {
-                    Some(usize::from(place.address) & (layout.unit - 1))
-                }
-                None => None,
+                None => unqualified(place.address),
             };
             let Some(at) = at else { continue };
             if at < layout.image.len() && layout.items[at].is_some() && is_label(symbol.name) {
@@ -514,13 +535,17 @@ impl Names {
             } else {
                 "Data"
             };
-            let mut name = format!("{kind}{}_{:04X}", layout.bank_of(target), layout.pc(target));
-            while names.claimed.contains(&name) {
-                name.push('_');
-            }
-            names.add(target, &name);
+            let name = format!("{kind}{}_{:04X}", layout.bank_of(target), layout.pc(target));
+            names.add_generated(target, name);
         }
         names
+    }
+
+    fn add_generated(&mut self, at: usize, mut name: String) {
+        while self.claimed.contains(&name) {
+            name.push('_');
+        }
+        self.add(at, &name);
     }
 
     fn add(&mut self, at: usize, name: &str) {
@@ -539,7 +564,7 @@ impl Names {
 
 /// Assignments for the names of registers and RAM the program uses.
 struct Equates<'a> {
-    symbols: &'a A2600Symbols,
+    resolve: &'a dyn Fn(u16) -> Option<String>,
     /// Name by address; `None` once an address has been found to have no name
     /// the output can use.
     chosen: BTreeMap<u16, Option<String>>,
@@ -547,9 +572,9 @@ struct Equates<'a> {
 }
 
 impl<'a> Equates<'a> {
-    fn new(symbols: &'a A2600Symbols) -> Self {
+    fn new(resolve: &'a dyn Fn(u16) -> Option<String>) -> Self {
         Self {
-            symbols,
+            resolve,
             chosen: BTreeMap::new(),
             used: BTreeMap::new(),
         }
@@ -559,16 +584,11 @@ impl<'a> Equates<'a> {
         if let Some(known) = self.chosen.get(&address) {
             return known.clone();
         }
-        let found = self
-            .symbols
-            .resolve(u32::from(address), None)
-            .filter(|&(name, distance)| {
-                distance == 0
-                    && is_label(name)
-                    && !claimed.contains(name)
-                    && self.used.get(name).is_none_or(|&at| at == address)
-            })
-            .map(|(name, _)| name.to_string());
+        let found = (self.resolve)(address).filter(|name| {
+            is_label(name)
+                && !claimed.contains(name)
+                && self.used.get(name).is_none_or(|&at| at == address)
+        });
         if let Some(name) = &found {
             self.used.insert(name.clone(), address);
         }
@@ -629,6 +649,7 @@ struct Writer<'a> {
     layout: &'a Layout<'a>,
     names: &'a Names,
     tables: Tables,
+    annotations: &'a BTreeMap<usize, MariaData>,
     equates: Equates<'a>,
     body: String,
     /// Bytes written as instructions, as data, and as unexplored.
@@ -640,12 +661,12 @@ impl Writer<'_> {
     fn row(&mut self, at: usize) -> usize {
         let layout = self.layout;
         let bank = layout.bank_of(at);
-        if at % layout.unit == 0 {
+        if at == layout.banks[bank].start {
             put!(
                 self.body,
                 "\n; ---- bank {bank} (image offset ${at:X}) ----\n        org  ${:04X}\n        rorg ${:04X}\n",
-                ORG_BASE + at,
-                layout.base[bank]
+                (if layout.atari_7800 { 0x4000 } else { ORG_BASE }) + at,
+                layout.banks[bank].base
             );
         }
         for name in self.names.labels.get(&at).into_iter().flatten() {
@@ -691,7 +712,29 @@ impl Writer<'_> {
                 self.counts[1] += 2;
                 2
             }
-            Item::Data => self.data(at),
+            Item::Data => {
+                if let Some(record) = self.annotations.get(&at) {
+                    let bytes = &layout.image[at..at + record.kind.byte_len()];
+                    match record.kind {
+                        MariaRecord::Dll => {
+                            let list = u16::from_be_bytes([bytes[1], bytes[2]]);
+                            let lines = (bytes[0] & 15) + 1;
+                            put!(
+                                self.body,
+                                "        ; DLL at ${:04X}, DL ${list:04X}, {lines} scanlines\n",
+                                record.address
+                            );
+                        }
+                        kind => put!(
+                            self.body,
+                            "        ; {} at ${:04X}\n",
+                            kind.description(),
+                            record.address
+                        ),
+                    }
+                }
+                self.data(at)
+            }
         }
     }
 
@@ -701,8 +744,11 @@ impl Writer<'_> {
         let layout = self.layout;
         let seen = layout.flags[at] != 0;
         let mut end = at + 1;
-        while end < layout.image.len()
-            && end % layout.unit != 0
+        let mut limit = layout.banks[layout.bank_of(at)].end;
+        if let Some(record) = self.annotations.get(&at) {
+            limit = limit.min(at + record.kind.byte_len());
+        }
+        while end < limit
             && layout.items[end] == Some(Item::Data)
             && !self.names.labels.contains_key(&end)
             && (layout.flags[end] != 0) == seen
@@ -738,6 +784,160 @@ pub fn export_dasm(
     bank_len: u32,
     symbols: &A2600Symbols,
 ) -> Result<Export, String> {
+    validate(image, flags)?;
+    let unit = unit_of(bank_len);
+    let banks = (0..image.len())
+        .step_by(unit)
+        .map(|start| {
+            let end = (start + unit).min(image.len());
+            Bank {
+                start,
+                end,
+                base: window_base(image, start, end, unit),
+                vectors: end - start == unit,
+            }
+        })
+        .collect();
+    let layout = Layout::new(image, flags, banks, false);
+    let names = Names::new(&layout, symbols.entries(), |address| {
+        (image.len() <= unit && address & 0x1000 != 0).then_some(usize::from(address) & (unit - 1))
+    });
+    let resolve = |address| {
+        let (name, distance) = symbols.resolve(u32::from(address), None)?;
+        (distance == 0).then(|| name.to_string())
+    };
+    Ok(render(&layout, &names, &resolve, &BTreeMap::new()))
+}
+
+/// A complete MARIA structure observed in contiguous cartridge ROM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MariaData {
+    /// Logical address of the first byte on MARIA's bus.
+    pub address: u16,
+    /// Structure observed by MARIA.
+    pub kind: MariaRecord,
+}
+
+/// The lengths and roles of MARIA's DLL and DL structures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MariaRecord {
+    Dll,
+    ShortHeader,
+    LongHeader,
+    Terminator,
+}
+
+impl MariaRecord {
+    /// Number of bytes read by MARIA for this structure.
+    #[must_use]
+    pub const fn byte_len(self) -> usize {
+        match self {
+            Self::Dll => 3,
+            Self::ShortHeader => 4,
+            Self::LongHeader => 5,
+            Self::Terminator => 2,
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Dll => "DLL",
+            Self::ShortHeader => "DL short header",
+            Self::LongHeader => "DL extended header",
+            Self::Terminator => "DL terminator",
+        }
+    }
+}
+
+/// Export the stripped Atari 7800 cartridge payload, in physical image order.
+///
+/// `opcode_addresses` maps physical opcode offsets to their observed SALLY
+/// addresses. An address discontinuity starts a new logical segment. Unobserved
+/// regions are emitted as data and assigned a synthetic origin where necessary.
+/// `maria` keys observed DLL entries, DL headers and terminators by image offset.
+/// MARIA structure bytes take precedence over overlapping CPU coverage.
+///
+/// # Errors
+/// Invalid image or coverage length, or a MARIA record outside the image.
+pub fn export_a7800_dasm(
+    image: &[u8],
+    flags: &[u8],
+    opcode_addresses: &BTreeMap<usize, u16>,
+    maria: &BTreeMap<usize, MariaData>,
+    symbols: &A7800Symbols,
+) -> Result<Export, String> {
+    validate(image, flags)?;
+    let mut flags = flags.to_vec();
+    for (&offset, record) in maria {
+        let span = flags
+            .get_mut(offset..offset.saturating_add(record.kind.byte_len()))
+            .ok_or("MARIA record outside the cartridge image")?;
+        for flag in span {
+            *flag |= MARIA_STRUCTURE;
+        }
+    }
+
+    let banks = observed_spans(image.len(), opcode_addresses);
+    let layout = Layout::new(image, &flags, banks, true);
+    let mut names = Names::new(&layout, symbols.entries(), |address| {
+        let mut offsets = opcode_addresses
+            .iter()
+            .map(|(&offset, &pc)| (offset, pc))
+            .chain(
+                maria
+                    .iter()
+                    .map(|(&offset, record)| (offset, record.address)),
+            )
+            .filter_map(|(offset, observed)| (observed == address).then_some(offset));
+        let offset = offsets.next()?;
+        offsets.all(|other| other == offset).then_some(offset)
+    });
+    for (&offset, record) in maria {
+        let kind = if record.kind == MariaRecord::Dll {
+            "Dll"
+        } else {
+            "Dl"
+        };
+        names.add_generated(offset, format!("Maria{kind}_{offset:06X}"));
+    }
+    let resolve = |address| {
+        let (name, distance) = symbols.resolve(address, None)?;
+        (distance == 0).then(|| name.to_string())
+    };
+    Ok(render(&layout, &names, &resolve, maria))
+}
+
+/// Project observed opcode addresses onto contiguous assembly segments. In a
+/// gap without any observation use bounded data segments, with no wrap in
+/// DASM's logical address counter.
+fn observed_spans(len: usize, opcodes: &BTreeMap<usize, u16>) -> Vec<Bank> {
+    let mut banks = Vec::new();
+    let mut start = 0;
+    while start < len {
+        let next = opcodes.range(start..len).next();
+        let base = next
+            .and_then(|(&offset, &pc)| pc.checked_sub(u16::try_from(offset - start).ok()?))
+            .unwrap_or(0xc000);
+        let limit = (start + 0x1_0000 - usize::from(base)).min(len);
+        let end = opcodes
+            .range(start..limit)
+            .find_map(|(&offset, &pc)| {
+                (usize::from(base) + offset - start != usize::from(pc) && offset > start)
+                    .then_some(offset)
+            })
+            .unwrap_or(limit);
+        banks.push(Bank {
+            start,
+            end,
+            base,
+            vectors: false,
+        });
+        start = end;
+    }
+    banks
+}
+
+fn validate(image: &[u8], flags: &[u8]) -> Result<(), String> {
     if image.is_empty() {
         return Err("the cartridge image is empty".into());
     }
@@ -754,18 +954,26 @@ pub fn export_dasm(
             image.len()
         ));
     }
-    let layout = Layout::new(image, flags, unit_of(bank_len));
-    let names = Names::new(&layout, symbols);
+    Ok(())
+}
+
+fn render(
+    layout: &Layout<'_>,
+    names: &Names,
+    resolve: &dyn Fn(u16) -> Option<String>,
+    annotations: &BTreeMap<usize, MariaData>,
+) -> Export {
     let mut writer = Writer {
-        layout: &layout,
-        names: &names,
+        layout,
+        names,
+        annotations,
         tables: Tables::new(),
-        equates: Equates::new(symbols),
+        equates: Equates::new(resolve),
         body: String::new(),
         counts: [0; 3],
     };
     let mut at = 0;
-    while at < image.len() {
+    while at < layout.image.len() {
         at += writer.row(at);
     }
     let [code, data, unseen] = writer.counts;
@@ -774,20 +982,25 @@ pub fn export_dasm(
          ; {} bytes: {code} executed, {data} read or written as data, {unseen} unexplored.\n\
          ; Reassemble with `dasm <file> -f3 -o<image>` for the same bytes.\n\
          \x20       processor 6502\n",
-        image.len(),
+        layout.image.len(),
     );
     if !writer.equates.used.is_empty() {
         source.push('\n');
         writer.equates.write(&mut source);
     }
+    if layout.atari_7800 {
+        source.push_str(
+            "; Logical origins use observed SALLY fetches. Other origins may be synthetic.\n",
+        );
+    }
     source.push_str(&writer.body);
-    Ok(Export {
+    Export {
         source,
         code_bytes: code,
         data_bytes: data,
         unseen_bytes: unseen,
         labels: names.labels.values().map(Vec::len).sum(),
-    })
+    }
 }
 
 /// The operand of a branch that points at no label: its address, or, when the

@@ -228,6 +228,12 @@ pub trait FrameSink {
     }
     fn gb_apu_sample(&mut self, _sample: GbApuSample) {}
 
+    /// Opt in to retained GBA hardware compatibility evidence.
+    fn wants_gba_guest_facts(&self) -> bool {
+        false
+    }
+    fn gba_guest_fact(&mut self, _fact: crate::guest::GbaGuestFact) {}
+
     /// Atari 7800 listening channels. Bits 0–1 select TIA, 2–5 POKEY 1,
     /// and 6–9 POKEY 2. None disables the extra audio projection.
     fn a7800_listening_mask(&self) -> Option<u16> {

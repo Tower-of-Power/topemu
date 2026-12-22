@@ -96,6 +96,7 @@ fn model<'a>(
         hotkeys: None,
         cartridge: None,
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -1178,6 +1179,7 @@ impl SettingsFixture {
                 fast_forward_speed: Some(4),
                 rewind_controller: None,
             }),
+            solar_light: None,
             master_volume: Some(MasterVolumePage {
                 percent: 100,
                 muted: false,

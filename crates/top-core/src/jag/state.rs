@@ -637,7 +637,29 @@ impl System<Jag> {
         bytes: &[u8],
         scratch: &mut Scratch<JagMachine>,
     ) -> Result<(), StateError> {
-        top_state::decode(&mut self.machine, Form::Positional, bytes, scratch)?;
+        self.jag_decode_checked(bytes, scratch, |_| Ok(()))
+    }
+
+    /// Decode Positional state with a host cut check before committing.
+    ///
+    /// # Errors
+    /// The image or host continuation was refused.
+    pub fn jag_decode_checked(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<JagMachine>,
+        check_cut: impl FnOnce(Time) -> Result<(), StateError>,
+    ) -> Result<(), StateError> {
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            bytes,
+            scratch,
+            |scalars, config, cut| {
+                JagMachine::validate_cut(scalars, config, cut)?;
+                check_cut(cut)
+            },
+        )?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
     }
@@ -684,6 +706,19 @@ impl System<Jag> {
         bytes: &[u8],
         tools: &mut JagFileTools,
     ) -> Result<LoadReport, Error> {
+        self.jag_load_file_checked(bytes, tools, |_| Ok(()))
+    }
+
+    /// Decode a File with a host cut check before committing.
+    ///
+    /// # Errors
+    /// The image or host continuation was refused.
+    pub fn jag_load_file_checked(
+        &mut self,
+        bytes: &[u8],
+        tools: &mut JagFileTools,
+        check_cut: impl FnOnce(Time) -> Result<(), StateError>,
+    ) -> Result<LoadReport, Error> {
         let src = &self.machine.sys.params;
         let params = Parameters {
             profile: src.profile,
@@ -705,13 +740,14 @@ impl System<Jag> {
             discs: src.discs.clone(),
         };
         let report = params.with_identity(|id| {
-            file::decode(
+            file::decode_checked(
                 &mut self.machine,
                 id,
                 bytes,
                 &mut tools.scratch,
                 &mut tools.directory,
                 MediaPolicy::Require,
+                |cut| check_cut(cut).map_err(Error::from),
             )
         })?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);

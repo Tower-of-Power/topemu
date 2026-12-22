@@ -1366,6 +1366,7 @@ mod settings {
         cartridge: Option<CartridgePage>,
         controls: Option<ControlsPage>,
         hotkeys: Option<Vec<HotkeyRow>>,
+        solar_light: Option<u8>,
         master_volume: Option<top_ui::settings::MasterVolumePage>,
         edits: Vec<SettingsEdit>,
         /// The interface's view; Player unless a test says otherwise.
@@ -1456,6 +1457,7 @@ mod settings {
                         ngcd_card_prep: None,
                         achievements: None,
                         libretro: None,
+                        solar_light: self.solar_light,
                         master_volume: self.master_volume.clone(),
                         audio_latency: None,
                         save_diagnostic_logs: None,
@@ -2155,6 +2157,7 @@ mod settings {
             sms_family: false,
             a2600_scheme: false,
             a5200_cartridge: false,
+            a7800: false,
             neogeo_board: false,
             supports_enhanced_psg: false,
             system: None,
