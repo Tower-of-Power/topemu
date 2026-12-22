@@ -274,3 +274,148 @@
 //!    `src/mame/atari/a7800.cpp:1433`, `src/devices/bus/a7800/rom.cpp`.
 //!
 //! These notes were authored on the research side of the clean-room process.
+
+use top_cart::a7800::{BoardConfig, Irq, Pokey as Fit};
+use top_pokey::{AudioOutput, Pokey, PokeyState};
+use top_state::{StateError, Stateful};
+
+use super::{A7800, Machine, System};
+
+pub(super) struct ConnectorSound {
+    chips: [Option<Pokey>; 2],
+    fit: Fit,
+    write_only: bool,
+    level: i32,
+}
+
+// Index 0 is POKEY 1. Index 1 is the $0440 device (POKEY 2).
+const fn fitted(fit: Fit) -> [bool; 2] {
+    [
+        matches!(
+            fit,
+            Fit::At0450 | Fit::Dual0440And0450 | Fit::At0800 | Fit::At4000
+        ),
+        matches!(fit, Fit::At0440 | Fit::Dual0440And0450),
+    ]
+}
+
+impl ConnectorSound {
+    pub(super) fn new(config: BoardConfig, len: usize) -> Self {
+        Self {
+            chips: fitted(config.pokey).map(|present| present.then(Pokey::new)),
+            fit: config.pokey,
+            write_only: config.pokey_4000_write_only(len),
+            level: 0,
+        }
+    }
+
+    fn select(&self, address: u16) -> Option<usize> {
+        match (self.fit, address) {
+            (Fit::At0440 | Fit::Dual0440And0450, 0x0440..=0x044f) => Some(1),
+            (Fit::At0450 | Fit::Dual0440And0450, 0x0450..=0x045f)
+            | (Fit::At0800, 0x0800..=0x0fff)
+            | (Fit::At4000, 0x4000..=0x7fff) => Some(0),
+            _ => None,
+        }
+    }
+
+    pub(super) fn read(&self, address: u16) -> Option<u8> {
+        let chip = self.chips[self.select(address)?].as_ref()?;
+        (!self.write_only).then(|| chip.read(address.to_le_bytes()[0] & 15))
+    }
+
+    pub(super) fn write(&mut self, address: u16, value: u8) -> bool {
+        let Some(chip) = self.select(address).and_then(|i| self.chips[i].as_mut()) else {
+            return false;
+        };
+        chip.write(address.to_le_bytes()[0] & 15, value);
+        self.refresh_audio();
+        true
+    }
+
+    pub(super) fn clock_half(&mut self) {
+        for chip in self.chips.iter_mut().flatten() {
+            // Both keyboard return pins are open (quirk 16).
+            chip.clock_half(|_| (false, false));
+        }
+        self.refresh_audio();
+    }
+
+    fn refresh_audio(&mut self) {
+        self.level = self
+            .chips
+            .iter()
+            .flatten()
+            .map(|chip| -i32::from(chip.audio().mixed))
+            .sum();
+    }
+
+    pub(super) const fn level(&self) -> i32 {
+        self.level
+    }
+
+    fn irq(&self) -> Irq {
+        let [one, two] = &self.chips;
+        Irq {
+            pokey_1: one.as_ref().is_some_and(Pokey::irq_asserted),
+            pokey_2: two.as_ref().is_some_and(Pokey::irq_asserted),
+            ym2151: false,
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> [Option<PokeyState>; 2] {
+        self.chips.each_ref().map(|chip| {
+            chip.as_ref().map(|chip| {
+                let mut state = PokeyState::default();
+                chip.save_scalars(&mut state);
+                state
+            })
+        })
+    }
+
+    pub(super) fn restore(&mut self, states: &[Option<PokeyState>; 2]) {
+        for (chip, state) in self.chips.iter_mut().zip(states) {
+            if let (Some(chip), Some(state)) = (chip, state) {
+                chip.load_scalars(state);
+            }
+        }
+        self.refresh_audio();
+    }
+
+    pub(super) fn validate(states: &[Option<PokeyState>; 2], fit: Fit) -> Result<(), StateError> {
+        if states.each_ref().map(Option::is_some) != fitted(fit) {
+            return Err(StateError::InvalidScalar);
+        }
+        let mut clock = None;
+        let mut chip = Pokey::new();
+        for state in states.iter().flatten() {
+            Pokey::validate(state, &())?;
+            chip.load_scalars(state);
+            let half = chip.half_clock();
+            if clock.replace(half).is_some_and(|other| other != half) {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Machine {
+    pub(super) fn cartridge_irq_low(&self) -> bool {
+        !self.bus.control.fallback() && self.bus.cart.irq_low(self.bus.sound.irq())
+    }
+}
+
+impl System<A7800> {
+    /// Inspect the per-channel DAC codes and pin level in POKEY 1, POKEY 2 order.
+    #[must_use]
+    pub fn a7800_cartridge_pokey_audio(&self) -> [Option<AudioOutput>; 2] {
+        self.machine
+            .sys
+            .bus
+            .sound
+            .chips
+            .each_ref()
+            .map(|chip| chip.as_ref().map(Pokey::audio))
+    }
+}
