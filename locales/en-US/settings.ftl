@@ -891,3 +891,59 @@ tdo-nvram-export-profile = Choose a different destination for the working copy. 
 tdo-control-fire = Fire
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Coin
+
+## PC Engine CD.
+
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard1 = CD-ROM² System Card 1.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2 = CD-ROM² System Card 2.x
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2-us = TurboGrafx CD System Card 2.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3 = Super CD-ROM² System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3-us = Super System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-blue = Games Express blue card
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-green = Games Express green card
+# Context: BIOS list status of a PC Engine CD boot card with no file. Room: ~16 characters.
+pce-bios-missing = Not found
+# Context: BIOS list status: the file has the wrong size; $expected is in KiB, $actual in bytes. Room: one line.
+pce-bios-size = Wrong size: { $actual } bytes instead of { $expected } KiB
+# Context: BIOS list status: the file is no known boot card. Room: one line.
+pce-bios-unknown = Unknown dump
+# Context: BIOS list status: the file is another card; $found is that card's name. Room: one line.
+pce-bios-mismatch = This is { $found }
+
+## PC-FX desktop.
+
+# Context: Game menu item and Home button that boot a PC-FX console without a disc inserted. Room: ~24 characters.
+pcfx-start-console = PC-FX (no disc)
+# Context: BIOS settings row and launch-failure text: the PC-FX console BIOS. Room: ~28 characters.
+settings-bios-slot-pcfx-bios = PC-FX BIOS
+# Context: BIOS settings status when no PC-FX BIOS file is chosen or found. Room: ~20 characters.
+pcfx-bios-needed = File needed
+# Context: BIOS settings note under the PC-FX BIOS row; says which files are accepted.
+pcfx-bios-accepted = PC-FX BIOS 1.00, 1 MiB.
+# Context: BIOS settings note and launch refusal for the 1.01 PC-FX BIOS, which cannot boot yet.
+pcfx-bios-unqualified = PC-FX BIOS 1.01 is not supported yet. Choose BIOS 1.00.
+# Context: BIOS settings note and launch refusal when there is no PC-FX BIOS.
+pcfx-bios-missing = Choose a PC-FX BIOS in Settings → BIOS.
+# Context: The chosen PC-FX BIOS file has the wrong size; $bytes is its size.
+pcfx-bios-size = This file has { $bytes } bytes. A PC-FX BIOS is 1 MiB.
+# Context: The chosen PC-FX BIOS file is not one of the recognised dumps.
+pcfx-bios-unknown = This file is not a known PC-FX BIOS.
+# Context: The chosen file is the ROM of the PC-FXGA expansion card for PCs.
+pcfx-bios-fxga = This is the PC-FXGA card ROM, not the console BIOS.
+# Context: The chosen file is the ROM of the FX-SCSI adapter; FX-SCSI is its product name.
+pcfx-bios-scsi = This is the FX-SCSI ROM, not the console BIOS.
+# Context: The chosen PC-FX BIOS file cannot be read; $error is the system's message.
+pcfx-bios-unreadable = The BIOS file could not be read: { $error }
+# Context: Launch refusal for a disc made for the PC-FXGA expansion card.
+pcfx-disc-fxga = PC-FXGA discs are not supported.
+# Context: Launch refusal for a disc set that mixes PC-FX discs with another console's.
+pcfx-disc-foreign = A disc in this set belongs to another system.
+# Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
+pcfx-export-live = Choose another file. The console is saving its backup memory to this one.

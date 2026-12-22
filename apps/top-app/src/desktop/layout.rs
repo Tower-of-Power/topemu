@@ -57,14 +57,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.gb_pair.open {
             return (
                 self.layout_gb_pair(input, events),
-                Default::default(),
+                top_ui::shell::ShellOutput::default(),
                 Vec::new(),
             );
         }
         if self.lynx_link.open {
             return (
                 self.layout_lynx_link(input, events),
-                Default::default(),
+                top_ui::shell::ShellOutput::default(),
                 Vec::new(),
             );
         }
@@ -358,6 +358,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut lynx_geometry_answer = None;
         let mut libretro_picker_answer = None;
         let mut nes_board_answer = None;
+        let mut pce_order_answer = None;
         let mut dialog_outcome = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
@@ -433,6 +434,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.lynx_geometry_prompt.is_none()
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
+                    && self.pce_order_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -681,6 +683,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     &choices,
                 );
             }
+            if let Some((source, _)) = &self.pce_order_prompt {
+                let title = top_i18n::t!("dialog-pce-order-title", title = source.title());
+                pce_order_answer = notice::choose_card_order(
+                    ui,
+                    &title,
+                    &top_i18n::t!("dialog-pce-order-body"),
+                    &[
+                        top_i18n::t!("dialog-pce-order-standard"),
+                        top_i18n::t!("dialog-pce-order-flipped"),
+                    ],
+                );
+            }
             if let Some(outcome) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
                 dialog_outcome = Some(outcome);
             }
@@ -771,6 +785,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.lynx_geometry_prompt.is_none()
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
+                    && self.pce_order_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -835,6 +850,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 && let Some(&picked) = choice.candidates.get(index)
             {
                 self.apply_nes_board_choice(&source, &choice.key, picked);
+            }
+        }
+        if let Some(answer) = pce_order_answer {
+            let prompt = self.pce_order_prompt.take();
+            if let Some(((source, key), index)) = prompt.zip(answer)
+                && let Some(order) = ["cpu", "reversed"].get(index)
+            {
+                self.apply_pce_order_choice(&source, &key, order);
             }
         }
         if let Some(answer) = mdplus_failure_answer
@@ -915,6 +938,11 @@ fn status_bar<'a>(
                 )
         });
         model.cd = game.and_then(|g| g.cd.as_ref()).map(|cd| &cd.reading);
+        model.pce_saves = game
+            .and_then(|g| g.pce_saves.as_ref())
+            .map_or([false; 3], |(_, files)| {
+                std::array::from_fn(|i| files[i].is_some())
+            });
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));
@@ -1296,6 +1324,7 @@ fn show_dialog(
     None
 }
 
+#[allow(clippy::option_option)] // Waiting, cancelled or chosen.
 fn select_disc_family(
     ui: &top_ui::Ui,
     source: &top_content::Source,
@@ -1309,9 +1338,16 @@ fn select_disc_family(
             DiscFamily::NeoGeoCd,
             DiscFamily::Sega,
             DiscFamily::Tdo,
+            DiscFamily::PcFx,
             DiscFamily::JaguarCd,
+            DiscFamily::PceCd,
         ],
-        _ => vec![DiscFamily::NeoGeoCd, DiscFamily::Sega, DiscFamily::Tdo],
+        _ => vec![
+            DiscFamily::NeoGeoCd,
+            DiscFamily::Sega,
+            DiscFamily::Tdo,
+            DiscFamily::PceCd,
+        ],
     };
     let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
     let body = problem.message();

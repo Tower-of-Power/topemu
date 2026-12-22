@@ -597,3 +597,132 @@ option-nes-port2-family-trainer-b = Family Trainer (Side B)
 option-nes-port2-family-trainer-a = Family Trainer (Side A)
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = SNES Mouse
+
+## PC Engine / TurboGrafx-16 settings.
+
+# Context: PC Engine General tab, console model and region choice. Room: ~24 characters.
+option-pce-model = Console
+    .help = The region is wired into the console, so a new choice starts the game again. Auto follows the card.
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-auto = Auto
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-japan = PC Engine (Japan)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-us = TurboGrafx-16 (US)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-sgx = SuperGrafx
+
+# Context: PC Engine General tab, which CD drive hardware the console has. Room: ~24 characters.
+option-pce-cd-unit = CD drive
+    .help = The drive hardware of the console. A new choice starts the game again.
+# Context: PC Engine CD drive choice. Room: ~28 characters.
+option-pce-cd-unit-auto = Auto
+# Context: PC Engine CD drive choice; hardware names. Room: ~28 characters.
+option-pce-cd-unit-interface = CD-ROM² / TurboGrafx-CD
+# Context: PC Engine CD drive choice; hardware name. Room: ~28 characters.
+option-pce-cd-unit-super = Super CD-ROM²
+# Context: PC Engine CD drive choice; console names. Room: ~28 characters.
+option-pce-cd-unit-duo = Duo / TurboDuo
+# Context: PC Engine CD drive choice; a handheld console and its adapter. Room: ~28 characters.
+option-pce-cd-unit-lt = PC Engine LT with PI-AD18
+# Context: PC Engine General tab, which card boots the CD. Room: ~24 characters.
+option-pce-system-card = CD System Card
+    .help = The card that starts the disc. Add its file under BIOS. A new choice starts the game again.
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-auto = Auto
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v1 = System Card 1.0
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v2 = System Card 2.x
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v3 = System Card 3.0
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-pro = Arcade Card Pro
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-duo = Arcade Card Duo
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-blue = Games Express blue
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-green = Games Express green
+
+# Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
+option-pce-encoding = Card file order
+    .help = How the game file was copied from the card. Change it if the game shows only a black screen or garbage.
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-auto = Auto
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-cpu = Standard
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-reversed = Flipped
+
+# Context: PC Engine General tab, the backup memory add-on for HuCard games. Room: ~30 characters.
+option-pce-tennokoe2 = Tennokoe 2 save unit
+    .help = Plug in the add-on that keeps the saves of HuCard games. A new choice starts the game again.
+# Context: PC Engine General tab, the external save memory on the controller port. Room: ~30 characters.
+option-pce-memory-base = Memory Base 128
+    .help = Plug the extra save memory that some games use between the console and the controller. A new choice starts the game again.
+
+# Context: PC Engine Video tab, how much of the picture to show. Room: ~24 characters.
+option-pce-viewport = Display Area
+    .help = Show the standard crop or the entire PC Engine raster.
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-active = Standard Crop
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-full = Full Raster
+
+# Context: PC Engine General tab, run-ahead depth. Room: ~24 characters.
+option-pce-run-ahead = Run-Ahead
+    .help = Predict future video while keeping the current input and audio timeline.
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-off = Off
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-1 = 1 Field
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-2 = 2 Fields
+
+# Context: PC Engine Video tab, switch for the blur of the handheld PC Engine GT screen. Room: ~24 characters.
+option-pce-lcd = GT LCD Screen
+    .help = Blur each picture into the one before it, like the screen of the PC Engine GT and TurboExpress.
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-off = Off
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-on = On
+
+option-category-jag-machine = Jaguar machine
+option-jag-cd-speed = CD data speed
+    .help = A fixed override requires a qualified CD row and applies only to data. CD audio stays at 44.1 kHz.
+option-jag-cd-speed-native = Guest-controlled
+option-jag-cd-speed-1x = Fixed 1×
+option-jag-cd-speed-2x = Fixed 2×
+option-jag-clock-scale = Console clock
+    .help = Scales the CPU, system bus, video and internal audio clocks together.
+option-jag-clock-scale-1-1 = Stock (1/1)
+option-jag-clock-scale-5-4 = 5/4
+option-jag-idle-loop-skip = Idle-loop skip
+    .help = Skips bus fetches for a 68000 self-branch in console ROM. This can change contention.
+
+## PC-FX settings and Controls tab.
+
+# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
+option-pcfx-fxbmp = FX-BMP memory card
+    .help = Fit the 128 KiB backup memory card.
+
+# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-pcfx-port1 = Controller Port 1
+    .help = Choose what is plugged into this port.
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-none = Disconnected
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-pad = PC-FX pad
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-mouse = PC-FX mouse
+
+# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-pcfx-port2 = Controller Port 2
+    .help = Choose what is plugged into this port.
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-none = Disconnected
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-pad = PC-FX pad
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-mouse = PC-FX mouse

@@ -56,6 +56,9 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Fds => "shader.nintendo.fds",
         System::Snes => "shader.nintendo.snes",
         System::Lynx => "shader.atari.lynx",
+        System::PcEngine => "shader.nec.pce",
+        System::PcEngineCd => "shader.nec.pcecd",
+        System::SuperGrafx => "shader.nec.sgx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
         System::GameGear => "shader.sega.gg",
@@ -68,6 +71,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::NeoGeo => "shader.snk.neogeo",
         System::NeoGeoCd => "shader.snk.ngcd",
         System::Tdo => "shader.3do.tdo",
+        System::PcFx => "shader.nec.pcfx",
         System::NeoGeoPocket => "shader.snk.ngp",
         System::NeoGeoPocketColor => "shader.snk.ngpc",
         System::Unidentified => "shader.unidentified",
@@ -262,6 +266,8 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Fds => System::Fds,
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
+        Family::PcEngine => System::PcEngine,
+        Family::SuperGrafx => System::SuperGrafx,
         Family::GameBoyAdvance | Family::Atari5200 | Family::Atari7800 => System::Unidentified,
     }
 }
@@ -272,6 +278,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
 pub(crate) struct DesktopOptions {
     ngcd: VideoOptions,
     tdo: VideoOptions,
+    pcfx: VideoOptions,
     md: MdDesktopOptions,
     mars: MdDesktopOptions,
     x32cd: MdDesktopOptions,
@@ -286,6 +293,8 @@ pub(crate) struct DesktopOptions {
     neogeo: VideoOptions,
     snes: VideoOptions,
     nes: VideoOptions,
+    pce: VideoOptions,
+    pce_cd: VideoOptions,
     guest_diagnostics: OptionDef,
 }
 
@@ -370,6 +379,8 @@ impl Default for DesktopOptions {
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
         let nes = nes_options(&shader);
+        let pce = pce_options(&shader);
+        let pce_cd = pce_cd_options(&shader);
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -386,6 +397,13 @@ impl Default for DesktopOptions {
         let tdo = VideoOptions {
             rows: tdo_rows,
             categories: vec![crate::launch::tdo::category(), video_category.clone()],
+            shader_context: None,
+        };
+        let mut pcfx_rows = crate::launch::pcfx::options();
+        pcfx_rows.push(shader.clone());
+        let pcfx = VideoOptions {
+            rows: pcfx_rows,
+            categories: vec![crate::launch::pcfx::category(), video_category.clone()],
             shader_context: None,
         };
         let mut ngcd_rows = crate::launch::ngcd::options().to_vec();
@@ -414,6 +432,7 @@ impl Default for DesktopOptions {
             sc3000: sc_computer,
             ngcd,
             tdo,
+            pcfx,
             a2600,
             gb,
             lynx,
@@ -421,6 +440,8 @@ impl Default for DesktopOptions {
             neogeo,
             snes,
             nes,
+            pce,
+            pce_cd,
             guest_diagnostics,
         }
     }
@@ -536,6 +557,30 @@ fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
 /// filter, aspect ratio, expansion-audio mod, and shader preset.
 fn nes_options(shader: &OptionDef) -> VideoOptions {
     let (categories, mut rows) = top_session::nes_option_schema();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// PC Engine CD settings: the parts of the machine, display area, run-ahead,
+/// the GT screen and the shader preset.
+fn pce_cd_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = crate::launch::pce::disc_options();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// PC Engine / `TurboGrafx`-16 settings: console and region, the file's bit
+/// order, display area, run-ahead, the GT screen and the shader preset.
+fn pce_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = crate::launch::pce::options();
     rows.push(shader.clone());
     VideoOptions {
         rows,
@@ -677,6 +722,7 @@ impl DesktopOptions {
             ),
             System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::Tdo => (&self.tdo, Layout::Snes, None, None, false),
+            System::PcFx => (&self.pcfx, Layout::PcFx, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,
@@ -693,6 +739,10 @@ impl DesktopOptions {
                 false,
             ),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
+            System::PcEngine | System::SuperGrafx => {
+                (&self.pce, Layout::PcEngine, None, None, false)
+            }
+            System::PcEngineCd => (&self.pce_cd, Layout::PcEngine, None, None, false),
             System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (

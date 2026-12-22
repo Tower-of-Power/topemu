@@ -54,14 +54,14 @@ U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/t
 
 U-1615 through U-1623 were filed from the [HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21; U-1624 stays free.
 
-U-1660 through U-1674 were filed from the [PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493). U-1675 tracks [CD-DA sample cadence versus interface service](U-1675-pce-cdda-service-cadence.md) (#500); U-1676 tracks [the Arcade Card Pro ROM identity](U-1676-pce-arcade-pro-firmware.md) (#574); U-1677..U-1679 remain available for CD implementation questions.
+U-1660 through U-1674 were filed from the [PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493). U-1675 tracks [CD-DA sample cadence versus interface service](U-1675-pce-cdda-service-cadence.md) (#500); U-1676 tracks [the Arcade Card Pro ROM identity](U-1676-pce-arcade-pro-firmware.md) (#574); U-1677 tracks [the desktop's automatic CD hardware choice](U-1677-pce-cd-auto-hardware.md) (#570); U-1678..U-1679 remain available for CD implementation questions.
 
 U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 CPU U-1700..U-1711, board/system U-1712..U-1723, KING U-1724..U-1735, Rainbow/HuC6261 video U-1736..U-1745, SoundBox audio U-1746..U-1751, PC-FXGA U-1752..U-1759. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 U-1724 through U-1735 were filed from the [KING specification](../../crates/top-huc6272/src/lib.rs) for #655.
 
 U-1700 through U-1711 were filed from the [V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643).
 
-U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722 covers the VDC port and DMA service phase (#682); U-1723 remains free for board implementation questions.
+U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722 covers the VDC port and DMA service phase (#682); U-1723 covers the V810 GDB client (T-FX-GDB #773).
 
 U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21.
 
@@ -948,6 +948,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1631](U-1631-huc6260-active-palette-contention.md) | pce | VCE active palette-port contention | Which dots are displaced by an active-display palette read or write, and what GRB code is driven during CPU ownership? | medium — raster palette artifacts. |
 | [U-1632](U-1632-huc6260-clock-and-frame-control-edges.md) | pce | VCE clock and frame control edges | When do DCC, the 262/263 selector, and strip-colorburst take effect at the pin, and how do the frame and line phases change? | medium — split timing, frame length changes and composite accuracy. |
 | [U-1633](U-1633-huc6202-window-origin-and-latches.md) | pce | VPC window origin and latches | What is the physical origin of the window compare, the minimum width, and when do width writes update a window already in progress? | medium — SuperGrafx window boundaries. |
+| [U-1634](U-1634-pce-gt-lcd-response.md) | pce | GT screen response | How much of the previous picture does the PC Engine GT and TurboExpress LCD keep, per colour and direction? | low — flicker transparency in the optional screen effect. |
 | [U-1645](U-1645-pce-populous-ram.md) | pce | Populous RAM size and aliases | How much independent SRAM is on the retail HuCard, and which of pages 40–5F select it? | medium |
 | [U-1646](U-1646-pce-sf2-select.md) | pce | Street Fighter II′ selector strobe | Does the card decode 00:1FF4–1FFF, and does it latch two or four address bits? | medium |
 | [U-1647](U-1647-pce-tennokoe-bank-gate.md) | pce | Tennokoe Bank card gates | Which addresses, values and transitions enable the SRAM on the Tennokoe Bank card, and what are the exact ROM and SRAM aliases? | medium |
@@ -956,6 +957,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1650](U-1650-pce-board-cold-state.md) | pce | Board revisions and cold state | Which HuC6280-family part is fitted to every retail board revision, and which RAM, latches and clocks have guaranteed electrical cold-start values? | medium |
 | [U-1651](U-1651-pce-expansion-id-and-firmware.md) | pce | CD expansion signatures and firmware | Which CD and backup parts assert the presence strap, what is the real BRAM gate state at power-on, and which System Card and Arcade signature addresses and mirrors are driven by each revision? | medium |
 | [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Tennokoe Bank and any other Populous pressing? | medium |
+| [U-1653](U-1653-pce-pad-select-settling.md) | pce | Controller select settling | How long after changing SEL or CLR is the new pad nibble reliable? | medium |
 | [U-1660](U-1660-pce-cd-bus-timing.md) | pce | CD bus | Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo? | high — command selection and reset recovery. |
 | [U-1661](U-1661-pce-cd-irq-qualification.md) | pce | CD IRQ2 | At what bus events do transfer-ready and transfer-done set or clear, and which register accesses have independent IRQ effects? | high — data-transfer and status handlers. |
 | [U-1662](U-1662-pce-cdda-meter-latch.md) | pce | CD-DA meter | Which port toggles the channel and which captures the value, how long is re-latch inhibited, and what sample magnitude is returned? | low — sample displays and polling. |
@@ -972,6 +974,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1673](U-1673-pce-games-express-disc-evidence.md) | pce | Games Express | Which pressings share the strong Games Express signatures, and which combinations of card revision and Super hardware complete boot? | medium — resolver admission and boot combinations. |
 | [U-1674](U-1674-pce-cd-mix-calibration.md) | pce | Board audio mix | What are the normalized PSG, ADPCM and CD-DA gains and frequency responses at line/headphone outputs for each revision? | medium — per-model output fidelity. |
 | [U-1676](U-1676-pce-arcade-pro-firmware.md) | pce | Arcade Card Pro ROM | What are the size and SHA-1 of the Pro card ROM, and does it differ from the Super System Card 3.0 Japan image? | low — the 3.0 image serves as compatibility firmware. |
+| [U-1677](U-1677-pce-cd-auto-hardware.md) | pce | Automatic CD hardware | Which discs need other hardware than a Super CD-ROM² unit or Duo with System Card 3.0? | medium — such a disc needs a manual choice. |
 | [U-1680](U-1680-pce-ld-pac-identity.md) | pce | NEC PAC identity | Are the three NEC PAC ROM rows right and complete, and which LD-ROM² titles need a System Card 1.0 or Games Express card? | medium — a wrong row or a missing card stops boot |
 | [U-1681](U-1681-pce-ld-idle-status.md) | pce | NEC PAC idle status | What do O04 and O07 read without a running LaserDisc? | low — firmware and games branch on these bytes |
 | [U-1682](U-1682-pce-ld-head-sharing.md) | pce | LD-ROM² head arbitration | Which modes, stops, position and latency apply when SCSI commands and player registers share the head? | high — affects loading, video sync and stops |
@@ -1002,6 +1005,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1720](U-1720-pcfx-fx-scsi-expansion-boot.md) | pcfx | expansion boot | What is the FX-SCSI adapter ROM and how does the firmware use it? | low |
 | [U-1721](U-1721-pcfx-boot-record-selection.md) | pcfx | disc boot record | How does the console BIOS pick the boot track and which record values does it refuse? | medium |
 | [U-1722](U-1722-pcfx-vdc-port-quantum.md) | pcfx | VDC ports and DMA | Which dots admit a CPU or DMA memory beat, including across a dot-clock change? | medium — VRAM visibility and completion IRQ timing. |
+| [U-1723](U-1723-v810-gdb-client.md) | pcfx | V810 GDB client | Does a GDB build with a V810 target exist, what layout does it use, and does the V810 LLDB behave as its sources suggest? | low — external debugging only. |
 | [U-1724](U-1724-pcfx-register-readback.md) | pcfx | KING register readback | Which unassigned indices and byte or upper-halfword accesses drive data, and what survives a hardware reset? | medium — Firmware and probes can branch on readback before setting every control. |
 | [U-1725](U-1725-pcfx-irq-acknowledge.md) | pcfx | KING IRQ acknowledgement | Which low and high status strobes clear subcode and raster, and which flags are visible when DMA END and phase mismatch coincide? | medium — The shared IRQ can retrigger indefinitely or lose the next transfer event. |
 | [U-1726](U-1726-pcfx-kbus-timing.md) | pcfx | KING K-BUS timing | What is the exact request-to-grant, visibility and CPU WAIT timing for each KRAM client? | high — Read-after-write, mixed graphics and streaming transfers can encounter different memory contents within one raster. |

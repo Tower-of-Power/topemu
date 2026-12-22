@@ -13,6 +13,7 @@ mod timing;
 
 use egui::{Color32, ColorImage, Ui};
 use top_host_api::{JagVideoRequest, JagVideoView, Probe, WorkspaceCommand as Action};
+use top_i18n::t;
 
 use super::{super::Command, tracking};
 
@@ -30,12 +31,12 @@ pub enum Page {
 impl Page {
     const ALL: [Self; 4] = [Self::Objects, Self::LineBuffers, Self::Clut, Self::Timing];
 
-    pub(super) const fn label(self) -> &'static str {
+    pub(super) fn label(self) -> String {
         match self {
-            Self::Objects => "Objects",
-            Self::LineBuffers => "Line buffers",
-            Self::Clut => "CLUT",
-            Self::Timing => "Video timing",
+            Self::Objects => t!("debug-jag-video-objects"),
+            Self::LineBuffers => t!("debug-jag-video-line-buffers"),
+            Self::Clut => t!("debug-jag-video-clut"),
+            Self::Timing => t!("debug-jag-video-timing"),
         }
     }
 
@@ -119,7 +120,7 @@ impl Viewers {
     pub(super) fn show(&mut self, ui: &mut Ui, page: Page, data: &Data) -> Option<Command> {
         match data {
             Data::Video(None) => {
-                ui.label("The video viewers are unavailable at this cut.");
+                ui.label(t!("debug-jag-video-unavailable"));
                 None
             }
             Data::Video(Some(view)) => {

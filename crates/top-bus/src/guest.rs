@@ -220,11 +220,53 @@ pub enum GuestDiagnosticKind {
     A7800SallyJam = 79,
     /// A configured POKEY remains in INIT while audio is driven.
     A7800PokeyHeldInInit = 80,
+    /// The V810 entered fatal HALT on a synchronous exception with NP set
+    /// (V810 spec, §3, Exceptions, IRQ, and HALT).
+    PcfxFatalException = 81,
+    /// ANTIC display list wrapped within its 1 KiB page.
+    A5200ListWrap = 82,
+    /// ANTIC screen data wrapped within its 4 KiB page.
+    A5200ScreenWrap = 83,
+    /// An ANTIC base register was written with ignored bits set.
+    A5200BaseBits = 84,
+    /// A DLI edge arrived while an earlier DLI was still active.
+    A5200DliOverlap = 85,
+    /// A VBI handler remained active at the next field.
+    A5200VbiOverrun = 86,
+    /// An interrupt used an unwritten BIOS RAM vector.
+    A5200UnwrittenVector = 87,
+    /// Repeated POKEY interrupts left a pending source unacknowledged.
+    A5200IrqStorm = 88,
+    /// Guest code read a POT register during its own conversion.
+    A5200EarlyPot = 89,
+    /// CPU execution read volatile RAM before its first write.
+    A5200UninitialisedRam = 90,
+    /// More than one page of stack entries was outstanding.
+    A5200StackOverflow = 91,
+    /// SALLY fetched a JAM opcode.
+    A5200Jam = 92,
+    /// An indexed store or dummy write changed the mapped cartridge bank.
+    A5200HotspotWrite = 93,
 }
 
-const _: () = assert!((GuestDiagnosticKind::A7800PokeyHeldInInit as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::A5200HotspotWrite as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
+    /// Whether this rule belongs to the Atari 5200 detector set.
+    #[must_use]
+    pub const fn is_a5200(self) -> bool {
+        matches!(self as u8, 82..=93)
+    }
+
+    /// Whether the rule reports hardware context that can be used deliberately.
+    #[must_use]
+    pub const fn is_a5200_observation(self) -> bool {
+        matches!(
+            self,
+            Self::A5200ListWrap | Self::A5200ScreenWrap | Self::A5200BaseBits
+        )
+    }
+
     /// Whether this rule applies to the Atari Lynx family.
     #[must_use]
     pub const fn is_lynx(self) -> bool {
@@ -431,6 +473,19 @@ impl GuestDiagnosticKind {
             Self::A7800DummyBankSwitch => "a7800-dummy-bank-switch",
             Self::A7800SallyJam => "a7800-sally-jam",
             Self::A7800PokeyHeldInInit => "a7800-pokey-held-in-init",
+            Self::PcfxFatalException => "pcfx-fatal-exception",
+            Self::A5200ListWrap => "a5200-list-wrap",
+            Self::A5200ScreenWrap => "a5200-screen-wrap",
+            Self::A5200BaseBits => "a5200-base-bits",
+            Self::A5200DliOverlap => "a5200-dli-overlap",
+            Self::A5200VbiOverrun => "a5200-vbi-overrun",
+            Self::A5200UnwrittenVector => "a5200-unwritten-vector",
+            Self::A5200IrqStorm => "a5200-irq-storm",
+            Self::A5200EarlyPot => "a5200-early-pot",
+            Self::A5200UninitialisedRam => "a5200-uninitialised-ram",
+            Self::A5200StackOverflow => "a5200-stack-overflow",
+            Self::A5200Jam => "a5200-jam",
+            Self::A5200HotspotWrite => "a5200-hotspot-write",
         }
     }
 
@@ -494,6 +549,8 @@ pub enum GuestAccess {
     Fetch,
     Read,
     Write,
+    /// A synchronous CPU exception.
+    Exception,
 }
 
 /// The earlier write that set up the failure, such as the RV=1 write.
@@ -603,6 +660,16 @@ pub enum GuestDetail {
     None,
     /// This sound access was denied while Z80 RESET was asserted.
     SoundResetAsserted,
+    /// The observed Atari 5200 instruction, value and physical raster position.
+    A5200 {
+        pc: Option<u16>,
+        value: u8,
+        frame: u64,
+        line: u16,
+        slot: u8,
+    },
+    /// ECR cause of a fatal V810 exception.
+    PcfxFatal { code: u16 },
     /// Atari Lynx observation and the instruction responsible, when available.
     Lynx {
         pc: Option<u16>,

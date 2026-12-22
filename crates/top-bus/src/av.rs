@@ -183,6 +183,10 @@ pub trait FrameSink {
     }
     fn palette_span(&mut self, _codes: &[PixelCode]) {}
     fn span(&mut self, span: Span, codes: &[PixelCode]);
+    /// Deliver a span with the horizontal position supplied by the device.
+    fn positioned_span(&mut self, _x: u16, span: Span, codes: &[PixelCode]) {
+        self.span(span, codes);
+    }
     /// Deliver a span with the physical line origin, even when a capture
     /// opens after its first pixel.
     fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
@@ -191,6 +195,12 @@ pub trait FrameSink {
     /// Canonical PCM from a board that mixes sound in the same pass as its
     /// picture. The default drops it, as a picture-only sink must.
     fn pcm(&mut self, _batch: PcmBatch<'_>) {}
+    /// PCE listening mix on the same grid as the canonical pair.
+    /// Canonical consumers keep receiving the original output.
+    fn pce_pcm(&mut self, canonical: PcmBatch<'_>, _listening: [i16; 2]) {
+        self.pcm(canonical);
+    }
+
     /// Opt in to Game Boy APU inspection on the same grid as canonical PCM.
     fn wants_gb_apu_samples(&self) -> bool {
         false
@@ -224,6 +234,9 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         self.video.span(span, codes);
+    }
+    fn positioned_span(&mut self, x: u16, span: Span, codes: &[PixelCode]) {
+        self.video.positioned_span(x, span, codes);
     }
     fn wants_pixels(&self) -> bool {
         self.video.wants_pixels()

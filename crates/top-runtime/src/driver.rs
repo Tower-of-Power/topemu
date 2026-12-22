@@ -45,6 +45,8 @@ pub(crate) struct Endpoints {
 
 #[derive(Clone, Copy)]
 pub(crate) enum AuxiliarySave {
+    A7800Eeprom,
+    A7800Hsc,
     CdBram,
     XbandGame,
     LynxNvram,
@@ -56,56 +58,47 @@ pub(crate) enum AuxiliarySave {
 
 pub(crate) enum SavePath {
     Regular(PathBuf),
+    A7800Battery(PathBuf),
     Pcb(PathBuf, usize),
     NgcdCard(PathBuf),
     PcfxInternal(PathBuf),
     PceDirectory(PathBuf),
 }
 
+pub(crate) type AuxiliaryPaths = [Option<(PathBuf, AuxiliarySave)>; 2];
+
 pub(crate) fn start<S: RuntimeSession + 'static>(
     clock: &dyn Clock,
-    (path, auxiliary): (Option<SavePath>, Option<(PathBuf, AuxiliarySave)>),
-    create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<S>,
+    (path, auxiliary): (Option<SavePath>, AuxiliaryPaths),
+    create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S>,
     endpoints: Endpoints,
     device: Box<dyn AudioDevice>,
     audio_config: AudioConfig,
     ready: &mpsc::SyncSender<io::Result<(Option<PauseHandle>, crate::audio::AudioMonitor)>>,
 ) -> io::Result<()> {
     let mut pcfx_open_errors = Vec::new();
-    let auxiliary = auxiliary
-        .map(|(path, store)| {
-            let (worker, bytes) = if let AuxiliarySave::PcfxBackup(store) = store {
-                let Some(opened) = open_pcfx_backup(path.clone(), store, &mut pcfx_open_errors)
-                else {
-                    return Ok(None);
-                };
-                opened
-            } else {
-                SaveWorker::start(path.clone())?
-            };
-            if matches!(store, AuxiliarySave::CdBram)
-                && let Some(bytes) = &bytes
-                && bytes.len() != top_core::CD_BRAM_LEN
-            {
-                let _ = worker.close();
-                return Err(io::Error::other(format!(
-                    "{} is {} bytes; Mega CD backup RAM must be 8,192 bytes.",
-                    path.display(),
-                    bytes.len()
-                )));
+    let mut workers = Vec::new();
+    let mut initial = [None, None];
+    for (index, (path, store)) in auxiliary
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, path)| path.map(|path| (i, path)))
+    {
+        match open_auxiliary(&path, store, &mut pcfx_open_errors) {
+            Ok(Some((worker, bytes))) => {
+                workers.push((worker, store));
+                initial[index] = bytes;
             }
-            Ok(Some(((worker, store), bytes)))
-        })
-        .transpose();
-    let auxiliary = match auxiliary {
-        Ok(auxiliary) => auxiliary.flatten(),
-        Err(error) => {
-            let _ = ready.send(Err(error));
-            return Ok(());
+            Ok(None) => {}
+            Err(error) => {
+                for (worker, _) in workers {
+                    let _ = worker.close();
+                }
+                let _ = ready.send(Err(error));
+                return Ok(());
+            }
         }
-    };
-    let (auxiliary, initial) =
-        auxiliary.map_or((None, None), |(worker, bytes)| (Some(worker), bytes));
+    }
     let (path, pce_directory) = match path {
         Some(SavePath::PceDirectory(dir)) => (None, Some(dir)),
         path => (path, None),
@@ -114,6 +107,7 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
     let save = path
         .map(|path| match path {
             SavePath::Regular(path) => SaveWorker::start(path).map(Some),
+            SavePath::A7800Battery(path) => SaveWorker::start_a7800_battery(path).map(Some),
             SavePath::Pcb(path, capacity) => SaveWorker::start_pcb(path, capacity).map(Some),
             SavePath::NgcdCard(path) => SaveWorker::start_profile_card(path).map(Some),
             SavePath::PcfxInternal(path) => Ok(open_pcfx_backup(
@@ -130,14 +124,14 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
     let (mut driver, pause) = match setup(
         clock,
         save,
-        |save| create(save, initial.as_deref()),
+        |save| create(save, initial.each_ref().map(Option::as_deref)),
         endpoints,
         device,
         audio_config,
     ) {
         Ok(started) => started,
         Err(error) => {
-            if let Some((worker, _)) = auxiliary {
+            for (worker, _) in workers {
                 let _ = worker.close();
             }
             let _ = ready.send(Err(error));
@@ -152,7 +146,7 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
         driver.emit(Event::SaveFailed(error));
     }
     driver.publish_save_notice();
-    if let Some((worker, store)) = auxiliary {
+    for (worker, store) in workers {
         let mut save = SaveRam::new(GgSeat::A, worker);
         save.auxiliary = Some(store);
         driver.saves.push(save);
@@ -170,6 +164,35 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
         Ok(())
     };
     run.and(driver.close_saves(false))
+}
+
+fn open_auxiliary(
+    path: &Path,
+    store: AuxiliarySave,
+    pcfx_open_errors: &mut Vec<(PcfxSaveStore, io::Error)>,
+) -> io::Result<Option<(SaveWorker, Option<Vec<u8>>)>> {
+    let (worker, bytes) = if let AuxiliarySave::PcfxBackup(store) = store {
+        let Some(opened) = open_pcfx_backup(path.to_owned(), store, pcfx_open_errors) else {
+            return Ok(None);
+        };
+        opened
+    } else if matches!(store, AuxiliarySave::A7800Eeprom | AuxiliarySave::A7800Hsc) {
+        SaveWorker::start_a7800_battery(path.to_owned())?
+    } else {
+        SaveWorker::start(path.to_owned())?
+    };
+    if matches!(store, AuxiliarySave::CdBram)
+        && let Some(bytes) = &bytes
+        && bytes.len() != top_core::CD_BRAM_LEN
+    {
+        let _ = worker.close();
+        return Err(io::Error::other(format!(
+            "{} is {} bytes; Mega CD backup RAM must be 8,192 bytes.",
+            path.display(),
+            bytes.len()
+        )));
+    }
+    Ok(Some((worker, bytes)))
 }
 
 fn open_pcfx_backup(
@@ -855,6 +878,26 @@ impl Driver<'_> {
         Ok(Reply::Done)
     }
 
+    fn pce_save(
+        &mut self,
+        store: top_session::pce::PceSaveStore,
+        image: Option<&[u8]>,
+    ) -> Result<Reply, CommandError> {
+        let unsupported = || CommandError::State(StateError::Unsupported);
+        if image.is_some() && self.integrity_active() {
+            return Err(CommandError::State(StateError::Refused));
+        }
+        let pce = self.session.pce_session().ok_or_else(unsupported)?;
+        if let Some(bytes) = image {
+            pce.replace_save(store, bytes).map_err(|_| unsupported())?;
+            Ok(Reply::Done)
+        } else {
+            pce.export_save(store)
+                .map(|bytes| Reply::State(bytes.to_vec()))
+                .ok_or_else(unsupported)
+        }
+    }
+
     fn cd_bram(&mut self, image: Option<&[u8]>) -> Result<Reply, CommandError> {
         if let Some(bytes) = image {
             self.session
@@ -887,6 +930,10 @@ impl Driver<'_> {
             Command::SetCheats(patches) => return Ok(self.set_cheats(patches)),
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
+            Command::CapturePcfxAudioCd(enable) => self
+                .probe()?
+                .set_pcfx_audio_cd_tracking(enable)
+                .map_err(CommandError::Debug)?,
             Command::Performance(open) => {
                 self.performance = (open || self.recording.is_some()).then(Default::default);
             }
@@ -923,6 +970,15 @@ impl Driver<'_> {
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
+            Command::ExportPceSave(store) => return self.pce_save(store, None),
+            Command::ImportPceSave(store, bytes) => return self.pce_save(store, Some(&bytes)),
+            Command::ExportPcfxCard => {
+                return self
+                    .session
+                    .export_pcfx_card()
+                    .map(|bytes| Reply::State(bytes.to_vec()))
+                    .ok_or(CommandError::State(StateError::Unsupported));
+            }
             Command::Save { label } => {
                 return self
                     .session
@@ -2095,6 +2151,7 @@ impl Driver<'_> {
     }
 }
 
+#[allow(clippy::large_enum_variant)] // Built once per frame and moved straight out.
 enum Delivery {
     None,
     Packet(Picture),
@@ -2195,6 +2252,12 @@ impl SaveRam {
             return Ok(());
         }
         let image = match self.auxiliary {
+            Some(AuxiliarySave::A7800Eeprom) => session
+                .a7800_eeprom_write()
+                .map(|(id, bytes)| (id, bytes, false)),
+            Some(AuxiliarySave::A7800Hsc) => session
+                .a7800_hsc_write()
+                .map(|(id, bytes)| (id, bytes, false)),
             Some(AuxiliarySave::CdBram) => session.cd_bram_write(),
             Some(AuxiliarySave::Pce(store)) => session
                 .pce_session()
@@ -2247,6 +2310,8 @@ impl SaveRam {
             session.acknowledge_pcb_battery(id, ack);
         } else {
             match self.auxiliary {
+                Some(AuxiliarySave::A7800Eeprom) => session.acknowledge_a7800_eeprom(id, ack),
+                Some(AuxiliarySave::A7800Hsc) => session.acknowledge_a7800_hsc(id, ack),
                 Some(AuxiliarySave::CdBram) => session.acknowledge_cd_bram(id, ack),
                 Some(AuxiliarySave::Pce(store)) => {
                     if let Some(pce) = session.pce_session() {
@@ -2650,7 +2715,7 @@ mod tests {
         let av = driver.status.av_info.unwrap();
         assert_eq!((av.width, av.height, av.aspect), (102, 160, rate(51, 80)));
         assert_eq!(driver.status.content_rate, Some(rate(200_000, 2667)));
-        assert_eq!(driver.field_period, Duration::from_nanos(13_335_000));
+        assert_eq!(driver.field_period, Duration::from_micros(13_335));
         assert_eq!(driver.status.pacing, PacingMode::Timer);
         assert!(!driver.cadence_locked);
         assert!(

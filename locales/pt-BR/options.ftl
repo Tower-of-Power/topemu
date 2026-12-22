@@ -589,3 +589,119 @@ option-nes-port2-family-trainer-b = Family Trainer (Lado B)
 option-nes-port2-family-trainer-a = Family Trainer (Lado A)
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = Mouse SNES
+
+## PC Engine / TurboGrafx-16 settings.
+
+# Context: PC Engine General tab, console model and region choice. Room: ~24 characters.
+option-pce-model = Console
+    .help = A região é fixada no console, então uma nova escolha reinicia o jogo. Automático segue o cartão.
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-auto = Automático
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-japan = PC Engine (Japão)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-us = TurboGrafx-16 (EUA)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-sgx = SuperGrafx
+
+# Context: PC Engine General tab, which CD drive hardware the console has. Room: ~24 characters.
+option-pce-cd-unit = Unidade de CD
+    .help = O hardware da unidade de CD do console. Uma nova escolha reinicia o jogo.
+# Context: PC Engine CD drive choice. Room: ~28 characters.
+option-pce-cd-unit-auto = Automático
+# Context: PC Engine CD drive choice; hardware names. Room: ~28 characters.
+option-pce-cd-unit-interface = CD-ROM² / TurboGrafx-CD
+# Context: PC Engine CD drive choice; hardware name. Room: ~28 characters.
+option-pce-cd-unit-super = Super CD-ROM²
+# Context: PC Engine CD drive choice; console names. Room: ~28 characters.
+option-pce-cd-unit-duo = Duo / TurboDuo
+# Context: PC Engine CD drive choice; a handheld console and its adapter. Room: ~28 characters.
+option-pce-cd-unit-lt = PC Engine LT com PI-AD18
+# Context: PC Engine General tab, which card boots the CD. Room: ~24 characters.
+option-pce-system-card = System Card de CD
+    .help = O cartão que inicia o disco. Adicione o arquivo dele em BIOS. Uma nova escolha reinicia o jogo.
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-auto = Automático
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v1 = System Card 1.0
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v2 = System Card 2.x
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v3 = System Card 3.0
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-pro = Arcade Card Pro
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-duo = Arcade Card Duo
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-blue = Games Express azul
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-green = Games Express verde
+
+# Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
+option-pce-encoding = Ordem do arquivo
+    .help = Como o arquivo do jogo foi copiado do cartão. Mude se o jogo mostrar só uma tela preta ou lixo gráfico.
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-auto = Automática
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-cpu = Padrão
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-reversed = Invertida
+
+# Context: PC Engine General tab, the backup memory add-on for HuCard games. Room: ~30 characters.
+option-pce-tennokoe2 = Unidade de save Tennokoe 2
+    .help = Conecta o acessório que guarda os saves dos jogos em HuCard. Uma nova escolha reinicia o jogo.
+# Context: PC Engine General tab, the external save memory on the controller port. Room: ~30 characters.
+option-pce-memory-base = Memory Base 128
+    .help = Conecta entre o console e o controle a memória extra que alguns jogos usam. Uma nova escolha reinicia o jogo.
+
+# Context: PC Engine Video tab, how much of the picture to show. Room: ~24 characters.
+option-pce-viewport = Área de exibição
+    .help = Mostra o recorte padrão ou o quadro inteiro do PC Engine.
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-active = Recorte padrão
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-full = Quadro inteiro
+
+# Context: PC Engine General tab, run-ahead depth. Room: ~24 characters.
+option-pce-run-ahead = Run-ahead
+    .help = Prevê o vídeo futuro mantendo a linha do tempo atual de controles e áudio.
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-off = Desligado
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-1 = 1 campo
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-2 = 2 campos
+
+# Context: PC Engine Video tab, switch for the blur of the handheld PC Engine GT screen. Room: ~24 characters.
+option-pce-lcd = Tela LCD do GT
+    .help = Mistura cada imagem com a anterior, como na tela do PC Engine GT e do TurboExpress.
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-off = Desligada
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-on = Ligada
+
+## PC-FX settings and Controls tab.
+
+# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
+option-pcfx-fxbmp = Cartão de memória FX-BMP
+    .help = Instale o cartão de memória de backup de 128 KiB.
+
+# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-pcfx-port1 = Porta de controle 1
+    .help = Escolha o que está conectado a esta porta.
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-none = Desconectado
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-pad = Pad PC-FX
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-mouse = Mouse do PC-FX
+
+# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-pcfx-port2 = Porta de controle 2
+    .help = Escolha o que está conectado a esta porta.
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-none = Desconectado
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-pad = Pad PC-FX
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-mouse = Mouse do PC-FX

@@ -4,6 +4,7 @@
 
 use egui::{Color32, ColorImage, Grid, ScrollArea, Ui};
 use top_host_api::{JagBitmap, JagOpEnd, JagOpLine, JagOpObject, JagVideoView};
+use top_i18n::t;
 
 use super::{Save, checker, color, save};
 use crate::{design, lspc::Picture};
@@ -50,17 +51,17 @@ impl Viewer {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, view: &JagVideoView) -> Option<Save> {
-        ui.monospace(format!(
-            "OLP ${:06X} · OBF {} · {} lines recorded",
-            view.olp,
-            u8::from(view.object_flag),
-            view.lines.len()
+        ui.monospace(t!(
+            "debug-jag-video-status",
+            olp = format!("{:06X}", view.olp),
+            flag = u8::from(view.object_flag).to_string(),
+            lines = view.lines.len().to_string()
         ));
         if view.lines.is_empty() {
             ui.label(if view.recording {
-                "No object pass yet. Run or step the game."
+                t!("debug-jag-video-no-pass")
             } else {
-                "Start capture, then run a frame."
+                t!("debug-jag-video-start-frame")
             });
             return None;
         }
@@ -69,9 +70,9 @@ impl Viewer {
             self.object = 0;
             self.picked = None;
         }
-        ui.weak("Click a pixel to find the object that drew it. One row per recorded line.");
+        ui.weak(t!("debug-jag-video-click-pixel"));
         let image = picture(view);
-        let save_picture = ui.button("Save PNG…").clicked();
+        let save_picture = ui.button(t!("debug-jag-video-save-png")).clicked();
         ScrollArea::both()
             .id_salt("jag op picture")
             .max_height(320.)
@@ -109,7 +110,7 @@ impl Viewer {
     }
 
     fn lines(&mut self, ui: &mut Ui, view: &JagVideoView) {
-        ui.label("Cost per line (system ticks)");
+        ui.label(t!("debug-jag-video-line-cost"));
         let height = ui.spacing().interact_size.y;
         ScrollArea::vertical()
             .id_salt("jag op lines")
@@ -137,15 +138,25 @@ impl Viewer {
     }
 
     fn objects(&mut self, ui: &mut Ui, line: &JagOpLine) {
-        ui.label(format!("Object list at VC {}", line.vc));
+        ui.label(t!("debug-jag-video-list-at", vc = line.vc.to_string()));
         ScrollArea::both()
             .id_salt("jag op objects")
             .max_height(220.)
             .show(ui, |ui| {
                 Grid::new("jag-op-objects").striped(true).show(ui, |ui| {
                     for header in [
-                        "#", "Address", "Type", "X", "Y", "Height", "Depth", "Scale", "Flags",
-                        "Words", "Ticks", "Branch",
+                        "#".to_owned(),
+                        t!("debug-jag-video-col-address"),
+                        t!("debug-jag-video-col-type"),
+                        "X".to_owned(),
+                        "Y".to_owned(),
+                        t!("debug-jag-video-col-height"),
+                        t!("debug-jag-video-col-depth"),
+                        t!("debug-jag-video-col-scale"),
+                        t!("debug-jag-video-col-flags"),
+                        t!("debug-jag-video-col-words"),
+                        t!("debug-jag-video-col-ticks"),
+                        t!("debug-jag-video-col-branch"),
                     ] {
                         ui.label(header);
                     }
@@ -165,18 +176,21 @@ impl Viewer {
                 });
             });
         if line.omitted != 0 {
-            ui.label(format!("{} more objects not listed.", line.omitted));
+            ui.label(t!(
+                "debug-jag-video-omitted",
+                count = line.omitted.to_string()
+            ));
         }
     }
 
     fn detail(&mut self, ui: &mut Ui, object: &JagOpObject, bitmap: Option<&JagBitmap>) {
         ui.separator();
-        ui.monospace(format!(
-            "{} at ${:06X} · header ${:016X} · link ${:06X}",
-            object.kind_name(),
-            object.address,
-            object.header,
-            object.link()
+        ui.monospace(t!(
+            "debug-jag-video-object-head",
+            kind = object.kind_name(),
+            address = format!("{:06X}", object.address),
+            header = format!("{:016X}", object.header),
+            link = format!("{:06X}", object.link())
         ));
         if !object.is_bitmap() {
             return;
@@ -188,20 +202,26 @@ impl Viewer {
             object.palette_index(),
             object.first_pixel(),
         ) {
-            ui.monospace(format!(
-                "Data ${:06X} · pitch {pitch} · dwidth {dwidth} · iwidth {iwidth} · index {index} · firstpix {first}",
-                object.data()
+            ui.monospace(t!(
+                "debug-jag-video-object-data",
+                data = format!("{:06X}", object.data()),
+                pitch = pitch.to_string(),
+                dwidth = dwidth.to_string(),
+                iwidth = iwidth.to_string(),
+                index = index.to_string(),
+                first = first.to_string()
             ));
         } else {
-            ui.label("The OP did not reach this object's rows.");
+            ui.label(t!("debug-jag-video-no-rows"));
         }
         let Some(bitmap) = bitmap.filter(|b| b.width != 0 && b.height != 0) else {
-            ui.weak("No bitmap preview.");
+            ui.weak(t!("debug-jag-video-no-bitmap"));
             return;
         };
-        ui.label(format!(
-            "Bitmap {}×{} from memory now",
-            bitmap.width, bitmap.height
+        ui.label(t!(
+            "debug-jag-video-bitmap",
+            width = bitmap.width.to_string(),
+            height = bitmap.height.to_string()
         ));
         let size = [usize::from(bitmap.width), usize::from(bitmap.height)];
         let mut image = ColorImage::filled(size, Color32::TRANSPARENT);
@@ -244,33 +264,40 @@ fn picture(view: &JagVideoView) -> ColorImage {
 }
 
 fn describe_line(line: &JagOpLine) -> String {
-    let end = match line.end {
-        JagOpEnd::Running => " · running",
-        JagOpEnd::Finished => "",
-        JagOpEnd::CutOff => " · cut off",
-    };
-    format!(
-        "VC {:4} · {} objects · {} phrases · {} ticks{end}",
-        line.vc,
-        line.objects.len() as u64 + u64::from(line.omitted),
-        line.phrases,
-        line.ticks
-    )
+    let row = t!(
+        "debug-jag-video-line-row",
+        vc = format!("{:4}", line.vc),
+        objects = (line.objects.len() as u64 + u64::from(line.omitted)).to_string(),
+        phrases = line.phrases.to_string(),
+        ticks = line.ticks.to_string()
+    );
+    match line.end {
+        JagOpEnd::Running => format!("{row} · {}", t!("debug-jag-video-line-running")),
+        JagOpEnd::Finished => row,
+        JagOpEnd::CutOff => format!("{row} · {}", t!("debug-jag-video-line-cut-off")),
+    }
 }
 
 fn describe_pick(line: &JagOpLine, word: usize) -> String {
     match line.object_at(word) {
-        Some((index, object)) => format!(
-            "VC {} word {word}: object {index}, {} at ${:06X}",
-            line.vc,
-            object.kind_name(),
-            object.address
+        Some((index, object)) => t!(
+            "debug-jag-video-pick-object",
+            vc = line.vc.to_string(),
+            word = word.to_string(),
+            index = index.to_string(),
+            kind = object.kind_name(),
+            address = format!("{:06X}", object.address)
         ),
-        None if line.owners.get(word).is_some_and(|&owner| owner != 0) => format!(
-            "VC {} word {word}: drawn by an object past the list bound",
-            line.vc
+        None if line.owners.get(word).is_some_and(|&owner| owner != 0) => t!(
+            "debug-jag-video-pick-past",
+            vc = line.vc.to_string(),
+            word = word.to_string()
         ),
-        None => format!("VC {} word {word}: no object stored it", line.vc),
+        None => t!(
+            "debug-jag-video-pick-none",
+            vc = line.vc.to_string(),
+            word = word.to_string()
+        ),
     }
 }
 
@@ -298,18 +325,27 @@ fn row(object: &JagOpObject) -> [String; 11] {
     });
     let branch = object.branch().map_or_else(dash, |branch| {
         let condition = match branch.condition {
-            0 => "VC=Y",
-            1 => "VC<Y",
-            2 => "VC>Y",
-            3 => "OBF",
-            4 => "2nd half",
-            _ => "never",
+            0 => "VC=Y".to_owned(),
+            1 => "VC<Y".to_owned(),
+            2 => "VC>Y".to_owned(),
+            3 => "OBF".to_owned(),
+            4 => t!("debug-jag-video-second-half"),
+            _ => t!("debug-jag-video-never"),
         };
-        format!(
-            "{condition} → ${:06X} {}",
-            branch.target,
-            if branch.taken { "taken" } else { "not taken" }
-        )
+        let target = format!("{:06X}", branch.target);
+        if branch.taken {
+            t!(
+                "debug-jag-video-taken",
+                condition = condition,
+                target = target
+            )
+        } else {
+            t!(
+                "debug-jag-video-not-taken",
+                condition = condition,
+                target = target
+            )
+        }
     });
     [
         format!("${:06X}", object.address),

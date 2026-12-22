@@ -5,7 +5,8 @@ use alloc::vec::Vec;
 use top_6502::{AccessKind, Direction, Lines, Proposal, Timing};
 use top_antic::Beam;
 use top_bus::{
-    CycleKind, Observer, ProbeEvent, Size,
+    CycleKind, Observer, ProbeEvent,
+    a5200::{Detail, Interrupt, Owner},
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
 };
 use top_state::Slot;
@@ -13,7 +14,8 @@ use top_time::Time;
 
 use super::board::{Select, select};
 use super::controller::since_input_clock;
-use super::output::Output;
+use super::debug::{ProbePhase, owner};
+use super::output::{A5200ArmedOutput, Output};
 use super::state::{Scalars, SlotPhase};
 use super::{A5200, COLOUR_TICKS, DOMAIN, LINE_TICKS, Machine, SLOT_TICKS};
 use crate::{
@@ -24,7 +26,7 @@ use crate::{
     },
 };
 
-const SALLY: u8 = 0;
+pub(super) const SALLY: u8 = 0;
 pub(super) static TABLE: ResourceTable =
     ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
         top_state::xxh64(seed, b"A520 opening/colour/finish, tie revision 1")
@@ -58,6 +60,9 @@ impl Machine {
         let mut output = Output::new(sink);
         while self.board.next_half.min(self.board.next_input()) < run.stop_at {
             let at = self.board.next_half.min(self.board.next_input());
+            if X::OBSERVED {
+                run.through = Some(at);
+            }
             let mut pot_inputs_changed = false;
             while self.board.next_input() == at {
                 if self.board.pop_input().apply(&mut self.board) {
@@ -92,19 +97,43 @@ impl Machine {
         }
     }
 
-    fn dma_read(&mut self, address: u16) {
+    fn dma_read<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        address: u16,
+        owner: Owner,
+    ) {
+        let banks = if X::OBSERVED {
+            self.cart.banks()
+        } else {
+            [0; 2]
+        };
         if let Some(byte) = self.bus_read(address) {
             self.board.shared_bus = byte;
+        }
+        if X::OBSERVED {
+            self.observe(
+                run,
+                at,
+                self.antic.beam(),
+                Detail::Read {
+                    owner,
+                    address,
+                    value: self.board.shared_bus,
+                },
+            );
+            self.observe_bank(run, at, self.antic.beam(), address, banks);
         }
     }
 
     fn open_slot<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, output: &mut Output<'_>) {
-        if let Some((request, _, _)) = self.cpu.in_flight() {
-            self.cpu
-                .complete(request.id, at)
-                .expect("previous phi2 sample is due");
-        }
-        if self.board.reset_pending {
+        self.complete_cpu(run, at, self.antic.beam());
+        let reset = self.board.reset_pending;
+        if reset {
+            if X::OBSERVED {
+                self.observe(run, at, self.antic.beam(), Detail::Reset);
+            }
             self.antic.warm_reset();
             self.cpu.reset(true);
             self.board.held_read = None;
@@ -116,9 +145,20 @@ impl Machine {
             self.board.reset_held = false;
         }
         let beam = self.antic.beam();
+        if X::OBSERVED {
+            run.a5200_timing(self.debug_position(beam), false, at, reset);
+        }
         let start = self.antic.begin_slot(self.board.shared_bus);
+        let opening = if X::OBSERVED {
+            self.antic.opening_dma().map(owner)
+        } else {
+            None
+        };
+        if X::OBSERVED {
+            self.observe_opening(run, at, beam, start.nmi, opening);
+        }
         if let Some(address) = start.special_address {
-            self.dma_read(address);
+            self.dma_read(run, at, address, opening.unwrap_or(Owner::Idle));
         }
         let pre = self.antic.complete_pre_cpu(self.board.shared_bus);
         #[cfg(test)]
@@ -144,11 +184,17 @@ impl Machine {
             Some(request) if !start.rdy && request.would_read_now() => SlotPhase::Rdy,
             Some(request) => {
                 if request.kind == AccessKind::Opcode && X::OBSERVED {
-                    run.probe(&ProbeEvent::Insn {
-                        master: SALLY,
-                        pc: u32::from(request.logical_address),
-                        at,
-                    });
+                    self.debug_probe(
+                        run,
+                        ProbeEvent::Insn {
+                            master: SALLY,
+                            pc: u32::from(request.logical_address),
+                            at,
+                        },
+                        beam,
+                        None,
+                        ProbePhase::Other,
+                    );
                 }
                 let effect = at + COLOUR_TICKS;
                 self.cpu
@@ -162,6 +208,64 @@ impl Machine {
                 SlotPhase::Granted
             }
         };
+        if X::OBSERVED && opening.is_none() {
+            self.observe_slot_owner(run, at, beam);
+        }
+    }
+
+    #[inline]
+    fn complete_cpu<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, beam: Beam) {
+        if let Some((request, _, _)) = self.cpu.in_flight() {
+            let (interrupt, instruction, returning, nmi_selected) = if X::OBSERVED {
+                (
+                    self.cpu.debug_interrupt_vector(),
+                    self.cpu.debug_completing_instruction(),
+                    self.cpu.debug_completing_return(),
+                    self.cpu.debug_nmi_selected(),
+                )
+            } else {
+                (None, false, false, false)
+            };
+            self.cpu
+                .complete(request.id, at)
+                .expect("previous phi2 sample is due");
+            if X::OBSERVED {
+                run.last_commit[usize::from(SALLY)] = at;
+                if !nmi_selected && self.cpu.debug_nmi_selected() {
+                    self.observe(run, at, beam, Detail::NmiAccepted);
+                }
+                if !self.board.reset_pending
+                    && let Some(vector) = interrupt
+                {
+                    let source = if vector == 0xfffa {
+                        Interrupt::Nmi
+                    } else {
+                        Interrupt::Pokey
+                    };
+                    let pc = self.cpu.registers().pc;
+                    self.debug_probe(
+                        run,
+                        ProbeEvent::HandlerEntry {
+                            master: SALLY,
+                            pc: u32::from(pc),
+                            at,
+                        },
+                        beam,
+                        Some(source),
+                        ProbePhase::Other,
+                    );
+                    self.observe(run, at, beam, Detail::InterruptEntry { source, pc });
+                } else if instruction && self.cpu.debug_at_dispatch() {
+                    self.debug_probe(
+                        run,
+                        ProbeEvent::InsnEnd { master: SALLY, at },
+                        beam,
+                        None,
+                        ProbePhase::End { returning },
+                    );
+                }
+            }
+        }
     }
 
     fn transfer<X: Exec>(
@@ -171,6 +275,10 @@ impl Machine {
         pot_inputs_changed: bool,
         output: &mut Output<'_>,
     ) {
+        let beam = self.antic.beam();
+        if X::OBSERVED {
+            run.a5200_timing(self.debug_position(beam), true, at, false);
+        }
         // The key scan sees newly accepted pins. The charge increment ends
         // at this edge with the old drive, before changing the POT inputs.
         self.clock_pokey();
@@ -181,12 +289,18 @@ impl Machine {
         if let Some(request) = grant
             && X::OBSERVED
         {
-            run.probe(&ProbeEvent::Before {
-                master: SALLY,
-                addr: u32::from(request.pin_address),
-                kind: cycle_kind(request),
-                at,
-            });
+            self.debug_probe(
+                run,
+                ProbeEvent::Before {
+                    master: SALLY,
+                    addr: u32::from(request.pin_address),
+                    kind: cycle_kind(request),
+                    at,
+                },
+                beam,
+                None,
+                ProbePhase::Other,
+            );
         }
         let gtia_read = grant.is_some_and(|request| {
             request.direction == Direction::Read && select(request.pin_address) == Select::Gtia
@@ -195,7 +309,15 @@ impl Machine {
             self.odd_clock(output);
         }
         let transfer = grant.map(|request| {
+            let banks = if X::OBSERVED {
+                self.cart.banks()
+            } else {
+                [0; 2]
+            };
             let byte = self.cpu_bus(request);
+            if X::OBSERVED {
+                self.observe_cpu_effect(run, at, beam, request, byte, banks);
+            }
             self.cpu
                 .effect(request.id, at, |_| byte)
                 .expect("SALLY effect follows grant once")
@@ -204,7 +326,12 @@ impl Machine {
             self.odd_clock(output);
         }
         if let Some(address) = self.antic.playfield_address() {
-            self.dma_read(address);
+            let owner = if X::OBSERVED {
+                owner(self.antic.transfer_dma())
+            } else {
+                Owner::Idle
+            };
+            self.dma_read(run, at, address, owner);
         } else if self.board.phase == SlotPhase::Rdy
             && let Some(request) = self.cpu.proposal()
         {
@@ -227,17 +354,6 @@ impl Machine {
             self.cpu
                 .sample(request.id, at, lines)
                 .expect("sample follows the phi2 effect");
-            if X::OBSERVED {
-                run.probe(&ProbeEvent::After {
-                    master: SALLY,
-                    addr: u32::from(request.pin_address),
-                    size: Size::Byte,
-                    pc: None,
-                    data: u32::from(transfer.data),
-                    kind: cycle_kind(request),
-                    at,
-                });
-            }
         } else if let Some(request) = self.cpu.proposal() {
             // RDY waits still see phi2 pin levels. HALT may already have
             // latched the opening NMI edge and this sample preserves it.
@@ -270,7 +386,7 @@ impl Machine {
     }
 }
 
-const fn cycle_kind(request: Proposal) -> CycleKind {
+pub(super) const fn cycle_kind(request: Proposal) -> CycleKind {
     match (request.kind, request.direction) {
         (AccessKind::Opcode | AccessKind::DiscardedOpcode, _) => CycleKind::Fetch,
         (_, Direction::Read) => CycleKind::Read,
@@ -290,6 +406,14 @@ pub struct A5200Field {
 }
 
 impl System<A5200> {
+    /// SALLY's pending bus effect, when the opening edge already granted it.
+    #[must_use]
+    pub fn a5200_cpu_access(&self) -> Option<(u16, CycleKind)> {
+        let (request, _, timing) = self.machine.sys.cpu.in_flight()?;
+        timing.effect.filter(|&effect| effect >= self.cut().edge)?;
+        Some((request.pin_address, cycle_kind(request)))
+    }
+
     /// Beam coordinate containing the current exclusive cut.
     #[must_use]
     pub fn a5200_beam(&self) -> Beam {
@@ -446,6 +570,38 @@ impl System<A5200> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
+        self.a5200_stoppable(inspect, target, recovery, endpoint, output, None)
+    }
+
+    /// Retain the first pass when its last completed phase precedes the cut.
+    /// The caller lends reusable storage for the unpublished output suffix.
+    pub fn run_a5200_staged<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        staging: &mut A5200ArmedOutput,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.a5200_stoppable(inspect, target, recovery, endpoint, output, Some(staging))
+    }
+
+    fn a5200_stoppable<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        output: &mut dyn FrameSink,
+        mut staging: Option<&mut A5200ArmedOutput>,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
         let from = self.cut();
         if A5200::reference_bounds(&self.machine.sys, from, target).is_none() {
             return RunOutcome::InvalidTarget;
@@ -473,26 +629,45 @@ impl System<A5200> {
             }
         }
         let entry = RunMark::take(inspect);
-        let (cut, mut ties) = self.a5200_pass(inspect, Pass::Armed, from, target, &mut ());
-        entry.restore(inspect);
-        if let Err(error) = top_state::load(&mut self.machine, recovery) {
-            return RunOutcome::StateError(error);
-        }
-        let (_, retained_ties) = self.a5200_pass(inspect, Pass::Retain, from, cut, output);
-        ties.extend(retained_ties);
-        self.machine.set_cut(cut);
-        if let Err(error) = top_state::save(&mut self.machine, endpoint) {
-            return RunOutcome::StateError(error);
-        }
-        if cut.edge < u64::MAX - SLOT_TICKS {
-            let mark = RunMark::take(inspect);
-            let (_, frontier_ties) =
-                self.a5200_pass(inspect, Pass::Ties, cut, Time::md(cut.edge + 1), &mut ());
-            ties.extend(frontier_ties);
-            mark.restore(inspect);
-            if let Err(error) = top_state::load(&mut self.machine, endpoint) {
+        let pixels = output.wants_pixels();
+        let discovery = if let Some(stage) = staging.as_deref_mut() {
+            stage.begin(pixels);
+            self.a5200_pass(inspect, Pass::Armed, from, target, stage)
+        } else {
+            self.a5200_pass(inspect, Pass::Armed, from, target, &mut ())
+        };
+        let cut = discovery.cut;
+        let mut ties = discovery.ties;
+        let keep = staging.is_some() && discovery.through.is_none_or(|at| at < cut.edge);
+        if !keep {
+            entry.restore(inspect);
+            if let Err(error) = top_state::load(&mut self.machine, recovery) {
                 return RunOutcome::StateError(error);
             }
+            let sink = if let Some(stage) = staging.as_deref_mut() {
+                stage.begin(pixels);
+                stage as &mut dyn FrameSink
+            } else {
+                &mut *output
+            };
+            let retained = self.a5200_pass(inspect, Pass::Retain, from, cut, sink);
+            ties.extend(retained.ties);
+        }
+        self.machine.set_cut(cut);
+        let board = &self.machine.sys.board;
+        if board.next_half.min(board.next_input()) == cut.edge
+            && cut.edge < u64::MAX - SLOT_TICKS
+            && let Err(error) = self.a5200_frontier(inspect, cut, endpoint, &mut ties)
+        {
+            entry.restore(inspect);
+            return RunOutcome::StateError(
+                top_state::load(&mut self.machine, recovery)
+                    .err()
+                    .unwrap_or(error),
+            );
+        }
+        if let Some(stage) = staging {
+            stage.publish(output);
         }
         inspect.history = Some(DebugHistory {
             instance: self.machine.instance(),
@@ -513,6 +688,24 @@ impl System<A5200> {
         }
     }
 
+    fn a5200_frontier<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        cut: Time,
+        endpoint: &mut Slot<Machine>,
+        ties: &mut Vec<Hit<Vec<RuleMatch<R>>>>,
+    ) -> Result<(), crate::StateError>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        top_state::save(&mut self.machine, endpoint)?;
+        let mark = RunMark::take(inspect);
+        let frontier = self.a5200_pass(inspect, Pass::Ties, cut, Time::md(cut.edge + 1), &mut ());
+        ties.extend(frontier.ties);
+        mark.restore(inspect);
+        top_state::load(&mut self.machine, endpoint)
+    }
+
     fn a5200_pass<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
@@ -520,7 +713,7 @@ impl System<A5200> {
         from: Time,
         target: Time,
         output: &mut dyn FrameSink,
-    ) -> (Time, Vec<Hit<Vec<RuleMatch<R>>>>)
+    ) -> A5200Pass<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
@@ -528,7 +721,7 @@ impl System<A5200> {
         let mut run = Execution::new_reference(inspect, target, &TABLE);
         run.pass = pass;
         run.from = from.edge;
-        run.with_exact_matches();
+        run.with_matches();
         self.machine.sys.run_output(&mut run, output);
         let edge = if pass == Pass::Ties {
             from.edge
@@ -537,8 +730,18 @@ impl System<A5200> {
         };
         let mut ties = Vec::new();
         take_ties(&mut run.requests, edge, &mut ties);
-        (Time::md(edge), ties)
+        A5200Pass {
+            cut: Time::md(edge),
+            through: run.through,
+            ties,
+        }
     }
+}
+
+struct A5200Pass<R> {
+    cut: Time,
+    through: Option<u64>,
+    ties: Vec<Hit<Vec<RuleMatch<R>>>>,
 }
 
 pub(super) const fn previous(beam: Beam) -> Beam {

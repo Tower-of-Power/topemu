@@ -16,7 +16,11 @@ pub use top_tom::{
 };
 
 pub use super::machine::{BLITTER, CPU, DSP, GPU, OP};
-use super::{Jag, JagMachine, board::DRAM_MASK, bus::Target};
+use super::{
+    Jag, JagMachine,
+    board::{DRAM_MASK, risc_local},
+    bus::Target,
+};
 use crate::{System, exec::Execution};
 
 /// A completed logical operand or one applied physical DRAM beat.
@@ -42,6 +46,17 @@ pub enum DebugEvent {
         handler: Option<u32>,
     },
     Reset,
+    FieldStart,
+    FieldEnd {
+        end: u64,
+    },
+    BusGrant {
+        master: u8,
+        request: u64,
+    },
+    BusRelease {
+        end: u64,
+    },
     RiscStart {
         variant: Variant,
         pc: u32,
@@ -74,7 +89,7 @@ pub enum DebugEvent {
     },
     AccessStart(DebugAccess),
     Access(DebugAccess),
-    /// A GPU operand with its bus address. The session joins its logical
+    /// A JRISC operand with its bus address. The session joins its logical
     /// address from the corresponding operand issue.
     RiscAccess(DebugAccess),
     DramWrite {
@@ -118,6 +133,10 @@ pub enum DebugEvent {
 /// A phase can be inspected at the current cut before it is retained.
 /// A returned stop edge may be this phase's edge or a later boundary.
 pub trait Debugger {
+    fn load_enabled(&self) -> bool {
+        false
+    }
+
     fn check(&mut self, at: u64, events: &[DebugEvent]) -> Option<u64>;
     fn retain(&mut self, at: u64, events: &[DebugEvent]);
 }
@@ -125,6 +144,9 @@ pub trait Debugger {
 pub(super) trait Capture {
     const ENABLED: bool;
     fn push(&mut self, event: DebugEvent);
+    fn load_enabled(&self) -> bool {
+        false
+    }
 }
 
 impl Capture for () {
@@ -133,11 +155,130 @@ impl Capture for () {
     fn push(&mut self, _: DebugEvent) {}
 }
 
-impl Capture for Vec<DebugEvent> {
+struct Phase {
+    events: Vec<DebugEvent>,
+    load: bool,
+}
+
+impl Capture for Phase {
     const ENABLED: bool = true;
 
     fn push(&mut self, event: DebugEvent) {
-        Vec::push(self, event);
+        self.events.push(event);
+    }
+
+    fn load_enabled(&self) -> bool {
+        self.load
+    }
+}
+
+const fn risc_master(variant: Variant) -> u8 {
+    match variant {
+        Variant::Gpu => GPU,
+        Variant::Dsp => DSP,
+    }
+}
+
+pub(super) fn observe_field(
+    debug: &mut impl Capture,
+    raster: &top_tom::raster::Raster,
+    at: u64,
+    period: u64,
+) {
+    if debug.load_enabled() {
+        let end = super::bus::deadline(at, 1, period);
+        let (started, ended) = raster.field_edges(at, end);
+        if started {
+            debug.push(DebugEvent::FieldStart);
+        }
+        if ended {
+            debug.push(DebugEvent::FieldEnd { end });
+        }
+    }
+}
+
+pub(super) fn observe_risc(
+    debug: &mut impl Capture,
+    variant: Variant,
+    tick: top_jrisc::Tick,
+    trace: top_jrisc::DebugTick,
+) {
+    let master = risc_master(variant);
+    if let Some(pc) = trace.handler {
+        debug.push(DebugEvent::RiscHandler { variant, pc });
+    }
+    if let Some((pc, address, data)) = trace.matrix_read {
+        let access = DebugAccess {
+            master,
+            address,
+            width: 4,
+            lanes: 0xf0,
+            kind: top_bus::CycleKind::Read,
+            data: u64::from(data),
+            status: top_bus::CycleStatus::Ok,
+            sequence: None,
+            pc: Some(pc),
+        };
+        debug.push(DebugEvent::AccessStart(access));
+        debug.push(DebugEvent::Access(access));
+    }
+    if let Some(transfer) = tick
+        .transfer
+        .filter(|transfer| transfer.kind != top_jrisc::Kind::Fetch)
+    {
+        if transfer.seq.is_none() {
+            let width = transfer.width as u8;
+            debug.push(DebugEvent::RiscAccess(DebugAccess {
+                master,
+                address: transfer.address,
+                width,
+                lanes: u8::MAX << (8 - width),
+                kind: super::bus::risc_kind(transfer.kind),
+                data: transfer.data,
+                status: top_bus::CycleStatus::Ok,
+                sequence: None,
+                pc: trace.transfer_pc,
+            }));
+        }
+        if transfer.kind == top_jrisc::Kind::Write
+            && let Some(pc) = trace.transfer_pc
+        {
+            debug.push(DebugEvent::RiscRetire {
+                variant,
+                pc,
+                branch: false,
+            });
+        }
+    }
+    if let Some(commit) = tick.commit {
+        debug.push(DebugEvent::RiscRetire {
+            variant,
+            pc: commit.pc,
+            branch: false,
+        });
+    }
+    if let Some(source) = tick.interrupt {
+        debug.push(DebugEvent::RiscIrq { variant, source });
+    }
+    if let Some((pc, word)) = trace.start {
+        debug.push(DebugEvent::RiscStart { variant, pc, word });
+        if let Some((logical, address, kind, width)) = trace.operand {
+            debug.push(DebugEvent::RiscOperand {
+                variant,
+                pc,
+                logical,
+                address,
+                kind: super::bus::risc_kind(kind),
+                width: width as u8,
+            });
+        }
+        if trace.immediate_retirement {
+            debug.push(DebugEvent::RiscRetire {
+                variant,
+                pc,
+                branch: trace.branch_with_slot,
+            });
+        }
     }
 }
 
@@ -150,15 +291,18 @@ impl JagMachine {
     ) -> (u64, bool) {
         self.av.begin_pass();
         let mut cursor = from;
-        let mut events = Vec::new();
+        let mut phase = Phase {
+            events: Vec::new(),
+            load: debugger.load_enabled(),
+        };
         let mut cut = debugger
             .check(from, &[])
             .map_or(run.target, |stop| run.target.min(stop));
         let mut replay = false;
         while let Some(at) = self.next(cursor, cut + 1) {
-            events.clear();
-            self.step(at, run, &mut events);
-            if let Some(stop) = debugger.check(at, &events) {
+            phase.events.clear();
+            self.step(at, run, &mut phase);
+            if let Some(stop) = debugger.check(at, &phase.events) {
                 cut = cut.min(stop.max(at));
             }
             if at >= cut {
@@ -167,7 +311,7 @@ impl JagMachine {
                 replay = true;
                 break;
             }
-            debugger.retain(at, &events);
+            debugger.retain(at, &phase.events);
             cursor = at + 1;
         }
         self.board.jerry.audio.advance(cut);
@@ -214,22 +358,51 @@ impl System<Jag> {
     }
 
     #[must_use]
+    pub fn jag_debug_dsp(&self) -> &RiscCpu {
+        &self.machine.sys.board.jerry.dsp
+    }
+
+    #[must_use]
     pub fn jag_debug_byte(&self, gpu: bool, address: u32) -> Option<u8> {
+        self.jag_debug_space_byte(gpu.then_some(Variant::Gpu), address)
+    }
+
+    #[must_use]
+    pub fn jag_debug_space_byte(&self, variant: Option<Variant>, address: u32) -> Option<u8> {
         let m = &self.machine.sys;
-        m.board.debug_byte(address, gpu, m.bus.state.memcon1)
+        m.board.debug_byte(
+            address,
+            variant.map_or(CPU, risc_master),
+            m.bus.state.memcon1,
+        )
     }
 
     #[must_use]
     pub fn jag_debug_dram_offset(&self, gpu: bool, address: u32) -> Option<u32> {
-        if gpu && matches!(address, 0xf0_2100..=0xf0_211f | 0xf0_3000..=0xf0_3fff) {
+        self.jag_debug_space_dram_offset(gpu.then_some(Variant::Gpu), address)
+    }
+
+    #[must_use]
+    pub fn jag_debug_space_dram_offset(
+        &self,
+        variant: Option<Variant>,
+        address: u32,
+    ) -> Option<u32> {
+        if variant.is_some_and(|variant| risc_local(variant, address)) {
             return None;
         }
         let m = &self.machine.sys;
-        let owner = if gpu { GPU } else { CPU };
+        let owner = variant.map_or(CPU, risc_master);
         let target = m
             .board
             .decode(address, owner, CycleKind::Read, 0, m.bus.state.memcon1);
         matches!(target, Target::Dram0 | Target::Dram1).then_some(address & DRAM_MASK)
+    }
+
+    /// Initial bus owner and first edge with complete load coverage.
+    #[must_use]
+    pub fn jag_debug_bus_hold(&self) -> (Option<u8>, u64) {
+        self.machine.sys.bus.debug_hold(self.cut().edge)
     }
 
     /// # Errors

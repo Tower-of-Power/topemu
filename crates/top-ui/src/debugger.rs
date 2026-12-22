@@ -7,6 +7,7 @@
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
 mod console;
 mod hardware;
+mod interrupt_breaks;
 mod memory;
 mod source;
 mod symbols;
@@ -192,6 +193,8 @@ pub struct Debugger {
     storage: Option<AddressSpace>,
     memory_windows: memory::Windows,
     tools: tools::Tools,
+    pce_print_input: String,
+    pce_print_invalid: bool,
     console_open: bool,
     source: source::Pane,
     symbols: symbols::Browser,
@@ -203,6 +206,7 @@ pub struct Debugger {
     /// The pending command came from the entry field, which clears if it is admitted.
     entered: bool,
     rule_focus: ListFocus<RuleId>,
+    pce_listing_address: String,
     listing_focus: ListFocus<u32>,
     listing_at: Option<(SourceId, u32)>,
     log: VecDeque<String>,
@@ -658,7 +662,24 @@ impl Debugger {
         self.symbols = symbols::Browser::pocket(symbols);
     }
 
+    /// Labels from the PC Engine program's sidecars.
+    pub fn set_pce_symbols(&mut self, symbols: &top_probe::symbols::pce::PceSymbols) {
+        self.clear_symbols();
+        self.symbols = symbols::Browser::pce(symbols);
+    }
+
+    /// Names from a PC-FX program's sidecars, for the CPU at `source`.
+    pub fn set_v810_symbols(
+        &mut self,
+        source: top_host_api::SourceId,
+        symbols: &top_probe::symbols::v810::V810Symbols,
+    ) {
+        self.symbols = symbols::Browser::v810(source.0, symbols);
+    }
+
     pub fn clear_symbols(&mut self) {
+        self.pce_print_input.clear();
+        self.pce_print_invalid = false;
         self.symbols = symbols::Browser::default();
         self.symbol_diagnostics.clear();
     }
@@ -934,8 +955,8 @@ impl Debugger {
                             selector: RuleSelector::Instruction { pc },
                         })));
                     }
-                    Some(symbols::Action::Memory(address)) => {
-                        self.memory_windows.open_at(cpu.space, u64::from(address));
+                    Some(symbols::Action::Memory(space, address)) => {
+                        self.memory_windows.open_at(space, u64::from(address));
                     }
                     None => {}
                 }
@@ -1050,17 +1071,36 @@ impl Debugger {
                 ));
             }
             // A raster machine that has the program's source lines can step by them.
-            if beam.is_some()
-                && probe.source_view(master, None, false).is_some()
+            let pce = cpus[self.cpu].name == top_host_api::PCE_CPU_NAME;
+            let source_pc = pce
+                .then(|| probe.location(master).ok().map(|location| location.pc))
+                .flatten();
+            if (beam.is_some() || pce)
+                && probe.source_view(master, source_pc, false).is_some()
                 && ui
-                    .add_enabled(stopped, Button::new("Step source"))
-                    .on_hover_text("Run to the next source line, entering calls")
+                    .add_enabled(
+                        stopped,
+                        Button::new(if pce {
+                            t!("shell-debugger-pce-step-source")
+                        } else {
+                            "Step source".into()
+                        }),
+                    )
+                    .on_hover_text(if pce {
+                        t!("shell-debugger-pce-step-source-help")
+                    } else {
+                        "Run to the next source line, entering calls".into()
+                    })
                     .clicked()
             {
                 cmd = Some(Command::Step(StepUnit::Source { master }));
             }
             if let Some(beam) = beam {
                 cmd = cmd.take().or(self.beam_controls(ui, stopped, beam));
+            } else if cpus[self.cpu].name == top_host_api::PCE_CPU_NAME
+                && ui.add_enabled(stopped, Button::new("Step line")).clicked()
+            {
+                cmd = Some(Command::Step(StepUnit::Line));
             }
             ui.separator();
             ui.scope(|ui| {
@@ -1095,7 +1135,12 @@ impl Debugger {
             {
                 cmd = Some(Command::TrackLastWriter(tracking));
             }
-            if probe.kdebug_console().is_some() && ui.button("KDebug console").clicked() {
+            let console = if pce {
+                t!("shell-debugger-pce-console")
+            } else {
+                "KDebug console".into()
+            };
+            if probe.kdebug_console().is_some() && ui.button(console).clicked() {
                 self.console_open = true;
             }
             if let Some(error) = &self.error {
@@ -1402,6 +1447,28 @@ impl Debugger {
             });
     }
 
+    fn pce_listing_controls(&mut self, ui: &mut Ui, source: SourceId) {
+        ui.horizontal(|ui| {
+            let input = ui.add(
+                TextEdit::singleline(&mut self.pce_listing_address)
+                    .hint_text("Logical or bank:offset")
+                    .desired_width(140.),
+            );
+            let enter = input.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            if ui.button("Go to listing").clicked() || enter {
+                if let Some(address) = pce_listing_address(&self.pce_listing_address) {
+                    let pc = address.pc();
+                    self.listing_at = Some((source, pc));
+                    self.listing_focus.request(pc);
+                    self.error = None;
+                } else {
+                    self.error =
+                        Some("Enter a logical address or bank:offset in hexadecimal.".into());
+                }
+            }
+        });
+    }
+
     fn listing(
         &mut self,
         ui: &mut Ui,
@@ -1411,6 +1478,10 @@ impl Debugger {
         rules: &[(RuleId, Rule)],
     ) -> Option<Command> {
         heading(ui, "Listing");
+        let pce = cpu.name == top_host_api::PCE_CPU_NAME;
+        if pce {
+            self.pce_listing_controls(ui, cpu.source);
+        }
         let mut start = current.map(|l| l.pc);
         if let Some((source, pc)) = self.listing_at
             && source == cpu.source
@@ -1433,12 +1504,12 @@ impl Debugger {
             return None;
         }
         let keys: Vec<_> = rows.iter().map(|r| r.pc).collect();
-        if probe.call_history(cpu.source).is_some() {
+        if pce || probe.call_history(cpu.source).is_some() {
             self.listing_focus.keep_or_first(&keys);
             if let Some(pc) = self.listing_focus.row() {
+                let address = listing_address(cpu, *pc);
                 ui.weak(format!(
-                    "Cursor ${pc:0w$X} · Right-click or use ↑ ↓ to move",
-                    w = cpu.address_digits
+                    "Cursor ${address} · Right-click or use ↑ ↓ to move"
                 ));
             }
         }
@@ -1449,7 +1520,6 @@ impl Debugger {
             .map(|l| offset_label(l).chars().count())
             .max();
         let widths = [
-            cpu.address_digits,
             labels.unwrap_or(0).min(24),
             column(|r| hex(&r.bytes)).unwrap_or(0),
         ];
@@ -1470,7 +1540,8 @@ impl Debugger {
                 r.source == cpu.source && r.selector == RuleSelector::Instruction { pc: row.pc }
             });
             let next = current.is_some_and(|l| l.pc == row.pc);
-            let (job, name) = listing_row(ui, row, widths, next, rule.is_some());
+            let address = listing_address(cpu, row.pc);
+            let (job, name) = listing_row(ui, row, widths, address, next, rule.is_some());
             let button = ui.add(
                 Button::selectable(rule.is_some(), job)
                     .truncate()
@@ -1530,13 +1601,7 @@ impl Debugger {
                 .add(
                     TextEdit::singleline(&mut self.breakpoint)
                         .id(id)
-                        .hint_text(if probe.io_space(cpu.source).is_some() {
-                            "$address"
-                        } else if source_available {
-                            "file:line, label or $address"
-                        } else {
-                            "label or $address"
-                        })
+                        .hint_text(breakpoint_hint(probe, cpu, source_available))
                         .desired_width(150.),
                 )
                 .labelled_by(label.id);
@@ -1546,6 +1611,11 @@ impl Debugger {
             }
             if (ui.button("Add").clicked() || enter) && !self.breakpoint.trim().is_empty() {
                 let target = self.breakpoint.trim();
+                if cpu.name == top_host_api::PCE_CPU_NAME {
+                    self.entered = true;
+                    cmd = Some(pce_breakpoint(cpu.source, target, source_available));
+                    return;
+                }
                 let hex = target
                     .strip_prefix('$')
                     .or_else(|| target.strip_prefix("0x"))
@@ -1613,6 +1683,7 @@ impl Debugger {
                 });
             }
         }
+        cmd = interrupt_breaks::show(ui, probe, cpu.source, rules).or(cmd);
         self.rule_list(ui, probe, rules, &mut cmd);
         cmd
     }
@@ -1733,10 +1804,67 @@ fn timestamp(probe: &dyn Probe, t: Time) -> String {
 }
 
 /// The painted row, and its name: the row without its marks, which are states.
+fn pce_listing_address(text: &str) -> Option<top_host_api::PceCodeAddress> {
+    use top_host_api::PceCodeAddress;
+    let text = text.trim();
+    if let Some((bank, offset)) = text.split_once(':') {
+        if bank.eq_ignore_ascii_case("rom") {
+            let offset = u32::try_from(top_host_api::parse_pce_hex(offset)?).ok()?;
+            if offset < 0x100_0000 {
+                return Some(PceCodeAddress::Rom(offset));
+            }
+            return None;
+        }
+        top_host_api::parse_pce_bank_address(text).map(PceCodeAddress::Physical)
+    } else {
+        u16::try_from(top_host_api::parse_pce_hex(text)?)
+            .ok()
+            .map(PceCodeAddress::Logical)
+    }
+}
+
+fn breakpoint_hint(probe: &dyn Probe, cpu: &DebugCpu, source_available: bool) -> String {
+    if cpu.name == top_host_api::PCE_CPU_NAME {
+        t!("shell-debugger-pce-break-hint")
+    } else if probe.io_space(cpu.source).is_some() {
+        "$address".into()
+    } else if source_available {
+        "file:line, label or $address".into()
+    } else {
+        "label or $address".into()
+    }
+}
+
+fn pce_breakpoint(source: SourceId, text: &str, source_available: bool) -> Command {
+    if let Some(address) = pce_listing_address(text) {
+        return Command::SetRule(Rule {
+            source,
+            selector: RuleSelector::Instruction { pc: address.pc() },
+        });
+    }
+    source_available
+        .then(|| source::parse_rule(source, text))
+        .flatten()
+        .unwrap_or_else(|| Command::BreakAtLabel(text.into()))
+}
+
+fn listing_address(cpu: &DebugCpu, pc: u32) -> String {
+    use top_host_api::PceCodeAddress;
+    if cpu.name == top_host_api::PCE_CPU_NAME {
+        match PceCodeAddress::from_pc(pc) {
+            Some(PceCodeAddress::Physical(address)) => return address.to_string(),
+            Some(PceCodeAddress::Rom(offset)) => return format!("ROM:{offset:X}"),
+            _ => {}
+        }
+    }
+    format!("{pc:0w$X}", w = cpu.address_digits)
+}
+
 fn listing_row(
     ui: &Ui,
     row: &ListingLine,
-    [digits, labels, bytes]: [usize; 3],
+    [labels, bytes]: [usize; 2],
+    mut name: String,
     next: bool,
     armed: bool,
 ) -> (LayoutJob, String) {
@@ -1747,7 +1875,6 @@ fn listing_row(
     let stop = ui.visuals().error_fg_color;
     append(&mut job, &font, stop, if armed { "*" } else { " " });
     append(&mut job, &font, warn, if next { "> " } else { "  " });
-    let mut name = format!("{:0digits$X}", row.pc);
     append(&mut job, &font, if next { strong } else { weak }, &name);
     let label = row.label.as_ref().map_or_else(String::new, offset_label);
     let code = hex(&row.bytes);

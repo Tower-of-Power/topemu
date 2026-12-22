@@ -217,7 +217,7 @@ Firmware is identified by hash and is never part of the repository:
 |---|---|---|
 | PC-FX console BIOS v1.00 | 1 MiB | `1a77fd83e337f906aecab27a1604db064cf10074` |
 | PC-FX console BIOS v1.01 | 1 MiB | `8b662f7548078be52a871565e19511ccca28c5c8` |
-| PC-FXGA BIOS (feasibility study only) | 1 MiB | `a9372202a5db302064c994fcda9b24d29bb1b41c` |
+| PC-FXGA debugger/IPL BIOS (required for the card board) | 1 MiB | `a9372202a5db302064c994fcda9b24d29bb1b41c` |
 | `fx-scsi.rom` (role identified by the board specification) | 512 KiB | `65482a23ac5c10a6095aee1db5824cca54ead6e5` |
 
 Use `pcfx` as the knowledge desk platform tag.

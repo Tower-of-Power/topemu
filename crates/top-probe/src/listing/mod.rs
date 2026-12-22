@@ -2,6 +2,8 @@
 //! Decode a snapshot of instruction bytes, without touching a live bus.
 use crate::symbols::Symbols;
 pub use crate::v810;
+pub mod pce;
+pub mod pcfx;
 use alloc::{format, string::String};
 use core::fmt;
 

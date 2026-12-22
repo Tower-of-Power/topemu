@@ -16,6 +16,7 @@ use top_session::{DebugSession, M68K_SPACE};
 mod arm;
 mod multi;
 mod neo;
+mod v810;
 
 use super::{
     GdbConfig, GdbServer,

@@ -208,7 +208,7 @@ impl PcfxSession {
         }
         let checkpoint = self.save_bytes(StateContext::File)?;
         self.recording = Some(PcfxMovie {
-            fingerprint: self.system.pcfx_replay_fingerprint(),
+            fingerprint: self.launch_fingerprint(),
             checkpoint,
             entries: Vec::new(),
             end: self.cut(),
@@ -233,7 +233,7 @@ impl PcfxSession {
         if self.integrity_mode() || self.recording.is_some() || self.replaying() {
             return Err(StateError::Refused);
         }
-        if movie.fingerprint != self.system.pcfx_replay_fingerprint() {
+        if movie.fingerprint != self.launch_fingerprint() {
             return Err(StateError::Incompatible);
         }
         self.load_bytes(StateContext::File, &movie.checkpoint)?;

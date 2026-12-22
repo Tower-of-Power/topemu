@@ -714,6 +714,7 @@ pub(super) fn stage(
         lynx_geometry: None,
         libretro_choice: None,
         nes_board: None,
+        pce_order: None,
         problem: Box::new(problem),
     };
     let ext = source

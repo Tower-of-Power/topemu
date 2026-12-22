@@ -513,10 +513,28 @@ impl<B: GfxBackend> Runner<'_, B> {
             io::Error::other(crate::load_error::family_problem(error).summary)
         })?;
         if resolution.payload.family == top_content::Family::Atari7800 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                top_session::UnsupportedCartridgeFamily(resolution.payload.family.label()),
+            use top_ui::settings::DataFolder;
+
+            let config = config.unwrap_or(&defaults);
+            let folders = crate::folders::headless_folders()?;
+            let saves = self
+                .saves
+                .clone()
+                .unwrap_or_else(|| folders.path(DataFolder::Saves, config));
+            let bios = folders.path(DataFolder::Bios, config);
+            let prepared = top_runtime::launch::a7800::Prepared::new_with_hsc(
+                rom,
+                top_runtime::launch::a7800::BoardChoice::Auto,
+                config.a7800_hsc,
+                |slot| crate::bios::path(config, slot.key()).map(Path::to_owned),
+                Some(&bios),
+                Some(&saves),
+            )?;
+            self.game = Some(GameRuntime::new(
+                prepared.spawn(MonotonicClock::default(), RuntimeOptions::default())?,
             ));
+            self.field_step_only = true;
+            return Ok(());
         }
         if resolution.payload.family == top_content::Family::Lynx {
             let config = config.unwrap_or(&defaults);
@@ -581,6 +599,25 @@ impl<B: GfxBackend> Runner<'_, B> {
                     ..RuntimeOptions::default()
                 },
                 move |_| crate::launch::snes::headless_session(&config, &path, &key, &rom),
+            )?));
+            self.field_step_only = true;
+            return Ok(());
+        }
+        if resolution.family.is_pc_engine() {
+            let config = config.unwrap_or(&defaults);
+            let prepared = top_runtime::PreparedPce::from_bytes(
+                &rom,
+                crate::launch::pce::launch_options(config, &key, &source, resolution.family),
+                &[],
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?;
+            self.game = Some(GameRuntime::new(Runtime::spawn_pce(
+                MonotonicClock::default(),
+                prepared,
+                RuntimeOptions {
+                    audio_device: Box::new(NullAudioDevice::default()),
+                    ..RuntimeOptions::default()
+                },
             )?));
             self.field_step_only = true;
             return Ok(());

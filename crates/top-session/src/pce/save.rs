@@ -41,38 +41,49 @@ impl Store {
     }
 }
 
+/// The file a store of this hardware is named after. `unit` is the CD drive,
+/// or `None` for a `HuCard` machine, whose backup RAM is the Tennokoe 2.
+#[must_use]
+pub fn pce_save_filename(
+    base: PceBase,
+    region: PceRegion,
+    unit: Option<CdUnit>,
+    store: PceSaveStore,
+) -> String {
+    match store {
+        PceSaveStore::TennokoeBank => "pce-tennokoe-bank.srm".into(),
+        PceSaveStore::MemoryBase => "pce-memory-base-128.srm".into(),
+        PceSaveStore::Bram => {
+            let console = match base {
+                PceBase::PcEngine => "pce",
+                PceBase::TurboGrafx16 => "tg16",
+                PceBase::SuperGrafx => "sgx",
+            };
+            let region = match region {
+                PceRegion::Japan => "jp",
+                PceRegion::UnitedStates => "us",
+            };
+            let provider = match unit {
+                None => "tennokoe2",
+                Some(CdUnit::Ifu30) => "ifu30",
+                Some(CdUnit::TurboGrafxCd) => "tg-cd",
+                Some(CdUnit::SuperCd) => "super-cd",
+                Some(CdUnit::Duo) => "duo",
+            };
+            format!("pce-bram-{console}-{provider}-{region}.srm")
+        }
+    }
+}
+
 impl PceSession {
     /// Filename for an installed physical store. The CD firmware and loaded
     /// media do not participate in this key.
     #[must_use]
     pub fn save_filename(&self, store: PceSaveStore) -> Option<String> {
         self.system.pce_save_image(store)?;
-        let name = match store {
-            PceSaveStore::TennokoeBank => "pce-tennokoe-bank.srm".into(),
-            PceSaveStore::MemoryBase => "pce-memory-base-128.srm".into(),
-            PceSaveStore::Bram => {
-                let profile = self.profile();
-                let console = match profile.base {
-                    PceBase::PcEngine => "pce",
-                    PceBase::SuperGrafx => "sgx",
-                    PceBase::TurboGrafx16 => "tg16",
-                    PceBase::SuperGrafx => "sgx",
-                };
-                let region = match profile.region {
-                    PceRegion::Japan => "jp",
-                    PceRegion::UnitedStates => "us",
-                };
-                let provider = match self.system.pce_cd_board().map(|board| board.unit) {
-                    None => "tennokoe2",
-                    Some(CdUnit::Ifu30) => "ifu30",
-                    Some(CdUnit::TurboGrafxCd) => "tg-cd",
-                    Some(CdUnit::SuperCd) => "super-cd",
-                    Some(CdUnit::Duo) => "duo",
-                };
-                format!("pce-bram-{console}-{provider}-{region}.srm")
-            }
-        };
-        Some(name)
+        let profile = self.profile();
+        let unit = self.system.pce_cd_board().map(|board| board.unit);
+        Some(pce_save_filename(profile.base, profile.region, unit, store))
     }
 
     /// The current guest working bytes, including any private restored progress.
@@ -89,6 +100,23 @@ impl PceSession {
     pub fn import_save(&mut self, store: PceSaveStore, bytes: &[u8]) -> Result<(), PceError> {
         self.system.pce_import_save(store, bytes)?;
         self.save_confirmable = None;
+        Ok(())
+    }
+
+    /// Replace a store with a file the player chose. The guest sees it at
+    /// once and it is offered for writing without waiting for a field. A
+    /// detached store refuses, since nothing of it reaches the file.
+    ///
+    /// # Errors
+    /// Rejects absent devices, wrong lengths and detached stores.
+    pub fn replace_save(&mut self, store: PceSaveStore, bytes: &[u8]) -> Result<(), PceError> {
+        if self.save_detach(store).is_some() {
+            return Err(PceError::SaveImage);
+        }
+        self.import_save(store, bytes)?;
+        if let Some(save) = &mut self.saves[store as usize] {
+            save.image.confirm(bytes);
+        }
         Ok(())
     }
 

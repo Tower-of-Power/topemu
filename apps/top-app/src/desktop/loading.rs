@@ -94,6 +94,7 @@ impl Load {
                             lynx_geometry: None,
                             libretro_choice: None,
                             nes_board: None,
+                            pce_order: None,
                             problem: Box::new(Problem::worker_stopped(panic_message(
                                 payload.as_ref(),
                             ))),
@@ -124,6 +125,7 @@ impl Load {
                 lynx_geometry: None,
                 libretro_choice: None,
                 nes_board: None,
+                pce_order: None,
                 problem: Box::new(Problem::worker_stopped(None)),
             })),
         }
@@ -193,6 +195,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 lynx_geometry: None,
                 libretro_choice: None,
                 nes_board: None,
+                pce_order: None,
                 problem: Box::new(problem()),
             });
         }
@@ -249,6 +252,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.lynx_geometry_prompt = None;
         self.libretro.close_picker();
         self.nes_board_prompt = None;
+        self.pce_order_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;
@@ -386,6 +390,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Source::file(launch::tdo::PLAYER),
             |config, folders, source, trace| {
                 launch::tdo::stage(config, folders, source, None, trace)
+            },
+        );
+    }
+
+    pub(super) fn request_pcfx(&mut self) {
+        self.request_disc(
+            Source::file(launch::pcfx::PLAYER),
+            |config, folders, source, trace| {
+                launch::pcfx::stage(config, folders, source, None, trace)
             },
         );
     }
@@ -592,6 +605,7 @@ mod tests {
                     lynx_geometry: None,
                     libretro_choice: None,
                     nes_board: None,
+                    pce_order: None,
                     problem: Box::new(Problem::new("test", "test")),
                 })
             },

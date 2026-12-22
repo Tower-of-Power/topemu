@@ -20,6 +20,7 @@ fn bios() -> PcfxBios {
 
 fn boot(fxbmp: bool) -> PcfxSession {
     let boot = PcfxBoot {
+        program: None,
         bios: bios(),
         fxbmp,
         discs: Vec::new(),
@@ -38,6 +39,7 @@ fn boot_discs() -> PcfxSession {
         top_core::CdMedia::try_new(vec![track].into_boxed_slice(), lead_out).unwrap()
     };
     let boot = PcfxBoot {
+        program: None,
         bios: bios(),
         fxbmp: false,
         discs: vec![disc(152), disc(153)],
@@ -345,3 +347,122 @@ fn fixture_firmware_earns_no_integrity_claim() {
 }
 
 mod debugger;
+
+mod audio_cd;
+
+fn upload(first: u8, last: u8) -> PcfxSession {
+    let a = fixture::huexe_image(0xe00, 1, &[first]);
+    let b = fixture::huexe_image(0xe00, 1, &[last]);
+    let mut asm = fixture::Asm::new();
+    asm.op16(0x1a, 0, 0);
+    let code = fixture::huexe_image(0x8000, 2, &asm.finish());
+    let program = HuExeProgram::parse([a, b, code]).unwrap();
+    let bios = bios();
+    let system = System::pcfx_power_on_with_program(
+        PcfxProfile::fxga(&bios, true),
+        bios,
+        NonZeroU64::MIN,
+        &program,
+    )
+    .unwrap();
+    PcfxSession::from_pcfx_system(system)
+}
+
+#[test]
+fn fxga_upload_states_rewind_movies_and_power_cycle_share_launch_identity() {
+    let mut session = upload(1, 2);
+    let initial = session.save_bytes(StateContext::File).unwrap();
+    let mut different = upload(2, 1);
+    assert_ne!(session.launch_fingerprint(), different.launch_fingerprint());
+    assert!(different.load_bytes(StateContext::File, &initial).is_err());
+
+    session.begin_movie().unwrap();
+    field(&mut session);
+    let movie = session.finish_movie().unwrap();
+    assert!(different.play_movie(&movie).is_err());
+    let mut replay = upload(1, 2);
+    replay.play_movie(&movie).unwrap();
+    field(&mut replay);
+    assert_eq!(replay.state_hash().unwrap(), session.state_hash().unwrap());
+
+    assert!(session.configure_rewind(32 << 20, 8));
+    let before = session.state_hash().unwrap();
+    let capture = session.capture_rewind().unwrap().unwrap();
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    field(&mut session);
+    let capture = session.capture_rewind().unwrap().unwrap();
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    session.rewind(1).unwrap();
+    assert_eq!(session.state_hash().unwrap(), before);
+
+    assert!(session.system.pcfx_edit_storage(&[
+        (top_core::pcfx::PcfxStorage::InternalBackup, 64, &[0x21]),
+        (top_core::pcfx::PcfxStorage::FxBmp, 64, &[0x43]),
+    ]));
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.system.pcfx_v810().pc(), 0x8000);
+    assert_eq!(session.system.pcfx_dram()[0xe00], 2);
+    assert_eq!(session.backup(PcfxSaveStore::Internal).unwrap().0[64], 0x21);
+    assert_eq!(session.backup(PcfxSaveStore::FxBmp).unwrap().0[64], 0x43);
+}
+
+#[test]
+fn fxga_debugger_inspects_buffers_and_shares_opt_in_command_capture() {
+    use top_core::pcfx::{PcfxSpace, PcfxWidth};
+    use top_host_api::{PcfxAuroraRequest, PcfxChip, PcfxEventKind};
+
+    assert!(!boot(false).pcfx_aurora_supported());
+    let mut card = upload(1, 2);
+    assert!(card.pcfx_aurora_supported());
+    let before = card.state_hash().unwrap();
+    for (request, width, height) in [
+        (PcfxAuroraRequest::Display(0), 256, 240),
+        (PcfxAuroraRequest::Display(1), 256, 240),
+        (PcfxAuroraRequest::Depth, 256, 240),
+        (PcfxAuroraRequest::Texture(15), 256, 256),
+    ] {
+        let view = card.pcfx_aurora_view(request).unwrap();
+        let image = view.image.unwrap();
+        assert_eq!((image.image.width, image.image.height), (width, height));
+        assert_eq!(image.words.len(), usize::from(width) * usize::from(height));
+    }
+    assert_eq!(card.state_hash().unwrap(), before);
+
+    card.set_pcfx_events(true).unwrap();
+    card.system
+        .submit_pcfx(
+            card.cut(),
+            PcfxHostEvent::Write {
+                space: PcfxSpace::Io,
+                address: 0x0050_0000,
+                width: PcfxWidth::Word,
+                data: 0xbeef_a201,
+            },
+        )
+        .unwrap();
+    let _ = field(&mut card);
+    let fifo = card.pcfx_aurora_view(PcfxAuroraRequest::Fifo).unwrap();
+    assert!(fifo.fifo.is_empty());
+    assert_eq!(fifo.recent_commands.len(), 1);
+    assert!(matches!(
+        fifo.recent_commands[0].kind,
+        PcfxEventKind::AuroraCommand {
+            opcode: 10,
+            option: 2,
+            words: 0,
+            ..
+        }
+    ));
+    let events = card.pcfx_events_view().unwrap();
+    assert!(events.aurora);
+    let mut captured = events.fields.iter().flat_map(|field| field.events.iter());
+    assert!(captured.clone().any(|event| matches!(
+        event.kind,
+        PcfxEventKind::Write {
+            chip: PcfxChip::Aurora,
+            port: 0,
+            ..
+        }
+    )));
+    assert!(captured.any(|event| *event == fifo.recent_commands[0]));
+}

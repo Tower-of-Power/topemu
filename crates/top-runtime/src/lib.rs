@@ -35,6 +35,7 @@ pub mod ngp_desktop;
 pub mod ngp_store;
 mod observe;
 mod pacing;
+mod pce_cd;
 pub mod pcfx;
 pub mod performance;
 pub mod pro;
@@ -52,10 +53,11 @@ pub use audio::{
     AudioStatus, AudioTargetFallback, MasterVolume, NullAudioDevice, StereoFrame,
 };
 pub use clock::{Clock, MonotonicClock};
-pub use content::{PceLaunchOptions, PreparedPce};
+pub use content::{PceLaunchOptions, PceLiveOptions, PreparedPce};
 pub use events::EventReceiver;
 pub use io_worker::{
-    atomic_replace, ngcd_card_is_blank, save_error_path, save_prepared_ngcd_card_if_blank,
+    A7800BatteryFile, atomic_replace, ngcd_card_is_blank, save_error_path,
+    save_prepared_ngcd_card_if_blank,
 };
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
 pub use ngp_desktop::{
@@ -64,12 +66,17 @@ pub use ngp_desktop::{
 };
 pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
+pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
-pub use top_core::pce::PceAccessories;
+pub use top_core::pce::{
+    PceAccessories, PceBase, PceError, PceProfile, PceRegion,
+    cd::{CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError},
+};
 pub use top_session::pce::{
-    PceSaveDetach, PceSaveDetachReason, PceSaveStore, PceSession, PceViewport, pce_option_schema,
+    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceSaveDetach, PceSaveDetachReason,
+    PceSaveStore, PceSession, PceViewport, pce_option_schema, pce_save_filename,
 };
 pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
@@ -117,6 +124,8 @@ pub enum Command {
     SetCheats(top_cheats::Patches),
     Palette(top_session::PaletteEdit),
     CapturePalettePixels(bool),
+    /// Collect PC-FX audio/CD activity while a monitor panel is visible.
+    CapturePcfxAudioCd(bool),
     CaptureEvents(Option<u64>),
     Performance(bool),
     RecordPerformance(Option<performance::recording::Sink>),
@@ -154,6 +163,12 @@ pub enum Command {
     UndoLoad,
     ImportCdBram(Vec<u8>),
     ExportCdBram,
+    /// Replace a PC Engine save memory with the player's file.
+    ImportPceSave(top_session::pce::PceSaveStore, Vec<u8>),
+    /// The current bytes of a PC Engine save memory.
+    ExportPceSave(top_session::pce::PceSaveStore),
+    /// Copy the fitted PC-FX external backup card (FX-BMP).
+    ExportPcfxCard,
     Rewind {
         fields: usize,
     },
@@ -785,6 +800,22 @@ impl Runtime {
         options: RuntimeOptions,
         create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<S> + Send + 'static,
     ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_with_auxiliaries(
+            clock,
+            save_path,
+            [auxiliary, None],
+            options,
+            move |save, [aux, _]| create(save, aux),
+        )
+    }
+
+    fn spawn_with_auxiliaries<S: RuntimeSession + 'static>(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<driver::SavePath>,
+        auxiliary: driver::AuxiliaryPaths,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
         let RuntimeOptions {
             input,
             audio_device,
@@ -1043,8 +1074,8 @@ impl Runtime {
     ///
     /// # Errors
     /// Returns [`CommandError::Debug`] with [`DebugError::Unsupported`] for
-    /// non-Mega Drive or Power Base Converter sessions, or [`CommandError::Io`]
-    /// if the bind fails or the core thread has exited.
+    /// sessions with no GDB target (including Power Base Converter), or
+    /// [`CommandError::Io`] if the bind fails or the core thread has exited.
     pub fn start_gdb(
         &self,
         addr: std::net::SocketAddr,

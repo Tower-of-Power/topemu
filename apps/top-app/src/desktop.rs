@@ -39,6 +39,7 @@ mod lynx_link;
 mod mdplus;
 mod music;
 mod nav_sounds;
+mod pce_saves;
 mod performance;
 mod playback;
 mod presentation;
@@ -668,6 +669,9 @@ struct Running {
     slots: [Option<slots::Slot>; SLOT_COUNT],
     pending_ra_save: HashMap<SlotNumber, Receiver<Option<Vec<u8>>>>,
     pending: HashMap<u64, Pending>,
+    /// The saves folder of a PC Engine game and the file of each memory its
+    /// machine holds, in [`top_ui::shell::PceSave::ALL`] order.
+    pce_saves: Option<(PathBuf, [Option<String>; 3])>,
     /// The tag of the newest Pause, Resume or step still on its way to the
     /// core, and whether the game is paused once the core takes it. The
     /// published status only moves when the core admits the command, so a
@@ -686,6 +690,7 @@ struct Running {
     reader: Option<Receiver<View>>,
     request: Option<ViewRequest>,
     palette_capture: bool,
+    a5200_video_capture: bool,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
@@ -700,6 +705,10 @@ struct Running {
 impl Running {
     fn is_tdo(&self) -> bool {
         crate::launch::tdo::game_key(&self.key)
+    }
+
+    fn is_pcfx(&self) -> bool {
+        crate::launch::pcfx::game_key(&self.key)
     }
 
     /// Whether the game is paused once every Pause or Resume sent so far has
@@ -722,6 +731,8 @@ impl Running {
             top_runtime::input::Layout::Libretro
         } else if self.is_tdo() {
             top_runtime::input::Layout::Snes
+        } else if self.is_pcfx() {
+            top_runtime::input::Layout::PcFx
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
@@ -754,6 +765,8 @@ enum Pending {
     EnableIntegrity,
     ExportBram(PathBuf),
     ExportTdoNvram(PathBuf),
+    ExportPceSave(PathBuf),
+    ImportPceSave,
     Events,
     Palette(bool),
     Cheats,
@@ -882,6 +895,8 @@ struct Desktop<I = SdlInput> {
         launch::nes::BoardChoicePrompt,
         crate::load_error::Problem,
     )>,
+    /// A `HuCard` waiting for its bit order, with its game key.
+    pce_order_prompt: Option<(top_content::Source, String)>,
     /// Landscape window size remembered before rotating to portrait `av_info`
     /// (for example Atari Lynx `102×160`), restored when returning to landscape.
     saved_landscape_window: Option<[u32; 2]>,
@@ -903,6 +918,7 @@ struct Desktop<I = SdlInput> {
     screenshot_file: Option<PathBuf>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
+    pce_save_choices: (Sender<pce_saves::Choice>, Receiver<pce_saves::Choice>),
     integer_scaling: bool,
     /// The interface's view (UX-A1). Stored with the presentation
     /// preferences; never read by emulation.
@@ -1104,6 +1120,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             disc_prompt: None,
             lynx_geometry_prompt: None,
             nes_board_prompt: None,
+            pce_order_prompt: None,
             saved_landscape_window: None,
             cartridge_sms_board: None,
             cartridge_page: None,
@@ -1120,6 +1137,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             screenshot_file: None,
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),
+            pce_save_choices: mpsc::channel(),
             integer_scaling: false,
             audience,
             motion,
@@ -1190,6 +1208,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.request_open_source(source);
     }
 
+    /// Save the bit order the player picked for a `HuCard` and open it again.
+    pub(super) fn apply_pce_order_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        order: &str,
+    ) {
+        self.config
+            .settings
+            .game_options
+            .entry(key.to_owned())
+            .or_default()
+            .insert(launch::pce::PCE_ENCODING_KEY.into(), order.into());
+        self.save_config();
+        self.request_open_source(source);
+    }
+
     /// Keep desktop window orientation aligned with `CoreSession::av_info()`
     /// (ADR-0027 §10.4): rotates windowed dimensions for portrait sessions
     /// (`102×160`) and restores the previous landscape size when returning to
@@ -1256,10 +1291,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();
         changed |= self.poll_compare_picker();
-        while let Ok((id, export, choice)) = self.bram_choices.1.try_recv() {
-            if let Err(error) = choice
-                .and_then(|path| path.map_or(Ok(()), |path| self.bram_choice(id, export, path)))
-            {
+        while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
+            if let Err(error) = choice.and_then(|path| {
+                path.map_or(Ok(()), |path| {
+                    if card {
+                        self.pcfx_card_choice(id, path)
+                    } else {
+                        self.bram_choice(id, export, path)
+                    }
+                })
+            }) {
+                self.report(error);
+            }
+            changed = true;
+        }
+        while let Ok((id, save, export, choice)) = self.pce_save_choices.1.try_recv() {
+            if let Err(error) = choice.and_then(|path| {
+                path.map_or(Ok(()), |path| self.pce_save_choice(id, save, export, path))
+            }) {
                 self.report(error);
             }
             changed = true;
@@ -1425,7 +1474,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && self.game.as_ref().is_some_and(|game| game.hosted.is_none())
         {
             lines.push(cd.reading.detail.clone());
-            if cd.reading.kind != top_ui::shell::DiscKind::Fds {
+            // Rewind works on PC-FX, so the line would be false there.
+            if !matches!(
+                cd.reading.kind,
+                top_ui::shell::DiscKind::Fds | top_ui::shell::DiscKind::PcFx { .. }
+            ) {
                 lines.push(disc::UNAVAILABLE.into());
             }
         }
@@ -1689,9 +1742,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::RefreshLibrary => self.refresh_library(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
+            ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
+            ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
+            ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
             ShellCommand::OpenTdo => self.request_tdo(),
+            ShellCommand::OpenPcfx => self.request_pcfx(),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();
@@ -1743,12 +1800,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     game.refresh = true;
                 }
             }
-            ShellCommand::OpenDebugger => self.toggle_debugger(),
+            ShellCommand::OpenDebugger => self.toggle_debugger()?,
             // A layout preset from the command palette (UX-A6): the
             // workspace opens first when it is closed.
             ShellCommand::DebuggerPreset(preset) => {
                 if !self.show_debugger {
-                    self.toggle_debugger();
+                    self.toggle_debugger()?;
                 }
                 self.debugger.apply_preset(preset);
                 if let Some(game) = &mut self.game {
@@ -1777,7 +1834,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
-    fn toggle_debugger(&mut self) {
+    fn stop_jag_capture(&mut self) -> io::Result<()> {
+        if let Some(game) = &mut self.game
+            && game.view.jag_capture_supported()
+        {
+            game.core.send(top_runtime::Command::Workspace(
+                top_host_api::WorkspaceCommand::StopJagCapture,
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn toggle_debugger(&mut self) -> io::Result<()> {
         if self
             .game
             .as_ref()
@@ -1788,17 +1856,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 "The 32X CD debugger requires Exact. Choose Exact under Machine in Game settings, then reopen the disc.".into(),
                 8.0,
             );
-            return;
+            return Ok(());
         }
         if self.game.as_ref().is_some_and(|game| game.linked) {
-            return;
+            return Ok(());
         }
-        self.show_debugger = !self.show_debugger;
+        if self.show_debugger {
+            self.stop_jag_capture()?;
+        }
         if let Some(game) = &mut self.game {
             self.debugger
                 .set_running(!game.core.runtime.status().paused);
             game.refresh = true;
         }
+        self.show_debugger = !self.show_debugger;
+        Ok(())
     }
 }
 

@@ -3,6 +3,7 @@
 
 use egui::{Color32, ColorImage, Ui};
 use top_host_api::JagVideoView;
+use top_i18n::t;
 
 use super::color;
 use crate::lspc::Picture;
@@ -57,7 +58,11 @@ impl Viewer {
             let [red, green, blue] = colors.get(index).copied().unwrap_or_default();
             format!("#{red:02X}{green:02X}{blue:02X}")
         };
-        ui.monospace(format!("Entry {index} · ${word:04X}"));
+        ui.monospace(t!(
+            "debug-jag-video-entry",
+            index = index.to_string(),
+            value = format!("{word:04X}")
+        ));
         ui.monospace(format!(
             "CRY C {} R {} Y {intensity} → {}",
             chroma >> 4,

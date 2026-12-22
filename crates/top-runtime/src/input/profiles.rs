@@ -33,10 +33,13 @@ pub enum Profile {
     NesPad,
     NesFourScore,
     NesHori4p,
+    PcePad,
+    PcfxPad,
+    PcfxMouse,
 }
 
 impl Profile {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 31] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -65,6 +68,9 @@ impl Profile {
         Self::NesPad,
         Self::NesFourScore,
         Self::NesHori4p,
+        Self::PcePad,
+        Self::PcfxPad,
+        Self::PcfxMouse,
     ];
 
     #[must_use]
@@ -98,6 +104,9 @@ impl Profile {
             Self::NesPad => "NES / Famicom Controller",
             Self::NesFourScore => "Four Score (Players 1–4)",
             Self::NesHori4p => "Hori 4 Players Adapter (Players 3–6)",
+            Self::PcePad => "PC Engine Controller",
+            Self::PcfxPad => "PC-FX pad",
+            Self::PcfxMouse => "PC-FX mouse",
         }
     }
 
@@ -132,6 +141,9 @@ impl Profile {
             Self::NesPad => "nes-pad",
             Self::NesFourScore => "nes-four-score",
             Self::NesHori4p => "nes-hori-4p",
+            Self::PcePad => "pce-pad",
+            Self::PcfxPad => "pcfx-pad",
+            Self::PcfxMouse => "pcfx-mouse",
         }
     }
 
@@ -151,7 +163,8 @@ impl Profile {
             (Layout::MegaDrive, Some(top_session::MD_SATURN_KEYBOARD)) => {
                 Some(Self::SaturnKeyboard)
             }
-            (Layout::MegaDrive, Some(top_session::MD_XBAND_KEYBOARD)) => Some(Self::XbandKeyboard),
+            (Layout::MegaDrive, Some(top_session::MD_XBAND_KEYBOARD))
+            | (Layout::Snes, Some(top_session::SNES_XBAND_KEYBOARD)) => Some(Self::XbandKeyboard),
             (Layout::MegaDrive, Some(260)) => Some(Self::Menacer),
             (Layout::MegaDrive, Some(516 | 772)) => Some(Self::Justifier),
             (Layout::MasterSystem, Some(1)) if discrete => Some(Self::SgPad),
@@ -168,10 +181,12 @@ impl Profile {
             (Layout::NeoGeo, Some(top_session::NEOGEO_POPBOUNCE_DIAL)) => Some(Self::NeoGeoDial),
             (Layout::Snes, Some(top_session::SNES_JOYPAD)) => Some(Self::SnesPad),
             (Layout::Snes, Some(top_session::SNES_MULTITAP)) => Some(Self::SnesMultitap),
-            (Layout::Snes, Some(top_session::SNES_XBAND_KEYBOARD)) => Some(Self::XbandKeyboard),
             (Layout::Nes, Some(top_session::NES_JOYPAD)) => Some(Self::NesPad),
             (Layout::Nes, Some(top_session::NES_FOUR_SCORE)) => Some(Self::NesFourScore),
             (Layout::Nes, Some(top_session::NES_HORI_4P)) => Some(Self::NesHori4p),
+            (Layout::PcEngine, Some(top_session::pce::PCE_JOYPAD)) => Some(Self::PcePad),
+            (Layout::PcFx, Some(top_session::PCFX_PAD)) => Some(Self::PcfxPad),
+            (Layout::PcFx, Some(top_session::PCFX_MOUSE)) => Some(Self::PcfxMouse),
             _ => None,
         }
     }
@@ -200,6 +215,7 @@ impl Profile {
 
     /// Stable guest action IDs. Keyboard actions also carry their default USB usage.
     #[must_use]
+    #[allow(clippy::too_many_lines)] // One action table per profile.
     pub fn actions(self) -> Vec<(u16, &'static str, Option<u16>)> {
         use Button::{Down, Left, Right, Start, Up};
         let pad = |button: Button, name| (button as u16, name, None);
@@ -230,6 +246,21 @@ impl Profile {
                 ]);
                 rows
             }
+            Self::PcfxPad => {
+                rows.extend([
+                    pad(Button::A, "I"),
+                    pad(Button::B, "II"),
+                    pad(Button::Y, "III"),
+                    pad(Button::X, "IV"),
+                    pad(Button::L, "V"),
+                    pad(Button::R, "VI"),
+                    pad(Button::Select, "Select"),
+                    pad(Start, "Run"),
+                    (12, "MODE 1", None),
+                    (13, "MODE 2", None),
+                ]);
+                rows
+            }
             Self::NesPad => {
                 rows.extend([
                     pad(Button::B, "B"),
@@ -241,6 +272,15 @@ impl Profile {
                 rows
             }
             Self::SnesMultitap => Self::multitap_actions(Self::SnesPad, None),
+            Self::PcePad => {
+                rows.extend([
+                    pad(Button::B, "II"),
+                    pad(Button::A, "I"),
+                    pad(Button::Select, "Select"),
+                    pad(Start, "Run"),
+                ]);
+                rows
+            }
             Self::NesFourScore | Self::NesHori4p => {
                 Self::multitap_actions(Self::NesPad, Some(Button::X as u16))
             }
@@ -290,7 +330,7 @@ impl Profile {
                 .collect(),
             _ => {
                 let names: &[&str] = match self {
-                    Self::SegaMouse => &["Left button", "Right button"],
+                    Self::SegaMouse | Self::PcfxMouse => &["Left button", "Right button"],
                     Self::MegaMouse => &["Left button", "Right button", "Middle button", "Start"],
                     Self::Menacer => &["B", "Trigger / A", "C", "Start"],
                     Self::Justifier => &["Trigger", "Start"],

@@ -3,13 +3,14 @@
 
 use alloc::vec::Vec;
 
-use top_bus::pce_observe::StorageByte;
+use top_bus::pce_observe::{BankAddress, StorageByte};
 use top_huc6270::Beam;
 use top_huc6280::{Access, Cpu, Io, Lines, Phase, Read, Registers, Snapshot, Speed, translate};
 use top_hucpsg::ChannelView;
 use top_state::{Pod, Put};
 
 use super::{Pce, PceSpace, decode::PortRead, mapper::arcade, video};
+mod storage;
 use crate::System;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,6 +27,17 @@ pub struct PcePeek {
     pub physical: u32,
     pub value: Read,
     pub storage: Option<StorageByte>,
+}
+
+/// A logical address and its resolution at one mapper cut. The storage key
+/// distinguishes mapper windows that use the same physical bus address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PceResolvedAddress {
+    pub logical: u16,
+    pub page: u8,
+    pub physical: BankAddress,
+    pub storage: Option<StorageByte>,
+    pub mpr: [u8; 8],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,7 +144,7 @@ pub(super) struct IoView {
 }
 
 impl IoView {
-    fn new(cpu: &Cpu, lines: Lines) -> Self {
+    pub(super) fn new(cpu: &Cpu, lines: Lines) -> Self {
         const RELOAD: usize = offset::<Io>(1, 1);
         const COUNT: usize = offset::<Io>(2, 1);
         const SCALE: usize = offset::<Io>(3, 2);
@@ -176,7 +188,7 @@ impl System<Pce> {
         let irq_pins = machine.devices.lines();
         let io = IoView::new(cpu, irq_pins);
         PceCpuView {
-            registers: cpu.registers(),
+            registers: cpu.debug_registers(),
             speed: cpu.speed(),
             phase: cpu.phase(),
             pending: cpu.pending_access(),
@@ -222,6 +234,48 @@ impl System<Pce> {
         }
     }
 
+    /// Resolve a CPU address for a listing, symbol, or debugger query.
+    ///
+    /// # Panics
+    /// Never: translating a 16-bit address always yields a 21-bit address.
+    #[must_use]
+    pub fn pce_resolve_address(&self, logical: u16) -> PceResolvedAddress {
+        let mpr = self.machine.sys.cpu.registers().mpr;
+        let peek = self.pce_peek_logical(logical);
+        PceResolvedAddress {
+            logical,
+            page: logical.to_be_bytes()[0] >> 5,
+            physical: BankAddress::from_physical(peek.physical).expect("translated CPU address"),
+            storage: peek.storage,
+            mpr,
+        }
+    }
+
+    /// Generation of the current debugger mutation and load history.
+    #[must_use]
+    pub const fn pce_debug_epoch(&self) -> u64 {
+        self.debug_epoch
+    }
+
+    /// Atomically replace the architectural image at a fetch boundary.
+    ///
+    /// # Errors
+    /// Refuses a CPU with an in-flight instruction or interrupt.
+    pub fn pce_set_registers(&mut self, registers: Registers) -> Result<(), crate::StateError> {
+        let machine = &mut self.machine.sys;
+        // The power-on cut is a canonical reset seed.
+        if machine.board.cpu_edge.is_none() {
+            return Err(crate::StateError::InvalidScalar);
+        }
+        let cpu = &mut machine.cpu;
+        let before = cpu.debug_registers();
+        cpu.set_debug_registers(registers)?;
+        if cpu.debug_registers() != before {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn pce_peek_logical(&self, logical: u16) -> PcePeek {
         self.pce_peek_physical(translate(&self.machine.sys.cpu.registers().mpr, logical))
@@ -238,6 +292,24 @@ impl System<Pce> {
             value,
             storage,
         }
+    }
+
+    /// Write one byte of the 8 KiB work RAM for a session's cheat patches, at
+    /// a cut between runs. Returns false and changes nothing outside the block
+    /// or when the byte already holds `value`. The write is a host mutation, not
+    /// a bus cycle: it is not recorded and replays only if the session repeats
+    /// it.
+    pub fn pce_poke_wram(&mut self, offset: u16, value: u8) -> bool {
+        let at = usize::from(offset);
+        let wram = &mut self.machine.sys.devices.wram;
+        if wram.bytes().get(at).is_none_or(|&old| old == value) {
+            return false;
+        }
+        let changed = wram.write(at, &[value]);
+        if changed {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        changed
     }
 
     /// The stable core spaces for this installed topology. The internal
@@ -547,5 +619,129 @@ impl PceVideoView<'_> {
     pub fn sprite_entry(&self, index: u8) -> Option<[u16; 4]> {
         let start = usize::from(index) * 4;
         self.satb.get(start..start + 4)?.try_into().ok()
+    }
+}
+
+impl System<Pce> {
+    /// Configure an optional listening mix. Bit n keeps PSG channel n audible.
+    pub fn pce_listen(&mut self, audible: u8) {
+        let cut = self.cut().edge;
+        self.machine.sys.devices.sound.listen(audible & 0x3f, cut);
+    }
+
+    /// Keep debugger output on the retained timeline across a provisional run.
+    pub fn pce_without_debug_output<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        let devices = &mut self.machine.sys.devices;
+        let listening = devices.sound.listening.take();
+        let history = if let super::expansion::Expansion::Cd(cd) = &mut devices.expansion {
+            Some(core::mem::take(&mut cd.drive.debug))
+        } else {
+            None
+        };
+        let result = run(self);
+        let devices = &mut self.machine.sys.devices;
+        devices.sound.listening = listening;
+        if let (Some(history), super::expansion::Expansion::Cd(cd)) =
+            (history, &mut devices.expansion)
+        {
+            cd.drive.debug = history;
+        }
+        result
+    }
+
+    /// Start or stop bounded CD phase and sector history at this cut.
+    pub fn pce_trace_cd(&mut self, enabled: bool) -> bool {
+        let cut = self.cut().edge;
+        let super::expansion::Expansion::Cd(cd) = &mut self.machine.sys.devices.expansion else {
+            return false;
+        };
+        if enabled {
+            cd.drive.debug.trace.get_or_insert_with(Default::default);
+            cd.drive.trace_phase(cut);
+        } else {
+            cd.drive.debug.trace = None;
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn pce_cd_tracing(&self) -> bool {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .is_some_and(|cd| cd.drive.debug.trace.is_some())
+    }
+
+    #[must_use]
+    pub fn pce_cd_transfer(&self) -> Option<super::cd::TransferView> {
+        Some(
+            self.machine
+                .sys
+                .devices
+                .expansion
+                .installed_cd()?
+                .drive
+                .transfer(),
+        )
+    }
+
+    #[must_use]
+    pub fn pce_cd_toc(&self) -> Option<&crate::CdToc> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .drive
+            .disc()
+    }
+
+    #[must_use]
+    pub fn pce_fader(&self) -> (u8, u64) {
+        self.machine.sys.devices.sound.mixer().fader_view()
+    }
+
+    pub fn pce_cd_phases(&self) -> impl Iterator<Item = &super::cd::PhaseRecord> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .and_then(|cd| cd.drive.debug.trace.as_deref())
+            .into_iter()
+            .flat_map(|trace| trace.phases.iter())
+    }
+
+    pub fn pce_cd_sectors(&self) -> impl Iterator<Item = &super::cd::SectorRecord> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .and_then(|cd| cd.drive.debug.trace.as_deref())
+            .into_iter()
+            .flat_map(|trace| trace.sectors.iter())
+    }
+
+    /// Read the Arcade Card port aperture without committing address increments.
+    #[must_use]
+    pub fn pce_arcade_port(&self, offset: u32) -> Option<Read> {
+        if offset >= arcade::REGISTERS_LEN {
+            return None;
+        }
+        let card = self
+            .machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .arcade
+            .as_ref()?;
+        Some(
+            card.peek(arcade::REGISTERS + offset)
+                .map_or(PortRead::OPEN.value, |port| port.value),
+        )
     }
 }

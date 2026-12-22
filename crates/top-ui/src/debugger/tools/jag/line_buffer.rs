@@ -3,6 +3,7 @@
 
 use egui::{Color32, ColorImage, ScrollArea, Ui};
 use top_host_api::{JAG_LINE_WORDS, JagVideoView};
+use top_i18n::t;
 
 use super::color;
 use crate::lspc::Picture;
@@ -25,15 +26,14 @@ impl Default for Viewer {
 
 impl Viewer {
     pub(super) fn show(&mut self, ui: &mut Ui, view: &JagVideoView) {
-        ui.weak("720 words each, decoded under the current VMODE. Click a word.");
+        ui.weak(t!("debug-jag-video-lines-help"));
         for (bank, picture) in self.banks.iter_mut().enumerate() {
             let name = ["A", "B"][bank];
-            let role = if usize::from(view.scan_bank) == bank {
-                "scanning out"
+            ui.label(if usize::from(view.scan_bank) == bank {
+                t!("debug-jag-video-buffer-scan", name = name)
             } else {
-                "OP write buffer"
-            };
-            ui.label(format!("Buffer {name} · {role}"));
+                t!("debug-jag-video-buffer-write", name = name)
+            });
             let image = strip(&view.buffer_rgb[bank]);
             ScrollArea::horizontal()
                 .id_salt(("jag line buffer", bank))
@@ -54,11 +54,11 @@ impl Viewer {
                 });
         }
         let word = |bank: usize| view.buffers[bank].get(self.word).copied().unwrap_or(0);
-        ui.monospace(format!(
-            "Word {} · A ${:04X} · B ${:04X}",
-            self.word,
-            word(0),
-            word(1)
+        ui.monospace(t!(
+            "debug-jag-video-word",
+            word = self.word.to_string(),
+            a = format!("{:04X}", word(0)),
+            b = format!("{:04X}", word(1))
         ));
     }
 }

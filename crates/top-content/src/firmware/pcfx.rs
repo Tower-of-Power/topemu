@@ -4,16 +4,16 @@
 //! Images are identified by exact length and SHA-1, never by name. The roles
 //! are those of the board specification (`crates/top-core/src/pcfx/board.rs`,
 //! notes 22 and 23); the digests are listed in `docs/process/CLEAN-ROOM.md`.
-//! Console qualification is tracked per revision. The PC-FXGA card ROM is refused
-//! as a console BIOS, and the FX-SCSI expansion ROM is neither required nor
-//! loaded (U-1720). Admission itself is `PcfxBios::resolve` in `top-core`.
+//! Console qualification is tracked per revision. The PC-FXGA requires its
+//! card ROM. The FX-SCSI ROM is catalogued for identification (U-1720).
+//! Board-specific admission delegates to `PcfxBios` in `top-core`.
 
 use super::{image_size, open_image, read_image};
 use std::fmt;
 use std::path::Path;
 pub use top_core::pcfx::PcfxBiosQualification;
-use top_core::pcfx::board::{PCFX_BIOS_SHA1, PCFX_BIOS_SIZE};
-use top_core::pcfx::{PcfxBios, PcfxBiosError, PcfxBiosRevision};
+use top_core::pcfx::board::{PCFX_BIOS_SHA1, PCFX_BIOS_SIZE, PCFX_FXGA_BIOS_SHA1};
+use top_core::pcfx::{PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxBoard};
 
 /// What a catalogued image is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,9 +48,9 @@ pub const CATALOG: [PcfxFirmware; 4] = [
     },
     PcfxFirmware {
         role: PcfxFirmwareRole::FxgaCard,
-        qualification: None,
+        qualification: PcfxBiosRevision::Fxga.qualification(),
         size: PCFX_BIOS_SIZE,
-        sha1: "a9372202a5db302064c994fcda9b24d29bb1b41c",
+        sha1: PCFX_FXGA_BIOS_SHA1,
     },
     PcfxFirmware {
         role: PcfxFirmwareRole::FxScsi,
@@ -68,7 +68,7 @@ pub fn identify(size: u64, sha1: &str) -> Option<PcfxFirmware> {
         .find(|entry| entry.size as u64 == size && entry.sha1 == sha1)
 }
 
-/// Why the chosen file cannot boot a console.
+/// Why the chosen file cannot boot the selected board.
 #[derive(Debug, Eq, PartialEq)]
 pub enum PcfxLoadError {
     Unreadable(String),
@@ -93,6 +93,14 @@ impl std::error::Error for PcfxLoadError {}
 /// # Errors
 /// Reports an unreadable file, or why the image is refused.
 pub fn load(path: Option<&Path>) -> Result<PcfxBios, PcfxLoadError> {
+    load_for_board(PcfxBoard::Console, path)
+}
+
+/// Admit the chosen firmware for the selected PC-FX board.
+///
+/// # Errors
+/// Reports an unreadable file or a firmware refusal for the selected board.
+pub fn load_for_board(board: PcfxBoard, path: Option<&Path>) -> Result<PcfxBios, PcfxLoadError> {
     let bytes = match path {
         None => None,
         Some(path) => {
@@ -111,7 +119,11 @@ pub fn load(path: Option<&Path>) -> Result<PcfxBios, PcfxLoadError> {
             )
         }
     };
-    PcfxBios::resolve(bytes).map_err(PcfxLoadError::Refused)
+    match board {
+        PcfxBoard::Console => PcfxBios::resolve(bytes),
+        PcfxBoard::Fxga => PcfxBios::resolve_fxga(bytes),
+    }
+    .map_err(PcfxLoadError::Refused)
 }
 
 #[cfg(test)]

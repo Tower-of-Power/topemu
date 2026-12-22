@@ -373,6 +373,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let title = staged
             .tdo_titles()
+            .or_else(|| staged.pcfx().map(|(titles, _)| titles))
             .and_then(|titles| titles.first())
             .cloned()
             .unwrap_or_else(|| {
@@ -391,11 +392,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     |media| media.title.clone(),
                 )
             });
-        let cheat_sha1 = if staged.tdo_titles().is_some() {
+        let cheat_sha1 = if staged.tdo_titles().is_some() || staged.pcfx().is_some() {
             diagnostic_media.content_sha1()
         } else {
-            rom_sha1
+            staged.pce_disc_sha1().map(String::from).or(rom_sha1)
         };
+        let pce_saves = staged.pce_saves();
         Running {
             live_m92,
             diagnostic_run,
@@ -405,6 +407,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             no_disc: staged.no_disc().is_some()
                 || staged.ngcd_titles().is_some_and(<[String]>::is_empty)
                 || staged.tdo_titles().is_some_and(<[String]>::is_empty)
+                || staged.pcfx().is_some_and(|(titles, _)| titles.is_empty())
                 || staged.mld().is_some_and(|media| media.titles.is_empty()),
             ngcd: staged.ngcd_titles().is_some(),
             guest_rom: super::guest::rom(&staged),
@@ -433,6 +436,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             slots: std::array::from_fn(|_| None),
             pending_ra_save: HashMap::new(),
             pending: HashMap::new(),
+            pce_saves,
             pause_intent: None,
             stop: None,
             queued_save: None,
@@ -442,6 +446,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             reader: None,
             request: None,
             palette_capture: false,
+            a5200_video_capture: false,
             event_feed: None,
             refresh: true,
             display_rate: None,
@@ -481,6 +486,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.debugger
                 .symbol_diagnostics
                 .clone_from(&neo.diagnostics);
+        } else if let Some((symbols, diagnostics)) = staged.pce_symbols() {
+            self.debugger.set_pce_symbols(symbols);
+            self.debugger.symbol_diagnostics = diagnostics.to_vec();
         } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
             self.debugger.set_ngp_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();
@@ -512,6 +520,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         audio_config.output.muted |= !audible;
         let layout = if staged.is_libretro() || staged.is_jag() {
             input::Layout::Libretro
+        } else if staged.pcfx().is_some() {
+            input::Layout::PcFx
         } else {
             super::controls::input_layout_or_default(Some(staged.family))
         };
@@ -715,6 +725,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.nes_board_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(key) = refusal.pce_order.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for a HuCard bit order: {}",
+                refusal.source.path.display()
+            ));
+            self.pce_order_prompt = Some((*refusal.source, key));
+            return;
+        }
         let bios = refusal.problem.firmware;
         let bios_system = refusal
             .problem
@@ -770,6 +788,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
         self.nes_board_prompt = None;
+        self.pce_order_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;
@@ -824,6 +843,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
 /// The disc a staged launch mounts by itself, with no attached companion
 /// disc: a Mega CD, 32X CD, Neo Geo CD or Mega LD boot.
+#[allow(clippy::too_many_lines)] // One reading per disc system.
 pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounted> {
     let sega_cd = || {
         staged.sega_cd().map(|media| super::disc::Mounted {
@@ -895,6 +915,24 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
             x32cd: false,
         })
     };
+    // Mounted even without a disc: the menus and the debugger read the
+    // machine from the disc kind.
+    let pcfx = || {
+        staged.pcfx().map(|(titles, fxbmp)| super::disc::Mounted {
+            reading: top_ui::shell::DiscReading {
+                kind: top_ui::shell::DiscKind::PcFx { fxbmp },
+                video_fault: false,
+                tray: None,
+                titles: titles.to_vec(),
+                short: staged.board.short.clone(),
+                detail: staged.board.full.clone(),
+            },
+            slot_dir: String::new(),
+            warnings: false,
+            targets: Vec::new(),
+            x32cd: false,
+        })
+    };
     let fds = || {
         staged.fds_titles().map(|titles| super::disc::Mounted {
             reading: top_ui::shell::DiscReading {
@@ -918,6 +956,7 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
         .or_else(ngcd)
         .or_else(mld)
         .or_else(tdo)
+        .or_else(pcfx)
         .or_else(fds)
 }
 

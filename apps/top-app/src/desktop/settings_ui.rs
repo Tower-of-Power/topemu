@@ -553,6 +553,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         if launch::ngcd::game_key(&key)
             || launch::tdo::game_key(&key)
+            || launch::pcfx::game_key(&key)
             || launch::mld::is_game_key(&key)
             || self
                 .game
@@ -695,6 +696,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
+                    } else if resolution.family.is_pc_engine() {
+                        page.in_use = launch::pce::describe_board_short(config, &key, &bytes)
+                            .unwrap_or_default();
                     } else if resolution.family == Family::Snes {
                         let remembered =
                             super::xband::remembered(config, &key).map(|source| source.title());
@@ -911,6 +915,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let ngp_key = change.key.starts_with("ngp.");
         let snes_key = change.key.starts_with("snes.");
         let nes_key = change.key.starts_with("nes.");
+        let pce_key = change.key.starts_with("pce.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -1016,6 +1021,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
+        if let Some(port) = launch::pcfx::PORTS
+            .iter()
+            .position(|&key| key == changed_key)
+        {
+            for game in self.game.iter_mut().chain(
+                self.compare
+                    .iter_mut()
+                    .map(super::compare::Compare::running_mut),
+            ) {
+                if launch::pcfx::game_key(&game.key)
+                    && scope.as_ref().is_none_or(|key| key == &game.key)
+                {
+                    let [one, two] = launch::pcfx::ports(&self.config.settings, &game.key);
+                    let (port, device) = if port == 0 { (0, one) } else { (1, two) };
+                    game.core.send(Command::SetPortDevice { port, device })?;
+                    game.refresh = true;
+                }
+            }
+            return Ok(());
+        }
         if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
             && let Some(game) = &mut self.game
             && self
@@ -1030,6 +1055,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))
             && (nes_key == matches!(game.family, Family::Nes | Family::Fds))
+            && (pce_key == game.family.is_pc_engine())
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture
@@ -1123,12 +1149,16 @@ pub(super) fn running_system(game: &Running) -> System {
         System::MegaDrive
     } else if launch::tdo::game_key(&game.key) {
         System::Tdo
+    } else if launch::pcfx::game_key(&game.key) {
+        System::PcFx
     } else if game.ngcd {
         System::NeoGeoCd
     } else if game.cd.as_ref().is_some_and(|cd| cd.x32cd) {
         System::X32Cd
     } else if launch::mld::is_game_key(&game.key) {
         System::MegaLd
+    } else if launch::pcecd::game_key(&game.key) {
+        System::PcEngineCd
     } else if game.family == Family::Fds {
         System::Fds
     } else if game.cd.is_some() {

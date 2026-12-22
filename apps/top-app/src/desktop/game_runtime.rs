@@ -153,9 +153,31 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             request
         };
+        let a5200_video = game.family == top_content::Family::Atari5200
+            && request.as_ref().is_some_and(ViewRequest::a5200_video);
+        if !status.rewinding && a5200_video != game.a5200_video_capture {
+            let action = top_host_api::WorkspaceCommand::A5200Video(a5200_video);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a5200_video_capture = a5200_video,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
+            let was_monitoring = game
+                .request
+                .as_ref()
+                .is_some_and(ViewRequest::pcfx_audio_cd_open);
+            let monitoring = request
+                .as_ref()
+                .is_some_and(ViewRequest::pcfx_audio_cd_open);
+            if monitoring != was_monitoring
+                && let Err(error) = game.core.send(Command::CapturePcfxAudioCd(monitoring))
+            {
+                super::say(&error.to_string());
+                return (changed, ticket);
+            }
             game.request.clone_from(&request);
             game.reader = game
                 .core
@@ -248,6 +270,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             self.diagnostic(format_args!("{line}"));
                         }
                     }
+                    (Some(Pending::EnableIntegrity), Err(CommandError::Debug(DebugError::IntegrityOption(reason))))
+                        if crate::launch::jag::game_key(&game.key) =>
+                    {
+                        let message = match reason {
+                            top_session::jag::CD_SPEED_CLAIM_REFUSAL => t!("jaguar-claim-cd-speed"),
+                            top_session::jag::CLOCK_SCALE_CLAIM_REFUSAL => t!("jaguar-claim-clock-scale"),
+                            top_session::jag::IDLE_LOOP_CLAIM_REFUSAL => t!("jaguar-claim-idle-loop"),
+                            _ => t!("jaguar-claim-unqualified"),
+                        };
+                        self.report(message);
+                    }
                     (pending, Err(CommandError::PauseRateLimited { frames_remaining })) => {
                         #[allow(clippy::cast_precision_loss)]
                         let fps = game
@@ -328,6 +361,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             Ok(()) => self.notify(t!("tdo-nvram-exported"), 2.),
                             Err(error) => self.report(error),
                         }
+                    }
+                    (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
+                        match atomic_replace(&path, &bytes) {
+                            Ok(()) => self.notify(t!("pce-save-exported"), 2.),
+                            Err(error) => self.report(error),
+                        }
+                    }
+                    (Some(Pending::ImportPceSave), Ok(_)) => {
+                        self.notify(t!("pce-save-imported"), 2.);
+                    }
+                    (Some(Pending::ImportPceSave), Err(error)) => {
+                        let message = match error {
+                            CommandError::State(top_host_api::StateError::Refused) => {
+                                t!("pce-save-import-integrity")
+                            }
+                            _ => t!("pce-save-import-refused"),
+                        };
+                        self.report(message);
                     }
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
@@ -412,6 +463,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         "Slot {} needs the same Mega EverDrive PRO virtual SD card. Restore the original folder contents and set TOP_PRO_SD before starting Tower.",
                         slot.get()
                     )),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SETTINGS),
+                        ))),
+                    ) => self.report(t!("jaguar-state-machine-mismatch", slot = slot.get())),
                     // The cut moved between the check and the save: at a
                     // Developer stop inside a field, say why; anywhere
                     // else, wait for the next completed field (UX-A3).
@@ -595,6 +652,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::Snes
                             | top_content::Family::Nes
                             | top_content::Family::Fds
+                            | top_content::Family::PcEngine
+                            | top_content::Family::SuperGrafx
                     ) =>
             {
                 (Command::RunField, None)
@@ -606,6 +665,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let default = match game.family {
                     top_content::Family::S32x => top_session::SH_MASTER,
                     top_content::Family::MegaDrive => M68K,
+                    top_content::Family::PcEngine | top_content::Family::SuperGrafx => {
+                        top_session::pce::PCE_CPU_SOURCE
+                    }
                     _ => top_session::Z80,
                 };
                 let master = self.debugger.selected_cpu(&game.view).unwrap_or(default);

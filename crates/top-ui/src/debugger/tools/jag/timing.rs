@@ -3,13 +3,18 @@
 
 use egui::{Grid, ScrollArea, Ui};
 use top_host_api::{JagVideoIrq, JagVideoView};
-
-const SOURCES: [&str; 5] = ["Video", "GPU", "OP stop", "PIT", "Jerry"];
+use top_i18n::t;
 
 pub(super) fn show(ui: &mut Ui, view: &JagVideoView) {
-    ui.monospace(position("Beam", view.hc, view.vc));
-    ui.monospace(format!("INT1 enabled: {}", sources(view.int1_enabled)));
-    ui.monospace(format!("INT1 pending: {}", sources(view.int1_pending)));
+    ui.monospace(position("debug-jag-video-beam", view.hc, view.vc));
+    ui.monospace(t!(
+        "debug-jag-video-int-enabled",
+        sources = sources(view.int1_enabled)
+    ));
+    ui.monospace(t!(
+        "debug-jag-video-int-pending",
+        sources = sources(view.int1_pending)
+    ));
     ScrollArea::vertical()
         .id_salt("jag video registers")
         .max_height(200.)
@@ -27,12 +32,12 @@ pub(super) fn show(ui: &mut Ui, view: &JagVideoView) {
                 });
         });
     ui.separator();
-    ui.label("Interrupts raised, newest first");
+    ui.label(t!("debug-jag-video-irqs"));
     if view.irqs.is_empty() {
         ui.weak(if view.recording {
-            "None recorded."
+            t!("debug-jag-video-irqs-empty")
         } else {
-            "Start capture to record them."
+            t!("debug-jag-video-irqs-start")
         });
     }
     let height = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -47,24 +52,31 @@ pub(super) fn show(ui: &mut Ui, view: &JagVideoView) {
 }
 
 /// HC bit 10 is the half of the line; VC bit 11 is the field.
-fn position(label: &str, hc: u16, vc: u16) -> String {
-    format!(
-        "{label}: HC {} (half {}) · VC {} (field {})",
-        hc & 0x3ff,
-        1 + (hc >> 10 & 1),
-        vc & 0x7ff,
-        vc >> 11 & 1
+fn position(id: &str, hc: u16, vc: u16) -> String {
+    t!(
+        id,
+        hc = (hc & 0x3ff).to_string(),
+        half = (1 + (hc >> 10 & 1)).to_string(),
+        vc = (vc & 0x7ff).to_string(),
+        field = (vc >> 11 & 1).to_string()
     )
 }
 
 fn sources(bits: u8) -> String {
-    let names: Vec<_> = SOURCES
-        .iter()
+    let all = [
+        t!("debug-jag-video-source-video"),
+        "GPU".to_owned(),
+        t!("debug-jag-video-source-op-stop"),
+        "PIT".to_owned(),
+        "Jerry".to_owned(),
+    ];
+    let names: Vec<_> = all
+        .into_iter()
         .enumerate()
-        .filter_map(|(bit, &name)| (bits >> bit & 1 != 0).then_some(name))
+        .filter_map(|(bit, name)| (bits >> bit & 1 != 0).then_some(name))
         .collect();
     if names.is_empty() {
-        "none".into()
+        t!("debug-jag-video-none")
     } else {
         names.join(", ")
     }
@@ -75,6 +87,6 @@ fn describe(irq: &JagVideoIrq) -> String {
         "{} · {} · {}",
         irq.at,
         sources(irq.sources),
-        position("at", irq.hc, irq.vc)
+        position("debug-jag-video-irq-at", irq.hc, irq.vc)
     )
 }

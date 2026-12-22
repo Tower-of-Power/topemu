@@ -101,10 +101,15 @@ pub enum Layout {
     Libretro,
     /// NES / Famicom: D-pad, B, A, Select, Start (plus Famicom Mic on Port 2).
     Nes,
+    /// PC Engine / `TurboGrafx`-16: D-pad, II, I, Select and Run.
+    PcEngine,
+    /// PC-FX pad: D-pad, I-VI, Select, Run and the two MODE switches; or the
+    /// PC-FX mouse.
+    PcFx,
 }
 
 impl Layout {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -117,12 +122,15 @@ impl Layout {
         Self::Snes,
         Self::Libretro,
         Self::Nes,
+        Self::PcEngine,
+        Self::PcFx,
     ];
 
     #[must_use]
     pub const fn ports(self) -> usize {
         match self {
-            Self::GameGear | Self::NeoGeoPocket | Self::GameBoy | Self::Lynx => 1,
+            // The multitap's players arrive with its device (#568).
+            Self::GameGear | Self::NeoGeoPocket | Self::GameBoy | Self::Lynx | Self::PcEngine => 1,
             _ => 2,
         }
     }
@@ -141,6 +149,8 @@ impl Layout {
             Self::Snes => ("snes_bindings", "game_snes_bindings"),
             Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
             Self::Nes => ("nes_bindings", "game_nes_bindings"),
+            Self::PcEngine => ("pce_bindings", "game_pce_bindings"),
+            Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
         }
     }
 
@@ -152,7 +162,9 @@ impl Layout {
         if self == Self::Libretro {
             return default_libretro_bindings();
         }
-        if self == Self::Snes {
+        // Twelve buttons on two ports: I on A, II on B, III on Y, IV on X,
+        // V on L, VI on R and Run on Start. The MODE switches start unbound.
+        if matches!(self, Self::Snes | Self::PcFx) {
             return default_snes_bindings();
         }
         if self == Self::Nes {
@@ -175,6 +187,9 @@ impl Layout {
         }
         if self == Self::Lynx {
             return default_lynx_bindings();
+        }
+        if self == Self::PcEngine {
+            return default_pce_bindings();
         }
         let mut bindings = vec![Binding::new(
             Control::Gamepad(0, Button::Start),
@@ -389,6 +404,12 @@ pub(crate) fn default_gb_bindings() -> Vec<Binding> {
         bindings.push(Binding::new(Control::Key(key), Port::One, button));
     }
     bindings
+}
+
+/// PC Engine rows: the D-pad, `II` and `I` on the pad's south and east
+/// buttons, as on the original pad, then Select and Run.
+pub(crate) fn default_pce_bindings() -> Vec<Binding> {
+    default_gb_bindings()
 }
 
 /// Atari Lynx rows: D-pad, `B` and `A` on the pad's south and east buttons,
@@ -1117,7 +1138,18 @@ impl Input {
                 self.profiles.active_pads(&self.bindings, profiles),
             )
         });
-        let masks = |pressed: &BTreeSet<Control>, capture| pad_masks(bindings, pressed, capture);
+        // The PC-FX MODE switches sit above the twelve pad buttons, so they
+        // bind per device rather than through the shared rows.
+        let extra = (self.layout == Layout::PcFx).then_some(&self.profiles);
+        let masks = |pressed: &BTreeSet<Control>, capture| {
+            let mut masks = pad_masks(bindings, pressed, capture);
+            if let Some(extra) = extra {
+                for (port, mask) in masks.iter_mut().enumerate() {
+                    *mask = extra.buttons(port, profiles[port], *mask, pressed, capture);
+                }
+            }
+            masks
+        };
         if self.board == InputBoard::Sc {
             let capture = self.provider.poll_with_sc_capture(field, &mut |change| {
                 apply_change(&mut self.pressed, change);
@@ -1331,6 +1363,27 @@ impl Input {
             })?;
             // Until a second pointer exists the chained Justifier is offscreen.
             // The one-gun session refuses secondary samples; do not send one.
+        }
+        if self.layout == Layout::PcFx && profiles.contains(&Some(Profile::PcfxMouse)) {
+            let mouse = self.provider.mouse();
+            for (port, profile) in [0, 1].into_iter().zip(profiles) {
+                if profile == Some(Profile::PcfxMouse) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Mouse {
+                            port,
+                            dx: i32::from(mouse.delta[0]),
+                            dy: -i32::from(mouse.delta[1]),
+                            buttons: self.profiles.pointer(
+                                port as usize,
+                                profile,
+                                mouse.buttons,
+                                &self.pressed,
+                            ),
+                        },
+                    })?;
+                }
+            }
         }
         if self.layout == Layout::MasterSystem {
             let input = self.provider.gun().unwrap_or_default();

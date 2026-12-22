@@ -516,6 +516,16 @@ impl Raster {
         h & HP_MASK == 0 && v == self.reg(0x4e)
     }
 
+    /// Field boundaries from the raster tick just sampled.
+    #[must_use]
+    pub fn field_edges(&self, at: u64, next: u64) -> (bool, bool) {
+        let closed = self.closed.filter(|field| field.end == next);
+        (
+            self.field.or(closed).is_some_and(|field| field.start == at),
+            closed.is_some(),
+        )
+    }
+
     /// Metadata for the most recently closed field. The closing cut is
     /// exclusive. The caller must also have captured all its spans.
     #[must_use]
