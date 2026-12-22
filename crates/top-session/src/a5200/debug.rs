@@ -439,7 +439,7 @@ impl A5200Session {
 pub(super) fn project_stop(
     system: &top_core::System<top_core::a5200::A5200>,
     cut: Time,
-    stop: top_core::StopRequest<top_host_api::StopDetail>,
+    stop: &top_core::StopRequest<top_host_api::StopDetail>,
 ) -> top_host_api::DebugStop {
     use top_host_api::{CpuAccess, CpuActivity};
     let interrupt_accepted = matches!(stop.site, top_core::StopSite::HandlerEntry { .. });

@@ -217,7 +217,7 @@ impl ArmedRule {
                 (*want == kind || *want == A5200_NMI && kind != A5200_IRQ_POKEY)
                     .then_some(StopDetail::Event { kind, claim })
             }
-            _ => None,
+            Selector::Pc(_) => None,
         }
     }
 

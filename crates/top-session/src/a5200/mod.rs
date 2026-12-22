@@ -245,7 +245,7 @@ impl SessionSystem for System<A5200> {
                     Err(StopReason {
                         step_pending: inspect.obs.step.is_some(),
                         stops: stops
-                            .into_iter()
+                            .iter()
                             .map(|stop| debug::project_stop(self, cut, stop))
                             .collect(),
                         ..stopped(cut, target)
