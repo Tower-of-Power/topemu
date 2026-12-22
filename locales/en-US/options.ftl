@@ -876,7 +876,7 @@ option-a7800-port-1-none = Nothing
 
 # Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
 option-a7800-port-2 = Right jack
-    .help = What is plugged into this jack.
+    .help = What is plugged into this jack. A SaveKey or AtariVox chosen for a game that started without one applies at the next start.
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-auto = From the game
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
@@ -977,6 +977,15 @@ option-a7800-palette-auto = Console standard
 option-a7800-palette-ntsc = NTSC
 # Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
 option-a7800-palette-pal = PAL
+# Context: Atari 7800 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a7800-artifact = Artifact colors
+    .help = Adds the extra colors some games relied on with an old TV. NTSC consoles only.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-off = Off
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-normal = On
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a7800-artifact-reversed = On, colors swapped
 
 ## PC-FX settings and Controls tab.
 

@@ -30,6 +30,7 @@ mod io_tests;
 #[cfg(test)]
 mod tests;
 
+use alloc::boxed::Box;
 use core::{fmt, num::NonZeroU64, ops::ControlFlow};
 
 use top_6502::{Cpu, Direction, Registers, Sally};
@@ -432,7 +433,7 @@ impl System<A7800> {
         )
     }
 
-    /// Power on with firmware and working SRAM for a fitted High Score Cartridge.
+    /// Power on with firmware and working High Score SRAM for HSC or XM.
     ///
     /// # Errors
     /// Refuses invalid or missing firmware, invalid cartridge and save geometry,
@@ -526,10 +527,10 @@ impl System<A7800> {
     ) -> Result<Self, PowerOnError> {
         use top_cart::a7800::Expansion;
 
-        let hsc = if config.cartridge.expansion == Expansion::HighScore {
-            Some(expansion::HighScore::new(media.hsc, true)?)
-        } else {
-            None
+        let hsc = match config.cartridge.expansion {
+            Expansion::None => None,
+            Expansion::HighScore => Some(expansion::HighScore::new(media.hsc, true)?),
+            Expansion::Xm => Some(expansion::HighScore::new(media.hsc, false)?),
         };
         Self::assemble(
             config,
@@ -638,6 +639,8 @@ impl System<A7800> {
             cart,
             compat_cart,
             hsc,
+            xm: (config.cartridge.expansion == top_cart::a7800::Expansion::Xm)
+                .then(|| Box::new(expansion::Xm::new())),
             sound: sound::ConnectorSound::new(config.cartridge, payload.len()),
             bios,
             #[cfg(test)]

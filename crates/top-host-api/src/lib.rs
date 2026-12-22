@@ -446,6 +446,9 @@ pub enum HostEventKind {
     /// device starts released; the host then sends its samples. The `CompuMate`
     /// keyboard fills both jacks whichever `port` names it, and replacing it
     /// frees both. Movies and netplay record the attach like any other input.
+    /// The Atari 7800 has its own codes (0 open, 1 `ProLine`, 2 light gun,
+    /// 3 paddles, 4 Trak-Ball, 5 joystick, 6 driving, 7 keypad, 8 ST mouse,
+    /// 9 Amiga mouse, 10 `SaveKey`/`AtariVox`, 11 SNES2Atari).
     AtariAttach {
         port: u32,
         device: u8,

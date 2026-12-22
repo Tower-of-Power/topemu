@@ -727,3 +727,193 @@ mod cartridge_sound {
         );
     }
 }
+
+mod xm {
+    use top_cart::a7800::{Controller, Expansion, Pokey};
+
+    use super::*;
+    use crate::a7800::HscMedia;
+
+    fn boot(
+        region: A7800TimingProfile,
+        expansion: Expansion,
+        media: HscMedia<'_>,
+    ) -> System<A7800> {
+        let mut config = config(region);
+        config.cartridge.expansion = expansion;
+        config.cartridge.controllers[1] = Controller::AtariVox;
+        config.cartridge.pokey = Pokey::At0450;
+        let hsc = crate::a7800::expansion::HighScore::with_sram(media).unwrap();
+        let mut firmware = vec![0xea; BiosRole::for_region(region).len()];
+        let length = firmware.len();
+        firmware[..7].copy_from_slice(&[
+            0xa9,
+            3,
+            0x85,
+            8,
+            0x4c,
+            4,
+            if length == 4096 { 0xf0 } else { 0xc0 },
+        ]);
+        firmware[length - 4..length - 2]
+            .copy_from_slice(&(0u16.wrapping_sub(u16::try_from(length).unwrap())).to_le_bytes());
+        let payload = vec![
+            if expansion == Expansion::Xm {
+                0x5a
+            } else {
+                0x6a
+            };
+            0x8000
+        ];
+        let mut system = System::<A7800>::assemble(
+            config,
+            &payload,
+            Bios::synthetic(&firmware),
+            INSTANCE,
+            None,
+            Some(hsc),
+            None,
+        )
+        .unwrap();
+        run(&mut system, 2000);
+        system
+    }
+
+    fn write(system: &mut System<A7800>, address: u16, data: u8) {
+        let at = system.cut().edge;
+        let m = &mut system.machine.sys;
+        let decoded = Decode::new(m.bus.control, address, BusMaster::Sally, false);
+        m.transfer(decoded, address, Direction::Write(data), at);
+    }
+
+    #[test]
+    fn register_decode_and_ram_priority_follow_a7800() {
+        let mut system = boot(A7800TimingProfile::Ntsc, Expansion::Xm, HscMedia::default());
+        let cpu = BusMaster::Sally;
+        let dma = BusMaster::Maria;
+        for address in [
+            0x0400, 0x044e, 0x045e, 0x0460, 0x0461, 0x0470, 0x0471, 0x0472, 0x0478, 0x047c, 0x047f,
+            0x3000,
+        ] {
+            assert_eq!(system.a7800_peek(cpu, address), 0xff);
+        }
+        assert_eq!(system.a7800_peek(cpu, 0x8000), 0x5a);
+        assert!(system.a7800_xm_ram_page(16).is_none());
+        write(&mut system, 0x0451, 0x1b);
+        assert_eq!(system.a7800_xm_pokey_audio().unwrap().stems, [0; 4]);
+
+        write(&mut system, 0x0478, 0xef);
+        write(&mut system, 0x047c, 0xfe);
+        write(&mut system, 0x0470, 0xf0);
+        write(&mut system, 0x0451, 0x1b);
+        assert_eq!(system.a7800_peek(cpu, 0x0460), 0xff);
+        assert_eq!(system.a7800_peek(cpu, 0x0461), 0);
+        assert_eq!(system.a7800_xm_pokey_audio().unwrap().stems, [11, 0, 0, 0]);
+        assert_eq!(
+            system.a7800_cartridge_pokey_audio()[0].unwrap().stems,
+            [0; 4]
+        );
+
+        write(&mut system, 0x4000, 0x11);
+        write(&mut system, 0x6100, 0x22);
+        assert_eq!(system.a7800_xm_ram_pages(cpu), Some([15, 14]));
+        assert_eq!(system.a7800_xm_ram_pages(dma), Some([14, 15]));
+        assert_eq!(system.a7800_peek(cpu, 0x4000), 0x11);
+        assert_eq!(system.a7800_peek(dma, 0x4000), 0);
+        assert_eq!(system.a7800_peek(dma, 0x6000), 0x11);
+        write(&mut system, 0x0470, 0xf3);
+        assert_eq!(system.a7800_peek(cpu, 0x6000), 0x22);
+        write(&mut system, 0x6000, 0x33);
+        assert_eq!(system.a7800_xm_ram_page(14).unwrap()[0], 0x33);
+        assert_eq!(system.a7800_peek(cpu, 0x6000), 0x22);
+        write(&mut system, 0x0472, 2);
+        write(&mut system, 0x6100, 0x44);
+        assert_eq!(system.a7800_peek(cpu, 0x6100), 0x22);
+
+        write(&mut system, 0x0472, 1);
+        write(&mut system, 0x8000, 0x66);
+        write(&mut system, 0xf123, 0x77);
+        assert_eq!(system.a7800_peek(dma, 0x8000), 0x66);
+        assert_eq!(system.a7800_xm_ram_page(5).unwrap()[0x1123], 0x77);
+        assert_eq!(system.a7800_peek(cpu, 0xf123), 0xea);
+    }
+
+    #[test]
+    fn hsc_and_xm_share_sram_across_power_cycles() {
+        let rom = [0x7b; 4096];
+        let media = HscMedia {
+            rom: Some(&rom),
+            sram: None,
+        };
+        let mut hsc = boot(A7800TimingProfile::Ntsc, Expansion::HighScore, media);
+        write(&mut hsc, 0x1000, 0x23);
+        let mut xm = boot(
+            A7800TimingProfile::Ntsc,
+            Expansion::Xm,
+            HscMedia {
+                rom: media.rom,
+                sram: hsc.a7800_hsc_sram(),
+            },
+        );
+        let cpu = BusMaster::Sally;
+        assert_eq!(xm.a7800_peek(cpu, 0x1000), 0x23);
+        assert_eq!(xm.a7800_peek(cpu, 0x3000), 0xff);
+        write(&mut xm, 0x0470, 0x28);
+        assert_eq!(xm.a7800_peek(cpu, 0x3000), 0x7b);
+        write(&mut xm, 0x4000, 0x55);
+        write(&mut xm, 0x17ff, 0x24);
+        let media = HscMedia {
+            rom: None,
+            sram: xm.a7800_hsc_sram(),
+        };
+        let fresh = boot(A7800TimingProfile::Ntsc, Expansion::Xm, media);
+        assert_eq!(fresh.a7800_hsc_sram().unwrap()[2047], 0x24);
+        assert_eq!(fresh.a7800_xm_ram_page(0).unwrap()[0], 0);
+        let hsc = boot(
+            A7800TimingProfile::Ntsc,
+            Expansion::HighScore,
+            HscMedia {
+                rom: Some(&rom),
+                ..media
+            },
+        );
+        assert_eq!(hsc.a7800_peek(cpu, 0x17ff), 0x24);
+    }
+
+    #[test]
+    fn crystal_phase_and_fm_timer_survive_a_file_cut_on_both_timebases() {
+        for region in [A7800TimingProfile::Ntsc, A7800TimingProfile::Pal] {
+            let mut system = boot(region, Expansion::Xm, HscMedia::default());
+            assert!(system.a7800_eeprom().is_some());
+            let hz = A7800Timebase::new(region).ticks_per_second();
+            let elapsed = (system.cut().edge - 1) * 315_000_000 / (hz * 88);
+            let edge = |n: u64| (n * hz * 88).div_ceil(315_000_000);
+            assert_eq!(
+                u64::from(system.a7800_xm_ym2151().unwrap().frame_phase()),
+                elapsed % 64,
+            );
+            write(&mut system, 0x0470, 0x80);
+            for (register, value) in [(0x10, 0xff), (0x11, 3), (0x14, 5)] {
+                write(&mut system, 0x0460, register);
+                write(&mut system, 0x0461, value);
+            }
+            write(&mut system, 0x0470, 0);
+            let deadline = edge(elapsed + 64);
+            run(&mut system, deadline);
+            let mut tools = system.a7800_file_tools().unwrap();
+            let mut file = vec![0; tools.bound];
+            let size = system.a7800_save_file(&mut file, &mut tools).unwrap();
+            assert_eq!(system.a7800_xm_ym2151().unwrap().read(1), 0);
+            run(&mut system, deadline + 1);
+            assert_eq!(system.a7800_peek(BusMaster::Sally, 0x0461), 0xff);
+            assert_eq!(system.a7800_xm_ym2151().unwrap().read(1), 1);
+            let expected = *system.a7800_xm_ym2151().unwrap();
+            system.a7800_load_file(&file[..size], &mut tools).unwrap();
+            run(&mut system, deadline + 1);
+            assert_eq!(*system.a7800_xm_ym2151().unwrap(), expected);
+            write(&mut system, 0x0470, 0x80);
+            assert_eq!(system.a7800_peek(BusMaster::Sally, 0x0461), 1);
+            assert!(!system.machine.sys.cartridge_irq_low());
+        }
+    }
+}

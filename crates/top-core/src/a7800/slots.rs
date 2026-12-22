@@ -4,14 +4,13 @@
 use core::ops::ControlFlow;
 
 use top_6502::{AccessKind, Cpu, Direction, Lines, Proposal, Registers, Sally, Timing};
-use top_bus::av::{FrameSink, PcmBatch, PixelCode, SourceId, Span};
+use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
 use top_maria::{DmaAccess, DmaBus, DmaPass, DmaStep, LINE_CELLS, LineRam, RasterSpan, Zone};
 use top_state::{Pod, Stateful};
 use top_time::A7800Timebase as Clock;
 
 use super::{
     BusMaster, CartridgeInspect, Machine, Stop,
-    audio::RATE,
     decode::{Control, Decode, Target},
     guest::GuestBoardEvent,
     ports::{HOST_SLOTS, InputEdge},
@@ -314,7 +313,7 @@ impl Machine {
             sink.a7800_select(from, source);
         }
         let mut cursor = from;
-        let guns = self.bus.ports.has_gun();
+        let mut guns = self.bus.ports.has_gun();
         // A debugger cut between reads has already processed the other work
         // at the grant edge, including the first held CPU slot.
         if self.maria.dma_bus() == DmaBus::Granted && cursor < trace.target {
@@ -323,12 +322,13 @@ impl Machine {
         }
         let mut tia = cursor
             .saturating_add((Clock::TIA_COLOUR - cursor % Clock::TIA_COLOUR) % Clock::TIA_COLOUR);
+        let mut xm_edge = self.bus.xm.as_ref().map_or(u64::MAX, |xm| xm.next_edge(hz));
         while cursor < trace.target {
             let dot = self.maria.next_dot().saturating_mul(Clock::MARIA_DOT);
             let audio = self.mixer.next(hz);
             let cpu = self.board.slot.map_or(0, |slot| slot.next(cursor));
             let input = self.board.inputs[0].map_or(u64::MAX, |edge| edge.at);
-            let at = dot.min(tia).min(audio).min(cpu).min(input);
+            let at = dot.min(tia).min(audio).min(cpu).min(input).min(xm_edge);
             if at >= trace.target {
                 break;
             }
@@ -348,23 +348,12 @@ impl Machine {
                 trace.target = at;
                 break;
             }
-            self.integrate_audio(at, listening, &mut output);
-            if at == audio {
-                if listening.is_some()
-                    && let Some(sink) = output.as_deref_mut()
-                {
-                    sink.a7800_listening_sample(self.mixer.width(hz));
-                }
-                let (first, sample) = self.mixer.close(hz);
-                if let Some(sink) = output.as_deref_mut() {
-                    sink.pcm(PcmBatch {
-                        first,
-                        rate: RATE,
-                        frames: &[sample],
-                    });
-                }
+            self.audio_edge(at, audio, hz, &mut xm_edge, listening, &mut output);
+            if at == input {
+                self.apply_inputs(at, &mut trace);
+                // A swap can plug the light gun in or out.
+                guns = self.bus.ports.has_gun();
             }
-            self.apply_inputs(at, &mut trace);
             // The sensor reaches the TIA before a VBLANK write or a read on
             // this edge.
             if guns && at == dot && self.bus.ports.settle_guns() {
@@ -542,7 +531,7 @@ impl Machine {
         while let Some(edge) = self.board.inputs[0].filter(|edge| edge.at == at) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[HOST_SLOTS - 1] = None;
-            self.bus.ports.apply(edge, self.bus.riot.port_a_outputs());
+            self.bus.apply_input(edge);
             self.bus.publish_jacks(at);
             self.bus.publish_triggers();
             if trace.callback.is_some() {

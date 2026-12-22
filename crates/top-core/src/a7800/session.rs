@@ -99,7 +99,9 @@ impl System<A7800> {
             0xa9, 4, 0x85, 0x15, 0xa9, 2, 0x85, 0x17, 0xa9, 8, 0x85, 0x19, 0x4c, 0x29,
             0xf0, // Idle loop over the next raster.
         ];
-        let hsc = if config.cartridge.expansion == Expansion::HighScore {
+        let hsc = if config.cartridge.expansion == Expansion::None {
+            None
+        } else {
             program.truncate(0x29);
             // Write one score byte, then stay in the relocated idle loop.
             program.extend_from_slice(&[0xa9, 0x42, 0x8d, 0, 0x10, 0x4c, 0x2e, 0xf0]);
@@ -107,8 +109,6 @@ impl System<A7800> {
                 rom: Some(&[0xea; 4096]),
                 sram: None,
             })?)
-        } else {
-            None
         };
         // Boot from the synthetic overlay, then drop its decode via the
         // second latch write. The same fixture code continues from the fixed

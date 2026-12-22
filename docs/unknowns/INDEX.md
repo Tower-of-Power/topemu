@@ -71,7 +71,7 @@ U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1
 
 U-1800 through U-1803 were filed from the [Atari 7800 SALLY clock specification](../../crates/top-6502/src/lib.rs) (issue #569).
 
-U-1804 through U-1818 were filed from the [MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572). U-1819 stays reserved for implementation questions.
+U-1804 through U-1818 were filed from the [MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572). U-1819 is an implementation question from the desktop app (issue #699).
 
 U-1820 through U-1827 were filed from the [Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21.
 
@@ -1064,6 +1064,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1816](U-1816-maria-reset-and-line-buffers.md) | a7800 | MARIA reset and Line RAM phase | Which latches and Line RAM cells initialize on real hardware, and at which phase do the buffers swap and clear across blanking? | medium — Warm reset, frame boundaries and turning DMA off can expose an extra line of foreground pixels. |
 | [U-1817](U-1817-maria-dma-low-bus-and-terminator.md) | a7800 | MARIA low-address DMA and DL terminators | Which low or mirrored I/O addresses can MARIA read reliably, and which tag bits and bus strobes matter at a terminating or truncated DL header? | low — Mapper and I/O side effects can expose extra reads in pathological display lists. |
 | [U-1818](U-1818-maria-palette-calibration.md) | a7800 | MARIA palette calibration | What are the useful colour phase and luminance measurements across PAL revisions and across calibrated NTSC units? | low — Presentation colours vary even with an identical digital raster. |
+| [U-1819](U-1819-maria-composite-artifact-colours.md) | a7800 | MARIA composite artifact colours | What colour do unequal dots of one NTSC colour clock add? | low: optional presentation filter |
 | [U-1820](U-1820-a7800-bios-window.md) | a7800 | BIOS overlay | Does the overlay cover `$8000` or `$C000` upward, and what reads below the NTSC ROM? | low — no BIOS start-up dependence seen |
 | [U-1821](U-1821-a7800-unassigned-addresses.md) | a7800 | address decode | What answers in unassigned ranges, and does RAM mirror at `$2800`? | medium — expansion and cartridge RAM |
 | [U-1822](U-1822-a7800-open-bus.md) | a7800 | data bus | What do undriven bits and unpopulated addresses read? | low — accidental reads |

@@ -734,7 +734,7 @@ option-a7800-port-1-none = なし
 
 # Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
 option-a7800-port-2 = 右の端子
-    .help = この端子につなぐ機器です。
+    .help = この端子につなぐ機器です。SaveKey や AtariVox なしで始めたゲームで選んだ場合は、次回の起動から有効になります。
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-auto = ゲームに合わせる
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
@@ -835,6 +835,15 @@ option-a7800-palette-auto = 本体の方式
 option-a7800-palette-ntsc = NTSC
 # Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
 option-a7800-palette-pal = PAL
+# Context: Atari 7800 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a7800-artifact = アーティファクトカラー
+    .help = 一部のゲームが古いテレビで利用していた追加の色を表示します。NTSC本体のみ。
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-off = オフ
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-normal = オン
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a7800-artifact-reversed = オン（色を入れ替え）
 
 ## PC Engine controller port (#568).
 
