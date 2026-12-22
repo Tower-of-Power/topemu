@@ -51,7 +51,7 @@ fn selector(session: &GbaSession, rule: &mut Rule) -> Result<Selector, DebugErro
             bound_line,
         } => crate::debug::source::bind(session.symbols.source(), file, *line, bound_line)
             .map(Selector::Source),
-        RuleSelector::Instruction { pc } if pc & 1 == 0 => Ok(Selector::Pc(*pc)),
+        RuleSelector::Instruction { pc } if *pc & 1 == 0 => Ok(Selector::Pc(*pc)),
         RuleSelector::GbaWatch(watch)
             if !watch.addresses.is_empty()
                 && (watch.kind != AccessKind::Execute || watch.width != Some(Size::Byte)) =>
@@ -1040,9 +1040,16 @@ impl Probe for GbaSession {
     }
 
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
-        if config.is_some_and(|config| {
-            config != CdlConfig::default() && !config.cpus.is_valid_for(top_host_api::GBA_ARM_MASK)
-        }) {
+        let config = config.map(|config| {
+            if config == CdlConfig::default() {
+                CdlConfig {
+                    cpus: top_host_api::GBA_ARM_MASK,
+                }
+            } else {
+                config
+            }
+        });
+        if config.is_some_and(|config| !config.cpus.is_valid_for(top_host_api::GBA_ARM_MASK)) {
             return Err(DebugError::InvalidTarget);
         }
         let mux = self.debugger().map_err(|_| DebugError::Refused)?;
