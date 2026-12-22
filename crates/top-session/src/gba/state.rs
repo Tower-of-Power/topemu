@@ -164,6 +164,9 @@ impl GbaSession {
     }
 
     fn after_restore(&mut self) {
+        if let Some(faults) = &mut self.faults {
+            faults.restored();
+        }
         self.capture.field = None;
         self.capture.prefix = None;
         self.capture.pcm.clear();
@@ -173,8 +176,9 @@ impl GbaSession {
         self.cadence = None;
         self.stats = GbaFieldEvidence::default();
         self.debug_state = None;
+        let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {
-            debugger.clear_history();
+            debugger.clear_history(cut);
         }
     }
 

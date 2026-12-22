@@ -22,7 +22,7 @@ use top_state::{MemBlock, Stateful};
 
 use super::{
     GbaCut,
-    cart::{CartScalars, Cartridge, VideoPakState},
+    cart::{CartScalars, Cartridge, VideoPakState, sensors::SensorState},
     ports::{ByteOp, CartAccess, CartSignals, PakBeat, RomOp},
     sio::Sio,
     sound::Sound,
@@ -98,8 +98,9 @@ impl Slot {
             .map_or_else(CartSignals::default, |pak| pak.advance(at))
     }
 
-    pub(super) fn reset(&mut self) {
+    pub(super) fn reset(&mut self, at: GbaCut) {
         if let Some(pak) = &mut self.0 {
+            pak.reset_sensors(at);
             pak.reset();
         }
     }
@@ -125,6 +126,16 @@ impl Slot {
     pub(super) fn load_video_pak(&mut self, src: &VideoPakState) {
         if let Some(pak) = &mut self.0 {
             pak.load_video_pak(src);
+        }
+    }
+
+    pub(super) fn sensors(&self) -> Option<&SensorState> {
+        self.0.as_ref().and_then(Cartridge::sensor_state)
+    }
+
+    pub(super) fn load_sensors(&mut self, src: &SensorState) {
+        if let Some(pak) = &mut self.0 {
+            pak.load_sensors(src);
         }
     }
 

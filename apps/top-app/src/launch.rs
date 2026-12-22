@@ -34,6 +34,7 @@ use crate::{
 
 pub(crate) mod a2600;
 pub(crate) mod a5200;
+pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
 pub(crate) mod gb;
 pub(crate) mod gba;
@@ -49,6 +50,7 @@ pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
+pub(crate) mod pceld;
 pub(crate) mod pcfx;
 mod pcfx_symbols;
 pub(crate) mod snes;
@@ -71,6 +73,8 @@ pub(crate) struct Refusal {
     pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
     /// The game key of a `HuCard` whose bit order the player has to choose.
     pub pce_order: Option<String>,
+    /// A 7800 image waiting for the player to pick its cartridge layout.
+    pub a7800_board: Option<Box<a7800::BoardPrompt>>,
     pub problem: Box<Problem>,
 }
 
@@ -86,6 +90,7 @@ impl Refusal {
             a5200_scheme: None,
             nes_board: None,
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(problem),
         }
     }
@@ -339,6 +344,7 @@ enum Launch {
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
+    A7800(Box<a7800::A7800Start>),
     A5200(Box<a5200::A5200Start>),
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
@@ -851,6 +857,11 @@ pub(crate) fn stage_game_traced(
 ) -> Result<Staged, Refusal> {
     let paired = mode1::saved_at_source(config, source).is_some();
     if source.member.is_none() && mld::is_mmi(&source.path) {
+        if let Ok(info) = top_content::mmi::MediaInfo::probe(&source.path)
+            && info.system == top_content::mmi::LdSystem::LdRom2
+        {
+            return pceld::stage(config, folders, source, trace, &info);
+        }
         return mld::stage(config, folders, source, None, trace);
     }
     if source.member.is_none() && pcfx::is_huexe(&source.path) {
@@ -941,6 +952,7 @@ pub(crate) fn stage_game_traced(
                 a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
+                a7800_board: None,
                 problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
             });
         }
@@ -1013,6 +1025,7 @@ pub(crate) fn stage_disc(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(Problem::new(error, "Disc import")),
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
@@ -1094,6 +1107,7 @@ pub(crate) fn stage_disc(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(Problem::new(summary, detail)),
     })
 }
@@ -1597,12 +1611,7 @@ fn stage_bytes_with_key(
     let resolution = resolution.payload;
     report_conflicting_hints(resolution);
     if resolution.family == Family::Atari7800 {
-        return Err(refuse(
-            Some(&key),
-            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
-                resolution.family.label(),
-            )),
-        ));
+        return a7800::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Atari2600 {
         return a2600::stage(config, folders, source, key, bytes, resolution);
@@ -1835,6 +1844,7 @@ fn stage_pbc(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
     };
     let pbc = PbcStart::new(config, &key).map_err(|error| refuse(&error, &source.path))?;
@@ -1914,6 +1924,7 @@ fn stage_sms(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(problem),
     };
     let rom = &source.path;
@@ -2028,6 +2039,7 @@ fn stage_gg_seat(
                     a5200_scheme: None,
                     nes_board: None,
                     pce_order: None,
+                    a7800_board: None,
                     problem: Box::new(load_error::unreadable(&error)),
                 },
             )
@@ -2047,6 +2059,7 @@ fn stage_gg_seat(
                 a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
+                a7800_board: None,
                 problem: Box::new(problem),
             },
         )
@@ -2242,6 +2255,10 @@ impl Staged {
             Launch::Jag(_) => info.system = "jag",
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
+            Launch::A7800(a7800) => {
+                info.region = Some(a7800.region_label().into());
+                info.firmware.push(a7800.diagnostic_firmware());
+            }
             Launch::A5200(start) => {
                 info.region = Some("NTSC".into());
                 info.firmware.push(start.diagnostic_firmware());
@@ -2364,6 +2381,14 @@ impl Staged {
 
     pub fn no_disc(&self) -> Option<&top_runtime::mdcd::NoDiscMedia> {
         self.sega_cd().filter(|media| !media.has_discs())
+    }
+
+    /// The save stores an Atari 7800 locks while it runs.
+    pub(crate) fn a7800_stores(&self) -> Vec<std::path::PathBuf> {
+        match &self.launch {
+            Launch::A7800(start) => start.stores().map(Path::to_path_buf).collect(),
+            _ => Vec::new(),
+        }
     }
 
     pub(crate) fn pcb_path(&self) -> Option<&Path> {
@@ -2498,6 +2523,13 @@ impl Staged {
         matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
     }
 
+    pub(crate) fn gba_sensors(&self) -> Option<top_runtime::gba_sensors::GbaSensorHost> {
+        match &self.launch {
+            Launch::Gba(gba) => gba.sensor_host(),
+            _ => None,
+        }
+    }
+
     /// The Atari 5200 jacks and how the host drives them, for the input
     /// sampler of this start.
     pub(crate) fn a5200_jacks(
@@ -2555,6 +2587,7 @@ impl Staged {
             | Launch::Pce(_)
             | Launch::A5200(_)
             | Launch::Tdo(_)
+            | Launch::A7800(_)
             | Launch::Pcfx(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
@@ -2668,6 +2701,14 @@ impl Staged {
         }
     }
 
+    /// GBA sidecar names and import diagnostics.
+    pub fn gba_symbols(&self) -> Option<(&top_session::gba_symbols::GbaSymbols, &[String])> {
+        match &self.launch {
+            Launch::Gba(start) => Some((&start.symbols, &start.symbol_diagnostics)),
+            _ => None,
+        }
+    }
+
     /// Pocket sidecar names, and why a file beside the image was not loaded.
     pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
         match &self.launch {
@@ -2703,6 +2744,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::A2600(_)
+            | Launch::A7800(_)
             | Launch::Gb(_)
             | Launch::Gba(_)
             | Launch::Jag(_)
@@ -2735,6 +2777,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::A2600(_)
+            | Launch::A7800(_)
             | Launch::Gb(_)
             | Launch::Gba(_)
             | Launch::Jag(_)
@@ -2858,6 +2901,17 @@ impl Staged {
                         error = error.to_string()
                     )))
                 });
+        }
+        if let Launch::A7800(a7800) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Atari 7800 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return a7800
+                .spawn(clock, options)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
         }
         if let Launch::A5200(start) = &self.launch {
             if media.is_some() {
@@ -3175,6 +3229,7 @@ impl Staged {
             a5200_scheme: None,
             nes_board: None,
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(problem),
         }
     }
@@ -3190,6 +3245,7 @@ impl Staged {
             a5200_scheme: None,
             nes_board: None,
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(load_error::from_start(error, &self.files.save)),
         }
     }

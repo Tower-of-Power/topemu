@@ -50,6 +50,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
     match system {
         System::All => "shader.all",
         System::Atari2600 => "shader.atari.2600",
+        System::Atari7800 => "shader.atari.7800",
         System::Atari5200 => "shader.atari.5200",
         System::GameBoy => "shader.nintendo.gb",
         System::GameBoyColor => "shader.nintendo.gbc",
@@ -60,6 +61,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Lynx => "shader.atari.lynx",
         System::PcEngine => "shader.nec.pce",
         System::PcEngineCd => "shader.nec.pcecd",
+        System::PcEngineLd => "shader.nec.pceld",
         System::SuperGrafx => "shader.nec.sgx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
@@ -260,6 +262,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::NeoGeo => System::NeoGeo,
         Family::NeoGeoCd => System::NeoGeoCd,
         Family::Atari2600 => System::Atari2600,
+        Family::Atari7800 => System::Atari7800,
         Family::NeoGeoPocket => System::NeoGeoPocket,
         Family::NeoGeoPocketColor => System::NeoGeoPocketColor,
         Family::GameBoy => System::GameBoy,
@@ -272,7 +275,6 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::PcEngine => System::PcEngine,
         Family::SuperGrafx => System::SuperGrafx,
         Family::GameBoyAdvance => System::Gba,
-        Family::Atari7800 => System::Unidentified,
     }
 }
 
@@ -291,6 +293,7 @@ pub(crate) struct DesktopOptions {
     sg1000: VideoOptions,
     sc3000: VideoOptions,
     a2600: VideoOptions,
+    a7800: VideoOptions,
     a5200: VideoOptions,
     gb: VideoOptions,
     gba: VideoOptions,
@@ -379,6 +382,7 @@ impl Default for DesktopOptions {
         let sg1000 = eight_bit(top_session::SmsBoard::Sg1000Ntsc);
         let sc_computer = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
         let a2600 = a2600_options(&shader);
+        let a7800 = a7800_options(&shader);
         let a5200 = a5200_options(&shader);
         let gb = gb_options(&shader);
         let gba = gba_options(&shader);
@@ -442,6 +446,7 @@ impl Default for DesktopOptions {
             tdo,
             pcfx,
             a2600,
+            a7800,
             a5200,
             gb,
             gba,
@@ -468,6 +473,20 @@ fn a2600_options(shader: &OptionDef) -> VideoOptions {
         .rposition(|row| row.category.as_deref() == Some("video"))
         .map_or(rows.len(), |last| last + 1);
     rows.insert(at, shader);
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// The Atari 7800 rows of the settings window: console, jacks and picture,
+/// with the desktop's shader beside the picture rows.
+fn a7800_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_runtime::launch::a7800::a7800_option_schema();
+    let mut shader = shader.clone();
+    shader.category = Some("video".into());
+    rows.push(shader);
     VideoOptions {
         rows,
         categories,
@@ -708,21 +727,22 @@ impl DesktopOptions {
             bool,
         ) = match system {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
+            System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
-            System::S32x => (
-                &self.mars,
-                Layout::MegaDrive,
-                Some(MD_SHARED),
-                Some(MD_SHARED),
-                false,
-            ),
-            System::X32Cd => (
-                &self.x32cd,
-                Layout::MegaDrive,
-                Some(MD_SHARED),
-                Some(MD_SHARED),
-                false,
-            ),
+            System::S32x | System::X32Cd | System::MegaCd | System::MegaDrive | System::MegaLd => {
+                let options = match system {
+                    System::S32x => &self.mars,
+                    System::X32Cd => &self.x32cd,
+                    _ => &self.md,
+                };
+                (
+                    options,
+                    Layout::MegaDrive,
+                    Some(MD_SHARED),
+                    Some(MD_SHARED),
+                    false,
+                )
+            }
             System::GameGear => (&self.gg, Layout::GameGear, None, None, true),
             System::MasterSystem => (
                 &self.sms,
@@ -730,13 +750,6 @@ impl DesktopOptions {
                 None,
                 Some(SMS_SHARED_CONTROLS),
                 true,
-            ),
-            System::MegaCd | System::MegaDrive | System::MegaLd => (
-                &self.md,
-                Layout::MegaDrive,
-                Some(MD_SHARED),
-                Some(MD_SHARED),
-                false,
             ),
             System::Sc3000 => (
                 &self.sc3000,
@@ -783,7 +796,9 @@ impl DesktopOptions {
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
-            System::PcEngineCd => (&self.pce_cd, Layout::PcEngine, None, None, false),
+            System::PcEngineCd | System::PcEngineLd => {
+                (&self.pce_cd, Layout::PcEngine, None, None, false)
+            }
             System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (

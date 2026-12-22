@@ -47,12 +47,28 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a7800_audio)
     }
 
+    /// Whether the Jaguar arbitration timeline is visible.
+    #[must_use]
+    pub fn jag_bus_timeline(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::jag_bus_timeline)
+    }
+
     /// Whether the Atari 5200 video pages need the field observer.
     #[must_use]
     pub fn a5200_video(&self) -> bool {
         self.tools
             .as_ref()
             .is_some_and(super::tools::Request::a5200_video)
+    }
+
+    /// Whether the Atari 7800 CPU and bus page needs retained evidence.
+    #[must_use]
+    pub fn a7800_cpu_bus(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_cpu_bus)
     }
 
     /// Whether the MARIA display list browser needs its observer.

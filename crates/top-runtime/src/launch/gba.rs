@@ -570,6 +570,7 @@ impl GbaDesktop {
             clock_record,
         };
         desktop.session.set_presentation(params.presentation);
+        desktop.session.set_guest_diagnostics(true);
         Ok(desktop)
     }
 
@@ -671,6 +672,10 @@ impl CoreSession for GbaDesktop {
 
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
         self.session.reset(kind)
+    }
+
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.session.take_guest_diagnostics()
     }
 
     fn integrity(&self) -> IntegrityReport {
@@ -1058,7 +1063,7 @@ mod tests {
 
     #[test]
     fn card_strips_queue_on_a_reader_and_nowhere_else() {
-        use top_content::gba::EReader;
+        use top_core::gba::cart::EReader;
         let strip = top_session::gba::cards::import(&legacy_card(), CardFormat::Auto)
             .unwrap()
             .remove(0);

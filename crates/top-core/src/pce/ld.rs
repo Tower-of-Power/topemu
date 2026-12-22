@@ -6,8 +6,7 @@
 //! # Used in
 //!
 //! Pioneer CLD-A100 `LaserActive` with a NEC PAC: PAC-N10 (US), PAC-N1
-//! (Japan) and the PCE-LP1 (Japan). NTSC only. This module holds the spec and
-//! its constants; it has no behaviour yet.
+//! (Japan) and the PCE-LP1 (Japan). NTSC only.
 //!
 //! # Overview
 //!
@@ -327,9 +326,8 @@
 //!
 //! ```text
 //! Module or item                  NEC use
-//! top-content mmi: ZIP, QON/QOI2, reuse; `manifest.rs` admits only MegaLD/LD
-//!   analog timeline, VBI import     and must admit LDROM2 (and its test that
-//!                                   expects a rejection must change)
+//! top-content mmi: ZIP, QON/QOI2, reuse; `manifest.rs` admits MegaLD
+//!   analog timeline, VBI import     and LDROM2, plus generic LD
 //! top-mmi-synth                   reuse; set `system` to LDROM2
 //! mld::media LdSide, LdFormat,    reuse as is
 //!   LdRegions, manifest_digest
@@ -355,7 +353,7 @@
 //!                                 per dot from the video chips
 //! top-session mld compositor      area sample and blend reusable with width
 //!                                 1,176; alignment, palette and digest are MD
-//! top-session/runtime/app mld     MD CD types; PCE equivalents needed
+//! top-session/runtime/app mld     reuse compositing arithmetic with PCE routing
 //! mld::firmware::SegaPacBios      not used
 //! ```
 //!
@@ -455,3 +453,56 @@ pub const NEC_PACS: [NecPac; 3] = [
         ],
     },
 ];
+
+mod player;
+
+pub(super) use player::{PATH, Pac, PacState, TAG, VERSION};
+
+use alloc::boxed::Box;
+use sha2::{Digest, Sha256};
+
+/// Installed media. Each LD side has digital, analog and VBI streams.
+pub enum LdBootMedia {
+    LaserDisc(Box<[crate::LdSide]>),
+    Cd(Box<[crate::CdMedia]>),
+}
+
+/// NEC PAC boot inputs.
+pub struct LdBoot<'a> {
+    pub firmware: Option<&'a [u8]>,
+    pub media: LdBootMedia,
+    /// Optional CPU-order linear `HuCard` in the physical slot.
+    pub hucard: Option<&'a [u8]>,
+}
+
+/// Identify a headerless NEC PAC boot image by content.
+#[must_use]
+pub fn identify_nec_pac(rom: &[u8]) -> Option<NecPac> {
+    if rom.len() != NEC_PAC_BIOS_LEN {
+        return None;
+    }
+    let sha: [u8; 32] = Sha256::digest(rom).into();
+    NEC_PACS.into_iter().find(|row| row.sha256 == sha)
+}
+
+/// Console wiring selected by the fitted NEC PAC.
+#[must_use]
+pub fn nec_pac_profile(region: CdRegion) -> super::PceProfile {
+    use super::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
+    let (base, region, revision) = if region == CdRegion::Usa {
+        (
+            PceBase::TurboGrafx16,
+            PceRegion::UnitedStates,
+            PceRevision::Huc6280A,
+        )
+    } else {
+        (PceBase::PcEngine, PceRegion::Japan, PceRevision::Huc6280)
+    };
+    PceProfile {
+        base,
+        region,
+        revision,
+        mapper: PceMapper::LinearFlat512,
+        ..PceProfile::default()
+    }
+}

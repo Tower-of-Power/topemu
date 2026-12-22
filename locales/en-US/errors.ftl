@@ -209,6 +209,20 @@ error-libretro-core-incompatible = This libretro core is not compatible with { -
 jaguar-console = Jaguar
 jaguar-cd-console = Jaguar CD
 jaguar-standard-pad = Jaguar Control Pad
+# Context: Jaguar controller port device list: nothing is plugged in. Room: one line.
+jaguar-port-empty = Nothing connected
+# Context: Jaguar controller port device list: four-player adapter. Room: one line.
+jaguar-team-tap = Team Tap
+# Context: Jaguar controller port device list: spinner controller. Room: one line.
+jaguar-rotary = Rotary controller
+# Context: Jaguar controller port device list: spinner controller that games can detect. Room: one line.
+jaguar-rotary-identified = Rotary controller (detectable)
+# Context: Jaguar controller port device list: Atari ST computer mouse with its adapter. Room: one line.
+jaguar-mouse-st = Atari ST mouse
+# Context: Jaguar controller port device list: Amiga computer mouse with its adapter. Room: one line.
+jaguar-mouse-amiga = Amiga mouse
+# Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
+jaguar-mouse-amiga-st-adapter = Amiga mouse on ST adapter
 jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-eeprom FILE] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
 jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.
@@ -271,11 +285,40 @@ ereader-card-refused = The card was not scanned. Cards cannot be scanned in Hard
 # Context: Error when the e-Reader has no room for more card strips.
 ereader-card-queue-full = The e-Reader already holds as many strips as it can. Scan some of them first.
 jaguar-cd-speed-unqualified = Fixed CD speeds require a qualified Jaguar CD firmware row. Select native CD speed to continue.
-jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar firmware, board and machine options.
+jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar board, firmware, media and machine settings.
+jaguar-state-save-mismatch = Slot { $slot } requires the EEPROM and Memory Track images from the start of the original session.
+jaguar-state-invalid = Slot { $slot } could not be loaded because the Jaguar state is invalid or damaged.
 jaguar-claim-cd-speed = Integrity claims require guest-controlled Jaguar CD data speed.
 jaguar-claim-clock-scale = Integrity claims require the stock Jaguar console clock.
 jaguar-claim-idle-loop = Integrity claims require Jaguar idle-loop skipping to be off.
 jaguar-claim-unqualified = This Jaguar firmware and media combination is still awaiting qualification for integrity claims.
+
+## Atari 7800 launch and run failures.
+
+# Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
+error-a7800-bios-missing = { $slot } was not found. Choose it in Settings → BIOS.
+# Context: Launch-failure reason: the file chosen for an Atari 7800 firmware slot is not that image; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = The file selected for { $slot } is not the expected image. Choose a verified one in Settings → BIOS.
+# Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
+error-a7800-bios-ambiguous = More than one file in the BIOS folder could be { $slot }. Choose one in Settings → BIOS.
+# Context: Launch-failure reason: the High Score Cartridge is plugged in and its ROM is missing; $slot names the ROM. Room: a paragraph.
+error-a7800-hsc-missing = { $slot } was not found. Choose it in Settings → BIOS, or set High Score Cartridge to Off in the settings.
+# Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
+error-a7800-firmware-image = This file is a console BIOS or the High Score Cartridge ROM, not a game.
+# Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.
+error-a7800-header = The cartridge header is damaged or names hardware { -product-name } does not know.
+# Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
+error-a7800-unsupported = This cartridge uses hardware { -product-name } does not support yet.
+# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
+error-a7800-board-needed = Nothing in this file says which cartridge board it uses. Choose one in the Cartridge section of the game's settings.
+# Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
+error-a7800-no-layout = No cartridge board { -product-name } supports fits a file of this size.
+# Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.
+error-a7800-conflict = The file's header and the cartridge database disagree about the board. Choose one in the Cartridge section of the game's settings.
+# Context: Error shown when the Atari 7800's own BIOS rejects the cartridge and locks Atari 2600 mode. Room: a paragraph.
+error-a7800-signature-refused = The console's BIOS refused this cartridge and switched to Atari 2600 mode, so the game cannot run. The file may be damaged or unsigned; only the NTSC BIOS checks a signature.
+# Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
+error-a7800-2600-video = The game switched the console to Atari 2600 video, so it cannot continue as an Atari 7800 game.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 

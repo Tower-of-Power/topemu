@@ -147,6 +147,19 @@ fn presentation_is_outside_movie_and_state_identity() {
 }
 
 #[test]
+fn the_palette_option_is_read_back_and_leaves_the_machine_alone() {
+    let mut stock = fixture(|_| {});
+    let mut chosen = fixture(|_| {});
+    for value in ["ntsc", "pal", "auto"] {
+        chosen.set_option(PALETTE_KEY, value).unwrap();
+        assert_eq!(chosen.value(PALETTE_KEY), Some(value));
+    }
+    chosen.set_option(PALETTE_KEY, "pal").unwrap();
+    assert_eq!(run(&mut stock), run(&mut chosen));
+    assert_eq!(stock.state_hash(), chosen.state_hash());
+}
+
+#[test]
 fn restore_detaches_only_a_divergent_battery_branch() {
     use top_core::cartridge::a7800::{Ram, RamDecode, Window};
 
@@ -350,11 +363,18 @@ fn opening_the_atari_7800_debugger_ends_the_claim() {
     use top_host_api::{A7800Page, DebugError, WorkspaceCommand};
 
     let mut session = fixture(|_| {});
-    assert_eq!(session.set_integrity_mode(true), Err(DebugError::Refused));
+    assert!(session.set_integrity_mode(true).is_err());
     // The synthetic fixture has no catalogue entry. Inject only the host's
     // eligibility result to exercise claim admission and the workspace command.
-    session.catalogued_stock = true;
-    session.set_integrity_mode(true).unwrap();
+    session.qualification.catalogued = true;
+    let approved = crate::a7800::claims::HardcoreApproval {
+        build: env!("CARGO_PKG_VERSION"),
+        title: session.content_identity,
+        configuration: session.system.a7800_fingerprint(),
+    };
+    session
+        .enter_claim_approved_by(crate::IntegrityClaim::Hardcore, None, &[approved])
+        .unwrap();
     assert_eq!(
         session.active_integrity_claim(),
         Some(crate::IntegrityClaim::Hardcore)
@@ -852,4 +872,444 @@ fn atari7800_listening_mix_preserves_native_pcm_and_state() {
         .apply(&mut monitored)
         .unwrap();
     assert_eq!(listen(&mut monitored), listen(&mut plain));
+}
+
+#[test]
+fn sally_condition_and_bus_capture_retain_only_completed_fetches() {
+    use top_host_api::{
+        A7800Page, Rule, RuleOptions, RuleSelector, RuleTrigger, SourceId, StepUnit,
+    };
+
+    let mut session = fixture(|_| {});
+    let debug = session.open_debugger().unwrap();
+    debug.set_a7800_capture(A7800Page::CpuBus, true).unwrap();
+    let cpu = SourceId(0);
+    let id = debug
+        .set_rule(Rule {
+            source: cpu,
+            selector: RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(0xf008),
+                options: RuleOptions {
+                    condition: Some(
+                        "frame == 0 && line == 0 && cycle > 0 && peek8(sally, $f008) == $a9".into(),
+                    ),
+                    ..RuleOptions::default()
+                },
+            },
+        })
+        .unwrap();
+
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
+        panic!("conditional breakpoint missed");
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    let view = session.a7800_cpu_bus().unwrap();
+    assert!(
+        view.instructions
+            .iter()
+            .all(|instruction| instruction.pc != 0xf008)
+    );
+
+    session.clear_rule(id).unwrap();
+    let step = session.step(StepUnit::Instruction { master: cpu }).unwrap();
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
+        panic!("instruction step missed");
+    };
+    assert_eq!(stop.stops[0].rule_id, step);
+    let view = session.a7800_cpu_bus().unwrap();
+    let instruction = view
+        .instructions
+        .iter()
+        .find(|row| row.pc == 0xf008)
+        .unwrap();
+    assert_eq!(instruction.bytes[0].unwrap().payload_offset, Some(0x1f008));
+    assert_eq!(instruction.bytes[1].unwrap().payload_offset, Some(0x1f009));
+    assert!(instruction.disassembly.is_some());
+
+    let id = session.step(StepUnit::MariaZone).unwrap();
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
+        panic!("zone step missed");
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert!(!stop.stops[0].pending);
+
+    session.set_a7800_capture(A7800Page::CpuBus, false).unwrap();
+    assert!(session.a7800_cpu_bus().is_none());
+}
+
+#[test]
+fn sally_debug_transport_write_uses_the_physical_mutation_journal() {
+    let mut session = fixture(|_| {});
+    let bus = AddressSpace(0);
+    let mut original = [0; 2];
+    session.peek(bus, 0x0180, &mut original).unwrap();
+    let edited = original.map(|byte| !byte);
+    session
+        .write_bytes(bus, 0x0180, &edited, session.cut())
+        .unwrap();
+    let mut read = [0; 2];
+    session.peek(bus, 0x0180, &mut read).unwrap();
+    assert_eq!(read, edited);
+    assert_eq!(
+        session.mutation_transcript().unwrap().entries[0].origin,
+        top_host_api::MutationOrigin::GdbWrite
+    );
+    session.undo_mutation().unwrap();
+    session.peek(bus, 0x0180, &mut read).unwrap();
+    assert_eq!(read, original);
+}
+
+#[test]
+fn disassembly_export_reads_retained_cdl_and_maria_records() {
+    use top_host_api::{A7800Page, DebugError, Probe};
+
+    let mut session = fixture(|_| {});
+    assert_eq!(
+        session.a7800_disassembly_export(),
+        Err(DebugError::Unavailable)
+    );
+    session.set_a7800_capture(A7800Page::Memory, true).unwrap();
+    run(&mut session);
+    let hash = session.state_hash();
+    let export = session.a7800_disassembly_export().unwrap();
+    assert!(export.source.contains("MariaDll_01C000"));
+    assert!(export.source.contains("MariaDl_01C100"));
+    assert!(export.source.contains("DL $C100"));
+    assert_eq!(session.a7800_disassembly_export().unwrap(), export);
+    assert_eq!(session.state_hash(), hash);
+
+    session.set_a7800_capture(A7800Page::Memory, false).unwrap();
+    assert_eq!(
+        session.a7800_disassembly_export(),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
+fn memory_page_hsc_edit_and_freeze_use_the_workspace_journal() {
+    use top_host_api::{A7800MemoryRegion as Region, MutationOrigin, WorkspaceCommand};
+
+    let mut plain = fixture(|_| {});
+    let debug = plain.open_debugger().unwrap();
+    assert_eq!(debug.a7800_memory_edit_space(Region::HscSram), None);
+    assert_eq!(debug.a7800_memory_edit_space(Region::Bios), None);
+
+    let mut session = fixture(|config| {
+        config.cartridge.expansion = top_core::cartridge::a7800::Expansion::HighScore;
+    });
+    session.open_debugger().unwrap();
+    let space = session.a7800_memory_edit_space(Region::HscSram).unwrap();
+    WorkspaceCommand::Write(space, 1, vec![0x25, 0x10])
+        .apply(&mut session)
+        .unwrap();
+    WorkspaceCommand::Freeze(space, 1, 2)
+        .apply(&mut session)
+        .unwrap();
+    let id = session.freezes()[0].id;
+    WorkspaceCommand::Write(space, 1, vec![0x99, 0x00])
+        .apply(&mut session)
+        .unwrap();
+
+    run(&mut session);
+    let probe = session.a7800().unwrap();
+    assert_eq!(probe.region_byte(Region::HscSram, 1), Some(0x25));
+    assert_eq!(probe.region_byte(Region::HscSram, 2), Some(0x10));
+    assert_eq!(
+        session
+            .mutation_transcript()
+            .unwrap()
+            .entries
+            .last()
+            .unwrap()
+            .origin,
+        MutationOrigin::Freeze,
+    );
+    assert!(session.hsc_write().is_none());
+
+    WorkspaceCommand::RemoveFreeze(id)
+        .apply(&mut session)
+        .unwrap();
+    assert!(session.freezes().is_empty());
+}
+
+mod claims {
+    use super::*;
+    use crate::{IntegrityClaim, a7800::claims::HardcoreApproval};
+    use top_host_api::{CoreSession, DebugError, EventError, HostEvent, HostEventKind, Probe};
+
+    /// The DMA fixture standing in for catalogued content, which tests cannot
+    /// ship.
+    fn qualified() -> A7800Session {
+        let mut session = fixture(|_| {});
+        session.qualification.catalogued = true;
+        session
+    }
+
+    fn pad(buttons: u16) -> HostEventKind {
+        HostEventKind::Pad { port: 0, buttons }
+    }
+
+    fn event(kind: HostEventKind) -> HostEvent {
+        HostEvent { at: None, kind }
+    }
+
+    fn option(key: &str, value: &str) -> HostEvent {
+        event(HostEventKind::Option {
+            key: key.into(),
+            value: value.into(),
+        })
+    }
+
+    fn ranked(session: &mut A7800Session) -> Result<(), DebugError> {
+        let peer = session.claim_identity();
+        session.enter_integrity_claim(IntegrityClaim::Ranked, Some(peer))
+    }
+
+    fn approval(session: &A7800Session) -> HardcoreApproval {
+        HardcoreApproval {
+            build: env!("CARGO_PKG_VERSION"),
+            title: session.content_identity,
+            configuration: session.system.a7800_fingerprint(),
+        }
+    }
+
+    fn record() -> (A7800Movie, A7800Sealed) {
+        let mut session = qualified();
+        session.begin_movie().unwrap();
+        session.submit_input(session.cut(), pad(1)).unwrap();
+        for _ in 0..2 {
+            run(&mut session);
+        }
+        session.submit_input(session.cut(), pad(0)).unwrap();
+        run(&mut session);
+        let end = A7800Sealed {
+            cut: session.cut(),
+            state: session.state_hash().unwrap(),
+        };
+        (session.finish_movie().unwrap(), end)
+    }
+
+    #[test]
+    fn ranked_admits_a_matching_peer_and_only_its_input() {
+        let mut session = qualified();
+        let identity = session.claim_identity();
+        let mut foreign = identity;
+        foreign.saves[0] ^= 1;
+        for peer in [None, Some(foreign)] {
+            assert!(matches!(
+                session.enter_integrity_claim(IntegrityClaim::Ranked, peer),
+                Err(DebugError::IntegrityOption(_))
+            ));
+        }
+        ranked(&mut session).unwrap();
+        assert_eq!(
+            session.push_confirmed_peer_event(foreign, event(pad(1))),
+            Err(EventError::Refused)
+        );
+        session
+            .push_confirmed_peer_event(identity, event(pad(1)))
+            .unwrap();
+        run(&mut session);
+        assert_eq!(
+            session.active_integrity_claim(),
+            Some(IntegrityClaim::Ranked)
+        );
+    }
+
+    #[test]
+    fn hardcore_needs_an_approval_of_build_title_and_configuration() {
+        let mut session = qualified();
+        assert!(matches!(
+            session.enter_integrity_claim(IntegrityClaim::Hardcore, None),
+            Err(DebugError::IntegrityOption(_))
+        ));
+        let good = approval(&session);
+        for wrong in [
+            HardcoreApproval { build: "0", ..good },
+            HardcoreApproval {
+                title: [0; 32],
+                ..good
+            },
+            HardcoreApproval {
+                configuration: [0; 16],
+                ..good
+            },
+        ] {
+            assert!(
+                session
+                    .enter_claim_approved_by(IntegrityClaim::Hardcore, None, &[wrong])
+                    .is_err()
+            );
+        }
+        session
+            .enter_claim_approved_by(IntegrityClaim::Hardcore, None, &[good])
+            .unwrap();
+        assert_eq!(
+            session.active_integrity_claim(),
+            Some(IntegrityClaim::Hardcore)
+        );
+    }
+
+    #[test]
+    fn verify_reproduces_a_sealed_movie() {
+        let (movie, end) = record();
+        let mut session = qualified();
+        assert!(
+            session
+                .enter_integrity_claim(IntegrityClaim::Verify, None)
+                .is_err()
+        );
+        session.start_verification(movie, end).unwrap();
+        assert_eq!(session.push_event(event(pad(1))), Err(EventError::Refused));
+        assert_eq!(
+            session.submit_input(session.cut(), pad(1)),
+            Err(SubmitError::Invalid)
+        );
+        assert_eq!(session.begin_movie(), Err(StateError::Refused));
+        for _ in 0..3 {
+            assert_eq!(session.verification_result(), Ok(false));
+            run(&mut session);
+        }
+        assert_eq!(session.verification_result(), Ok(true));
+    }
+
+    #[test]
+    fn verify_rejects_a_foreign_end_and_a_foreign_start() {
+        let (movie, end) = record();
+        let mut session = qualified();
+        let wrong = A7800Sealed {
+            state: session.state_hash().unwrap(),
+            ..end
+        };
+        session.start_verification(movie, wrong).unwrap();
+        for _ in 0..3 {
+            run(&mut session);
+        }
+        assert!(session.verification_result().is_err());
+        assert_eq!(session.active_integrity_claim(), None);
+
+        let mut late = qualified();
+        run(&mut late);
+        late.begin_movie().unwrap();
+        let movie = late.finish_movie().unwrap();
+        assert!(matches!(
+            qualified().start_verification(movie, end),
+            Err(DebugError::IntegrityOption(_))
+        ));
+    }
+
+    #[test]
+    fn each_machine_altering_option_refuses_entry() {
+        let changes: [fn(&mut A7800Session); 5] = [
+            |s| s.qualification.catalogued = false,
+            |s| s.qualification.forced_standard = true,
+            |s| s.qualification.stock_seed = false,
+            |s| {
+                s.patches = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+                    address: 0x1800,
+                    value: 1,
+                }]);
+            },
+            |s| s.begin_movie().unwrap(),
+        ];
+        for change in changes {
+            let mut session = qualified();
+            change(&mut session);
+            assert!(matches!(
+                ranked(&mut session),
+                Err(DebugError::IntegrityOption(_))
+            ));
+            assert_eq!(session.active_integrity_claim(), None);
+        }
+    }
+
+    #[test]
+    fn a_touched_timeline_refuses_entry() {
+        let changes: [fn(&mut A7800Session); 4] = [
+            |s| {
+                run(s);
+            },
+            |s| s.submit_input(s.cut(), pad(1)).unwrap(),
+            |s| {
+                let bytes = s.save_bytes(StateContext::File).unwrap();
+                s.load_bytes(StateContext::File, &bytes).unwrap();
+            },
+            |s| {
+                let mut byte = [0];
+                s.peek(crate::a7800::debug::mutation::BASE_RAM, 0, &mut byte)
+                    .unwrap();
+                s.edit_memory(crate::a7800::debug::mutation::BASE_RAM, 0, &[!byte[0]])
+                    .unwrap();
+            },
+        ];
+        for change in changes {
+            let mut session = qualified();
+            change(&mut session);
+            assert_eq!(
+                ranked(&mut session),
+                Err(DebugError::IntegrityRequiresColdBoot)
+            );
+        }
+    }
+
+    #[test]
+    fn a_claim_refuses_mutation_and_keeps_presentation() {
+        let mut session = qualified();
+        session.set_run_ahead(NonZeroU8::new(2));
+        ranked(&mut session).unwrap();
+        session.set_run_ahead(NonZeroU8::new(1));
+        assert!(session.run_ahead.is_none());
+        assert_eq!(
+            session.push_event(option(RUN_AHEAD_KEY, "1")),
+            Err(EventError::Refused)
+        );
+        let bytes = session.save_bytes(StateContext::File).unwrap();
+        assert_eq!(
+            session.load_bytes(StateContext::File, &bytes),
+            Err(StateError::Refused)
+        );
+        assert_eq!(session.rewind(1), Err(StateError::Refused));
+        assert_eq!(
+            session.reset(top_host_api::ResetKind::PowerOn),
+            Err(EventError::Refused)
+        );
+        session.push_event(option(CROP_KEY, "full")).unwrap();
+        assert_eq!(
+            session.active_integrity_claim(),
+            Some(IntegrityClaim::Ranked)
+        );
+        // Probe writes are refused and the claim stands.
+        assert_eq!(
+            session.edit_memory(crate::a7800::debug::mutation::BASE_RAM, 0, &[0x5a]),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(
+            session.poke_registers(&[top_host_api::RegisterPoke {
+                master: top_host_api::SourceId(0),
+                name: "A",
+                value: 1,
+            }]),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(session.outside_writes(), 0);
+        assert_eq!(
+            session.active_integrity_claim(),
+            Some(IntegrityClaim::Ranked)
+        );
+        // Entering the debugger is what ends it.
+        session.open_debugger().unwrap();
+        assert_eq!(session.active_integrity_claim(), None);
+    }
+
+    #[test]
+    fn debug_freezes_refuse_entry() {
+        let mut session = qualified();
+        session
+            .add_freeze(crate::a7800::debug::mutation::BASE_RAM, 0, 1)
+            .unwrap();
+        assert!(matches!(
+            ranked(&mut session),
+            Err(DebugError::IntegrityOption(_))
+        ));
+    }
 }

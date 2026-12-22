@@ -321,6 +321,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.binding_edit(edit);
             }
             SettingsEdit::Hotkey { index, shortcut } => self.hotkey_edit(index, shortcut),
+            SettingsEdit::SolarLight(light) => {
+                if let Some(host) = self
+                    .game
+                    .as_mut()
+                    .and_then(|game| game.gba_sensors.as_mut())
+                {
+                    host.solar = light;
+                }
+            }
             SettingsEdit::MasterVolume(percent) => {
                 self.set_master_volume(top_runtime::MasterVolume::new(
                     percent,
@@ -711,6 +720,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family.is_game_boy() {
                         (page.in_use, page.problem) =
                             launch::gb::cartridge_status(config, &key, &bytes, &source);
+                    } else if resolution.family == Family::Atari7800 {
+                        launch::a7800::cartridge_page(&mut page, config, &key, &bytes);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
@@ -829,6 +840,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             change.value,
             change.apply,
         ));
+        // The global High Score Cartridge choice is a typed setting, which the
+        // command-line hosts read too. A game's own choice is an option.
+        if change.game.is_none() && change.key == top_runtime::launch::a7800::A7800_HSC_KEY {
+            self.config.settings.a7800_hsc = change
+                .value
+                .as_deref()
+                .and_then(top_runtime::launch::a7800::HscChoice::from_key)
+                .unwrap_or_default();
+            self.config.settings.options.remove(&change.key);
+            return Ok(());
+        }
         let cd_region_changed =
             change.game.is_none() && matches!(change.key.as_str(), "md_region" | "md_board");
         if let Some(game) = &mut self.game
@@ -931,6 +953,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let turns_off = desktop_only && change.value.as_deref() == Some("off");
         let sms_aperture = change.key == top_session::SMS_APERTURE_KEY;
         let a2600_key = change.key.starts_with("a2600_");
+        let a7800_key = change.key.starts_with("a7800_");
         let gb_key = change.key.starts_with("gb.");
         let lynx_key = change.key.starts_with("lynx.");
         let advance_key = change.key.starts_with("gba.");
@@ -1085,6 +1108,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .iter()
                 .any(|def| def.key == changed_key)
             && (a2600_key == (game.family == Family::Atari2600))
+            && (a7800_key == (game.family == Family::Atari7800))
             && (a5200_key == (game.family == Family::Atari5200))
             && (gb_key == game.family.is_game_boy())
             && (lynx_key == (game.family == Family::Lynx))
@@ -1161,6 +1185,15 @@ fn cartridge_revision(
             launch::pbc_option(config, key, &option.key)
         );
     }
+    // The 7800 page adds its sound chip row after the image resolves, and
+    // names the High Score Cartridge when it is plugged in.
+    let _ = write!(
+        revision,
+        ":{:?}:{:?}:{:?}",
+        launch::pbc_option(config, key, top_runtime::launch::a7800::A7800_SOUND_KEY),
+        launch::pbc_option(config, key, top_runtime::launch::a7800::A7800_HSC_KEY),
+        config.a7800_hsc
+    );
     revision
 }
 
@@ -1194,6 +1227,8 @@ pub(super) fn running_system(game: &Running) -> System {
         System::X32Cd
     } else if launch::mld::is_game_key(&game.key) {
         System::MegaLd
+    } else if launch::pceld::game_key(&game.key) {
+        System::PcEngineLd
     } else if launch::pcecd::game_key(&game.key) {
         System::PcEngineCd
     } else if game.family == Family::Fds {

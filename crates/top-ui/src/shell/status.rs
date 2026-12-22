@@ -202,7 +202,7 @@ pub struct BoardReading<'a> {
     /// The whole board, for the chip's description.
     pub full: &'a str,
     pub source: BoardSource,
-    /// The Atari 2600's console switches, while one is running. They sit here
+    /// The Atari 2600's or 7800's console switches, while one is running. They sit here
     /// because the shell's model is passed by value and must stay small.
     pub console: Option<super::ConsoleReading>,
     /// The Supercharger's cassette deck, while one is running.

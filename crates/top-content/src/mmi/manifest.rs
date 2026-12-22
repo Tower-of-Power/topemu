@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use super::{DiscFormat, ErrorKind, MmiError, VideoRegions};
 
 pub(super) struct Manifest {
+    pub system: super::LdSystem,
     pub name: String,
     pub catalog_id: Option<String>,
     pub region_code: Option<String>,
@@ -33,12 +34,12 @@ pub(super) struct Medium {
 pub(super) fn parse(bytes: &[u8]) -> Result<Manifest, MmiError> {
     let StrictJson(value) = serde_json::from_slice(bytes).map_err(manifest_error)?;
     let root = object(&value, "root")?;
-    let system = string(root, "system")?;
-    if !matches!(system, "MegaLD" | "LD") {
-        return Err(manifest_error(format!(
-            "expected system MegaLD or LD, got {system:?}"
-        )));
-    }
+    let system = match string(root, "system")? {
+        "MegaLD" => super::LdSystem::MegaLd,
+        "LDROM2" => super::LdSystem::LdRom2,
+        "LD" => super::LdSystem::Generic,
+        other => return Err(manifest_error(format!("unsupported LD system {other:?}"))),
+    };
     let media = array(root, "media")?;
     if media.is_empty() {
         return Err(manifest_error("media must list at least one LD side"));
@@ -63,6 +64,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Manifest, MmiError> {
     }
     sides.sort_unstable_by_key(|side| side.sequence_no);
     Ok(Manifest {
+        system,
         name: string(root, "name")?.to_owned(),
         catalog_id: optional_string(root, "catalogId")?,
         region_code: optional_string(root, "regionCode")?,
