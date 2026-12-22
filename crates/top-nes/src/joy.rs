@@ -615,7 +615,7 @@ impl JoyPortsState {
     /// Clear any preserved `/OE`-low hot-plug latch on `port` when `/OE` rises.
     ///
     /// Returns `true` if a hold latch was active (suppressing a spurious shift on the new device).
-    pub(crate) fn clear_oe_hold(&mut self, port: usize) -> bool {
+    pub fn clear_oe_hold(&mut self, port: usize) -> bool {
         let bit = 1u8 << port;
         if (self.oe_hold_mask & bit) != 0 {
             self.oe_hold_mask &= !bit;
@@ -648,7 +648,7 @@ impl JoyPortsState {
         }
     }
 
-    pub(crate) fn reload_shifts(&mut self, profile: NesConsoleProfile) {
+    pub fn reload_shifts(&mut self, profile: NesConsoleProfile) {
         if self.port_devices[0] == NesPortDevice::StandardPad {
             self.shift[0] = self.pad_live[0];
             self.shifts_done[0] = 0;
@@ -689,7 +689,7 @@ impl JoyPortsState {
     }
 
     /// Advance all serial peripherals clocked by `/OE` release on `port` (`0` = `/OE1`, `1` = `/OE2`).
-    pub(crate) fn clock_port(&mut self, port: usize) {
+    pub fn clock_port(&mut self, port: usize) {
         if port >= 2 || self.clear_oe_hold(port) {
             return;
         }

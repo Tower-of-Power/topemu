@@ -3372,6 +3372,7 @@ dependencies = [
  "top-mmi-synth",
  "top-music",
  "top-neogeo",
+ "top-nes",
  "top-ngcd",
  "top-ngp",
  "top-opn2",
@@ -3730,6 +3731,18 @@ dependencies = [
  "top-cart",
  "top-lspc",
  "top-opnb",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-nes"
+version = "0.1.0"
+dependencies = [
+ "top-apu",
+ "top-bus",
+ "top-cart",
+ "top-io",
  "top-state",
  "top-time",
 ]
