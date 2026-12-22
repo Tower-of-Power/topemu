@@ -116,6 +116,8 @@ See the [Game Boy and Game Boy Color debugger guide](debug-game-boy.md) for the 
 
 See the [Atari Lynx debugger guide](debug-atari-lynx.md) for the 65SC02, Suzy, Mikey, event viewer, audio, symbol and guest-fault workflows.
 
+See the [Atari 7800 debugger guide](debug-atari-7800.md) for the SALLY and MARIA pages, DMA budget, audio, high-score and GDB workflows.
+
 ## PC-FX
 
 Select **V810** for the 32-bit memory map and disassembly, the general and
