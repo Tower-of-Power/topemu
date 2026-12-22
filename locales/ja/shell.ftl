@@ -1051,6 +1051,47 @@ shell-pce-arcade = アーケードカード
 shell-pce-arcade-ram = アーケードカード RAM
 shell-pce-arcade-ports = アーケードカードのポート
 
+## PC Engine bus and IRQ timing.
+
+shell-pce-timing = バス / IRQ
+shell-pce-timing-record = タイミングを記録
+shell-pce-timing-clear = 履歴を消去
+shell-pce-timing-counts = 記録の途切れ { $gaps } · 破棄した行: 待ち { $waits }、命令 { $instructions }、IRQ { $irqs }
+shell-pce-timing-unit = 時刻はマスタークロック単位です。新しい行から表示します。
+shell-pce-timing-waits = 映像バスの待ち時間
+shell-pce-timing-instructions = 速度切り替えとブロック転送
+shell-pce-timing-irqs = IRQ の遅延
+shell-pce-timing-access = アクセス
+shell-pce-timing-request = 要求
+shell-pce-timing-strobe = ストローブ
+shell-pce-timing-end = 完了
+shell-pce-timing-fixed = 固定待ち
+shell-pce-timing-contention = 競合待ち
+shell-pce-timing-read = 読み出し
+shell-pce-timing-write = 書き込み
+shell-pce-timing-start = 開始
+shell-pce-timing-duration = 所要時間
+shell-pce-timing-cycle = 初期サイクル
+shell-pce-timing-block-bytes = 読み出し / 書き込みバイト数
+shell-pce-timing-source = 発生元
+shell-pce-timing-asserted = アサート
+shell-pce-timing-eligible = 有効
+shell-pce-timing-accepted = 受理
+shell-pce-timing-handler = ハンドラー
+shell-pce-timing-timer = タイマー
+
+## PC Engine debugger diagnostics and coverage export.
+
+shell-pce-faults = ゲストの問題
+shell-pce-faults-record = 検出を有効にする
+shell-pce-faults-empty = 検出結果はまだありません。
+shell-pce-faults-pad = 選択から { $clocks } マスタークロックでパッドを読み出しました。通常は約 27 クロック待ちます。発生回数 { $count }。
+shell-pce-faults-palette = 表示中にパレットを書き換えました。実機では画面に乱れが出ることがあります。発生回数 { $count }。
+shell-pce-faults-block = ブロック転送中に { $irq } を検出し、その後解除されました。観測間隔は { $clocks } マスタークロックです。発生回数 { $count }。
+shell-pce-cdl-copy = ca65 ソースをコピー
+shell-pce-cdl-copied = バンク別のカバレッジを ca65 ソースとしてコピーしました。
+shell-pce-cdl-export-error = カバレッジをエクスポートできませんでした。
+
 ## PC-FX debugger
 
 debug-fx-video = ビデオ

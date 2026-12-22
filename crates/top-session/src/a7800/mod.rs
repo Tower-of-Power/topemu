@@ -35,7 +35,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use durable::{battery_filename, hsc_filename};
+pub use durable::{battery_filename, eeprom_filename, hsc_filename};
 pub use movie::{A7800Movie, MovieEvent};
 pub use options::{CROP_KEY, RUN_AHEAD_KEY};
 pub use presentation::{Crop, Presentation};
@@ -99,6 +99,7 @@ pub struct A7800Session {
     content_identity: [u8; 32],
     patches: top_cheats::Patches,
     battery: Option<Battery>,
+    eeprom: Option<durable::EepromStore>,
     hsc: Option<durable::HscStore>,
     movie: Option<A7800Movie>,
     capture: Capture,
@@ -160,6 +161,30 @@ impl A7800Session {
         patches: top_cheats::Patches,
         instance: NonZeroU64,
     ) -> Result<Self, LaunchError> {
+        Self::boot_with_saves(
+            resolved,
+            power,
+            bios,
+            battery,
+            top_core::a7800::SaveMedia { hsc, eeprom: None },
+            patches,
+            instance,
+        )
+    }
+
+    /// Launch with separate cartridge, HSC and controller save images.
+    ///
+    /// # Errors
+    /// Refuses invalid firmware, board or save geometry, and invalid patches.
+    pub fn boot_with_saves(
+        resolved: &Resolution<'_>,
+        power: PowerOn,
+        bios: Option<&[u8]>,
+        battery: Option<&[u8]>,
+        media: top_core::a7800::SaveMedia<'_>,
+        patches: top_cheats::Patches,
+        instance: NonZeroU64,
+    ) -> Result<Self, LaunchError> {
         patches
             .validate_for(top_cheats::System::Atari7800)
             .map_err(LaunchError::Patches)?;
@@ -178,13 +203,13 @@ impl A7800Session {
                     "the installed Atari 7800 cartridge",
                 )))? = value;
         }
-        let system = System::a7800_power_on_with_hsc(
+        let system = System::a7800_power_on_with_saves(
             config,
             &payload,
             bios.as_slice(),
             instance,
             battery,
-            hsc,
+            media,
         )
         .map_err(LaunchError::Board)?;
         let mut hash = Sha256::new();
@@ -199,7 +224,7 @@ impl A7800Session {
             config,
             payload,
             bios: Box::from(bios.unwrap_or_default()),
-            hsc_rom: hsc.rom.map(Box::from),
+            hsc_rom: media.hsc.rom.map(Box::from),
             instance,
         };
         let mut session = Self::from_system(system, hash.finalize().into());
@@ -217,6 +242,7 @@ impl A7800Session {
 
     fn from_system(system: System<A7800>, content_identity: [u8; 32]) -> Self {
         let options = options::schema();
+        let eeprom = system.a7800_eeprom().map(durable::EepromStore::new);
         let ports = input::devices(system.a7800_cartridge().configuration().controllers);
         let states = Box::new(state::States::new(&system));
         Self {
@@ -228,6 +254,7 @@ impl A7800Session {
             cold: None,
             patches: top_cheats::Patches::new(),
             battery: None,
+            eeprom,
             hsc: None,
             movie: None,
             capture: Capture::new(),
@@ -330,15 +357,18 @@ impl A7800Session {
         }
         let cold = self.cold.as_mut().ok_or(EventError::Unsupported)?;
         let instance = cold.instance.checked_add(1).ok_or(EventError::Refused)?;
-        let system = System::a7800_power_on_with_hsc(
+        let system = System::a7800_power_on_with_saves(
             cold.config,
             &cold.payload,
             &[&cold.bios],
             instance,
             self.system.a7800_cartridge_battery(),
-            HscMedia {
-                rom: cold.hsc_rom.as_deref(),
-                sram: self.system.a7800_hsc_sram(),
+            top_core::a7800::SaveMedia {
+                hsc: HscMedia {
+                    rom: cold.hsc_rom.as_deref(),
+                    sram: self.system.a7800_hsc_sram(),
+                },
+                eeprom: self.system.a7800_eeprom(),
             },
         )
         .map_err(|_| EventError::Refused)?;
@@ -362,6 +392,10 @@ impl A7800Session {
         if ctl.phase == ExecutionPhase::Retained && !self.speculative {
             self.confirm_battery();
             self.confirm_hsc();
+            // A compatibility handoff can end a partial field.
+            if info.aligned {
+                self.confirm_eeprom();
+            }
         }
         self.picture.stamp(info);
     }

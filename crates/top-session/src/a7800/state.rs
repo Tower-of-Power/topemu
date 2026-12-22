@@ -200,12 +200,13 @@ impl A7800Session {
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
-        if context == StateContext::Netplay
-            && let Some(battery) = &mut self.battery
-        {
-            battery.detached = true;
-        }
         if context == StateContext::Netplay {
+            if let Some(battery) = &mut self.battery {
+                battery.detached = true;
+            }
+            if let Some(store) = &mut self.eeprom {
+                store.detached = true;
+            }
             self.detach_hsc();
         }
         self.clear_rewind();

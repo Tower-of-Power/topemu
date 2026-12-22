@@ -268,7 +268,7 @@ impl System<A7800> {
     pub fn a7800_input_pins(&self) -> InputPins {
         let bus = &self.machine.sys.bus;
         InputPins {
-            port_a: bus.ports.swcha(),
+            port_a: bus.swcha(),
             switches: bus.ports.switches,
             triggers: bus
                 .ports
@@ -288,10 +288,9 @@ impl System<A7800> {
             A7800Device::Tia if (8..=13).contains(&address) => {
                 Some(bus.tia_read(address, self.cut().edge))
             }
-            A7800Device::Riot if address < 128 || (0x280..=0x29f).contains(&address) => Some(
-                bus.riot
-                    .peek(address, bus.ports.swcha(), bus.ports.switches),
-            ),
+            A7800Device::Riot if address < 128 || (0x280..=0x29f).contains(&address) => {
+                Some(bus.riot.peek(address, bus.swcha(), bus.ports.switches))
+            }
             A7800Device::Pokey => bus.sound.inspect_register(address),
             A7800Device::Cartridge => bus.cart.read(super::BusMaster::Sally, address),
             A7800Device::Expansion => bus.hsc.as_ref()?.read(address),

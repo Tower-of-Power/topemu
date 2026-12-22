@@ -16,6 +16,7 @@ pub const MARIA_SOURCE: top_bus::av::SourceId = top_bus::av::SourceId::Maria;
 mod audio;
 mod debug;
 mod decode;
+mod eeprom;
 mod ports;
 mod session;
 mod slots;
@@ -48,6 +49,7 @@ pub use debug::{
     DebugHit, DebugMatch, DebugObserver, DebugPhase, DebugRun, DebugWorkspace, InputPins,
 };
 pub use decode::Target as BoardTarget;
+pub use eeprom::EEPROM_LEN;
 pub use expansion::HscMedia;
 pub use ports::Input;
 pub use slots::{BoardEvent, CpuWait, DmaTarget};
@@ -68,13 +70,13 @@ pub use top_time::A7800TimingProfile;
 pub use video::{FrameBoundary, FrameEnd};
 
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
-pub const BEHAVIOUR_EPOCH: u32 = 2;
+pub const BEHAVIOUR_EPOCH: u32 = 3;
 pub const TIE_REVISION: u16 = 2;
-pub const POSITIONAL_REVISION: u16 = 6;
+pub const POSITIONAL_REVISION: u16 = 7;
 pub const FRAME_CUT_REVISION: u16 = 3;
 
 const POLICY: &[u8] =
-    b"A780/cart-v1/tie-v2/inptctrl-v1/pokey-phi2-v1/pcm-v2/frame-cut-v3/optical-v1";
+    b"A780/cart-v1/tie-v2/inptctrl-v1/pokey-phi2-v1/pcm-v2/frame-cut-v3/optical-v1/io-v2";
 const SRAM_LEN: usize = 4096;
 
 static TABLE: ResourceTable =
@@ -85,6 +87,13 @@ static AUDIT: ResourceTable = ResourceTable {
     audit: true,
     ..TABLE
 };
+
+/// Cold media for the High Score Cartridge and controller EEPROM.
+#[derive(Clone, Copy, Default)]
+pub struct SaveMedia<'a> {
+    pub hsc: HscMedia<'a>,
+    pub eeprom: Option<&'a [u8]>,
+}
 
 pub enum A7800 {}
 
@@ -180,6 +189,14 @@ pub enum PowerOnError {
         expected: Option<usize>,
         actual: usize,
     },
+    EepromSize {
+        expected: Option<usize>,
+        actual: usize,
+    },
+    UnsupportedController {
+        port: u8,
+        controller: top_cart::a7800::Controller,
+    },
     HscRomMissing,
     HscRomWrong,
     HscRomAmbiguous,
@@ -206,6 +223,14 @@ impl fmt::Display for PowerOnError {
             Self::BatterySize { expected, actual } => write!(
                 f,
                 "cartridge battery image has {actual} bytes, expected {expected:?}"
+            ),
+            Self::EepromSize { expected, actual } => write!(
+                f,
+                "controller EEPROM image has {actual} bytes, expected {expected:?}"
+            ),
+            Self::UnsupportedController { port, controller } => write!(
+                f,
+                "unsupported Atari 7800 controller on port {port}: {controller:?}"
             ),
             Self::HscRomMissing => f.write_str("HSC firmware missing: requires a7800-hsc-rom"),
             Self::HscRomWrong => {
@@ -389,7 +414,7 @@ impl System<A7800> {
             bios,
             instance,
             battery,
-            HscMedia::default(),
+            SaveMedia::default(),
         )
     }
 
@@ -406,13 +431,35 @@ impl System<A7800> {
         battery: Option<&[u8]>,
         hsc: HscMedia<'_>,
     ) -> Result<Self, PowerOnError> {
+        Self::a7800_power_on_with_saves(
+            config,
+            payload,
+            bios_candidates,
+            instance,
+            battery,
+            SaveMedia { hsc, eeprom: None },
+        )
+    }
+
+    /// Power on with independently supplied HSC and controller save images.
+    ///
+    /// # Errors
+    /// Refuses unsupported hardware, invalid firmware or invalid save geometry.
+    pub fn a7800_power_on_with_saves(
+        config: Config,
+        payload: &[u8],
+        bios_candidates: &[&[u8]],
+        instance: NonZeroU64,
+        battery: Option<&[u8]>,
+        media: SaveMedia<'_>,
+    ) -> Result<Self, PowerOnError> {
         Self::power_on_expanded(
             config,
             payload,
             Bios::resolve(config.timing(), bios_candidates)?,
             instance,
             battery,
-            hsc,
+            media,
         )
     }
 
@@ -422,16 +469,16 @@ impl System<A7800> {
         bios: Bios,
         instance: NonZeroU64,
         battery: Option<&[u8]>,
-        media: HscMedia<'_>,
+        media: SaveMedia<'_>,
     ) -> Result<Self, PowerOnError> {
         use top_cart::a7800::Expansion;
 
         let hsc = if config.cartridge.expansion == Expansion::HighScore {
-            Some(expansion::HighScore::new(media, true)?)
+            Some(expansion::HighScore::new(media.hsc, true)?)
         } else {
             None
         };
-        Self::assemble(config, payload, bios, instance, battery, hsc)
+        Self::assemble(config, payload, bios, instance, battery, hsc, media.eeprom)
     }
 
     fn assemble(
@@ -441,10 +488,22 @@ impl System<A7800> {
         instance: NonZeroU64,
         battery: Option<&[u8]>,
         hsc: Option<expansion::HighScore>,
+        initial_eeprom: Option<&[u8]>,
     ) -> Result<Self, PowerOnError> {
         let power = config.power();
         let cart = cart::Slot::new(config.cartridge, payload, power, battery)?;
-        let parameters = Parameters::new(config, &bios, payload, cart.battery(), hsc.as_ref());
+        let controllers = config.cartridge.controllers;
+        ports::validate_controllers(controllers)?;
+        let fitted = controllers[1] == top_cart::a7800::Controller::AtariVox;
+        let image = eeprom::image(fitted, initial_eeprom)?;
+        let parameters = Parameters::new(
+            config,
+            &bios,
+            payload,
+            cart.battery(),
+            hsc.as_ref(),
+            image.as_ref().map(MemBlock::bytes),
+        );
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
             behaviour_epoch: BEHAVIOUR_EPOCH,
@@ -476,11 +535,19 @@ impl System<A7800> {
         let bytes: [u8; SRAM_LEN] =
             core::array::from_fn(|i| power.byte(state::BOARD_PATH, 1, 1, i as u64));
         assert!(ram.write(0, &bytes));
+        let riot = top_riot::Riot::power_on(state::RIOT_PATH, power);
+        let serial = if fitted {
+            eeprom::Serial::attached(riot.port_a_outputs())
+        } else {
+            eeprom::Serial::COLD
+        };
         let mut bus = Bus {
             control: decode::Control::default(),
             residue: 0,
             ram,
-            riot: top_riot::Riot::power_on(state::RIOT_PATH, power),
+            riot,
+            serial,
+            eeprom: image,
             tia: board::Tia::COLD,
             ports: ports::Ports::cold(
                 config.cartridge.controllers,
@@ -499,6 +566,7 @@ impl System<A7800> {
             test_pokey: None,
         };
         bus.publish_jacks(0);
+        bus.publish_triggers();
         let machine = Machine {
             parameters,
             cpu,
@@ -571,6 +639,12 @@ impl System<A7800> {
     #[must_use]
     pub fn a7800_cartridge_battery(&self) -> Option<&[u8]> {
         self.machine.sys.bus.cart.battery()
+    }
+
+    /// Guest-visible right-jack EEPROM working bytes at the current cut.
+    #[must_use]
+    pub fn a7800_eeprom(&self) -> Option<&[u8]> {
+        self.machine.sys.bus.eeprom.as_ref().map(MemBlock::bytes)
     }
 
     /// Inspect the current selected target without strobing it or changing residue.
