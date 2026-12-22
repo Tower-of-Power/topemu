@@ -718,6 +718,7 @@ pub(crate) fn sms_settings(
         | Family::NeoGeoCd
         | Family::Atari2600
         | Family::Atari5200
+        | Family::Atari8Bit
         | Family::NeoGeoPocket
         | Family::NeoGeoPocketColor
         | Family::NeoGeo
@@ -1658,6 +1659,14 @@ fn stage_bytes_with_key(
     }
     if resolution.family == Family::Atari5200 {
         return a5200::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::Atari8Bit {
+        return Err(refuse(
+            Some(&key),
+            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                resolution.family.label(),
+            )),
+        ));
     }
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);

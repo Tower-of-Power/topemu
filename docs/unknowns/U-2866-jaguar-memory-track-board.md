@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Physical Memory Track decode and handoff"
 question: "Which flash lane, ROM priority and mirrors are visible on retail Memory Track boards during detection, bootstrap and real save operations? Trace address and byte strobes on original Atmel and AMD cartridges through cold boot, ID entry/exit, the RAM routine handoff, save, soft reset and reload."
 impact: high

@@ -114,10 +114,10 @@ default = false
 [[hacks]]
 id = "HACK-0013"
 title = "Native MD Mode 4 timing"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
 issue = 514
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0014"
@@ -138,10 +138,10 @@ default = true
 [[hacks]]
 id = "HACK-0016"
 title = "Discrete TI VDP access and status phase"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
-issue = 542
-default = true
+issue = 253
+default = false
 
 [[hacks]]
 id = "HACK-0017"
@@ -154,18 +154,18 @@ default = true
 [[hacks]]
 id = "HACK-0018"
 title = "32X pre-enable COMM writes"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
-issue = 555
-default = true
+issue = 255
+default = false
 
 [[hacks]]
 id = "HACK-0019"
 title = "32X adapter reset readiness"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
-issue = 555
-default = true
+issue = 255
+default = false
 
 [[hacks]]
 id = "HACK-0020"

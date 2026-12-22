@@ -310,7 +310,7 @@ const STANDALONE_PATHS: BlockPaths = BlockPaths {
 
 const BEHAVIOUR_EPOCH: u32 = 15;
 const ENHANCED_PSG_EPOCH: u32 = BEHAVIOUR_EPOCH + 1;
-const SG_BEHAVIOUR_EPOCH: u32 = 17;
+const SG_BEHAVIOUR_EPOCH: u32 = 18;
 // Preserve the historical Enhanced PSG and SG/SC epoch assignments.
 const _: () = assert!(BEHAVIOUR_EPOCH == 15 && ENHANCED_PSG_EPOCH < SG_BEHAVIOUR_EPOCH);
 const SG_COLD_PRESET: &[u8] = b"SG/SC discrete cold v1";
@@ -993,15 +993,10 @@ impl SmsMachine {
             wiring.unwrap_or_else(|| cart::Board::for_payload(identity.bytes))
         };
         let ti = discrete.then(|| ti::Config {
-            hacks: VideoHacks::TI_DEFAULT
-                .with(
-                    HackId::TiVdpAccessPhase,
-                    hacks.used(HackId::TiVdpAccessPhase),
-                )
-                .with(
-                    HackId::ScBusRead,
-                    board.is_sc() && hacks.used(HackId::ScBusRead),
-                ),
+            hacks: VideoHacks::STRICT.with(
+                HackId::ScBusRead,
+                board.is_sc() && hacks.used(HackId::ScBusRead),
+            ),
             ..board.ti_config()
         });
         let cartridge = Cartridge::new(
@@ -1735,13 +1730,8 @@ impl System<Sms> {
 
     #[must_use]
     pub fn sms_fired_hacks(&self) -> VideoHacks {
-        let m = &self.machine.sys;
-        let video = if let BoardVideo::Ti(vdp) = &m.vdp {
-            vdp.fired_hacks()
-        } else {
-            VideoHacks::STRICT
-        };
-        video.with(HackId::ScBusRead, m.sc.is_some_and(|io| io.bus_read_fired))
+        let fired = self.machine.sys.sc.is_some_and(|io| io.bus_read_fired);
+        VideoHacks::STRICT.with(HackId::ScBusRead, fired)
     }
 
     #[must_use]

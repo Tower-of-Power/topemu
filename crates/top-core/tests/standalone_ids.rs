@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 16);
+    assert_eq!(BEHAVIOUR_EPOCH, 17);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 3));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -1708,6 +1708,11 @@ fn atari_5200_baseline_registration() {
     assert_eq!(a5200::FIELD_TICKS, 2_688_120);
     assert_eq!(a5200::FIELD_MAX, 2_698_380);
     assert_eq!(a5200::FIRST_FIELD_CUT, 2_544_480);
+}
+
+#[test]
+fn atari_8_bit_machine_tag() {
+    assert_eq!(top_core::A8_MACHINE_TAG, *b"A8PC");
 }
 
 #[test]

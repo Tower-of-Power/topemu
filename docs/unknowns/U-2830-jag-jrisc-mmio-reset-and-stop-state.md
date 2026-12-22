@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Reset, MMIO and stopped-core state"
 question: "Which values survive or appear on reset, and which host writes and interrupt sources affect a stopped or single-stepping core?"
 impact: medium

@@ -156,6 +156,12 @@ impl Butch {
         self.irq |= self.causes() & !before != 0;
     }
 
+    /// An occurrence waiting for the board's effects phase.
+    #[must_use]
+    pub const fn irq_pending(&self) -> bool {
+        self.irq
+    }
+
     pub fn take_irq(&mut self) -> bool {
         core::mem::take(&mut self.irq)
     }

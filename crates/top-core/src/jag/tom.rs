@@ -17,6 +17,9 @@ use crate::System;
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JTOM", [3, 0, 0, 0]);
 pub(super) const VERSION: u16 = 2;
 
+/// INT1 source bit of Jerry.
+const JERRY: u8 = 1 << 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(super) struct Tom {
     #[id(1)]
@@ -115,7 +118,8 @@ impl Tom {
 
     pub fn settle(&mut self, raised: u8, write: Option<(u16, u16)>) -> bool {
         let old_enabled = self.enabled;
-        self.pending |= raised;
+        // INT1 note 2: Tom ignores a Jerry edge while its enable is clear.
+        self.pending |= raised & (old_enabled | !JERRY);
         if let Some((data, mask)) = write {
             if mask & 0x00ff != 0 {
                 self.enabled = data.to_le_bytes()[0] & 31;
@@ -147,6 +151,20 @@ impl System<Jag> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jerry_edge_latches_only_while_enabled() {
+        let grid = JagTimebase::new(JagStandard::Ntsc, Ratio::IDENTITY).unwrap();
+        let mut tom = Tom::new(JagStandard::Ntsc, grid);
+        assert!(!tom.settle(JERRY | 1, None));
+        assert_eq!(tom.status() & 31, 1);
+        // Copying the pending bits into the enables must not start Jerry.
+        assert!(tom.settle(0, Some((tom.status() & 31 | 1, u16::MAX))));
+        assert!(!tom.settle(JERRY, None));
+        tom.settle(0, Some((0x11, u16::MAX)));
+        assert!(tom.settle(JERRY, None));
+        assert_eq!(tom.status() & 16, 16);
+    }
     use crate::jag::bus::Target;
     use top_time::Ratio;
 

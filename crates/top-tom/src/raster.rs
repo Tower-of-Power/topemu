@@ -332,6 +332,80 @@ impl Raster {
         false
     }
 
+    /// Clock the raster up to, but excluding, a PIT expiry or a video
+    /// transition. The caller bounds the interval at any possible register
+    /// or RAM access. Return the number of edges without a span or IRQ.
+    pub fn advance_quiet_clocks(&mut self, limit: u64) -> u64 {
+        let limit = if self.pit_left == 0 {
+            limit
+        } else {
+            limit.min(self.pit_left - 1)
+        };
+        let mode = self.reg(VMODE);
+        let clocks = if mode & 1 == 0 {
+            if self.dot.is_some() || self.field.is_some_and(|field| field.complete) {
+                return 0;
+            }
+            limit
+        } else {
+            let clocks = self.held_dot_clocks(mode, limit);
+            if clocks != 0 {
+                self.beam = Beam {
+                    hc: self.next.hc + u16::from(clocks) - 1,
+                    vc: self.next.vc,
+                };
+                self.next.hc += u16::from(clocks);
+                self.clocks_left -= clocks;
+            }
+            u64::from(clocks)
+        };
+        self.pit_left = self.pit_left.saturating_sub(clocks);
+        clocks
+    }
+
+    fn held_dot_clocks(&self, mode: u16, limit: u64) -> u8 {
+        let h = self.next.hc;
+        let h_in_half = h & HP_MASK;
+        let Some((dot, field)) = self.dot.zip(self.field) else {
+            return 0;
+        };
+        // The first edge of the half can assert VI. Its last edge can
+        // finish the field or a line and close the dot.
+        if h_in_half == 0 || self.clocks_left == 0 {
+            return 0;
+        }
+        let v = self.next.vc & VP_MASK;
+        let raster = if field.prefix == 0 {
+            v / 2
+        } else {
+            v.div_ceil(2)
+        };
+        let unsupported = mode & 6 == 4;
+        let code = if unsupported || self.blank(h, v) {
+            JagSample::Blank.encode().0
+        } else {
+            self.active_code
+        };
+        if dot.code != code || dot.raster != raster || unsupported && field.complete {
+            return 0;
+        }
+        let mut clocks = u16::from(self.clocks_left).min(self.reg(HP).saturating_sub(h_in_half));
+        for offset in [0x38, 0x3a, 0x3c] {
+            let compare = self.reg(offset);
+            if compare >= h {
+                clocks = clocks.min(compare - h);
+            }
+        }
+        let linear = self.linear_h(h);
+        for offset in [0x30, 0x32] {
+            let compare = self.linear_h(self.reg(offset));
+            if compare > linear {
+                clocks = clocks.min(compare - linear);
+            }
+        }
+        clocks.to_le_bytes()[0].min(u8::try_from(limit).unwrap_or(u8::MAX))
+    }
+
     fn linear_h(&self, h: u16) -> u16 {
         (h & HP_MASK)
             + if h & HC_HALF == 0 {
@@ -389,7 +463,7 @@ impl Raster {
                 JagSample::Rgb([r, g, b])
             }
             2 => JagSample::Blank,
-            _ if mode & 0x100 != 0 => JagSample::Mixed(first),
+            _ if mode & 0x106 == 0x100 => JagSample::Mixed(first),
             0 => JagSample::Cry16(first),
             _ => JagSample::Rgb16(first),
         }

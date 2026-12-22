@@ -448,7 +448,7 @@ impl NativeSession<S32xCd> {
 
     #[must_use]
     pub fn fired_hypotheses(&self) -> u32 {
-        self.system.fired_adapter_hacks() | u32::from(self.staging.fired_video_hacks)
+        u32::from(self.staging.fired_video_hacks)
     }
 
     /// The active ADR-0005 integrity claim, if one is currently held.
@@ -1217,7 +1217,7 @@ mod tests {
     }
 
     fn with_discs(region: CdRegion, members: [u8; 2]) -> NativeSession<S32xCd> {
-        // MOVE.W $A15100,D0; BRA.S *. Exercises the REN readiness hypothesis.
+        // MOVE.W $A15100,D0; BRA.S *. REN reads 1 before ADEN.
         with_program(
             region,
             members,
@@ -1599,11 +1599,7 @@ mod tests {
         assert_eq!(listed.label, "Second disc");
         assert_eq!(listed.field + 1, session.next_index);
         assert_eq!(listed.content, session.x32cd_identity().1);
-        let ren = top_core::VideoHacks::STRICT
-            .with(top_core::HackId::X32ResetEnable, true)
-            .bits();
-        assert_ne!(session.fired_hypotheses() & ren, 0);
-        assert!(session.integrity().hacks.iter().any(|id| id == "HACK-0019"));
+        assert!(!session.integrity().hacks.iter().any(|id| id == "HACK-0019"));
 
         session.set_ejected(true).unwrap();
         session.set_image_index(0).unwrap();
@@ -1662,7 +1658,7 @@ mod tests {
         for (key, value) in [
             ("md_strict_video", "on"),
             ("md_region", "pal"),
-            ("HACK-0019", "off"),
+            ("HACK-0011", "on"),
         ] {
             let before = play.x32cd_state_hash().unwrap();
             assert_eq!(
@@ -1671,6 +1667,11 @@ mod tests {
             );
             assert_eq!(play.x32cd_state_hash().unwrap(), before);
         }
+        // A retired key is unknown to the session.
+        assert_eq!(
+            play.push_event(event(at, "HACK-0019", "off")),
+            Err(EventError::Unsupported)
+        );
         play.set_integrity_mode(true);
         assert_eq!(
             play.push_event(event(at, "md_fm_volume", "0")),

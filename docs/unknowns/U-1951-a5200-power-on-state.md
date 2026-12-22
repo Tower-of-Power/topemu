@@ -2,7 +2,8 @@
 system: a5200
 component: 5200 physical cold state
 question: "What initial DRAM distributions, register or latch values and bus retention patterns recur on each board before the BIOS executes?"
-impact: unrated
+impact: low
+impact_note: "one prototype hangs on some RAM contents; the default pattern avoids it"
 filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
 ---
 # U-1951 — 5200 physical cold state
@@ -14,8 +15,11 @@ recur on each board before the BIOS executes?
 
 ## Why it matters
 
-Diagnostic cartridges can skip monitor initialization and see the initial state
-directly.
+The monitor clears only page zero and `$3000-$3CFF`, so a game sees the rest of the
+cold DRAM. The *Final Legacy* prototype reads `$0249` before it writes it: with `$3E`
+there, its next indexed fill wraps over page zero and the picture stays black. MAME does
+the same when that one byte is set before reset. Diagnostic cartridges can also skip the
+monitor.
 
 ## What the references say
 
@@ -32,5 +36,6 @@ cold starts and short interrupted power cycles, with board and DRAM markings rec
 
 ## Current implementation choice
 
-Use the chip-defined reset contract and deterministic seed-derived values for undefined
-board state. Start the selected BIOS at the CPU reset vector.
+Use the chip-defined reset contract. DRAM starts in stripes of four `$FF` bytes and four
+`$00` bytes, as Altirra's 5200 pattern does. Other undefined board state takes
+deterministic seed-derived values. Start the selected BIOS at the CPU reset vector.

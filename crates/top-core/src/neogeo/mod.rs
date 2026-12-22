@@ -56,6 +56,20 @@
 //! `$202000..=$2FFFFF` fall through to the plain banked P window (S-NG-PROT
 //! R6, quirk 50, U-2437).
 
+//!
+//! ## Physical units and connectors
+//!
+//! | Unit or connector | Implementation | Kernel needed |
+//! |---|---|---|
+//! | AES/MVS main board (68000, Z80, RAM and bus wiring) | `mod.rs`, `bus`, `memory`; `top_neogeo::{board, profile, variant, map, regs, irq, latch, watchdog, link}` | Assembly and bus wiring only |
+//! | Video and sound chips | `top_lspc`, `top_opnb`; `top_neogeo::{fetch, pcm}`; `mod.rs`, `audio` | Video and audio scheduling, interrupt delivery and observation |
+//! | Cartridge, slot and multi-slot backplane | `top_cart::neogeo`; `top_neogeo::{slots, protection, cart_ram}` | No |
+//! | Memory card and JEIDA slot | `top_neogeo::card` | No |
+//! | MVS cabinet (coins, test/service, DIP switches, battery RAM, LEDs and marquee) | `top_neogeo::{mvs, slots}` | No |
+//! | Cabinet calendar | `top_neogeo::rtc` | No |
+//! | Controller ports, standard pads, mahjong panel, trackball, dial and four-player splitter | `top_neogeo::{regs, peripherals}` | No |
+//! | Cartridge multi-play link port | `top_neogeo::cart_link` (disconnected endpoint) | No |
+
 mod audio;
 mod bus;
 mod debugger;
@@ -107,7 +121,7 @@ pub use top_opnb::{OpnbSnapshot, StemMask};
 pub use top_time::NeoGeoTimebase;
 
 use crate::{
-    Composition, Exec, Execution, Resource, ResourceTable, Rewind, RunFault, RunOutcome,
+    Composition, Exec, Execution, Resource, ResourceTable, Rewind, RunFault, RunOutcome, Scratch,
     SubmitError, System, TableKind,
     profile::{Hooks, Stage},
 };
@@ -116,12 +130,17 @@ use audio::Audio;
 use core::num::NonZeroU64;
 use memory::{Controls, Memory};
 use sha2::{Digest, Sha256};
+use state::{FileConfig, validate_cut};
 use top_bus::{
     EdgeRule, Event, Filter, InputKind, Limit, Master, ProbeEvent, Received, Receiver, RecordPhase,
     Stop,
 };
 use top_m68000::{Config, Inputs, M68000};
-use top_state::{MachineIdentity, Slot, StateError, Synced, pod_enum, pod_struct};
+use top_state::{
+    Form, MachineIdentity, Slot, StateError, Stateful, Synced,
+    file::{self, Directory, Error, LoadReport, MediaPolicy},
+    pod_enum, pod_struct,
+};
 use top_time::{ClockDef, DomainId, Ratio, Time, Timebase};
 use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 
@@ -2130,5 +2149,106 @@ impl System<NeoGeo> {
             });
         }
         outcome
+    }
+}
+
+impl System<NeoGeo> {
+    #[must_use]
+    pub const fn neogeo_positional_size(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// # Errors
+    /// Rejects a provisional cut or a short output buffer.
+    pub fn save_neogeo_positional(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// # Errors
+    /// Invalid or incompatible images leave the machine unchanged.
+    pub fn load_neogeo_positional(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<(), StateError> {
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            bytes,
+            scratch,
+            |scalars, config, cut| {
+                NeoGeoMachine::validate(scalars, config)?;
+                validate_cut(scalars, config, cut)
+            },
+        )?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Rejects an unrepresentable File size or directory bound.
+    pub fn neogeo_file_requirements(
+        &self,
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<(usize, usize), Error> {
+        FileConfig::new(&self.machine.sys.config)
+            .with_identity(|identity| file::buffer_requirements(&self.machine, identity, scratch))
+    }
+
+    /// Save a portable File.
+    ///
+    /// # Errors
+    /// Reports an invalid cut, a schema mismatch or a short output buffer.
+    pub fn save_neogeo_file(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+    ) -> Result<usize, Error> {
+        FileConfig::new(&self.machine.sys.config)
+            .with_identity(|identity| file::encode(&self.machine, identity, out, scratch))
+    }
+
+    /// Save a portable Neo Geo cartridge File with frontend slot metadata.
+    ///
+    /// # Errors
+    /// Reports an invalid cut, a schema mismatch or a short output buffer.
+    pub fn save_neogeo_file_with_session(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        FileConfig::new(&self.machine.sys.config).with_identity(|identity| {
+            file::encode_with_session(&self.machine, identity, out, scratch, chunks)
+        })
+    }
+
+    /// Restore a compatible portable File.
+    ///
+    /// # Errors
+    /// A malformed or incompatible image leaves the machine unchanged.
+    pub fn load_neogeo_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<NeoGeoMachine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, Error> {
+        let config = FileConfig::new(&self.machine.sys.config);
+        let report = config.with_identity(|identity| {
+            file::decode(
+                &mut self.machine,
+                identity,
+                input,
+                scratch,
+                directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
     }
 }

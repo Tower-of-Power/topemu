@@ -149,6 +149,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 ## SG-1000 / SC-3000 (`sg1000`, `sc3000`)
 
 - [U-0521 — SC-3000 floating and overlapping I/O reads](U-0521-sc-bus-contention.md) (I/O read bus; impact low — software probe for the refresh residue at $E0 and for VDP data against the PPI port C latch at $9E, removes HACK-0017)
+- [U-0525 — TI VDP slots, overspeed accesses and lost frame flag on Sega boards](U-0525-sg-vdp-access-phase.md) (discrete TMS9918A / TMS9929A; impact medium — paired-access and F-polling ROM with an on-screen result, then a logic-analyser trace of the VRAM strobes against sync and /INT)
 - [U-0528 — Interrupt acknowledge byte and unused SG pad bits](U-0528-sg-sc-bus-levels.md) (undriven bus levels; impact low — IM 2 table probe on both machines and odd pad reads on a bare SG)
 
 ## Mega CD (`mcd`)
@@ -216,7 +217,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0186 — Overrun fetches of an illegal-instruction exception](U-0186-sh2-illegal-instruction-overrun.md) (SH-2 fetch; impact low — same fetch-overrun ROM: undefined opcode at 16k+12, purge, take the exception, read the address array for line 16k+16; repeat for slot-illegal under BRA and BT/S)
 - [U-0200 — What SH-2 $4006 bits 15/14 report](U-0200-x32-sh2-dreq-status-bits.md) (32X SH-2 DREQ control; impact medium — drive the DREQ FIFO and the frame-buffer write queue separately and see which moves the bits)
 - [U-0201 — 32X decode, register masks and RV-hole reads](U-0201-x32-system-decode-masks-holes.md) (32X decode; impact medium — walking-bit readback ROM, shares the RV-hole probe with U-0049)
-  - Capture MD /DTACK and byte strobes on pre-ADEN COMM writes. Compare distinct sentinel values across ADEN with RES held low. Sample REN at the earliest MD reads after cold power-on, button reset and software RES, aligned to reset pins. Record board and interface ASIC revision. Resolves HACK-0018 and HACK-0019 (reference 555).
+  - Capture MD /DTACK and byte strobes on pre-ADEN COMM writes, for each word, byte lane and word access. Compare distinct nonzero sentinel values across ADEN with RES held low, against a control run. Walk the other register offsets before ADEN. Sample REN at the earliest MD reads after cold power-on, button reset and software RES, aligned to reset pins. Record board and interface ASIC revision. Checks the emulator consensus that replaced HACK-0018 and HACK-0019 (#255).
 - [U-0202 — 32X interrupt latch/expiry and H Count counter](U-0202-x32-irq-latch-hint-counter.md) (32X interrupts; impact high — per-CPU FRT-timestamped handler log, IRL pins if a fixture exists)
 - [U-0203 — DREQ length decrement edge and 68S abort](U-0203-x32-dreq-count-edge-abort.md) (32X DREQ; impact medium — batch with U-0056 on one DREQ probe ROM)
 - [U-0204 — PWM mono mechanism/status, bit 4, byte latch](U-0204-x32-pwm-mono-status-byte-latch.md) (32X PWM; impact medium — batch with U-0054; pin capture for routing)

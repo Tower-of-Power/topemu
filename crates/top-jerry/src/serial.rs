@@ -176,7 +176,7 @@ impl Serial {
         }
         if matches!(self.phase, ReceivePhase::Lead | ReceivePhase::Tail) {
             if self.phase == ReceivePhase::Tail {
-                self.rx[usize::from(!self.word_select)] = self
+                self.rx[usize::from(self.word_select)] = self
                     .rx_shift
                     .checked_shl(u32::from(16 - self.bits))
                     .unwrap_or(0);

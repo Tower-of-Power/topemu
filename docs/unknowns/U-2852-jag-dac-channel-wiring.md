@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry: audio output"
 question: "On a retail console, is the word written to `$F1A148` heard on the left or the right?"
 impact: high
