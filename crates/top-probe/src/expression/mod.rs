@@ -5,8 +5,8 @@ mod context;
 pub mod gb;
 pub mod lynx;
 pub mod nes;
-pub mod pcfx;
 mod parser;
+pub mod pcfx;
 mod register;
 mod snes;
 #[cfg(test)]

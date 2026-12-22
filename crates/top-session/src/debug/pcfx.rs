@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Rewindable PC-FX rules and capture, shared by every observed V810 run.
 
-use alloc::{collections::{BTreeMap, VecDeque}, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec::Vec,
+};
 use top_core::{
     Apply, CycleKind, CycleStatus, Event, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
     SourceId as BusSource, Time,
-    pcfx::{CPU_EXCEPTION, PcfxProbeContext, PcfxRetirement, PcfxStorageWrite},
+    pcfx::{CPU_EXCEPTION, PCFX_CPU_MASTER, PcfxProbeContext, PcfxRetirement, PcfxStorageWrite},
 };
 use top_host_api::{
-    AccessFilter, AccessKind, AccessPhase, AccessSpace, DebugError, Rule, RuleAction,
-    RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger,
-    StepUnit, StopDetail,
+    AccessFilter, AccessKind, AccessPhase, AccessSpace, DebugError, Rule, RuleAction, RuleHit,
+    RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, StepUnit,
+    StopDetail,
 };
 use top_probe::expression::{
     Context, Diagnostic, Expression, Selector, Unavailable, pcfx::PcfxExpressionContext,
@@ -26,9 +29,18 @@ pub(crate) const STEP_FIELD_LIMIT: u8 = 60;
 #[derive(Clone, Copy)]
 enum Navigation {
     Into,
-    OverStart { sp: u32 },
-    OverReturn { pc: u32, sp: u32 },
-    Out { calls: u32, exceptions: u32, in_handler: bool },
+    OverStart {
+        sp: u32,
+    },
+    OverReturn {
+        pc: u32,
+        sp: u32,
+    },
+    Out {
+        calls: u32,
+        exceptions: u32,
+        in_handler: bool,
+    },
     RunTo(u32),
     Field,
 }
@@ -54,7 +66,12 @@ impl Step {
             StepUnit::Field => Navigation::Field,
             _ => Navigation::Into,
         };
-        Self { id, unit, fields: 0, navigation }
+        Self {
+            id,
+            unit,
+            fields: 0,
+            navigation,
+        }
     }
 
     fn retirement(&mut self, retired: PcfxRetirement) -> bool {
@@ -63,15 +80,17 @@ impl Step {
         match &mut self.navigation {
             Navigation::Into => true,
             Navigation::OverStart { sp } if instruction.op == Op::Jal => {
-                self.navigation = Navigation::OverReturn {
-                    pc: retired.pc.wrapping_add(u32::from(instruction.byte_len())),
-                    sp: *sp,
-                };
-                false
+                let pc = retired.pc.wrapping_add(u32::from(instruction.byte_len()));
+                self.navigation = Navigation::OverReturn { pc, sp: *sp };
+                pc == retired.next_pc
             }
             Navigation::OverStart { .. } => true,
             Navigation::OverReturn { pc, sp } => *pc == retired.next_pc && *sp == retired.sp,
-            Navigation::Out { calls, exceptions, in_handler } => match instruction.op {
+            Navigation::Out {
+                calls,
+                exceptions,
+                in_handler,
+            } => match instruction.op {
                 Op::Reti if *exceptions > 0 => {
                     *exceptions -= 1;
                     false
@@ -124,15 +143,33 @@ impl InstalledRule {
         }
         let (trigger, options) = match &rule.selector {
             RuleSelector::Instruction { pc } => (Trigger::Pc(*pc), RuleOptions::default()),
-            RuleSelector::Conditional { trigger: RuleTrigger::Pc(pc), options } => {
-                (Trigger::Pc(*pc), options.clone())
-            }
-            RuleSelector::Access { space, addresses, kind, lanes, phase, value, status, action } => (
+            RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(pc),
+                options,
+            } => (Trigger::Pc(*pc), options.clone()),
+            RuleSelector::Access {
+                space,
+                addresses,
+                kind,
+                lanes,
+                phase,
+                value,
+                status,
+                action,
+            } => (
                 Trigger::Access(AccessFilter {
-                    space: *space, addresses: addresses.clone(), kind: *kind,
-                    lanes: *lanes, phase: *phase, value: *value, status: *status,
+                    space: *space,
+                    addresses: addresses.clone(),
+                    kind: *kind,
+                    lanes: *lanes,
+                    phase: *phase,
+                    value: *value,
+                    status: *status,
                 }),
-                RuleOptions { action: *action, ..RuleOptions::default() },
+                RuleOptions {
+                    action: *action,
+                    ..RuleOptions::default()
+                },
             ),
             RuleSelector::ConditionalAccess { access, options } => {
                 (Trigger::Access(access.clone()), options.clone())
@@ -146,9 +183,17 @@ impl InstalledRule {
         }
         let condition = options.condition.as_deref().map(compile).transpose()?;
         Ok(Self {
-            rule, trigger, condition, action: options.action,
-            every: options.every.map_or(1, core::num::NonZeroU32::get), once: options.once,
+            rule,
+            trigger,
+            condition,
+            action: options.action,
+            every: options.every.map_or(1, core::num::NonZeroU32::get),
+            once: options.once,
         })
+    }
+
+    pub(crate) const fn once(&self) -> bool {
+        self.once
     }
 
     fn detail(&self, site: Site) -> Option<StopDetail> {
@@ -158,37 +203,66 @@ impl InstalledRule {
             }
             (Trigger::Access(filter), StopDetail::Instruction { pc })
                 if filter.kind == AccessKind::Execute
-                    && filter.addresses.contains(&u64::from(pc)) => {
+                    && filter.addresses.contains(&u64::from(pc)) =>
+            {
                 Some(StopDetail::Access {
-                    space: filter.space, address: u64::from(pc), kind: AccessKind::Execute,
-                    lanes: 0, phase: filter.phase, value: None, status: None,
+                    space: filter.space,
+                    address: u64::from(pc),
+                    kind: AccessKind::Execute,
+                    lanes: 0,
+                    phase: filter.phase,
+                    value: None,
+                    status: None,
                 })
             }
-            (Trigger::Access(filter), StopDetail::Access { space, address, kind, lanes, phase, value, status })
-                if filter.space == space
-                    && filter.kind == kind
-                    && filter.phase == phase
-                    && filter.addresses.contains(&address)
-                    && (filter.lanes == 0 || filter.lanes & lanes != 0)
-                    && (filter.value.is_none() || filter.value == value)
-                    && (filter.status.is_none() || filter.status == status) => Some(site.detail),
+            (
+                Trigger::Access(filter),
+                StopDetail::Access {
+                    space,
+                    address,
+                    kind,
+                    lanes,
+                    phase,
+                    value,
+                    status,
+                },
+            ) if filter.space == space
+                && filter.kind == kind
+                && filter.phase == phase
+                && filter.addresses.contains(&address)
+                && (filter.lanes == 0 || filter.lanes & lanes != 0)
+                && (filter.value.is_none() || filter.value == value)
+                && (filter.status.is_none() || filter.status == status) =>
+            {
+                Some(site.detail)
+            }
             _ => None,
         }
     }
 }
 
 fn validate_access(filter: &AccessFilter) -> Result<(), DebugError> {
-    let invalid = !matches!(filter.space, AccessSpace::Architectural(PCFX_MEMORY | PCFX_IO))
-        || filter.addresses.is_empty()
+    let invalid = !matches!(
+        filter.space,
+        AccessSpace::Architectural(PCFX_MEMORY | PCFX_IO)
+    ) || filter.addresses.is_empty()
         || *filter.addresses.end() > u64::from(u32::MAX)
         || filter.lanes > 0xf
-        || filter.value.is_some_and(|value| value > u64::from(u32::MAX))
-        || filter.status.is_some_and(|status| status > CycleStatus::OpenBus as u32)
+        || filter
+            .value
+            .is_some_and(|value| value > u64::from(u32::MAX))
+        || filter
+            .status
+            .is_some_and(|status| status > CycleStatus::OpenBus as u32)
         || (filter.phase == AccessPhase::Pre && filter.status.is_some())
-        || (filter.phase == AccessPhase::Pre && filter.kind == AccessKind::Read && filter.value.is_some())
+        || (filter.phase == AccessPhase::Pre
+            && filter.kind == AccessKind::Read
+            && filter.value.is_some())
         || (filter.kind == AccessKind::Execute
             && (filter.space != AccessSpace::Architectural(PCFX_MEMORY)
-                || filter.lanes != 0 || filter.status.is_some() || filter.value.is_some()));
+                || filter.lanes != 0
+                || filter.status.is_some()
+                || filter.value.is_some()));
     if invalid {
         return Err(DebugError::InvalidTarget);
     }
@@ -196,8 +270,11 @@ fn validate_access(filter: &AccessFilter) -> Result<(), DebugError> {
 }
 
 pub(crate) fn compile(text: &str) -> Result<Expression, DebugError> {
-    Expression::compile_for(text, Selector::Pcfx, None)
-        .map_err(|error| DebugError::InvalidCondition { offset: error.offset })
+    Expression::compile_for(text, Selector::Pcfx, None).map_err(|error| {
+        DebugError::InvalidCondition {
+            offset: error.offset,
+        }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -209,21 +286,38 @@ struct Site {
 impl Site {
     fn new(event: ProbeEvent, ctx: &PcfxProbeContext<'_>) -> Option<Self> {
         match event {
-            ProbeEvent::Insn { master: 0, pc, at } => Some(Self {
-                at: Time::pcfx(at), detail: StopDetail::Instruction { pc },
+            ProbeEvent::Insn {
+                master: PCFX_CPU_MASTER,
+                pc,
+                at,
+            } => Some(Self {
+                at: Time::pcfx(at),
+                detail: StopDetail::Instruction { pc },
             }),
-            ProbeEvent::Before { master: 0, addr, kind, at } => {
-                Self::access(ctx, addr, kind, at, None)
-            }
-            ProbeEvent::AfterWithStatus { master: 0, addr, kind, status, at, .. } => {
-                Self::access(ctx, addr, kind, at, Some(status))
-            }
+            ProbeEvent::Before {
+                master: PCFX_CPU_MASTER,
+                addr,
+                kind,
+                at,
+            } => Self::access(ctx, addr, kind, at, None),
+            ProbeEvent::AfterWithStatus {
+                master: PCFX_CPU_MASTER,
+                addr,
+                kind,
+                status,
+                at,
+                ..
+            } => Self::access(ctx, addr, kind, at, Some(status)),
             _ => None,
         }
     }
 
     fn access(
-        ctx: &PcfxProbeContext<'_>, addr: u32, kind: CycleKind, at: u64, status: Option<CycleStatus>,
+        ctx: &PcfxProbeContext<'_>,
+        addr: u32,
+        kind: CycleKind,
+        at: u64,
+        status: Option<CycleStatus>,
     ) -> Option<Self> {
         let (space, kind) = match kind {
             CycleKind::Read => (PCFX_MEMORY, AccessKind::Read),
@@ -237,19 +331,38 @@ impl Site {
         Some(Self {
             at: Time::pcfx(at),
             detail: StopDetail::Access {
-                space: AccessSpace::Architectural(space), address: u64::from(addr), kind, lanes,
-                phase: if status.is_some() { AccessPhase::Post } else { AccessPhase::Pre },
-                value: ctx.value.map(u64::from), status: status.map(|value| value as u32),
+                space: AccessSpace::Architectural(space),
+                address: u64::from(addr),
+                kind,
+                lanes,
+                phase: if status.is_some() {
+                    AccessPhase::Post
+                } else {
+                    AccessPhase::Pre
+                },
+                value: ctx.value.map(u64::from),
+                status: status.map(|value| value as u32),
             },
         })
     }
 
     fn expression(self, cpu: PcfxProbeContext<'_>) -> Context<'_> {
         let (address, status, lanes) = match self.detail {
-            StopDetail::Access { address, status, lanes, .. } => (u32::try_from(address).ok(), status, Some(lanes)),
+            StopDetail::Access {
+                address,
+                status,
+                lanes,
+                ..
+            } => (u32::try_from(address).ok(), status, Some(lanes)),
             _ => (None, None, None),
         };
-        Context::Pcfx(PcfxExpressionContext { cpu, tick: self.at.edge, address, status, lanes })
+        Context::Pcfx(PcfxExpressionContext {
+            cpu,
+            tick: self.at.edge,
+            address,
+            status,
+            lanes,
+        })
     }
 }
 
@@ -258,13 +371,20 @@ struct Evaluation {
     id: RuleId,
     detail: StopDetail,
     result: Result<i64, Diagnostic<Unavailable>>,
+    pc: u32,
 }
 
 #[derive(Clone, Default)]
-struct Runtime {
+pub(crate) struct Runtime {
     status: BTreeMap<RuleId, RuleStatus>,
     hits: VecDeque<RuleHit>,
     step: Option<Step>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Match {
+    pub detail: StopDetail,
+    pub instruction_pc: Option<u32>,
 }
 
 pub(crate) enum WriteEffect {
@@ -287,7 +407,9 @@ pub(crate) type PcfxInspect = Inspect<PcfxObserver>;
 
 impl PcfxObserver {
     pub(crate) fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
-        self.rules.contains_key(&id).then(|| self.runtime.status.get(&id).copied().unwrap_or_default())
+        self.rules
+            .contains_key(&id)
+            .then(|| self.runtime.status.get(&id).copied().unwrap_or_default())
     }
 
     pub(crate) fn hits(&self) -> impl Iterator<Item = RuleHit> + '_ {
@@ -304,7 +426,12 @@ impl PcfxObserver {
 
     pub(crate) fn stopping(&self) -> bool {
         self.runtime.step.is_some_and(Step::needs_scheduler_stop)
-            || self.rules.keys().any(|id| self.runtime.status.get(id).is_none_or(|status| !status.disabled))
+            || self.rules.keys().any(|id| {
+                self.runtime
+                    .status
+                    .get(id)
+                    .is_none_or(|status| !status.disabled)
+            })
     }
 
     pub(crate) fn reset_timeline(&mut self) {
@@ -322,8 +449,11 @@ impl PcfxObserver {
 }
 
 fn record(
-    runtime: &mut Runtime, rule: &InstalledRule, evaluation: Evaluation, at: Time,
-) -> Option<RuleMatch<StopDetail>> {
+    runtime: &mut Runtime,
+    rule: &InstalledRule,
+    evaluation: Evaluation,
+    at: Time,
+) -> Option<RuleMatch<Match>> {
     let id = evaluation.id;
     let status = runtime.status.entry(id).or_default();
     if status.disabled {
@@ -345,18 +475,31 @@ fn record(
         }
         Err(error) => {
             status.unavailable = status.unavailable.saturating_add(1);
-            RuleHitCategory::Unavailable { offset: error.offset, reason: unavailable(error.reason) }
+            RuleHitCategory::Unavailable {
+                offset: error.offset,
+                reason: unavailable(error.reason),
+            }
         }
     };
     let hit = RuleHit {
-        rule_id: id, source: 0, at, occurrence: status.actions.saturating_add(status.unavailable), category,
+        rule_id: id,
+        source: u16::from(PCFX_CPU_MASTER),
+        at,
+        occurrence: status.actions.saturating_add(status.unavailable),
+        category,
     };
     status.last = Some(hit);
     if runtime.hits.len() == MAX_HITS {
         runtime.hits.pop_front();
     }
     runtime.hits.push_back(hit);
-    (category == RuleHitCategory::Stop).then_some(RuleMatch { rule_id: id, reason: evaluation.detail })
+    (category == RuleHitCategory::Stop).then_some(RuleMatch {
+        rule_id: id,
+        reason: Match {
+            detail: evaluation.detail,
+            instruction_pc: Some(evaluation.pc),
+        },
+    })
 }
 
 const fn unavailable(reason: Unavailable) -> &'static str {
@@ -369,14 +512,16 @@ const fn unavailable(reason: Unavailable) -> &'static str {
 }
 
 impl Observer for PcfxObserver {
-    type Reason = Vec<RuleMatch<StopDetail>>;
+    type Reason = Vec<RuleMatch<Match>>;
     const ENABLED: bool = true;
 
     fn event(&mut self, _: u8, _: &Event) {}
 
     fn apply(&mut self, resource: u16, event: &Apply) {
-        if resource == CPU_EXCEPTION && event.source == BusSource::Master(0)
-            && event.sampled != 0 && let Some(step) = self.runtime.step.as_mut()
+        if resource == CPU_EXCEPTION
+            && event.source == BusSource::Master(PCFX_CPU_MASTER)
+            && event.sampled != 0
+            && let Some(step) = self.runtime.step.as_mut()
         {
             step.exception();
         }
@@ -389,15 +534,31 @@ impl Observer for PcfxObserver {
     fn pcfx_probe_context(&mut self, event: &ProbeEvent, ctx: PcfxProbeContext<'_>) {
         self.evaluated.clear();
         self.evaluated_site = None;
-        let Some(site) = Site::new(*event, &ctx) else { return };
+        let Some(site) = Site::new(*event, &ctx) else {
+            return;
+        };
+        let pc = ctx.pc;
         let context = site.expression(ctx);
         for (&id, rule) in &self.rules {
-            if self.runtime.status.get(&id).is_some_and(|status| status.disabled) {
+            if self
+                .runtime
+                .status
+                .get(&id)
+                .is_some_and(|status| status.disabled)
+            {
                 continue;
             }
             if let Some(detail) = rule.detail(site) {
-                let result = rule.condition.as_ref().map_or(Ok(1), |expr| expr.evaluate(&context));
-                self.evaluated.push(Evaluation { id, detail, result });
+                let result = rule
+                    .condition
+                    .as_ref()
+                    .map_or(Ok(1), |expr| expr.evaluate(&context));
+                self.evaluated.push(Evaluation {
+                    id,
+                    detail,
+                    result,
+                    pc,
+                });
             }
         }
         self.evaluated_site = Some((*event, site.at));
@@ -417,7 +578,9 @@ impl Observer for PcfxObserver {
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
         let mut matched = Vec::new();
-        if let Some((site, at)) = self.evaluated_site && site == *event {
+        if let Some((site, at)) = self.evaluated_site
+            && site == *event
+        {
             matched.extend(self.evaluated.iter().filter_map(|&candidate| {
                 record(&mut self.runtime, &self.rules[&candidate.id], candidate, at)
             }));
@@ -429,7 +592,11 @@ impl Observer for PcfxObserver {
                 self.writes.push(WriteEffect::Reset(Time::pcfx(at)));
             }
             if let Some(step) = self.runtime.step.as_mut()
-                && let Navigation::Out { exceptions, calls, in_handler } = &mut step.navigation
+                && let Navigation::Out {
+                    exceptions,
+                    calls,
+                    in_handler,
+                } = &mut step.navigation
             {
                 *exceptions = 0;
                 *calls = 0;
@@ -438,18 +605,30 @@ impl Observer for PcfxObserver {
         }
         if let Some(step) = self.runtime.step.as_mut() {
             let done = match *event {
-                ProbeEvent::InsnEnd { at, .. } => self.retirement.is_some_and(|retired| {
-                    retired.at.edge == at && step.retirement(retired)
-                }),
-                ProbeEvent::Insn { pc, .. } => matches!(step.navigation, Navigation::RunTo(to) if pc == to),
+                ProbeEvent::InsnEnd { at, .. } => self
+                    .retirement
+                    .is_some_and(|retired| retired.at.edge == at && step.retirement(retired)),
+                ProbeEvent::Insn { pc, .. } => {
+                    matches!(step.navigation, Navigation::RunTo(to) if pc == to)
+                }
                 _ => false,
             };
             if done {
-                matched.push(RuleMatch { rule_id: step.id, reason: StopDetail::Step(step.unit) });
+                matched.push(RuleMatch {
+                    rule_id: step.id,
+                    reason: Match {
+                        detail: StopDetail::Step(step.unit),
+                        instruction_pc: None,
+                    },
+                });
                 self.runtime.step = None;
             }
         }
-        if matched.is_empty() { Flow::Continue } else { Flow::Stop(matched) }
+        if matched.is_empty() {
+            Flow::Continue
+        } else {
+            Flow::Stop(matched)
+        }
     }
 }
 

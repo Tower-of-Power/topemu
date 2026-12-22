@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: MPL-2.0
+use top_host_api::{
+    AccessFilter, AccessKind, AccessPhase, AccessSpace, LastWriter, MemorySearchEndian,
+    MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction, RuleOptions,
+    RuleSelector, RuleTrigger, StepUnit, StopDetail, StopReason, WriterOrigin,
+};
+
+use super::*;
+
+const BASE: u32 = fixture::BOOT_BASE;
+const RAM: u32 = 0x1000;
+const PORT: u32 = 0x0c80;
+
+fn program(assemble: impl FnOnce(&mut fixture::Asm)) -> PcfxSession {
+    let mut asm = fixture::Asm::new();
+    assemble(&mut asm);
+    let load = PcfxBoot {
+        bios: PcfxBios::synthetic(fixture::boot_image(&asm.finish()).into_boxed_slice()).unwrap(),
+        fxbmp: false,
+        discs: Vec::new(),
+    };
+    PcfxSession::boot(load, NonZeroU64::MIN).unwrap()
+}
+
+fn run(session: &mut PcfxSession) -> RunOutcome {
+    let mut audio = Collect::default();
+    let mut effects = Ignore;
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut effects,
+    };
+    session.run_frame(
+        RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut out,
+    )
+}
+
+fn stop(session: &mut PcfxSession) -> StopReason {
+    let RunOutcome::Stopped(reason) = run(session) else {
+        panic!("expected debugger stop")
+    };
+    reason
+}
+
+fn peek(session: &PcfxSession, space: AddressSpace, addr: u32) -> u8 {
+    let mut byte = [0];
+    session.peek(space, u64::from(addr), &mut byte).unwrap();
+    byte[0]
+}
+
+fn rule(session: &mut PcfxSession, selector: RuleSelector) -> u64 {
+    session
+        .set_rule(Rule {
+            source: PCFX_V810,
+            selector,
+        })
+        .unwrap()
+}
+
+fn accesses() -> PcfxSession {
+    program(|asm| {
+        asm.op32(0x28, 0, 1, 0x1000); // MOVEA 0x1000, r0, r1
+        asm.op16(0x10, 7, 2); // MOV 7, r2
+        asm.op32(0x37, 1, 2, 0); // ST.W r2, 0[r1]
+        asm.op32(0x33, 1, 4, 0); // LD.W 0[r1], r4
+        asm.op32(0x3c, 0, 2, 0x0c80); // OUT.B r2, 0xc80[r0]
+        asm.op32(0x38, 0, 5, 0x0c80); // IN.B 0xc80[r0], r5
+        asm.op16(0x1a, 0, 0); // HALT
+    })
+}
+
+#[test]
+fn stops_publish_exact_addresses_values_and_owning_pc_then_resume() {
+    let mut session = accesses();
+    let pc = rule(
+        &mut session,
+        RuleSelector::Conditional {
+            trigger: RuleTrigger::Pc(BASE + 6),
+            options: RuleOptions {
+                condition: Some("v810.r2 == 7 && peek8(v810, $1000) == 0".into()),
+                once: true,
+                ..RuleOptions::default()
+            },
+        },
+    );
+    let pre = rule(
+        &mut session,
+        RuleSelector::ConditionalAccess {
+            access: AccessFilter {
+                space: AccessSpace::Architectural(PCFX_MEMORY),
+                addresses: u64::from(RAM)..=u64::from(RAM),
+                kind: AccessKind::Write,
+                lanes: 8,
+                phase: AccessPhase::Pre,
+                value: Some(7),
+                status: None,
+            },
+            options: RuleOptions {
+                condition: Some("address == v810.r1 && value == 7 && lanes == 15".into()),
+                ..RuleOptions::default()
+            },
+        },
+    );
+    let read = rule(
+        &mut session,
+        RuleSelector::Access {
+            space: AccessSpace::Architectural(PCFX_MEMORY),
+            addresses: u64::from(RAM)..=u64::from(RAM),
+            kind: AccessKind::Read,
+            lanes: 0,
+            phase: AccessPhase::Post,
+            value: Some(7),
+            status: Some(0),
+            action: RuleAction::Stop,
+        },
+    );
+    let output = rule(
+        &mut session,
+        RuleSelector::Access {
+            space: AccessSpace::Architectural(PCFX_IO),
+            addresses: u64::from(PORT)..=u64::from(PORT),
+            kind: AccessKind::Write,
+            lanes: 1,
+            phase: AccessPhase::Post,
+            value: Some(7),
+            status: Some(0),
+            action: RuleAction::Stop,
+        },
+    );
+    let input = rule(
+        &mut session,
+        RuleSelector::Access {
+            space: AccessSpace::Architectural(PCFX_IO),
+            addresses: u64::from(PORT)..=u64::from(PORT),
+            kind: AccessKind::Read,
+            lanes: 0,
+            phase: AccessPhase::Post,
+            value: Some(3),
+            status: Some(0),
+            action: RuleAction::Stop,
+        },
+    );
+    session.set_last_writer_tracking(true).unwrap();
+
+    let first = stop(&mut session);
+    assert_eq!(first.stops[0].rule_id, pc);
+    assert!(first.stops[0].pending);
+    assert_eq!(first.cut, first.stops[0].at);
+    let before_write = stop(&mut session);
+    assert_eq!(before_write.stops[0].rule_id, pre);
+    assert_eq!(
+        before_write.stops[0].location.as_ref().unwrap().pc,
+        BASE + 6
+    );
+    assert_eq!(peek(&session, PCFX_DRAM, RAM), 0);
+    assert!(session.rule_status(pc).unwrap().disabled);
+
+    let after_read = stop(&mut session);
+    assert_eq!(after_read.stops[0].rule_id, read);
+    assert_eq!(after_read.cut.edge, after_read.stops[0].at.edge + 1);
+    assert_eq!(peek(&session, PCFX_MEMORY, RAM), 7);
+    let LastWriter::Covered { write, .. } = session.last_writer(PCFX_DRAM, u64::from(RAM)).unwrap()
+    else {
+        panic!("expected retained physical write")
+    };
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: BASE + 6 });
+    assert_eq!(write.value, 7);
+    let io = stop(&mut session);
+    assert_eq!(io.stops[0].rule_id, output);
+    assert_eq!(io.stops[0].location.as_ref().unwrap().pc, BASE + 14);
+    let hash = session.state_hash().unwrap();
+    assert_eq!(peek(&session, PCFX_IO, PORT), 3);
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(stop(&mut session).stops[0].rule_id, input);
+
+    let (_, audio) = field(&mut session);
+    let mut play = accesses();
+    let (_, plain_audio) = field(&mut play);
+    assert_eq!(audio, plain_audio);
+    assert_eq!(session.digests(), play.digests());
+    assert_eq!(session.state_hash().unwrap(), play.state_hash().unwrap());
+}
+
+#[test]
+fn into_over_and_out_follow_retired_jal_and_link_return() {
+    let mut session = program(|asm| {
+        asm.jump_relative(8, true);
+        asm.op16(0x1a, 0, 0);
+        asm.op16(0x10, 0, 0);
+        asm.op16(0x10, 9, 2);
+        asm.op16(0x06, 31, 0);
+    });
+    let target = |pc| StepUnit::RunTo {
+        master: PCFX_V810,
+        pc,
+    };
+    let next = StepUnit::Instruction { master: PCFX_V810 };
+    let out = StepUnit::Out { master: PCFX_V810 };
+    let over = StepUnit::Over { master: PCFX_V810 };
+    let id = session.step(target(BASE)).unwrap();
+    assert_eq!(stop(&mut session).stops[0].rule_id, id);
+    let mut checkpoint = session.checkpoint().unwrap();
+
+    session.step(next).unwrap();
+    assert_eq!(stop(&mut session).stops[0].detail, StopDetail::Step(next));
+    assert_eq!(session.location(PCFX_V810).unwrap().pc, BASE + 8);
+    session.step(out).unwrap();
+    assert_eq!(stop(&mut session).stops[0].detail, StopDetail::Step(out));
+    assert_eq!(session.location(PCFX_V810).unwrap().pc, BASE + 4);
+    let cut = session.cut();
+    let hash = session.state_hash().unwrap();
+
+    session.restore_checkpoint(&mut checkpoint).unwrap();
+    session.step(over).unwrap();
+    assert_eq!(stop(&mut session).stops[0].detail, StopDetail::Step(over));
+    assert_eq!(session.cut(), cut);
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(
+        session
+            .evaluate_expression(PCFX_V810, "v810.r2 + v810.FOV")
+            .unwrap(),
+        9
+    );
+}
+
+#[test]
+fn physical_search_freeze_and_mutation_do_not_forge_guest_writes() {
+    let mut session = accesses();
+    session.set_last_writer_tracking(true).unwrap();
+    let address = u64::from(RAM);
+    session.edit_memory(PCFX_DRAM, address, &[0x42]).unwrap();
+    assert!(matches!(
+        session.last_writer(PCFX_DRAM, address).unwrap(),
+        LastWriter::UnknownBeforeCoverage { .. }
+    ));
+    let register = |name, value| RegisterPoke {
+        master: PCFX_V810,
+        name,
+        value,
+    };
+    let hash = session.state_hash().unwrap();
+    assert_eq!(
+        session.poke_registers(&[register("r1", 1), register("ECR", 2)]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(session.state_hash().unwrap(), hash);
+    session
+        .poke_registers(&[register("r0", 9), register("PSW", 0x8000_0210)])
+        .unwrap();
+    assert_eq!(
+        session.evaluate_expression(PCFX_V810, "v810.PSW").unwrap(),
+        0x210
+    );
+    assert_eq!(
+        session.evaluate_expression(PCFX_V810, "v810.r0").unwrap(),
+        0
+    );
+    session.undo_mutation().unwrap();
+    assert_eq!(session.state_hash().unwrap(), hash);
+    session.redo_mutation().unwrap();
+    assert_eq!(
+        session.evaluate_expression(PCFX_V810, "v810.FRO").unwrap(),
+        1
+    );
+    session.undo_mutation().unwrap();
+
+    let request = MemorySearchRequest {
+        space: PCFX_DRAM,
+        address,
+        len: 8,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Exact(0x42),
+    };
+    let previous = session.memory_search_start(request).unwrap();
+    let sample = session
+        .memory_search_refine(MemorySearchRefinement::Unchanged)
+        .unwrap();
+    assert_eq!(sample.total, 1);
+    assert_eq!(
+        session.freeze_memory_search_result(&previous.revision, address),
+        Err(DebugError::Unavailable)
+    );
+    let freeze = session
+        .freeze_memory_search_result(&sample.revision, address)
+        .unwrap();
+    field(&mut session);
+    assert_eq!(peek(&session, PCFX_DRAM, RAM), 0x42);
+    let LastWriter::Covered { write, .. } = session.last_writer(PCFX_DRAM, address).unwrap() else {
+        panic!("expected guest store beneath freeze")
+    };
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: BASE + 6 });
+    assert_eq!(write.value, 7);
+    session.undo_mutation().unwrap();
+    assert_eq!(peek(&session, PCFX_DRAM, RAM), 7);
+    session.redo_mutation().unwrap();
+    assert_eq!(peek(&session, PCFX_DRAM, RAM), 0x42);
+    session.remove_freeze(freeze).unwrap();
+}
+
+#[test]
+fn temporary_steps_and_search_are_cleared_on_restore() {
+    let mut session = boot(false);
+    let mut checkpoint = session.checkpoint().unwrap();
+    session
+        .memory_search_start(MemorySearchRequest {
+            space: PCFX_DRAM,
+            address: 0,
+            len: 8,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Little,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Unknown,
+        })
+        .unwrap();
+    let id = rule(&mut session, RuleSelector::Instruction { pc: BASE });
+    session.step(StepUnit::Field).unwrap();
+    session.restore_checkpoint(&mut checkpoint).unwrap();
+    assert_eq!(
+        session.memory_search_page(0, 1),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(session.rules()[0].0, id);
+    let stopped = stop(&mut session);
+    assert_eq!(stopped.stops[0].rule_id, id);
+    assert!(!stopped.step_pending);
+    assert!(!stopped.field_finalized);
+    assert!(
+        session
+            .listing(PCFX_V810, BASE, 2)
+            .unwrap()
+            .iter()
+            .all(|row| row.bytes.len() == 4)
+    );
+    let hash = session.state_hash().unwrap();
+    let mut last = [0];
+    session
+        .peek(PCFX_MEMORY, u64::from(u32::MAX), &mut last)
+        .unwrap();
+    assert_eq!(session.state_hash().unwrap(), hash);
+}

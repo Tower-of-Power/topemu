@@ -380,7 +380,10 @@ impl BoardBus {
 
     pub(super) fn debug_byte(&self, space: Space, address: u32, at: u64) -> Option<u8> {
         let target = self.decode(space, address, Width::Byte, false);
-        Some(self.peek_target(target, space, address, Width::Byte, at)?.to_le_bytes()[0])
+        Some(
+            self.peek_target(target, space, address, Width::Byte, at)?
+                .to_le_bytes()[0],
+        )
     }
 
     /// The physical cell(s) this beat addresses. Honor the backup gate on writes.

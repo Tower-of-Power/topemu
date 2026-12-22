@@ -90,7 +90,7 @@ pub use md::{
 pub use top_bus::{
     AdapterObservation, Apply, AudioStem, BusIrqEvent, BusWaitCategory, Class as ApplyClass,
     CycleBacking, CycleFact, CycleKind, CycleRole, CycleStatus, DreqChannel, Event, Flow,
-    IrqSource, MdRam, MdRamWrite, NeoBusEvent, NeoDmaMode, NeoDmaOutcome, NeoDmaSource,
+    InputKind, IrqSource, MdRam, MdRamWrite, NeoBusEvent, NeoDmaMode, NeoDmaOutcome, NeoDmaSource,
     NeoDmaTarget, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, Size, SourceId,
     VdpDmaKind, VdpFifoEvent, VdpSpace,
 };

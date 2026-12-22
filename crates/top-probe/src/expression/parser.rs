@@ -286,8 +286,14 @@ impl<'a> Parser<'a> {
         } else if self.selector == Selector::Pcfx {
             if let Some(reg) = super::pcfx::register(token) {
                 Op::PcfxOperand(reg)
-            } else if let Some(field @ (Field::Pc | Field::Tick | Field::Address
-                | Field::Value | Field::Status | Field::Lanes)) = Field::parse(token)
+            } else if let Some(
+                field @ (Field::Pc
+                | Field::Tick
+                | Field::Address
+                | Field::Value
+                | Field::Status
+                | Field::Lanes),
+            ) = Field::parse(token)
             {
                 Op::Field(field)
             } else {

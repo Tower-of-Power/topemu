@@ -32,7 +32,8 @@ pub(super) fn register(name: &str) -> Option<Operand> {
         return Some(Operand::System(id));
     }
     crate::v810::FLAGS.iter().find_map(|&(flag, mask)| {
-        flag.eq_ignore_ascii_case(name).then_some(Operand::Flag(mask))
+        flag.eq_ignore_ascii_case(name)
+            .then_some(Operand::Flag(mask))
     })
 }
 
@@ -42,7 +43,9 @@ impl Operand {
             Self::Pc => ctx.cpu.pc,
             Self::General(id) => ctx.cpu.registers[usize::from(id)],
             Self::System(id) => (ctx.cpu.system_register)(id),
-            Self::Flag(mask) => u32::from((ctx.cpu.system_register)(crate::v810::PSW_REGISTER) & mask != 0),
+            Self::Flag(mask) => {
+                u32::from((ctx.cpu.system_register)(crate::v810::PSW_REGISTER) & mask != 0)
+            }
         };
         i64::from(value)
     }
