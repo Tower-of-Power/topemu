@@ -236,8 +236,12 @@ impl Timing {
             || self.index > cut / (u64::from(SHORT_FIELD_LINES) * LINE) + 1
             || self.reset % CLOCK != 0
             || self.opened % CLOCK != 0
-            || !super::valid_clock_deadline(self.next, cut, LINE)
-            || !super::valid_clock_deadline(self.wrap, cut, u64::from(LONG_FIELD_LINES) * LINE)
+            || !crate::pcfx::valid_clock_deadline(self.next, cut, LINE)
+            || !crate::pcfx::valid_clock_deadline(
+                self.wrap,
+                cut,
+                u64::from(LONG_FIELD_LINES) * LINE,
+            )
             || self.position(self.next) != expected_position
         {
             return false;
