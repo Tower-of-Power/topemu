@@ -212,7 +212,7 @@ impl Stateful for JagMachine {
         }
         self.board.gpu = top_jrisc::Cpu::from_state(&top_jrisc::State::with_sram(s.gpu, sram))
             .expect("validated GPU continuation");
-        self.board.jerry.restore(s.jerry, s.dsp, s.audio);
+        self.board.jerry.restore(s.jerry, &s.dsp, s.audio);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {

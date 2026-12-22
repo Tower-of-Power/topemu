@@ -60,14 +60,14 @@ impl Jerry {
         self.host_busy = false;
     }
 
-    pub fn restore(&mut self, chip: Peripherals, dsp: Continuation, audio: StereoBox) {
+    pub fn restore(&mut self, chip: Peripherals, dsp: &Continuation, audio: StereoBox) {
         let mut words = [0; RAM_LEN / 4];
         for (src, dst) in self.ram.bytes().chunks_exact(4).zip(&mut words) {
             *dst = u32::from_be_bytes([src[0], src[1], src[2], src[3]]);
         }
         self.chip = chip;
         self.dsp =
-            Cpu::from_state(&State::with_sram(dsp, words)).expect("validated DSP continuation");
+            Cpu::from_state(&State::with_sram(*dsp, words)).expect("validated DSP continuation");
         self.audio = audio;
         self.host_busy = false;
         self.control = None;
