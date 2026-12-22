@@ -1050,3 +1050,6 @@ shell-pce-busy = Ocupado
 shell-pce-data-in = Entrada de dados
 shell-pce-status = Estado
 shell-pce-message-in = Entrada de mensagens
+shell-pce-arcade = Arcade Card
+shell-pce-arcade-ram = RAM da Arcade Card
+shell-pce-arcade-ports = Portas da Arcade Card

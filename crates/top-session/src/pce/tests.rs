@@ -507,7 +507,7 @@ fn debugger_psg_mute_only_changes_host_playback() {
 #[test]
 fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
     use top_core::{
-        CdMedia, CdTrack,
+        CdMedia, CdSector, CdTrack,
         pce::cd::{CdBoard, CdUnit, FirmwareRole},
     };
     use top_host_api::{AddressSpace, DebugError, Probe};
@@ -525,7 +525,17 @@ fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
         index_one: 150,
         data: true,
     };
-    let disc = CdMedia::new(Box::new([track]), 151).unwrap();
+    let sectors = vec![
+        CdSector {
+            raw: [0; 2352],
+            subcode: [0; 96]
+        };
+        151
+    ];
+    let disc = CdMedia::new(Box::new([track]), 151)
+        .unwrap()
+        .with_sectors(sectors.into_boxed_slice())
+        .unwrap();
     let mut cd = PceSession::boot_cd(
         PceProfile::default(),
         CdBoot {

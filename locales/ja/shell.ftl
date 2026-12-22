@@ -1047,3 +1047,6 @@ shell-pce-busy = ビジー
 shell-pce-data-in = データ入力
 shell-pce-status = ステータス
 shell-pce-message-in = メッセージ入力
+shell-pce-arcade = アーケードカード
+shell-pce-arcade-ram = アーケードカード RAM
+shell-pce-arcade-ports = アーケードカードのポート

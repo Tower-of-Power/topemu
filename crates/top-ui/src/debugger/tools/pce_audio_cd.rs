@@ -180,7 +180,7 @@ pub(super) fn cd(ui: &mut Ui, view: &PceCdView) -> Option<WorkspaceCommand> {
             });
         }
         if let Some(card) = &view.arcade {
-            ui.collapsing("Arcade Card", |ui| {
+            ui.collapsing(t!("shell-pce-arcade"), |ui| {
                 ui.monospace(format!(
                     "ALU {:08X}  SHIFT {:X}  ROTATE {:X}",
                     card.alu, card.shift, card.rotate
