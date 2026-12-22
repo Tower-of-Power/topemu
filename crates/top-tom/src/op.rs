@@ -390,7 +390,7 @@ impl Row {
         }
         let deficit = SCALE_ONE - u16::from(remainder);
         let rows = deficit.div_ceil(step);
-        (u64::from(rows), (rows * step - deficit) as u8)
+        (u64::from(rows), (rows * step - deficit).to_le_bytes()[0])
     }
 
     fn fetch(&mut self, phrase: u64) {
@@ -428,7 +428,7 @@ impl Row {
             let advance = if scaled && depth < 5 {
                 let phase = u16::from(self.hphase) + SCALE_ONE;
                 let hscale = self.hscale();
-                self.hphase = (phase % hscale) as u8;
+                self.hphase = (phase % hscale).to_le_bytes()[0];
                 u32::from(phase / hscale)
             } else {
                 1
@@ -509,15 +509,13 @@ impl Row {
 }
 
 fn add_cry(dst: u16, src: u16) -> u16 {
-    fn add(dst: u16, delta: i8, max: i16) -> u16 {
-        (i16::try_from(dst).unwrap_or_default() + i16::from(delta)).clamp(0, max) as u16
-    }
-    let [intensity, chroma] = src.to_le_bytes();
-    let chroma = i8::from_ne_bytes([chroma]);
-    let c = add(dst >> 12, chroma >> 4, 15);
-    let r = add((dst >> 8) & 15, (chroma << 4) >> 4, 15);
-    let y = add(dst & 255, i8::from_ne_bytes([intensity]), 255);
-    c << 12 | r << 8 | y
+    let [cr, y] = dst.to_be_bytes();
+    let [dcr, dy] = src.to_be_bytes();
+    let dcr = i8::from_ne_bytes([dcr]);
+    let c = (cr >> 4).saturating_add_signed(dcr >> 4).min(15);
+    let r = (cr & 15).saturating_add_signed((dcr << 4) >> 4).min(15);
+    let y = y.saturating_add_signed(i8::from_ne_bytes([dy]));
+    u16::from_be_bytes([c << 4 | r, y])
 }
 
 /// One display-start pass. The board supplies arbiter receipts and system
