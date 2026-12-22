@@ -25,12 +25,14 @@ const TTL: Duration = Duration::from_secs(3600);
 const INDEX_LIMIT: u64 = 32 << 20;
 pub(crate) const IMAGE_LIMIT: u64 = 8 << 20;
 pub(crate) const TDO: &str = "tdo";
+pub(crate) const JAGUAR: &str = "jag";
+pub(crate) const JAGUAR_CD: &str = "jagcd";
 pub(crate) const PCE_CD: &str = "pcecd";
 
 pub(crate) fn supports_rom_hacks(system: &str) -> bool {
     // The games schema only defines IPS, BPS and UPS for single ROM files.
     // Disc-image patching requires a disc patch format in that schema.
-    !matches!(system, TDO | PCE_CD)
+    !matches!(system, TDO | PCE_CD | JAGUAR_CD)
 }
 
 pub(crate) fn rom_sha1(bytes: &[u8]) -> String {
@@ -50,6 +52,26 @@ fn asset_url(url: &str) -> bool {
             && !path.contains('\\')
             && !path.split('/').any(|segment| matches!(segment, "." | ".."))
     }) && url.parse::<ureq::http::Uri>().is_ok()
+}
+
+pub(crate) fn cover_url(url: &str) -> bool {
+    const THUMBNAILS: &str =
+        "https://raw.githubusercontent.com/libretro-thumbnails/Atari_-_Jaguar/";
+    const MUSEUM: &str = "https://atari-computermuseum.de/games/jagboxart/j";
+    let name = url.strip_suffix(".png");
+    if let Some(serial) = name.and_then(|name| name.strip_prefix(MUSEUM)) {
+        return !serial.is_empty() && serial.bytes().all(|byte| byte.is_ascii_digit());
+    }
+    name.and_then(|name| name.strip_prefix(THUMBNAILS))
+        .and_then(|path| path.split_once("/Named_Boxarts/"))
+        .is_some_and(|(revision, title)| {
+            hex(revision, 40)
+                && !title.is_empty()
+                && title
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"%_.-".contains(&byte))
+                && url.parse::<ureq::http::Uri>().is_ok()
+        })
 }
 
 fn hex(value: &str, len: usize) -> bool {
@@ -101,14 +123,15 @@ impl Transport {
     }
 
     pub(crate) fn download(&self, url: &str, limit: u64) -> io::Result<Vec<u8>> {
-        if !asset_url(url) {
+        if !asset_url(url) && !cover_url(url) {
             return Err(invalid());
         }
         #[cfg(test)]
         let address = self
             .origin
             .as_ref()
-            .map(|origin| format!("{origin}/{}", &url[ROOT.len()..]));
+            .zip(url.strip_prefix(ROOT))
+            .map(|(origin, path)| format!("{origin}/{path}"));
         #[cfg(test)]
         let url = address.as_deref().unwrap_or(url);
         let mut response = self.client.get(url).call().map_err(io::Error::other)?;

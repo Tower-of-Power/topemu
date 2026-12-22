@@ -95,6 +95,7 @@ library-soundtrack-source-cd = Áudio de CD
 library-soundtrack-missing = O arquivo do jogo está faltando.
 # Context: Soundtrack tab, shown before the host answers with the game's tracks. Room: one line.
 library-soundtrack-looking = Procurando faixas de áudio…
+library-soundtrack-no-cd-audio = Este disco não contém faixas de áudio de CD.
 # Context: Soundtrack tab: accessible name of the seek line under the current track. Read by screen readers only.
 library-soundtrack-position = Posição na faixa
 # Context: Soundtrack tab: what a screen reader says for the seek line's value. $elapsed and $total are times such as 0:18 and 2:30. Read by screen readers only.

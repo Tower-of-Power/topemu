@@ -534,7 +534,8 @@ impl RuleEditor {
                                 options: RuleOptions {
                                     condition: (!condition.is_empty()).then(|| condition.into()),
                                     action: self.action,
-                                    every: std::num::NonZeroU32::new(self.every),
+                                    every: std::num::NonZeroU32::new(self.every)
+                                        .filter(|n| n.get() > 1),
                                     once: self.once,
                                 },
                             },
