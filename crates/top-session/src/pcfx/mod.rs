@@ -29,10 +29,11 @@ use top_host_api::{
 };
 
 use crate::{
-    FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, system::profiled_play,
-    system::stopped,
+    FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, persistence::PcfxBackups,
+    system::profiled_play, system::stopped,
 };
 
+mod backup;
 mod input;
 mod movie;
 mod present;
@@ -72,10 +73,29 @@ pub struct PcfxBoot {
     pub discs: Vec<CdMedia>,
 }
 
+/// A refused PC-FX boot with host backup images.
+#[derive(Debug)]
+pub enum PcfxBackupBootError {
+    Firmware(PcfxBiosError),
+    Backup(PcfxSaveStore),
+}
+
+impl core::fmt::Display for PcfxBackupBootError {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Firmware(error) => error.fmt(out),
+            Self::Backup(store) => write!(out, "Invalid PC-FX {} backup image.", store.name()),
+        }
+    }
+}
+
+impl core::error::Error for PcfxBackupBootError {}
+
 /// Native PC-FX session for one resolved console profile.
 #[allow(clippy::struct_excessive_bools)] // Independent timeline flags.
 pub struct PcfxSession {
     system: System<Pcfx>,
+    backups: PcfxBackups,
     instance: NonZeroU64,
     discs: Box<[CdMedia]>,
     /// The disc an insert mounts: the last one mounted or chosen.
@@ -141,22 +161,55 @@ impl PcfxSession {
     /// # Errors
     /// Refuses firmware the board does not admit and a malformed disc set.
     pub fn boot(boot: PcfxBoot, instance: NonZeroU64) -> Result<Self, PcfxBiosError> {
-        let discs = boot.discs.into_boxed_slice();
         let system = power_on(
             boot.bios,
             boot.fxbmp,
-            discs.clone(),
+            boot.discs.into_boxed_slice(),
             instance,
             [PcfxPortDevice::Pad, PcfxPortDevice::None],
         )?;
-        Ok(Self {
+        Ok(Self::from_pcfx_system(system))
+    }
+
+    /// Cold boot with primary images for any fitted backup stores.
+    /// Missing images keep the board's formatted power-on contents.
+    ///
+    /// # Errors
+    /// Refuses unsupported media, a wrong-sized image or an image for an unfitted store.
+    pub fn boot_with_backups(
+        boot: PcfxBoot,
+        instance: NonZeroU64,
+        internal: Option<&[u8]>,
+        fxbmp: Option<&[u8]>,
+    ) -> Result<Self, PcfxBackupBootError> {
+        let mut session = Self::boot(boot, instance).map_err(PcfxBackupBootError::Firmware)?;
+        for (store, image) in PcfxSaveStore::ALL.into_iter().zip([internal, fxbmp]) {
+            if let Some(image) = image
+                && !session.system.pcfx_seed_backup(store, image)
+            {
+                return Err(PcfxBackupBootError::Backup(store));
+            }
+        }
+        session.backups = PcfxBackups::new(&session.system);
+        Ok(session)
+    }
+
+    /// Wrap a configured board and use its current backup cells as the initial baseline.
+    #[must_use]
+    pub fn from_pcfx_system(system: System<Pcfx>) -> Self {
+        // The board constructor binds the machine to a nonzero instance.
+        let instance = NonZeroU64::new(system.pcfx_instance()).unwrap_or(NonZeroU64::MIN);
+        let discs = system.pcfx_disc_set().into();
+        let selected = system.pcfx_disc(system.cut()).0.unwrap_or(0);
+        Self {
+            backups: PcfxBackups::new(&system),
             capture: Capture::new(system.pcfx_field(), system.pcfx_pcm_index()),
             states: Box::new(state::Tools::new(&system)),
             options: vec![fxbmp_option()],
             system,
             instance,
             discs,
-            selected: 0,
+            selected,
             info: CoreInfo {
                 name: "TopEmu PC-FX".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -182,7 +235,7 @@ impl PcfxSession {
             private: false,
             gate: IntegrityGate::default(),
             profiling: None,
-        })
+        }
     }
 
     /// Power cycle the console, keeping its ports, tray and backup memory.
@@ -212,6 +265,7 @@ impl PcfxSession {
                 .map_err(|_| EventError::Refused)?;
         }
         self.system = system;
+        self.backups.rebase(&self.system);
         self.instance = instance;
         *self.states = state::Tools::new(&self.system);
         self.slots.clear();
@@ -639,6 +693,9 @@ impl CoreSession for PcfxSession {
         self.private |= !retained;
         if self.finish_field(ctl.video).is_err() {
             return self.stop(target);
+        }
+        if retained && !self.private && self.cadence.is_some_and(|(_, complete)| complete) {
+            self.backups.confirm(&self.system);
         }
         if ctl.audio && !self.capture.pcm.frames.is_empty() {
             out.audio.push(self.capture.pcm.batch());
