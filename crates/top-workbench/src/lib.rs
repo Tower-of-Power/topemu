@@ -29,10 +29,32 @@
 //! is the state between two turns. Seats with different field rates are at
 //! different instants there, each at its own field boundary.
 //!
-//! ## Phase
+//! ## Phase and anchor
 //!
 //! A seat's phase is the number of its own ticks that separate bench power-on
 //! from its first edge, so a positive phase makes the seat start later (T3).
+//!
+//! Where a seat stands is a pair: an edge of its own and the number of its own
+//! ticks from bench power-on to it. The pair starts as `(first cut, phase)`.
+//!
+//! ## Lining two machines up
+//!
+//! Rule group H of ADR-0040 lets one side run while the other waits, without
+//! leaving the timeline.
+//!
+//! - A held *component* takes no turns and accepts no events. A component is a
+//!   seat with every seat it is cabled to, so one end of a cable is never held
+//!   alone. At least one component always runs.
+//! - *Now* is the least instant among the running components. On release the
+//!   component goes on at the first edge of its own grid at or after now.
+//!   Nobody else moves, and a hold with no turn inside changes nothing.
+//! - The wait is a whole number of the seat's own ticks. It is exact, needs
+//!   one counter per seat, and overflows only where a bench without holds
+//!   would.
+//! - A machine state loaded into one seat, or a reset, may move that seat's
+//!   cut. The new cut is anchored where the seat already stood.
+//!
+//! All of it is logged, so a replay lines the machines up the same way.
 //!
 //! ## Not here
 //!

@@ -12,6 +12,8 @@ use top_time::Time;
 
 use crate::*;
 
+mod hold;
+
 const A: SeatIndex = SeatIndex(0);
 const B: SeatIndex = SeatIndex(1);
 
@@ -48,7 +50,10 @@ struct Pulse {
     fail_at: Option<u64>,
     stuck: bool,
     refuse: Option<EventError>,
-    seen: Vec<HostEventKind>,
+    /// Refuse to encode.
+    mute: bool,
+    /// Refuse this many images.
+    reject: u8,
 }
 
 impl Pulse {
@@ -64,7 +69,8 @@ impl Pulse {
             fail_at: None,
             stuck: false,
             refuse: None,
-            seen: Vec::new(),
+            mute: false,
+            reject: 0,
         }
     }
 }
@@ -103,7 +109,6 @@ impl Seat for Pulse {
                 }
                 _ => return Err(EventError::Unsupported),
             }
-            self.seen.push(event.kind.clone());
         }
         Ok(())
     }
@@ -135,11 +140,28 @@ impl Seat for Pulse {
     }
 
     fn checkpoint(&mut self) -> Result<SeatImage, StateError> {
-        Err(StateError::Unsupported)
+        if self.mute || self.cut.edge + self.field != self.field_end {
+            return Err(StateError::Unsupported);
+        }
+        let mut bytes = self.cut.edge.to_be_bytes().to_vec();
+        bytes.extend(self.state.to_be_bytes());
+        bytes.extend(self.pads.iter().flat_map(|pad| pad.to_be_bytes()));
+        Ok(SeatImage(bytes))
     }
 
-    fn restore(&mut self, _: &SeatImage) -> Result<(), StateError> {
-        Err(StateError::Unsupported)
+    fn restore(&mut self, image: &SeatImage) -> Result<(), StateError> {
+        let word = |at: usize| u64::from_be_bytes(image.0[at..at + 8].try_into().unwrap());
+        let pad = |at: usize| u16::from_be_bytes([image.0[at], image.0[at + 1]]);
+        self.cut.edge = word(0);
+        self.field_end = self.cut.edge + self.field;
+        if self.reject > 0 {
+            // Fail halfway.
+            self.reject -= 1;
+            return Err(StateError::Invalid);
+        }
+        self.state = word(8);
+        self.pads = [pad(16), pad(18)];
+        Ok(())
     }
 }
 
@@ -304,7 +326,7 @@ fn a_clock_reduces_its_rate_and_refuses_edges_it_cannot_place() {
     );
     let late = SeatClock::new(ratio(10, 1), Time::md(100), 5).unwrap();
     assert_eq!(late.instant(Time::md(105)), Ok(instant(1, 1, 1)));
-    assert_eq!(late.instant(Time::md(99)), Err(ClockError::BeforeOrigin));
+    assert_eq!(late.instant(Time::md(99)), Err(ClockError::BeforeAnchor));
     assert_eq!(late.instant(Time::gb(105)), Err(ClockError::ForeignDomain));
     let far = SeatClock::new(ratio(10, 1), Time::md(0), 1).unwrap();
     assert_eq!(far.instant(Time::md(u64::MAX)), Err(ClockError::Horizon));

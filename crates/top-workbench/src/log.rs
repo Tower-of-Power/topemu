@@ -5,7 +5,9 @@ use alloc::vec::Vec;
 
 use top_host_api::{HostEvent, ResetKind};
 
-use crate::{Bench, BenchError, BenchHost, Refusal, Route, Seat, SeatIndex, StepError, TurnReport};
+use crate::{
+    Bench, BenchError, BenchHost, Refusal, Route, Seat, SeatImage, SeatIndex, StepError, TurnReport,
+};
 
 /// A change of the bench itself, applied at a bench cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,6 +24,22 @@ pub enum BenchEvent {
     /// Take the seat off the bench. Its index is not reused.
     Remove {
         seat: SeatIndex,
+    },
+    /// Let a component wait while the others run. The list names every seat
+    /// of the component in order; an unlinked seat is a component of one.
+    Hold {
+        seats: Vec<SeatIndex>,
+    },
+    /// End a hold. The component goes on at the first own edge at or after
+    /// the instant the others have reached. Nobody else moves.
+    Release {
+        seats: Vec<SeatIndex>,
+    },
+    /// Load an ordinary single-machine state into an unlinked seat. The seat
+    /// keeps its place on the bench.
+    Import {
+        seat: SeatIndex,
+        image: SeatImage,
     },
 }
 
