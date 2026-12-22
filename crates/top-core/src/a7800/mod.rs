@@ -22,7 +22,7 @@ mod video;
 #[cfg(test)]
 mod tests;
 
-use core::{fmt, num::NonZeroU64};
+use core::{fmt, num::NonZeroU64, ops::ControlFlow};
 
 use top_6502::{Cpu, Direction, Registers, Sally};
 use top_bus::{Apply, Class, CycleStatus, Observer, SourceId, av::FrameSink};
@@ -40,6 +40,7 @@ use state::Parameters;
 
 pub use cart::{CartridgeInspect, cartridge_battery_key};
 pub use ports::Input;
+pub use slots::{BoardEvent, CpuWait};
 pub use state::{A7800FileTools, a7800_file_layouts};
 pub use top_a7800::BusMaster;
 pub use top_cart::a7800::BoardConfig;
@@ -47,12 +48,12 @@ pub use top_time::A7800TimingProfile;
 pub use video::{FrameBoundary, FrameEnd};
 
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
-pub const BEHAVIOUR_EPOCH: u32 = 1;
-pub const TIE_REVISION: u16 = 1;
-pub const POSITIONAL_REVISION: u16 = 1;
+pub const BEHAVIOUR_EPOCH: u32 = 2;
+pub const TIE_REVISION: u16 = 2;
+pub const POSITIONAL_REVISION: u16 = 4;
 pub const FRAME_CUT_REVISION: u16 = 3;
 
-const POLICY: &[u8] = b"A780/cart-v1/tie-v1/inptctrl-v1/pcm-v1/frame-cut-v3";
+const POLICY: &[u8] = b"A780/cart-v1/tie-v2/inptctrl-v1/pokey-phi2-v1/pcm-v2/frame-cut-v3";
 const SRAM_LEN: usize = 4096;
 
 static TABLE: ResourceTable =
@@ -164,7 +165,7 @@ pub enum PowerOnError {
 impl fmt::Display for PowerOnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BiosMissing(role) => write!(f, "missing {}", role.slot()),
+            Self::BiosMissing(role) => write!(f, "BIOS missing: requires {}", role.slot()),
             Self::BiosWrong(role) => write!(
                 f,
                 "no candidate matches the {} length and SHA-1",
@@ -194,6 +195,8 @@ pub enum Stop {
     Atari2600Mode,
     TiaVideo,
     TimeExhausted,
+    /// An observer stopped after consuming one ordered read at the grant edge.
+    MariaDmaRead,
 }
 
 impl Stop {
@@ -202,6 +205,7 @@ impl Stop {
             Self::Atari2600Mode => "Atari 7800 locked into Atari 2600 mode",
             Self::TiaVideo => "Atari 7800 selected TIA video",
             Self::TimeExhausted => "Atari 7800 reference time exhausted",
+            Self::MariaDmaRead => "Atari 7800 stopped between MARIA DMA reads",
         }
     }
 }
@@ -258,24 +262,33 @@ impl Composition for A7800 {
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
         let limit = exec.stop_at;
-        let mut trace = |strobe: slots::Strobe| {
-            let (class, written) = match strobe.proposal.direction {
-                Direction::Read => (Class::Sample, 0),
-                Direction::Write(data) => (Class::Change, u32::from(data)),
-            };
-            exec.apply(
-                strobe.target as u16,
-                &Apply {
-                    source: SourceId::Master(0),
-                    class,
-                    at: Time::a7800(strobe.at),
-                    order: 0,
-                    addr: u32::from(strobe.proposal.pin_address),
-                    written,
-                    sampled: u32::from(strobe.data),
-                    status: CycleStatus::Ok,
-                },
-            );
+        let mut trace = |event| {
+            if let BoardEvent::CpuStrobe {
+                at,
+                proposal,
+                data,
+                target,
+            } = event
+            {
+                let (class, written) = match proposal.direction {
+                    Direction::Read => (Class::Sample, 0),
+                    Direction::Write(data) => (Class::Change, u32::from(data)),
+                };
+                exec.apply(
+                    target,
+                    &Apply {
+                        source: SourceId::Master(0),
+                        class,
+                        at: Time::a7800(at),
+                        order: 0,
+                        addr: u32::from(proposal.pin_address),
+                        written,
+                        sampled: u32::from(data),
+                        status: CycleStatus::Ok,
+                    },
+                );
+            }
+            ControlFlow::Continue(())
         };
         let observe = X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS;
         machine
@@ -371,7 +384,10 @@ impl System<A7800> {
             tia: board::Tia::COLD,
             ports: ports::Ports::cold(config.left_difficulty_a, config.right_difficulty_a),
             cart,
+            sound: sound::ConnectorSound::new(config.cartridge, payload.len()),
             bios,
+            #[cfg(test)]
+            test_pokey: None,
         };
         let machine = Machine {
             parameters,
@@ -409,6 +425,19 @@ impl System<A7800> {
     #[must_use]
     pub const fn a7800_maria(&self) -> &Maria {
         &self.machine.sys.maria
+    }
+
+    /// Grant timestamp of the active MARIA pass, including its charged hold.
+    #[must_use]
+    pub fn a7800_dma_grant(&self) -> Option<Time> {
+        self.machine.sys.board.dma_grant.map(Time::a7800)
+    }
+
+    /// Current denied CPU slot, which can extend past a logical pin release.
+    #[must_use]
+    pub fn a7800_cpu_wait(&self) -> Option<(CpuWait, Time)> {
+        let slot = self.machine.sys.board.slot?;
+        Some((slot.wait?, Time::a7800(slot.end)))
     }
 
     /// Inspect cartridge wiring and mapping without issuing a bus strobe.
@@ -453,7 +482,7 @@ impl System<A7800> {
     /// Refuses invalid target times or provisional state, and returns a
     /// typed stop on fallback or time exhaustion.
     pub fn a7800_run_until(&mut self, target: Time) -> Result<Time, RunError> {
-        self.run_board(target, None)
+        self.run_board(target, None, None)
     }
 
     /// Advance the board and stream native MARIA spans and indexed PCM.
@@ -466,21 +495,40 @@ impl System<A7800> {
         target: Time,
         output: &mut dyn FrameSink,
     ) -> Result<Time, RunError> {
-        self.run_board(target, Some(output))
+        self.run_board(target, Some(output), None)
+    }
+
+    /// Stream ordered board events with optional native video and PCM.
+    ///
+    /// A break returned on a DMA read leaves an in-grant debugger cut with
+    /// that read consumed. Later ordinals resume before time advances.
+    /// Breaks on other events have no effect. Exact target cuts are exclusive.
+    ///
+    /// # Errors
+    /// Returns typed board stops, including `MariaDmaRead`, or refuses
+    /// invalid target times or provisional state.
+    pub fn a7800_run_observed(
+        &mut self,
+        target: Time,
+        output: Option<&mut dyn FrameSink>,
+        observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
+    ) -> Result<Time, RunError> {
+        self.run_board(target, output, Some(observe))
     }
 
     fn run_board(
         &mut self,
         target: Time,
         output: Option<&mut dyn FrameSink>,
+        trace: Option<&mut dyn FnMut(BoardEvent) -> ControlFlow<()>>,
     ) -> Result<Time, RunError> {
-        let present_video = output.is_some();
+        let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let from = self.cut();
         A7800::reference_bounds(&self.machine.sys, from, target).ok_or(RunError::InvalidTarget)?;
         self.machine.canonical().map_err(RunError::State)?;
         self.machine.begin_provisional();
         let m = &mut self.machine.sys;
-        let (cut, stop) = match m.advance(from.edge, target.edge, output, None) {
+        let (cut, stop) = match m.advance(from.edge, target.edge, output, trace) {
             Ok(()) if m.bus.control.fallback() => (target, Some(Stop::Atari2600Mode)),
             Ok(()) if present_video && m.bus.control.tia_video() => (target, Some(Stop::TiaVideo)),
             Ok(()) => (target, None),

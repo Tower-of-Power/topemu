@@ -46,14 +46,16 @@
 //!    | External Super CD-ROM² | Empty or Arcade Card Duo | Unit firmware | Unit | 2 MiB only with Duo card |
 //!    | Internal Super CD (Duo family) | Empty or Arcade Card Duo | Internal firmware | Unit | 2 MiB only with Duo card |
 //!    | Super CD-class unit | Arcade Card Pro | Slot, Super System firmware | Resolve one provider, the slot | 2 MiB on card |
-//!    | Compatible CD unit | Games Express blue or green card | Slot | Installed unit only | None |
+//!    | Japanese IFU-30, Super CD-ROM² add-on or Duo | Games Express blue or green card | Slot | Super CD or Duo unit only | None |
 //!    | Any CD unit | Game or Tennokoe Bank | Slot | Installed unit only | None |
 //!
 //!    A Japanese original unit has no built-in boot ROM. A ROM-bearing `HuCard`
 //!    replaces the internal boot ROM where one exists. Arcade Card Duo adds
 //!    ports and DRAM and uses the Super CD unit's firmware and 192 KiB. Arcade
 //!    Card Pro provides the missing 192 KiB on an original unit. Games Express
-//!    is its own boot firmware, with no RAM supplied by that card. Super CD's
+//!    is its own boot firmware, with no RAM supplied by that card. The
+//!    Games Express profile requires a Japanese PC Engine base and region
+//!    strap and a linear slot mapper (CD board note 12). Super CD's
 //!    192 KiB and the original CD unit's 64 KiB occupy separate ranges even
 //!    when they share a physical chip. Never add duplicate capacity by
 //!    summing providers for the same aperture. `LaserActive` PACs select their
@@ -209,8 +211,10 @@
 //!    | Games Express green | 16384 | 2deab749901d41072fb8bd7380c61a161aaf8ec0 |
 //!
 //!    The pool's short-name v2 JP file is v2.1 by hash. Both short-name
-//!    Games Express files are blue by hash. Separate internal Duo, external
-//!    Super CD, Arcade Pro and `LaserActive` boot dumps have no independently
+//!    Games Express files are blue by hash. Both revisions are identified
+//!    by normalized size and SHA-1 after header and bit-order resolution.
+//!    Separate internal Duo, external Super CD, Arcade Pro and `LaserActive`
+//!    boot dumps have no independently
 //!    identified rows in this pool. An Arcade Duo card has no standalone
 //!    boot image in this composition. For firmware below 256 KiB use the
 //!    linear power-of-two mirror. The 192 KiB provider overlays only 68–7F.
@@ -491,16 +495,6 @@ register_masters!(PceMaster { Cpu, Video, Cd });
 pub(super) const CPU: u8 = PceMaster::Cpu as u8;
 pub(super) const VIDEO: u8 = PceMaster::Video as u8;
 pub(super) const CD: u8 = PceMaster::Cd as u8;
-pub(super) const VIDEO_DMA: [DmaChannel<super::video::Channel>; 2] = [
-    DmaChannel {
-        key: super::video::Channel::Satb,
-        master: VIDEO,
-    },
-    DmaChannel {
-        key: super::video::Channel::Vram,
-        master: VIDEO,
-    },
-];
 pub(super) const CD_DMA: DmaChannel<super::cd::Channel> = DmaChannel {
     key: super::cd::Channel::Adpcm,
     master: CD,
@@ -532,6 +526,7 @@ pub enum PceError {
     OrdinalExhausted,
     CdMedia,
     CdUnavailable,
+    GamesExpressHardware(cd::GamesExpressHardwareError),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -579,8 +574,7 @@ impl Devices {
 }
 
 impl System<Pce> {
-    /// Build a CORE1 fixture from a normalized HuCard image and the mapper
-    /// named by the profile.
+    /// Build a single-VDC PC Engine from a normalized HuCard image using the selected mapper.
     /// CPU bootstrap and vector observations are due at the initial cut.
     ///
     /// # Errors
@@ -591,19 +585,46 @@ impl System<Pce> {
         rom: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, rom, instance, None)
+        Self::new_pce_board(profile, rom, instance, None, true)
     }
 
     /// Build a CD-capable board with normalized firmware and a fixed disc manifest.
     ///
     /// # Errors
-    /// Rejects incompatible firmware sizes, invalid disc descriptors or state layout.
+    /// Rejects incompatible firmware sizes or Games Express hardware, invalid
+    /// disc descriptors or invalid state layout.
     pub fn new_pce_cd(
         profile: PceProfile,
         boot: CdBoot<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, boot.firmware, instance, Some(boot))
+        Self::new_pce_board(profile, boot.firmware, instance, Some(boot), true)
+    }
+
+    /// Build the CORE1 fixture with a blank raster and the board mixer.
+    ///
+    /// # Errors
+    /// Rejects an image the mapper cannot hold, an unsupported mapper
+    /// or an invalid machine state layout.
+    pub fn new_pce_core1(
+        profile: PceProfile,
+        rom: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(profile, rom, instance, None, false)
+    }
+
+    /// Build the original CD1 fixture with a blank raster.
+    ///
+    /// # Errors
+    /// Rejects incompatible firmware sizes or Games Express hardware, invalid
+    /// disc descriptors or invalid state layout.
+    pub fn new_pce_cd_core1(
+        profile: PceProfile,
+        boot: CdBoot<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(profile, boot.firmware, instance, Some(boot), false)
     }
 
     fn new_pce_board(
@@ -611,9 +632,19 @@ impl System<Pce> {
         rom: &[u8],
         instance: NonZeroU64,
         boot: Option<CdBoot<'_>>,
+        single_video: bool,
     ) -> Result<Self, PceError> {
+        if let Some(boot) = boot
+            .as_ref()
+            .filter(|boot| boot.board.firmware.is_games_express())
+        {
+            boot.board
+                .unit
+                .validate_games_express(profile)
+                .map_err(PceError::GamesExpressHardware)?;
+        }
         let card = SlotCard::new(rom, profile.mapper)?;
-        let mut params = Parameters::new(profile, card.bytes());
+        let mut params = Parameters::new(profile, card.bytes(), single_video);
         let expansion = if let Some(boot) = boot {
             if !boot.board.accepts_firmware(rom.len()) {
                 return Err(PceError::RomSize);
@@ -635,7 +666,11 @@ impl System<Pce> {
                 card,
                 input: Input::Pad(PadState::default()),
                 expansion,
-                video: Video::Blank(Raster::default()),
+                video: if single_video {
+                    Video::single()
+                } else {
+                    Video::Blank(Raster::default())
+                },
                 sound,
             },
         };
