@@ -98,7 +98,7 @@ impl TdoAudioState {
 
     /// Shifts a new timestamped DAC stereo pair into the FIR history and schedules
     /// the following `AUDWS` edge at `at + dac_period`.
-    pub(super) fn push_dac_sample(&mut self, at: u64, dac_period: u64, sample: [i16; 2]) {
+    pub fn push_dac_sample(&mut self, at: u64, dac_period: u64, sample: [i16; 2]) {
         self.taps.copy_within(1.., 0);
         self.taps[FIR_TAPS - 1] = sample;
         self.held = sample;
@@ -108,7 +108,7 @@ impl TdoAudioState {
 
     /// Recomputes `next_dac_tick` after an `AUDOUT` register update while keeping
     /// the power-on 44,100 Hz grid aligned when the stock divider is active.
-    pub(super) fn resync_dac_schedule(&mut self, at: u64, dac_period: u64) {
+    pub fn resync_dac_schedule(&mut self, at: u64, dac_period: u64) {
         let candidate = self
             .last_dac_tick
             .saturating_add(dac_period)
@@ -124,7 +124,7 @@ impl TdoAudioState {
     /// Evaluates the Q15 polyphase FIR filter at `at` and advances the canonical
     /// 48 kHz output index and `147/160` integer phase accumulator.
     #[must_use]
-    pub(super) fn emit_sample(&mut self, at: u64) -> [i16; 2] {
+    pub fn emit_sample(&mut self, at: u64) -> [i16; 2] {
         let dac_span = self.next_dac_tick.saturating_sub(self.last_dac_tick).max(1);
         let elapsed = at.saturating_sub(self.last_dac_tick).min(dac_span - 1);
         let phase_u128 = (u128::from(elapsed) * u128::from(RESAMPLER_DEN)) / u128::from(dac_span);
@@ -195,7 +195,7 @@ impl TdoAudioState {
 }
 
 /// Non-serialized staging buffer for `System::<Tdo>::tdo_run_until_audio`.
-pub(crate) struct TdoPcmCapture {
+pub struct TdoPcmCapture {
     armed: bool,
     first: u64,
     frames: Vec<[i16; 2]>,
@@ -203,7 +203,11 @@ pub(crate) struct TdoPcmCapture {
 
 impl TdoPcmCapture {
     #[must_use]
-    pub(super) const fn new() -> Self {
+    #[expect(
+        clippy::new_without_default,
+        reason = "The assembly constructs its capture buffer explicitly"
+    )]
+    pub const fn new() -> Self {
         Self {
             armed: false,
             first: 0,
@@ -211,26 +215,26 @@ impl TdoPcmCapture {
         }
     }
 
-    pub(super) fn arm(&mut self, first: u64) {
+    pub fn arm(&mut self, first: u64) {
         self.armed = true;
         self.first = first;
         self.frames.clear();
     }
 
-    pub(super) fn sync_index(&mut self, index: u64) {
+    pub fn sync_index(&mut self, index: u64) {
         if self.armed {
             self.first = index;
             self.frames.clear();
         }
     }
 
-    pub(super) fn record(&mut self, frame: [i16; 2]) {
+    pub fn record(&mut self, frame: [i16; 2]) {
         if self.armed {
             self.frames.push(frame);
         }
     }
 
-    pub(super) fn finish(&mut self, keep: bool, sink: &mut impl AudioSink) {
+    pub fn finish(&mut self, keep: bool, sink: &mut impl AudioSink) {
         self.armed = false;
         if keep && !self.frames.is_empty() {
             sink.push(PcmBatch {
@@ -251,7 +255,7 @@ fn expected_phase(output_index: u64) -> u16 {
 /// Divides a Q15 fixed-point accumulator by `32_768` using round-to-nearest-even
 /// and saturates once to `i16`.
 #[must_use]
-pub(super) fn round_q15_to_i16(acc: i64) -> i16 {
+fn round_q15_to_i16(acc: i64) -> i16 {
     let q = acc >> 15;
     let rem = acc & Q15_MASK;
     let rounded = if rem > Q15_HALF || (rem == Q15_HALF && (q & 1) != 0) {
@@ -261,4 +265,56 @@ pub(super) fn round_q15_to_i16(acc: i64) -> i16 {
     };
     let clamped = rounded.clamp(i64::from(i16::MIN), i64::from(i16::MAX));
     i16::try_from(clamped).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_time::TdoStandard;
+
+    #[test]
+    fn resampler_ratio_unity_dc_and_rounding() {
+        assert_eq!(TDO_AUDIO_SOURCE_ID, SourceId::TdoClio);
+        assert_eq!(AUDIO_RATE, 48_000);
+        assert_eq!((RESAMPLER_NUM, RESAMPLER_DEN), (147, 160));
+
+        // Exact round-to-nearest-even and final i16 saturation.
+        assert_eq!(round_q15_to_i16(1 << 14), 0);
+        assert_eq!(round_q15_to_i16(3 << 14), 2);
+        assert_eq!(round_q15_to_i16(-(1 << 14)), 0);
+        assert_eq!(round_q15_to_i16(-(3 << 14)), -2);
+        assert_eq!(
+            round_q15_to_i16(i64::from(i16::MAX) * 32_768 + 65_536),
+            i16::MAX
+        );
+        assert_eq!(
+            round_q15_to_i16(i64::from(i16::MIN) * 32_768 - 65_536),
+            i16::MIN
+        );
+
+        // Exact 147/160 phase wrap and unity DC gain on both NTSC and PAL grids.
+        for standard in [TdoStandard::Ntsc, TdoStandard::Pal] {
+            let tb = TdoTimebase::new(standard);
+            let dac_p = u64::from(tb.cdda_pair());
+            let out_p = u64::from(tb.output_pair());
+            let mut audio = TdoAudioState::power_on(tb);
+            let level = [12_345i16, -23_456i16];
+            for i in 0..8u64 {
+                audio.push_dac_sample(i * dac_p, dac_p, level);
+            }
+            let base_tick = 7 * dac_p;
+            audio.output_index = 0;
+            audio.phase_num = 0;
+            for step in 0..160u64 {
+                let at = base_tick + step * out_p;
+                while audio.next_dac_tick <= at {
+                    let next_at = audio.next_dac_tick;
+                    audio.push_dac_sample(next_at, dac_p, level);
+                }
+                assert_eq!(audio.emit_sample(at), level);
+            }
+            assert_eq!(audio.output_index, 160);
+            assert_eq!(audio.phase_num, 0);
+        }
+    }
 }

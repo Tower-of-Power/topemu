@@ -3390,6 +3390,7 @@ dependencies = [
  "top-suzy",
  "top-svp",
  "top-tia",
+ "top-tdo",
  "top-time",
  "top-tlcs900",
  "top-tom",
@@ -4075,6 +4076,16 @@ version = "0.1.0"
 dependencies = [
  "top-core",
  "top-state",
+]
+
+[[package]]
+name = "top-tdo"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]
