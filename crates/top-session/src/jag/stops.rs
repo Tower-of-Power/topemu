@@ -13,7 +13,10 @@ use top_host_api::{
     SourceId, StepUnit, StopDetail, Time, WriterOrigin,
 };
 
-use super::debug::{GPU, GPU_SPACE, MAX_ADDRESS};
+use super::{
+    debug::{GPU, GPU_SPACE, MAX_ADDRESS},
+    video_debug::Recorder,
+};
 use crate::{M68K, M68K_SPACE};
 
 const WRITES: usize = 32_768;
@@ -174,6 +177,7 @@ impl StopMatches {
 pub(super) struct Debug {
     pub rules: Vec<(RuleId, Rule)>,
     pub writes: Option<Writes>,
+    pub video: Option<Recorder>,
     next_id: RuleId,
     progress: Progress,
     trial: Progress,
@@ -183,7 +187,10 @@ pub(super) struct Debug {
 
 impl Debug {
     pub fn active(&self) -> bool {
-        !self.rules.is_empty() || self.progress.step.is_some() || self.writes.is_some()
+        !self.rules.is_empty()
+            || self.progress.step.is_some()
+            || self.writes.is_some()
+            || self.video.is_some()
     }
 
     pub fn id(&mut self) -> RuleId {
@@ -224,6 +231,7 @@ impl Debug {
         self.progress = Progress::default();
         self.trial = Progress::default();
         self.writes = self.writes.as_ref().map(|_| Writes::new(cut));
+        self.video = self.video.as_ref().map(|_| Recorder::default());
     }
 
     pub fn begin(&mut self, target: Time, pending_input: bool) {
@@ -473,6 +481,11 @@ impl Debugger for Debug {
                 if let DebugEvent::DramWrite { access, lanes } = *event {
                     writes.push(at, access, self.progress.cpu_writer, lanes);
                 }
+            }
+        }
+        if let Some(video) = &mut self.video {
+            for &event in events {
+                video.retain(at, event);
             }
         }
         core::mem::swap(&mut self.progress, &mut self.trial);

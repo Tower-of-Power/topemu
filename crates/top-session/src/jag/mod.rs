@@ -27,6 +27,7 @@ mod presentation;
 mod saves;
 mod state;
 mod stops;
+mod video_debug;
 
 pub use debug::{GPU, GPU_SPACE};
 

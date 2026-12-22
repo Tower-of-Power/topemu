@@ -293,6 +293,16 @@ pub struct Transfer {
     pub write: Option<u64>,
 }
 
+/// The phrase an active pass is transferring, for read-only observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Header,
+    Attributes,
+    Scale,
+    Pixels,
+    Writeback,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Interrupt {
     Gpu,
@@ -402,7 +412,13 @@ impl Row {
         self.fetched += 1;
     }
 
-    fn draw(&mut self, raster: &mut Raster, pass: Pass, at: u64) {
+    fn draw(
+        &mut self,
+        raster: &mut Raster,
+        pass: Pass,
+        at: u64,
+        written: &mut impl FnMut(usize, &[u16]),
+    ) {
         if core::mem::take(&mut self.cooldown) {
             return;
         }
@@ -417,7 +433,7 @@ impl Row {
         let stride = if depth == 5 { 2 } else { 1 };
         for _ in 0..samples {
             let pixel = (phrase >> (64 - bits - self.bit % 64)) & ((1 << bits) - 1);
-            self.composite(raster, pass, at, pixel, bits);
+            self.composite(raster, pass, at, pixel, bits, written);
             self.x += if self.attributes & FLAG_REFLECT == 0 {
                 stride
             } else {
@@ -449,19 +465,25 @@ impl Row {
         }
     }
 
-    fn composite(&self, raster: &mut Raster, pass: Pass, at: u64, pixel: u64, bits: u32) {
+    fn composite(
+        &self,
+        raster: &mut Raster,
+        pass: Pass,
+        at: u64,
+        pixel: u64,
+        bits: u32,
+        written: &mut impl FnMut(usize, &[u16]),
+    ) {
         if pixel == 0 && self.attributes & FLAG_TRANS != 0 {
             return;
         }
         if let Ok(word) = usize::try_from(self.x) {
             let [_, _, _, _, a, b, c, d] = pixel.to_be_bytes();
             if bits == 32 {
-                raster.write_pass(
-                    pass,
-                    at,
-                    word,
-                    &[u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])],
-                );
+                let pair = [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])];
+                if raster.write_pass(pass, at, word, &pair) {
+                    written(word, &pair);
+                }
             } else {
                 let mut native = if bits <= 8 {
                     let mask = u8::MAX >> (8 - bits);
@@ -476,7 +498,9 @@ impl Row {
                     };
                     native = add_cry(dst, native);
                 }
-                raster.write_pass(pass, at, word, &[native]);
+                if raster.write_pass(pass, at, word, &[native]) {
+                    written(word, &[native]);
+                }
             }
         }
     }
@@ -550,6 +574,30 @@ impl ObjectProcessor {
     #[must_use]
     pub const fn pass(&self) -> Option<Pass> {
         self.pass
+    }
+
+    /// The programmed list start.
+    #[must_use]
+    pub const fn olp(&self) -> u32 {
+        self.olp
+    }
+
+    /// The OBF branch flag.
+    #[must_use]
+    pub const fn object_flag(&self) -> bool {
+        self.obf
+    }
+
+    #[must_use]
+    pub const fn stage(&self) -> Option<Stage> {
+        match self.phase {
+            Phase::Idle | Phase::Suspended => None,
+            Phase::Header => Some(Stage::Header),
+            Phase::Attributes => Some(Stage::Attributes),
+            Phase::Scale => Some(Stage::Scale),
+            Phase::Pixels => Some(Stage::Pixels),
+            Phase::Writeback | Phase::ScaleWriteback => Some(Stage::Writeback),
+        }
     }
 
     #[must_use]
@@ -700,8 +748,19 @@ impl ObjectProcessor {
     }
 
     pub fn tick_pixels(&mut self, raster: &mut Raster, at: u64) {
+        self.tick_pixels_observed(raster, at, &mut |_, _| {});
+    }
+
+    /// [`Self::tick_pixels`], also reporting each accepted line-buffer write
+    /// as its first word index and native words. Reporting changes nothing.
+    pub fn tick_pixels_observed(
+        &mut self,
+        raster: &mut Raster,
+        at: u64,
+        written: &mut impl FnMut(usize, &[u16]),
+    ) {
         if let Some(pass) = self.pass.filter(|_| self.phase == Phase::Pixels) {
-            self.row.draw(raster, pass, at);
+            self.row.draw(raster, pass, at, written);
             if self.row.finished() && !self.row.cooldown {
                 self.begin_writeback();
             }

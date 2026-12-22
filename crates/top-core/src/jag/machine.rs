@@ -185,9 +185,13 @@ impl JagMachine {
         let mut signals = Signals::default();
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
-            board
-                .op
-                .sample_video(at, &board.tom.raster, board.state.unlocked, &mut self.bus);
+            board.op.sample_video(
+                at,
+                &board.tom.raster,
+                board.state.unlocked,
+                &mut self.bus,
+                debug,
+            );
         }
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
@@ -203,11 +207,25 @@ impl JagMachine {
         board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
         if board.state.next_system == at {
-            board.op.engine.tick_pixels(&mut board.tom.raster, at);
+            if D::ENABLED {
+                board.op.engine.tick_pixels_observed(
+                    &mut board.tom.raster,
+                    at,
+                    &mut |first, words| {
+                        for (word, &value) in (first..).zip(words) {
+                            if let Ok(word) = u16::try_from(word) {
+                                debug.push(DebugEvent::OpWrite { word, value });
+                            }
+                        }
+                    },
+                );
+            } else {
+                board.op.engine.tick_pixels(&mut board.tom.raster, at);
+            }
         }
         board
             .op
-            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals);
+            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
         if let Some(cd) = &mut board.cd {
@@ -241,6 +259,13 @@ impl JagMachine {
                 signals.tom |= 1 << 1;
             }
             board.jerry.tick(at, &mut self.bus);
+        }
+        if D::ENABLED && signals.tom != 0 {
+            debug.push(DebugEvent::TomIrq {
+                sources: signals.tom,
+                hc: board.tom.raster.read(4).unwrap_or_default(),
+                vc: board.tom.raster.read(6).unwrap_or_default(),
+            });
         }
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {

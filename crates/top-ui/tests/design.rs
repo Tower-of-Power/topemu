@@ -5571,3 +5571,123 @@ fn tdo_missing_kanji_firmware_gallery() {
     state.node(Role::Button, "Open BIOS settings");
     state.dump("3do-firmware-refusal");
 }
+
+/// Two passes: a bitmap and a taken branch, one of them cut off.
+fn jag_sample() -> top_host_api::JagVideoView {
+    use std::sync::Arc;
+    use top_host_api::{
+        JAG_LINE_WORDS, JagBitmap, JagOpEnd, JagOpLine, JagOpObject, JagVideoIrq, JagVideoView,
+    };
+
+    let branch = JagOpObject {
+        address: 0x1000,
+        header: 3 | 100 << 3 | 1 << 14 | (0x2000 >> 3) << 24,
+        next: Some(0x2000),
+        ticks: 6,
+        ..JagOpObject::default()
+    };
+    let bitmap = JagOpObject {
+        address: 0x2000,
+        header: (0x3000 >> 3) << 43 | 8 << 14 | 40 << 3,
+        attributes: Some(3 << 12 | 1 << 15 | 4 << 18 | 4 << 28 | 1 << 47),
+        words: 32,
+        ticks: 40,
+        ..JagOpObject::default()
+    };
+    let line = |vc: u16, end: JagOpEnd| {
+        let mut owners = vec![0; JAG_LINE_WORDS];
+        owners[16..48].fill(2);
+        Arc::new(JagOpLine {
+            vc,
+            end,
+            ticks: 46,
+            phrases: 9,
+            objects: vec![branch, bitmap],
+            words: vec![0; JAG_LINE_WORDS],
+            owners,
+            rgb: vec![[200, 40, 40]; JAG_LINE_WORDS],
+            ..JagOpLine::default()
+        })
+    };
+    let clut: Vec<u16> = (0..=255).map(|index| index * 0x0101).collect();
+    let clut_rgb: Vec<[u8; 3]> = (0..=255).map(|index| [index, 0, 255 - index]).collect();
+    JagVideoView {
+        recording: true,
+        hc: 0x500,
+        vc: 0x829,
+        int1_enabled: 1,
+        int1_pending: 9,
+        olp: 0x1000,
+        registers: vec![("VMODE", 7), ("VI", 507)],
+        clut,
+        clut_cry: clut_rgb.clone(),
+        clut_rgb,
+        buffers: [vec![0; JAG_LINE_WORDS], vec![0; JAG_LINE_WORDS]],
+        buffer_rgb: [
+            vec![[0, 80, 0]; JAG_LINE_WORDS],
+            vec![[0, 0, 80]; JAG_LINE_WORDS],
+        ],
+        lines: vec![line(40, JagOpEnd::Finished), line(42, JagOpEnd::CutOff)],
+        irqs: vec![JagVideoIrq {
+            at: 1234,
+            sources: 1,
+            hc: 0,
+            vc: 507,
+        }],
+        bitmap: Some(JagBitmap {
+            width: 32,
+            height: 8,
+            pixels: vec![Some([0, 200, 200]); 256],
+        }),
+        ..JagVideoView::default()
+    }
+}
+
+fn jag_page(page: top_ui::debugger::JagPage) -> State {
+    let view = jag_sample();
+    let mut viewers = top_ui::debugger::JagViewers::default();
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        let _ = viewers.show_video(ui, page, &view);
+    });
+    gallery.see().page([], |ui| {
+        let _ = viewers.show_video(ui, page, &view);
+    })
+}
+
+#[test]
+fn jag_objects_page_lists_passes_objects_and_branches() {
+    // GOLDEN: `design-jag-objects.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = jag_page(top_ui::debugger::JagPage::Objects);
+    state.node(Role::Label, "OLP $001000 · OBF 0 · 2 lines recorded");
+    state.node(Role::Label, "Object list at VC 40");
+    state.node(Role::Label, "VC<Y → $002000 taken");
+    state.node(Role::Button, "Save PNG…");
+    state.dump("jag-objects");
+}
+
+#[test]
+fn jag_line_buffer_page_names_the_scanned_bank() {
+    // GOLDEN: `design-jag-line-buffers.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = jag_page(top_ui::debugger::JagPage::LineBuffers);
+    state.node(Role::Label, "Buffer A · scanning out");
+    state.node(Role::Label, "Buffer B · OP write buffer");
+    state.dump("jag-line-buffers");
+}
+
+#[test]
+fn jag_clut_page_decodes_the_selected_entry() {
+    // GOLDEN: `design-jag-clut.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = jag_page(top_ui::debugger::JagPage::Clut);
+    state.node(Role::Label, "Entry 0 · $0000");
+    state.dump("jag-clut");
+}
+
+#[test]
+fn jag_timing_page_names_beam_and_interrupts() {
+    // GOLDEN: `design-jag-timing.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = jag_page(top_ui::debugger::JagPage::Timing);
+    state.node(Role::Label, "Beam: HC 256 (half 2) · VC 41 (field 1)");
+    state.node(Role::Label, "INT1 pending: Video, PIT");
+    state.dump("jag-timing");
+}

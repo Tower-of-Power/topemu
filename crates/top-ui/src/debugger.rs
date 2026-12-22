@@ -13,6 +13,7 @@ mod symbols;
 mod tools;
 mod view;
 mod watch;
+pub use tools::jag::{Page as JagPage, Save as JagSave, Viewers as JagViewers};
 pub use tools::neo_system::NeoSystemPanel;
 pub use tools::tdo_audio::TdoAudioPanel;
 pub use tools::tdo_portfolio::TdoPortfolioPanel;

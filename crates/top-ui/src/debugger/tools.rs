@@ -9,6 +9,7 @@ mod gb_mapper;
 mod gb_ppu;
 mod guest_faults;
 mod inspection;
+pub(super) mod jag;
 mod lynx_audio;
 mod lynx_events;
 mod neo_bus;
@@ -92,6 +93,8 @@ pub(super) enum Panel {
     Bios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
+    /// An Atari Jaguar viewer, registered in [`jag`].
+    Jag(jag::Page),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -107,6 +110,7 @@ pub(super) struct Request {
     snes_spc_download: bool,
     gb_events_selected: Option<(u16, u16)>,
     lynx_events_selected: Option<u16>,
+    jag: jag::Request,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -191,6 +195,7 @@ pub(super) enum Data {
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
     /// Game Boy / Game Boy Color cartridge mapper snapshot (`#832`).
     GbMapper(Option<Box<GbMapperDebug>>),
+    Jag(jag::Data),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -298,6 +303,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.gb_mapper_supported() {
         panels.push(Panel::GbMapper);
     }
+    panels.extend(jag::pages(probe).map(Panel::Jag));
     panels
 }
 
@@ -526,6 +532,7 @@ impl Request {
                 }
             }
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
+            Panel::Jag(page) => Data::Jag(jag::capture(probe, page, self.jag)),
         })
     }
 }
@@ -558,6 +565,7 @@ pub(super) struct Tools {
     lspc: crate::lspc::Viewer,
     ym2610: ym2610::Ym2610Panel,
     neo_system: neo_system::NeoSystemPanel,
+    jag: jag::Viewers,
     /// The layout preset in effect (UX-A6), until a panel is chosen by hand.
     preset: Option<DebuggerPreset>,
     /// The preset waits for the session's panel list to pick its panel.
@@ -573,6 +581,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         DebuggerPreset::Graphics => &[
             (Panel::Raster, None),
             (Panel::Lspc, None),
+            (Panel::Jag(jag::Page::Objects), None),
             (Panel::GbPpu, None),
             (Panel::SnesPpu, None),
             (Panel::SnesRegisters, None),
@@ -655,6 +664,7 @@ impl Tools {
     pub(super) fn request(&self) -> Request {
         let (lspc_sprite, lspc_fix, lspc_fix_bank) = self.lspc.tile_request();
         Request {
+            jag: self.jag.request(),
             panel: self.panel,
             offset: self.search.offset,
             cdl: (self.panel == Panel::Cdl)
@@ -727,6 +737,11 @@ impl Tools {
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, name);
+                }
+            }
+            for &panel in &self.panels {
+                if let Panel::Jag(page) = panel {
+                    ui.selectable_value(&mut self.panel, panel, page.label());
                 }
             }
         });
@@ -978,6 +993,7 @@ impl Tools {
                     .show(ui, *options, frame.as_deref())
                     .map(Command::Workspace);
             }
+            (Panel::Jag(page), Data::Jag(data)) => return self.jag.show(ui, page, data),
             (panel, Data::A2600(view)) => {
                 match view {
                     Ok(view) => match panel {

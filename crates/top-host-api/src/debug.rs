@@ -16,6 +16,7 @@ mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod jag_video;
 mod lspc;
 mod lynx_audio;
 mod lynx_buffers;
@@ -45,6 +46,7 @@ pub use gb_apu::*;
 pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
+pub use jag_video::*;
 pub use lspc::*;
 pub use lynx_audio::*;
 pub use lynx_buffers::*;
@@ -2093,6 +2095,34 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
     /// `Unavailable` when the capture is disabled.
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// `None` when the probe has no Jaguar video viewers; otherwise whether
+    /// passes are being recorded.
+    fn jag_video_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Start or stop recording OP passes and Tom interrupts. Stopping drops
+    /// the record. Never changes emulation.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn set_jag_video(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Drop the record without stopping.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Unavailable` when stopped.
+    fn clear_jag_video(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned snapshot of the video hardware and the record. Every read is a
+    /// peek, taken only while a viewer is open.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn jag_video_view(&self, _request: JagVideoRequest) -> Result<JagVideoView, DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Whether this probe has an LSPC the viewer can read. This does not copy VRAM.
