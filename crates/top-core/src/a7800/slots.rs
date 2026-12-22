@@ -291,6 +291,7 @@ impl Machine {
         result
     }
 
+    #[allow(clippy::too_many_lines)] // One ordered pass over the board deadlines.
     fn advance_calendar(
         &mut self,
         from: u64,

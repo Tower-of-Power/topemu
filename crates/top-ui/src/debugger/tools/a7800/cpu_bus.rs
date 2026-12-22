@@ -104,7 +104,7 @@ fn event_text(event: Event) -> String {
             address,
             value,
             write,
-        } => format!("SALLY {} ${address:04X} = ${value:02X}", direction(write),),
+        } => format!("SALLY {} ${address:04X} = ${value:02X}", direction(write)),
         Event::Hold {
             address,
             until,

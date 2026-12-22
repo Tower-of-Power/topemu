@@ -659,6 +659,7 @@ impl System<A7800> {
     /// # Errors
     /// Refuses a foreign or past timestamp, a port that does not exist or
     /// does not hold the matching device, or a full queue.
+    #[allow(clippy::too_many_lines)] // One arm per input event.
     pub fn a7800_submit_input(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
         if !A7800Timebase::is_live(at) {
             return Err(SubmitError::Invalid);

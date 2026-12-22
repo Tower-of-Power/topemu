@@ -232,6 +232,17 @@ fn ntsc_retail_reset_fetch_with_cartridge_mapped() {
     );
 }
 
+struct HandOff;
+impl top_core::av::FrameSink for HandOff {
+    fn wants_pixels(&self) -> bool {
+        false
+    }
+    fn span(&mut self, _: top_core::av::Span, _: &[top_core::av::PixelCode]) {}
+    fn a7800_stop_after_frame(&self) -> bool {
+        true
+    }
+}
+
 #[test]
 fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
     let (Some(bios), Some(cart)) = (media_file(NTSC_BIOS), media_file(INVALID)) else {
@@ -244,16 +255,6 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
     // MARIA off selects the 2600 map, where the stack page is RIOT RAM.
     let mut maria_on = false;
     let deadline = NTSC_LIMIT * system.a7800_timebase().ticks_per_second();
-    struct HandOff;
-    impl top_core::av::FrameSink for HandOff {
-        fn wants_pixels(&self) -> bool {
-            false
-        }
-        fn span(&mut self, _: top_core::av::Span, _: &[top_core::av::PixelCode]) {}
-        fn a7800_stop_after_frame(&self) -> bool {
-            true
-        }
-    }
     while system.cut().edge < deadline && fallback.is_none() {
         system
             .a7800_run_observed(Time::a7800(deadline), Some(&mut HandOff), &mut |event| {

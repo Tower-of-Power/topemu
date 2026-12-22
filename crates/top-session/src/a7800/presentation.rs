@@ -385,14 +385,16 @@ impl Capture {
         });
         self.projected.clear();
         if boundary.mixed {
+            let [maria_spans, maria_codes] = [maria.spans.len(), maria.codes.len()]
+                .map(|len| u32::try_from(len).expect("one field of picture"));
             append_source(&mut self.projected, &maria, 0);
-            append_source(&mut self.projected, &tia, maria.spans.len() as u32);
+            append_source(&mut self.projected, &tia, maria_spans);
             self.mixed_codes.extend_from_slice(maria.codes);
             self.mixed_codes.extend_from_slice(tia.codes);
             self.mixed_spans.extend_from_slice(maria.spans);
             self.mixed_spans
                 .extend(tia.spans.iter().map(|span| av::SourceSpan {
-                    first: span.first + maria.codes.len() as u32,
+                    first: span.first + maria_codes,
                     ..*span
                 }));
             let sources = [maria, tia];
