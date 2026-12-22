@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Bounded instruction and function cost accounting for unbanked CPUs.
+//! Bounded instruction and function cost accounting by logical address and optional bank.
 
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::cmp::Reverse;
@@ -10,10 +10,10 @@ use top_host_api::{
 
 #[derive(Clone, Default)]
 pub(super) struct CpuProfile {
-    root: Option<u32>,
+    root: Option<ProfileAddress>,
     total: ProfileCost,
-    pcs: BTreeMap<u32, ProfileCost>,
-    functions: BTreeMap<u32, ProfileFunction>,
+    pcs: BTreeMap<ProfileAddress, ProfileCost>,
+    functions: BTreeMap<ProfileAddress, ProfileFunction>,
     loss: ProfileLoss,
     resets: u64,
 }
@@ -28,12 +28,12 @@ const fn address(pc: u32) -> ProfileAddress {
 }
 
 impl CpuProfile {
-    fn function(&mut self, pc: u32) -> Option<&mut ProfileFunction> {
+    fn function(&mut self, pc: ProfileAddress) -> Option<&mut ProfileFunction> {
         if self.functions.len() >= MAX_PROFILE_FUNCTIONS && !self.functions.contains_key(&pc) {
             return None;
         }
         Some(self.functions.entry(pc).or_insert_with(|| ProfileFunction {
-            entry: address(pc),
+            entry: pc,
             symbol: None,
             entries: 0,
             self_cost: ProfileCost::default(),
@@ -44,6 +44,10 @@ impl CpuProfile {
     }
 
     pub(super) fn entered(&mut self, pc: u32) {
+        self.entered_at(address(pc));
+    }
+
+    pub(super) fn entered_at(&mut self, pc: ProfileAddress) {
         if let Some(row) = self.function(pc) {
             row.entries = row.entries.saturating_add(1);
         } else {
@@ -52,7 +56,7 @@ impl CpuProfile {
         }
     }
 
-    fn charge(&mut self, pc: u32, ticks: u64, own: bool, inferred: bool) {
+    fn charge(&mut self, pc: ProfileAddress, ticks: u64, own: bool, inferred: bool) {
         if let Some(row) = self.function(pc) {
             add(&mut row.inclusive_cost, ticks);
             if inferred {
@@ -76,6 +80,17 @@ impl CpuProfile {
         &mut self,
         instruction: Option<(u32, u64)>,
         frames: impl IntoIterator<Item = u32>,
+    ) {
+        self.retire_at(
+            instruction.map(|(pc, ticks)| (address(pc), ticks)),
+            frames.into_iter().map(address),
+        );
+    }
+
+    pub(super) fn retire_at(
+        &mut self,
+        instruction: Option<(ProfileAddress, u64)>,
+        frames: impl IntoIterator<Item = ProfileAddress>,
     ) {
         let Some((pc, ticks)) = instruction else {
             self.loss.unpaired_boundaries = self.loss.unpaired_boundaries.saturating_add(1);
@@ -121,10 +136,7 @@ impl CpuProfile {
         let mut pcs: Vec<_> = self
             .pcs
             .iter()
-            .map(|(&pc, &cost)| ProfilePc {
-                address: address(pc),
-                cost,
-            })
+            .map(|(&pc, &cost)| ProfilePc { address: pc, cost })
             .collect();
         pcs.sort_unstable_by_key(|row| {
             (

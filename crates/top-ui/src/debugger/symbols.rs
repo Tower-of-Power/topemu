@@ -9,6 +9,7 @@ use top_probe::{listing::Cpu, symbols::Symbols};
 #[derive(Default)]
 pub(super) struct Browser {
     symbols: BTreeMap<Cpu, Vec<Row>>,
+    /// Native CPU names indexed by debugger source.
     native: BTreeMap<u32, Vec<Row>>,
     matches: Vec<usize>,
     query: String,
@@ -90,6 +91,23 @@ impl Browser {
             .collect();
         Self {
             native: [(top_host_api::PCE_CPU_SOURCE.0, rows)].into(),
+            ..Self::default()
+        }
+    }
+
+    /// Names imported from a PC-FX program's sidecars, shown for `source`.
+    pub fn v810(source: u32, symbols: &top_probe::symbols::v810::V810Symbols) -> Self {
+        let rows = symbols
+            .entries()
+            .map(|entry| Row {
+                address: entry.address,
+                name: entry.name.to_owned(),
+                origin: entry.origin.to_owned(),
+                note: None,
+            })
+            .collect();
+        Self {
+            native: [(source, rows)].into(),
             ..Self::default()
         }
     }

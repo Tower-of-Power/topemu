@@ -167,7 +167,8 @@ impl JagSession {
             return Err(StateError::Invalid);
         }
 
-        self.debug.restored(self.cut());
+        self.debug
+            .restored(self.cut(), self.system.jag_debug_bus_hold());
         self.recording = None;
         self.playback = None;
         self.events = pending;

@@ -667,6 +667,15 @@ impl Debugger {
         self.symbols = symbols::Browser::pce(symbols);
     }
 
+    /// Names from a PC-FX program's sidecars, for the CPU at `source`.
+    pub fn set_v810_symbols(
+        &mut self,
+        source: top_host_api::SourceId,
+        symbols: &top_probe::symbols::v810::V810Symbols,
+    ) {
+        self.symbols = symbols::Browser::v810(source.0, symbols);
+    }
+
     pub fn clear_symbols(&mut self) {
         self.pce_print_input.clear();
         self.pce_print_invalid = false;

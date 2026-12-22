@@ -330,3 +330,51 @@ fn pal_builtin_with_blank_cartridge_bus() {
         status(&system)
     );
 }
+
+#[test]
+fn high_score_rom_uses_exact_firmware_and_reopens_a_profile_image() {
+    use top_cart::a7800::Expansion;
+    use top_core::a7800::HscMedia;
+
+    let (Some(bios), Some(rom)) = (media_file(NTSC_BIOS), media_file("TOP_A7800_HSC_ROM")) else {
+        return;
+    };
+    let mut config = config(Region::Ntsc);
+    config.cartridge.expansion = Expansion::HighScore;
+    assert!(matches!(
+        System::a7800_power_on(config, &[0; 4096], &[&bios], INSTANCE),
+        Err(PowerOnError::HscRomMissing)
+    ));
+    let mut wrong = rom.clone();
+    wrong[0] ^= 1;
+    let boot = |payload: &[u8], rom: &[u8], sram: Option<&[u8]>| {
+        System::a7800_power_on_with_hsc(
+            config,
+            payload,
+            &[&bios],
+            INSTANCE,
+            None,
+            HscMedia {
+                rom: Some(rom),
+                sram,
+            },
+        )
+    };
+    assert!(matches!(
+        boot(&[0; 4096], &wrong, None),
+        Err(PowerOnError::HscRomWrong)
+    ));
+    assert!(matches!(
+        boot(&[0; 4096], &rom, Some(&[0; 4])),
+        Err(PowerOnError::HscSramSize(4))
+    ));
+    let mut bytes = boot(&[0; 4096], &rom, None)
+        .unwrap()
+        .a7800_hsc_sram()
+        .unwrap()
+        .to_vec();
+    assert_eq!(bytes, [0xff; 2048]);
+    bytes[10] = 0x42;
+    let next = boot(&[1; 4096], &rom, Some(&bytes)).unwrap();
+    assert_eq!(next.a7800_hsc_sram(), Some(bytes.as_slice()));
+}

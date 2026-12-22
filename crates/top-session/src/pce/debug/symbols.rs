@@ -86,6 +86,37 @@ pub(super) fn label(
         .map(|(name, distance)| (name.into(), distance))
 }
 
+/// Resolve a captured bank without consulting the current MPR or SF2 latch.
+pub(super) fn recorded_label(
+    system: &System<Pce>,
+    symbols: &PceSymbols,
+    pc: u16,
+    bank: u16,
+) -> Option<(String, u32)> {
+    let [mpr, chunk] = bank.to_le_bytes();
+    let physical = PceBankAddress::new(mpr, pc & 0x1fff)?;
+    let rom = if system.pce_profile().mapper == top_core::pce::PceMapper::Sf2
+        && (0x40..=0x7f).contains(&mpr)
+    {
+        let offset = if let Some(chunk) = chunk.checked_sub(1) {
+            u32::from(chunk) * 0x8_0000 + (physical.physical() & 0x7_ffff)
+        } else {
+            physical.physical()
+        };
+        check_rom(system, PceCodeAddress::Rom(offset))
+            .ok()
+            .map(|()| offset)
+    } else {
+        rom_offset(
+            system,
+            system.pce_peek_physical(physical.physical()).storage,
+        )
+    };
+    symbols
+        .resolve_candidates(coordinates(Some(pc), Some(physical), rom))
+        .map(|(name, distance)| (name.into(), distance))
+}
+
 pub(super) fn view(session: &PceSession, pc: Option<u32>, interleaved: bool) -> Option<SourceView> {
     let symbols = &session.debugger.exec.obs.symbols;
     let address = pc.map_or_else(

@@ -17,6 +17,7 @@ use top_core::{
 };
 use top_host_api::{FieldInfo, FrameLayout, FrameRef, PixelFormat, PortDevice, Ratio, Time};
 
+pub mod cards;
 mod debug;
 mod host;
 mod integrity;
@@ -75,6 +76,8 @@ impl GbaGamePak {
         overrides: cart::Overrides,
         catalog: Option<cart::CatalogRecord>,
     ) -> Result<Self, GbaConfigError> {
+        let sha256 = Sha256::digest(&rom).into();
+        let catalog = cart::ereader_catalog(&rom).or(catalog);
         let limit = if catalog.is_some_and(|record| record.video_pak) {
             cart::video_pak::IMAGE_MAX
         } else {
@@ -86,7 +89,7 @@ impl GbaGamePak {
         let profile = cart::resolve(&rom, overrides, catalog);
         let media = MediaId {
             len: rom.len() as u64,
-            sha256: Sha256::digest(&rom).into(),
+            sha256,
         };
         Ok(Self {
             rom,
@@ -257,8 +260,7 @@ impl GbaSession {
     }
 
     /// Queue a checked input with the caller's exact timestamp and sequence.
-    /// Card records reach the cartridge port. The reader cut owns attachment
-    /// verification and scan admission.
+    /// Card records require a verified attachment on the cartridge.
     ///
     /// # Errors
     /// Refuses invalid input, a session currently replaying a movie, and
@@ -526,6 +528,7 @@ fn launch_config(
                     mirroring: false,
                     gpio: None,
                     video_pak: false,
+                    ereader: None,
                 },
             )
         },
@@ -541,6 +544,7 @@ fn launch_config(
         mirroring: wiring.mirroring,
         gpio: wiring.gpio,
         video_pak: wiring.video_pak,
+        ereader: wiring.ereader,
         save: cold.save,
         rtc: cold.rtc,
     };

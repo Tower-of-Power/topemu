@@ -23,9 +23,16 @@ pub(super) fn read_beside(sidecar: &Path, recorded: &str, limit: usize) -> Resul
 }
 
 pub(super) fn load(symbols: &mut top_session::Symbols, sidecar: &Path) {
+    symbols.load_sources(reader(sidecar));
+}
+
+/// The host read of the source files that `sidecar` names.
+pub(super) fn reader(
+    sidecar: &Path,
+) -> impl FnMut(&str, Option<&str>, usize) -> Result<String, String> {
     let directory = sidecar.parent().filter(|path| !path.as_os_str().is_empty());
     let root = directory.unwrap_or_else(|| Path::new(".")).canonicalize();
-    symbols.load_sources(|recorded, comp_dir, limit| {
+    move |recorded, comp_dir, limit| {
         let result = match &root {
             Ok(root) => read_source(root, recorded, comp_dir, limit),
             Err(error) => Err(io::Error::other(format!(
@@ -33,7 +40,7 @@ pub(super) fn load(symbols: &mut top_session::Symbols, sidecar: &Path) {
             ))),
         };
         result.map_err(|error| format!("Cannot read source {recorded} ({error})"))
-    });
+    }
 }
 
 fn read_source(
