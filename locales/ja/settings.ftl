@@ -995,6 +995,7 @@ pce-ld-media-invalid = LD-ROM² イメージを開けませんでした。
 settings-cartridge-help-a5200 = 「自動」はファイルについて分かっている情報を使います。ゲームが起動しない、または表示がおかしい場合は種類を選んでください。
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
 settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
+# Context: BIOS settings, detail text of the Atari 5200 stock BIOS row. "Stock BIOS" is the choice of the Boot BIOS option. Room: one or two lines.
 settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。
 
 ## Game Boy Advance BIOS (Settings → BIOS).
