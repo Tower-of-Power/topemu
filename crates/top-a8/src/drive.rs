@@ -294,9 +294,16 @@
 //!       or more than 80 tracks has no passes.
 //!     - All sectors read back as zero with the default placement
 //!       \[2 `disk.cpp:2438-2624`] (U-3327).
+//!     - A layout that does not fit the disk's working block ends like a
+//!       refused format, with the controller status kept. The block holds at
+//!       least the largest density of the fitted drives: single on the 810,
+//!       enhanced on the 1050, double sided double on the generic drive
+//!       (U-3335).
 //! 35. **Writes preserve the original image.** The drive applies its
-//!     mutation to the mounted disk's working delta at the device effect.
-//!     The session commits only confirmed generations of that delta.
+//!     mutation to the inserted disk's working block at the device effect
+//!     (`top_sio::delta`). The session commits only confirmed generations of
+//!     the delta computed from that block. The disk keeps its contents while
+//!     it is out of a drive.
 //!
 //! # Test vectors
 //!
@@ -371,6 +378,8 @@
 //!   no interleave table.
 //! - U-3334: slot times the quirks do not give: a refused format, a read with
 //!   no disk, a disk changed during a command.
+//! - U-3335: which layouts the generic drive formats, and its answer to one it
+//!   cannot.
 //!
 //! # References
 //!
@@ -383,12 +392,13 @@
 //!    columns.
 //! 4. Altirra 4.40, `src/ATIO/source/diskimage.cpp`, default interleave.
 
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
+use core::fmt;
 
 use top_sio::bus::{DataDrive, HostLines, Receiver, RxByte, Transmitter, checksum};
-use top_sio::delta::Disk;
-use top_sio::media::{ANGLE_UNITS, Geometry, STATUS_GOOD, SectorCopy};
-use top_state::{StateError, pod_enum, pod_struct};
+use top_sio::delta::{Disk, payload};
+use top_sio::media::{ANGLE_UNITS, DiskImage, Geometry, STATUS_GOOD, SectorCopy};
+use top_state::{MemBlock, MemClass, MemId, StateError, pod_enum, pod_struct};
 
 const ACK: u8 = 0x41;
 const NAK: u8 = 0x4e;
@@ -417,6 +427,7 @@ pub const FRAME_BYTES: usize = 8193;
 
 const PERCOM_SD: [u8; 12] = [0x28, 1, 0, 0x12, 0, 0, 0, 0x80, 0xff, 0, 0, 0];
 const PERCOM_ED: [u8; 12] = [0x28, 1, 0, 0x1a, 0, 4, 0, 0x80, 0xff, 0, 0, 0];
+const PERCOM_DSDD: [u8; 12] = [0x28, 1, 0, 0x12, 1, 4, 1, 0, 0xff, 0, 0, 0];
 
 /// The drive profile, a fixed property of the attached unit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -518,6 +529,19 @@ impl DriveModel {
         }
     }
 
+    /// Bytes of the largest disk this mechanism formats: single density on
+    /// the 810, enhanced density on the 1050, and double sided double density
+    /// on the generic drive (quirk 34, U-3335).
+    #[must_use]
+    pub fn formattable(self) -> usize {
+        let block = match self {
+            Self::Atari810 => &PERCOM_SD,
+            Self::Atari1050 => &PERCOM_ED,
+            Self::DoubleDensity => &PERCOM_DSDD,
+        };
+        geometry_of(block).map_or(0, payload)
+    }
+
     /// The base command and whether bit 7 asked for high speed (quirk 11).
     fn decode(self, command: u8) -> Option<(u8, bool)> {
         let commands = self.profile().commands;
@@ -530,12 +554,97 @@ impl DriveModel {
     }
 }
 
-/// A disk in a drive. Write protection is a property of the mount, not of the
-/// image.
+/// A disk of the session manifest, as it is given to a [`DiskShelf`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Mounted {
-    pub disk: Disk,
+pub struct DiskMedia {
+    pub image: DiskImage,
     pub write_protected: bool,
+}
+
+/// A manifest with more disks than block keys.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TooManyDisks(pub usize);
+
+impl fmt::Display for TooManyDisks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} disks, at most {}", self.0, DiskShelf::MAX)
+    }
+}
+
+impl core::error::Error for TooManyDisks {}
+
+/// The disks of the session manifest, in manifest order. Each is a unit of
+/// its own which keeps its contents in or out of a drive; a drive names the
+/// one it holds by its index.
+///
+/// Savestates visit [`DiskShelf::iter`]: each disk's
+/// [`Disk::state`] and, unless it is read-only, its block, whose key is the
+/// index plus one.
+#[derive(Default)]
+pub struct DiskShelf {
+    disks: Vec<Disk>,
+}
+
+impl DiskShelf {
+    /// Block keys are non-zero bytes.
+    pub const MAX: usize = 255;
+
+    /// Mounts every disk of the manifest. `path` is the machine's path for
+    /// disk blocks, and `models` the drives that are fitted.
+    ///
+    /// # Errors
+    /// Rejects more than [`DiskShelf::MAX`] disks.
+    pub fn new(
+        path: [u8; 4],
+        media: Vec<DiskMedia>,
+        models: &[DriveModel],
+    ) -> Result<Self, TooManyDisks> {
+        if media.len() > Self::MAX {
+            return Err(TooManyDisks(media.len()));
+        }
+        let formattable = models.iter().map(|m| m.formattable()).max().unwrap_or(0);
+        let disks = (1..=u8::MAX)
+            .zip(media)
+            .map(|(key, media)| {
+                let id = MemId { path, key };
+                Disk::new(media.image, id, formattable, media.write_protected)
+            })
+            .collect();
+        Ok(Self { disks })
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.disks.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.disks.is_empty()
+    }
+
+    #[must_use]
+    pub fn disk(&self, index: u8) -> Option<&Disk> {
+        self.disks.get(usize::from(index))
+    }
+
+    pub fn disk_mut(&mut self, index: u8) -> Option<&mut Disk> {
+        self.disks.get_mut(usize::from(index))
+    }
+
+    /// The disks in manifest order.
+    pub fn iter(&self) -> impl Iterator<Item = &Disk> {
+        self.disks.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Disk> {
+        self.disks.iter_mut()
+    }
+
+    /// The disk a drive's `inserted` scalar names.
+    fn held(&mut self, inserted: u8) -> Option<&mut Disk> {
+        self.disk_mut(inserted.checked_sub(1)?)
+    }
 }
 
 /// What the drive does at its next step.
@@ -583,8 +692,8 @@ pod_enum!(Phase: u8 {
     Tail = 11,
 });
 
-/// Every scalar of a drive. The two frame buffers are saved beside it, and the
-/// mounted disk as its image and delta.
+/// Every scalar of a drive. The two frame buffers are its blocks, and the
+/// inserted disk is state of its own in the [`DiskShelf`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct DriveState {
@@ -629,6 +738,8 @@ pub struct DriveState {
     percom: [u8; 12],
     weak: u32,
     mount: u32,
+    /// Manifest index of the inserted disk plus one, or 0 for none.
+    inserted: u8,
 }
 
 pod_struct!(DriveState {
@@ -665,6 +776,7 @@ pod_struct!(DriveState {
     31 => percom: [u8; 12],
     32 => weak: u32,
     33 => mount: u32,
+    34 => inserted: u8,
 });
 
 /// One 810, 1050 or generic double-density unit on the bus.
@@ -672,18 +784,19 @@ pod_struct!(DriveState {
 /// The caller runs it in tick order: [`Drive::transmit`] for the edges
 /// scheduled at a tick, then [`Drive::receive`] with the lines the computer
 /// holds after its own work at that tick. Both are needed at every
-/// [`Drive::deadline`] and at every line change.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// [`Drive::deadline`] and at every line change. Every call takes the same
+/// [`DiskShelf`].
+///
+/// A savestate holds [`Drive::state`] and the two blocks of [`Drive::blocks`].
 pub struct Drive {
     model: DriveModel,
     unit: u8,
     /// Ticks per slot.
     slot: u64,
     st: DriveState,
-    media: Option<Mounted>,
     /// The one data frame last sent (quirk 27).
-    buffer: Vec<u8>,
-    inbox: Vec<u8>,
+    buffer: MemBlock,
+    inbox: MemBlock,
 }
 
 /// The sector copy a search settled on.
@@ -703,12 +816,14 @@ enum Lookup {
 }
 
 impl Drive {
-    /// A drive at power-on, with `D<unit>:` for `unit` 1 to 4, a slot of
-    /// `slot` ticks and the session `seed`.
+    /// An empty drive at power-on, with `D<unit>:` for `unit` 1 to 4, a slot
+    /// of `slot` ticks, the session `seed` and the machine's path for its
+    /// frame buffers.
     #[must_use]
-    pub fn new(model: DriveModel, unit: u8, slot: u64, seed: u64, media: Option<Mounted>) -> Self {
+    pub fn new(model: DriveModel, unit: u8, slot: u64, seed: u64, path: [u8; 4]) -> Self {
         let weak = u32::try_from(seed & u64::from(u32::MAX)).unwrap_or(1);
-        let mut drive = Self {
+        let frame = |key| MemBlock::new(MemId { path, key }, MemClass::Volatile, FRAME_BYTES);
+        Self {
             model,
             unit,
             slot,
@@ -719,17 +834,29 @@ impl Drive {
                 weak: weak.max(1),
                 ..DriveState::default()
             },
-            media,
-            buffer: vec![0; FRAME_BYTES],
-            inbox: vec![0; FRAME_BYTES],
+            buffer: frame(1),
+            inbox: frame(2),
+        }
+    }
+
+    /// Puts a disk in the drive before power-on. Returns `false` for an index
+    /// the shelf does not have.
+    pub fn load(&mut self, index: u8, shelf: &DiskShelf) -> bool {
+        let Some(disk) = shelf.disk(index) else {
+            return false;
         };
-        if model == DriveModel::Atari810 {
-            drive.st.head = drive.last_track();
+        self.st.inserted = index.saturating_add(1);
+        self.st.percom = percom_of(disk.geometry());
+        if self.model == DriveModel::Atari810 {
+            self.st.head = last_track(Some(disk));
         }
-        if let Some(geometry) = drive.geometry() {
-            drive.st.percom = percom_of(geometry);
-        }
-        drive
+        true
+    }
+
+    /// The shelf index of the inserted disk.
+    #[must_use]
+    pub const fn inserted(&self) -> Option<u8> {
+        self.st.inserted.checked_sub(1)
     }
 
     #[must_use]
@@ -741,11 +868,6 @@ impl Drive {
     #[must_use]
     pub const fn unit(&self) -> u8 {
         self.unit
-    }
-
-    #[must_use]
-    pub const fn media(&self) -> Option<&Mounted> {
-        self.media.as_ref()
     }
 
     #[must_use]
@@ -778,14 +900,16 @@ impl Drive {
     }
 
     /// Runs everything before `now` and the steps and transmit edges at `now`.
-    pub fn transmit(&mut self, now: u64) {
-        self.run(now, true);
+    pub fn transmit(&mut self, now: u64, shelf: &mut DiskShelf) {
+        let disk = shelf.held(self.st.inserted);
+        self.run(now, true, disk);
     }
 
     /// Observes the computer's lines at `now`, after its bus access, and takes
     /// the samples due at this tick.
-    pub fn receive(&mut self, now: u64, lines: HostLines) {
-        self.run(now, true);
+    pub fn receive(&mut self, now: u64, lines: HostLines, shelf: &mut DiskShelf) {
+        let mut disk = shelf.held(self.st.inserted);
+        self.run(now, true, disk.as_deref_mut());
         let asserted = !lines.command;
         if asserted && !self.st.asserted {
             self.assert_command();
@@ -798,50 +922,50 @@ impl Drive {
         self.st.rx.line(now, lines.sod, cell * self.slot);
         while self.st.rx.deadline().is_some_and(|due| due <= now) {
             if let Some(byte) = self.st.rx.fire() {
-                self.admit(byte);
+                self.admit(byte, disk.as_deref());
             }
         }
         if !asserted && self.st.asserted {
-            self.negate_command(now);
+            self.negate_command(now, disk.as_deref());
         }
         self.st.asserted = asserted;
     }
 
-    /// Puts a disk in the drive at `now` and returns the one taken out with
-    /// its working delta. A host event takes effect before the steps of its
-    /// own tick.
-    pub fn insert(&mut self, now: u64, media: Mounted) -> Option<Mounted> {
-        self.change_disk(now, Some(media))
+    /// Puts disk `index` of the shelf in the drive at `now` and returns the
+    /// index of the one taken out. A host event takes effect before the steps
+    /// of its own tick. An index the shelf does not have empties the drive.
+    pub fn insert(&mut self, now: u64, index: u8, shelf: &mut DiskShelf) -> Option<u8> {
+        self.change_disk(now, Some(index), shelf)
     }
 
     /// Takes the disk out at `now`.
-    pub fn eject(&mut self, now: u64) -> Option<Mounted> {
-        self.change_disk(now, None)
+    pub fn eject(&mut self, now: u64, shelf: &mut DiskShelf) -> Option<u8> {
+        self.change_disk(now, None, shelf)
     }
 
-    /// The scalar state, saved with [`Drive::frames`] and the mounted disk.
+    /// The scalar state, saved with [`Drive::blocks`].
     #[must_use]
     pub const fn state(&self) -> DriveState {
         self.st
     }
 
-    /// The last frame sent and the frame being received.
-    #[must_use]
-    pub fn frames(&self) -> (&[u8], &[u8]) {
-        (&self.buffer, &self.inbox)
+    /// The last frame sent and the frame being received, in key order.
+    pub fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        f(&self.buffer);
+        f(&self.inbox);
     }
 
-    /// Restores a drive of the same model, unit and clock.
+    pub fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        f(&mut self.buffer);
+        f(&mut self.inbox);
+    }
+
+    /// Restores the scalars of a drive of the same model, unit and clock,
+    /// beside a shelf of `disks` disks.
     ///
     /// # Errors
     /// Rejects values the drive cannot execute, and leaves it unchanged.
-    pub fn restore(
-        &mut self,
-        state: &DriveState,
-        buffer: &[u8],
-        inbox: &[u8],
-        media: Option<Mounted>,
-    ) -> Result<(), StateError> {
+    pub fn restore_state(&mut self, state: &DriveState, disks: usize) -> Result<(), StateError> {
         const LATEST: u64 = 1 << 62;
         let times = [
             state.at,
@@ -850,8 +974,7 @@ impl Drive {
             state.accepted_at,
             state.motor_since,
         ];
-        if buffer.len() != FRAME_BYTES
-            || inbox.len() != FRAME_BYTES
+        if usize::from(state.inserted) > disks
             || !state.rx.valid()
             || !state.tx.valid()
             || times.into_iter().any(|time| time > LATEST)
@@ -863,9 +986,6 @@ impl Drive {
             return Err(StateError::InvalidScalar);
         }
         self.st = *state;
-        self.buffer.copy_from_slice(buffer);
-        self.inbox.copy_from_slice(inbox);
-        self.media = media;
         Ok(())
     }
 
@@ -875,7 +995,7 @@ impl Drive {
 
     /// Transmit edges, then steps, then receiver samples, in tick order.
     /// Receiver samples at `now` wait for the lines unless `outputs` is false.
-    fn run(&mut self, now: u64, outputs: bool) {
+    fn run(&mut self, now: u64, outputs: bool, mut disk: Option<&mut Disk>) {
         let due = |at: &u64| *at < now || (outputs && *at == now);
         loop {
             let edge = self.st.tx.deadline().filter(due);
@@ -887,9 +1007,9 @@ impl Drive {
             if edge == Some(at) {
                 self.st.tx.fire();
             } else if step == Some(at) {
-                self.step(at);
+                self.step(at, disk.as_deref_mut());
             } else if let Some(byte) = self.st.rx.fire() {
-                self.admit(byte);
+                self.admit(byte, disk.as_deref());
             }
         }
     }
@@ -902,7 +1022,7 @@ impl Drive {
         }
     }
 
-    fn negate_command(&mut self, now: u64) {
+    fn negate_command(&mut self, now: u64, disk: Option<&Disk>) {
         if !self.st.collecting {
             return;
         }
@@ -912,7 +1032,7 @@ impl Drive {
                 self.st.negated = true;
                 self.st.negated_at = now;
                 if count == 5 {
-                    self.evaluate();
+                    self.evaluate(disk);
                 }
             }
         }
@@ -920,10 +1040,11 @@ impl Drive {
 
     /// Takes one decoded byte: part of a data frame, part of a command frame,
     /// or nothing while the drive is busy.
-    fn admit(&mut self, byte: RxByte) {
+    fn admit(&mut self, byte: RxByte, disk: Option<&Disk>) {
         match self.st.phase {
             Phase::AwaitData => {
-                self.inbox[usize::from(self.st.index)] = byte.byte;
+                let stored = self.inbox.set(usize::from(self.st.index), byte.byte);
+                debug_assert!(stored);
                 self.st.index += 1;
                 if self.st.index == self.st.expected {
                     self.data_received(byte.stop_end);
@@ -936,7 +1057,7 @@ impl Drive {
                 if self.st.count == 5 {
                     self.st.frame_end = byte.data_end;
                     if self.st.negated {
-                        self.evaluate();
+                        self.evaluate(disk);
                     }
                 }
             }
@@ -946,14 +1067,14 @@ impl Drive {
 
     /// Acts on a complete frame at `t0`, the later of its last data cell and
     /// the negation of COMMAND.
-    fn evaluate(&mut self) {
+    fn evaluate(&mut self, disk: Option<&Disk>) {
         self.st.collecting = false;
         let [device, command, aux1, aux2, sum] = self.st.frame;
         if checksum(&self.st.frame[..4]) != sum || device != 0x30 + self.unit {
             return;
         }
         let t0 = self.st.frame_end.max(self.st.negated_at);
-        self.settle_motor(t0);
+        self.settle_motor(t0, disk);
         self.st.accepted_at = t0;
         self.st.accepted_mount = self.st.mount;
         self.st.sector = u16::from_le_bytes([aux1, aux2]);
@@ -965,7 +1086,7 @@ impl Drive {
             self.nak();
             return;
         };
-        if matches!(base, 0x50 | 0x52 | 0x57) && !self.sector_valid(base) {
+        if matches!(base, 0x50 | 0x52 | 0x57) && !self.sector_valid(base, disk) {
             self.st.failed = true;
             self.nak();
             return;
@@ -973,7 +1094,7 @@ impl Drive {
         self.st.command = base;
         self.st.high = high;
         if base == 0x53 {
-            self.load_status();
+            self.load_status(disk);
         }
         self.st.phase = Phase::Ack;
         self.st.at = t0 + profile.ack * self.slot;
@@ -988,37 +1109,26 @@ impl Drive {
             .max(self.st.negated_at + profile.nak_command * self.slot);
     }
 
-    fn sector_valid(&self, command: u8) -> bool {
-        match self.geometry() {
-            Some(geometry) => (1..=geometry.sectors).contains(&self.st.sector),
+    fn sector_valid(&self, command: u8, disk: Option<&Disk>) -> bool {
+        match disk {
+            Some(disk) => (1..=disk.geometry().sectors).contains(&self.st.sector),
             None => command == 0x52 && (1..=720).contains(&self.st.sector),
         }
     }
 
-    fn geometry(&self) -> Option<Geometry> {
-        self.media.as_ref().map(|media| media.disk.geometry())
-    }
-
-    fn write_protected(&self) -> bool {
-        self.media
-            .as_ref()
-            .is_some_and(|media| media.write_protected)
-    }
-
-    fn last_track(&self) -> u16 {
-        self.geometry()
-            .map_or(0, |geometry| geometry.tracks.saturating_sub(1))
-    }
-
-    fn change_disk(&mut self, now: u64, media: Option<Mounted>) -> Option<Mounted> {
-        self.run(now, false);
-        self.settle_motor(now);
-        let previous = core::mem::replace(&mut self.media, media);
+    fn change_disk(&mut self, now: u64, index: Option<u8>, shelf: &mut DiskShelf) -> Option<u8> {
+        let mut disk = shelf.held(self.st.inserted);
+        self.run(now, false, disk.as_deref_mut());
+        self.settle_motor(now, disk.as_deref());
+        let previous = self.inserted();
+        let next = index.filter(|&index| shelf.disk(index).is_some());
+        self.st.inserted = next.map_or(0, |index| index.saturating_add(1));
         self.st.mount = self.st.mount.wrapping_add(1);
         self.st.controller = 0xef;
-        self.st.head = self.last_track();
-        if let Some(geometry) = self.geometry() {
-            self.st.percom = percom_of(geometry);
+        let disk = next.and_then(|index| shelf.disk(index));
+        self.st.head = last_track(disk);
+        if let Some(disk) = disk {
+            self.st.percom = percom_of(disk.geometry());
         }
         previous
     }
@@ -1034,19 +1144,19 @@ impl Drive {
     }
 
     /// Stops a motor whose idle period ended by `now` (quirks 18-20).
-    fn settle_motor(&mut self, now: u64) {
+    fn settle_motor(&mut self, now: u64, disk: Option<&Disk>) {
         if self.st.motor && self.st.motor_off <= now {
             self.st.angle = u32::try_from(self.angle(self.st.motor_off)).unwrap_or(0);
             self.st.motor = false;
             if self.model == DriveModel::Atari810 {
-                self.st.head = self.last_track();
+                self.st.head = last_track(disk);
             }
         }
     }
 
     /// Runs the motor for this command and returns the spin-up time in cycles.
-    fn start_motor(&mut self, now: u64) -> u64 {
-        self.settle_motor(now);
+    fn start_motor(&mut self, now: u64, disk: Option<&Disk>) -> u64 {
+        self.settle_motor(now, disk);
         self.st.used_motor = true;
         self.st.motor_off = u64::MAX;
         if self.st.motor {
@@ -1058,7 +1168,7 @@ impl Drive {
         }
     }
 
-    fn step(&mut self, now: u64) {
+    fn step(&mut self, now: u64, disk: Option<&mut Disk>) {
         match self.st.phase {
             Phase::Idle | Phase::AwaitData => {}
             Phase::Ack => {
@@ -1066,7 +1176,7 @@ impl Drive {
                 self.st.phase = Phase::AckSlot;
                 self.st.at = now + self.model.profile().b * self.slot;
             }
-            Phase::AckSlot => self.acknowledged(now),
+            Phase::AckSlot => self.acknowledged(now, disk.as_deref()),
             Phase::DataAck => {
                 let reply = self.st.reply;
                 self.send(now, reply, self.st.high);
@@ -1077,10 +1187,10 @@ impl Drive {
                 };
                 self.st.at = now + self.period(self.st.high);
             }
-            Phase::DataAckSlot => self.data_acknowledged(now),
-            Phase::Search => self.search(now),
-            Phase::Store => self.store(now),
-            Phase::Format => self.finish_format(now),
+            Phase::DataAckSlot => self.data_acknowledged(now, disk.as_deref()),
+            Phase::Search => self.search(now, disk.as_deref()),
+            Phase::Store => self.store(now, disk),
+            Phase::Format => self.finish_format(now, disk),
             Phase::Reply => {
                 self.send(now, self.st.reply, self.st.high);
                 self.st.at = now + self.period(self.st.high);
@@ -1095,9 +1205,9 @@ impl Drive {
                 let length = usize::from(self.st.length);
                 let index = usize::from(self.st.index);
                 let byte = if index < length {
-                    self.buffer[index]
+                    self.buffer.bytes()[index]
                 } else {
-                    checksum(&self.buffer[..length])
+                    checksum(&self.buffer.bytes()[..length])
                 };
                 self.send(now, byte, self.st.high);
                 self.st.index += 1;
@@ -1142,7 +1252,7 @@ impl Drive {
     }
 
     /// The command ACK slot has ended.
-    fn acknowledged(&mut self, now: u64) {
+    fn acknowledged(&mut self, now: u64, disk: Option<&Disk>) {
         let profile = self.model.profile();
         match self.st.command {
             0x53 => {
@@ -1150,21 +1260,24 @@ impl Drive {
             }
             0x4e => {
                 let percom = self.st.percom;
-                self.buffer[..12].copy_from_slice(&percom);
+                self.fill_frame(0, &percom);
                 self.st.length = 12;
                 self.reply_at(now + (profile.percom - profile.t) * self.slot, COMPLETE);
             }
-            0x52 => self.begin_read(now),
+            0x52 => self.begin_read(now, disk),
             0x50 | 0x57 => {
-                let len = self
-                    .geometry()
-                    .map_or(128, |geometry| geometry.sector_len(self.st.sector));
+                let len = disk.map_or(128, |disk| disk.geometry().sector_len(self.st.sector));
                 self.await_data(len);
             }
             0x4f => self.await_data(12),
             0x66 => self.await_data(128),
-            _ => self.begin_format(now),
+            _ => self.begin_format(now, disk),
         }
+    }
+
+    fn fill_frame(&mut self, at: usize, bytes: &[u8]) {
+        let stored = self.buffer.write(at, bytes);
+        debug_assert!(stored);
     }
 
     fn await_data(&mut self, len: u16) {
@@ -1176,16 +1289,17 @@ impl Drive {
     /// The whole data frame arrived; `stop_end` closes its checksum byte.
     fn data_received(&mut self, stop_end: u64) {
         let len = usize::from(self.st.expected) - 1;
-        let good = checksum(&self.inbox[..len]) == self.inbox[len];
+        let inbox = self.inbox.bytes();
+        let good = checksum(&inbox[..len]) == inbox[len];
         self.st.reply = if good { ACK } else { NAK };
         self.st.phase = Phase::DataAck;
         self.st.at = stop_end + DATA_ACK_DELAY * self.slot;
     }
 
-    fn data_acknowledged(&mut self, now: u64) {
+    fn data_acknowledged(&mut self, now: u64, disk: Option<&Disk>) {
         match self.st.command {
             0x4f => {
-                let block: [u8; 12] = core::array::from_fn(|i| self.inbox[i]);
+                let block: [u8; 12] = core::array::from_fn(|i| self.inbox.bytes()[i]);
                 if geometry_of(&block).is_some() {
                     self.st.percom = block;
                     self.st.controller = STATUS_GOOD;
@@ -1196,22 +1310,22 @@ impl Drive {
                 }
             }
             0x66 => {
-                let block: [u8; 12] = core::array::from_fn(|i| self.inbox[i]);
+                let block: [u8; 12] = core::array::from_fn(|i| self.inbox.bytes()[i]);
                 if geometry_of(&block).is_some() {
                     self.st.percom = block;
-                    self.begin_format(now);
+                    self.begin_format(now, disk);
                 } else {
                     self.st.failed = true;
                     self.reply_at(now, ERROR);
                 }
             }
-            _ => self.begin_search(now),
+            _ => self.begin_search(now, disk),
         }
     }
 
-    fn begin_read(&mut self, now: u64) {
-        if self.media.is_some() {
-            self.begin_search(now);
+    fn begin_read(&mut self, now: u64, disk: Option<&Disk>) {
+        if disk.is_some() {
+            self.begin_search(now, disk);
             return;
         }
         self.st.failed = true;
@@ -1220,16 +1334,16 @@ impl Drive {
         let wait = if self.model.profile().senses_empty {
             0
         } else {
-            self.start_motor(now) + 2 * REVOLUTION
+            self.start_motor(now, disk) + 2 * REVOLUTION
         };
         self.reply_at(now + wait * self.slot, ERROR);
     }
 
     /// Starts the motor, seeks and schedules the controller command (quirk 22).
-    fn begin_search(&mut self, now: u64) {
+    fn begin_search(&mut self, now: u64, disk: Option<&Disk>) {
         let profile = self.model.profile();
-        let spin_up = self.start_motor(now);
-        let track = self.track();
+        let spin_up = self.start_motor(now, disk);
+        let track = self.track(disk);
         let distance = u64::from(track.abs_diff(self.st.head));
         let mut seek = 0;
         if distance != 0 {
@@ -1245,16 +1359,15 @@ impl Drive {
     }
 
     /// The track of the current sector, from the disk in the drive.
-    fn track(&self) -> u16 {
-        let spt = self
-            .geometry()
-            .map_or(18, |geometry| geometry.sectors_per_track.max(1));
+    fn track(&self, disk: Option<&Disk>) -> u16 {
+        let spt = disk.map_or(18, |disk| disk.geometry().sectors_per_track.max(1));
         self.st.sector.saturating_sub(1) / spt
     }
 
     /// Whether this drive's hardware can decode `copy` (U-3332).
     fn readable(&self, geometry: Geometry, copy: &SectorCopy<'_>) -> bool {
-        let one_side = geometry.sides < 2 || self.track() < geometry.tracks;
+        let track = self.st.sector.saturating_sub(1) / geometry.sectors_per_track.max(1);
+        let one_side = geometry.sides < 2 || track < geometry.tracks;
         match self.model {
             DriveModel::Atari810 => one_side && geometry.sector_size == 128 && !copy.mfm,
             DriveModel::Atari1050 => one_side && geometry.sector_size == 128,
@@ -1263,16 +1376,16 @@ impl Drive {
     }
 
     /// The copy that passes under the head next (quirk 23).
-    fn look_up(&self, now: u64, reading: bool) -> Lookup {
-        let Some(media) = &self.media else {
+    fn look_up(&self, now: u64, reading: bool, disk: Option<&Disk>) -> Lookup {
+        let Some(disk) = disk else {
             return Lookup::Missing { status: 0xef };
         };
-        let geometry = media.disk.geometry();
+        let geometry = disk.geometry();
         let head = self.angle(now);
         let mut best: Option<Found> = None;
         let mut copies = 0;
         let mut bad_addresses = 0;
-        for copy in media.disk.copies(self.st.sector) {
+        for copy in disk.copies(self.st.sector) {
             copies += 1;
             // Both bits 3 and 4 clear: the address field is bad.
             if copy.status & 0x18 == 0 {
@@ -1322,23 +1435,23 @@ impl Drive {
         derived
     }
 
-    fn search(&mut self, now: u64) {
+    fn search(&mut self, now: u64, disk: Option<&Disk>) {
         let reading = self.st.command == 0x52;
-        match self.look_up(now, reading) {
-            Lookup::Found(found) if reading => self.read_found(now, &found),
+        match self.look_up(now, reading, disk) {
+            Lookup::Found(found) if reading => self.read_found(now, &found, disk),
             Lookup::Found(found) => {
                 self.st.found = true;
                 self.st.phase = Phase::Store;
                 self.st.at = now + found.wait * self.slot;
             }
-            Lookup::Missing { status } => self.not_found(now, status, reading),
+            Lookup::Missing { status } => self.not_found(now, status, reading, disk),
         }
     }
 
     /// Retries an error or finishes the read (quirks 24-26, 30 and 31).
-    fn read_found(&mut self, now: u64, found: &Found) {
+    fn read_found(&mut self, now: u64, found: &Found, disk: Option<&Disk>) {
         let profile = self.model.profile();
-        let Some(geometry) = self.geometry() else {
+        let Some(geometry) = disk.map(Disk::geometry) else {
             return;
         };
         let last = if profile.retry_1050 { 2 } else { 4 };
@@ -1365,12 +1478,14 @@ impl Drive {
         self.st.controller = found.status;
         let len = usize::from(len);
         let stored = found.data.len().min(len);
-        self.buffer[..len].fill(0);
-        self.buffer[..stored].copy_from_slice(&found.data[..stored]);
+        let filled = self.buffer.fill(0, len, 0);
+        debug_assert!(filled);
+        self.fill_frame(0, &found.data[..stored]);
         if error && let Some(offset) = found.weak {
             for index in usize::from(offset)..len {
                 let x = self.st.weak;
-                self.buffer[index] ^= x.to_le_bytes()[0];
+                let byte = self.buffer.bytes()[index] ^ x.to_le_bytes()[0];
+                self.fill_frame(index, &[byte]);
                 self.st.weak = (x << 8) | (((x >> 20) ^ (x >> 23)) & 0xff);
             }
         }
@@ -1380,7 +1495,7 @@ impl Drive {
     }
 
     /// The retry schedule of a sector that is not found (quirks 26 and 32).
-    fn not_found(&mut self, now: u64, status: u8, reading: bool) {
+    fn not_found(&mut self, now: u64, status: u8, reading: bool, disk: Option<&Disk>) {
         let profile = self.model.profile();
         let timeout = if profile.retry_1050 { 842_983 } else { 934_261 };
         let track = u64::from(self.st.head);
@@ -1412,7 +1527,7 @@ impl Drive {
             self.st.at = now + timeout * self.slot;
             return;
         }
-        let geometry = self.geometry();
+        let geometry = disk.map(Disk::geometry);
         let mfm = geometry.is_some_and(|g| g.mfm);
         let tail = if profile.retry_1050 {
             read_time(mfm, 128)
@@ -1429,9 +1544,9 @@ impl Drive {
     }
 
     /// The search of a put or write ended (quirks 32 and 33).
-    fn store(&mut self, now: u64) {
-        let removed = self.media.is_none() || self.st.mount != self.st.accepted_mount;
-        let protected = self.write_protected();
+    fn store(&mut self, now: u64, disk: Option<&mut Disk>) {
+        let removed = disk.is_none() || self.st.mount != self.st.accepted_mount;
+        let protected = disk.as_deref().is_some_and(Disk::write_protected);
         let len = usize::from(self.st.expected.saturating_sub(1));
         let status = if removed {
             Some(0xef)
@@ -1442,14 +1557,16 @@ impl Drive {
         } else {
             None
         };
-        if let Some(status) = status {
-            self.st.controller = status;
+        // A frame the disk refuses, of a length it no longer has, fails too.
+        let stored = status.is_none()
+            && disk.is_some_and(|disk| disk.write(self.st.sector, &self.inbox.bytes()[..len]));
+        if !stored {
+            if let Some(status) = status {
+                self.st.controller = status;
+            }
             self.st.failed = true;
             self.reply_at(now, ERROR);
             return;
-        }
-        if let Some(media) = &mut self.media {
-            media.disk.write(self.st.sector, 0, &self.inbox[..len]);
         }
         self.st.controller = STATUS_GOOD;
         self.st.failed = false;
@@ -1461,23 +1578,28 @@ impl Drive {
         self.reply_at(now + (WRITE_DELAY + verify) * self.slot, COMPLETE);
     }
 
+    /// Ends a format the drive will not do: `E` and a frame of `$FF $FF`.
+    fn refuse_format(&mut self, now: u64, len: u16) {
+        self.st.failed = true;
+        let used = usize::from(len);
+        let filled = self.buffer.fill(0, used, 0) && self.buffer.fill(0, 2, 0xff);
+        debug_assert!(filled);
+        self.st.length = len;
+        self.reply_at(now, ERROR);
+    }
+
     /// Lays out the format and times its passes (quirk 34).
-    fn begin_format(&mut self, now: u64) {
-        if self.media.is_none() || self.write_protected() {
-            let len = if self.st.command == 0x22 {
-                128
-            } else {
-                self.geometry().map_or(128, |g| g.sector_size)
-            };
-            self.st.failed = true;
+    fn begin_format(&mut self, now: u64, disk: Option<&Disk>) {
+        let current = if self.st.command == 0x22 {
+            128
+        } else {
+            disk.map_or(128, |disk| disk.geometry().sector_size)
+        };
+        let Some(disk) = disk.filter(|disk| !disk.write_protected()) else {
             self.st.controller = 0xbf;
-            let used = usize::from(len);
-            self.buffer[..used].fill(0);
-            self.buffer[..2].fill(0xff);
-            self.st.length = len;
-            self.reply_at(now, ERROR);
+            self.refuse_format(now, current);
             return;
-        }
+        };
         let single_density_only = self.model != DriveModel::DoubleDensity;
         if self.st.command == 0x22 {
             self.st.percom = PERCOM_ED;
@@ -1489,8 +1611,13 @@ impl Drive {
             self.reply_at(now, ERROR);
             return;
         };
+        // A layout the disk cannot hold (U-3335).
+        if !disk.fits(geometry) {
+            self.refuse_format(now, current);
+            return;
+        }
         // No spin-up wait for a format.
-        self.start_motor(now);
+        self.start_motor(now, Some(disk));
         let profile = self.model.profile();
         let tracks = geometry.tracks;
         let mut passes = 0;
@@ -1512,33 +1639,33 @@ impl Drive {
     }
 
     /// The format takes effect and reports an empty bad-sector list.
-    fn finish_format(&mut self, now: u64) {
-        let geometry = geometry_of(&self.st.percom);
+    fn finish_format(&mut self, now: u64, disk: Option<&mut Disk>) {
         let same = self.st.mount == self.st.accepted_mount;
-        let (Some(media), Some(geometry), true) = (&mut self.media, geometry, same) else {
+        let geometry = geometry_of(&self.st.percom)
+            .filter(|&geometry| same && disk.is_some_and(|disk| disk.format(geometry)));
+        let Some(geometry) = geometry else {
             self.st.failed = true;
             self.st.controller = 0xef;
             self.reply_at(now, ERROR);
             return;
         };
-        media.disk.format(geometry);
         self.st.controller = STATUS_GOOD;
         self.st.failed = false;
-        let len = usize::from(geometry.sector_size);
-        self.buffer[..len].fill(0xff);
+        let filled = self.buffer.fill(0, usize::from(geometry.sector_size), 0xff);
+        debug_assert!(filled);
         self.st.length = geometry.sector_size;
         self.reply_at(now, COMPLETE);
     }
 
     /// The four status bytes, taken when the command is accepted.
-    fn load_status(&mut self) {
+    fn load_status(&mut self, disk: Option<&Disk>) {
         let profile = self.model.profile();
-        let geometry = self.geometry();
+        let geometry = disk.map(Disk::geometry);
         let mut drive = 0;
         if self.st.failed {
             drive |= 0x04;
         }
-        if self.write_protected() {
+        if disk.is_some_and(Disk::write_protected) {
             drive |= 0x08;
         }
         if self.st.motor {
@@ -1563,9 +1690,13 @@ impl Drive {
         } else {
             self.st.controller
         };
-        self.buffer[..4].copy_from_slice(&[drive, controller, 0xe0, 0]);
+        self.fill_frame(0, &[drive, controller, 0xe0, 0]);
         self.st.length = 4;
     }
+}
+
+fn last_track(disk: Option<&Disk>) -> u16 {
+    disk.map_or(0, |disk| disk.geometry().tracks.saturating_sub(1))
 }
 
 /// Cycles to read `len` bytes (quirk 24).
@@ -1654,15 +1785,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restore_rejects_a_data_index_past_the_frame() {
-        let mut drive = Drive::new(DriveModel::Atari810, 1, 90, 0, None);
+    fn restore_rejects_what_the_drive_cannot_execute() {
+        let mut drive = Drive::new(DriveModel::Atari810, 1, 90, 0, *b"D1  ");
         let mut state = drive.state();
         state.phase = Phase::Data;
         state.length = 4;
         state.index = 5;
-        let buffer = vec![0; FRAME_BYTES];
-        assert!(drive.restore(&state, &buffer, &buffer, None).is_err());
+        assert!(drive.restore_state(&state, 0).is_err());
         state.index = 4;
-        assert!(drive.restore(&state, &buffer, &buffer, None).is_ok());
+        assert!(drive.restore_state(&state, 0).is_ok());
+        state.inserted = 2;
+        assert!(drive.restore_state(&state, 1).is_err());
+        assert!(drive.restore_state(&state, 2).is_ok());
+    }
+
+    #[test]
+    fn a_mechanism_formats_only_its_densities() {
+        assert_eq!(DriveModel::Atari810.formattable(), 92_160);
+        assert_eq!(DriveModel::Atari1050.formattable(), 133_120);
+        assert_eq!(DriveModel::DoubleDensity.formattable(), 368_640);
     }
 }

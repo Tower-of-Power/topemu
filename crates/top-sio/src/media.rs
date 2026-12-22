@@ -350,6 +350,7 @@
 //! - U-3344: whether real weak sectors have a repeatable pattern.
 //! - U-3345: CAS leader and trailer lengths.
 //! - U-3346: processor and OS state an executable expects at launch.
+//! - U-3347: ATX files the layout does not settle.
 //!
 //! # References
 //!
@@ -376,9 +377,10 @@
 //!     §C.1 p. 486.
 //! 11. Atari800 `src/binload.c:57-220`.
 
-// The ATX parser (#1826), the CAS tape (#1827) and the XEX virtual disk
-// (#1828) are added as submodules here. Until then their kinds are detected
-// and reported as [`MediaError::Pending`].
+// The CAS tape (#1827) and the XEX virtual disk (#1828) are added as
+// submodules here. Until then their kinds are detected and not parsed.
+
+mod atx;
 
 use alloc::{vec, vec::Vec};
 use core::fmt;
@@ -471,7 +473,8 @@ pub fn parse_disk(bytes: &[u8], extension: Option<&str>) -> Result<DiskImage, Me
     match detect(bytes, extension)? {
         MediaKind::Atr => parse_atr(bytes),
         MediaKind::Xfd => parse_xfd(bytes),
-        kind @ (MediaKind::Atx | MediaKind::Xex) => Err(MediaError::Pending(kind)),
+        MediaKind::Atx => atx::parse(bytes),
+        kind @ MediaKind::Xex => Err(MediaError::Pending(kind)),
         kind @ MediaKind::Cas => Err(MediaError::NotADisk(kind)),
     }
 }
@@ -781,10 +784,7 @@ mod tests {
         assert_eq!(kind(&[0; 256], "atr"), Ok(MediaKind::Xfd));
         assert_eq!(kind(&[0; 100], "atr"), Err(MediaError::Unrecognised));
         assert_eq!(detect(&[0; 128], None), Err(MediaError::Unrecognised));
-        assert_eq!(
-            parse_disk(b"AT8X", None),
-            Err(MediaError::Pending(MediaKind::Atx))
-        );
+        assert_eq!(parse_disk(b"AT8X", None), Err(MediaError::Truncated));
     }
 
     #[test]

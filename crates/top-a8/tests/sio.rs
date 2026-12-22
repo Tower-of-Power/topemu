@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The disk drives behind the SIO connector, driven with synthetic edges: the
-//! vectors of the `top_a8::drive` header, the command mechanics, the write
-//! delta and restore between any two edges. All disks are built here.
+//! vectors of the `top_a8::drive` header, the command mechanics, the written
+//! disk, protected ATX sectors and restore between any two edges. All disks
+//! are built here.
 
-use top_a8::drive::{Drive, DriveModel, DriveState, Mounted, Phase};
-use top_a8::sio_port::{AttachError, SioPort, SioUnit};
+use top_a8::drive::{DiskMedia, DiskShelf, Drive, DriveModel, DriveState, Phase, TooManyDisks};
+use top_a8::sio_port::{AttachError, InsertError, SioPort, SioUnit};
 use top_sio::bus::{HostLines, Receiver, checksum};
-use top_sio::delta::Disk;
+use top_sio::delta::{Disk, DiskState};
 use top_sio::media::{DiskImage, Geometry, SectorCopy, parse_disk};
 use top_state::{Pod, Put};
 
@@ -46,15 +47,39 @@ fn image(sectors: usize) -> DiskImage {
     parse_disk(&pattern(sectors), Some("xfd")).unwrap()
 }
 
-fn mounted(image: DiskImage) -> Mounted {
-    Mounted {
-        disk: Disk::new(image),
+fn mounted(image: DiskImage) -> DiskMedia {
+    DiskMedia {
+        image,
         write_protected: false,
     }
 }
 
+fn shelf(model: DriveModel, media: &[DiskMedia]) -> DiskShelf {
+    DiskShelf::new(*b"DISK", media.to_vec(), &[model]).unwrap()
+}
+
+fn drive(model: DriveModel, number: u8, seed: u64) -> SioUnit {
+    SioUnit::Drive(Drive::new(
+        model,
+        number,
+        SLOT,
+        seed,
+        [b'D', b'0' + number, 0, 0],
+    ))
+}
+
+/// `D1:` over the shelf of `media`, holding its first disk.
+fn port(model: DriveModel, seed: u64, media: &[DiskMedia]) -> SioPort {
+    let mut port = SioPort::new(shelf(model, media));
+    port.attach(drive(model, 1, seed)).unwrap();
+    if !media.is_empty() {
+        port.load(1, 0).unwrap();
+    }
+    port
+}
+
 /// A single-density disk that holds only the given copies.
-fn copies(list: &[(u16, SectorCopy<'_>)]) -> Mounted {
+fn copies(list: &[(u16, SectorCopy<'_>)]) -> DiskMedia {
     mounted(DiskImage::from_copies(
         Geometry::untimed(128, 720, 3),
         list.iter().copied(),
@@ -100,30 +125,87 @@ impl Put for Bytes {
     }
 }
 
+/// What a savestate holds of the drive and the shelf.
+#[derive(Debug, PartialEq)]
+struct Saved {
+    drive: Vec<u8>,
+    frames: Vec<Vec<u8>>,
+    /// The scalars of every disk and the patch of its block.
+    disks: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+}
+
+fn pod(value: &impl Pod) -> Vec<u8> {
+    let mut bytes = Bytes(Vec::new());
+    value.put(&mut bytes);
+    bytes.0
+}
+
+fn save(port: &mut SioPort) -> Saved {
+    let disks = port
+        .disks()
+        .iter()
+        .map(|disk| {
+            let patch = disk.block().map(|b| b.export_media_patch().unwrap());
+            (pod(&disk.state()), patch)
+        })
+        .collect();
+    let drive = port.drive_mut(1).unwrap();
+    let mut frames = Vec::new();
+    drive.blocks(|block| frames.push(block.bytes().to_vec()));
+    Saved {
+        drive: pod(&drive.state()),
+        frames,
+        disks,
+    }
+}
+
+/// Loads `saved` into a port just built from the same configuration.
+fn restore(port: &mut SioPort, saved: &Saved) {
+    for (index, (scalars, patch)) in (0..).zip(&saved.disks) {
+        let disk = port.disks_mut().disk_mut(index).unwrap();
+        let mut state = DiskState::default();
+        state.get(&mut scalars.as_slice()).unwrap();
+        disk.restore_state(state).unwrap();
+        if let Some(patch) = patch {
+            disk.block_mut().unwrap().import_media_patch(patch).unwrap();
+        }
+    }
+    let disks = port.disks().len();
+    let drive = port.drive_mut(1).unwrap();
+    let mut state = DriveState::default();
+    state.get(&mut saved.drive.as_slice()).unwrap();
+    drive.restore_state(&state, disks).unwrap();
+    let mut frames = saved.frames.iter();
+    drive.blocks_mut(|block| assert!(block.write(0, frames.next().unwrap())));
+}
+
 /// The computer: the lines it drives and its own receiver on DATA IN.
 struct Rig {
     port: SioPort,
     model: DriveModel,
     seed: u64,
+    media: Vec<DiskMedia>,
     lines: HostLines,
     /// Slots per bit the computer listens at.
     ear_cell: u64,
     ear: Receiver,
     /// Start tick and value of every byte heard.
     heard: Vec<(u64, u8)>,
-    /// Restore the drive from its saved bytes after every tick.
+    /// Restore the drive and disks from their saved bytes after every tick.
     churn: bool,
 }
 
 impl Rig {
-    fn new(model: DriveModel, seed: u64, media: Option<Mounted>) -> Self {
-        let mut port = SioPort::default();
-        port.attach(SioUnit::Drive(Drive::new(model, 1, SLOT, seed, media)))
-            .unwrap();
+    fn new(model: DriveModel, seed: u64, media: Option<DiskMedia>) -> Self {
+        Self::with(model, seed, media.into_iter().collect())
+    }
+
+    fn with(model: DriveModel, seed: u64, media: Vec<DiskMedia>) -> Self {
         Self {
-            port,
+            port: port(model, seed, &media),
             model,
             seed,
+            media,
             lines: HostLines::IDLE,
             ear_cell: timing(model).2,
             ear: Receiver::default(),
@@ -134,6 +216,11 @@ impl Rig {
 
     fn drive(&mut self) -> &mut Drive {
         self.port.drive_mut(1).unwrap()
+    }
+
+    /// The first disk of the manifest.
+    fn disk(&self) -> &Disk {
+        self.port.disks().disk(0).unwrap()
     }
 
     fn tick(&mut self, now: u64) {
@@ -224,28 +311,13 @@ impl Rig {
             .collect()
     }
 
-    /// Replaces the drive with one restored from its saved bytes.
+    /// Replaces the port with a fresh one restored from the saved bytes.
     fn reload(&mut self) {
-        const IDENTITY: [u8; 32] = [7; 32];
-        let (model, seed) = (self.model, self.seed);
-        let drive = self.drive();
-        let mut saved = Bytes(Vec::new());
-        drive.state().put(&mut saved);
-        let mut state = DriveState::default();
-        state.get(&mut saved.0.as_slice()).unwrap();
-        let media = drive.media().map(|media| {
-            let image = media.disk.image().clone();
-            let delta = media.disk.delta().encode(&IDENTITY, image.geometry());
-            Mounted {
-                disk: Disk::restore(image, &IDENTITY, &delta).unwrap(),
-                write_protected: media.write_protected,
-            }
-        });
-        let mut fresh = Drive::new(model, 1, SLOT, seed, None);
-        let (buffer, inbox) = drive.frames();
-        fresh.restore(&state, buffer, inbox, media).unwrap();
-        assert_eq!(&fresh, drive);
-        *drive = fresh;
+        let saved = save(&mut self.port);
+        let mut fresh = port(self.model, self.seed, &self.media);
+        restore(&mut fresh, &saved);
+        assert_eq!(save(&mut fresh), saved);
+        self.port = fresh;
     }
 
     /// Reads the status and returns its four bytes, after checking the frame.
@@ -339,7 +411,7 @@ fn silence_for_another_device_rate_or_checksum() {
 #[test]
 fn a_second_unit_with_one_address_is_refused() {
     let mut port = SioPort::default();
-    let unit = |number| SioUnit::Drive(Drive::new(DriveModel::Atari810, number, SLOT, 0, None));
+    let unit = |number| drive(DriveModel::Atari810, number, 0);
     port.attach(unit(2)).unwrap();
     port.attach(unit(1)).unwrap();
     assert_eq!(
@@ -421,7 +493,7 @@ fn seek_adds_steps_and_settle() {
 }
 
 /// The E slot of a failed read of `sector` from rest, with `F` and `w`.
-fn failed_read(model: DriveModel, media: Mounted, sector: u16) -> (Rig, u64, u64, u64) {
+fn failed_read(model: DriveModel, media: DiskMedia, sector: u16) -> (Rig, u64, u64, u64) {
     let mut rig = Rig::new(model, 0, Some(media));
     let (a, b, _) = timing(model);
     let seek = if model == DriveModel::Atari810 {
@@ -569,10 +641,9 @@ fn put_and_write_change_only_the_delta() {
             [(1530, ACK), (f - u + wait + 10_000 + verify, COMPLETE)]
         );
 
-        let media = rig.drive().media().unwrap();
-        assert_eq!(media.disk.copies(1).next().unwrap().data, payload);
-        assert_eq!(media.disk.image(), &image(720));
-        assert_eq!(media.disk.delta().revision(), 1);
+        assert_eq!(rig.disk().copies(1).next().unwrap().data, payload);
+        assert_eq!(rig.disk().image(), &image(720));
+        assert_eq!(rig.disk().delta().revision(), 1);
 
         let t1 = rig.command(40 * R, b'R', 1);
         rig.idle();
@@ -596,7 +667,7 @@ fn a_protected_disk_is_not_written() {
     media.write_protected = true;
     let mut rig = Rig::new(DriveModel::Atari810, 0, Some(media));
     assert_eq!(put(&mut rig, 0, &[1; 128]), [ACK, ERROR]);
-    assert!(rig.drive().media().unwrap().disk.delta().is_empty());
+    assert!(rig.disk().delta().is_empty());
     assert_eq!(rig.status(10 * R), [0x1c, 0xbf, 0xe0, 0x00]);
 }
 
@@ -612,7 +683,7 @@ fn a_bad_data_checksum_ends_the_command() {
     rig.idle();
     let u = t0 + 5000 + 129 * 10 * CELL;
     assert_eq!(rig.take(u), [(1530, NAK)]);
-    assert!(rig.drive().media().unwrap().disk.delta().is_empty());
+    assert!(rig.disk().delta().is_empty());
     assert_eq!(rig.drive().phase(), Phase::Idle);
 }
 
@@ -636,10 +707,10 @@ fn a_disk_change_before_the_search_ends_rejects_the_write() {
         let due = search_end(&mut rig);
         let at = due.checked_add_signed(offset).unwrap();
         rig.run_to(at);
-        let removed = rig.drive().eject(at).unwrap();
+        assert_eq!(rig.port.eject(at, 1), Ok(Some(0)));
         rig.idle();
         assert_eq!(rig.heard.first().map(|h| h.1), Some(expected), "{offset}");
-        assert_eq!(removed.disk.delta().is_empty(), expected == ERROR);
+        assert_eq!(rig.disk().delta().is_empty(), expected == ERROR);
     }
 }
 
@@ -657,9 +728,8 @@ fn format_times_two_passes_per_track() {
         let (slot, result, data) = reply(&rig.take(t0));
         assert_eq!((slot, result), (a + b + 1000 + passes * R, COMPLETE));
         assert_eq!(data, [0xff; 128]);
-        let media = rig.drive().media().unwrap();
-        assert_eq!(media.disk.copies(1).next().unwrap().data, [0; 128]);
-        assert_eq!(media.disk.image(), &image(720));
+        assert_eq!(rig.disk().copies(1).next().unwrap().data, [0; 128]);
+        assert_eq!(rig.disk().image(), &image(720));
     }
 }
 
@@ -766,10 +836,211 @@ fn restore_between_any_two_edges() {
             rig.idle();
             heard.extend(rig.take(t0));
         }
-        (heard, rig.drive().clone())
+        (heard, save(&mut rig.port))
     };
     let straight = session(false);
     let restored = session(true);
     assert_eq!(restored.0, straight.0);
     assert_eq!(restored.1, straight.1);
+}
+
+/// One FM track of sectors `(number, file status, angle, fill)`, as an ATX
+/// image, with the weak offsets `(entry, offset)`.
+fn atx(sectors: &[(u8, u8, u16, u8)], weak: &[(u8, u16)]) -> DiskMedia {
+    let count = sectors.len();
+    let list = 8 + 8 * count;
+    let data = 32 + list + 8 * weak.len() + 8;
+    let size = data + 128 * count + 8;
+    let word = |value: usize| u32::try_from(value).unwrap().to_le_bytes();
+    let mut file = vec![0; 48 + 32];
+    file[..4].copy_from_slice(b"AT8X");
+    file[28] = 48;
+    file[48..52].copy_from_slice(&word(size));
+    file[58] = u8::try_from(count).unwrap();
+    file[68] = 32;
+    file.extend_from_slice(&word(list));
+    file.extend_from_slice(&[1, 0, 0, 0]);
+    for (i, &(number, status, angle, _)) in sectors.iter().enumerate() {
+        file.extend_from_slice(&[number, status]);
+        file.extend_from_slice(&angle.to_le_bytes());
+        file.extend_from_slice(&word(data + 128 * i));
+    }
+    for &(entry, offset) in weak {
+        file.extend_from_slice(&word(8));
+        file.extend_from_slice(&[0x10, entry]);
+        file.extend_from_slice(&offset.to_le_bytes());
+    }
+    file.extend_from_slice(&word(8 + 128 * count));
+    file.extend_from_slice(&[0; 4]);
+    for &(.., fill) in sectors {
+        file.extend_from_slice(&[fill; 128]);
+    }
+    file.extend_from_slice(&[0; 8]);
+    mounted(parse_disk(&file, None).unwrap())
+}
+
+/// Reads `sector` and returns the reply, the data and the controller status.
+fn read(rig: &mut Rig, at: u64, sector: u16) -> (u8, Vec<u8>, u8) {
+    let t0 = rig.command(at, b'R', sector);
+    rig.idle();
+    let (_, result, data) = reply(&rig.take(t0));
+    let controller = rig.status(at + 30 * R)[1];
+    (result, data, controller)
+}
+
+/// Quirk 28: file status, then the controller status of the 810 and generic
+/// profiles and of the 1050.
+#[test]
+fn controller_status_of_every_condition() {
+    for (file, older, newer) in [
+        (0x00, 0xff, 0xff),
+        (0x08, 0xf7, 0xf7),
+        (0x20, 0x9f, 0xdf),
+        (0x28, 0x97, 0xd7),
+        (0x04, 0xfc, 0xf9),
+        (0x0c, 0xfc, 0xf1),
+        (0x24, 0x9c, 0xd9),
+        (0x18, 0xe7, 0xe7),
+        (0x10, 0xef, 0xef),
+    ] {
+        let media = atx(&[(1, file, 0, 0x5a)], &[]);
+        for model in MODELS {
+            let status = if model == DriveModel::Atari1050 {
+                newer
+            } else {
+                older
+            };
+            let result = if status == 0xff { COMPLETE } else { ERROR };
+            let mut rig = Rig::new(model, 0, Some(media.clone()));
+            let (reply, data, controller) = read(&mut rig, 0, 1);
+            assert_eq!(
+                (reply, controller, data.len()),
+                (result, status, 128),
+                "{file:#04x} {model:?}"
+            );
+            // A long sector shows its first 128 bytes; a sector without a
+            // data field or a good address leaves the buffer as it was.
+            let fill = if file & 0x10 == 0 { 0x5a } else { 0 };
+            assert_eq!(data, [fill; 128], "{file:#04x} {model:?}");
+        }
+    }
+    // A sector with no entry at all.
+    for model in MODELS {
+        let mut rig = Rig::new(model, 0, Some(atx(&[(1, 0, 0, 1)], &[])));
+        let (reply, _, controller) = read(&mut rig, 0, 2);
+        assert_eq!((reply, controller), (ERROR, 0xef), "{model:?}");
+    }
+}
+
+/// The bytes of two reads of a weak sector.
+fn weak_reads(model: DriveModel, seed: u64) -> [Vec<u8>; 2] {
+    let media = atx(&[(1, 0x08, 0, 0)], &[(0, 4)]);
+    let mut rig = Rig::new(model, seed, Some(media));
+    [0, 40 * R].map(|at| {
+        let (result, data, controller) = read(&mut rig, at, 1);
+        assert_eq!((result, controller, &data[..4]), (ERROR, 0xf7, &[0; 4][..]));
+        data
+    })
+}
+
+#[test]
+fn weak_sectors_replay_from_the_seed() {
+    for model in MODELS {
+        let [first, second] = weak_reads(model, 7);
+        assert_ne!(first, second);
+        assert_eq!(weak_reads(model, 7), [first.clone(), second]);
+        assert_ne!(weak_reads(model, 8)[0], first);
+    }
+}
+
+#[test]
+fn a_write_changes_the_first_copy_and_makes_it_good() {
+    // Two entries for sector 1, a CRC error on the last one, which is the
+    // first copy.
+    let media = atx(&[(1, 0x00, 0, 0x11), (1, 0x08, 13_021, 0x22)], &[]);
+    let mut rig = Rig::new(DriveModel::Atari1050, 0, Some(media));
+    assert_eq!(put(&mut rig, 0, &[0x33; 128]), [ACK, COMPLETE]);
+    let after: Vec<(u8, u8)> = rig
+        .disk()
+        .copies(1)
+        .map(|c| (c.data[0], c.status))
+        .collect();
+    assert_eq!(after, [(0x33, 0xff), (0x11, 0xff)]);
+    let (result, _, controller) = read(&mut rig, 10 * R, 1);
+    assert_eq!((result, controller), (COMPLETE, 0xff));
+}
+
+#[test]
+fn a_disk_keeps_its_contents_out_of_the_drive() {
+    let media = vec![mounted(image(720)), mounted(image(720))];
+    let mut rig = Rig::with(DriveModel::Atari1050, 0, media);
+    assert_eq!(put(&mut rig, 0, &[0x44; 128]), [ACK, COMPLETE]);
+    assert_eq!(rig.port.insert(10 * R * SLOT, 1, 1), Ok(Some(0)));
+    let (_, data, _) = read(&mut rig, 11 * R, 1);
+    assert_eq!(data, [1; 128]);
+    assert_eq!(rig.port.insert(50 * R * SLOT, 1, 0), Ok(Some(1)));
+    let (_, data, _) = read(&mut rig, 51 * R, 1);
+    assert_eq!(data, [0x44; 128]);
+    assert!(rig.port.disks().disk(1).unwrap().delta().is_empty());
+}
+
+#[test]
+fn a_disk_is_in_one_drive_and_the_manifest_is_bounded() {
+    let model = DriveModel::Atari810;
+    let mut port = port(model, 0, &[mounted(image(720))]);
+    port.attach(drive(model, 2, 0)).unwrap();
+    assert_eq!(port.load(2, 0), Err(InsertError::DiskInUse { drive: 1 }));
+    assert_eq!(port.load(2, 1), Err(InsertError::NoSuchDisk(1)));
+    assert_eq!(port.load(3, 0), Err(InsertError::NoSuchDrive(3)));
+    assert_eq!(port.eject(0, 1), Ok(Some(0)));
+    assert_eq!(port.insert(1, 2, 0), Ok(None));
+
+    let many = vec![mounted(image(1)); 256];
+    let refused = DiskShelf::new(*b"DISK", many, &[model]);
+    assert_eq!(refused.err(), Some(TooManyDisks(256)));
+}
+
+#[test]
+fn a_format_that_does_not_fit_the_disk_is_refused() {
+    let dsdd_80 = [0x50, 1, 0, 0x12, 1, 4, 1, 0, 0xff, 0, 0, 0];
+    let mut rig = Rig::new(DriveModel::DoubleDensity, 0, Some(mounted(image(720))));
+    let t0 = rig.command(0, b'O', 0);
+    rig.idle();
+    rig.take(t0);
+    rig.data(t0 + 5000, &dsdd_80, CELL);
+    rig.idle();
+    rig.heard.clear();
+    let t0 = rig.command(200_000, b'!', 0);
+    rig.idle();
+    let (_, result, data) = reply(&rig.take(t0));
+    assert_eq!(
+        (result, data.len(), &data[..2]),
+        (ERROR, 128, &[0xff, 0xff][..])
+    );
+    assert!(rig.disk().delta().is_empty());
+}
+
+#[test]
+fn restore_in_the_middle_of_a_reply() {
+    let media = atx(&[(1, 0x08, 0, 0)], &[(0, 4)]);
+    let mut straight = Rig::new(DriveModel::Atari1050, 99, Some(media.clone()));
+    let mut restored = Rig::new(DriveModel::Atari1050, 99, Some(media));
+    let mut heard = Vec::new();
+    for rig in [&mut straight, &mut restored] {
+        let t0 = rig.command(0, b'R', 1);
+        while rig.drive().phase() != Phase::Data {
+            let due = rig.next().unwrap();
+            rig.tick(due);
+        }
+        // Half a data frame further, between two bit edges.
+        let middle = rig.next().unwrap() + 64 * 983 * SLOT + 1;
+        rig.run_to(middle);
+        assert_eq!(rig.drive().phase(), Phase::Data);
+        if !heard.is_empty() {
+            rig.reload();
+        }
+        rig.idle();
+        heard.push((rig.take(t0), save(&mut rig.port)));
+    }
+    assert_eq!(heard[0], heard[1]);
 }
