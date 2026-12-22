@@ -18,10 +18,11 @@ use top_host_api::{
     StateSource, StateToken, VideoOut,
 };
 
-use crate::{FrameDigests, PauseHandle};
+use crate::{FrameDigests, IntegrityClaim, PauseHandle};
 use durable::Battery;
 use presentation::{Capture, Picture, field_info, ratio};
 
+mod claims;
 mod debug;
 mod durable;
 mod input;
@@ -32,6 +33,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use claims::{A7800ClaimIdentity, A7800Sealed};
 pub use durable::battery_filename;
 pub use movie::{A7800Movie, MovieEvent};
 pub use options::{CROP_KEY, RUN_AHEAD_KEY};
@@ -109,6 +111,12 @@ pub struct A7800Session {
     digests: Option<FrameDigests>,
     pause: PauseHandle,
     speculative: bool,
+    gate: crate::IntegrityGate,
+    qualification: claims::Qualification,
+    /// Input queued since power-on, which a claim entry must not inherit.
+    input_submitted: bool,
+    ranked_peer: Option<A7800ClaimIdentity>,
+    verification: Option<Box<claims::Verification>>,
     info: CoreInfo,
 }
 
@@ -168,6 +176,11 @@ impl A7800Session {
             instance,
         };
         let mut session = Self::from_system(system, hash.finalize().into());
+        session.qualification = claims::Qualification {
+            catalogued: resolved.catalogued(),
+            forced_standard: resolved.forced_region(),
+            stock_seed: claims::Qualification::stock_seed(power.seed),
+        };
         session.cold = Some(cold);
         session.patches = patches;
         session.battery = key
@@ -201,6 +214,11 @@ impl A7800Session {
             digests: None,
             pause: PauseHandle::default(),
             speculative: false,
+            gate: crate::IntegrityGate::default(),
+            qualification: claims::Qualification::unqualified(),
+            input_submitted: false,
+            ranked_peer: None,
+            verification: None,
             info: CoreInfo {
                 name: "Tower of Power Atari 7800".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -281,7 +299,7 @@ impl A7800Session {
     }
 
     fn power_cycle(&mut self) -> Result<(), EventError> {
-        if self.movie.is_some() || self.speculative {
+        if self.movie.is_some() || self.speculative || self.active_integrity_claim().is_some() {
             return Err(EventError::Refused);
         }
         let cold = self.cold.as_mut().ok_or(EventError::Unsupported)?;
@@ -297,6 +315,7 @@ impl A7800Session {
         cold.instance = instance;
         self.system = system;
         self.states.power_cycled(&self.system);
+        self.input_submitted = false;
         self.picture = Picture::default();
         self.after_restore();
         Ok(())
@@ -320,7 +339,16 @@ impl A7800Session {
         self.last_stop = None;
         self.predicted = None;
         let cut = self.cut();
-        if ctl.phase == ExecutionPhase::Speculative && self.movie.is_some() {
+        // A claim runs confirmed fields only; Verify may also run them as a
+        // replay, and stops at its sealed end.
+        let refused = match self.active_integrity_claim() {
+            None => ctl.phase == ExecutionPhase::Speculative && self.movie.is_some(),
+            Some(claim) => {
+                ctl.phase != ExecutionPhase::Retained
+                    && !(claim == IntegrityClaim::Verify && ctl.phase == ExecutionPhase::Replay)
+            }
+        };
+        if refused || self.verification_ended() || !self.feed_verification() {
             return RunOutcome::Stopped(crate::system::stopped(cut, cut));
         }
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
@@ -462,6 +490,9 @@ impl CoreSession for A7800Session {
             HostEventKind::Option { key, value } if ev.at.is_none_or(|at| at == self.cut()) => {
                 self.set_option(&key, &value)
             }
+            _ if self.active_integrity_claim() == Some(IntegrityClaim::Verify) => {
+                Err(EventError::Refused)
+            }
             event => self
                 .submit_input(ev.at.unwrap_or_else(|| self.cut()), event)
                 .map_err(input::event_error),
@@ -516,7 +547,17 @@ impl CoreSession for A7800Session {
 
     fn integrity(&self) -> IntegrityReport {
         let mut report = IntegrityReport::default();
-        if !self.patches.is_empty() || self.run_ahead.is_some() {
+        if let Some(claim) = self.active_integrity_claim() {
+            report
+                .options
+                .push(("a7800_claim".into(), alloc::format!("{claim:?}")));
+        }
+        if !self.patches.is_empty()
+            || self.run_ahead.is_some()
+            || self.qualification.forced_standard
+            || !self.qualification.stock_seed
+            || self.outside_writes() != 0
+        {
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
         report

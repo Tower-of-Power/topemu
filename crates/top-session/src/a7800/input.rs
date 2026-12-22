@@ -85,9 +85,13 @@ impl A7800Session {
     /// # Errors
     /// Refuses a foreign or past edge, a mismatched device or a full queue.
     pub fn submit_input(&mut self, at: Time, event: HostEventKind) -> Result<(), SubmitError> {
+        if self.active_integrity_claim() == Some(crate::IntegrityClaim::Verify) {
+            return Err(SubmitError::Invalid);
+        }
         let input = board_input(&event)?;
         let accepted_at = self.cut();
         self.system.a7800_submit_input(at, input)?;
+        self.input_submitted = true;
         if let Some(movie) = &mut self.movie {
             movie.record(accepted_at, at, event);
         }

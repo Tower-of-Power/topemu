@@ -138,9 +138,24 @@ pub struct Resolution<'a> {
     pub role: MediaRole,
     pub conflicts: Conflicts,
     board: BoardConfig,
+    catalogued: bool,
+    forced_region: bool,
 }
 
 impl Resolution<'_> {
+    /// Whether the catalogue identifies this payload.
+    #[must_use]
+    pub const fn catalogued(&self) -> bool {
+        self.catalogued
+    }
+
+    /// Whether the board's television standard differs from any the header
+    /// or catalogue names for the title.
+    #[must_use]
+    pub const fn forced_region(&self) -> bool {
+        self.forced_region
+    }
+
     /// Validated cartridge, pass-through and power-on configuration.
     #[must_use]
     pub const fn board(&self) -> &BoardConfig {
@@ -531,12 +546,14 @@ fn merge_facts(
 pub fn resolve(bytes: &[u8], choice: BoardChoice) -> Result<Resolution<'_>, ResolveError> {
     let image = Image::parse(bytes).map_err(|e| ResolveError::Header(e.into()))?;
     let payload = image.payload;
-    let (role, facts) = if catalogue_size(payload.len() as u64) {
-        known(payload).unwrap_or((MediaRole::Game, Facts::default()))
-    } else {
-        (MediaRole::Game, Facts::default())
-    };
-    resolve_with_evidence(image, role, facts, choice)
+    let hit = catalogue_size(payload.len() as u64)
+        .then(|| known(payload))
+        .flatten();
+    let catalogued = hit.is_some();
+    let (role, facts) = hit.unwrap_or((MediaRole::Game, Facts::default()));
+    let mut resolution = resolve_with_evidence(image, role, facts, choice)?;
+    resolution.catalogued = catalogued;
+    Ok(resolution)
 }
 
 fn resolve_with_evidence(
@@ -571,7 +588,13 @@ fn resolve_with_evidence(
     board
         .validate(payload.len())
         .map_err(|e| ResolveError::Header(e.into()))?;
+    let forced_region = [header.map(|(_, config)| config.region), facts.region]
+        .into_iter()
+        .flatten()
+        .any(|region| region != board.region);
     Ok(Resolution {
+        catalogued: false,
+        forced_region,
         image,
         role,
         board,

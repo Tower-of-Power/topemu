@@ -1155,11 +1155,25 @@ impl RuntimeSession for top_session::A7800Session {
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_battery(id, ack);
     }
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            self.enter_integrity_claim(top_session::IntegrityClaim::Hardcore, None)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (
+            self.active_integrity_claim().is_some(),
+            self.outside_writes() != 0,
+        )
+    }
 }
 
 impl RuntimeRewind for top_session::A7800Session {
     fn integrity_mode(&self) -> bool {
-        false
+        self.active_integrity_claim().is_some()
     }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         self.configure_rewind(bytes, fields)

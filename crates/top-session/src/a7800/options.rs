@@ -56,8 +56,11 @@ impl A7800Session {
         self.predicted = None;
     }
 
+    /// A claim admits no run-ahead, so a depth is ignored while one is active.
     pub const fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
-        self.run_ahead = depth;
+        if depth.is_none() || self.active_integrity_claim().is_none() {
+            self.run_ahead = depth;
+        }
     }
 
     pub(super) fn set_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
@@ -70,6 +73,9 @@ impl A7800Session {
                     _ => Crop::Full,
                 };
                 self.set_presentation(settings);
+            }
+            (RUN_AHEAD_KEY, "1" | "2") if self.active_integrity_claim().is_some() => {
+                return Err(EventError::Refused);
             }
             (RUN_AHEAD_KEY, "0" | "1" | "2") => {
                 self.set_run_ahead(value.parse().ok());

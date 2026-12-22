@@ -21,9 +21,9 @@ pub struct MovieEvent {
 
 #[derive(Clone, Debug)]
 pub struct A7800Movie {
-    identity: [u8; 32],
-    start: Vec<u8>,
-    start_cut: Time,
+    pub(super) identity: [u8; 32],
+    pub(super) start: Vec<u8>,
+    pub(super) start_cut: Time,
     events: Vec<MovieEvent>,
 }
 
@@ -165,7 +165,10 @@ impl A7800Session {
     /// # Errors
     /// Refuses speculative state, duplicate recording or an invalid start cut.
     pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        if self.speculative || self.movie.is_some() {
+        if self.speculative
+            || self.movie.is_some()
+            || self.active_integrity_claim() == Some(crate::IntegrityClaim::Verify)
+        {
             return Err(StateError::Refused);
         }
         self.movie = Some(A7800Movie {
