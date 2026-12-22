@@ -777,7 +777,7 @@ fn maria_timing_oracle_golden() {
             })
         })
         .collect();
-    assert!(cropped == expected);
+    assert_eq!(cropped, expected);
 }
 
 #[test]
