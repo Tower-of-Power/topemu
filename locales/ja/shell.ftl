@@ -1241,3 +1241,32 @@ debug-fxga-no-commands = 記録中に完了したコマンドはありません�
 debug-fxga-capture-commands = 完了したコマンドを記録するには、イベント記録を開始してください。
 debug-fxga-state = Aurora バッファー { $buffer } · IRQ 要因 { $causes }
 debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワード
+
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = プログラムの不具合
+debug-a5200-fault-start = 検出を開始
+debug-a5200-fault-stop = 検出を停止
+debug-a5200-fault-clear = 検出結果を消去
+debug-a5200-fault-cold = 書き込み前のRAM読み出しを調べるには、電源投入時から検出を有効にしてください。
+debug-a5200-fault-empty = まだ何も検出されていません。
+debug-a5200-observation = 観察結果
+debug-a5200-fault = プログラムの不具合の可能性
+debug-a5200-copy-prompt = プロンプトをコピー
+debug-a5200-fault-list = ANTICは表示リストの1 KiBページの末尾に達し、次のバイトを同じページの先頭から読みました。意図した動作の場合もあります。
+debug-a5200-fault-screen = ANTICは画面データの4 KiBページの末尾に達し、次のバイトを同じページの先頭から読みました。意図した動作の場合もあります。
+debug-a5200-fault-base = PMBASEまたはCHBASEに書いた値には、このアドレス境界でANTICが無視するビットが含まれています。
+debug-a5200-fault-dli = 前の表示リスト割り込みの処理中に次の割り込みが発生しました。次の割り込みまでに処理から戻るか確認してください。
+debug-a5200-fault-vbi = 次の垂直帰線期間が始まったときも、前回の処理が続いていました。戻るまでに行う処理の量を確認してください。
+debug-a5200-fault-vector = 割り込み処理が、まだ書き込まれていないRAM上のベクターのバイトを読みました。割り込みを有効にする前に両方のバイトを書いてください。
+debug-a5200-fault-irq = 同じPOKEY割り込み要因が、割り込み処理に3回入っても保留されたままでした。処理のどこでその要因を解除するか確認してください。
+debug-a5200-fault-pot = ゲームが測定中にPOTレジスターを読みました。最終値が必要なら、ALLPOTの該当ビットが0になるまで待ってください。
+debug-a5200-fault-ram = CPUが、まだ書き込まれていないRAMのバイトを読みました。プログラムがそのバイトをどこで初期化するか確認してください。
+debug-a5200-fault-stack = スタック上で256バイトを超えるデータを保持しようとして、まだ必要なバイトが上書きされました。プッシュとプルの数や、戻らない呼び出しを確認してください。
+debug-a5200-fault-jam = SALLYがJAM命令を読み込み、実行を停止しました。その命令と、そこに至るまでの流れを確認してください。
+debug-a5200-fault-hotspot = カートリッジのバンク切り替えアドレスに書き込みが発生しました。切り替え範囲の外からのインデックス付き書き込みか、命令に伴う補助的な書き込みです。アドレスと、切り替えが意図したものかを確認してください。
+debug-a5200-fault-facts = アドレス { $address } · フレーム { $frame } · ライン { $line } · サイクル { $slot }
+debug-a5200-fault-value = 値 { $value }
+debug-a5200-fault-pc = CPU命令 { $pc }
+debug-a5200-prompt-observation = Atari 5200でこの動作が意図したものかを確認し、実機の動作を説明してください。
+debug-a5200-prompt-fault = Atari 5200でこの結果が出た原因を調べ、必要であれば修正案を出してください。
