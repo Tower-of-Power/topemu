@@ -16,7 +16,6 @@
 
 pub mod board;
 pub mod bus;
-pub mod config;
 pub mod debug;
 pub mod drive;
 pub mod drive_impl;
@@ -44,7 +43,7 @@ mod tests;
 #[cfg(test)]
 mod video_tests;
 
-pub use top_tdo::audio;
+pub use top_tdo::{audio, config};
 
 pub use audio::{
     AUDIO_CHUNK, AUDIO_RATE, AUDIO_VERSION, RESAMPLER_DEN, RESAMPLER_NUM, TDO_AUDIO_SOURCE_ID,
