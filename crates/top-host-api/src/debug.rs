@@ -182,6 +182,10 @@ pub enum StepUnit {
     Source {
         master: SourceId,
     },
+    /// Atari 7800. Stop at the next MARIA zone entry.
+    MariaZone,
+    /// Atari 7800. Stop at the next delivered display list interrupt.
+    MariaDli,
 }
 
 /// Retained guest findings from an opt-in debugger capture.
@@ -1441,7 +1445,20 @@ pub enum ReverseStop {
     HistoryStart,
 }
 
+pub use top_bus::a7800::{A7800Device, A7800Probe};
+
+impl From<A7800Device> for SourceId {
+    fn from(device: A7800Device) -> Self {
+        Self(u32::from(device as u8))
+    }
+}
+
 pub trait Probe {
+    /// Optional passive Atari 7800 device inspection at the current cut.
+    fn a7800(&self) -> Option<&dyn A7800Probe> {
+        None
+    }
+
     /// Stable for a debugger connection, even when history is exhausted.
     /// Field rewind alone cannot provide instruction history (#605).
     fn supports_reverse(&self, _master: SourceId, _action: ReverseAction) -> bool {

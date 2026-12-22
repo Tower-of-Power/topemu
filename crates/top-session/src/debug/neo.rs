@@ -1261,7 +1261,11 @@ impl NeoDebugger {
                 (Some(cpu), Nav::RunTo(pc), Goal::Instruction)
             }
             StepUnit::Field => (None, Nav::Stack, Goal::Instruction),
-            StepUnit::Line | StepUnit::Beam(_) | StepUnit::Source { .. } => {
+            StepUnit::Line
+            | StepUnit::Beam(_)
+            | StepUnit::Source { .. }
+            | StepUnit::MariaZone
+            | StepUnit::MariaDli => {
                 return Err(DebugError::Unsupported);
             }
         };
