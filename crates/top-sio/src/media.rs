@@ -38,7 +38,7 @@
 //!
 //! Content wins over extension except for `.xfd`. DCM, PRO, ARC, WAV and FLAC
 //! are outside this contract and report `Unrecognised`. Rows 1-7 follow
-//! Altirra (`consensus` with Atari800 on the signatures) \[1]\[4]\[7].
+//! Altirra (`consensus` with Atari800 on the signatures) \[1]\[4]\[6]\[7].
 //!
 //! # File layouts
 //!
@@ -50,7 +50,7 @@
 //! 2       2     image size / 16, low word
 //! 4       2     sector size in bytes
 //! 6       1     image size / 16, bits 16-23
-//! 7       8     unused (flags, CRC and similar in some tools)
+//! 7       8     unused (flags, CRC in some tools; byte 7: U-3341)
 //! 15      1     write-protect flag in some tools
 //! 16      ...   sector data, sector 1 first
 //! ```
@@ -135,7 +135,7 @@
 //! |-------|-------------|
 //! | `Unrecognised` | no kind matches |
 //! | `Truncated` | a header, record or payload runs past the end of the file |
-//! | `BadSectorSize` | ATR sector size 0 or above 8192 |
+//! | `BadSectorSize` | ATR sector size 0 (ours) or above 8192 |
 //! | `TooLarge` | more than 65535 sectors (ours), or a tape over 2^29 - 1 samples |
 //! | `Empty` | a zero-length XFD (ours) |
 //! | `BadRecordSize` | ATX track record shorter than 32 bytes, or chunk shorter than 8 |
@@ -150,7 +150,7 @@
 //! | `BadChunkLength` | CAS `fsk `/`pwml` odd, `pwms` not 2, `pwmc` not a multiple of 3 |
 //! | `BadPwmParameter` | CAS rate 0, edge field 0 or 3, or a `pwmd` width of 0 |
 //! | `NotAtariExecutable` | XEX that is a SpartaDOS X relocatable or an MS-DOS/Windows program |
-//! | `NoSegments` | XEX without one loadable segment |
+//! | `NoSegments` | XEX without one loadable segment (ours) |
 //!
 //! `TooLarge` for tapes follows Altirra's limit, counted at 1,789,772.5 / 56
 //! samples per second (about 4.6 hours) \[4].
@@ -205,7 +205,7 @@
 //!    sectors of 512 bytes or more or for the high-density geometries of rule
 //!    8. For those, follow Altirra (`single-source (Altirra)`): 512 bytes or
 //!    more puts sector `i` at `(i mod s) / s` of a revolution, `s` sectors per
-//!    track; high density uses its 8-inch 26-slot tables \[1].
+//!    track; high density below 512 bytes uses its 8-inch 26-slot tables \[1].
 //!
 //! ## ATX \[2]\[8]
 //!
@@ -250,7 +250,7 @@
 //!     if more than 40. Side 0 sector `s` of track `t` is logical sector
 //!     `t * spt + s`; side 1 counts down from the end of the disk with the
 //!     same formula. Sector numbers 0 or above `spt` are dropped (Atari800
-//!     rejects the image instead).
+//!     instead rejects the image for numbers above 18).
 //! 18. Several entries with one sector number are physical copies of one
 //!     logical sector (duplicates). No entry is a missing sector. Each copy
 //!     keeps its own status, angle, size, data and weak offset. Copies are
