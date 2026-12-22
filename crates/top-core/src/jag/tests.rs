@@ -686,18 +686,26 @@ fn jerry_routes_dint_and_dsp_timer_latches_independently() {
 }
 
 fn blitter_system() -> System<Jag> {
-    let mut fitted = firmware(Profile::default());
-    // Extend the mailbox program with ordinary 68000 longword MMIO writes.
-    let mut offset = 0x120;
-    for (reg, value) in [
-        (0x00, 0x1800_u32),
+    let mut sys = blitter_program(&[
+        (0x00, 0x1800),
         (0x04, 0x1818),
         (0x0c, 2),
         (0x24, 0x1700),
         (0x28, 0x1818),
         (0x3c, 0x1_0003),
         (0x38, 0x0180_0001),
-    ] {
+    ]);
+    let dram = &mut sys.machine.sys.board.dram;
+    assert!(dram.write(0x1700, &[0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18]));
+    assert!(dram.write(0x1800, &[0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7]));
+    sys
+}
+
+fn blitter_program(registers: &[(u32, u32)]) -> System<Jag> {
+    let mut fitted = firmware(Profile::default());
+    // Extend the mailbox program with ordinary 68000 longword MMIO writes.
+    let mut offset = 0x120;
+    for &(reg, value) in registers {
         fitted.console.bytes[offset..offset + 2].copy_from_slice(&0x23fc_u16.to_be_bytes());
         fitted.console.bytes[offset + 2..offset + 6].copy_from_slice(&value.to_be_bytes());
         fitted.console.bytes[offset + 6..offset + 10]
@@ -710,16 +718,6 @@ fn blitter_system() -> System<Jag> {
     let board = &mut sys.machine.sys.board;
     // The retail GPU bootstrap signal is outside this synthetic CPU fixture.
     board.state.unlocked = true;
-    assert!(
-        board
-            .dram
-            .write(0x1700, &[0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18])
-    );
-    assert!(
-        board
-            .dram
-            .write(0x1800, &[0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7])
-    );
     sys
 }
 
@@ -804,6 +802,99 @@ fn blitter_arbiter_effect_cut_and_exact_play_restore() {
 }
 
 #[test]
+fn blitter_computed_z_slots_and_pending_write_restore() {
+    const COLOUR_BEFORE: [u8; 8] = [0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7];
+    const COLOUR_AFTER: [u8; 8] = [0xc0, 0xc1, 0x22, 0x22, 0xc4, 0xc5, 0x44, 0x44];
+    const Z_BEFORE: [u8; 8] = [0x10, 0x01, 0x20, 0xff, 0x30, 0x03, 0x40, 0xff];
+    const Z_AFTER: [u8; 8] = [0x10, 0x01, 0x20, 0x02, 0x30, 0x03, 0x40, 0x04];
+
+    let make = || {
+        let mut sys = blitter_program(&[
+            (0x00, 0x1800),
+            (0x04, 0x1060), // 16bpp, phrase, depth one phrase after colour
+            (0x3c, 0x1_0004),
+            (0x58, 0x3003_4004),
+            (0x5c, 0x1001_2002),
+            (0x68, 0x3333_4444),
+            (0x6c, 0x1111_2222),
+            (0x74, 0x0001_0000),
+            (0x38, 0x0009_2038), // Z equal inhibit, PATD, GOURZ, D/DZ/Z slots
+        ]);
+        let dram = &mut sys.machine.sys.board.dram;
+        assert!(dram.write(0x1800, &COLOUR_BEFORE));
+        assert!(dram.write(0x1808, &Z_BEFORE));
+        sys
+    };
+
+    let mut dense = make();
+    let period = dense.jag_timebase().system_period().get();
+    let end = 2048 * period;
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut dense, &mut exact, end);
+    let cycles: Vec<_> = exact
+        .obs
+        .0
+        .iter()
+        .filter_map(|&(master, event)| match event {
+            Event::Cycle {
+                seq,
+                addr,
+                kind,
+                request,
+                grant,
+                effect,
+                ..
+            } if master == BLITTER => Some((seq, addr, kind, request, grant, effect)),
+            _ => None,
+        })
+        .collect();
+    let [colour_read, depth_read, colour_write, depth_write] = cycles.as_slice() else {
+        panic!("expected four computed-Z bus slots, got {cycles:?}");
+    };
+    assert_eq!(
+        cycles.iter().map(|c| (c.0, c.1, c.2)).collect::<Vec<_>>(),
+        [
+            (0, 0x1800, CycleKind::Read),
+            (1, 0x1808, CycleKind::Read),
+            (2, 0x1800, CycleKind::Write),
+            (3, 0x1808, CycleKind::Write),
+        ]
+    );
+    for cycle in [depth_read, colour_write, depth_write] {
+        assert_eq!(cycle.5 - cycle.4, 2 * period); // same DRAM row
+    }
+    assert_eq!(depth_read.3, colour_read.5);
+    assert_eq!(colour_write.3, depth_read.5 + period);
+    assert_eq!(depth_write.3, colour_write.5);
+    assert_eq!(&dense.jag_dram()[0x1800..0x1808], &COLOUR_AFTER);
+    assert_eq!(&dense.jag_dram()[0x1808..0x1810], &Z_AFTER);
+    assert_eq!(dense.jag_blitter_status(), 0x805);
+
+    let mut sliced = make();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    // Cuts exclude the effect at the cut, so colour has retired and Z is pending.
+    run(&mut sliced, &mut trace, depth_write.5);
+    assert_eq!(sliced.jag_blitter_status(), 0x1400);
+    assert_eq!(&sliced.jag_dram()[0x1800..0x1808], &COLOUR_AFTER);
+    assert_eq!(&sliced.jag_dram()[0x1808..0x1810], &Z_BEFORE);
+
+    let at_cut = position(&sliced);
+    let mut file_tools = sliced.jag_file_tools().unwrap();
+    let mut image = vec![0; file_tools.bound];
+    let len = sliced.jag_save_file(&mut image, &mut file_tools).unwrap();
+    let mut rebound = make();
+    rebound
+        .jag_load_file(&image[..len], &mut file_tools)
+        .unwrap();
+    assert_eq!(position(&rebound), at_cut);
+    run(&mut rebound, &mut Play, end);
+    run(&mut sliced, &mut trace, end);
+    assert_eq!(trace.obs.0, exact.obs.0);
+    assert_eq!(position(&rebound), position(&dense));
+    assert_eq!(position(&sliced), position(&dense));
+}
+
+#[test]
 fn tom_field_digest_survives_retained_capture_and_file_restore() {
     use top_bus::av::{FieldWriter, PixelCode, SourceId, SourceLine, SourceSpan};
 
@@ -855,4 +946,31 @@ fn tom_field_digest_survives_retained_capture_and_file_restore() {
         field.digest().unwrap()
     };
     assert_eq!(capture(false), capture(true));
+}
+
+#[test]
+fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
+    let mut boot = firmware(Profile::default());
+    let code = [
+        0x33, 0xfc, 0x00, 0x19, 0x00, 0xf0, 0x00, 0x00, // MEMCON1, ROMHI
+        0x4e, 0xf9, 0x00, 0x80, 0x00, 0x00, // JMP cartridge
+    ];
+    boot.console.bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
+    boot.console = Image::new(&boot.console.bytes);
+    let cart = [0x33, 0xfc, 0x58, 0x07, 0x00, 0x00, 0x10, 0x00, 0x60, 0xfe];
+    let mut system = System::jag_power_on(boot, Some(&cart), 0, NonZeroU64::MIN).unwrap();
+    let mut slot = system.slot();
+    let period = system.jag_timebase().system_period().get();
+    let paused = Time::jag(13 * period);
+    let resumed = Time::jag(1024 * period);
+    assert!(matches!(
+        system.jag_run_until_av(&mut Play, paused, &mut slot, &mut (), &mut ()),
+        RunOutcome::Reached(cut) if cut == paused
+    ));
+    assert_eq!(&system.jag_dram()[MAILBOX..MAILBOX + 2], &[0; 2]);
+    assert!(matches!(
+        system.jag_run_until_av(&mut Play, resumed, &mut slot, &mut (), &mut ()),
+        RunOutcome::Reached(cut) if cut == resumed
+    ));
+    assert_eq!(&system.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
 }

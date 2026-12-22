@@ -2,4 +2,5 @@
 //! Host-side cartridge launch helpers and typed firmware diagnostics.
 
 pub mod gb;
+pub mod jag;
 pub mod lynx;

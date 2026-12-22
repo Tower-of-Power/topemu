@@ -19,8 +19,8 @@ use top_time::{PceTimebase as Grid, Time};
 use super::{
     board::{self, MASTER, Machine, Pce, PceAccessories, PceError, PceHostInput, QUEUE},
     cd::{
-        self, CdBoard,
-        board::{BRAM_CHUNK, BRAM_PATH, BramState},
+        self, AdpcmView, CdBoard, adpcm,
+        board::{BRAM_CHUNK, BRAM_PATH, BramState, SUPER_CHUNK, SUPER_PATH, SUPER_RAM, SuperState},
     },
     debug::cpu_timing,
     expansion::{CdState, Expansion},
@@ -39,6 +39,8 @@ const ROOT: [u8; 4] = *b"PCEB";
 const CPU_PATH: [u8; 4] = *b"CPU0";
 const VERSION: u16 = 1;
 const EPOCH: u32 = 1;
+const CD_EPOCH: u32 = 2;
+const CD_POLICY: &[u8] = b"PCE CD data and audio v2";
 // HuC6280 action lock and XXH64 of current continuation digests in form order.
 const CPU_BEHAVIOUR: u64 = 0x426c_f053_f184_8316;
 const CPU_CONTRACT: u64 = 0xf7d3_bc49_7674_f6e7;
@@ -91,6 +93,10 @@ impl Parameters {
         PceMixer::power_on(sound::revision(self.profile), path)
     }
 
+    fn has_super_ram(&self) -> bool {
+        self.cd.and_then(CdBoard::super_provider).is_some()
+    }
+
     fn parts(&self) -> [u8; 9] {
         let mut parts = self.profile.identity();
         if self.accessories.memory_base {
@@ -119,7 +125,7 @@ impl Parameters {
         digest.update(medium.hash);
         digest.update(medium.len.to_be_bytes());
         if self.cd.is_some() {
-            digest.update(b"PCE CD transport v1");
+            digest.update(CD_POLICY);
             for disc in &self.media[1..] {
                 digest.update(disc.hash);
                 digest.update(disc.len.to_be_bytes());
@@ -133,7 +139,7 @@ impl Parameters {
     pub(super) fn machine_identity(&self) -> MachineIdentity<'static> {
         MachineIdentity {
             fingerprint: self.fingerprint(),
-            behaviour_epoch: EPOCH,
+            behaviour_epoch: if self.cd.is_some() { CD_EPOCH } else { EPOCH },
             tables: u64::from_be_bytes(self.table),
             continuations: &[CPU_CONTRACT],
             host_event_capacity: QUEUE,
@@ -173,7 +179,11 @@ impl Parameters {
                     name: "HuC6280 continuation policy",
                     bytes: &CPU_CONTRACT.to_be_bytes(),
                 },
-            ],
+                IdentityField {
+                    name: "CD behaviour",
+                    bytes: CD_POLICY,
+                },
+            ][..6 + usize::from(self.cd.is_some())],
             manifest: &self.media,
         })
     }
@@ -343,6 +353,10 @@ pub struct PceScalars {
     #[id(10)]
     psg: PsgScalars,
     #[id(11)]
+    adpcm: AdpcmView,
+    #[id(12)]
+    super_ram: SuperState,
+    #[id(13)]
     memory_base: Option<MemoryBaseState>,
 }
 
@@ -351,6 +365,7 @@ struct Layout {
     bram: bool,
     cd: bool,
     memory_base: bool,
+    super_ram: bool,
     card_version: u16,
 }
 
@@ -359,6 +374,7 @@ impl Layout {
         bram: false,
         cd: false,
         memory_base: false,
+        super_ram: false,
         card_version: mapper::VERSION,
     };
 }
@@ -369,6 +385,7 @@ impl Parameters {
             bram: self.cd.is_some() || self.accessories.tennokoe2,
             cd: self.cd.is_some(),
             memory_base: self.accessories.memory_base,
+            super_ram: self.has_super_ram(),
             card_version: mapper::version(self.profile.mapper),
         }
     }
@@ -377,6 +394,9 @@ impl Parameters {
 macro_rules! instances {
     ($visit:ident, $layout:expr) => {
         let layout = $layout;
+        if layout.cd {
+            $visit!(adpcm, AdpcmView, adpcm::PATH, adpcm::CHUNK, VERSION);
+        }
         if layout.bram {
             $visit!(optional bram, BramState, BRAM_PATH, BRAM_CHUNK, VERSION);
         }
@@ -392,6 +412,9 @@ macro_rules! instances {
         $visit!(mix, SoundState, sound::PATH, sound::CHUNK, sound::VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
         $visit!(psg, PsgScalars, Psg::PATH, Psg::CHUNK, Psg::VERSION);
+        if layout.super_ram {
+            $visit!(super_ram, SuperState, SUPER_PATH, SUPER_CHUNK, VERSION);
+        }
         $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
     };
 }
@@ -401,6 +424,10 @@ impl Machine {
         let cd = self.devices.expansion.installed_cd();
         PceScalars {
             cd: cd.map(super::expansion::CdExpansion::save),
+            adpcm: cd.map_or_else(AdpcmView::default, |cd| cd.adpcm.state),
+            super_ram: cd
+                .and_then(|cd| cd.super_ram.as_ref())
+                .map_or_else(SuperState::default, |ram| ram.state),
             bram: self.devices.expansion.bram().map(|(_, gate)| gate),
             memory_base: self.devices.memory_base.as_ref().map(|base| base.state),
             card: self.devices.card.save(),
@@ -437,6 +464,8 @@ impl Stateful for Machine {
             Expansion::Cd(cd) => cd.restore(
                 s.cd.as_ref().expect("validated CD state"),
                 s.bram.expect("validated CD BRAM state"),
+                s.adpcm,
+                s.super_ram,
             ),
             Expansion::Tennokoe2(backup) => {
                 backup.gate = s.bram.expect("validated backup state");
@@ -456,6 +485,7 @@ impl Stateful for Machine {
         if !s.card.fits(config.profile.mapper)
             || s.input.pins > 3
             || s.cd.is_some() != config.cd.is_some()
+            || !s.super_ram.valid(config.cd)
             || s.bram.is_some() != config.layout().bram
             || s.memory_base.is_some() != config.accessories.memory_base
             || s.memory_base.is_some_and(|base| !base.valid(s.input.pins))
@@ -490,6 +520,7 @@ impl Stateful for Machine {
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         const _: () = assert!(
             MemId::ordered(&[
+                adpcm::RAM,
                 cd::board::BRAM,
                 mapper::RAM,
                 mapper::TENNOKOE_RAM,
@@ -498,9 +529,13 @@ impl Stateful for Machine {
                 memory_base::RAM,
                 board::WRAM,
                 sound::WAVE,
+                SUPER_RAM,
             ]),
             "unordered memory block IDs"
         );
+        if let Expansion::Cd(cd) = &self.devices.expansion {
+            f(&cd.adpcm.ram);
+        }
         if let Some((ram, _)) = self.devices.expansion.bram() {
             f(ram);
         }
@@ -515,10 +550,21 @@ impl Stateful for Machine {
             f(&base.ram);
         }
         f(&self.devices.wram);
-        self.devices.sound.psg().blocks(f);
+        self.devices.sound.psg().blocks(&mut f);
+        if let Some(ram) = self
+            .devices
+            .expansion
+            .installed_cd()
+            .and_then(|cd| cd.super_ram.as_ref())
+        {
+            f(&ram.ram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        if let Expansion::Cd(cd) = &mut self.devices.expansion {
+            f(&mut cd.adpcm.ram);
+        }
         if let Some((ram, _)) = self.devices.expansion.bram_mut() {
             f(ram);
         }
@@ -533,7 +579,12 @@ impl Stateful for Machine {
             f(&mut base.ram);
         }
         f(&mut self.devices.wram);
-        self.devices.sound.psg_mut().blocks_mut(f);
+        self.devices.sound.psg_mut().blocks_mut(&mut f);
+        if let Expansion::Cd(cd) = &mut self.devices.expansion
+            && let Some(ram) = &mut cd.super_ram
+        {
+            f(&mut ram.ram);
+        }
     }
 
     fn validate_block_wire(
@@ -625,6 +676,7 @@ impl Stateful for Machine {
                 bram: s.bram.is_some(),
                 cd: s.cd.is_some(),
                 memory_base: s.memory_base.is_some(),
+                super_ram: s.super_ram.present(),
                 card_version: mapper::VERSION,
             }
         );
@@ -649,7 +701,8 @@ impl PceScalars {
             return true;
         };
         let board = &self.board;
-        cd.valid(edge, config.disc_count(), board.ordinal)
+        self.adpcm.valid(edge)
+            && cd.valid(edge, config.disc_count(), board.ordinal)
             && cd.queued().len() + board.queued() <= usize::from(QUEUE)
             && cd.queued().iter().all(|e| {
                 board.queue[..board.queued()]

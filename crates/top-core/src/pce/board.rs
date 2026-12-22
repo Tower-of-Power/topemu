@@ -886,6 +886,41 @@ impl System<Pce> {
             .map(|cd| cd.work.bytes())
     }
 
+    /// Snapshot of the ADPCM registers, decoder and pending transfers.
+    #[must_use]
+    pub fn pce_adpcm_view(&self) -> Option<cd::AdpcmView> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.adpcm.state)
+    }
+
+    /// Inspect sample RAM without using the guest's delayed read port.
+    #[must_use]
+    pub fn pce_adpcm_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.adpcm.ram.bytes())
+    }
+
+    /// Inspect the installed Super RAM even when its CPU window is disabled.
+    #[must_use]
+    pub fn pce_super_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .super_ram
+            .as_ref()
+            .map(|ram| ram.ram.bytes())
+    }
+
     #[must_use]
     pub const fn pce_profile(&self) -> PceProfile {
         self.machine.sys.params.profile

@@ -18,7 +18,9 @@ pub use ngcd_card::{ngcd_card_is_blank, save_prepared_ngcd_card_if_blank};
 enum SaveSource {
     None,
     Regular,
-    ProfileCard(usize),
+    ProfileCard,
+    Jag(usize),
+    Pce(usize),
     Pcb(usize),
 }
 
@@ -42,14 +44,15 @@ impl SaveWorker {
     }
 
     pub(crate) fn start_profile_card(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
-        Self::start_shared(path, top_core::ngcd::CARD_LEN)
+        Self::start_impl(path, SaveSource::ProfileCard, atomic_replace)
     }
 
-    pub(crate) fn start_shared(
-        path: PathBuf,
-        length: usize,
-    ) -> io::Result<(Self, Option<Vec<u8>>)> {
-        Self::start_impl(path, SaveSource::ProfileCard(length), atomic_replace)
+    pub(crate) fn start_pce(path: PathBuf, length: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::Pce(length), atomic_replace)
+    }
+
+    pub(crate) fn start_jag(path: PathBuf, len: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::Jag(len), atomic_replace)
     }
 
     pub(crate) fn start_pcb(path: PathBuf, capacity: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
@@ -97,12 +100,24 @@ impl SaveWorker {
                 let initial = match source {
                     SaveSource::None => Ok(None),
                     SaveSource::Regular => read_optional(&path),
-                    SaveSource::ProfileCard(length) => {
-                        ProfileCard::open(&path, length).map(|(store, bytes)| {
-                            card = Some(store);
-                            bytes
-                        })
-                    }
+                    SaveSource::ProfileCard => ProfileCard::open(&path).map(|(store, bytes)| {
+                        card = Some(store);
+                        bytes
+                    }),
+                    SaveSource::Jag(len) => ProfileCard::open_sized(&path, len, |found| {
+                        format!("Jaguar save length: {found} (expected {len})")
+                    })
+                    .map(|(store, bytes)| {
+                        card = Some(store);
+                        bytes
+                    }),
+                    SaveSource::Pce(length) => ProfileCard::open_sized(&path, length, |found| {
+                        format!("PC Engine save must be {length} bytes, got {found}")
+                    })
+                    .map(|(store, bytes)| {
+                        card = Some(store);
+                        bytes
+                    }),
                     SaveSource::Pcb(capacity) => lock_pcb(&path).and_then(|lock| {
                         _pcb_lock = Some(lock);
                         let initial = read_pcb(&path, capacity)?;

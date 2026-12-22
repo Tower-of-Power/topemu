@@ -462,7 +462,7 @@ impl Driver<'_> {
             let Some(name) = session.save_filename(store) else {
                 continue;
             };
-            let (worker, initial) = SaveWorker::start_shared(dir.join(name), store.byte_len())?;
+            let (worker, initial) = SaveWorker::start_pce(dir.join(name), store.byte_len())?;
             if let Some(bytes) = initial
                 && let Err(error) = session.load_initial_save(store, &bytes)
             {

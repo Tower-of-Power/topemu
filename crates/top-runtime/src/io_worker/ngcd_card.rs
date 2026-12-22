@@ -53,7 +53,7 @@ pub fn save_prepared_ngcd_card_if_blank(
         ));
     }
     let path = card_path(save_dir, profile);
-    let (mut card, _) = ProfileCard::open(&path, CARD_LEN)?;
+    let (mut card, _) = ProfileCard::open(&path)?;
     card.replace_if_blank(&path, image)?;
     Ok(path)
 }
@@ -67,7 +67,17 @@ pub(super) struct ProfileCard {
 }
 
 impl ProfileCard {
-    pub(super) fn open(path: &Path, length: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
+    pub(super) fn open(path: &Path) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::open_sized(path, CARD_LEN, |len| {
+            format!("Neo Geo CD memory card must be {CARD_LEN} bytes, got {len}")
+        })
+    }
+
+    pub(super) fn open_sized(
+        path: &Path,
+        expected_len: usize,
+        length_error: impl FnOnce(usize) -> String,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         fs::create_dir_all(parent)?;
         let lock = OpenOptions::new()
@@ -79,14 +89,22 @@ impl ProfileCard {
         let generation_path = path.with_extension("srm.generation");
         lock_exclusive(&lock)?;
         let expected = read_generation(&generation_path)?;
-        let initial = read_image(path, length)?;
+        let initial = super::read_optional(path)?;
+        if let Some(bytes) = &initial
+            && bytes.len() != expected_len
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                length_error(bytes.len()),
+            ));
+        }
         unlock(&lock)?;
         Ok((
             Self {
                 lock,
                 generation_path,
                 expected,
-                length,
+                length: expected_len,
             },
             initial,
         ))

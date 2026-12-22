@@ -411,6 +411,7 @@
 //! [arcade]: https://github.com/pce-devel/huc/wiki/Arcade-Card
 //! [disc-id]: https://docs.retroachievements.org/developer-docs/game-identification
 
+pub(super) mod adpcm;
 pub mod audio;
 pub mod board;
 
@@ -422,6 +423,7 @@ pub(super) enum Channel {
 mod playback;
 mod transport;
 
+pub use adpcm::AdpcmView;
 pub use board::{CdBoard, CdBoot, CdUnit, FirmwareRole, SuperProvider};
 pub use playback::PlayState;
 pub use transport::{BusPhase, CommandRecord};
