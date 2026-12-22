@@ -180,7 +180,7 @@ id = "HACK-0021"
 title = "SVP clock multiplier"
 status = "active"
 component = "top-svp"
-issue = 629
+issue = 263
 default = false
 
 [[hacks]]
@@ -188,7 +188,7 @@ id = "HACK-0022"
 title = "XBAND disconnected modem status"
 status = "active"
 component = "top-cart"
-issue = 689
+issue = 265
 default = true
 
 [[hacks]]

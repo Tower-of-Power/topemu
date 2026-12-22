@@ -150,6 +150,20 @@ U-3200..U-3219 are reserved for E10.1 RetroAchievements (epic #159, 2026-12-18).
 
 U-3220 was filed by UX-B5 (#1043, epic #1031) on 2026-12-20: right-to-left and bidirectional layout in egui 0.37 ([ADR-0023](../adr/0023-i18n-fluent.md) §7).
 
+U-3300..U-3379 are reserved for M-A8 (Atari 400/800, XL, XE and XEGS, epic #1805).
+
+| IDs | Scope |
+|---|---|
+| U-3300..U-3314 | Board, banking, reset, keyboard and ROMs |
+| U-3315..U-3319 | PIA |
+| U-3320..U-3339 | SIO and drives |
+| U-3340..U-3349 | Media formats |
+| U-3350..U-3364 | Cartridges |
+| U-3365..U-3374 | Computer and PAL deltas for ANTIC, GTIA and POKEY |
+| U-3375..U-3379 | Spare |
+
+U-3350 through U-3357 were filed from the [Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813).
+
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
 U-2000..U-2079 are reserved for M-GB (Game Boy / Game Boy Color, epic #742, 2026-12-17): SM83 CPU U-2000..2009, PPU U-2010..2029, APU U-2030..2039, system U-2040..2049, cartridges U-2050..2064, peripherals and link U-2065..2071, Super Game Boy U-2072..2075, tools U-2076..2079. See [ADR-0025](../adr/0025-game-boy-family.md) for the family contract.
@@ -482,6 +496,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-0488](U-0488-ym2413-ksl-bit-order.md) | sms | YM2413 key scale | The block-7 slopes are measured. Are Table III-4's middle patterns a documentation error, and is the printed 98 at KSL 3, block 6, nibble F a transcription of 96? | low — the printed labels, and one cell of 0.75 dB |
 | [U-0489](U-0489-ym2413-sd-sustain-nibble.md) | sms | YM2413 snare ROM | Is the snare carrier sustain level 4 or 6? | low — snare decay knee |
 | [U-0490](U-0490-ym2413-floor-level-127.md) | sms | YM2413 envelope floor | Does a non-attack envelope at the floor write raw level 127, or hold the level the scope reads as constant at 124? | medium — the sample on which a note becomes raw silence |
+| [U-0521](U-0521-sc-bus-contention.md) | sc3000 | I/O read bus | What does the CPU sample when neither or both of the VDP and PPI drive a read? | low — port aliases; HACK-0017 |
+| [U-0528](U-0528-sg-sc-bus-levels.md) | sg1000 / sc3000 | Undriven bus levels | Which byte is sampled at interrupt acknowledge, and what drives D7:5 on an odd SG pad read? | low — IM 0 and unmasked pad reads |
 | [U-0550](U-0550-mcd-front-panel-reset-fanout.md) | mcd | Reset wiring | Does the MD front-panel reset touch the Mega CD side (Sub, gate array, drive, PCM, vector latch)? G/B say no, A says yes. | medium — what survives a reset in Mode 2 |
 | [U-0551](U-0551-mcd-internal-bram-initial-content.md) | mcd | Internal backup RAM | What does a never-written or battery-dead internal BRAM hold? | low — first boot with no save file |
 | [U-0552](U-0552-mcd-cdd-unassigned-commands.md) | mcd | CDD commands | What does the drive do on TC0 = 5, B, E or F? G/B keep state, A reports an error. | low — only if software sends them |
@@ -1574,6 +1590,19 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2830](U-2830-jag-jrisc-mmio-reset-and-stop-state.md) | jaguar | Reset, MMIO and stopped-core state | Which values survive or appear on reset, and which host writes and interrupt sources affect a stopped or single-stepping core? | medium — The debugger and host startup code can observe different IRQ latches, bank selection, PC and reserved readback. |
 | [U-2831](U-2831-jag-jrisc-reserved-decode-and-illegal-sequences.md) | jaguar | Reserved decode and illegal sequences | What does reserved DSP opcode 62 do, and how do unused fields and forbidden adjacent instructions affect retirement? | low — Opcode conformance, debuggers and machine-generated code should report consistent behavior. |
 | [U-2832](U-2832-jag-guest-fault-evidence.md) | jaguar | Guest-fault evidence | Which host GPU SRAM accesses fail, and what observation establishes unseeded USP at entry to user mode? | low — avoids ambiguous developer warnings. |
+
+## Atari 8-bit cartridges
+
+| ID | System | Component | Question | Impact |
+|---|---|---|---|---|
+| [U-3350](U-3350-a8-oss-cold-and-overlap.md) | a8 | cartridge | Which page appears on cold power-up for each OSS board, and what byte appears when both EPROMs are selected? | The startup vectors and reads from the switchable 4 KiB window depend on the result. |
+| [U-3351](U-3351-a8-cctl-read-and-alias-decode.md) | a8 | cartridge | Do DB 32, Express, Diamond and the SDX families latch CPU and ANTIC reads, and which CCTL addresses mirror the Williams latch? | A CPU dummy access and a DMA access can otherwise change the next instruction fetch or interrupt an SDX pass-through mapping. |
+| [U-3352](U-3352-a8-blizzard32-read-counter.md) | a8 | cartridge | Does a CCTL read increment the four-bank counter or immediately disable the cartridge? | A dummy or DMA read can hide the cartridge while startup code expects the next bank. |
+| [U-3353](U-3353-a8-flash-megacart-cctl-aliases.md) | a8 | cartridge | Which CCTL addresses physically read or write the bank latch of Flash MegaCart 4 MiB? | A broader alias can interfere with other CCTL devices or cause unexpected bank changes. |
+| [U-3354](U-3354-a8-flash-chip-profiles.md) | a8 | cartridge | Which chip and command/status timing apply to each board revision, especially SIC! units with Winbond flash? | The wrong ID, unlock mask or erase geometry can make a flasher fail or erase the wrong part of the virtual image. |
+| [U-3355](U-3355-a8-ram-cart-latch-readback.md) | a8 | cartridge | Which RAM-Cart revisions drive CCTL on reads, and how are the stock switch states reflected in the Double and 1–4 MiB latches? | A loader can detect the board or select the wrong battery-backed module based on these inputs. |
+| [U-3356](U-3356-a8-r-time8-clock-writes.md) | a8 | cartridge | How do M3002 date/time writes and status behave during an update, including reads or writes that straddle a second boundary? | Drivers set and poll the RTC through the same nibble port. |
+| [U-3357](U-3357-a8-xegs64-alt-cold-bank.md) | a8 | cartridge | What bank or floating aperture is visible on the C026449 PCB before any writes to CCTL? | Software that enters the lower aperture before setting the latch may depend on the cold value. |
 
 ## Reading notes
 
