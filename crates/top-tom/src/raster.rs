@@ -43,16 +43,20 @@ const VP: u16 = 0x3e;
 const PIT0: u16 = 0x50;
 const PIT1: u16 = 0x52;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+#[repr(u8)]
 pub enum Bank {
-    A,
-    B,
+    #[default]
+    A = 0,
+    B = 1,
 }
 
 /// Identifies one OP pass, including the physical bank it can write.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
 pub struct Pass {
+    #[id(1)]
     pub bank: Bank,
+    #[id(2)]
     pub start: u64,
 }
 
