@@ -13,7 +13,7 @@
 //!
 //! A nametable entry is one word:
 //!
-//! ```
+//! ```text
 //! bit 15     priority
 //! bits 14–13 palette
 //! bit 12     vertical flip

@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 top-content = { path = "../../crates/top-content" }
-top-core = { path = "../../crates/top-core" }
+top-core = { package = "top-systems", path = "../../crates/top-systems" }
 top-runtime = { path = "../../crates/top-runtime", default-features = false }
 top-session = { path = "../../crates/top-session", features = ["a7800-bench"] }
 top-host-api = { path = "../../crates/top-host-api" }
