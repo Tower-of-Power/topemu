@@ -146,9 +146,17 @@ pub struct Resolution<'a> {
     pub conflicts: Conflicts,
     board: BoardConfig,
     catalogued_game: bool,
+    forced_region: bool,
 }
 
 impl Resolution<'_> {
+    /// Whether the board's television standard differs from any the header
+    /// or catalogue names for the title.
+    #[must_use]
+    pub const fn forced_region(&self) -> bool {
+        self.forced_region
+    }
+
     /// Validated cartridge, pass-through and power-on configuration.
     #[must_use]
     pub const fn board(&self) -> &BoardConfig {
@@ -620,7 +628,12 @@ fn resolve_with_evidence(
     board
         .validate(payload.len())
         .map_err(|e| ResolveError::Header(e.into()))?;
+    let forced_region = [header.map(|(_, config)| config.region), facts.region]
+        .into_iter()
+        .flatten()
+        .any(|region| region != board.region);
     Ok(Resolution {
+        forced_region,
         image,
         role,
         board,
@@ -648,6 +661,24 @@ mod tests {
         bytes[1..10].copy_from_slice(b"ATARI7800");
         bytes[0x31..0x35].copy_from_slice(&size.to_be_bytes());
         bytes
+    }
+
+    #[test]
+    fn a_board_standard_against_the_title_evidence_is_forced() {
+        let bytes = image(4, 32_768);
+        let title = |region, choice| {
+            let facts = Facts {
+                region,
+                ..Facts::default()
+            };
+            let image = Image::parse(&bytes).unwrap();
+            resolve_with_evidence(image, MediaRole::Game, facts, choice, None)
+                .unwrap()
+                .forced_region()
+        };
+        assert!(!title(None, BoardChoice::Auto));
+        assert!(!title(Some(Region::Ntsc), BoardChoice::Auto));
+        assert!(title(Some(Region::Pal), BoardChoice::Header));
     }
 
     #[test]

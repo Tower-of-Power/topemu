@@ -354,7 +354,7 @@ impl A7800Session {
     /// Refuses a speculative cut, movie recording or active run-ahead.
     pub fn open_debugger(&mut self) -> Result<&mut dyn Probe, DebugError> {
         self.check_debug_cut()?;
-        self.integrity_gate.leave();
+        self.leave_integrity_claim();
         Ok(self)
     }
 
@@ -373,29 +373,17 @@ impl A7800Session {
         Ok(())
     }
 
-    /// The currently held claim, if any.
-    #[must_use]
-    pub const fn active_integrity_claim(&self) -> Option<crate::IntegrityClaim> {
-        self.integrity_gate.active_claim()
-    }
-
-    /// Admit the runtime's local Hardcore claim at a qualified cold boot.
+    /// The runtime's integrity switch. Enabling asks for Hardcore.
     ///
     /// # Errors
-    /// Refuses unqualified content, an altered timeline or a debugger session.
+    /// Same as [`Self::enter_integrity_claim`].
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
-        if !enabled {
-            self.integrity_gate.leave();
-            return Ok(());
+        if enabled {
+            self.enter_integrity_claim(crate::IntegrityClaim::Hardcore, None)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
         }
-        self.integrity_gate.check_entry(self.cut().edge)?;
-        self.check_debug_cut()?;
-        if !self.catalogued_stock || !self.patches.is_empty() || self.debug_active() {
-            return Err(DebugError::Refused);
-        }
-        self.disable_rewind();
-        self.integrity_gate.enter(crate::IntegrityClaim::Hardcore);
-        Ok(())
     }
 
     pub(super) fn debug_active(&self) -> bool {
