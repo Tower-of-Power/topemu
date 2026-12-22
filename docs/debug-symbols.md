@@ -396,3 +396,33 @@ v810-ld -T game.ld -o game.elf game.o
 - A name is the nearest symbol at or before an address, less than 64 KiB away.
 - Compressed DWARF and an unreadable line table keep the names and report why
   there are no lines.
+
+# PC-FX debugger symbols and source
+
+Place sidecars next to the disc image with the same base name. For
+`game.cue` (or `game.chd` or `game.m3u`), the debugger looks for:
+
+| Sidecar | Accepted output |
+| --- | --- |
+| `game.map`, `game.sym` | TopEmu text map, one `v810 ADDRESS name` per line, the address in hexadecimal; `#` starts a comment |
+| `game.elf` | Linked little-endian ELF32 V810 executable of the [GNU V810 toolchain](tools/V810-GCC.md), with DWARF source lines when present |
+
+Build with `-g` to get source lines. A text map's name wins over the ELF's.
+Import failures are reported in the debugger and the other files still load. A
+file named explicitly replaces the search beside the image. A file is a text
+map or an ELF by its content, whatever its extension.
+
+Source files are read from the ELF's directory and the compilation directory it
+records, as for the other systems.
+
+Names appear in the listing, beside branch targets, and in **Symbols**, which
+searches by name, address or origin file. Set a breakpoint there, enter a name
+(or `v810:name`) in **Break at**, or enter `file:line`. A basename works when
+unique, and a line without code binds to the next line that has some. Loading
+new symbols removes the line breakpoints of the earlier ones.
+
+Addresses are full 32-bit CPU addresses. The boot ROM mirrors in
+`$F0000000`–`$FFFFFFFF` are folded onto `$FFF00000`–`$FFFFFFFF`, so a program
+running from another mirror shows the same names and source, while a line
+breakpoint names the folded address only. The format rules are in the module
+header of `crates/top-probe/src/symbols/v810.rs`.

@@ -556,3 +556,641 @@
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
 //! [NanoBoyAdvance]: https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2
+
+use alloc::boxed::Box;
+use sha2::{Digest, Sha256};
+use top_state::{MemBlock, Pod};
+
+use crate::gba::CardId;
+
+pub(crate) const QUEUE: usize = 64;
+
+/// Immutable, canonical optical raster, with geometry implied by byte length.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Swipe {
+    id: CardId,
+    dots: Box<[u8]>,
+}
+
+impl Swipe {
+    /// # Errors
+    /// Rejects inconsistent dimensions, padding or content identity.
+    pub fn from_attachment(id: CardId, dots: Box<[u8]>) -> Result<Self, crate::gba::InputError> {
+        let padding = match dots.len() {
+            3200 => 0x1f,
+            4960 => 0x7f,
+            _ => return Err(crate::gba::InputError::UnsupportedInput),
+        };
+        if id.len != dots.len() as u64
+            || id.sha256 != <[u8; 32]>::from(Sha256::digest(&dots))
+            || dots
+                .chunks_exact(dots.len() / 40)
+                .any(|row| row[row.len() - 1] & padding != 0)
+        {
+            return Err(crate::gba::InputError::UnsupportedInput);
+        }
+        Ok(Self { id, dots })
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> CardId {
+        self.id
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.dots
+    }
+
+    fn width(&self) -> i16 {
+        if self.dots.len() == 3200 { 635 } else { 985 }
+    }
+
+    fn black(&self, x: i16, y: i16) -> bool {
+        if !(0..self.width()).contains(&x) || !(0..40).contains(&y) {
+            return false;
+        }
+        let x = usize::try_from(x).unwrap_or_default();
+        self.dots[usize::try_from(y).unwrap_or_default() * (self.dots.len() / 40) + x / 8]
+            & (0x80 >> (x % 8))
+            != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum SerialPhase {
+    Idle = 0,
+    Address = 1,
+    Index = 2,
+    Write = 3,
+    Read = 4,
+}
+
+#[derive(Clone, Copy, Debug, Pod)]
+struct Camera {
+    #[id(1)]
+    registers: [u8; 128],
+    #[id(2)]
+    index: u8,
+    #[id(3)]
+    phase: SerialPhase,
+    #[id(4)]
+    next: SerialPhase,
+    #[id(5)]
+    clocks: u8,
+    #[id(6)]
+    byte: u8,
+    #[id(7)]
+    sda: bool,
+    #[id(8)]
+    kind: u8,
+}
+
+impl Camera {
+    fn new(kind: u8) -> Self {
+        let mut registers = [0; 128];
+        if kind == 2 {
+            registers[6] = 246;
+            registers[8] = 64;
+            registers[9] = 1;
+        } else if kind == 1 {
+            registers[0] = 0x12;
+            registers[0x15] = 246;
+            registers[0x16] = 1;
+            registers[0x17] = 64;
+        }
+        Self {
+            registers,
+            index: 0,
+            phase: SerialPhase::Idle,
+            next: SerialPhase::Idle,
+            clocks: 0,
+            byte: 0,
+            sda: true,
+            kind,
+        }
+    }
+
+    fn edge(&mut self, old: u8, new: u8) {
+        let host = new & 4 != 0;
+        let old_sda = if old & 4 != 0 { old & 1 != 0 } else { self.sda };
+        let new_sda = if host { new & 1 != 0 } else { self.sda };
+        if host && old & 2 != 0 && new & 2 != 0 && old_sda != new_sda {
+            self.phase = if new_sda {
+                SerialPhase::Idle
+            } else {
+                SerialPhase::Address
+            };
+            self.clocks = 0;
+            self.byte = 0;
+            self.sda = true;
+            return;
+        }
+        if old & 2 == 0 && new & 2 != 0 {
+            self.rise(new_sda);
+        } else if old & 2 != 0 && new & 2 == 0 {
+            self.fall();
+        }
+    }
+
+    fn rise(&mut self, data: bool) {
+        if self.phase == SerialPhase::Idle || self.clocks >= 9 {
+            return;
+        }
+        if self.clocks == 8 {
+            if self.phase == SerialPhase::Read {
+                self.index = self.index.wrapping_add(1);
+                self.next = if data {
+                    SerialPhase::Idle
+                } else {
+                    SerialPhase::Read
+                };
+            }
+        } else if self.phase != SerialPhase::Read {
+            self.byte = self.byte << 1 | u8::from(data);
+            if self.clocks == 7 {
+                self.next = match self.phase {
+                    SerialPhase::Address if self.kind != 0 && self.byte == 0x22 => {
+                        SerialPhase::Index
+                    }
+                    SerialPhase::Address if self.kind != 0 && self.byte == 0x23 => {
+                        SerialPhase::Read
+                    }
+                    SerialPhase::Index => {
+                        self.index = self.byte;
+                        SerialPhase::Write
+                    }
+                    SerialPhase::Write => {
+                        self.write_register();
+                        self.index = self.index.wrapping_add(1);
+                        SerialPhase::Write
+                    }
+                    _ => SerialPhase::Idle,
+                };
+            }
+        }
+        self.clocks += 1;
+    }
+
+    fn write_register(&mut self) {
+        let index = self.register_index();
+        if self.kind == 2 {
+            if matches!(index, 0..=9 | 0x0d..=0x20) {
+                self.registers[usize::from(index)] = self.byte;
+            }
+            return;
+        }
+        let mask = match index {
+            1..=2 | 0x10..=0x17 | 0x20..=0x23 | 0x25..=0x28 | 0x30..=0x34 | 0x50..=0x52 | 0x56 => {
+                0xff
+            }
+            0x53..=0x55 => 3,
+            _ => return,
+        };
+        self.registers[usize::from(index)] = self.byte & mask;
+    }
+
+    fn fall(&mut self) {
+        if self.clocks == 9 {
+            self.phase = self.next;
+            self.clocks = 0;
+            self.byte = 0;
+        }
+        self.sda = match (self.phase, self.clocks) {
+            (SerialPhase::Idle, _) | (SerialPhase::Read, 8) => true,
+            (SerialPhase::Read, bit) => {
+                self.registers
+                    .as_slice()
+                    .get(usize::from(self.register_index()))
+                    .copied()
+                    .unwrap_or(0)
+                    & (0x80 >> bit)
+                    != 0
+            }
+            (_, 8) => self.next == SerialPhase::Idle,
+            _ => true,
+        };
+    }
+
+    fn register_index(&self) -> u8 {
+        if self.kind == 1 {
+            self.index & 0x7f
+        } else {
+            self.index
+        }
+    }
+
+    fn dimension(&self, limit: u16) -> u16 {
+        let width = limit == 320;
+        let size = if self.kind == 2 {
+            let at = if width { 8 } else { 6 };
+            u16::from_le_bytes([self.registers[at], self.registers[at + 1]])
+        } else {
+            let at = if width { 0x16 } else { 0x14 };
+            u16::from_be_bytes([self.registers[at], self.registers[at + 1]])
+        };
+        if size == 0 { limit } else { size.min(limit) }
+    }
+}
+
+/// Mutable PGA, camera and swipe cursor state (GBAE).
+#[derive(Clone, Copy, Debug, Pod)]
+pub(crate) struct ReaderState {
+    #[id(1)]
+    latch: u8,
+    #[id(2)]
+    reset: u16,
+    #[id(3)]
+    control: u8,
+    #[id(4)]
+    status: u8,
+    #[id(5)]
+    led: u16,
+    #[id(6)]
+    thresholds: [u8; 48],
+    #[id(7)]
+    line: [u8; 40],
+    #[id(8)]
+    peak: [u8; 48],
+    #[id(9)]
+    minimum: u8,
+    #[id(10)]
+    max_so_far: [u8; 48],
+    #[id(11)]
+    min_so_far: u8,
+    #[id(12)]
+    camera: Camera,
+    #[id(13)]
+    pending: [Option<CardId>; QUEUE],
+    #[id(14)]
+    active: Option<CardId>,
+    #[id(15)]
+    admitted: bool,
+    #[id(16)]
+    x: i16,
+    #[id(17)]
+    y: u16,
+}
+
+impl Default for ReaderState {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
+
+impl ReaderState {
+    pub(crate) fn new(kind: u8) -> Self {
+        Self {
+            latch: 0,
+            reset: 0,
+            control: 0,
+            status: 0,
+            led: 0,
+            thresholds: [0; 48],
+            line: [0; 40],
+            peak: [0; 48],
+            minimum: 0,
+            max_so_far: [0; 48],
+            min_so_far: 127,
+            camera: Camera::new(kind),
+            pending: [None; QUEUE],
+            active: None,
+            admitted: false,
+            x: -24,
+            y: 0,
+        }
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.latch <= 15
+            && self.reset & !0x10a == 0
+            && self.control < 128
+            && self.status & !0x32 == 0
+            && self.y < 246
+            && (-24..=3546).contains(&self.x)
+            && self.camera.clocks <= 9
+            && self.camera.kind <= 2
+            && self.minimum <= 127
+            && self.min_so_far <= 127
+            && self
+                .thresholds
+                .iter()
+                .chain(&self.peak)
+                .chain(&self.max_so_far)
+                .all(|&x| x <= 127)
+            && self
+                .pending
+                .windows(2)
+                .all(|pair| pair[0].is_some() || pair[1].is_none())
+    }
+
+    pub(crate) fn cards(&self) -> impl Iterator<Item = CardId> + '_ {
+        self.pending.iter().flatten().copied().chain(self.active)
+    }
+
+    pub(crate) fn queued(&self) -> usize {
+        self.pending.iter().flatten().count()
+    }
+
+    pub(crate) fn enqueue(&mut self, card: CardId) {
+        if let Some(slot) = self.pending.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(card);
+        }
+    }
+
+    pub(crate) fn read_word(&self, offset: u32) -> Option<u16> {
+        Some(match offset {
+            0x1f8_0000..=0x1f9_ffff => u16::from(self.latch),
+            0x1fa_0000..=0x1fb_ffff => self.reset | 4,
+            0x1fc_0000..=0x1fd_ffff => {
+                let index = (offset as usize & 0xfe) / 2;
+                match index {
+                    0..20 => u16::from_le_bytes([self.line[index * 2], self.line[index * 2 + 1]]),
+                    20..68 => u16::from(self.peak[index - 20]),
+                    68 => u16::from(self.minimum),
+                    _ => 0,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn write_word(&mut self, offset: u32, value: u16) {
+        match offset {
+            0x1f8_0000..=0x1f9_ffff => self.latch = value.to_le_bytes()[0] & 15,
+            0x1fa_0000..=0x1fb_ffff => {
+                if value & 2 != 0 {
+                    let pending = self.pending;
+                    *self = Self::new(self.camera.kind);
+                    self.pending = pending;
+                }
+                self.reset = value & 0x10a;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn read_byte(&self, register: u8) -> u8 {
+        match register {
+            0..=47 => self.thresholds[usize::from(register)],
+            48 if self.control & 4 == 0 => (self.control & !1) | u8::from(self.camera.sda),
+            48 => self.control,
+            49 => self.status | 0x80,
+            50 => self.led.to_le_bytes()[0],
+            51 => self.led.to_le_bytes()[1],
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn write_byte<'a>(
+        &mut self,
+        register: u8,
+        value: u8,
+        resolve: impl Fn(CardId) -> Option<&'a Swipe>,
+    ) -> bool {
+        if self.reset & 2 != 0 {
+            return false;
+        }
+        match register {
+            0..=47 => self.thresholds[usize::from(register)] = value & 127,
+            48 => {
+                let old = self.control;
+                self.control = value & 127;
+                self.camera.edge(old, self.control);
+                if value & 16 == 0 {
+                    self.status &= !2;
+                } else if old & 16 == 0 {
+                    self.x = -24;
+                    self.y = 0;
+                    self.admitted = self.active.is_some();
+                    self.clear_measurements();
+                    self.admit();
+                }
+            }
+            49 => {
+                let ready = self.status & 2;
+                self.status = value & 0x30 | (value & ready);
+                if ready != 0 && value & 2 == 0 && self.control & 16 != 0 {
+                    self.advance_row(&resolve);
+                }
+            }
+            50 | 51 => {
+                let mut bytes = self.led.to_le_bytes();
+                bytes[usize::from(register - 50)] = value;
+                self.led = u16::from_le_bytes(bytes);
+            }
+            _ => {}
+        }
+        if self.control & 0x18 != 0x18 || self.status & 2 != 0 {
+            return false;
+        }
+        self.admit();
+        self.capture(self.active.and_then(resolve));
+        self.status |= 2;
+        true
+    }
+
+    fn admit(&mut self) {
+        if self.y == 0 && !self.admitted && self.pending[0].is_some() {
+            self.active = self.pending[0].take();
+            self.pending.rotate_left(1);
+            self.x = -24;
+            self.admitted = true;
+        }
+    }
+
+    fn clear_measurements(&mut self) {
+        self.max_so_far = [0; 48];
+        self.min_so_far = 127;
+    }
+
+    fn advance_row<'a>(&mut self, resolve: impl Fn(CardId) -> Option<&'a Swipe>) {
+        self.y += 1;
+        if self.y < self.camera.dimension(246) {
+            return;
+        }
+        self.y = 0;
+        self.peak = self.max_so_far;
+        self.minimum = self.min_so_far;
+        self.clear_measurements();
+        if let Some(swipe) = self.active.and_then(resolve) {
+            self.x += 210;
+            if self.x.div_euclid(3) - 184 >= swipe.width() {
+                self.active = None;
+                self.x = -24;
+            }
+        }
+    }
+
+    fn capture(&mut self, swipe: Option<&Swipe>) {
+        let origin = self.x;
+        let row = (i16::try_from(self.y).unwrap_or_default() - 10).div_euclid(3);
+        self.pack_line(|x| {
+            let column = (origin + i16::try_from(x).unwrap_or_default()).div_euclid(3) - 184;
+            swipe.is_some_and(|strip| strip.black(column, row))
+        });
+    }
+
+    fn pack_line(&mut self, black: impl Fn(usize) -> bool) {
+        self.line = [0xff; 40];
+        let width = usize::from(self.camera.dimension(320));
+        for x in 0..320 {
+            let pixel = if x < width && black(x) { 0 } else { 127 };
+            let cell = 8 * (usize::from(self.y) / 41) + 7 - x / 40;
+            self.max_so_far[cell] = self.max_so_far[cell].max(pixel);
+            self.min_so_far = self.min_so_far.min(pixel);
+            if x < width && pixel <= self.thresholds[cell] {
+                self.line[39 - x / 8] &= !(1 << (x % 8));
+            }
+        }
+    }
+}
+
+pub(super) fn camera_kind(backup: Option<&MemBlock>) -> u8 {
+    let Some(backup) = backup else { return 1 };
+    for sector in [0xd000, 0xe000] {
+        let bytes = &backup.bytes()[sector..sector + 4096];
+        if &bytes[..20] == b"Card-E Reader 2001\0\0" && bytes[20..22] == calibration_checksum(bytes)
+        {
+            return match bytes[0x52..0x56] {
+                [0, 0, 0, 0] => 0,
+                [2, 0, 0, 0] => 2,
+                _ => 1,
+            };
+        }
+    }
+    1
+}
+
+fn calibration_checksum(sector: &[u8]) -> [u8; 2] {
+    let sum: u32 = sector
+        .chunks_exact(2)
+        .enumerate()
+        .filter(|&(i, _)| i != 10)
+        .map(|(_, p)| u32::from(u16::from_le_bytes([p[0], p[1]])))
+        .sum();
+    let [low, high, ..] = (!(sum + (sum >> 16))).to_le_bytes();
+    [low, high]
+}
+
+pub(super) fn initialize_flash(block: &mut MemBlock) {
+    let mut sector = [0; 4096];
+    sector[..18].copy_from_slice(b"Card-E Reader 2001");
+    sector[0x16..0x46].fill(0x30);
+    sector[0x46..0x4a].copy_from_slice(&[0x18, 0x2d, 0, 4]);
+    sector[0x4e] = 0x77;
+    sector[0x52] = 1;
+    let checksum = calibration_checksum(&sector);
+    sector[20..22].copy_from_slice(&checksum);
+    let _ = block.write(0xd000, &sector);
+    let _ = block.write(0xe000, &sector);
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+
+    fn send(camera: &mut Camera, byte: u8) {
+        for bit in (0..8).rev() {
+            let data = 4 | ((byte >> bit) & 1);
+            camera.edge(data, data | 2);
+            camera.edge(data | 2, data);
+        }
+        camera.edge(0, 2);
+        assert!(!camera.sda);
+        camera.edge(2, 0);
+    }
+
+    fn receive(camera: &mut Camera, ack: bool) -> u8 {
+        let mut byte = 0;
+        for _ in 0..8 {
+            camera.edge(0, 2);
+            byte = byte << 1 | u8::from(camera.sda);
+            camera.edge(2, 0);
+        }
+        let data = 4 | u8::from(!ack);
+        camera.edge(data, data | 2);
+        camera.edge(data | 2, data);
+        byte
+    }
+
+    #[test]
+    fn serial_repeated_start_and_camera_alias() {
+        let mut camera = Camera::new(1);
+        camera.edge(7, 6);
+        for byte in [0x22, 0x53, 0xff, 0xa5] {
+            send(&mut camera, byte);
+        }
+        camera.edge(6, 7);
+        camera.edge(7, 6);
+        send(&mut camera, 0x22);
+        send(&mut camera, 0x53);
+        camera.edge(7, 6);
+        send(&mut camera, 0x23);
+        assert_eq!(receive(&mut camera, true), 3);
+        assert_eq!(receive(&mut camera, false), 1);
+        camera.edge(6, 7);
+        camera.edge(7, 6);
+        send(&mut camera, 0x22);
+        send(&mut camera, 0x80);
+        camera.edge(7, 6);
+        send(&mut camera, 0x23);
+        assert_eq!(receive(&mut camera, false), 0x12);
+    }
+
+    #[test]
+    fn threshold_packing_matches_pga_lane_order() {
+        let mut reader = ReaderState::default();
+        reader.pack_line(|x| matches!(x, 0 | 7 | 8 | 319));
+        assert_eq!(reader.read_word(0x1fc_0000), Some(0xff7f));
+        assert_eq!(reader.read_word(0x1fd_ff26), Some(0x7efe));
+        assert_eq!(&reader.line[1..38], &[0xff; 37]);
+    }
+
+    #[test]
+    fn reset_mirrors_and_fifo_scan_acknowledgement() {
+        let mut reader = ReaderState::default();
+        assert_eq!(reader.read_word(0x1fa_0000), Some(4));
+        assert_eq!(reader.read_byte(49), 0x80);
+        reader.write_word(0x1fb_fffe, 0x108);
+        assert_eq!(reader.read_word(0x1fa_0000), Some(0x10c));
+
+        let mut dots = vec![0; 3200];
+        dots[0] = 0x80;
+        let first = Swipe::from_attachment(
+            CardId {
+                len: 3200,
+                sha256: Sha256::digest(&dots).into(),
+            },
+            dots.into_boxed_slice(),
+        )
+        .unwrap();
+        let other = CardId {
+            len: 4960,
+            sha256: [1; 32],
+        };
+        reader.enqueue(first.id());
+        reader.enqueue(other);
+        let resolve = |id| (id == first.id()).then_some(&first);
+        assert!(reader.write_byte(48, 24, resolve));
+        assert_eq!(reader.active, Some(first.id()));
+        assert_eq!(reader.pending[0], Some(other));
+        assert_eq!(reader.read_byte(49), 0x82);
+        assert_eq!(reader.read_word(0x1fc_0000), Some(0xffff));
+        assert_eq!(reader.y, 0);
+        assert!(!reader.write_byte(49, 2, resolve));
+        assert!(reader.write_byte(49, 0, resolve));
+        assert_eq!(reader.y, 1);
+        assert!(!reader.write_byte(48, 0, resolve));
+        assert!(!reader.write_byte(49, 0, resolve));
+        assert_eq!(reader.y, 1);
+        assert!(reader.write_byte(48, 24, resolve));
+        assert_eq!(reader.pending[0], Some(other));
+        reader.write_word(0x1fa_0000, 2);
+        assert_eq!(reader.active, None);
+        assert_eq!(reader.pending[0], Some(other));
+    }
+}
