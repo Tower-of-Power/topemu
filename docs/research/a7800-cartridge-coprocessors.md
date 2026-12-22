@@ -53,8 +53,8 @@ questions are tracked in [U-1833](../unknowns/U-1833-a7800-souper-hardware.md).
 ## Affected payloads
 
 The [catalogue](../../crates/top-cart/src/a7800/facts-v1.tsv) has three
-`bupchip` rows, each for a 524,288-byte game-ROM payload. R12 and R13 inherit
-the board assignment from R14 in the catalogue. The hashes identify ROMs
+`bupchip` rows, each for a 524,288-byte game-ROM payload. The catalogue assumes that R12 and R13 use the same
+board as R14. The hashes identify ROMs
 only. A working launch also needs the matching audio data.
 
 | Rikki & Vikki revision | Payload SHA-1 |
@@ -66,7 +66,7 @@ only. A working launch also needs the matching audio data.
 TopEmu's [resolver](../../crates/top-cart/src/a7800/resolver.rs#L530-L562)
 reports these payloads as unsupported BupChip media, including with a Souper
 header. The catalogue has no explicit GameDrive ADPCM or COVOX payloads.
-The [header decoder](../../crates/top-cart/src/a7800/header.rs#L234-L250)
+The [header decoder](../../crates/top-cart/src/a7800/header.rs#L246-L248)
 rejects both audio requests.
 
 ## Reference licences
