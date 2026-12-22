@@ -93,6 +93,7 @@ top-lspc = { path = "../top-lspc" }
 top-neogeo = { path = "../top-neogeo" }
 top-ngcd = { path = "../top-ngcd" }
 top-ngp = { path = "../top-ngp" }
+top-gba = { path = "../top-gba" }
 top-nes = { path = "../top-nes" }
 top-md = { path = "../top-md" }
 top-a2600 = { path = "../top-a2600" }

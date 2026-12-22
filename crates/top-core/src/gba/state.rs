@@ -425,7 +425,7 @@ impl Stateful for Machine {
         }
         self.cheats = src.cheats;
         if let Some(cart) = &mut self.devices.cart.0 {
-            cart.install_overlay(&self.cheats.active);
+            cart.install_overlay(self.cheats.active.rom_patches());
         }
         self.mutation_admitted = false;
     }
