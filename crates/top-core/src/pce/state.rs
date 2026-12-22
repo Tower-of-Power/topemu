@@ -50,7 +50,8 @@ const PORT_VERSION: u16 = 2;
 const EPOCH: u32 = 1;
 const CD_EPOCH: u32 = 2;
 const CD_POLICY: &[u8] = b"PCE CD data and audio v2";
-const ARCADE_POLICY: &[u8] = b"PCE Arcade Card ports v1";
+// Version 1 states omitted the card DRAM, so they must not load.
+const ARCADE_POLICY: &[u8] = b"PCE Arcade Card ports v2";
 const SINGLE_POLICY: &[u8] = b"PCE single VDC/VCE v1; master lattice; tie order 1; VCE tap 1";
 const SGX_POLICY: &[u8] = b"PCE SuperGrafx v1; master lattice; VDC0 then VDC1; VPC then VCE";
 const LIVE_VIDEO_VERSION: u16 = 2;
@@ -654,10 +655,10 @@ impl Stateful for Machine {
             base.state = core.memory_base.expect("validated Memory Base state");
         }
         if let (Some(chips), Some(saved)) = (self.devices.video.chips_mut(), &s.single) {
-            chips.load(saved);
             if let (Some(second), Some(saved)) = (&mut chips.secondary, &s.secondary) {
                 second.load(saved);
             }
+            chips.load(saved);
         } else {
             self.devices.video = Video::Blank(core.video);
         }
@@ -738,6 +739,7 @@ impl Stateful for Machine {
         const _: () = assert!(
             MemId::ordered(&[
                 adpcm::RAM,
+                arcade::RAM,
                 cd::board::BRAM,
                 mapper::RAM,
                 mapper::TENNOKOE_RAM,
@@ -757,6 +759,9 @@ impl Stateful for Machine {
         );
         if let Expansion::Cd(cd) = &self.devices.expansion {
             f(&cd.adpcm.ram);
+            if let Some(card) = &cd.arcade {
+                f(&card.ram);
+            }
         }
         if let Some((ram, _)) = self.devices.expansion.bram() {
             f(ram);
@@ -789,6 +794,9 @@ impl Stateful for Machine {
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         if let Expansion::Cd(cd) = &mut self.devices.expansion {
             f(&mut cd.adpcm.ram);
+            if let Some(card) = &mut cd.arcade {
+                f(&mut card.ram);
+            }
         }
         if let Some((ram, _)) = self.devices.expansion.bram_mut() {
             f(ram);

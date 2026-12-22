@@ -9,7 +9,7 @@ use top_huc6270::Vdc;
 use top_hucpsg::Psg;
 use top_state::{MemBlock, Pod};
 use top_time::PcfxTimebase;
-use top_v810::{Beat, Bus, BusResult, BusState, Grant, Space, Width, WordBus};
+use top_v810::{Beat, Bus, BusResult, BusState, Grant, Memory, Space, Width, WordBus};
 
 use super::{
     backup::Backup,
@@ -245,6 +245,49 @@ impl BoardBus {
             effect: at + u64::from(wait) * PcfxTimebase::CLOCK,
             result: None,
             high: false,
+        }
+    }
+
+    /// Whether an access touches memory that only the CPU sees.
+    pub fn private(&self, beat: Beat) -> bool {
+        matches!(
+            self.decode(beat.space, beat.address, beat.width, beat.write.is_some()),
+            Target::Dram | Target::DramHole | Target::Bios
+        )
+    }
+
+    /// Grant and apply an access to DRAM or the BIOS. Returns the data read
+    /// and the wait. See [`BoardBus::grant`] and [`BoardBus::access`].
+    fn private_access(&mut self, address: u32, width: Width, write: Option<u32>) -> (u32, u8) {
+        let page = dram_page(address);
+        if address >= 0x20_0000 {
+            let data = read_bytes(&self.bios, (address & 0xf_ffff) as usize, width);
+            return (data, PCFX_BIOS_WAIT.to_le_bytes()[0]);
+        }
+        let wait = if page == self.gates.page {
+            0
+        } else {
+            self.gates.page = page;
+            PCFX_DRAM_PAGE_MISS_WAIT.to_le_bytes()[0]
+        };
+        let data = if let Some(data) = write {
+            let count = width.bytes() as usize;
+            let bytes = data.to_le_bytes();
+            assert!(self.dram.write(address as usize, &bytes[..count]));
+            0
+        } else {
+            read_bytes(self.dram.bytes(), address as usize, width)
+        };
+        (data, wait)
+    }
+
+    /// Whether KING and the drive only count clocks, and for how many.
+    pub fn king_quiet_clocks(&mut self) -> u32 {
+        let target = top_huc6272::bus::ScsiBus::target(&self.drive.bus());
+        if self.king.board_quiet(target) {
+            self.drive.chip.quiet_clocks()
+        } else {
+            0
         }
     }
 
@@ -662,6 +705,29 @@ impl BoardBus {
             }
             _ => {}
         }
+    }
+}
+
+/// The board while the CPU runs alone: DRAM, the BIOS and the bus ordinal.
+pub(super) struct Private<'a> {
+    pub bus: &'a mut BoardBus,
+    pub ordinal: &'a mut u64,
+}
+
+impl Bus for Private<'_> {
+    fn word_bus(&self, space: Space, address: u32, write: bool) -> WordBus {
+        self.bus.word_bus(space, address, write)
+    }
+}
+
+impl Memory for Private<'_> {
+    fn serves(&self, address: u32, _: Width, write: bool) -> bool {
+        address < 0x20_0000 || (address >= 0xf000_0000 && !write)
+    }
+
+    fn access(&mut self, address: u32, width: Width, write: Option<u32>) -> (u32, u8) {
+        *self.ordinal += 1;
+        self.bus.private_access(address, width, write)
     }
 }
 

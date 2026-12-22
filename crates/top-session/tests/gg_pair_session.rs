@@ -716,6 +716,8 @@ fn integrity_claim_admission_checks_settings_on_both_seats() {
         );
     }
     let mut pair = boot([3, 5], false, 1);
+    // The RX error clear (former HACK-0014) is a documented rule.
+    assert_eq!(pair.integrity().hacks, ["HACK-0015"]);
     let before = save(&mut pair, StateContext::File);
     pair.enter_integrity_claim(IntegrityClaim::Ranked).unwrap();
     assert_eq!(

@@ -32,6 +32,14 @@ This is the single largest 32X unknown. Emulator frame cadence already diverges 
 
 Self-measuring dual-SH-2 ROM (E1.7): calibrated copy/fill kernels over SDRAM, cartridge ROM (RV=0/1) and framebuffer, run single- and dual-CPU at swept phases, FRT-timed, budgets stored in save RAM; PAL and NTSC runs. Logic-analyser capture of contested bursts is the arbitration tie-breaker. This ROM is the highest-priority E1.7 deliverable after the template.
 
+Include an uncontended SH-2 cartridge baseline. Run the kernel from SDRAM with RV=0, the other SH-2 parked in an internal loop and the 68000 parked in work RAM. Time with the FRT, over enough iterations to average out its prescaler:
+
+1. One word read per iteration through the uncached alias (`$2200_0000` region).
+2. One read per iteration through the cached alias (`$0200_0000` region), advancing 16 bytes each time so that every read is a cold line fill. Purge the cache before each pass and never repeat an address within one.
+3. The same two loops against SDRAM (`$2600_0000` and `$0600_0000`) as controls, and an empty loop to subtract the overhead.
+
+Report clocks per word and per line fill. The current Play model charges +6 clocks per cartridge word and +12 more per cartridge line fill. The +6 matches the low end of the MAR-32 range above. Neither charge has a hardware measurement behind it. [HACK-0027](../hacks/HACK-0027-x32-fast-cartridge-rom.md) optionally waives both and does not depend on the result.
+
 ## Current implementation choice
 
 The 4e-2a cartridge model uses the ordering in ADR-0012, the R4 nominal

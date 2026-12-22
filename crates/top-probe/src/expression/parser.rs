@@ -274,6 +274,10 @@ impl<'a> Parser<'a> {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each selector names its own operands"
+    )]
     fn atom(&mut self, token: &str, start: usize) -> Result<Term, Error> {
         let error = |reason| Error {
             offset: start,

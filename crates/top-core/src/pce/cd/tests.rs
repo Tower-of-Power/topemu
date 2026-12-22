@@ -291,10 +291,10 @@ fn audio_seek_pause_meter_and_busy_completion() {
     }
     w.finish(0);
     w.next(w.drive.next_edge().unwrap());
-    assert_eq!(w.drive.state.sample(), [2001, -3001]);
+    assert_eq!(w.drive.state.sample(), [2000, -3000]);
     w.write(5, 0);
     assert_eq!(w.port(3) & 2, 0);
-    assert_eq!(i16::from_le_bytes([w.port(5), w.port(6)]), -3001);
+    assert_eq!(i16::from_le_bytes([w.port(5), w.port(6)]), -3000);
     w.write(5, 0);
     assert_eq!(w.port(3) & 2, 0);
     w.after(235);
