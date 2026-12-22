@@ -773,6 +773,7 @@ mod xm {
             None,
             Some(hsc),
             None,
+            None,
         )
         .unwrap();
         run(&mut system, 2000);

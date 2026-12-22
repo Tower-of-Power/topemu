@@ -474,7 +474,13 @@ pub(super) fn stage_2600_cart(
         family: top_content::Family::Atari2600,
         svp_cartridge_boot: false,
         disc_targets: Vec::new(),
-        launch: Launch::A7800(Box::new(A7800Start { prepared, region })),
+        launch: Launch::A7800(Box::new(A7800Start {
+            prepared,
+            region,
+            // 7800 sidecars describe the 7800 cartridge map, not a 2600 cart.
+            symbols: A7800Symbols::default(),
+            symbol_diagnostics: Vec::new(),
+        })),
         save_enabled: false,
         bytes,
     })
