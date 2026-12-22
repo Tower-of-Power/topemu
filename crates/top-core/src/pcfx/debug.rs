@@ -31,8 +31,12 @@ pub const PCFX_CPU_MASTER: u8 = CPU;
 /// ports remain memory accesses in the trace.
 pub const MEMORY: u16 = 0x4600;
 pub const IO: u16 = 0x4601;
+/// CPU exception entry. `addr` is the saved PC, `written` is the exception
+/// code, and `sampled` is the vector, or zero for a fatal exception.
 pub const CPU_EXCEPTION: u16 = 0x4602;
 pub const STRING_PROGRESS: u16 = 0x4603;
+/// IRQ pin changes. `sampled` holds the raw board source bits and `written`
+/// is the CPU's presented level plus one, or zero when no IRQ is presented.
 pub const IRQ_LINES: u16 = 0x4604;
 pub const FIELD_WRAP: u16 = 0x4605;
 pub const VIDEO_TIMING: u16 = 0x4606;
@@ -214,6 +218,29 @@ pub(super) fn applied<X: Exec>(
     } else {
         CycleStatus::Ok
     };
+    if let Some(obs) = run
+        .exec
+        .observer()
+        .filter(|obs| obs.wants_pcfx_bus_detail())
+    {
+        let region =
+            machine
+                .bus
+                .debug_region(beat.space, beat.address, beat.width, beat.write.is_some());
+        let read = if !open
+            && beat.space == Space::Memory
+            && beat.write.is_none()
+            && obs.wants_pcfx_backing()
+        {
+            machine
+                .bus
+                .debug_read_backing(region, beat.address, beat.width)
+                .map(|(offset, width)| (offset, size(width)))
+        } else {
+            None
+        };
+        obs.pcfx_bus_detail(region, read, Time::pcfx(receipt.effect));
+    }
     let written = beat.write.unwrap_or_default();
     let sampled = receipt.result.unwrap_or_default();
     run.apply(
@@ -290,20 +317,50 @@ pub(super) fn instruction<X: Exec>(
     );
 }
 
+pub(super) fn cache_eviction<X: Exec>(run: &mut Execution<'_, X>, cpu: &top_v810::Cpu) {
+    if let Some(obs) = run
+        .exec
+        .observer()
+        .filter(|obs| obs.wants_pcfx_cache_evictions())
+    {
+        let evicted = cpu.pending_icache_eviction();
+        if evicted != 0 {
+            obs.pcfx_cache_eviction(evicted);
+        }
+    }
+}
+
 pub(super) fn retired<X: Exec>(
     run: &mut Execution<'_, X>,
     retirement: Retirement,
-    sp: u32,
+    machine: &PcfxMachine,
     at: u64,
 ) {
     if let Some(obs) = run.exec.observer() {
+        let mut backing = [None; 4];
+        if obs.wants_pcfx_backing() {
+            let count = if retirement.extension.is_some() { 2 } else { 1 };
+            for (half, lanes) in backing.chunks_exact_mut(2).take(count).enumerate() {
+                let address = retirement.pc.wrapping_add(if half == 0 { 0 } else { 2 });
+                let bus = &machine.bus;
+                let region = bus.debug_region(Space::Fetch, address, Width::Half, false);
+                if let Some((offset, width)) = bus.debug_read_backing(region, address, Width::Half)
+                {
+                    lanes[0] = Some((region, offset));
+                    if width == Width::Half {
+                        lanes[1] = Some((region, offset + 1));
+                    }
+                }
+            }
+        }
         obs.pcfx_retired(PcfxRetirement {
             pc: retirement.pc,
             next_pc: retirement.next_pc,
             first: retirement.first,
             extension: retirement.extension,
-            sp,
+            sp: machine.cpu.registers()[3],
             at: Time::pcfx(at),
+            backing,
         });
     }
     run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
@@ -346,6 +403,28 @@ pub(super) fn progress<X: Exec>(run: &mut Execution<'_, X>, at: u64) {
             addr: 0,
             written: 0,
             sampled: 0,
+            status: CycleStatus::Ok,
+        },
+    );
+}
+
+pub(super) fn irq_lines<X: Exec>(
+    run: &mut Execution<'_, X>,
+    at: u64,
+    order: u8,
+    lines: u8,
+    level: Option<u8>,
+) {
+    run.pcfx_application(
+        IRQ_LINES,
+        &Apply {
+            source: SourceId::Master(CPU),
+            class: Class::Change,
+            at: Time::pcfx(at),
+            order,
+            addr: 0,
+            written: level.map_or(0, |level| u32::from(level) + 1),
+            sampled: u32::from(lines),
             status: CycleStatus::Ok,
         },
     );

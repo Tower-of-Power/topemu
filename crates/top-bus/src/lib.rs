@@ -1449,6 +1449,23 @@ pub struct PcfxProbeContext<'a> {
     pub value: Option<u32>,
 }
 
+/// Decoded PC-FX target classes, including memory aliases of device ports.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum PcfxBusRegion {
+    Dram,
+    DramHole,
+    Bios,
+    InternalBackup,
+    FxBmp,
+    ChipIo,
+    ControlIo,
+    UnmappedIo,
+    ApertureRead,
+    ApertureWrite,
+    Expansion,
+    Open,
+}
+
 /// A completed V810 instruction, including the actual words used by the CPU.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PcfxRetirement {
@@ -1458,6 +1475,9 @@ pub struct PcfxRetirement {
     pub extension: Option<u16>,
     pub sp: u32,
     pub at: Time,
+    /// Physical byte addresses of the opcode and extension, when requested.
+    /// Undriven lanes and device registers have no backing.
+    pub backing: [Option<(PcfxBusRegion, u32)>; 4],
 }
 
 /// Byte-addressable PC-FX storage writable on the console.
@@ -1627,6 +1647,19 @@ pub trait Observer {
     fn pcfx_probe_context(&mut self, _: &ProbeEvent, _: PcfxProbeContext<'_>) {}
     /// Delivered immediately before the corresponding `InsnEnd` probe.
     fn pcfx_retired(&mut self, _: PcfxRetirement) {}
+    fn wants_pcfx_bus_detail(&self) -> bool {
+        false
+    }
+    fn wants_pcfx_backing(&self) -> bool {
+        false
+    }
+    /// Decoded region and optional data-read backing, immediately before the bus application.
+    fn pcfx_bus_detail(&mut self, _: PcfxBusRegion, _: Option<(u32, Size)>, _: Time) {}
+    fn wants_pcfx_cache_evictions(&self) -> bool {
+        false
+    }
+    /// Valid sub-blocks displaced by a completed demand refill.
+    fn pcfx_cache_eviction(&mut self, _: u8) {}
     fn wants_pcfx_storage_writes(&self) -> bool {
         false
     }
