@@ -737,11 +737,8 @@ impl CoreSession for PceSession {
                 .retained_picture()
                 .map_or(VideoOut::None, VideoOut::Software);
         }
-        if let Some(mut reason) = boundary_stop {
-            reason.field_finalized = true;
-            RunOutcome::Stopped(reason)
-        } else if paused {
-            let mut reason = stopped(end, end);
+        let stop = boundary_stop.or_else(|| paused.then(|| stopped(end, end)));
+        if let Some(mut reason) = stop {
             reason.field_finalized = true;
             RunOutcome::Stopped(reason)
         } else {
