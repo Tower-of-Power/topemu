@@ -3695,6 +3695,7 @@ dependencies = [
  "top-bus",
  "top-cart",
  "top-io",
+ "top-sms",
  "top-state",
  "top-time",
  "top-vdp",

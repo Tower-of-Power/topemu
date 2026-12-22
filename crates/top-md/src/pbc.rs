@@ -227,14 +227,7 @@ impl Pbc {
     /// # Panics
     /// Requires the state block built by [`PbcMedia::mount`].
     pub fn set_pause(&mut self, at: u64, pressed: bool) {
-        let level = u8::from(pressed);
-        if self.pause.level != level {
-            self.pause.since = at;
-            if pressed {
-                self.pause.edge_id = self.pause.edge_id.wrapping_add(1);
-            }
-            self.pause.level = level;
-        }
+        top_sms::io::set_pause_level(&mut self.pause, at, pressed);
         let mut wire = [0; Received::WIRE_LEN];
         self.pause.put(&mut Writer(&mut wire));
         assert!(self.state.write(PAUSE, &wire));
