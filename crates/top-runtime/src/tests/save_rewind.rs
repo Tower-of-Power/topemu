@@ -409,3 +409,297 @@ fn ngcd_titles_share_a_card_across_restore_and_conflicting_writers() {
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert_eq!(bytes(&path), [1; 7]);
 }
+
+mod pcfx {
+    use std::{
+        num::NonZeroU64,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    use top_core::{
+        System,
+        pcfx::{
+            Pcfx, PcfxBios, PcfxHostEvent, PcfxProfile, PcfxSaveStore, PcfxSpace, PcfxWidth,
+            board::PCFX_BIOS_SIZE,
+        },
+    };
+    use top_session::{PcfxSession, pcfx_backup_filename};
+    use top_time::PcfxTimebase;
+
+    use super::*;
+
+    const INTERNAL: PcfxSaveStore = PcfxSaveStore::Internal;
+    const CARD: PcfxSaveStore = PcfxSaveStore::FxBmp;
+    const MARKER: usize = 4096;
+    static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
+    fn path(scratch: &Scratch, store: PcfxSaveStore) -> PathBuf {
+        scratch.0.join(pcfx_backup_filename(store))
+    }
+
+    fn fixture(fxbmp: bool) -> System<Pcfx> {
+        let mut bios = vec![0; PCFX_BIOS_SIZE];
+        // V810 BR to self at the reset vector; timed writes exercise the board bus.
+        let reset = bios.len() - 16;
+        bios[reset..reset + 2].copy_from_slice(&0x8a00_u16.to_le_bytes());
+        let bios = PcfxBios::synthetic(bios.into_boxed_slice()).unwrap();
+        let profile = PcfxProfile::console(&bios, fxbmp);
+        let instance = NonZeroU64::new(NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed)).unwrap();
+        let mut system = System::pcfx_power_on(profile, bios, instance).unwrap();
+        system
+            .submit_pcfx(
+                Time::pcfx(0),
+                PcfxHostEvent::Write {
+                    space: PcfxSpace::Io,
+                    address: 0xc80,
+                    width: PcfxWidth::Half,
+                    data: 3,
+                },
+            )
+            .unwrap();
+        system
+    }
+
+    fn write(system: &mut System<Pcfx>, at: Time, store: PcfxSaveStore, offset: usize, byte: u8) {
+        let base = match store {
+            INTERNAL => 0xe000_0000,
+            CARD => 0xe800_0000,
+        };
+        system
+            .submit_pcfx(
+                at,
+                PcfxHostEvent::Write {
+                    space: PcfxSpace::Memory,
+                    address: base + u32::try_from(offset * 2).unwrap(),
+                    width: PcfxWidth::Half,
+                    data: u32::from(byte),
+                },
+            )
+            .unwrap();
+    }
+
+    fn open(scratch: &Scratch, fxbmp: bool, writes: &[(u32, PcfxSaveStore, usize, u8)]) -> Runtime {
+        let writes = writes.to_vec();
+        Runtime::spawn_pcfx_backup_runtime(
+            VirtualClock::default(),
+            &scratch.0,
+            fxbmp,
+            crate::RuntimeOptions::default(),
+            move |internal, card| {
+                let mut system = fixture(fxbmp);
+                let next_field = system.next_frame_cut().edge + 4 * PcfxTimebase::CLOCK;
+                for (field, store, offset, byte) in writes {
+                    let at = Time::pcfx(u64::from(field) * next_field);
+                    write(&mut system, at, store, offset, byte);
+                }
+                for (store, initial) in [(INTERNAL, internal), (CARD, card)] {
+                    if let Some(initial) = initial {
+                        assert!(system.pcfx_seed_backup(store, initial));
+                    }
+                }
+                Ok(PcfxSession::from_pcfx_system(system))
+            },
+        )
+        .unwrap()
+        .0
+    }
+
+    fn flush(runtime: &Runtime) -> io::Result<()> {
+        runtime
+            .commit_save()
+            .unwrap()
+            .recv_timeout(TIMEOUT)
+            .unwrap()
+    }
+
+    fn save(runtime: &Runtime) -> Vec<u8> {
+        let Reply::State(bytes) = send(
+            runtime,
+            Command::Save {
+                label: "Backup witness".into(),
+            },
+        ) else {
+            panic!("missing PC-FX state");
+        };
+        bytes
+    }
+
+    #[test]
+    fn old_title_state_keeps_its_working_copy_private_through_later_load_and_unload() {
+        let scratch = Scratch::new();
+        let internal = path(&scratch, INTERNAL);
+        let card = path(&scratch, CARD);
+        let script_a = [
+            (0, INTERNAL, MARKER, 0x11),
+            (1, INTERNAL, MARKER, 0x33),
+            (1, CARD, MARKER, 0x44),
+        ];
+
+        let game_a = open(&scratch, true, &script_a);
+        send(&game_a, Command::RunField);
+        let old_a = save(&game_a);
+        game_a.shutdown().unwrap();
+        assert_eq!(bytes(&internal)[MARKER], 0x11);
+        assert!(!card.exists());
+
+        let game_b = open(&scratch, true, &[(0, INTERNAL, MARKER + 1, 0x22)]);
+        send(&game_b, Command::RunField);
+        game_b.shutdown().unwrap();
+        let primary = bytes(&internal);
+        assert_eq!(&primary[MARKER..=MARKER + 1], &[0x11, 0x22]);
+
+        let reopened_a = open(&scratch, true, &script_a);
+        send(&reopened_a, Command::RunField);
+        let current_a = save(&reopened_a);
+        send(&reopened_a, Command::Load(old_a));
+        send(&reopened_a, Command::RunField);
+        flush(&reopened_a).unwrap();
+        assert_eq!(bytes(&internal), primary);
+        assert_eq!(bytes(&card)[MARKER], 0x44);
+
+        send(&reopened_a, Command::Load(current_a));
+        send(&reopened_a, Command::RunField);
+        reopened_a.shutdown().unwrap();
+        assert_eq!(bytes(&internal), primary);
+    }
+
+    #[test]
+    fn competing_sessions_detach_only_the_conflicting_store() {
+        let scratch = Scratch::new();
+        let winner = open(&scratch, true, &[(0, INTERNAL, MARKER, 0x11)]);
+        let stale = open(
+            &scratch,
+            true,
+            &[(0, INTERNAL, MARKER, 0x22), (0, CARD, MARKER, 0x33)],
+        );
+        send(&winner, Command::RunField);
+        flush(&winner).unwrap();
+        send(&stale, Command::RunField);
+        flush(&stale).unwrap();
+        stale.shutdown().unwrap();
+        winner.shutdown().unwrap();
+        assert_eq!(bytes(&path(&scratch, INTERNAL))[MARKER], 0x11);
+        assert_eq!(bytes(&path(&scratch, CARD))[MARKER], 0x33);
+    }
+
+    #[test]
+    fn failed_card_flush_leaves_internal_committed_and_retries_confirmed_card_bytes() {
+        let scratch = Scratch::new();
+        let internal = path(&scratch, INTERNAL);
+        let card = path(&scratch, CARD);
+        let runtime = open(
+            &scratch,
+            true,
+            &[(0, INTERNAL, MARKER, 0x11), (0, CARD, MARKER, 0x22)],
+        );
+        fs::write(&card, [1; 7]).unwrap();
+        send(&runtime, Command::RunField);
+        assert_eq!(
+            flush(&runtime).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(bytes(&internal)[MARKER], 0x11);
+        assert_eq!(bytes(&card), [1; 7]);
+
+        fs::remove_file(&card).unwrap();
+        flush(&runtime).unwrap();
+        runtime.shutdown().unwrap();
+        assert_eq!(bytes(&card)[MARKER], 0x22);
+        assert_eq!(
+            bytes(&internal.with_extension("bkp.generation")),
+            1u64.to_le_bytes()
+        );
+    }
+
+    #[test]
+    fn run_ahead_disposes_of_a_predicted_write_before_the_retained_field_can_offer_it() {
+        use std::num::NonZeroU8;
+        use top_host_api::{
+            CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut,
+        };
+
+        let mut system = fixture(false);
+        let retained_cut = system.next_frame_cut();
+        let write_at = Time::pcfx(retained_cut.edge + 4 * PcfxTimebase::CLOCK);
+        write(&mut system, write_at, INTERNAL, MARKER, 0x55);
+        let mut session = PcfxSession::from_pcfx_system(system);
+        session.set_run_ahead(NonZeroU8::new(1)).unwrap();
+        let run = |session: &mut PcfxSession| {
+            let mut audio = super::super::TestSinks;
+            let mut effects = super::super::TestSinks;
+            let mut out = FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut effects,
+            };
+            assert_eq!(
+                session.run_frame(
+                    RunControl {
+                        video: true,
+                        audio: false,
+                        audio_never_needed: false,
+                        phase: ExecutionPhase::Retained,
+                    },
+                    &mut out
+                ),
+                RunOutcome::FrameDone
+            );
+            let VideoOut::Software(shown) = out.video else {
+                panic!("missing PC-FX picture");
+            };
+            shown.field.unwrap().index
+        };
+
+        let shown = run(&mut session);
+        assert_eq!(session.cut(), retained_cut);
+        assert_eq!(
+            shown,
+            session.retained_picture().unwrap().field.unwrap().index + 1
+        );
+        let (cells, generation) = session.backup(INTERNAL).unwrap();
+        assert_eq!((cells[MARKER], generation), (0, 0));
+        assert!(session.take_backup_write(INTERNAL).is_none());
+        assert!(session.backup(CARD).is_none());
+
+        session.set_run_ahead(None).unwrap();
+        run(&mut session);
+        let (_, image) = session.take_backup_write(INTERNAL).unwrap();
+        assert_eq!(image[MARKER], 0x55);
+    }
+
+    #[test]
+    fn malformed_card_at_startup_reports_its_path_and_keeps_internal_writable() {
+        let scratch = Scratch::new();
+        let card = path(&scratch, CARD);
+        fs::write(&card, [1; 7]).unwrap();
+        let runtime = open(
+            &scratch,
+            true,
+            &[(0, INTERNAL, MARKER, 0x11), (0, CARD, MARKER, 0x22)],
+        );
+        assert!(runtime.events().try_iter().any(|event| matches!(
+            event,
+            Event::SaveFailed(error)
+                if error.kind() == io::ErrorKind::InvalidData
+                    && crate::save_error_path(&error) == Some(card.as_path())
+        )));
+        send(&runtime, Command::RunField);
+        runtime.shutdown().unwrap();
+        assert_eq!(bytes(&path(&scratch, INTERNAL))[MARKER], 0x11);
+        assert_eq!(bytes(&card), [1; 7]);
+    }
+
+    #[test]
+    fn absent_card_never_opens_its_file_and_clean_boot_never_creates_internal_image() {
+        let scratch = Scratch::new();
+        let card = path(&scratch, CARD);
+        fs::write(&card, [1; 7]).unwrap();
+        let runtime = open(&scratch, false, &[(0, CARD, MARKER, 0x22)]);
+        send(&runtime, Command::RunField);
+        runtime.shutdown().unwrap();
+        assert!(!path(&scratch, INTERNAL).exists());
+        assert_eq!(bytes(&card), [1; 7]);
+        assert!(!card.with_extension("bkp.lock").exists());
+    }
+}

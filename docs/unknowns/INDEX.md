@@ -87,7 +87,7 @@ U-1854 through U-1859 were filed from the [YM2151 OPM specification](../../crate
 
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
 
-U-1905 through U-1917 were filed from the [ANTIC specification](../../crates/top-antic/src/lib.rs) for #450. U-1918 through U-1924 remain available for ANTIC implementation questions.
+U-1905 through U-1917 were filed from the [ANTIC specification](../../crates/top-antic/src/lib.rs) for #450. U-1918 records board audio coupling. U-1919 through U-1924 remain available.
 
 U-1945..U-1954 were filed from the [5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466). U-1955..U-1957 were filed from the [open BIOS contract](../../firmware/a5200-open/README.md) (#469). U-1958 was filed from the [5200 symbol importers](../../crates/top-probe/src/a5200/mod.rs) (#556). [U-1959](U-1959-a5200-nominal-sync.md) tracks nominal vertical sync.
 
@@ -1112,6 +1112,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1915](U-1915-antic-early-abnormal-collisions.md) | a5200 | ANTIC abnormal DMA in special slots | Map early abnormal read collisions and hidden cursor effects. | medium — corrupted list control flow. |
 | [U-1916](U-1916-antic-power-on-reset.md) | a5200 | ANTIC power-on and reset state | Measure cold bias and warm retention for each board reset path. | low — startup phase and diagnostic software. |
 | [U-1917](U-1917-antic-console-lp-rnmi-routing.md) | a5200 | ANTIC light-pen and RNMI inputs on the 5200 | Trace LP/RNMI input paths on the three 5200 boards. | low — optional input and reset paths. |
+| [U-1918](U-1918-a5200-audio-coupling.md) | a5200 | Board audio coupling and capture calibration | Measure the POKEY-pin to TV-audio transfer function and align the reference PCM. | low — bass response and gain. |
 | [U-1925](U-1925-midline-write-alignment.md) | a5200 | GTIA write timing | On which colour clock does a CPU write to each GTIA register first change the output? | medium — one or two colour clocks on raster effects and on collision reads near a write |
 | [U-1926](U-1926-5200-consol-bit3-audio.md) | a5200 | 5200 console audio | Does the GTIA speaker pin reach the 5200 audio output? | low — a title that toggles bit 3 is either silent or clicks |
 | [U-1927](U-1927-consol-power-on.md) | a5200 | CONSOL power-on | Which levels do the console output pins drive at power-on, and which controller port and pot power state does that give a 5200? | low — only the time before software writes `CONSOL` |
@@ -1397,8 +1398,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2817](U-2817-jag-op-preemption-and-jerry-grant-errata.md) | jaguar | Bus errata | Which named retail Tom/Jerry revisions exhibit the documented OP preemption or short-grant errata? | medium — revision-specific failures under mixed-priority traffic. |
 | [U-2818](U-2818-jag-timing-fit-across-boards.md) | jaguar | Timing comparison | How closely do the fitted 68000 and contention costs agree across PAL and additional NTSC boards? | medium — portable timing validation across retail revisions. |
 | [U-2819](U-2819-jag-asic-effect-cost.md) | jaguar | Bus timing | How long do internal Tom and Jerry register beats take after select? | medium — ASIC effect and CPU wait placement. |
-| U-2835 | jaguar | OP timing | Where are bus grants, the pass deadline and GPU release sampled? | high — trace DRAM strobes, GPU IRQ3 and OBF against both display-start edges. |
-| U-2836 | jaguar | OP malformed lists | How do invalid type/depth, null or cyclic links, and misaligned headers behave? | medium — observe the last fetched phrase, writes and IRQ on synthetic malformed lists. |
+| [U-2835](U-2835-jag-op-bus-and-pass-deadline.md) | jaguar | OP timing | Where are bus grants, the pass deadline and GPU release sampled? | high — trace DRAM strobes, GPU IRQ3 and OBF against both display-start edges. |
+| [U-2836](U-2836-jag-op-malformed-lists.md) | jaguar | OP malformed lists | How do invalid type/depth, null or cyclic links, and misaligned headers behave? | medium — observe the last fetched phrase, writes and IRQ on synthetic malformed lists. |
 | U-2837 | jaguar | OP scaling | Which FIRSTPIX and remainder phases apply at clipping, zero scale and scaled RGB24? | medium — compare striped source pixels, line-buffer results and header writeback. |
 | [U-2838](U-2838-jag-tom-line-buffer-edges.md) | jaguar | Tom line buffers | When do buffer aliases, 32-bit writes and BGEN clear take effect around HDB? | medium — write tagged words around each swap and capture fixed aliases and scanout. |
 | [U-2839](U-2839-jag-tom-raster-edges.md) | jaguar | Tom raster | What are the exact edge rules for VDE, VI, HDB2 and odd fields? | high — correlate field/halfline counters, IRQs, RGB and sync on NTSC and PAL. |

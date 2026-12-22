@@ -9,6 +9,10 @@ use top_state::PAGE;
 
 use crate::NativeSession;
 
+mod pcfx;
+pub(crate) use pcfx::PcfxBackups;
+pub use pcfx::pcfx_backup_filename;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SavePage {
     pub offset: usize,
@@ -69,6 +73,16 @@ impl SaveRam {
             create_pending: false,
             backup: false,
         }
+    }
+
+    /// Publish every page on the next offer, for a store with no file yet.
+    pub(crate) const fn create_all(&mut self) {
+        self.create_pending = true;
+    }
+
+    /// Ask the host to preserve the existing file before the next write.
+    pub(crate) const fn request_backup(&mut self) {
+        self.backup = true;
     }
 
     pub(crate) fn confirm(&mut self, image: &[u8]) {

@@ -1159,3 +1159,6 @@ fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
     ));
     assert_eq!(&system.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
 }
+
+#[path = "op_tests.rs"]
+mod op_tests;

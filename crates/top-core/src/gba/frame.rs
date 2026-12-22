@@ -30,19 +30,21 @@ const LCD_PAIRS: usize = GBA_LCD_WIDTH * GBA_LCD_HEIGHT / 2;
 pub(super) struct PixelOutput<'a> {
     out: &'a mut dyn FrameSink,
     even: PixelCode,
+    edge: u64,
 }
 
 impl<'a> PixelOutput<'a> {
-    pub(super) fn new(out: &'a mut dyn FrameSink) -> Self {
+    pub(super) fn new(out: &'a mut dyn FrameSink, edge: u64) -> Self {
         Self {
             out,
             even: PixelCode(0),
+            edge,
         }
     }
 }
 
 impl AgbPixelSink for PixelOutput<'_> {
-    fn pixel(&mut self, at: MasterCycle, x: u16, y: u16, bgr555: u16) {
+    fn pixel(&mut self, _: MasterCycle, x: u16, y: u16, bgr555: u16) {
         if self.out.wants_pixels() {
             let code = PixelCode(GBA_VIDEO_SOURCE.pixel_tag() | u32::from(bgr555));
             if x & 1 == 0 {
@@ -52,7 +54,7 @@ impl AgbPixelSink for PixelOutput<'_> {
                 // starts a distinct span eight oscillator cycles later.
                 let span = Span {
                     raster: y,
-                    start: reference(at.0),
+                    start: self.edge,
                     period: 0,
                 };
                 self.out.span(span, &[self.even, code]);
@@ -94,6 +96,7 @@ pub struct GbaField {
     ceiling: u64,
     index: u64,
     first_pixel: Option<u64>,
+    clock_offset: u64,
 }
 
 impl System<Gba> {
@@ -104,8 +107,8 @@ impl System<Gba> {
         let start = self.gba_cut();
         let sys = &self.machine.sys;
         let edge = start.edge();
-        let boundary =
-            reference(sys.devices.ppu.next_field_edge().0) == edge && !sys.resets_at(edge);
+        let boundary = sys.firmware.power.next(sys.devices.ppu.next_field_edge().0) == edge
+            && !sys.resets_at(edge);
         let first_pixel = if edge == 0 {
             Some(STARTUP_LINE_ZERO + FIRST_PAIR)
         } else if boundary {
@@ -118,6 +121,7 @@ impl System<Gba> {
             ceiling: edge.saturating_add(FIELD_TICKS),
             index: sys.board.fields + u64::from(boundary),
             first_pixel,
+            clock_offset: sys.firmware.power.offset,
         }
     }
 
@@ -133,13 +137,13 @@ impl System<Gba> {
 
     fn field_edge(&self, field: GbaField) -> Option<u64> {
         let sys = &self.machine.sys;
-        let live = reference(sys.devices.ppu.next_field_edge().0);
+        let live = sys.firmware.power.next(sys.devices.ppu.next_field_edge().0);
         let live = if live == field.start.edge() && field.first_pixel.is_some() {
             live.saturating_add(FIELD_TICKS)
         } else {
             live
         };
-        (!sys.resets_at(live)).then_some(live)
+        (live != u64::MAX && !sys.resets_at(live)).then_some(live)
     }
 
     /// Run to the retained field's exclusive physical edge or ceiling.
@@ -199,26 +203,41 @@ impl System<Gba> {
             start_cut: None,
         });
         output.source = GBA_VIDEO_SOURCE;
+        let pause = self
+            .machine
+            .sys
+            .firmware
+            .power
+            .offset
+            .saturating_sub(field.clock_offset);
         output.info.complete &= field
             .first_pixel
-            .is_some_and(|first| picture_matches(&output, first));
+            .is_some_and(|first| picture_matches(&output, first, pause));
         Some(output)
     }
 }
 
-fn picture_matches(output: &Field<'_>, first_pixel: u64) -> bool {
+fn picture_matches(output: &Field<'_>, first_pixel: u64, pause: u64) -> bool {
+    let mut previous_gap = 0;
     output.lines.len() == GBA_LCD_HEIGHT
         && output.lines.iter().enumerate().all(|(y, line)| {
             let first = line.first_span as usize;
             let count = line.span_count as usize;
             usize::from(line.raster) == y
-                && line.origin == first_pixel.saturating_add(y as u64 * LINE_TICKS)
                 && count == GBA_LCD_WIDTH / 2
                 && output.spans.get(first..first + count).is_some_and(|spans| {
                     spans.iter().enumerate().all(|(pair, span)| {
-                        span.start == pair as u64 * PAIR_TICKS
-                            && span.period == 0
-                            && span.count == 2
+                        let nominal = first_pixel
+                            .saturating_add(y as u64 * LINE_TICKS + pair as u64 * PAIR_TICKS);
+                        let actual = line.origin.saturating_add(span.start);
+                        let Some(gap) = actual.checked_sub(nominal) else {
+                            return false;
+                        };
+                        if gap < previous_gap || gap > pause {
+                            return false;
+                        }
+                        previous_gap = gap;
+                        span.period == 0 && span.count == 2
                     })
                 })
         })
