@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Confirmed-frame storage. HSC (#704) and EEPROM (#725) can each attach a
-//! separate store here, keyed by timing profile instead of cartridge.
+//! Confirmed-frame storage for cartridge battery RAM and profile-wide HSC SRAM.
 
 use crate::{SaveWrite, WriteAck, persistence::SaveRam};
 use alloc::string::String;
@@ -75,4 +74,61 @@ pub fn battery_filename(key: [u8; 32]) -> String {
     }
     name.push_str(".ram");
     name
+}
+
+pub(super) struct HscStore {
+    writer: SaveRam,
+    detached: bool,
+}
+
+impl HscStore {
+    pub(super) fn new(bytes: &[u8]) -> Self {
+        Self {
+            writer: SaveRam::new(bytes),
+            detached: false,
+        }
+    }
+}
+
+impl A7800Session {
+    pub fn hsc_write(&mut self) -> Option<(&SaveWrite, &[u8])> {
+        let store = self.hsc.as_mut().filter(|store| !store.detached)?;
+        store.writer.offer_with_base()
+    }
+
+    pub fn acknowledge_hsc(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.hsc
+            .as_mut()
+            .is_some_and(|store| store.writer.acknowledge(id, ack))
+    }
+
+    pub(super) fn confirm_hsc(&mut self) {
+        if let Some(store) = self.hsc.as_mut().filter(|store| !store.detached)
+            && let Some(bytes) = self.system.a7800_hsc_sram()
+        {
+            store.writer.confirm(bytes);
+        }
+    }
+
+    pub(super) fn detach_hsc(&mut self) {
+        if let Some(store) = &mut self.hsc {
+            store.detached = true;
+        }
+    }
+
+    pub(super) fn detach_divergent_hsc(&mut self) {
+        if let Some(store) = &mut self.hsc {
+            store.detached |=
+                self.system.a7800_hsc_sram() != Some(store.writer.confirmed.as_slice());
+        }
+    }
+}
+
+/// One filename per timing profile for both stand-alone HSC and XM.
+#[must_use]
+pub const fn hsc_filename(region: top_core::cartridge::a7800::Region) -> &'static str {
+    match region {
+        top_core::cartridge::a7800::Region::Ntsc => "a7800-hsc-ntsc.ram",
+        top_core::cartridge::a7800::Region::Pal => "a7800-hsc-pal.ram",
+    }
 }

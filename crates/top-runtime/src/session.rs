@@ -515,6 +515,12 @@ pub trait RuntimeSession {
         Err(top_host_api::DebugError::Unsupported)
     }
 
+    fn a7800_hsc_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_a7800_hsc(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn cd_bram_write(&mut self) -> Option<(u64, Vec<u8>, bool)> {
         None
     }
@@ -1153,6 +1159,13 @@ impl RuntimeSession for top_session::A7800Session {
     }
     fn debugger_status(&mut self) -> (bool, bool) {
         (self.active_integrity_claim().is_some(), false)
+    }
+    fn a7800_hsc_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let (write, base) = self.hsc_write()?;
+        Some(save_image(write, base))
+    }
+    fn acknowledge_a7800_hsc(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_hsc(id, ack);
     }
     fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let (write, base) = self.battery_write()?;

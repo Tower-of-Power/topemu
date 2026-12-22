@@ -17,3 +17,5 @@
 # Atari 7800 IO1: controllers, light gun and 64-bit input samples (#685).
 41374244 3 717e8d511f398233
 4137494f 2 ccc8ef361b22086e
+# Atari 7800 High Score Cartridge presence marker (u8) and separate SRAM block.
+41374558 1 ff8ff8576d40a21b

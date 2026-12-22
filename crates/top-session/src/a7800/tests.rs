@@ -373,3 +373,42 @@ fn opening_the_atari_7800_debugger_ends_the_claim() {
     session.set_a7800_capture(A7800Page::Guest, true).unwrap();
     assert!(session.set_integrity_mode(true).is_err());
 }
+
+#[test]
+fn hsc_confirms_only_retained_frames_and_detaches_after_divergent_restore() {
+    let mut session = fixture(|config| {
+        config.cartridge.expansion = top_core::cartridge::a7800::Expansion::HighScore;
+    });
+    let mut initial = session.checkpoint().unwrap();
+    let outcome = session.run_frame(
+        RunControl {
+            video: false,
+            audio: false,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Speculative,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Sink,
+            effects: &mut Sink,
+        },
+    );
+    assert_eq!(outcome, RunOutcome::FrameDone);
+    assert_eq!(session.system.a7800_hsc_sram().unwrap()[0], 0x42);
+    assert!(session.hsc_write().is_none());
+
+    session.restore_checkpoint(&mut initial).unwrap();
+    run(&mut session);
+    let (write, base) = session.hsc_write().unwrap();
+    assert_eq!(base, &[0xff; 2048]);
+    let page = write.pages().first().unwrap();
+    assert_eq!((page.offset, page.bytes[0]), (0, 0x42));
+    let id = write.id();
+    assert!(session.acknowledge_hsc(id, crate::WriteAck::Complete));
+    assert!(session.hsc_write().is_none());
+
+    session.restore_checkpoint(&mut initial).unwrap();
+    assert_eq!(session.system.a7800_hsc_sram().unwrap()[0], 0xff);
+    run(&mut session);
+    assert!(session.hsc_write().is_none());
+}

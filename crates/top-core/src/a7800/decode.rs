@@ -138,11 +138,28 @@ impl Bus {
                 .riot
                 .peek(decode.address, self.ports.swcha(), self.ports.switches),
             Target::Cart => self
-                .sound
-                .read(decode.address)
+                .hsc
+                .as_ref()
+                .filter(|_| self.control.maria())
+                .and_then(|hsc| hsc.read(decode.address))
+                .or_else(|| self.sound.read(decode.address))
                 .or_else(|| self.cart.read(master, decode.address))
                 .unwrap_or(self.residue),
             Target::Open => self.residue,
+        }
+    }
+
+    pub(super) fn debug_cart_rom(&self, master: BusMaster, address: u16) -> Option<usize> {
+        if self.control.maria()
+            && self
+                .hsc
+                .as_ref()
+                .is_some_and(|hsc| hsc.read(address).is_some())
+            || self.sound.read(address).is_some()
+        {
+            None
+        } else {
+            self.cart.mapped_rom_offset(master, address)
         }
     }
 
@@ -167,14 +184,9 @@ impl MariaMemory<'_> {
             return None;
         }
         let decode = Decode::new(self.bus.control, access.address, BusMaster::Maria, true);
-        let cart_rom =
-            if decode.target == Target::Cart && self.bus.sound.read(decode.address).is_none() {
-                self.bus
-                    .cart
-                    .mapped_rom_offset(BusMaster::Maria, decode.address)
-            } else {
-                None
-            };
+        let cart_rom = (decode.target == Target::Cart)
+            .then(|| self.bus.debug_cart_rom(BusMaster::Maria, decode.address))
+            .flatten();
         Some(super::DmaTarget {
             device: decode.target,
             device_address: decode.address,
@@ -259,7 +271,14 @@ impl Machine {
                 }
             }
             Target::Cart => {
-                if !self.bus.sound.write(decoded.address, data) {
+                if !(control.maria()
+                    && self
+                        .bus
+                        .hsc
+                        .as_mut()
+                        .is_some_and(|hsc| hsc.write(decoded.address, data)))
+                    && !self.bus.sound.write(decoded.address, data)
+                {
                     self.bus.cart.write(decoded.address, data);
                 }
                 #[cfg(test)]

@@ -581,13 +581,8 @@ impl Machine {
                     target: decode.target,
                     device_address: decode.address,
                     cart_rom: (decode.target == Target::Cart
-                        && matches!(proposal.direction, Direction::Read)
-                        && self.bus.sound.read(decode.address).is_none())
-                    .then(|| {
-                        self.bus
-                            .cart
-                            .mapped_rom_offset(BusMaster::Sally, decode.address)
-                    })
+                        && matches!(proposal.direction, Direction::Read))
+                    .then(|| self.bus.debug_cart_rom(BusMaster::Sally, decode.address))
                     .flatten(),
                     selected_bank: self.bus.cart.selected_bank(),
                     after_completion,
