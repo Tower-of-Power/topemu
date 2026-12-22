@@ -144,6 +144,7 @@ impl GbaEvent {
         }
     }
 
+    #[must_use]
     pub const fn committed(self) -> bool {
         match self {
             Self::Arm { committed, .. } | Self::Flow { committed, .. } => committed,

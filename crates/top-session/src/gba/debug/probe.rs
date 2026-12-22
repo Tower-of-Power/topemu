@@ -57,7 +57,11 @@ fn selector(rule: &Rule) -> Result<Selector, DebugError> {
             action: RuleAction::Stop,
         } if !addresses.is_empty()
             && *lanes <= 15
-            && (*kind == AccessKind::Execute || *phase == AccessPhase::Post) =>
+            && matches!(
+                (kind, phase),
+                (AccessKind::Execute, AccessPhase::Pre)
+                    | (AccessKind::Read | AccessKind::Write, AccessPhase::Post)
+            ) =>
         {
             Ok(Selector::Watch(
                 GbaWatch {
@@ -296,6 +300,8 @@ impl Probe for GbaSession {
             return Err(DebugError::InvalidTarget);
         }
         let snapshot = self.debug_cpu();
+        // This is a linear view in the live instruction set. Following an
+        // executed BX refreshes the window with the resulting CPSR-T.
         let thumb = snapshot.architecture.cpsr & T != 0;
         let width = if thumb { 2 } else { 4 };
         let mut cursor = pc & !(width - 1);

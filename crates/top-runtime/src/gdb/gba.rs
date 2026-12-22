@@ -39,28 +39,6 @@ impl GdbArch for Arm7Tdmi {
         15
     }
 
-    fn register_pokes(&self, values: &[Option<u64>], current: &[Register]) -> Vec<RegisterPoke> {
-        let changes_mode = values.get(16).copied().flatten().is_some_and(|cpsr| {
-            super::target::register_value(current, "cpsr")
-                .is_some_and(|old| (old ^ cpsr) & 0x1f != 0)
-        });
-        self.registers()
-            .iter()
-            .zip(values)
-            .filter_map(|(reg, value)| {
-                let value = (*value)?;
-                let changed = super::target::register_value(current, reg.name) != Some(value);
-                (changed || (changes_mode && (8..=14).contains(&reg.number))).then_some(
-                    RegisterPoke {
-                        master: GBA_ARM,
-                        name: reg.name,
-                        value,
-                    },
-                )
-            })
-            .collect()
-    }
-
     fn breakpoint(&self, address: u32, kind: u32) -> Result<Rule, DebugError> {
         let pc = match kind {
             2 => address & !1,
@@ -137,6 +115,28 @@ impl GdbServer {
 mod tests {
     use super::*;
     use crate::gdb::protocol::hex_encode;
+
+    #[test]
+    fn gdb_mode_switch_does_not_copy_an_unchanged_stack_pointer_into_the_new_bank() {
+        let mut values = [None; 17];
+        values[13] = Some(0x0300_7f00);
+        values[16] = Some(0x12);
+        let current = [
+            top_host_api::Register {
+                name: "r13",
+                value: 0x0300_7f00,
+                bits: 32,
+            },
+            top_host_api::Register {
+                name: "cpsr",
+                value: 0x1f,
+                bits: 32,
+            },
+        ];
+        let edits = Arm7Tdmi.register_pokes(&values, &current);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].name, "cpsr");
+    }
 
     #[test]
     fn gba_descriptor_accepts_thumb_and_arm_breakpoints_and_uses_little_endian() {

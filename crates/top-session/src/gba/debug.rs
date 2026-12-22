@@ -250,11 +250,15 @@ struct Step {
 }
 
 const STEP_LIMIT: u8 = 8;
+const EXCEPTION_STOP_ID: RuleId = RuleId::MAX;
 
 impl Step {
     fn reached(self, event: GbaEvent) -> bool {
         match (self.goal, event) {
             (Goal::Retire, GbaEvent::Retired { .. }) => true,
+            // IRQ acceptance preempts the instruction. The handler boundary
+            // completes the step even though the preempted opcode never retires.
+            (Goal::Retire, event) => handler_vector(event) == Some(0x18),
             (
                 Goal::Return(site),
                 GbaEvent::Flow {
@@ -356,7 +360,8 @@ impl GbaDebugMux {
                 }
             }
             if let Some(detail) = self.exception_detail(event) {
-                self.host_stops.push(host_stop(0, event, detail));
+                self.host_stops
+                    .push(host_stop(EXCEPTION_STOP_ID, event, detail));
             }
             if let Some(step) = self.step
                 && step.reached(event)
@@ -556,5 +561,33 @@ fn host_stop(id: RuleId, event: GbaEvent, detail: StopDetail) -> DebugStop {
         detail,
         location: None,
         activity: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instruction_step_completes_at_irq_entry_without_an_instruction_retirement() {
+        let at = GbaCut::new(1200);
+        let step = Step {
+            id: 1,
+            unit: StepUnit::Instruction { master: GBA_ARM },
+            goal: Goal::Retire,
+            fields: 0,
+        };
+        let entry = |pc| GbaEvent::Arm {
+            at,
+            event: ProbeEvent::HandlerEntry {
+                master: 0,
+                pc,
+                at: at.edge(),
+            },
+            committed: true,
+        };
+        assert!(!step.reached(GbaEvent::IrqRequest { at, bits: 8 }));
+        assert!(!step.reached(entry(8)));
+        assert!(step.reached(entry(0x18)));
     }
 }
