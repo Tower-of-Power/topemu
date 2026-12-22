@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 11);
+    assert_eq!(BEHAVIOUR_EPOCH, 12);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -1650,7 +1650,7 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 5));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 6));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1658,7 +1658,7 @@ fn gba_standalone_board_identity() {
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
         [
-            (*b"GBAB", 5),
+            (*b"GBAB", 6),
             (*b"GBAD", 1),
             (*b"GBAT", 1),
             (*b"GBAV", 2),
@@ -1666,7 +1666,8 @@ fn gba_standalone_board_identity() {
             (*b"AGBP", 1),
             (*b"GBAC", 1),
             (*b"GBAF", 1),
-            (*b"GBAI", 1)
+            (*b"GBAI", 1),
+            (*b"GBAR", 1)
         ]
     );
     for (tag, version, layout) in layouts {
@@ -2087,4 +2088,25 @@ fn pce_save_accessory_layouts() {
         assert!(chunks.contains(&(tag, version, layout)));
         file::assert_locked_layout(tag, version, layout);
     }
+}
+
+#[test]
+fn aurora_chunk_identity() {
+    use top_huc6273::{AuroraState, CHUNK, HuC6273, SCHEMA, Straps, VERSION};
+    use top_state::file;
+
+    let digest = file::layout::<AuroraState>();
+    assert_eq!(
+        (CHUNK, VERSION, digest),
+        (*b"AURA", 1, 0xff8a_7126_1c4f_0e15)
+    );
+    assert_eq!((SCHEMA.tag, SCHEMA.version), (CHUNK, VERSION));
+    file::assert_locked_layout(CHUNK, VERSION, digest);
+
+    let chip = HuC6273::new(Straps::default());
+    let memories = chip.memory().map(|block| {
+        let id = block.id();
+        (id.path, id.key)
+    });
+    assert_eq!(memories, [(CHUNK, 1), (CHUNK, 2), (CHUNK, 3), (CHUNK, 4)]);
 }

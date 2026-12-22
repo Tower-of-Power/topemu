@@ -84,6 +84,7 @@ const fn console_name(base: PceBase) -> &'static str {
     match base {
         PceBase::PcEngine => "PC Engine",
         PceBase::TurboGrafx16 => "TurboGrafx-16",
+        PceBase::SuperGrafx => "SuperGrafx",
     }
 }
 
