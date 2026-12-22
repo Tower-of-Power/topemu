@@ -495,7 +495,9 @@ impl Driver<'_> {
             .map_err(CommandError::State)?;
         let mut primary = [None, None, None];
         for store in PceSaveStore::ALL {
-            if let Some(name) = pce.save_filename(store) {
+            if pce.save_detach(store).is_none()
+                && let Some(name) = pce.save_filename(store)
+            {
                 primary[store as usize] =
                     io_worker::read_pce_primary(&dir.join(name), store.byte_len())
                         .map_err(CommandError::Io)?;
