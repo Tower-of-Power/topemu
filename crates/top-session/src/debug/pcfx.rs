@@ -136,6 +136,8 @@ impl Step {
 
 enum Trigger {
     Pc(u32),
+    /// The instruction addresses of one source line, sorted.
+    Lines(Vec<u32>),
     Access(AccessFilter),
 }
 
@@ -191,7 +193,7 @@ impl InstalledRule {
         match &trigger {
             Trigger::Pc(pc) if pc & 1 != 0 => return Err(DebugError::InvalidTarget),
             Trigger::Access(access) => validate_access(access)?,
-            Trigger::Pc(_) => {}
+            Trigger::Pc(_) | Trigger::Lines(_) => {}
         }
         let condition = options.condition.as_deref().map(compile).transpose()?;
         Ok(Self {
@@ -204,12 +206,29 @@ impl InstalledRule {
         })
     }
 
+    /// A `file:line` V810 breakpoint the session has already bound to `pcs`.
+    pub(crate) fn lines(rule: Rule, pcs: Vec<u32>) -> Self {
+        Self {
+            rule,
+            trigger: Trigger::Lines(pcs),
+            condition: None,
+            action: RuleAction::Stop,
+            every: 1,
+            once: false,
+        }
+    }
+
     pub(crate) const fn once(&self) -> bool {
         self.once
     }
 
     fn detail(&self, site: Site) -> Option<StopDetail> {
         match (&self.trigger, site.detail) {
+            (Trigger::Lines(targets), StopDetail::Instruction { pc })
+                if targets.binary_search(&pc).is_ok() =>
+            {
+                Some(site.detail)
+            }
             (Trigger::Pc(target), StopDetail::Instruction { pc }) if *target == pc => {
                 Some(site.detail)
             }
@@ -424,6 +443,14 @@ impl PcfxObserver {
         self.rules
             .contains_key(&id)
             .then(|| self.runtime.status.get(&id).copied().unwrap_or_default())
+    }
+
+    /// The source-line rule already bound to `pcs`, other than `old`.
+    pub(crate) fn line_rule(&self, pcs: &[u32], old: Option<RuleId>) -> Option<RuleId> {
+        self.rules.iter().find_map(|(&id, rule)| {
+            (Some(id) != old && matches!(&rule.trigger, Trigger::Lines(lines) if lines == pcs))
+                .then_some(id)
+        })
     }
 
     pub(crate) fn hits(&self) -> impl Iterator<Item = RuleHit> + '_ {
