@@ -144,6 +144,15 @@ impl PcfxDebug {
         }
         writers.retain(cut);
     }
+
+    fn retain(&mut self, from: Time, cut: Time) {
+        self.exec.obs.capture.retain(from, cut);
+        self.advance_writers(cut);
+        if from != cut {
+            self.pending_hits.clear();
+            self.journal.mark_historical();
+        }
+    }
 }
 
 impl PcfxSession {
@@ -312,12 +321,7 @@ impl PcfxSession {
         let Some(debug) = self.debug.as_deref_mut() else {
             return Ok(None);
         };
-        debug.exec.obs.capture.retain(from, cut);
-        debug.advance_writers(cut);
-        if from != cut {
-            debug.pending_hits.clear();
-            debug.journal.mark_historical();
-        }
+        debug.retain(from, cut);
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(outcome) => return cd_outcome(outcome, cut, target, 0).map(|()| None),

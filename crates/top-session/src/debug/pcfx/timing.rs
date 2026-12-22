@@ -65,7 +65,9 @@ impl Timing {
             PcfxTraceItem::Apply {
                 space: CPU_EXCEPTION,
                 effect,
-            } if (0xfe00..=0xfef0).contains(&effect.written) && effect.written & 15 == 0 => {
+            } if (0xfe00..=0xfef0).contains(&effect.written)
+                && effect.written.trailing_zeros() >= 4 =>
+            {
                 let level = ((effect.written >> 4) & 15).to_le_bytes()[0];
                 match self.irq.take() {
                     Some((observed, start)) if observed == u32::from(level) => {
