@@ -1882,13 +1882,12 @@ impl Driver<'_> {
                 self.emit(Event::MegaNetDialFailed(reason));
             }
         }
-        if finished
-            && let (Some(hook), Some(memory)) = (
-                self.io.achievement_hook.as_mut(),
-                self.session.achievement_memory(),
-            )
-        {
-            hook.on_confirmed_frame(memory);
+        if finished && let Some(hook) = self.io.achievement_hook.as_mut() {
+            if let Some(memory) = self.session.achievement_memory() {
+                hook.on_confirmed_frame(memory);
+            } else if let Some(hosted) = self.session.hosted_achievement_memory() {
+                hook.on_hosted_confirmed_frame(&hosted);
+            }
         }
         (outcome, packet)
     }

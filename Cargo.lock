@@ -3132,6 +3132,10 @@ name = "top-a7800"
 version = "0.1.0"
 
 [[package]]
+name = "top-a8"
+version = "0.1.0"
+
+[[package]]
 name = "top-achievements"
 version = "0.1.0"
 dependencies = [
@@ -3770,6 +3774,9 @@ dependencies = [
 [[package]]
 name = "top-pia"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-platform-sdl"
