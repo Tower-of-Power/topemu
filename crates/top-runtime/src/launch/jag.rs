@@ -22,7 +22,9 @@ pub struct JagLaunch {
     pub cartridge: Option<Cartridge>,
     pub save_paths: [PathBuf; 3],
     pub label: String,
-    pub pad_label: String,
+    /// Names of the port devices, indexed by [`top_core::jag::Controller`]
+    /// code.
+    pub device_labels: [String; 8],
 }
 
 impl JagLaunch {
@@ -45,7 +47,7 @@ impl JagLaunch {
             Arc::from([]),
             0,
             NonZeroU64::MIN,
-            (&self.label, &self.pad_label),
+            (&self.label, &self.device_labels),
             self.machine_options,
         )
         .map_err(io::Error::other)?;
@@ -275,7 +277,7 @@ mod tests {
             ]
             .map(|name| dir.join(name)),
             label: "Synthetic Jaguar CD".into(),
-            pad_label: "Pad".into(),
+            device_labels: Default::default(),
         }
     }
 

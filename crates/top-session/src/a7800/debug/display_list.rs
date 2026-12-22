@@ -175,7 +175,7 @@ impl Pass {
             self.header_len = 0;
             return;
         }
-        let long = tag & 31 == 0;
+        let long = tag.trailing_zeros() >= 5;
         if self.header_len != if long { 5 } else { 4 } {
             return;
         }
@@ -204,7 +204,7 @@ impl Pass {
         let palette = object.palette << 2;
         let cells = if object.write_mode {
             [
-                (palette & 16) | (data & 12) | (data >> 6),
+                (palette & 16) | (data & 0x0c) | (data >> 6),
                 (palette & 16) | ((data & 3) << 2) | ((data >> 4) & 3),
                 0,
                 0,
@@ -230,10 +230,14 @@ fn palette_index(cell: u8, mode: u8, right: bool) -> u8 {
     let pair = if right { cell } else { cell >> 1 };
     let index = match mode {
         2 => (cell & 16) | ((pair & 1) << 1) | ((pair >> 2) & 1),
-        3 => (cell & 28) | ((pair & 1) << 1),
+        3 => (cell & 0x1c) | ((pair & 1) << 1),
         _ => cell,
     };
-    if index & 3 == 0 { 0 } else { index }
+    if index.trailing_zeros() >= 2 {
+        0
+    } else {
+        index
+    }
 }
 
 #[cfg(test)]

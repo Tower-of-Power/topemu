@@ -1562,9 +1562,11 @@ fn pad_state_replays_identically_across_a_positional_restore() {
     let held = [
         super::Pad {
             rows: [0x3f, 0x08, 0, 0x11],
+            pro: 0x15,
         },
         super::Pad {
             rows: [0x01, 0x10, 0x1f, 0],
+            pro: 0,
         },
     ];
     let mut first = system(7);

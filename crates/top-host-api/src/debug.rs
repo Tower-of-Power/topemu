@@ -12,6 +12,7 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod a5200;
+mod a7800_cpu;
 mod a7800_display_list;
 mod a7800_dma;
 mod a7800_graphics;
@@ -22,6 +23,7 @@ mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
 mod gba;
+mod gtia;
 mod huc6270;
 mod jag_load;
 mod lspc;
@@ -44,6 +46,7 @@ mod pce_video;
 mod pcfx;
 mod pcfx_audio_cd;
 mod pcfx_aurora;
+mod pokey;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -57,6 +60,7 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use a5200::*;
+pub use a7800_cpu::*;
 pub use a7800_display_list::*;
 pub use a7800_dma::*;
 pub use a7800_graphics::*;
@@ -67,6 +71,7 @@ pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
 pub use gba::*;
+pub use gtia::*;
 pub use huc6270::*;
 pub use jag_load::*;
 pub use lspc::*;
@@ -89,6 +94,7 @@ pub use pce_video::*;
 pub use pcfx::*;
 pub use pcfx_audio_cd::*;
 pub use pcfx_aurora::*;
+pub use pokey::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -905,6 +911,11 @@ pub enum TraceRegisters {
         sp: u8,
         psw: u8,
     },
+    GbaArm {
+        args: [u32; 4],
+        sp: u32,
+        cpsr: u32,
+    },
     V810 {
         gpr: [u32; 32],
         psw: u32,
@@ -1526,14 +1537,21 @@ impl From<A7800Device> for SourceId {
 
 pub trait Probe {
     /// Passive audio snapshot at the current cut.
+    ///
+    /// # Errors
+    /// Refuses unsupported or inaccessible sessions.
     fn a7800_audio(&self) -> Result<A7800AudioView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Refuses unsupported or inaccessible sessions.
     fn set_a7800_audio_panel(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Refuses unsupported or inaccessible sessions.
     fn set_a7800_audio_mix(&mut self, _mix: A7800AudioMix) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
@@ -1622,6 +1640,11 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// The journaled edit space for an installed physical Atari 7800 region.
+    fn a7800_memory_edit_space(&self, _region: A7800MemoryRegion) -> Option<AddressSpace> {
+        None
+    }
+
     /// Last covered writer to a physical Atari 7800 byte.
     fn a7800_physical_writer(&self, _address: A7800MemoryAddress) -> Option<LastWriter> {
         None
@@ -1635,6 +1658,11 @@ pub trait Probe {
         None
     }
 
+    /// DASM source generated from the active Atari 7800 Memory capture.
+    fn a7800_disassembly_export(&self) -> Result<A7800DisassemblyExport, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     fn a7800_memory_profile(
         &self,
     ) -> Option<A7800MemoryEvidence<(A7800ProfilePc, A7800ProfileRow)>> {
@@ -1644,6 +1672,11 @@ pub trait Probe {
     /// Recent SALLY opcode addresses with their physical cartridge offsets.
     fn a7800_opcode_fetches(&self) -> Vec<(u16, Option<usize>)> {
         Vec::new()
+    }
+
+    /// Retained SALLY instructions and bus activity, if subscribed.
+    fn a7800_cpu_bus(&self) -> Option<A7800CpuBusView> {
+        None
     }
 
     /// The retained MARIA frame and display lists, when the page is subscribed.
@@ -1870,6 +1903,61 @@ pub trait Probe {
     /// # Errors
     /// Unsupported without the CD interface.
     fn set_pce_cd_trace(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe offers the GTIA inspector and debug render.
+    fn gtia_supported(&self) -> bool {
+        false
+    }
+
+    /// Read GTIA registers and collision latches.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a GTIA and `Refused` under integrity.
+    fn gtia_view(&self) -> Result<GtiaView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The debug render options, where the probe has a render.
+    fn gtia_render(&self) -> Option<GtiaRenderOptions> {
+        None
+    }
+
+    /// Turn the debug render on or off and choose its layers.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a GTIA and `Refused` under integrity.
+    fn set_gtia_render(&mut self, _options: GtiaRenderOptions) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The debug frame.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` while the render is off or no clock was seen.
+    fn gtia_render_frame(&self) -> Result<GtiaRenderFrame, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe offers the POKEY inspector.
+    fn pokey_supported(&self) -> bool {
+        false
+    }
+
+    /// Read POKEY registers, timers, ports and the presentation mix.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a POKEY and `Refused` under integrity.
+    fn pokey_view(&self) -> Result<PokeyView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Choose the channels heard in host playback.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a POKEY and `Refused` under integrity.
+    fn set_pokey_mix(&mut self, _mix: PokeyMix) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -2874,6 +2962,10 @@ pub trait Probe {
     /// `Unavailable` when profiling is disabled.
     fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
         Err(DebugError::Unsupported)
+    }
+    /// Additional GBA bus costs, keyed by function entry.
+    fn gba_wait_costs(&self) -> Vec<(u32, GbaWaitCost)> {
+        Vec::new()
     }
     /// Clear generic profiler totals and start a new capture epoch.
     /// # Errors

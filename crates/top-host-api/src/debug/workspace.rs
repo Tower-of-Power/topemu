@@ -63,6 +63,10 @@ pub enum WorkspaceCommand {
     A7800Capture(super::A7800Page, bool),
     /// Host-only YM2610 presentation mute/solo selection (T-NEO-DBG5).
     Ym2610Mix(super::Ym2610MixControl),
+    /// GTIA debug render options.
+    GtiaRender(super::GtiaRenderOptions),
+    /// Change the POKEY host playback mix.
+    PokeyMix(super::PokeyMix),
     /// Change the Game Boy presentation mix.
     GbApuMix(super::GbApuMix),
     /// Enable or disable the Game Boy oscilloscope.
@@ -251,6 +255,8 @@ impl WorkspaceCommand {
             Self::A7800OpenDebugger => probe.open_a7800_debugger(),
             Self::A7800Capture(page, enabled) => probe.set_a7800_capture(page, enabled),
             Self::Ym2610Mix(mix) => probe.set_ym2610_mix(mix),
+            Self::GtiaRender(options) => probe.set_gtia_render(options),
+            Self::PokeyMix(mix) => probe.set_pokey_mix(mix),
             Self::GbApuMix(mix) => probe.set_gb_apu_mix(mix),
             Self::GbApuScope(enabled) => probe.set_gb_apu_scope(enabled),
             Self::LynxAudioPanel(enabled) => probe.set_lynx_audio_panel(enabled),
