@@ -139,7 +139,7 @@ impl Machine {
             }
             Region::Open
                 if tx.dma_residue_channel().is_some()
-                    && tx.req.addr < super::firmware::BIOS_LEN as u32 =>
+                    && Region::at(tx.req.addr, 0) == Region::Bios =>
             {
                 Kind::GbaDmaBiosRead
             }

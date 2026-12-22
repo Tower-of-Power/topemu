@@ -518,10 +518,6 @@ impl Capture {
         writer
     }
 
-    fn sink(&mut self) -> CaptureSink<'_> {
-        self.sink_with_faults(None)
-    }
-
     fn sink_with_faults<'a>(
         &'a mut self,
         faults: Option<&'a mut faults::Faults>,

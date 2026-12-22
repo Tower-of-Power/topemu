@@ -426,6 +426,10 @@ impl GuestDiagnosticKind {
 
     /// Stable identifier for logs and settings.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "The append-only diagnostic identifiers use one exhaustive mapping."
+    )]
     pub const fn id(self) -> &'static str {
         match self {
             Self::X32RvWindowFetch => "x32-rv-window-fetch",

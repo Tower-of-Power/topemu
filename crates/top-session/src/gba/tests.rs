@@ -671,7 +671,10 @@ mod guest_diagnostics {
             NonZeroU64::MIN,
             GbaFirmware { boot, bytes },
             Some(pak),
-            GbaCartInputs::default(),
+            GbaCartInputs {
+                save: None,
+                rtc: RtcSeed::default(),
+            },
         )
         .unwrap();
         session.set_guest_diagnostics(true);
