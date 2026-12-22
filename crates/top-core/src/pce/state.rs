@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 use top_huc6280::{Cpu, Phase, Snapshot};
 use top_state::{
-    Form, MachineIdentity, Pod, Put, Scratch, StateError, Stateful,
+    Form, MachineIdentity, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Medium, PowerOn, Schema, Visitor,
@@ -261,7 +261,13 @@ pub struct PceScalars {
 
 macro_rules! instances {
     ($visit:ident) => {
-        $visit!(card, CardState, mapper::PATH, mapper::CHUNK, VERSION);
+        $visit!(
+            card,
+            CardState,
+            mapper::PATH,
+            mapper::CHUNK,
+            mapper::VERSION
+        );
         $visit!(cpu, Snapshot, CPU_PATH, Cpu::CHUNK, Cpu::VERSION);
         $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
         $visit!(mix, MixState, sound::PATH, sound::CHUNK, VERSION);
@@ -298,6 +304,7 @@ impl Stateful for Machine {
     }
 
     fn load_scalars(&mut self, s: &PceScalars) {
+        self.devices.card.load(s.card);
         self.cpu.load_scalars(&s.cpu);
         self.devices.input = Input::Pad(s.input);
         self.devices.sound = Sound::Silent(s.mix);
@@ -307,7 +314,7 @@ impl Stateful for Machine {
 
     fn validate(s: &PceScalars, config: &Parameters) -> Result<(), StateError> {
         Cpu::validate(&s.cpu, &())?;
-        if s.card.linear != config.profile.linear as u8
+        if !s.card.fits(config.profile.mapper)
             || s.input.pins > 3
             || s.board.irq != 0
             || s.board.irq_since != 0
@@ -334,7 +341,21 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    top_state::ordered_blocks!(devices.wram => WRAM);
+    // `(path, key)` order: the optional card RAM precedes work RAM.
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        const _: () = assert!(MemId::ordered(&[mapper::RAM, WRAM]));
+        if let Some(ram) = self.devices.card.ram() {
+            f(ram);
+        }
+        f(&self.devices.wram);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        if let Some(ram) = self.devices.card.ram_mut() {
+            f(ram);
+        }
+        f(&mut self.devices.wram);
+    }
 
     fn describe_instances<W: Put>(w: &mut W) {
         macro_rules! describe {
@@ -372,6 +393,7 @@ impl PceScalars {
                 && board.seq == 0
                 && !board.pending_reset
                 && board.accepted_irq.is_none()
+                && self.card.latch == 0
                 && self.input.pins == 0
                 && self.input.pressed == 0;
         }
@@ -418,6 +440,9 @@ impl PceScalars {
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut PceScalars, visitor: &mut V) -> Result<(), Error> {
         macro_rules! visit {
+            (card, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                visitor.instance($path, &mapper::file_schema(), &mut s.card)?;
+            };
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
                 visitor.instance(
                     $path,
