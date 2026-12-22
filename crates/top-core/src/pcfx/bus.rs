@@ -22,7 +22,7 @@ use super::{
     interrupt::Interrupt,
     king::King,
     rainbow::Rainbow,
-    soundbox::SoundBoxSlot,
+    soundbox::SoundBox,
     timer::Timer,
     vdc::Vdc,
 };
@@ -95,7 +95,7 @@ pub(super) struct BoardBus {
     pub vdc_b: Vdc,
     pub king: King,
     pub rainbow: Rainbow,
-    pub sound: SoundBoxSlot,
+    pub sound: SoundBox,
     pub drive: Drive,
     pub part: ConsolePart,
 }
@@ -209,6 +209,7 @@ impl BoardBus {
             page_before,
             effect: at + u64::from(wait) * PcfxTimebase::CLOCK,
             result: None,
+            high: false,
         }
     }
 
@@ -227,6 +228,16 @@ impl BoardBus {
         } else {
             receipt.page_before
         };
+        let king = matches!(
+            target,
+            Target::Chip(Chip::King, _) | Target::Data(Chip::King, _)
+        );
+        let Some(nominal) = receipt
+            .grant
+            .checked_add(u64::from(receipt.wait) * PcfxTimebase::CLOCK)
+        else {
+            return false;
+        };
         receipt.token < next_token
             && receipt.token.checked_add(1) == Some(next_token)
             && receipt.grant < cut
@@ -236,10 +247,15 @@ impl BoardBus {
             && receipt.page_before % PCFX_DRAM_PAGE_SIZE == 0
             && gates.page == page
             && Self::console_wait(beat, target, receipt.page_before) == receipt.wait
-            && receipt
-                .grant
-                .checked_add(u64::from(receipt.wait) * PcfxTimebase::CLOCK)
-                == Some(receipt.effect)
+            && (receipt.effect == nominal
+                || (king
+                    && receipt.effect > nominal
+                    && receipt.effect % PcfxTimebase::CLOCK == 0
+                    && (receipt.result.is_some() || receipt.effect < cut + PcfxTimebase::CLOCK)))
+            && (!receipt.high
+                || (Self::king_word(beat, target)
+                    && receipt.result.is_none()
+                    && receipt.effect > nominal))
             && if receipt.result.is_some() {
                 receipt.effect < cut
             } else {
@@ -254,17 +270,17 @@ impl BoardBus {
         self.encoder = Timing::new(at, self.encoder.index);
         self.vdc_a.reset(at);
         self.vdc_b.reset(at);
-        self.king.reset(at);
+        self.king.reset();
         self.rainbow.reset(at);
-        self.sound.reset(at);
-        self.drive.reset(at);
+        self.sound.reset(at / PcfxTimebase::CLOCK);
+        self.drive.chip.reset();
         self.part.reset(at);
     }
 
     pub fn lines(&self) -> u8 {
         (u8::from(self.part.irq()) << PCFX_IRQ_HUC6273)
             | (u8::from(self.vdc_b.irq()) << PCFX_IRQ_VDC_B)
-            | (u8::from(self.king.irq()) << PCFX_IRQ_KING)
+            | (u8::from(self.king.irq_level()) << PCFX_IRQ_KING)
             | (u8::from(self.vdc_a.irq()) << PCFX_IRQ_VDC_A)
             | (u8::from(self.kport.irq) << PCFX_IRQ_KPORT)
             | (u8::from(self.gates.timer.irq()) << PCFX_IRQ_TIMER)
@@ -276,8 +292,7 @@ impl BoardBus {
             Chip::Rainbow => Some(&self.rainbow),
             Chip::VdcA => Some(&self.vdc_a),
             Chip::VdcB => Some(&self.vdc_b),
-            Chip::King => Some(&self.king),
-            Chip::Encoder => None,
+            Chip::King | Chip::Encoder => None,
         }
     }
 
@@ -287,8 +302,7 @@ impl BoardBus {
             Chip::Rainbow => Some(&mut self.rainbow),
             Chip::VdcA => Some(&mut self.vdc_a),
             Chip::VdcB => Some(&mut self.vdc_b),
-            Chip::King => Some(&mut self.king),
-            Chip::Encoder => None,
+            Chip::King | Chip::Encoder => None,
         }
     }
 
@@ -316,13 +330,12 @@ impl BoardBus {
             Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port) => {
                 u32::from(self.encoder.peek(port, width, at))
             }
-            Target::Chip(chip, port) | Target::Data(chip, port) => chip_value(
-                chip,
-                port,
-                width,
-                self.chip(chip)?
-                    .peek(chip_port(chip, port, width), width, at),
-            )?,
+            Target::Chip(Chip::King, port) | Target::Data(Chip::King, port) => {
+                Self::lane(self.king.peek_port(port), port, width)
+            }
+            Target::Chip(chip, port) | Target::Data(chip, port) => {
+                chip_value(chip, port, width, self.chip(chip)?.peek(port, width, at))?
+            }
             Target::KPort(port) => Self::lane(self.kport.peek(port), port, width),
             Target::Irq(port) => Self::lane(self.gates.irq.read(port, self.lines()), port, width),
             Target::Timer(port) => Self::lane(self.gates.timer.read(port, at), port, width),
@@ -356,21 +369,69 @@ impl BoardBus {
             .unwrap_or(mask(width))
     }
 
-    pub fn access(&mut self, beat: Beat, at: u64) -> (BusResult, bool) {
+    const fn king_word(beat: Beat, target: Target) -> bool {
+        matches!(target, Target::Data(Chip::King, _))
+            && matches!(beat.width, Width::Word)
+            && beat.write.is_some()
+    }
+
+    /// The native BC write fans out to two applications of the same port.
+    /// Keep the high half pending if the posted low half still owns KRAM.
+    pub fn apply(&mut self, receipt: &mut Receipt, at: u64) -> Option<(BusResult, bool)> {
+        let beat = receipt.beat;
         let target = self.decode(beat.space, beat.address, beat.width, beat.write.is_some());
+        if !Self::king_word(beat, target) {
+            return self.access(beat, at);
+        }
+        let mut half = beat;
+        half.width = Width::Half;
+        let word = beat.write.unwrap_or_default();
+        if !receipt.high {
+            half.write = Some(word & 0xffff);
+            self.access(half, at)?;
+            receipt.high = true;
+        }
+        half.write = Some(word >> 16);
+        let result = self.access(half, at)?;
+        receipt.high = false;
+        Some(result)
+    }
+
+    pub fn settle_scsi(&mut self) {
+        self.king.settle_scsi(&mut self.drive.bus());
+    }
+
+    pub fn access(&mut self, beat: Beat, at: u64) -> Option<(BusResult, bool)> {
+        let target = self.decode(beat.space, beat.address, beat.width, beat.write.is_some());
+        if let Target::Chip(Chip::King, port) | Target::Data(Chip::King, port) = target {
+            let result = if let Some(data) = beat.write {
+                let [a, b, ..] = data.to_le_bytes();
+                let accepted = if beat.width == Width::Byte {
+                    self.king.write_port8(port, a)
+                } else {
+                    self.king.write_port(port, u16::from_le_bytes([a, b]))
+                };
+                accepted.then_some(BusResult::Written)?
+            } else {
+                let value = self.king.read_port(port)?;
+                BusResult::Read(Self::lane(value, port, beat.width))
+            };
+            self.settle_scsi();
+            return Some((result, false));
+        }
         if let Some(data) = beat.write {
             self.write(target, beat, data, at);
-            (
+            Some((
                 BusResult::Written,
                 matches!(target, Target::DramHole | Target::MemHole),
-            )
+            ))
         } else {
             let value = match target {
                 Target::Chip(chip, port) | Target::Data(chip, port) if chip != Chip::Encoder => {
                     let width = beat.width;
                     let raw = self
                         .chip_mut(chip)
-                        .and_then(|device| device.read(chip_port(chip, port, width), width, at));
+                        .and_then(|device| device.read(port, width, at));
                     chip_value(chip, port, width, raw)
                 }
                 Target::Part => {
@@ -384,10 +445,10 @@ impl BoardBus {
             if let Target::KPort(port) = target {
                 self.kport.acknowledge(port);
             }
-            (
+            Some((
                 BusResult::Read(value.unwrap_or(mask(beat.width))),
                 value.is_none(),
-            )
+            ))
         }
     }
 
@@ -408,12 +469,7 @@ impl BoardBus {
                     self.gates.ar[usize::from(chip == Chip::VdcB)] = low;
                 }
                 if let Some(device) = self.chip_mut(chip) {
-                    let value = if chip == Chip::King && byte && port & 1 != 0 {
-                        low << 8
-                    } else {
-                        low
-                    };
-                    device.write(chip_port(chip, port, beat.width), beat.width, value, at);
+                    device.write(port, beat.width, low, at);
                 }
             }
             Target::KPort(port) => self.kport.write(port, bytes[0], at),
@@ -442,18 +498,9 @@ impl BoardBus {
     }
 }
 
-const fn chip_port(chip: Chip, port: u32, width: Width) -> u32 {
-    if matches!(chip, Chip::King) && matches!(width, Width::Byte) {
-        port & !1
-    } else {
-        port
-    }
-}
-
-fn chip_value(chip: Chip, port: u32, width: Width, raw: Option<u16>) -> Option<u32> {
+fn chip_value(chip: Chip, _port: u32, width: Width, raw: Option<u16>) -> Option<u32> {
     match chip {
         Chip::Sound | Chip::Rainbow => Some(0),
-        Chip::King => raw.map(|value| BoardBus::lane(value, port, width)),
         _ => raw.map(|value| BoardBus::lane(value, 0, width)),
     }
 }
@@ -493,6 +540,8 @@ pub(super) struct Receipt {
     pub result: Option<u32>,
     #[id(7)]
     page_before: u32,
+    #[id(8)]
+    high: bool,
 }
 
 impl Receipt {

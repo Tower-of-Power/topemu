@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 4);
+    assert_eq!(BEHAVIOUR_EPOCH, 5);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -184,6 +184,7 @@ fn jaguar_core_state_identity() {
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
+    assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
     assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
 }
 
@@ -1679,6 +1680,37 @@ fn atari_5200_baseline_registration() {
 }
 
 #[test]
+fn atari_5200_core1_file_layout() {
+    use top_core::a5200::{Config, FirmwareRole};
+    use top_core::cartridge::a5200::Scheme;
+    use top_state::file;
+
+    let system = System::a5200_power_on(
+        Config::default(),
+        Scheme::Linear4,
+        &[0; 4096],
+        FirmwareRole::Testboot,
+        Some(&[0; 2048]),
+        INSTANCE,
+    )
+    .unwrap();
+    let mut tools = system.a5200_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = system.a5200_save_file(&mut bytes, &mut tools).unwrap();
+    let chunks = file_chunks(&bytes[..len]);
+    for (tag, version, layout) in [
+        (*b"A5BD", 1, 0xdb86_76e6_a78d_abdf),
+        (*b"6502", 1, 0x0d08_9419_8535_c90f),
+        (*b"ANTC", 1, 0xf112_b374_a108_93fc),
+        (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
+        (*b"GTIA", 1, 0x60f4_6ab2_0957_77cf),
+    ] {
+        assert!(chunks.contains(&(tag, version, layout)));
+        file::assert_locked_layout(tag, version, layout);
+    }
+}
+
+#[test]
 fn pce_core1_identity() {
     use top_core::pce::{Pce, PceProfile};
 
@@ -1714,6 +1746,47 @@ fn pce_core1_identity() {
 }
 
 #[test]
+fn pce_cd1_identity() {
+    use top_core::pce::{
+        PceProfile,
+        cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+    };
+
+    let rom = [0; 8192];
+    let boot = CdBoot {
+        board: CdBoard {
+            unit: CdUnit::Ifu30,
+            firmware: FirmwareRole::HuCard,
+        },
+        firmware: &rom,
+        discs: Box::default(),
+        bram: None,
+    };
+    let sys = System::new_pce_cd(PceProfile::default(), boot, INSTANCE).unwrap();
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0xfc, 0x15, 0xac, 0xfd, 0x61, 0x7c, 0xb5, 0x66, 0xd7, 0x4f, 0x9e, 0xfe, 0xfa, 0x16,
+            0x54, 0x05
+        ]
+    );
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let chunks = file_chunks(&file[..len]);
+    for expected in [
+        (*b"PCBR", 1, 0x8f70_4395_17c2_91a3),
+        (*b"PCCD", 1, 0xa851_d7bc_9c32_5434),
+        (*b"PCMX", 2, 0x7d59_5a3f_dbfa_26f4),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PCE CD instance {expected:?}"
+        );
+    }
+}
+
+#[test]
 fn pcfx_cd_target_chunk_identity() {
     use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
     use top_state::file;
@@ -1742,9 +1815,9 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     let base = boot(false);
     let fitted = boot(true);
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
-    assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 1));
+    assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 1);
+    assert_eq!(base.behaviour_epoch(), 2);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -1753,6 +1826,21 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     let mut tools = base.pcfx_file_tools().unwrap();
     let mut wire = vec![0; tools.bound];
     let len = base.pcfx_save_file(&mut wire, &mut tools).unwrap();
+    let chunks = file_chunks(&wire[..len]);
+    for expected in [
+        (*b"PCFB", 2, 0xae6d_1fd6_fa81_fd7c),
+        (*b"KING", 2, 0x6539_f832_bd5b_8a43),
+        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe),
+        (*b"RBOW", 1, 0x729d_200d_5427_cb48),
+        (*b"6230", 1, 0xf95b_c6a0_6a13_fdfc),
+        (*b"FXMX", 2, 0xf01d_4570_7299_0907),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PC-FX instance {expected:?}"
+        );
+        file::assert_locked_layout(expected.0, expected.1, expected.2);
+    }
     let mut other = boot(true);
     let mut other_tools = other.pcfx_file_tools().unwrap();
     assert!(

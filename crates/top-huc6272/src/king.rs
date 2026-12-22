@@ -248,23 +248,69 @@ impl King {
                 continue;
             }
             occupied |= address.bank_bit();
-            self.state.requests[client] = None;
-            if let Some(word) = request.data {
-                let _ = self.kram.set16w(address.0 as usize, word);
-                if client != CPU {
-                    self.state.results[client] = Some(word);
-                }
-                if client == KramClient::Scsi as usize && self.state.dma.waiting() {
-                    observe(DmaEvent::scsi(
-                        DmaLane::Word,
-                        DmaEffect::KramWrite,
-                        address,
-                        word,
-                    ));
-                }
-            } else {
-                self.state.results[client] = Some(self.physical_word(address));
+            self.grant_client(client, request, observe);
+        }
+    }
+
+    fn grant_client(
+        &mut self,
+        client: usize,
+        request: Request,
+        observe: &mut (impl FnMut(DmaEvent) + ?Sized),
+    ) {
+        let address = KramAddress(request.word);
+        self.state.requests[client] = None;
+        if let Some(word) = request.data {
+            let _ = self.kram.set16w(address.0 as usize, word);
+            if client != CPU {
+                self.state.results[client] = Some(word);
             }
+            if client == KramClient::Scsi as usize && self.state.dma.waiting() {
+                observe(DmaEvent::scsi(
+                    DmaLane::Word,
+                    DmaEffect::KramWrite,
+                    address,
+                    word,
+                ));
+            }
+        } else {
+            self.state.results[client] = Some(self.physical_word(address));
+        }
+    }
+
+    /// The console evaluates line readers before timed bus writers. Grant
+    /// just the synchronous reader, leaving CPU and SCSI requests queued.
+    pub(crate) fn grant_line_reader(&mut self, client: KramClient) {
+        let index = client as usize;
+        if let Some(request) = self.state.requests[index] {
+            self.grant_client(index, request, &mut |_| {});
+        }
+    }
+
+    /// Supplies the encoder raster edge, which precedes the line latch.
+    pub fn board_raster(&mut self, raster: u16, long_field: bool) {
+        self.state.raster = raster;
+        self.state.long_field = long_field;
+        self.compare_raster();
+    }
+
+    /// Latches and evaluates this line as a single console video stage.
+    pub fn board_latch_line(&mut self) {
+        self.latch_line();
+        for clock in
+            (ACTIVE_START % CLOCKS_PER_DOT..CLOCKS_PER_LINE).step_by(usize::from(CLOCKS_PER_DOT))
+        {
+            self.fetch_dot(clock);
+        }
+    }
+
+    /// Services the console's queued CPU and SCSI KRAM ports on a dot edge.
+    /// The board supplies its encoder position and calls this after timed
+    /// target work and before the CPU effect.
+    pub fn board_clock(&mut self, position: u16, observe: &mut impl FnMut(DmaEvent)) {
+        self.state.clock = position;
+        if position % CLOCKS_PER_DOT == 0 {
+            self.grant(0, observe);
         }
     }
 
@@ -329,11 +375,19 @@ impl King {
         } else {
             0
         };
+        self.latch_line();
+        self.compare_raster();
+    }
+
+    fn latch_line(&mut self) {
         self.state.priority = half(self.state.regs[0x12], false);
         for (index, latch) in self.state.latched.iter_mut().enumerate() {
             *latch = half(self.state.regs[FIRST_LATCHED + index], false);
         }
         self.clear_line();
+    }
+
+    fn compare_raster(&mut self) {
         if self.state.regs[0x40] & 2 != 0 && u32::from(self.state.raster) == self.state.regs[0x44] {
             self.state.pending |= RASTER_IRQ;
         }
@@ -341,7 +395,7 @@ impl King {
 
     #[must_use]
     pub const fn irq_level(&self) -> bool {
-        self.state.pending != 0 || self.state.scsi_lines & 0x80 != 0
+        self.state.irq_level()
     }
 
     /// Updates the external SCSI DB and R04 bus pins. RST holds the IRQ line.

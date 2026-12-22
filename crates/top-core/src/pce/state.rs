@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Canonical traversal in instance-path order (ADR-0033 §6).
 
+use alloc::vec::Vec;
+
 use sha2::{Digest, Sha256};
+use top_audio::pce::{PceMixState, PceMixer};
 use top_huc6280::{Cpu, Phase, Snapshot};
 use top_state::{
-    Form, MachineIdentity, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
+    Form, Get, MachineIdentity, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Medium, PowerOn, Schema, Visitor,
@@ -13,8 +16,13 @@ use top_state::{
 use top_time::{PceTimebase as Grid, Time};
 
 use super::{
-    board::{self, MASTER, Machine, Pce, PceHostInput, QUEUE, WRAM},
+    board::{self, MASTER, Machine, Pce, PceError, PceHostInput, QUEUE},
+    cd::{
+        self, CdBoard,
+        board::{BRAM_CHUNK, BRAM_PATH, BramState},
+    },
     debug::cpu_timing,
+    expansion::{CdState, Expansion},
     input::{self, Input, PadState, PceButtons},
     mapper::{self, CardState},
     profile::PceProfile,
@@ -33,7 +41,8 @@ const CPU_CONTRACT: u64 = 0xf7d3_bc49_7674_f6e7;
 
 pub struct Parameters {
     pub(super) profile: PceProfile,
-    media: [Medium; 1],
+    media: Vec<Medium>,
+    pub(super) cd: Option<CdBoard>,
     table: [u8; 8],
 }
 
@@ -41,12 +50,53 @@ impl Parameters {
     pub(super) fn new(profile: PceProfile, bytes: &[u8]) -> Self {
         Self {
             profile,
-            media: [Medium {
+            media: alloc::vec![Medium {
                 hash: Sha256::digest(bytes).into(),
                 len: bytes.len() as u64,
             }],
+            cd: None,
             table: board::TABLE.fingerprint().to_be_bytes(),
         }
+    }
+
+    pub(super) fn install_cd(
+        &mut self,
+        board: CdBoard,
+        discs: &[crate::CdMedia],
+    ) -> Result<(), PceError> {
+        if discs.len() > usize::from(u8::MAX) + 1 {
+            return Err(PceError::CdMedia);
+        }
+        for disc in discs {
+            self.media
+                .push(cd::board::medium(disc).ok_or(PceError::CdMedia)?);
+        }
+        self.cd = Some(board);
+        Ok(())
+    }
+
+    pub(super) fn disc_count(&self) -> usize {
+        self.media.len() - 1
+    }
+
+    pub(super) fn cd_mixer(&self) -> Option<PceMixer> {
+        use super::profile::PceRevision;
+        use top_hucpsg::Revision;
+        let revision = match self.profile.revision {
+            PceRevision::Huc6280 => Revision::HuC6280,
+            PceRevision::Huc6280A => Revision::HuC6280A,
+        };
+        self.cd
+            .map(|cd| PceMixer::power_on(revision, cd.unit.output()))
+    }
+
+    fn parts(&self) -> [u8; 9] {
+        let mut parts = self.profile.identity();
+        if let Some(cd) = self.cd {
+            parts[6] = cd.unit as u8;
+            parts[7] = cd.firmware as u8;
+        }
+        parts
     }
 
     fn fingerprint(&self) -> [u8; 16] {
@@ -56,10 +106,17 @@ impl Parameters {
         digest.update(self.table);
         digest.update(CPU_BEHAVIOUR.to_be_bytes());
         digest.update(CPU_CONTRACT.to_be_bytes());
-        digest.update(self.profile.identity());
+        digest.update(self.parts());
         digest.update(self.profile.boot_seed.to_be_bytes());
         digest.update(medium.hash);
         digest.update(medium.len.to_be_bytes());
+        if self.cd.is_some() {
+            digest.update(b"PCE CD transport v1");
+            for disc in &self.media[1..] {
+                digest.update(disc.hash);
+                digest.update(disc.len.to_be_bytes());
+            }
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
         fingerprint
@@ -90,7 +147,7 @@ impl Parameters {
                 },
                 IdentityField {
                     name: "parts and decode",
-                    bytes: &self.profile.identity(),
+                    bytes: &self.parts(),
                 },
                 IdentityField {
                     name: "Exact table",
@@ -112,10 +169,15 @@ impl Parameters {
     fn duplicate(&self) -> Self {
         Self {
             profile: self.profile,
-            media: self.media.each_ref().map(|m| Medium {
-                hash: m.hash,
-                len: m.len,
-            }),
+            media: self
+                .media
+                .iter()
+                .map(|m| Medium {
+                    hash: m.hash,
+                    len: m.len,
+                })
+                .collect(),
+            cd: self.cd,
             table: self.table,
         }
     }
@@ -209,6 +271,10 @@ impl BoardState {
         (self.queue_len != 0).then_some(self.queue[0].tick)
     }
 
+    pub fn next_host_ordinal(&self, at: u64) -> Option<u64> {
+        (self.next_host() == Some(at)).then_some(self.queue[0].ordinal)
+    }
+
     pub fn take_host(&mut self, at: u64) -> Option<StampedInput> {
         if self.next_host() != Some(at) {
             return None;
@@ -257,10 +323,19 @@ pub struct PceScalars {
     board: BoardState,
     #[id(6)]
     video: Raster,
+    #[id(7)]
+    cd: Option<CdState>,
+    #[id(8)]
+    bram: BramState,
+    #[id(9)]
+    cd_mix: PceMixState,
 }
 
 macro_rules! instances {
-    ($visit:ident) => {
+    ($visit:ident, $configured:expr) => {
+        if $configured {
+            $visit!(bram, BramState, BRAM_PATH, BRAM_CHUNK, VERSION);
+        }
         $visit!(
             card,
             CardState,
@@ -268,9 +343,16 @@ macro_rules! instances {
             mapper::CHUNK,
             mapper::VERSION
         );
+        if $configured {
+            $visit!(cd, CdState, cd::PATH, cd::CHUNK, VERSION);
+        }
         $visit!(cpu, Snapshot, CPU_PATH, Cpu::CHUNK, Cpu::VERSION);
         $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
-        $visit!(mix, MixState, sound::PATH, sound::CHUNK, VERSION);
+        if $configured {
+            $visit!(cd_mix, PceMixState, sound::PATH, sound::CHUNK, 2u16);
+        } else {
+            $visit!(mix, MixState, sound::PATH, sound::CHUNK, VERSION);
+        }
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
         $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
     };
@@ -278,7 +360,11 @@ macro_rules! instances {
 
 impl Machine {
     pub(super) fn scalars(&self) -> PceScalars {
+        let cd = self.devices.expansion.installed_cd();
         PceScalars {
+            cd: cd.map(super::expansion::CdExpansion::save),
+            bram: cd.map_or_else(BramState::default, |cd| cd.gate),
+            cd_mix: self.devices.sound.cd_mix(),
             card: self.devices.card.save(),
             cpu: self.cpu.snapshot(),
             input: self.devices.input.save(),
@@ -307,7 +393,13 @@ impl Stateful for Machine {
         self.devices.card.load(s.card);
         self.cpu.load_scalars(&s.cpu);
         self.devices.input = Input::Pad(s.input);
-        self.devices.sound = Sound::Silent(s.mix);
+        match (&mut self.devices.expansion, &mut self.devices.sound) {
+            (Expansion::Cd(cd), Sound::Cd(mixer)) => {
+                cd.restore(s.cd.as_ref().expect("validated CD state"), s.bram);
+                mixer.restore(s.cd_mix).expect("validated CD mixer state");
+            }
+            (_, sound) => *sound = Sound::Silent(s.mix),
+        }
         self.devices.video = Video::Blank(s.video);
         self.board = s.board;
     }
@@ -316,8 +408,9 @@ impl Stateful for Machine {
         Cpu::validate(&s.cpu, &())?;
         if !s.card.fits(config.profile.mapper)
             || s.input.pins > 3
-            || s.board.irq != 0
-            || s.board.irq_since != 0
+            || s.cd.is_some() != config.cd.is_some()
+            || s.board.irq > 1
+            || s.cd.is_none() && (s.board.irq != 0 || s.board.irq_since != 0)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -332,8 +425,8 @@ impl Stateful for Machine {
             || Grid::align(edge, MASTER, 0) != Some(board.next_master)
             || board.cpu_edge != board.next_master.checked_sub(Grid::MASTER)
             || !s.video.valid(edge)
-            || !s.mix.valid(edge)
             || !board.valid_queue(edge)
+            || !s.valid_expansion(config, edge)
             || !s.valid_cpu_cut(edge)
         {
             return Err(StateError::InvalidScalar);
@@ -341,50 +434,149 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    // `(path, key)` order: the optional card RAM precedes work RAM.
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        const _: () = assert!(MemId::ordered(&[mapper::RAM, WRAM]));
+        const _: () = assert!(MemId::ordered(&[
+            cd::board::BRAM,
+            mapper::RAM,
+            cd::board::WORK,
+            cd::board::STAGED,
+            board::WRAM,
+        ]));
+        if let Expansion::Cd(cd) = &self.devices.expansion {
+            f(&cd.bram);
+        }
         if let Some(ram) = self.devices.card.ram() {
             f(ram);
+        }
+        if let Expansion::Cd(cd) = &self.devices.expansion {
+            f(&cd.work);
+            f(&cd.drive.staged);
         }
         f(&self.devices.wram);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        if let Expansion::Cd(cd) = &mut self.devices.expansion {
+            f(&mut cd.bram);
+        }
         if let Some(ram) = self.devices.card.ram_mut() {
             f(ram);
+        }
+        if let Expansion::Cd(cd) = &mut self.devices.expansion {
+            f(&mut cd.work);
+            f(&mut cd.drive.staged);
         }
         f(&mut self.devices.wram);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        macro_rules! describe {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                w.put(&$path);
-                w.put(&$tag);
-                $version.put(w);
-                <$ty>::describe(w);
-            };
-        }
-        instances!(describe);
+        describe_instances(w, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(b"PCEP");
-        Self::describe_instances(w);
+        describe_instances(w, self.params.cd.is_some());
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        let mut len = 0;
+        macro_rules! count {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                len += <$ty>::WIRE_LEN;
+            };
+        }
+        instances!(count, self.params.cd.is_some());
+        len
+    }
+
+    fn put_positional<W: Put>(&self, s: &PceScalars, w: &mut W) {
+        macro_rules! put {
+            (cd, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                s.cd.as_ref().expect("installed CD state").put(w);
+            };
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                s.$field.put(w);
+            };
+        }
+        instances!(put, self.params.cd.is_some());
+    }
+
+    fn get_positional<R: Get>(&self, s: &mut PceScalars, r: &mut R) -> Result<(), StateError> {
+        s.cd = self
+            .devices
+            .expansion
+            .installed_cd()
+            .map(super::expansion::CdExpansion::save);
+        macro_rules! get {
+            (cd, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                s.cd.as_mut().expect("installed CD state").get(r)?;
+            };
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                s.$field.get(r)?;
+            };
+        }
+        instances!(get, self.params.cd.is_some());
+        Ok(())
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &PceScalars, mut f: F) {
         macro_rules! hash {
+            (cd, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                f(
+                    $path,
+                    $tag,
+                    top_state::scalar_hash($path, $tag, s.cd.as_ref().expect("installed CD state")),
+                );
+            };
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
-        instances!(hash);
+        instances!(hash, s.cd.is_some());
     }
 }
 
+fn describe_instances<W: Put>(w: &mut W, configured: bool) {
+    macro_rules! describe {
+        ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            w.put(&$path);
+            w.put(&$tag);
+            $version.put(w);
+            <$ty>::describe(w);
+        };
+    }
+    instances!(describe, configured);
+}
+
 impl PceScalars {
+    fn valid_expansion(&self, config: &Parameters, edge: u64) -> bool {
+        let Some(cd) = &self.cd else {
+            return self.mix.valid(edge);
+        };
+        let board = &self.board;
+        cd.valid(edge, config.disc_count(), board.ordinal)
+            && cd.queued().len() + board.queued() <= usize::from(QUEUE)
+            && cd.queued().iter().all(|e| {
+                board.queue[..board.queued()]
+                    .iter()
+                    .all(|p| p.ordinal != e.ordinal)
+            })
+            && config.cd_mixer().is_some_and(|mut mixer| {
+                mixer.restore(self.cd_mix).is_ok()
+                    && mixer.index() == edge.saturating_sub(1) / Grid::PCM
+                    && (if edge == 0 {
+                        mixer.at() == 0
+                    } else {
+                        mixer.at() < edge
+                    })
+            })
+            && (if edge == 0 {
+                board.irq == 0 && board.irq_since == 0
+            } else {
+                board.irq_since < edge
+            })
+    }
+
     fn valid_cpu_cut(&self, cut: u64) -> bool {
         let board = &self.board;
         if cut == 0 {
@@ -439,25 +631,53 @@ impl PceScalars {
 
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut PceScalars, visitor: &mut V) -> Result<(), Error> {
-        macro_rules! visit {
-            (card, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                visitor.instance($path, &mapper::file_schema(), &mut s.card)?;
-            };
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                visitor.instance(
-                    $path,
-                    &Schema::<$ty> {
-                        tag: $tag,
-                        version: $version,
-                        previous: None,
-                    },
-                    &mut s.$field,
-                )?;
-            };
-        }
-        instances!(visit);
-        Ok(())
+        visit_instances(s, visitor, false)
     }
+
+    fn visit_configured<V: Visitor>(
+        &self,
+        s: &mut PceScalars,
+        visitor: &mut V,
+    ) -> Result<(), Error> {
+        visit_instances(s, visitor, self.params.cd.is_some())
+    }
+}
+
+fn visit_instances<V: Visitor>(
+    s: &mut PceScalars,
+    visitor: &mut V,
+    configured: bool,
+) -> Result<(), Error> {
+    macro_rules! visit {
+        (card, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            visitor.instance($path, &mapper::file_schema(), &mut s.card)?;
+        };
+        (cd, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            visitor.instance(
+                $path,
+                &Schema::<$ty> {
+                    tag: $tag,
+                    version: $version,
+                    previous: None,
+                },
+                s.cd.as_mut()
+                    .ok_or(Error::Scalar(StateError::InvalidScalar))?,
+            )?;
+        };
+        ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            visitor.instance(
+                $path,
+                &Schema::<$ty> {
+                    tag: $tag,
+                    version: $version,
+                    previous: None,
+                },
+                &mut s.$field,
+            )?;
+        };
+    }
+    instances!(visit, configured);
+    Ok(())
 }
 
 /// Reusable File serializer and decode staging area for one profile.

@@ -893,3 +893,57 @@ fn blitter_computed_z_slots_and_pending_write_restore() {
     assert_eq!(position(&rebound), position(&dense));
     assert_eq!(position(&sliced), position(&dense));
 }
+
+#[test]
+fn tom_field_digest_survives_retained_capture_and_file_restore() {
+    use top_bus::av::{FieldWriter, PixelCode, SourceId, SourceLine, SourceSpan};
+
+    let capture = |split: bool| {
+        let mut sys = system(0);
+        let raster = &mut sys.machine.sys.board.tom.raster;
+        for (addr, word) in [
+            (0x2e, 7),
+            (0x3e, 1),
+            (0x38, 2),
+            (0x3a, 2),
+            (0x3c, 5),
+            (0x48, 2),
+            (0x1000, 0xabcd),
+            (0x1002, 0x1234),
+            (0x28, 0x201),
+        ] {
+            raster.write(addr, word, u16::MAX);
+        }
+        let period = sys.jag_timebase().system_period().get();
+        let mut recovery = sys.slot();
+        let mut lines = [SourceLine::default(); 2];
+        let mut spans = [SourceSpan::default(); 16];
+        let mut codes = [PixelCode(0); 16];
+        let mut video = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        if split {
+            let at = Time::jag(3 * period);
+            assert!(matches!(
+                sys.jag_run_until_av(&mut Play, at, &mut recovery, &mut video, &mut ()),
+                RunOutcome::Reached(cut) if cut == at
+            ));
+            let mut tools = sys.jag_file_tools().unwrap();
+            let mut image = vec![0; tools.bound];
+            let len = sys.jag_save_file(&mut image, &mut tools).unwrap();
+            sys = system(0);
+            sys.jag_load_file(&image[..len], &mut tools).unwrap();
+            recovery = sys.slot();
+        }
+        let at = Time::jag(16 * period);
+        assert!(matches!(
+            sys.jag_run_until_av(&mut Play, at, &mut recovery, &mut video, &mut ()),
+            RunOutcome::Reached(cut) if cut == at
+        ));
+        let info = sys.jag_last_field_info().unwrap();
+        assert_eq!((info.start, info.end), (0, at.edge));
+        let field = video.finish_source(info, SourceId::JagTom, 0);
+        assert!(field.codes.contains(&PixelCode(0x1100_abcd)));
+        assert!(field.codes.contains(&PixelCode(0x1100_1234)));
+        field.digest().unwrap()
+    };
+    assert_eq!(capture(false), capture(true));
+}
