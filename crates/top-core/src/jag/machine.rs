@@ -204,6 +204,61 @@ impl Board {
             .observe_edge(was, false, &self.tom.raster, debug);
     }
 
+    fn tick_risc<D: Capture>(
+        &mut self,
+        at: u64,
+        bus: &mut Arbiter,
+        signals: &mut Signals,
+        debug: &mut D,
+    ) {
+        let was = self.blitter.active();
+        let mut active_write = None;
+        let blitter = &mut self.blitter;
+        let mut port = RiscPort {
+            bus,
+            at,
+            device: |beat: Beat, write: bool| {
+                if D::ENABLED && write && blitter.debug_active_write(beat) {
+                    active_write.get_or_insert(beat.addr);
+                }
+                blitter.access(beat, write)
+            },
+        };
+        let busy = core::mem::take(&mut self.gpu_host_busy);
+        let tick = if D::ENABLED {
+            let (tick, trace) = self
+                .gpu
+                .tick_debug_faults(&mut port, busy, debug.faults_enabled());
+            if let Some(address) = active_write.filter(|_| debug.faults_enabled()) {
+                debug.push(DebugEvent::GuestFault(super::faults::diagnostic(
+                    GuestDiagnosticKind::JagActiveBlitterWrite,
+                    GuestCpu::JagGpu,
+                    GuestAccess::Write,
+                    address,
+                    trace.transfer_pc,
+                )));
+            }
+            observe_risc(debug, Variant::Gpu, tick, trace);
+            self.blitter
+                .observe_edge(was, true, &self.tom.raster, debug);
+            tick
+        } else {
+            self.gpu.tick(&mut port, busy)
+        };
+        if let Some(transfer) = tick.transfer {
+            if transfer.seq.is_none() && transfer.kind == top_jrisc::Kind::Write {
+                self.sync_gpu_word(transfer.address);
+                if transfer.width == top_jrisc::Width::Phrase {
+                    self.sync_gpu_word(transfer.address + 4);
+                }
+            }
+        }
+        if self.gpu.take_cpu_irq() {
+            signals.tom |= 1 << 1;
+        }
+        self.jerry.tick(at, bus, &self.wave, debug);
+    }
+
     fn observe_irqs<D: Capture>(&self, signals: &Signals, debug: &mut D) {
         if D::ENABLED && signals.tom != 0 {
             debug.push(DebugEvent::TomIrq {
@@ -301,54 +356,7 @@ impl JagMachine {
         let system_edge = board.state.next_system == at;
         if system_edge {
             board.state.next_system = deadline(at, 1, self.bus.period);
-            let was = board.blitter.active();
-            let mut active_write = None;
-            let blitter = &mut board.blitter;
-            let mut port = RiscPort {
-                bus: &mut self.bus,
-                at,
-                device: |beat: Beat, write: bool| {
-                    if D::ENABLED && write && blitter.debug_active_write(beat) {
-                        active_write.get_or_insert(beat.addr);
-                    }
-                    blitter.access(beat, write)
-                },
-            };
-            let busy = core::mem::take(&mut board.gpu_host_busy);
-            let tick = if D::ENABLED {
-                let (tick, trace) =
-                    board
-                        .gpu
-                        .tick_debug_faults(&mut port, busy, debug.faults_enabled());
-                if let Some(address) = active_write.filter(|_| debug.faults_enabled()) {
-                    debug.push(DebugEvent::GuestFault(super::faults::diagnostic(
-                        GuestDiagnosticKind::JagActiveBlitterWrite,
-                        GuestCpu::JagGpu,
-                        GuestAccess::Write,
-                        address,
-                        trace.transfer_pc,
-                    )));
-                }
-                observe_risc(debug, Variant::Gpu, tick, trace);
-                board
-                    .blitter
-                    .observe_edge(was, true, &board.tom.raster, debug);
-                tick
-            } else {
-                board.gpu.tick(&mut port, busy)
-            };
-            if let Some(transfer) = tick.transfer {
-                if transfer.seq.is_none() && transfer.kind == top_jrisc::Kind::Write {
-                    board.sync_gpu_word(transfer.address);
-                    if transfer.width == top_jrisc::Width::Phrase {
-                        board.sync_gpu_word(transfer.address + 4);
-                    }
-                }
-            }
-            if board.gpu.take_cpu_irq() {
-                signals.tom |= 1 << 1;
-            }
-            board.jerry.tick(at, &mut self.bus, &board.wave, debug);
+            board.tick_risc(at, &mut self.bus, &mut signals, debug);
         }
         board.observe_irqs(&signals, debug);
         board.settle(at, &mut signals, &mut self.bus);
