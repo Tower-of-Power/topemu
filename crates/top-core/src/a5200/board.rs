@@ -276,6 +276,10 @@ impl System<A5200> {
 
     /// Queue a host input on the NTSC grid in acceptance order at equal ticks.
     ///
+    /// CORE1 charges the pots on POKEY input clocks. An axis change between
+    /// those clocks supplies the rate for the next integration step. Fractional
+    /// charge integration at input timestamps is tracked in #502.
+    ///
     /// # Errors
     /// Rejects past or foreign ticks, absent jacks, reserved bits and a full queue.
     pub fn a5200_input(&mut self, at: Option<Time>, input: Input) -> Result<(), Error> {
