@@ -857,6 +857,8 @@ impl Drive {
             || times.into_iter().any(|time| time > LATEST)
             || (state.motor_off > LATEST && state.motor_off != u64::MAX)
             || (state.phase == Phase::AwaitData && state.index >= state.expected)
+            // `index == length` still owes the checksum byte.
+            || (state.phase == Phase::Data && state.index > state.length)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -1645,4 +1647,22 @@ fn geometry_of(percom: &[u8; 12]) -> Option<Geometry> {
         mfm: percom[5] & 4 != 0,
         boot_sectors,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_rejects_a_data_index_past_the_frame() {
+        let mut drive = Drive::new(DriveModel::Atari810, 1, 90, 0, None);
+        let mut state = drive.state();
+        state.phase = Phase::Data;
+        state.length = 4;
+        state.index = 5;
+        let buffer = vec![0; FRAME_BYTES];
+        assert!(drive.restore(&state, &buffer, &buffer, None).is_err());
+        state.index = 4;
+        assert!(drive.restore(&state, &buffer, &buffer, None).is_ok());
+    }
 }
