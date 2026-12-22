@@ -83,6 +83,7 @@ impl Input {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent command-line switches.
 struct Options {
     fields: u64,
     boot: Option<PathBuf>,
