@@ -24,7 +24,7 @@ mod sound;
 mod state;
 mod video;
 
-pub use board::{Machine, Pce, PceError, PceHostInput};
+pub use board::{Machine, Pce, PceAccessories, PceError, PceHostInput, PceSaveStore};
 pub use debug::{PceCpuView, PcePeek, PcePsgView, PceSpaceInfo};
 pub use decode::PceSpace;
 pub use input::PceButtons;

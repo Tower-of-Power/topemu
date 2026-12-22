@@ -409,3 +409,111 @@ fn ngcd_titles_share_a_card_across_restore_and_conflicting_writers() {
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert_eq!(bytes(&path), [1; 7]);
 }
+
+#[test]
+fn pce_bram_survives_old_states_and_competing_writers() {
+    use std::num::NonZeroU64;
+    use top_core::pce::{PceAccessories, PceProfile};
+    use top_host_api::{Effect, EffectKind, MessageLevel};
+    use top_session::PceSession;
+
+    let scratch = Scratch::new();
+    let path = scratch.0.join("pce-bram-pce-tennokoe2-jp.srm");
+    let open = |offset, marker| {
+        Runtime::spawn_pce_with_saves(
+            VirtualClock::default(),
+            scratch.0.clone(),
+            crate::RuntimeOptions::default(),
+            move || {
+                let mut rom = vec![0; 8192];
+                let code = [
+                    0xa9, 0xff, 0x53, 0x04, // Map I/O at 4000.
+                    0xa9, 0xf7, 0x53, 0x08, // Map F7 at 6000.
+                    0xa9, 0x80, 0x8d, 7, 0x58, // Open the gate.
+                    0xa9, marker, 0x8d, offset, 0x60, 0x80, 0xfe,
+                ];
+                rom[..code.len()].copy_from_slice(&code);
+                rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+                Ok(PceSession::boot_with_accessories(
+                    PceProfile::default(),
+                    &rom,
+                    PceAccessories {
+                        tennokoe2: true,
+                        memory_base: false,
+                    },
+                    NonZeroU64::MIN,
+                )
+                .unwrap())
+            },
+        )
+        .map(|(runtime, _)| runtime)
+    };
+    let flush = |runtime: &Runtime| {
+        runtime
+            .commit_save()
+            .unwrap()
+            .recv_timeout(TIMEOUT)
+            .unwrap()
+            .unwrap();
+    };
+
+    let game_a = open(0x10, 0xa1).unwrap();
+    send(&game_a, Command::RunField);
+    let Reply::State(old_a) = send(&game_a, Command::Save { label: "A".into() }) else {
+        panic!("missing PCE File state");
+    };
+    flush(&game_a);
+    game_a.shutdown().unwrap();
+    assert_eq!(bytes(&path)[0x10..0x12], [0xa1, 0]);
+
+    let stale = open(0x10, 0xe7).unwrap();
+    let game_b = open(0x11, 0xb2).unwrap();
+    send(&game_b, Command::RunField);
+    flush(&game_b);
+    game_b.shutdown().unwrap();
+    let primary = bytes(&path);
+    let generation_path = path.with_extension("srm.generation");
+    let generation = bytes(&generation_path);
+    assert_eq!(primary[0x10..0x12], [0xa1, 0xb2]);
+    stale.send(19, Command::RunField).unwrap();
+    let mut ran = false;
+    let mut notified = false;
+    until(|| {
+        for event in stale.events().try_iter() {
+            match event {
+                Event::Command { tag: 19, result } => {
+                    result.unwrap();
+                    ran = true;
+                }
+                Event::Effect(Effect {
+                    kind: EffectKind::Message(message),
+                    ..
+                }) => {
+                    assert_eq!(message.level, MessageLevel::Warn);
+                    assert!(message.text.contains("Backup RAM"));
+                    notified = true;
+                }
+                _ => {}
+            }
+        }
+        ran && notified
+    });
+    stale.shutdown().unwrap();
+    assert_eq!(bytes(&path), primary);
+    assert_eq!(bytes(&generation_path), generation);
+
+    let reopened_a = open(0x10, 0xa1).unwrap();
+    send(&reopened_a, Command::Load(old_a));
+    send(&reopened_a, Command::RunField);
+    flush(&reopened_a);
+    reopened_a.shutdown().unwrap();
+    assert_eq!(bytes(&path), primary);
+    assert_eq!(bytes(&generation_path), generation);
+
+    fs::write(&path, [1; 7]).unwrap();
+    assert_eq!(
+        open(0x10, 0xa1).err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(bytes(&path), [1; 7]);
+}

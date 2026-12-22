@@ -147,6 +147,7 @@ impl PceSession {
             StateContext::File => {
                 let file = self.states.file(&self.system)?;
                 self.system.pce_load_file(bytes, file).map_err(file_error)?;
+                self.check_restored_saves();
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 self.system
@@ -161,6 +162,7 @@ impl PceSession {
     }
 
     fn restored(&mut self) {
+        self.save_confirmable = None;
         self.capture = None;
         self.picture = None;
         self.digests = None;

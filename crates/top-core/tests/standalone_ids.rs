@@ -1897,3 +1897,30 @@ fn atari_7800_board_chunk_registration() {
         top_state::file::assert_locked_layout(tag, version, layout);
     }
 }
+
+#[test]
+fn pce_save_accessory_layouts() {
+    use top_core::pce::{PceAccessories, PceMapper, PceProfile};
+
+    let profile = PceProfile {
+        mapper: PceMapper::TennokoeBank,
+        ..PceProfile::default()
+    };
+    let accessories = PceAccessories {
+        tennokoe2: true,
+        memory_base: true,
+    };
+    let sys = System::new_pce_with_accessories(profile, &[0; 8192], accessories, INSTANCE).unwrap();
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let chunks = file_chunks(&file[..len]);
+    for (tag, version, layout) in [
+        (*b"PCBR", 1, 0x8f70_4395_17c2_91a3),
+        (*b"PCCA", 3, 0xc0d8_58c9_9802_f473),
+        (*b"PCMB", 1, 0x3cff_23ec_9b69_2634),
+    ] {
+        assert!(chunks.contains(&(tag, version, layout)));
+        file::assert_locked_layout(tag, version, layout);
+    }
+}

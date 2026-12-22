@@ -2,7 +2,7 @@
 use crate::video::Picture;
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
@@ -49,12 +49,14 @@ pub(crate) enum AuxiliarySave {
     LynxNvram,
     LynxLink(top_session::LynxSeat, top_session::LynxSaveStore),
     SnesRtc,
+    Pce(top_session::pce::PceSaveStore),
 }
 
 pub(crate) enum SavePath {
     Regular(PathBuf),
     Pcb(PathBuf, usize),
     NgcdCard(PathBuf),
+    PceDirectory(PathBuf),
 }
 
 pub(crate) fn start<S: RuntimeSession + 'static>(
@@ -92,11 +94,18 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
     };
     let (auxiliary, initial) =
         auxiliary.map_or((None, None), |(worker, bytes)| (Some(worker), bytes));
+    let (path, pce_directory) = match path {
+        Some(SavePath::PceDirectory(dir)) => (None, Some(dir)),
+        path => (path, None),
+    };
     let save = path
         .map(|path| match path {
             SavePath::Regular(path) => SaveWorker::start(path),
             SavePath::Pcb(path, capacity) => SaveWorker::start_pcb(path, capacity),
             SavePath::NgcdCard(path) => SaveWorker::start_profile_card(path),
+            SavePath::PceDirectory(_) => {
+                unreachable!("PC Engine save directory handled separately")
+            }
         })
         .transpose();
     let (mut driver, pause) = match setup(
@@ -120,6 +129,13 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
         let mut save = SaveRam::new(GgSeat::A, worker);
         save.auxiliary = Some(store);
         driver.saves.push(save);
+    }
+    if let Some(dir) = pce_directory
+        && let Err(error) = driver.open_pce_saves(&dir)
+    {
+        let _ = driver.close_saves(false);
+        let _ = ready.send(Err(error));
+        return Ok(());
     }
     let run = if ready.send(Ok((pause, driver.audio.monitor()))).is_ok() {
         driver.drive()
@@ -435,6 +451,31 @@ impl Driver<'_> {
         Ok(self.saves.iter().filter_map(SaveRam::deadline).min())
     }
 
+    fn open_pce_saves(&mut self, dir: &Path) -> io::Result<()> {
+        use top_session::pce::PceSaveStore;
+
+        let session = self
+            .session
+            .pce_session()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        for store in PceSaveStore::ALL {
+            let Some(name) = session.save_filename(store) else {
+                continue;
+            };
+            let (worker, initial) = SaveWorker::start_shared(dir.join(name), store.byte_len())?;
+            if let Some(bytes) = initial
+                && let Err(error) = session.load_initial_save(store, &bytes)
+            {
+                let _ = worker.close();
+                return Err(io::Error::other(format!("PC Engine save load: {error:?}")));
+            }
+            let mut save = SaveRam::new(GgSeat::A, worker);
+            save.auxiliary = Some(AuxiliarySave::Pce(store));
+            self.saves.push(save);
+        }
+        Ok(())
+    }
+
     fn publish_save_failures(&mut self) {
         let failures = self
             .saves
@@ -449,7 +490,7 @@ impl Driver<'_> {
     }
 
     fn publish_save_notice(&mut self) {
-        if let Some(effect) = self.session.take_save_notice() {
+        while let Some(effect) = self.session.take_save_notice() {
             self.io.outbox.send(Event::Effect(effect));
         }
     }
@@ -2078,6 +2119,13 @@ impl SaveRam {
         }
         let image = match self.auxiliary {
             Some(AuxiliarySave::CdBram) => session.cd_bram_write(),
+            Some(AuxiliarySave::Pce(store)) => session
+                .pce_session()
+                .and_then(|pce| pce.save_write(store))
+                .map(|(write, base)| {
+                    let (id, bytes) = crate::session::save_image(write, base);
+                    (id, bytes, false)
+                }),
             Some(AuxiliarySave::XbandGame) => session
                 .xband_game_write()
                 .map(|(id, bytes)| (id, bytes, false)),
@@ -2120,6 +2168,12 @@ impl SaveRam {
         } else {
             match self.auxiliary {
                 Some(AuxiliarySave::CdBram) => session.acknowledge_cd_bram(id, ack),
+                Some(AuxiliarySave::Pce(store)) => {
+                    if let Some(pce) = session.pce_session() {
+                        pce.acknowledge_save(store, id, ack);
+                    }
+                }
+
                 Some(AuxiliarySave::XbandGame) => session.acknowledge_xband_game(id, ack),
                 Some(AuxiliarySave::LynxNvram) => session.acknowledge_lynx_nvram(id, ack),
                 Some(AuxiliarySave::LynxLink(seat, store)) => {
@@ -2129,8 +2183,14 @@ impl SaveRam {
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }
         }
-        if result.as_ref().is_err_and(io_worker::card_conflict) {
-            session.detach_save_card();
+        if let Some(primary) = result.as_ref().err().and_then(io_worker::card_conflict) {
+            if let Some(AuxiliarySave::Pce(store)) = self.auxiliary
+                && let Some(pce) = session.pce_session()
+            {
+                pce.detach_save_conflict(store, primary);
+            } else {
+                session.detach_save_card();
+            }
             return Ok(());
         }
         result

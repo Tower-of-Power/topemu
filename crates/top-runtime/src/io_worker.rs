@@ -18,7 +18,7 @@ pub use ngcd_card::{ngcd_card_is_blank, save_prepared_ngcd_card_if_blank};
 enum SaveSource {
     None,
     Regular,
-    ProfileCard,
+    ProfileCard(usize),
     Pcb(usize),
 }
 
@@ -42,7 +42,14 @@ impl SaveWorker {
     }
 
     pub(crate) fn start_profile_card(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
-        Self::start_impl(path, SaveSource::ProfileCard, atomic_replace)
+        Self::start_shared(path, top_core::ngcd::CARD_LEN)
+    }
+
+    pub(crate) fn start_shared(
+        path: PathBuf,
+        length: usize,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::ProfileCard(length), atomic_replace)
     }
 
     pub(crate) fn start_pcb(path: PathBuf, capacity: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
@@ -90,10 +97,12 @@ impl SaveWorker {
                 let initial = match source {
                     SaveSource::None => Ok(None),
                     SaveSource::Regular => read_optional(&path),
-                    SaveSource::ProfileCard => ProfileCard::open(&path).map(|(store, bytes)| {
-                        card = Some(store);
-                        bytes
-                    }),
+                    SaveSource::ProfileCard(length) => {
+                        ProfileCard::open(&path, length).map(|(store, bytes)| {
+                            card = Some(store);
+                            bytes
+                        })
+                    }
                     SaveSource::Pcb(capacity) => lock_pcb(&path).and_then(|lock| {
                         _pcb_lock = Some(lock);
                         let initial = read_pcb(&path, capacity)?;
@@ -245,13 +254,13 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-pub(crate) fn card_conflict(error: &io::Error) -> bool {
+pub(crate) fn card_conflict(error: &io::Error) -> Option<Option<Vec<u8>>> {
     error
         .get_ref()
         .and_then(|error| error.downcast_ref::<SaveIoError>())
         .and_then(|error| error.source.get_ref())
         .and_then(|error| error.downcast_ref::<CardConflict>())
-        .is_some()
+        .map(|conflict| conflict.0.clone())
 }
 
 pub(crate) fn worker_gone<T>(_: T) -> io::Error {

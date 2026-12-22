@@ -53,7 +53,7 @@ pub fn save_prepared_ngcd_card_if_blank(
         ));
     }
     let path = card_path(save_dir, profile);
-    let (mut card, _) = ProfileCard::open(&path)?;
+    let (mut card, _) = ProfileCard::open(&path, CARD_LEN)?;
     card.replace_if_blank(&path, image)?;
     Ok(path)
 }
@@ -63,10 +63,11 @@ pub(super) struct ProfileCard {
     lock: File,
     generation_path: PathBuf,
     expected: u64,
+    length: usize,
 }
 
 impl ProfileCard {
-    pub(super) fn open(path: &Path) -> io::Result<(Self, Option<Vec<u8>>)> {
+    pub(super) fn open(path: &Path, length: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         fs::create_dir_all(parent)?;
         let lock = OpenOptions::new()
@@ -78,24 +79,14 @@ impl ProfileCard {
         let generation_path = path.with_extension("srm.generation");
         lock_exclusive(&lock)?;
         let expected = read_generation(&generation_path)?;
-        let initial = super::read_optional(path)?;
-        if let Some(bytes) = &initial
-            && bytes.len() != CARD_LEN
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "Neo Geo CD memory card must be {CARD_LEN} bytes, got {}",
-                    bytes.len()
-                ),
-            ));
-        }
+        let initial = read_image(path, length)?;
         unlock(&lock)?;
         Ok((
             Self {
                 lock,
                 generation_path,
                 expected,
+                length,
             },
             initial,
         ))
@@ -141,8 +132,15 @@ impl ProfileCard {
     }
 
     fn replace_locked(&mut self, path: &Path, image: &[u8]) -> io::Result<()> {
+        let primary = read_image(path, self.length)?;
         if read_generation(&self.generation_path)? != self.expected {
-            return Err(io::Error::other(CardConflict));
+            return Err(io::Error::other(CardConflict(primary)));
+        }
+        if image.len() != self.length {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "wrong shared save size",
+            ));
         }
         // Reserve the generation before replacing the card. If the second
         // rename fails, this writer can retry and older writers still detach.
@@ -194,12 +192,25 @@ fn read_generation(path: &Path) -> io::Result<u64> {
     }
 }
 
+fn read_image(path: &Path, length: usize) -> io::Result<Option<Vec<u8>>> {
+    let image = super::read_optional(path)?;
+    if let Some(bytes) = &image
+        && bytes.len() != length
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Shared save must be {length} bytes, got {}", bytes.len()),
+        ));
+    }
+    Ok(image)
+}
+
 #[derive(Debug)]
-pub(super) struct CardConflict;
+pub(super) struct CardConflict(pub(super) Option<Vec<u8>>);
 
 impl std::fmt::Display for CardConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("another session advanced the shared memory card")
+        f.write_str("another session advanced the shared save")
     }
 }
 

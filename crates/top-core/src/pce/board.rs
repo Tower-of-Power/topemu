@@ -359,7 +359,7 @@
 //!     | Each VDC | Zero VRAM and sprite attribute RAM, IRQ/request flags and address latches clear. Geometry defaults in Mesen2 are 32×32 tile map, increment 1, horizontal display width field 31, vertical display width field 239. Latch copies of those geometry fields match. |
 //!     | VPC | Priority bytes both 11, windows zero, ST target VDC1. |
 //!     | PSG | Channel select, master and channel balances, channel enables, waveform RAM, waveform indices and LFO controls start zero. Noise shift register starts at 1 per channel. |
-//!     | CD / BRAM | CD work RAM zero. SCSI bus idle, IRQ/mask and reset bytes zero, CD audio stopped, ADPCM stopped and volatile sample RAM zero. Mesen2 CD BRAM gate opens at board power. Stand-alone backup gate starts closed. Fresh 2 KiB system BRAM has bytes `48 55 42 4D 00 A0 10 80` at offset zero, remainder zero. Existing persistent bytes take precedence. |
+//!     | CD / BRAM | CD work RAM zero. SCSI bus idle, IRQ/mask and reset bytes zero, CD audio stopped, ADPCM stopped and volatile sample RAM zero. Mesen2 CD BRAM gate opens at board power. Stand-alone backup gate starts closed. Fresh 2 KiB backup-only BRAM has bytes `48 55 42 4D 00 A0 10 80` at offset zero, remainder zero. The CD model uses `88` at offset 5 (CD board note 10, U-1671). Existing persistent bytes take precedence. |
 //!     | Pads / tap / mouse | SEL/CLR low, normal six-button phase, turbo counter zero, tap unselected, mouse relative accumulators and packet zero, no packet latched. Guest starts seeing the present physical button levels. |
 //!     | Memory Base 128 | Passthrough, prior SEL/CLR low, detector FF, command/counters/address/response clear. Zero-filled fresh RAM or existing persistent data. Reset aborts command without rolling back bits written before reset. |
 //!
@@ -473,9 +473,12 @@ use top_time::{PceTimeError, PceTimebase as Grid, Time};
 use super::{
     cd::{self, CdBoot, CdView, CommandRecord, TrayEvent},
     expansion::Expansion,
-    input::{Input, PadState, PceButtons},
+    input::{
+        Input, PadState, PceButtons,
+        memory_base::{MemoryBase, MemoryBaseState},
+    },
     mapper::{self, SlotCard},
-    profile::PceProfile,
+    profile::{PceMapper, PceProfile},
     sound::Sound,
     state::{BoardState, Parameters, StampedInput},
     video::{Raster, Video},
@@ -523,8 +526,8 @@ pub struct Pce;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceError {
     RomSize,
-    /// The card needs hardware this board does not provide yet.
-    UnsupportedMapper,
+    SaveImage,
+    ExpansionConflict,
     State(StateError),
     Time(PceTimeError),
     Past,
@@ -540,6 +543,34 @@ pub enum PceHostInput {
     Reset,
 }
 
+/// Cold-plugged save devices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PceAccessories {
+    pub tennokoe2: bool,
+    pub memory_base: bool,
+}
+
+/// Independent physical save stores. These IDs do not identify a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PceSaveStore {
+    Bram,
+    TennokoeBank,
+    MemoryBase,
+}
+
+impl PceSaveStore {
+    pub const ALL: [Self; 3] = [Self::Bram, Self::TennokoeBank, Self::MemoryBase];
+
+    #[must_use]
+    pub const fn byte_len(self) -> usize {
+        match self {
+            Self::Bram => cd::board::BRAM_LEN,
+            Self::TennokoeBank => mapper::PAGE,
+            Self::MemoryBase => super::input::memory_base::LEN,
+        }
+    }
+}
+
 pub struct Machine {
     pub(super) params: Parameters,
     pub(super) cpu: Cpu,
@@ -552,6 +583,7 @@ pub(super) struct Devices {
     pub wram: MemBlock,
     pub card: SlotCard,
     pub input: Input,
+    pub memory_base: Option<MemoryBase>,
     pub expansion: Expansion,
     pub video: Video,
     pub sound: Sound,
@@ -574,6 +606,9 @@ impl Devices {
         self.card.reset();
         self.expansion.reset(at);
         self.video.reset(at);
+        if let Some(base) = &mut self.memory_base {
+            base.state = MemoryBaseState::default();
+        }
         self.input.reset()
     }
 }
@@ -584,14 +619,26 @@ impl System<Pce> {
     /// CPU bootstrap and vector observations are due at the initial cut.
     ///
     /// # Errors
-    /// Rejects an image the mapper cannot hold, a mapper without board
-    /// support or an invalid machine state layout.
+    /// Rejects an image the mapper cannot hold or an invalid state layout.
     pub fn new_pce(
         profile: PceProfile,
         rom: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, rom, instance, None)
+        Self::new_pce_with_accessories(profile, rom, PceAccessories::default(), instance)
+    }
+
+    /// Build a HuCard console with optional backup and controller-port storage.
+    ///
+    /// # Errors
+    /// Rejects incompatible ROMs and invalid state layouts.
+    pub fn new_pce_with_accessories(
+        profile: PceProfile,
+        rom: &[u8],
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(profile, rom, instance, None, accessories)
     }
 
     /// Build a CD-capable board with normalized firmware and a fixed disc manifest.
@@ -603,7 +650,23 @@ impl System<Pce> {
         boot: CdBoot<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, boot.firmware, instance, Some(boot))
+        Self::new_pce_cd_with_accessories(profile, boot, PceAccessories::default(), instance)
+    }
+
+    /// Build a CD console with optional controller-port storage.
+    ///
+    /// # Errors
+    /// Rejects incompatible media, a competing rear expansion or invalid state layout.
+    pub fn new_pce_cd_with_accessories(
+        profile: PceProfile,
+        boot: CdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        if accessories.tennokoe2 {
+            return Err(PceError::ExpansionConflict);
+        }
+        Self::new_pce_board(profile, boot.firmware, instance, Some(boot), accessories)
     }
 
     fn new_pce_board(
@@ -611,15 +674,18 @@ impl System<Pce> {
         rom: &[u8],
         instance: NonZeroU64,
         boot: Option<CdBoot<'_>>,
+        accessories: PceAccessories,
     ) -> Result<Self, PceError> {
         let card = SlotCard::new(rom, profile.mapper)?;
-        let mut params = Parameters::new(profile, card.bytes());
+        let mut params = Parameters::new(profile, card.bytes(), accessories);
         let expansion = if let Some(boot) = boot {
             if !boot.board.accepts_firmware(rom.len()) {
                 return Err(PceError::RomSize);
             }
             params.install_cd(boot.board, &boot.discs)?;
             Expansion::cd(boot)
+        } else if accessories.tennokoe2 {
+            Expansion::tennokoe2()
         } else {
             Expansion::Absent
         };
@@ -634,6 +700,7 @@ impl System<Pce> {
                 wram: MemBlock::new(WRAM, MemClass::Volatile, mapper::PAGE),
                 card,
                 input: Input::Pad(PadState::default()),
+                memory_base: accessories.memory_base.then(MemoryBase::new),
                 expansion,
                 video: Video::Blank(Raster::default()),
                 sound,
@@ -767,12 +834,45 @@ impl System<Pce> {
     /// Working backup image, independent of the guest's BRAM gate.
     #[must_use]
     pub fn pce_bram(&self) -> Option<&[u8]> {
-        self.machine
-            .sys
-            .devices
-            .expansion
-            .installed_cd()
-            .map(|cd| cd.bram.bytes())
+        self.pce_save_image(PceSaveStore::Bram)
+    }
+
+    /// Raw working image, independent of the guest's access gate.
+    #[must_use]
+    pub fn pce_save_image(&self, store: PceSaveStore) -> Option<&[u8]> {
+        let devices = &self.machine.sys.devices;
+        let ram = match store {
+            PceSaveStore::Bram => devices.expansion.bram()?.0,
+            PceSaveStore::TennokoeBank if self.pce_profile().mapper == PceMapper::TennokoeBank => {
+                devices.card.ram()?
+            }
+            PceSaveStore::MemoryBase => &devices.memory_base.as_ref()?.ram,
+            PceSaveStore::TennokoeBank => return None,
+        };
+        Some(ram.bytes())
+    }
+
+    /// Replace the raw working image, leaving serial progress and gates intact.
+    ///
+    /// # Errors
+    /// Rejects absent devices and incorrect lengths before changing any bytes.
+    pub fn pce_import_save(&mut self, store: PceSaveStore, bytes: &[u8]) -> Result<(), PceError> {
+        if bytes.len() != store.byte_len() || self.pce_save_image(store).is_none() {
+            return Err(PceError::SaveImage);
+        }
+        let devices = &mut self.machine.sys.devices;
+        let ram = match store {
+            PceSaveStore::Bram => devices.expansion.bram_mut().map(|(ram, _)| ram),
+            PceSaveStore::TennokoeBank => devices.card.ram_mut(),
+            PceSaveStore::MemoryBase => devices.memory_base.as_mut().map(|base| &mut base.ram),
+        }
+        .ok_or(PceError::SaveImage)?;
+        ram.write(0, bytes).then_some(()).ok_or(PceError::SaveImage)
+    }
+
+    #[must_use]
+    pub const fn pce_accessories(&self) -> PceAccessories {
+        self.machine.sys.params.accessories
     }
 
     /// Inspect the installed CD work RAM by linear offset.
