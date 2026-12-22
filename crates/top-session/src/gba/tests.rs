@@ -604,7 +604,10 @@ fn gba_workspace_retains_arm_trace_writer_search_and_console() {
 
 mod guest_diagnostics {
     use super::*;
+    use top_core::gba::GbaTimebase;
     use top_host_api::guest::{GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind};
+
+    const TIMER_FIXTURE_CYCLES: u64 = 4096;
 
     fn store(code: &mut Vec<u32>, address: u32, value: u32, size: Size) {
         let opcode = match size {
@@ -833,6 +836,8 @@ mod guest_diagnostics {
                 if enabled { 0x4000 } else { 0 },
                 Size::Word,
             );
+            // Restart the timer from the same reload in both passes.
+            store(&mut code, 0x0400_0102, 0, Size::Word);
             store(&mut code, 0x0400_0100, 0x0080_0000, Size::Long);
             // Load TM0CNT_L, give LR the address just past the literal and call the loop.
             code.extend([0xe59f_0004, 0xe28f_e004]);
@@ -867,7 +872,7 @@ mod guest_diagnostics {
         // The large compare value lets us extract the earlier polling cadence.
         let mut session = debugger_fixture(&timer_program(255, start_without_prefetch));
         session.debugger().unwrap().set_trace_limit(65_536);
-        session.advance_debugger().unwrap();
+        session.run_debug(timer_fixture_cut()).unwrap();
         session
             .debugger()
             .unwrap()
@@ -889,6 +894,10 @@ mod guest_diagnostics {
             .collect()
     }
 
+    fn timer_fixture_cut() -> GbaCut {
+        GbaCut::new(TIMER_FIXTURE_CYCLES * GbaTimebase::MASTER_CYCLE)
+    }
+
     #[test]
     fn timer_equality_wait_compares_actual_hit_and_skip_with_prefetch() {
         let enabled = timer_reads(false);
@@ -904,8 +913,12 @@ mod guest_diagnostics {
             })
             .expect("prefetch must change the observed polling cadence");
 
-        let (session, notices) =
-            observed(timer_program(u8::try_from(target).unwrap(), false), None);
+        let mut session = debugger_fixture(&timer_program(u8::try_from(target).unwrap(), false));
+        session.set_guest_diagnostics(true);
+        session.debugger().unwrap();
+        // Check before the counter wraps and revisits the skipped target.
+        session.run_debug(timer_fixture_cut()).unwrap();
+        let notices = session.take_guest_diagnostics();
         assert_eq!(value(&session, 0x0200_0080, Size::Long), 1);
         assert_eq!(value(&session, 0x0200_0084, Size::Long), 0);
         assert!(
