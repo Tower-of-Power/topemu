@@ -1933,6 +1933,12 @@ mod tests {
             let mut p = power(boot, Profile::Play);
             p.options.strict_video = true;
             assert_eq!(build(p).err(), Some(CdLoadError::InvalidProfile));
+            for profile in [Profile::Play, Profile::Exact] {
+                let mut p = power(boot, profile);
+                p.options.video_hacks =
+                    Some(MdOptions::DEFAULT_HACKS.with(crate::HackId::X32FastCartridgeRom, true));
+                assert_eq!(build(p).err(), Some(CdLoadError::InvalidProfile));
+            }
             let mut p = power(boot, Profile::Exact);
             p.inserted = Some(1);
             assert_eq!(build(p).err(), Some(CdLoadError::InvalidProfile));

@@ -25,10 +25,11 @@ The command log additionally covers loop, resume, volume, fade, offset-loop and
 range-loop commands. Screen text alone cannot verify internal volume or loop
 selection; the integration test checks the exposed intent and the command log.
 
-Expectations are the vendor spec's `official` contract plus explicitly
-provisional HACK-0020 policy (including range endpoint interpretation). They
-are **not hardware measurements**. No real MegaSD run is claimed. It polls only
-the documented busy high byte, with no cycle-count or exact busy-value assertion.
+Expectations follow the vendor manual's `official` contract plus the
+reference-emulator contract in the spec (including range endpoint
+interpretation). They are **not hardware measurements**. No real MegaSD run is
+claimed. It polls only the documented busy high byte, with no cycle-count or
+exact busy-value assertion.
 Physical testing needs a matching CUE with authored audio and named firmware.
 
 RAM ABI:
@@ -60,9 +61,10 @@ then replays with different output batching and a PCM-discarding fast-forward.
 Native sources are host-muted for this source-isolation oracle while their
 clock/history still advances. `top-audio` separately tests addition to native
 FM and the single final saturation; native audio/ROM tests cover plain boards.
-File snapshots cover busy, fading, paused and near-loop playback. Cartridge
-unit tests additionally assert exact native sample/end/loop/fade timestamps and
-save one tick before end/loop. Run the longer machine test optimized:
+File snapshots cover fading, paused and near-loop playback. Cartridge unit
+tests additionally cover pending commands, assert exact native
+sample/end/loop/fade timestamps and save one tick before end/loop. Run the
+longer machine test optimized:
 
 ```sh
 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$HOME/.cache/top-pcm-tests" \
@@ -70,5 +72,5 @@ CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$HOME/.cache/top-pcm-tests" \
 ```
 
 Remove that private build directory afterward. The tests delete generated ROMs.
-All playback/analog choices are the registered HACK-0020 policies, not hardware
-measurements or real-game acceptance results.
+All playback/analog choices follow the vendor manual plus the reference-emulator
+contract in the spec, not hardware measurements or real-game acceptance results.

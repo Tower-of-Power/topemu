@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Authored PCM script and tones. Vendor units plus registered HACK-0020 policy;
-//! no claim of hardware measurement. The independent oracle uses a rational
-//! absolute source coordinate, not the device's cursor helpers.
+//! Authored PCM script and tones. Vendor units plus the `single-source (GPGX)`
+//! latency, volume, fade and resume contract of `crates/top-cart/src/megasd.rs`
+//! (behaviour notes 3 and 4); no claim of hardware measurement. The independent
+//! oracle uses a rational absolute source coordinate, not the device's cursor
+//! helpers.
 use sha2::{Digest, Sha256};
 use std::{fs, num::NonZeroU64, path::PathBuf, process::Command};
 use top_cart::megasd::{Config, Track};
@@ -179,7 +181,8 @@ impl Observer for Trace {
             } = *event
             && kind.is_write()
         {
-            self.0.push((effect + 1152, u16::try_from(data).unwrap()));
+            // A command takes effect one reference tick after its write.
+            self.0.push((effect + 1, u16::try_from(data).unwrap()));
         }
     }
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
@@ -288,7 +291,7 @@ impl Oracle {
                 self.paused = false;
                 self.fade = None;
             }
-            0x13 => {
+            0x13 if self.playing => {
                 if param == 0 {
                     self.playing = false;
                     self.paused = true;
@@ -297,16 +300,15 @@ impl Oracle {
                     self.fade = Some((tick, u64::from(param), self.volume));
                 }
             }
-            0x14 => {
-                if self.paused {
-                    self.playing = true;
-                    self.paused = false;
-                }
-                self.fade = None;
+            0x14 if self.paused => {
+                self.playing = true;
+                self.paused = false;
             }
             0x15 => {
                 self.volume = i128::from(param);
-                self.fade = None;
+                if let Some((_, _, volume)) = &mut self.fade {
+                    *volume = self.volume;
+                }
             }
             _ => {}
         }
@@ -362,7 +364,7 @@ fn pcm_cursor_reaches_the_last_tick_before_each_exclusive_cut() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One authored script: oracle, buffering, discard, and four File checkpoints.
+#[allow(clippy::too_many_lines)] // One authored script: oracle, buffering, discard, and three File checkpoints.
 fn authored_pcm_script_matches_oracle_buffers_fast_forward_and_restores() {
     let (rom, _scratch) = rom();
     let (toc, tracks, config) = media();
@@ -374,7 +376,7 @@ fn authored_pcm_script_matches_oracle_buffers_fast_forward_and_restores() {
         let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
         let mut audio = Audio::default();
         let mut checkpoints = Vec::new();
-        let mut saved = [false; 4];
+        let mut saved = [false; 3];
         let mut at = 0;
         while at < end {
             at = (at + 200_000).min(end);
@@ -384,13 +386,14 @@ fn authored_pcm_script_matches_oracle_buffers_fast_forward_and_restores() {
                 RunOutcome::Reached(cut)
             );
             let state = md.megasd_state().unwrap();
+            // A pending command lasts one tick, so these coarse cuts cannot
+            // meet one; the cartridge tests save it.
             let condition = [
-                state.pending,
                 state.fade_sectors != 0,
                 state.play == 2,
                 state.play == 1 && u64::from(state.end_sector) * 588 - state.cursor.position < 64,
             ];
-            for i in 0..4 {
+            for i in 0..3 {
                 if condition[i] && !saved[i] {
                     let mut tools = md.file_tools(0).unwrap();
                     let mut file = vec![0; tools.size_bound()];
@@ -410,8 +413,8 @@ fn authored_pcm_script_matches_oracle_buffers_fast_forward_and_restores() {
         );
         assert_eq!(word(&md, 0xff_0004), 0, "guest status mismatch count");
         assert_eq!(
-            saved, [true; 4],
-            "busy, fading, paused, and near-loop checkpoints"
+            saved, [true; 3],
+            "fading, paused, and near-loop checkpoints"
         );
         for row in 3..15 {
             for (i, ch) in b"PASS".iter().enumerate() {
