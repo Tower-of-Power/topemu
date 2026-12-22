@@ -687,8 +687,8 @@ fn batch_fixture(region: A7800TimingProfile) -> System<A7800> {
     let mut program = vec![
         0xa2, 0xff, 0x9a, // Stack in SRAM for DLI.
         0xa9, 0x0a, 0x85, 8, // Open the MARIA gate and show TIA.
+        0xa9, 3, 0x85, 8, // Switch back to MARIA and lock. The TIA is now reachable.
         0xa9, 0x82, 0x85, 1, // VBLANK, including delayed video blank.
-        0xa9, 2, 0x85, 8, // Switch back to MARIA and lock.
         0xa9, 0, 0x85, 1, // Release VBLANK.
         0xa9, 0x0f, 0x85, 0x19, // TIA volume.
         0xa9, 4, 0x85, 0x15, // AUDC0.
@@ -911,7 +911,7 @@ fn batched_dma_release_and_dli_keep_the_next_cpu_events() {
 
 #[test]
 fn batched_calendar_hands_off_at_the_first_compatibility_cut() {
-    let program = [0xa9, 8, 0x85, 8, 0x85, 8, 0x4c, 6, 0xf0];
+    let program = [0xa9, 9, 0x85, 8, 0x85, 8, 0x4c, 6, 0xf0];
     let mut fast = fixture(A7800TimingProfile::Ntsc, &program);
     let mut exact = fixture(A7800TimingProfile::Ntsc, &program);
     let mut a = BatchCapture {

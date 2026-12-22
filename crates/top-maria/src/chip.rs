@@ -329,7 +329,7 @@ impl Maria {
     /// `end` must be in `next_dot()..=next_event_dot()`, with no granted DMA.
     pub fn skip_quiet(&mut self, end: u64) {
         debug_assert!(self.next_dot() <= end && end <= self.next_event_dot());
-        debug_assert!(self.dma_bus() != DmaBus::Granted);
+        debug_assert_ne!(self.dma_bus(), DmaBus::Granted);
         if self.raster.next_dot != end {
             self.raster.next_dot = end;
             self.raster.dot_started = false;

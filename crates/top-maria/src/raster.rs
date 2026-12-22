@@ -145,7 +145,11 @@ impl Maria {
 
     fn cell_dac(&self, cell: u8, right: bool) -> u8 {
         let index = palette_index(cell, self.ctrl & 3, right);
-        self.colours[usize::from(if index & 3 == 0 { 0 } else { index })]
+        self.colours[usize::from(if index.trailing_zeros() >= 2 {
+            0
+        } else {
+            index
+        })]
     }
 
     fn driven(&self, dac: u8, border: bool) -> ColourCode {
