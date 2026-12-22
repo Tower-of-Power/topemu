@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 8-bit computer guest input levels (ADR-0039 §3).
 
-/// A keyboard switch as seen by POKEY's keyboard connector.
+/// A keyboard switch as seen by the `POKEY` keyboard connector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {
     Matrix(MatrixContact),
@@ -29,7 +29,7 @@ impl MatrixContact {
     }
 }
 
-/// A GTIA CONSOL input. Reset uses the common reset event.
+/// A `GTIA` `CONSOL` input. Reset uses the common reset event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConsoleKey {
     Start,

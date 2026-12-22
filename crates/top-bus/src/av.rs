@@ -370,7 +370,7 @@ pub enum SourceId {
     PcfxMixer = 21,
     /// Atari 7800 MARIA paletted raster (ADR-0038).
     Maria = 22,
-    /// Atari 8-bit computer GTIA packed colour-clock pairs (ADR-0039 §6).
+    /// Atari 8-bit computer `GTIA` packed colour-clock pairs (ADR-0039 §6).
     A8Gtia = 23,
 }
 
