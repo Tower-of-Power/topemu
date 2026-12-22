@@ -103,16 +103,16 @@ impl JagSession {
         let system = System::jag_power_on_cartridge(firmware, cartridge, seed, instance)?;
         let saves = SaveKind::ALL.map(|kind| system.jag_save_image(kind).map(saves::Journal::new));
         let board = system.jag_profile().board;
+        let recovery = system.slot();
         Ok(Self {
-            recovery: system.slot(),
             system,
+            recovery,
             events: VecDeque::new(),
             field: None,
             video: presentation::Video::default(),
             pause: PauseHandle::default(),
             private: false,
             saves,
-            debug: stops::Debug::default(),
             info: CoreInfo {
                 name: label.into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -124,6 +124,7 @@ impl JagSession {
                 id: 1,
                 label: pad_label.into(),
             },
+            debug: stops::Debug::default(),
         })
     }
 

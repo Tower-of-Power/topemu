@@ -380,10 +380,10 @@ impl Debug {
                         width,
                         lanes: u8::MAX << (8 - width),
                         kind,
-                        status: CycleStatus::Ok,
-                        pc: Some(pc),
                         data: 0,
+                        status: CycleStatus::Ok,
                         sequence: None,
+                        pc: Some(pc),
                     },
                     AccessPhase::Pre,
                 );
@@ -702,8 +702,10 @@ mod tests {
 
     #[test]
     fn post_watch_wins_a_step_tie_and_only_strobed_dram_bytes_have_a_writer() {
-        let mut debug = Debug::default();
-        debug.writes = Some(Writes::new(Time::jag(0)));
+        let mut debug = Debug {
+            writes: Some(Writes::new(Time::jag(0))),
+            ..Debug::default()
+        };
         debug.rules.push((
             1,
             Rule {
@@ -761,8 +763,8 @@ mod tests {
             width: 2,
             lanes: 0x80,
             kind: CycleKind::Write,
-            status: top_core::CycleStatus::Ok,
             data: 0x1234,
+            status: top_core::CycleStatus::Ok,
             sequence: Some(3),
             pc: Some(SLOT),
         };

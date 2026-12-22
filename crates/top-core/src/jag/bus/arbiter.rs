@@ -556,7 +556,6 @@ fn observe_dram_beat(board: &Board, grant: Grant, status: CycleStatus, debug: &m
     {
         let beat = grant.beat;
         debug.push(DebugEvent::DramWrite {
-            lanes: beat.lanes,
             access: DebugAccess {
                 master: req.owner,
                 address: beat.addr & ((DRAM_LEN as u32) - 1),
@@ -570,6 +569,7 @@ fn observe_dram_beat(board: &Board, grant: Grant, status: CycleStatus, debug: &m
                     .then(|| board.gpu.debug_bus_pc(req.seq))
                     .flatten(),
             },
+            lanes: beat.lanes,
         });
     }
 }
