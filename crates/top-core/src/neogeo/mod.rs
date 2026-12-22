@@ -62,7 +62,7 @@
 //! | Unit or connector | Implementation | Kernel needed |
 //! |---|---|---|
 //! | AES/MVS main board (68000, Z80, RAM and bus wiring) | `mod.rs`, `bus`, `memory`; `top_neogeo::{board, profile, variant, map, regs, irq, latch, watchdog, link}` | Assembly and bus wiring only |
-//! | Video and sound chips | `top_lspc`, `top_opnb`; `top_neogeo::{fetch, pcm}`; `audio` | Audio scheduling and observation only |
+//! | Video and sound chips | `top_lspc`, `top_opnb`; `top_neogeo::{fetch, pcm}`; `mod.rs`, `audio` | Video and audio scheduling, interrupt delivery and observation |
 //! | Cartridge, slot and multi-slot backplane | `top_cart::neogeo`; `top_neogeo::{slots, protection, cart_ram}` | No |
 //! | Memory card and JEIDA slot | `top_neogeo::card` | No |
 //! | MVS cabinet (coins, test/service, DIP switches, battery RAM, LEDs and marquee) | `top_neogeo::{mvs, slots}` | No |
