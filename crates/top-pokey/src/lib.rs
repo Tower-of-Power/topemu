@@ -604,6 +604,7 @@
 
 mod audio;
 mod input;
+mod inspect;
 mod serial;
 mod timer;
 
@@ -613,7 +614,8 @@ use serial::Serial;
 use timer::Timers;
 use top_state::{StateError, Stateful, pod_struct};
 
-pub use audio::AudioOutput;
+pub use audio::{AudioOutput, mix_level};
+pub use inspect::{Channel, Distortion, DividerClock, IRQ_NAMES, Inspection, channel};
 pub use input::{PotInput, PotState};
 
 const fn in_init(skctl: u8) -> bool {

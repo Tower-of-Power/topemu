@@ -27,9 +27,11 @@ use crate::{
 use present::Picture;
 
 mod debug;
+mod gtia;
 mod movie;
 mod observe;
 mod palette;
+mod pokey;
 mod present;
 mod rules;
 mod state;
@@ -579,6 +581,9 @@ impl A5200Session {
                 rules::Goal::Timing(at) if at.edge <= target.edge => Some((step, at)),
                 _ => None,
             });
+        if let Some(inspect) = &mut self.staging.inspect {
+            inspect.obs.seed_audio(self.system.a5200_mixer());
+        }
         let result = self.system.play(
             timing.map_or(target, |(_, at)| at),
             &mut self.staging,
@@ -586,6 +591,9 @@ impl A5200Session {
             &mut self.capture.pcm,
         );
         self.staging.partial = Some((field, writer.prefix()));
+        if let Some(inspect) = &mut self.staging.inspect {
+            inspect.obs.finish_audio(self.system.cut().edge);
+        }
         let mut reason = result.err();
         if let Some((step, at)) = timing
             && self.cut() == at
@@ -636,6 +644,14 @@ impl A5200Session {
         let Some(captured) = self.system.a5200_finish_field(field, writer) else {
             return;
         };
+        if let Some(render) = self
+            .staging
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.render.as_mut())
+        {
+            render.field_done();
+        }
         let info = crate::project_info(captured.info);
         self.capture.projected.clear();
         crate::project(&captured, &mut self.capture.projected);
@@ -830,7 +846,16 @@ impl CoreSession for A5200Session {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,
                 rate: ratio(48_000, 1),
-                frames: &self.capture.pcm.frames,
+                // Mute and solo replace host playback only.
+                frames: self
+                    .staging
+                    .inspect
+                    .as_ref()
+                    .and_then(|inspect| inspect.obs.monitor.as_ref())
+                    .and_then(|monitor| {
+                        monitor.remixed(self.capture.pcm.first, self.capture.pcm.frames.len())
+                    })
+                    .unwrap_or(&self.capture.pcm.frames),
             });
         }
         if ctl.video && ctl.phase != ExecutionPhase::Speculative {

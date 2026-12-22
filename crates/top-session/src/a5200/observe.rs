@@ -30,6 +30,7 @@ use alloc::{
     collections::{BTreeMap, VecDeque},
     vec::Vec,
 };
+use top_core::a5200::chips::Mixer;
 use top_core::a5200::debug_bus::{Context, Detail, Event as BoardEvent, Interrupt, Position};
 use top_core::{Apply, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time};
 use top_host_api::{
@@ -37,6 +38,8 @@ use top_host_api::{
 };
 
 use super::debug::{BUS, SALLY};
+use super::gtia::Render;
+use super::pokey::{Monitor, MonitorMark};
 use super::rules::{self, ArmedRule, PendingStep};
 
 const MAX_PROBES: usize = 4 * 114 * 263;
@@ -56,9 +59,13 @@ pub struct A5200SharedObserver {
     pub(super) hits: VecDeque<RuleHit>,
     pub(super) nmi: Option<Interrupt>,
     pub(super) accepted_nmi: Option<Interrupt>,
+    pub(super) render: Option<Render>,
+    pub(super) monitor: Option<Monitor>,
 }
 
 pub struct A5200Mark {
+    render: usize,
+    monitor: Option<MonitorMark>,
     probes: usize,
     events: usize,
     nmi: Option<Interrupt>,
@@ -71,12 +78,36 @@ impl A5200SharedObserver {
     pub(super) fn clear_field(&mut self) {
         self.events.clear();
         self.journal.clear();
+        if let Some(render) = &mut self.render {
+            render.clear_field();
+        }
+        if let Some(monitor) = &mut self.monitor {
+            monitor.clear_field();
+        }
     }
 
     pub(super) fn clear_history(&mut self) {
         self.clear_field();
         self.step = None;
         self.invalidate_pins();
+        if let Some(render) = &mut self.render {
+            render.clear_history();
+        }
+        if let Some(monitor) = &mut self.monitor {
+            monitor.clear_history();
+        }
+    }
+
+    pub(super) fn seed_audio(&mut self, canonical: Mixer) {
+        if let Some(monitor) = &mut self.monitor {
+            monitor.seed(canonical);
+        }
+    }
+
+    pub(super) fn finish_audio(&mut self, cut: u64) {
+        if let Some(monitor) = &mut self.monitor {
+            monitor.finish(cut);
+        }
     }
 
     pub(super) fn invalidate_pins(&mut self) {
@@ -86,6 +117,8 @@ impl A5200SharedObserver {
 
     pub(super) fn enabled(&self) -> bool {
         self.collect
+            || self.render.is_some()
+            || self.monitor.is_some()
             || self.stopping()
             || self.rules.iter().any(|(id, rule)| {
                 rule.action() == top_host_api::RuleAction::Mark
@@ -123,6 +156,8 @@ impl Rewind for A5200SharedObserver {
 
     fn mark(&mut self) -> A5200Mark {
         A5200Mark {
+            render: self.render.as_ref().map_or(0, Render::mark),
+            monitor: self.monitor.as_ref().map(Monitor::mark),
             probes: self.journal.len(),
             events: self.events.len(),
             nmi: self.nmi,
@@ -139,6 +174,12 @@ impl Rewind for A5200SharedObserver {
         self.accepted_nmi = mark.accepted_nmi;
         self.statuses.clone_from(&mark.statuses);
         self.hits.clone_from(&mark.hits);
+        if let Some(render) = &mut self.render {
+            render.rewind(mark.render);
+        }
+        if let (Some(monitor), Some(mark)) = (&mut self.monitor, mark.monitor) {
+            monitor.rewind(mark);
+        }
     }
 }
 
@@ -149,6 +190,18 @@ impl Observer for A5200SharedObserver {
 
     fn event(&mut self, _: u8, _: &Event) {}
     fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn a5200_colour_clock(&mut self, line: u16, x: u8, signals: u32) {
+        if let Some(render) = &mut self.render {
+            render.record(line, x, signals);
+        }
+    }
+
+    fn a5200_audio(&mut self, at: Time, stems: [u8; 4], speaker: bool) {
+        if let Some(monitor) = &mut self.monitor {
+            monitor.edge(at.edge, stems, speaker);
+        }
+    }
 
     fn a5200_event(&mut self, mut event: BoardEvent) {
         match event.detail {

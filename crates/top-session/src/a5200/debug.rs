@@ -7,8 +7,9 @@ use top_core::{
     a5200::{COLOUR_TICKS, SLOT_TICKS, debug_bus::Event},
 };
 use top_host_api::{
-    A5200_INTERRUPTS, AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, ListingLine,
-    Location, Probe, Register, Rule, RuleHit, RuleId, RuleStatus, RuleTrigger, SourceId, StepUnit,
+    A5200_INTERRUPTS, AddressSpace, BeamPosition, BeamTarget, DebugCpu, DebugError, GtiaRenderFrame,
+    GtiaRenderOptions, GtiaView, ListingLine, Location, PokeyMix, PokeyView, Probe, Register, Rule,
+    RuleHit, RuleId, RuleStatus, RuleTrigger, SourceId, StepUnit,
 };
 use top_probe::{
     expression::a5200::{A5200Expression, ExpressionContext},
@@ -68,7 +69,7 @@ impl A5200Session {
         Ok(())
     }
 
-    fn debugger(&mut self) -> &mut A5200Inspect {
+    pub(super) fn debugger(&mut self) -> &mut A5200Inspect {
         self.staging
             .inspect
             .get_or_insert_with(|| Inspect::trace(A5200SharedObserver::default(), TableKind::Exact))
@@ -405,6 +406,31 @@ impl Probe for A5200Session {
         mos6502::decode(u16::try_from(pc).ok()?, bytes).map(|row| row.marked_text())
     }
 
+    fn gtia_supported(&self) -> bool {
+        true
+    }
+    fn gtia_view(&self) -> Result<GtiaView, DebugError> {
+        self.gtia_snapshot()
+    }
+    fn gtia_render(&self) -> Option<GtiaRenderOptions> {
+        Some(self.gtia_render_options())
+    }
+    fn set_gtia_render(&mut self, options: GtiaRenderOptions) -> Result<(), DebugError> {
+        self.set_gtia_render_options(options)
+    }
+    fn gtia_render_frame(&self) -> Result<GtiaRenderFrame, DebugError> {
+        self.gtia_frame()
+    }
+    fn pokey_supported(&self) -> bool {
+        true
+    }
+    fn pokey_view(&self) -> Result<PokeyView, DebugError> {
+        self.pokey_snapshot()
+    }
+    fn set_pokey_mix(&mut self, mix: PokeyMix) -> Result<(), DebugError> {
+        self.set_pokey_presentation(mix)
+    }
+
     fn field(&self) -> Option<top_host_api::Field<'_>> {
         self.native_field()
     }
@@ -430,6 +456,8 @@ impl A5200Session {
             && inspect.obs.stop_address.is_none()
             && inspect.obs.rules.is_empty()
             && inspect.obs.step.is_none()
+            && inspect.obs.render.is_none()
+            && inspect.obs.monitor.is_none()
         {
             self.staging.inspect = None;
         }

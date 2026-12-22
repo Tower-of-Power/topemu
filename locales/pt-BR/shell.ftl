@@ -1053,3 +1053,108 @@ shell-pce-message-in = Entrada de mensagens
 shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM da Arcade Card
 shell-pce-arcade-ports = Portas da Arcade Card
+
+## Atari chip debugger pages (GTIA and POKEY).
+
+# Context: GTIA page when the registers cannot be read. Room: one line.
+shell-gtia-unavailable = Os visualizadores do GTIA não estão disponíveis neste corte.
+# Context: GTIA page heading over the colour register swatches. Room: ~24 characters.
+shell-gtia-colours = Registradores de cor
+# Context: GTIA page heading over the player and missile table. Room: ~30 characters.
+shell-gtia-objects = Players e mísseis
+# Context: Column heading: the player or missile. Room: ~10 characters.
+shell-gtia-object = Objeto
+# Context: Column heading: horizontal position. Room: ~10 characters.
+shell-gtia-position = Posição
+# Context: Column heading: size multiplier. Room: ~10 characters.
+shell-gtia-width = Largura
+# Context: Column heading: graphics bits. Room: ~10 characters.
+shell-gtia-graphics = Gráficos
+# Context: Shown when the four missiles act as a fifth player. Room: one line.
+shell-gtia-fifth = Os mísseis formam um quinto player.
+# Context: Shown when overlapping players mix their colours. Room: one line.
+shell-gtia-multicolour = Players sobrepostos misturam as cores.
+# Context: GTIA page heading over the collision matrix. Room: ~24 characters.
+shell-gtia-collisions = Colisões
+# Context: GTIA page heading of the debug render. Room: ~24 characters.
+shell-gtia-render = Renderização de depuração
+# Context: Checkbox that turns the debug render on. Room: ~40 characters.
+shell-gtia-render-show = Mostrar a renderização de depuração
+# Context: Note under the debug render checkbox. Room: a paragraph.
+shell-gtia-render-note = Uma imagem paralela com cores fixas por objeto. Nunca altera a imagem do jogo nem a emulação.
+# Context: Debug render view choice: visible area only. Room: ~20 characters.
+shell-gtia-render-window = Área visível
+# Context: Debug render view choice: whole raster. Room: ~24 characters.
+shell-gtia-render-raw = Todos os ciclos de cor
+# Context: Shown before the first frame exists. Room: one line.
+shell-gtia-render-waiting = Execute um campo para ver o quadro.
+# Context: Debug render layer toggle. Room: ~20 characters.
+shell-gtia-layer-background = Fundo
+# Context: Debug render layer toggle for data of GTIA modes 9 and 11. Room: ~24 characters.
+shell-gtia-layer-mode-data = Dados de modo GTIA
+# Context: Legend of the debug render: blanked area. Room: ~20 characters.
+shell-gtia-render-blank = Apagamento
+# Context: Legend of the debug render: priority conflict drawn black by the chip. Room: ~24 characters.
+shell-gtia-render-conflict = Conflito de prioridade
+# Context: POKEY page when the chip cannot be read. Room: one line.
+shell-pokey-unavailable = Os visualizadores do POKEY não estão disponíveis neste corte.
+# Context: Heading of one sound channel; $number is 1 to 4. Room: ~16 characters.
+shell-pokey-channel = Canal { $number }
+# Context: Checkbox that silences a channel. Room: ~10 characters.
+shell-pokey-mute = Mudo
+# Context: Checkbox that plays only the chosen channels. Room: ~10 characters.
+shell-pokey-solo = Solo
+# Context: Note above the channels. Room: one line.
+shell-pokey-mix-note = Mudo e solo afetam apenas a reprodução. Solo prevalece sobre mudo.
+# Context: Button that clears mute and solo. Room: ~30 characters.
+shell-pokey-reset = Limpar mudo e solo
+# Context: Channel waveform: a plain square wave. Room: ~24 characters.
+shell-pokey-tone-pure = Tom puro
+# Context: Channel waveform: a square wave with gaps. Room: ~24 characters.
+shell-pokey-tone-gated = Tom com porta
+# Context: Channel waveform: noise from the 9 or 17 bit generator. Room: ~30 characters.
+shell-pokey-noise-long = Ruído de polinômio longo
+# Context: Channel waveform: noise from the 4 bit generator. Room: ~24 characters.
+shell-pokey-noise-poly4 = Ruído de 4 bits
+# Context: Channel holds its level without a waveform. Room: ~24 characters.
+shell-pokey-volume-only = Somente volume
+# Context: Channel volume and current output level, both 0 to 15. Room: one line.
+shell-pokey-volume = Volume { $volume } · Saída { $level }
+# Context: Channel divider clock and current count. Room: one line.
+shell-pokey-clock = Clock { $clock } · Contador { $counter }
+# Context: Value of the divider clock: the chip's own clock. Room: ~20 characters.
+shell-pokey-clock-input = entrada do chip
+# Context: Value of the divider clock: the paired channel. Room: ~20 characters.
+shell-pokey-clock-linked = canal pareado
+# Context: Channel is the low byte of a 16-bit pair. Room: one line.
+shell-pokey-low-of-pair = Metade baixa de um par encadeado
+# Context: Input clocks between two pulses of a channel. Room: one line.
+shell-pokey-period = Período { $clocks } ciclos
+# Context: POKEY page heading over the interrupt table. Room: ~24 characters.
+shell-pokey-irq = Interrupções
+# Context: Column heading: interrupt enabled. Room: ~12 characters.
+shell-pokey-enabled = Habilitada
+# Context: Column heading: interrupt waiting. Room: ~12 characters.
+shell-pokey-pending = Pendente
+# Context: POKEY page heading over the paddle inputs. Room: ~24 characters.
+shell-pokey-pots = Entradas de potenciômetro
+# Context: A pot input is still being measured. Room: ~14 characters.
+shell-pokey-pot-tracking = contando
+# Context: A pot input has crossed its threshold. Room: ~20 characters.
+shell-pokey-pot-above = acima do limiar
+# Context: POKEY page heading over keyboard and serial status. Room: ~40 characters.
+shell-pokey-keyboard = Estado do teclado e da serial
+# Context: Status flag set. Room: one line.
+shell-pokey-framing-error = Erro de enquadramento serial
+# Context: Status flag set. Room: one line.
+shell-pokey-key-overrun = Estouro do teclado
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-overrun = Estouro da serial
+# Context: The serial input pin reads high. Room: one line.
+shell-pokey-serial-high = Entrada serial em nível alto
+# Context: Status flag set. Room: one line.
+shell-pokey-shift-down = Shift pressionado
+# Context: Status flag set. Room: one line.
+shell-pokey-key-down = Uma tecla está pressionada
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-busy = Entrada serial ocupada

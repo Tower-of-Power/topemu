@@ -201,13 +201,9 @@ impl Audio {
                 0
             }
         });
-        let counts: [usize; 4] = core::array::from_fn(|bit| {
-            stems.iter().filter(|&&code| code & (1 << bit) != 0).count()
-        });
-        let [n0, n1, n2, n3] = counts;
         AudioOutput {
             stems,
-            mixed: DAC[n2 + 2 * n3][n1 * 5 + n0],
+            mixed: mix_level(stems),
         }
     }
 
@@ -217,6 +213,17 @@ impl Audio {
             .flatten()
             .all(|&sample| sample == 0 || (0x80..=0x8f).contains(&sample))
     }
+}
+
+/// The pin level of four gated DAC codes (quirk 12). A presentation mixer uses
+/// it to hear a subset of the channels without touching the chip.
+#[must_use]
+pub fn mix_level(stems: [u8; 4]) -> i16 {
+    let counts: [usize; 4] = core::array::from_fn(|bit| {
+        stems.iter().filter(|&&code| code & (1 << bit) != 0).count()
+    });
+    let [n0, n1, n2, n3] = counts;
+    DAC[n2 + 2 * n3][n1 * 5 + n0]
 }
 
 // Quirk 12. Rows are n2 + 2*n3, columns are 5*n1 + n0.

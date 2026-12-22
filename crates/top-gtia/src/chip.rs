@@ -3,6 +3,7 @@
 
 use top_state::{MemBlock, Pod, StateError, Stateful};
 
+use crate::inspect::{Inspection, Signals};
 use crate::priority::{self, Palette};
 
 /// Colour clocks in a scan line.
@@ -433,6 +434,13 @@ impl Gtia {
     /// Call it once for every colour clock of every line, in beam order.
     /// `x` is taken modulo 228 and `code` modulo 8.
     pub fn clock(&mut self, x: u8, code: u8) -> Resolved {
+        self.clock_tap(x, code, |_| ())
+    }
+
+    /// [`Gtia::clock`], also handing the debug render the priority inputs of
+    /// this colour clock. A tap that ignores them costs nothing.
+    #[inline]
+    pub fn clock_tap(&mut self, x: u8, code: u8, tap: impl FnOnce(Signals)) -> Resolved {
         let x = x % LINE_CLOCKS;
         let code = code & 7;
         self.apply_due();
@@ -445,6 +453,7 @@ impl Gtia {
             clock
         });
         let active = (WINDOW_FIRST..WINDOW_END).contains(&x) && (code == 0 || code >= 4);
+        tap(self.signals(x, code, players, missiles, !active));
         let current = if active {
             self.collide(x, code, players, missiles);
             self.colour(x, code, players, missiles)
@@ -462,6 +471,53 @@ impl Gtia {
         self.state.mode_age = (self.state.mode_age + 1).min(SETTLED);
         self.state.next_x = (x + 1) % LINE_CLOCKS;
         Resolved { held, current }
+    }
+
+    fn signals(&self, x: u8, code: u8, players: u8, missiles: u8, blank: bool) -> Signals {
+        let gtia_data = matches!(self.data_mode(), NINE | ELEVEN);
+        let playfields = if blank {
+            0
+        } else if self.data_mode() == OFF && self.state.hires && code >= 4 {
+            PF2
+        } else {
+            self.collision_field(x, code)
+        };
+        Signals {
+            players,
+            missiles,
+            playfields,
+            prior: self.state.registers.prior,
+            mode_data: gtia_data && !blank && data(code) != 0,
+            blank,
+        }
+    }
+
+    /// Registers and latches without any side effect.
+    #[must_use]
+    pub fn inspect(&self) -> Inspection {
+        let s = &self.state;
+        let r = &s.registers;
+        Inspection {
+            player_colours: r.player_colours,
+            playfield_colours: r.playfield_colours,
+            background: r.background,
+            player_x: r.player_x,
+            missile_x: r.missile_x,
+            player_size: r.player_size,
+            missile_sizes: r.missile_sizes,
+            player_graphics: r.player_graphics,
+            missile_graphics: r.missile_graphics,
+            prior: r.prior,
+            vdelay: r.vdelay,
+            gractl: r.gractl,
+            missile_playfield: s.hits.missile_playfield,
+            player_playfield: s.hits.player_playfield,
+            missile_player: s.hits.missile_player,
+            player_player: s.hits.player_player,
+            triggers: (0..4).fold(0, |levels, n| levels | self.read(0x10 + n) << n),
+            console_latch: s.console_latch,
+            console_lines: s.console_lines,
+        }
     }
 
     /// Delivers the byte of a player/missile DMA slot in machine cycle

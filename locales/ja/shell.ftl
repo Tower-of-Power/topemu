@@ -1050,3 +1050,108 @@ shell-pce-message-in = メッセージ入力
 shell-pce-arcade = アーケードカード
 shell-pce-arcade-ram = アーケードカード RAM
 shell-pce-arcade-ports = アーケードカードのポート
+
+## Atari chip debugger pages (GTIA and POKEY).
+
+# Context: GTIA page when the registers cannot be read. Room: one line.
+shell-gtia-unavailable = この時点では GTIA ビューアーを使用できません。
+# Context: GTIA page heading over the colour register swatches. Room: ~24 characters.
+shell-gtia-colours = カラーレジスタ
+# Context: GTIA page heading over the player and missile table. Room: ~30 characters.
+shell-gtia-objects = プレイヤーとミサイル
+# Context: Column heading: the player or missile. Room: ~10 characters.
+shell-gtia-object = オブジェクト
+# Context: Column heading: horizontal position. Room: ~10 characters.
+shell-gtia-position = 位置
+# Context: Column heading: size multiplier. Room: ~10 characters.
+shell-gtia-width = 幅
+# Context: Column heading: graphics bits. Room: ~10 characters.
+shell-gtia-graphics = グラフィック
+# Context: Shown when the four missiles act as a fifth player. Room: one line.
+shell-gtia-fifth = ミサイルは 5 番目のプレイヤーになります。
+# Context: Shown when overlapping players mix their colours. Room: one line.
+shell-gtia-multicolour = 重なったプレイヤーは色が混ざります。
+# Context: GTIA page heading over the collision matrix. Room: ~24 characters.
+shell-gtia-collisions = 衝突
+# Context: GTIA page heading of the debug render. Room: ~24 characters.
+shell-gtia-render = デバッグ描画
+# Context: Checkbox that turns the debug render on. Room: ~40 characters.
+shell-gtia-render-show = デバッグ描画を表示
+# Context: Note under the debug render checkbox. Room: a paragraph.
+shell-gtia-render-note = オブジェクトごとに固定色を使う別画像です。ゲーム画面やエミュレーションは一切変わりません。
+# Context: Debug render view choice: visible area only. Room: ~20 characters.
+shell-gtia-render-window = 表示領域
+# Context: Debug render view choice: whole raster. Room: ~24 characters.
+shell-gtia-render-raw = 全カラークロック
+# Context: Shown before the first frame exists. Room: one line.
+shell-gtia-render-waiting = フィールドを実行すると画像が表示されます。
+# Context: Debug render layer toggle. Room: ~20 characters.
+shell-gtia-layer-background = 背景
+# Context: Debug render layer toggle for data of GTIA modes 9 and 11. Room: ~24 characters.
+shell-gtia-layer-mode-data = GTIA モードのデータ
+# Context: Legend of the debug render: blanked area. Room: ~20 characters.
+shell-gtia-render-blank = ブランク
+# Context: Legend of the debug render: priority conflict drawn black by the chip. Room: ~24 characters.
+shell-gtia-render-conflict = 優先順位の競合
+# Context: POKEY page when the chip cannot be read. Room: one line.
+shell-pokey-unavailable = この時点では POKEY ビューアーを使用できません。
+# Context: Heading of one sound channel; $number is 1 to 4. Room: ~16 characters.
+shell-pokey-channel = チャンネル { $number }
+# Context: Checkbox that silences a channel. Room: ~10 characters.
+shell-pokey-mute = ミュート
+# Context: Checkbox that plays only the chosen channels. Room: ~10 characters.
+shell-pokey-solo = ソロ
+# Context: Note above the channels. Room: one line.
+shell-pokey-mix-note = ミュートとソロは再生にのみ影響します。ソロが優先されます。
+# Context: Button that clears mute and solo. Room: ~30 characters.
+shell-pokey-reset = ミュートとソロを解除
+# Context: Channel waveform: a plain square wave. Room: ~24 characters.
+shell-pokey-tone-pure = 純音
+# Context: Channel waveform: a square wave with gaps. Room: ~24 characters.
+shell-pokey-tone-gated = ゲート付きの音
+# Context: Channel waveform: noise from the 9 or 17 bit generator. Room: ~30 characters.
+shell-pokey-noise-long = 長周期多項式ノイズ
+# Context: Channel waveform: noise from the 4 bit generator. Room: ~24 characters.
+shell-pokey-noise-poly4 = 4 ビットノイズ
+# Context: Channel holds its level without a waveform. Room: ~24 characters.
+shell-pokey-volume-only = 音量のみ
+# Context: Channel volume and current output level, both 0 to 15. Room: one line.
+shell-pokey-volume = 音量 { $volume } · 出力 { $level }
+# Context: Channel divider clock and current count. Room: one line.
+shell-pokey-clock = クロック { $clock } · カウンター { $counter }
+# Context: Value of the divider clock: the chip's own clock. Room: ~20 characters.
+shell-pokey-clock-input = チップ入力
+# Context: Value of the divider clock: the paired channel. Room: ~20 characters.
+shell-pokey-clock-linked = ペアのチャンネル
+# Context: Channel is the low byte of a 16-bit pair. Room: one line.
+shell-pokey-low-of-pair = 連結ペアの下位側
+# Context: Input clocks between two pulses of a channel. Room: one line.
+shell-pokey-period = 周期 { $clocks } クロック
+# Context: POKEY page heading over the interrupt table. Room: ~24 characters.
+shell-pokey-irq = 割り込み
+# Context: Column heading: interrupt enabled. Room: ~12 characters.
+shell-pokey-enabled = 有効
+# Context: Column heading: interrupt waiting. Room: ~12 characters.
+shell-pokey-pending = 保留中
+# Context: POKEY page heading over the paddle inputs. Room: ~24 characters.
+shell-pokey-pots = ポット入力
+# Context: A pot input is still being measured. Room: ~14 characters.
+shell-pokey-pot-tracking = 計測中
+# Context: A pot input has crossed its threshold. Room: ~20 characters.
+shell-pokey-pot-above = しきい値超え
+# Context: POKEY page heading over keyboard and serial status. Room: ~40 characters.
+shell-pokey-keyboard = キーボードとシリアルの状態
+# Context: Status flag set. Room: one line.
+shell-pokey-framing-error = シリアルのフレーミングエラー
+# Context: Status flag set. Room: one line.
+shell-pokey-key-overrun = キーボードのオーバーラン
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-overrun = シリアルのオーバーラン
+# Context: The serial input pin reads high. Room: one line.
+shell-pokey-serial-high = シリアル入力は High
+# Context: Status flag set. Room: one line.
+shell-pokey-shift-down = Shift が押されています
+# Context: Status flag set. Room: one line.
+shell-pokey-key-down = キーが押されています
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-busy = シリアル入力は受信中
