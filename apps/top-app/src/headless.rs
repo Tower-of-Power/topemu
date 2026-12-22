@@ -540,6 +540,9 @@ impl<B: GfxBackend> Runner<'_, B> {
             let config = config.unwrap_or(&defaults);
             return self.open_lynx(config, &key, &rom);
         }
+        if resolution.payload.family == top_content::Family::Atari5200 {
+            return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
+        }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
         {
@@ -779,6 +782,26 @@ impl<B: GfxBackend> Runner<'_, B> {
                     keyboard_port2,
                 )
             },
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_a5200(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: &[u8],
+    ) -> io::Result<()> {
+        let session = crate::launch::a5200::headless(config, key, rom)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(session),
         )?));
         self.field_step_only = true;
         Ok(())

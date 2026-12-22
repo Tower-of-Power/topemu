@@ -35,6 +35,7 @@ pub mod ngp_desktop;
 pub mod ngp_store;
 mod observe;
 mod pacing;
+mod pce_cd;
 pub mod pcfx;
 pub mod performance;
 pub mod pro;
@@ -65,13 +66,17 @@ pub use ngp_desktop::{
 };
 pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
+pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
-pub use top_core::pce::{PceAccessories, PceBase, PceRegion};
+pub use top_core::pce::{
+    PceAccessories, PceBase, PceError, PceProfile, PceRegion,
+    cd::{CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError},
+};
 pub use top_session::pce::{
     PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceSaveDetach, PceSaveDetachReason,
-    PceSaveStore, PceSession, PceViewport, pce_option_schema,
+    PceSaveStore, PceSession, PceViewport, pce_option_schema, pce_save_filename,
 };
 pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
@@ -119,6 +124,8 @@ pub enum Command {
     SetCheats(top_cheats::Patches),
     Palette(top_session::PaletteEdit),
     CapturePalettePixels(bool),
+    /// Collect PC-FX audio/CD activity while a monitor panel is visible.
+    CapturePcfxAudioCd(bool),
     CaptureEvents(Option<u64>),
     Performance(bool),
     RecordPerformance(Option<performance::recording::Sink>),
@@ -147,6 +154,13 @@ pub enum Command {
     },
     /// Press or flip an Atari 2600 console switch from the next field cut.
     Console(input::ConsoleAction),
+    /// The keys the Atari 5200 on-screen keypad holds on one jack.
+    A5200Keypad {
+        port: u8,
+        keys: u16,
+    },
+    /// How the host drives the Atari 5200 jacks, from the next field.
+    A5200Sticks([input::A5200Stick; input::A5200_JACKS]),
     /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
     NeoGeoCabinet(NeoGeoCabinetAction),
     Save {
@@ -156,6 +170,12 @@ pub enum Command {
     UndoLoad,
     ImportCdBram(Vec<u8>),
     ExportCdBram,
+    /// Replace a PC Engine save memory with the player's file.
+    ImportPceSave(top_session::pce::PceSaveStore, Vec<u8>),
+    /// The current bytes of a PC Engine save memory.
+    ExportPceSave(top_session::pce::PceSaveStore),
+    /// Copy the fitted PC-FX external backup card (FX-BMP).
+    ExportPcfxCard,
     Rewind {
         fields: usize,
     },

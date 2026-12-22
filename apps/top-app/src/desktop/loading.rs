@@ -93,6 +93,7 @@ impl Load {
                             disc_choice: None,
                             lynx_geometry: None,
                             libretro_choice: None,
+                            a5200_scheme: None,
                             nes_board: None,
                             pce_order: None,
                             problem: Box::new(Problem::worker_stopped(panic_message(
@@ -124,6 +125,7 @@ impl Load {
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
+                a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
                 problem: Box::new(Problem::worker_stopped(None)),
@@ -194,6 +196,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
+                a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
                 problem: Box::new(problem()),
@@ -250,6 +253,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.library_settings = None;
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
+        self.a5200_scheme_prompt = None;
         self.libretro.close_picker();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
@@ -390,6 +394,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Source::file(launch::tdo::PLAYER),
             |config, folders, source, trace| {
                 launch::tdo::stage(config, folders, source, None, trace)
+            },
+        );
+    }
+
+    pub(super) fn request_pcfx(&mut self) {
+        self.request_disc(
+            Source::file(launch::pcfx::PLAYER),
+            |config, folders, source, trace| {
+                launch::pcfx::stage(config, folders, source, None, trace)
             },
         );
     }
@@ -595,6 +608,7 @@ mod tests {
                     disc_choice: None,
                     lynx_geometry: None,
                     libretro_choice: None,
+                    a5200_scheme: None,
                     nes_board: None,
                     pce_order: None,
                     problem: Box::new(Problem::new("test", "test")),

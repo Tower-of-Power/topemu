@@ -62,6 +62,7 @@ impl BoxAspect {
             | System::Sg1000
             | System::Sc3000
             | System::Atari2600
+            | System::Atari5200
             | System::GameBoy
             | System::GameBoyColor
             | System::Nes
@@ -69,10 +70,12 @@ impl BoxAspect {
             | System::Snes
             | System::Lynx
             | System::PcEngine
+            | System::PcEngineCd
             | System::SuperGrafx
             | System::NeoGeoPocket
             | System::NeoGeoPocketColor
             | System::Tdo
+            | System::PcFx
             | System::NeoGeoCd
             | System::MegaLd
             | System::Unidentified => Self::Standard,
@@ -97,6 +100,7 @@ fn system_of(system: &str) -> System {
         "Mega Drive" | "Genesis" => System::MegaDrive,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
+        "Atari 5200" | "Atari - 5200" => System::Atari5200,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
@@ -106,9 +110,13 @@ fn system_of(system: &str) -> System {
         "PC Engine" | "TurboGrafx-16" | "PCE" | "NEC - PC Engine / TurboGrafx-16" => {
             System::PcEngine
         }
+        "PC Engine CD" | "TurboGrafx-CD" | "PCCD" | "NEC - PC Engine CD / TurboGrafx-CD" => {
+            System::PcEngineCd
+        }
         "SuperGrafx" | "SGX" | "NEC - SuperGrafx" => System::SuperGrafx,
         "Neo Geo" => System::NeoGeo,
         "3DO" => System::Tdo,
+        "PC-FX" => System::PcFx,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
         "Neo Geo Pocket Color" | "Pocket Color" => System::NeoGeoPocketColor,
@@ -427,6 +435,7 @@ mod tests {
             ("Super Nintendo", (System::Snes.info().color, "SNES")),
             ("PC Engine", (System::PcEngine.info().color, "PCE")),
             ("SuperGrafx", (System::SuperGrafx.info().color, "SGX")),
+            ("PC Engine CD", (System::PcEngineCd.info().color, "PCCD")),
         ] {
             assert_eq!(system_mark(name), expected, "{name}");
         }
@@ -457,6 +466,7 @@ mod tests {
             System::Sg1000,
             System::Sc3000,
             System::Atari2600,
+            System::Atari5200,
             System::GameBoy,
             System::GameBoyColor,
             System::Nes,
@@ -464,6 +474,7 @@ mod tests {
             System::Snes,
             System::Lynx,
             System::PcEngine,
+            System::PcEngineCd,
             System::SuperGrafx,
             System::NeoGeoPocket,
             System::NeoGeoPocketColor,

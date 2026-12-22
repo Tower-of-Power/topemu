@@ -35,7 +35,7 @@ mod tests;
 mod video;
 
 pub use movie::{PceMovie, PceMovieEntry};
-pub use save::{PceSaveDetach, PceSaveDetachReason};
+pub use save::{PceSaveDetach, PceSaveDetachReason, pce_save_filename};
 pub use state::PceCheckpoint;
 pub use top_core::pce::PceSaveStore;
 pub use top_host_api::{PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_PHYSICAL_SPACE, PCE_WRAM_SPACE};
@@ -346,6 +346,14 @@ impl PceSession {
             let cut = self.cut();
             Some(Capture::new(cut, self.system.pce_field_info(cut)?.start))
         })
+    }
+
+    fn record_field_cadence(&mut self, info: top_core::av::FieldInfo, complete: bool) {
+        let period = info.end - info.start;
+        if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
+            self.field_ticks = period;
+        }
+        self.cadence = Some((period, complete && info.aligned));
     }
 
     fn capture_frame(
@@ -684,11 +692,7 @@ impl CoreSession for PceSession {
                 self.confirm_saves();
             }
         }
-        let period = info.end - info.start;
-        if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
-            self.field_ticks = period;
-        }
-        self.cadence = Some((period, complete && info.aligned));
+        self.record_field_cadence(info, complete);
         self.digests = field
             .digest()
             .zip(capture.audio_digest(info.end))
