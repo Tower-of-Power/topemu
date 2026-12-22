@@ -22,7 +22,7 @@
 //! | NES/Famicom 7-pin controller ports, hardwired pad leads, DA-15 and bottom expansion wiring | `joy`, `profile`, `machine`, `top_io::nes` | Board routing only |
 //! | Standard pads and RF Famicom pad 2 microphone | `joy` | No |
 //! | Zapper, Four Score, Hori 4 Players, Vaus, Power Pad, Family Trainer, SNES Mouse and passive adapter | `top_io::nes`, `joy` | No |
-//! | HVC-007 Family BASIC keyboard and HVC-008 Data Recorder | `family_basic`, `top_io::nes_famibasic`, `top_io::cassette` | No |
+//! | HVC-007 Family BASIC keyboard and HVC-008 Data Recorder | `family_basic`, `top_io::nes_famibasic`, `top_io::cassette` | No; WAV import uses the Atari 2600 tape decoder |
 //! | HVC-031 3D glasses and HVC-032 adapter | `shutter` | No; depends on Sega's shared eye type |
 //!
 //! # Overview
@@ -544,6 +544,7 @@ mod board_view;
 mod cheats;
 mod debug;
 mod dma;
+mod family_basic;
 mod fault_probe;
 mod machine;
 mod nrom;
@@ -634,7 +635,7 @@ pub use top_io::nes::{
     ZapperTrigger, four_score_turbo_half_period_ticks, snes_mouse_magnitude, zapper_luminance_mv,
     zapper_persistence_dots, zapper_pixel_persistence_ticks, zapper_trigger_release_ticks,
 };
-use top_nes::{family_basic, joy, profile};
+use top_nes::{joy, profile};
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
 };
@@ -662,6 +663,7 @@ pub use dma::{
     NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
     ScriptedDmcRequester, contiguous_controller_oe, next_dmc_addr,
 };
+pub use family_basic::{FamilyBasicState, NesTapeImage};
 pub use fault_probe::NesFaultProbe;
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
@@ -682,7 +684,6 @@ pub use top_io::{
     cassette::{CassetteKey, CassetteRate},
     nes_famibasic::FamilyBasicKey,
 };
-pub use top_nes::family_basic::{FamilyBasicState, NesTapeImage};
 pub use top_nes::joy::{JoyButton, JoyPortsState};
 pub use top_nes::profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
 pub use vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};

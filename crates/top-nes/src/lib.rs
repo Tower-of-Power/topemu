@@ -7,8 +7,5 @@
 // Moving family-internal items across a crate boundary makes them public.
 #![allow(clippy::missing_panics_doc, clippy::must_use_candidate)]
 
-extern crate alloc;
-
-pub mod family_basic;
 pub mod joy;
 pub mod profile;
