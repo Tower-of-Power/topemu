@@ -342,7 +342,7 @@ impl Stateful for JagMachine {
         describe::<blitter::State>(w, blitter::CHUNK, blitter::VERSION);
         describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
         describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
-        describe::<Ports>(w, super::ports::CHUNK, 1);
+        describe::<Ports>(w, super::ports::CHUNK, super::ports::VERSION);
         describe::<EepromState>(w, cart::CHUNK, cart::VERSION);
         describe::<top_audio::StereoBox>(w, AUDIO_CHUNK, 1);
     }
@@ -414,6 +414,7 @@ impl Stateful for JagMachine {
         s.dsp.validate()?;
         if s.gpu.variant() != top_jrisc::Variant::Gpu
             || s.dsp.variant() != top_jrisc::Variant::Dsp
+            || !s.ports.valid()
             || !s.tom.valid(config.profile.region, config.grid)
             || !s.op.engine.valid()
             || blitter::Blitter::from_state(&s.blitter).is_none()
@@ -534,7 +535,7 @@ impl FileMachine for JagMachine {
         visit(v, blitter::CHUNK, blitter::VERSION, &mut s.blitter)?;
         visit(v, jerry::CHUNK, 1, &mut s.jerry)?;
         visit(v, jerry::DSP_CHUNK, 1, &mut s.dsp)?;
-        visit(v, super::ports::CHUNK, 1, &mut s.ports)?;
+        visit(v, super::ports::CHUNK, super::ports::VERSION, &mut s.ports)?;
         visit(v, cart::CHUNK, cart::VERSION, &mut s.cart)?;
         visit(v, AUDIO_CHUNK, 1, &mut s.audio)
     }
@@ -683,10 +684,14 @@ fn registered_file_layouts_match_descriptors() {
         (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
         (cdunit::CHUNK.0, layout::<top_butch::Butch>()),
         (cdunit::DRIVE_CHUNK.0, layout::<DriveState>()),
-        (super::ports::CHUNK.0, layout::<Ports>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(
+        super::ports::CHUNK.0,
+        super::ports::VERSION,
+        layout::<Ports>(),
+    );
     assert_locked_layout(op::CHUNK.0, op::VERSION, layout::<op::ObjectProcessor>());
     assert_locked_layout(cart::CHUNK.0, cart::VERSION, layout::<EepromState>());
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
