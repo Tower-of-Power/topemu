@@ -40,6 +40,8 @@ restart:
     cmp     r5, #1
     ldreq   r0, =0x2003                 @ Multiplayer, 115200
     ldrne   r0, =0x1001                 @ Normal32, internal, 256 KHz
+    cmp     r5, #2
+    ldreq   r0, =0x1003                 @ Normal32, internal, 2 MHz
     strh    r0, [r4, #0x28]
 
 @ Probe until the receiver answers, then require 15 more good answers.
