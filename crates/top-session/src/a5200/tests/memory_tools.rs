@@ -74,23 +74,36 @@ fn memory_and_gdb_packets_admit_one_atomic_write() {
 
 #[test]
 fn claims_refuse_writes_without_leaving_the_claim() {
-    let mut session = fixture();
-    // Exercise dispatch, independent of the testboot firmware's entry refusal.
-    session.integrity_gate.enter(IntegrityClaim::Hardcore);
-    let at = session.cut();
-    let hash = session.state_hash().unwrap();
-    assert_eq!(
-        session.write(DRAM, 3, 1, 0xff, at),
-        Err(DebugError::Refused)
-    );
-    assert_eq!(session.add_freeze(DRAM, 3, 1), Err(DebugError::Refused));
-    assert_eq!(session.set_profiler(true), Err(DebugError::Refused));
-    assert_eq!(
-        session.active_integrity_claim(),
-        Some(IntegrityClaim::Hardcore)
-    );
-    assert_eq!(session.state_hash().unwrap(), hash);
-    assert_eq!(session.integrity_gate.outside_writes, 0);
+    // Exercise dispatch independently of testboot's firmware admission refusal.
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut session = fixture();
+        session.integrity_gate.enter(claim);
+        let at = session.cut();
+        let hash = session.state_hash().unwrap();
+        assert_eq!(
+            session.write(DRAM, 3, 1, 0xff, at),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(session.add_freeze(DRAM, 3, 1), Err(DebugError::Refused));
+        assert_eq!(session.set_profiler(true), Err(DebugError::Refused));
+        let config = session.default_trace_config();
+        assert_eq!(
+            session.set_trace_logging(config),
+            if claim == IntegrityClaim::Verify {
+                Ok(())
+            } else {
+                Err(DebugError::Refused)
+            }
+        );
+        assert!(session.probe().is_none());
+        assert_eq!(session.active_integrity_claim(), Some(claim));
+        assert_eq!(session.state_hash().unwrap(), hash);
+        assert_eq!(session.integrity_gate.outside_writes, 0);
+    }
 }
 
 #[test]
@@ -292,6 +305,10 @@ fn banked_collectors_follow_real_reads_and_keep_only_the_retained_prefix() {
         (observed_hash, observed_digests, pcm.0),
         (play_hash, play_digests, play_pcm.0)
     );
+    assert_eq!(
+        observed.save_bytes(StateContext::SameBinary).unwrap(),
+        play.save_bytes(StateContext::SameBinary).unwrap()
+    );
     assert_eq!(observed.trace_log().unwrap(), straight.trace_log().unwrap());
     assert_eq!(
         observed.profiler_view().unwrap(),
@@ -325,7 +342,7 @@ fn banked_collectors_follow_real_reads_and_keep_only_the_retained_prefix() {
         .staging
         .inspect
         .as_ref()
-        .is_some_and(|inspect| inspect.obs.memory.enabled());
+        .is_some_and(|inspect| inspect.obs.enabled());
     assert!(!stopped);
 }
 
