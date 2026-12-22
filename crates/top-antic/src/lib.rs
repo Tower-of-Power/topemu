@@ -596,6 +596,62 @@
 //! timing, hw-measured for computer light-pen position observations.
 //! \[1, pp. 60–61, 76–77, 162–164]\[2]\[3]\[9]
 //!
+//! ### 10. Computer inputs and PAL timing
+//!
+//! - **Region.** PAL adds 50 lines of blanking to the NTSC field. Both use
+//!   114 cycles per line, visible lines 8–247, the presentation cut at
+//!   (248,0), and the VBI sequence in §8. The manual's nominal AN vertical
+//!   sync interval is 275–277 inclusive for PAL and 251–253 for NTSC.
+//!   Supply `275..278` to [`Timing::pal`] or `251..254` to [`Timing::ntsc`].
+//!   This is the whole-line AN code, distinct from analog sync. (Consensus
+//!   on field geometry, single-source for AN and exact VCOUNT phase.
+//!   \[1, pp.61, 74–79, 137, 141]\[3]\[5]\[8]\[9])
+//! - **RNMI and pen.** Present the qualified 400/800 System Reset input
+//!   through [`Antic::set_rnmi`] before opening (248,7). An asserted input
+//!   latches NMIST[5] alongside VBI status and requests an NMI regardless
+//!   of NMIEN. Altirra queues a press to that cut and treats it as already
+//!   qualified. XL/XE and XEGS route the button to hardware reset and
+//!   leave RNMI deasserted. A power-on NMIST[5] value is separate from
+//!   an NMI request. For light pen, call [`Antic::light_pen`] at the
+//!   routed trigger's assertion edge with its even/odd phase. A held
+//!   trigger does not recapture. PENV uses the physical line divided
+//!   by two, including in blanking and during the final VCOUNT anomaly.
+//!   Model-specific wiring and input qualification belong to #1808
+//!   (U-3302 tracks physical RNMI sampling).
+//!   (Single-source for reset, hw-measured for pen observations.
+//!   \[1, pp.33–34, 76–79, 162–164]\[3]\[5]\[6])
+//! - **DMA view.** Resolve every real ANTIC fetch, including list, P/M and
+//!   playfield, through the board's ANTIC read view. The 130XE $4000–$7FFF
+//!   window has separate CPU and ANTIC enables and a common bank select.
+//!   Refresh still owns the slot, with addressed I/O and ROM suppressed.
+//!   A virtual fetch sharing refresh sees the board's undriven sample via
+//!   [`Antic::finish_slot`]. Altirra uses the current floating data latch
+//!   for 400/800, 130XE and XEGS, and $FF for its 800XL profile.
+//!   MAME leaves the independent ANTIC enable unfinished on 130XE.
+//!   (Consensus with Atari800 for split banking, single-source for
+//!   refresh profile values. \[1, pp.32–33, 37–38, 87–88]\[4]\[6]\[8]\[9])
+//!
+//! **Witnesses.** Count 35,568 PAL slots or 29,868 NTSC slots between
+//! successive wraps and between presentation cuts. Check AN sync for
+//! the three nominal lines and ordinary blank on either side. At c110,
+//! c111 and c112 on PAL line 311 expect VCOUNT $9B, $9C, $00. On
+//! NTSC line 261 expect $82, $83, $00. Atari800 omits the final-line
+//! one-cycle overshoot and MAME reads the scanline directly. At line
+//! 247, c110/c111 gives $7B/$7C in both standards before VBI status is
+//! set. With NMIEN=0 and NMIST previously cleared, sample (248,7) with
+//! RNMI asserted and deasserted. Expect NMIST[6:5] = 11 with asserted
+//! RNMI and one NMI at c8, or 10 without it and no NMI. An odd pen capture
+//! at PAL (311,112) gives (PENH,PENV) = ($E1,$9B) with VCOUNT=$00.
+//! For DMA, place distinct bytes at the same address in base and
+//! extended RAM. Select ANTIC extended and CPU base, then reverse the
+//! views. Check a virtual read during refresh uses the expected board
+//! value and issues no addressed transaction. (Derived from the
+//! behavior above. \[1, pp.33, 37, 61, 76–79, 87–88, 137, 162–163]\[3]\[5]\[6]\[8]\[9])
+//!
+//! **Interface changes for the computers: none.** Use the existing
+//! timing, slot addresses, refresh flag, return byte and optional
+//! input methods.
+//!
 //! ## Known unknowns
 //!
 //! - U-1905 — short NMI pulse, late masking and c7 status tie.
@@ -629,19 +685,23 @@
 //!    2950–3079, 3082–3189` (registers, phase scheduling, latches).
 //! 6. Altirra 4.40, `src/Altirra/source/simulator.cpp:3343–3353, 4720–4725,
 //!    5488–5527, 5678–5687`, `src/Altirra/source/cpu.cpp:1453–1479,
-//!    1674–1730`, `src/Altirra/source/constants.cpp:64–74`
+//!    1674–1730`, `src/Altirra/source/constants.cpp:64–83`
+//!    and `src/Altirra/source/mmu.cpp:430–451`
 //!    (arbitration, data bus, NMI/RDY, 5200 refresh bus).
 //! 7. Altirra 4.40, `src/Altirra/h/antic_sse2.inl:52–80` (refresh
 //!    scheduling on the x86 reference path).
 //! 8. Atari800, commit `c85992c782f0ba04133e437e7d676b9f409c9936`,
 //!    <https://github.com/atari800/atari800/tree/c85992c782f0ba04133e437e7d676b9f409c9936>.
 //!    `src/antic.h:54–66` and `src/antic.c:813–900, 2765–2787, 2886–3027,
-//!    3187–3202, 3511–3528, 4039–4077` (comparison).
+//!    3187–3202, 3511–3528, 4039–4077` and `src/memory.c:645–673, 738–801`
+//!    (comparison, including split ANTIC and CPU views).
 //! 9. MAME, commit `83e7f7b5b91124bb5ce351468b944e8415277726`,
 //!    <https://github.com/mamedev/mame/tree/83e7f7b5b91124bb5ce351468b944e8415277726>.
 //!    `src/mame/atari/antic.cpp:1900–1963, 1974–2033, 2069–2336`,
 //!    `src/mame/atari/antic.h:27` and
-//!    `src/mame/atari/atari400.cpp:684–693, 2310–2338, 2517–2518`
+//!    `src/mame/atari/antic.cpp:1138–1143` and
+//!    `src/mame/atari/atari400.cpp:684–693, 2004–2056, 2233–2307,
+//!    2310–2338, 2517–2518`
 //!    (comparison, 5200 address decoding and chip wiring).
 //! 10. Altirra 4.40, `src/Altirra/source/gtia.cpp:2516–2529` (right
 //!     edge of the displayed aperture).

@@ -16,7 +16,7 @@ A high transmit-empty bit can let initialization progress while a later configur
 
 ## What the references say
 
-Rockwell (official) defines index $1E D3 as TX empty and $0B D7 as tone detector energy. Fullsnes (single-source, nocash) maps them to $FB:C1BC and $FB:C196 and documents BIOS polling and index $1F configuration acknowledgment. The development wiki (single-source) gives whole-byte observations including $FB:C1B2=$46. HACK-0022 currently proves a two-mask approximation for MD only.
+Rockwell (official) defines index $1E D3 as TX empty and $0B D7 as tone detector energy. Fullsnes (single-source, nocash) maps them to $FB:C1BC and $FB:C196 and documents BIOS polling and index $1F configuration acknowledgment. The development wiki (single-source) gives whole-byte observations including $FB:C1B2=$46. The headless offline run behind HACK-0022 covers the two-mask approximation on MD only.
 
 ## How it could be settled
 
@@ -24,4 +24,4 @@ Cold-boot both inventory images against real disconnected boards and capture the
 
 ## Current implementation choice
 
-Stage 1 only. The candidate offline masks are $08/$08 at $FB:C1BC and $00/$80 at $FB:C196 for selected pump reads. The other responses and sufficiency of the masks remain open.
+The SNES adapter applies HACK-0022 through `top_cart::xband_asic`. The offline masks are $08/$08 at $FB:C1BC and $00/$80 at $FB:C196 for selected pump reads. The other responses and sufficiency of the masks remain open.

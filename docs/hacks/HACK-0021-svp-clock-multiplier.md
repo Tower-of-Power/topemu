@@ -23,7 +23,7 @@
   settle. Synthetic programs verify clock scaling, split/save determinism and
   the unchanged 1× hashes. Hardware measurements improve the baseline separately.
 - References: owner request; frontend enhancement policy.
-- prior discussion
+- Issue: #263
 
 The integer edge sequence for accelerated clocks is `ceil(k × 14 / h)` MD
 master ticks, where `h` is twice the selected multiplier. The saved next edge
@@ -43,5 +43,22 @@ Desktop: this game's **Settings → Hacks → SVP clock multiplier**, shown only
 when the selected cartridge board is SVP. Changes apply at the next start.
 The shared pre-load catalog supplies the same five values to libretro as
 `HACK-0021`. Once content is loaded, the session's option schema and integrity
-report include this key only for SVP cartridges. The active hack is included in integrity reports, status/MCP hack bits and
-libretro load diagnostics.
+report include this key only for SVP cartridges. The active hack is included in
+integrity reports, status/MCP hack bits and libretro load diagnostics.
+
+Tests that define the enhancement:
+
+- `crates/top-svp/src/tests.rs`: `clock_multiplier_scales_instructions_per_field`
+  and `accelerated_clock_phase_survives_split_restore_reset_and_denial`.
+- `crates/top-core/tests/cartridge_machine.rs`:
+  `svp_clock_identity_restore_exact_and_strict`.
+- `crates/top-session/tests/support/md.rs`, module `svp_clock_tests`: schema
+  scope, integrity refusal, strict mode, rewind, replay and run-ahead.
+- `crates/top-libretro/src/ffi/options.rs`:
+  `svp_clock_registers_and_reads_all_values_in_legacy_and_v2`.
+- `apps/top-app/src/desktop/config_edits.rs`:
+  `svp_clock_roundtrips_all_values_as_one_game_option`.
+
+They use synthetic programs. No SVP program in them loops in cartridge ROM at
+an accelerated clock, so the ROM wait-state scaling above follows from the clock model rather
+than from a dedicated test.

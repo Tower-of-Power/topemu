@@ -3735,6 +3735,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pia"
+version = "0.1.0"
+
+[[package]]
 name = "top-platform-sdl"
 version = "0.1.0"
 dependencies = [
@@ -3920,6 +3924,10 @@ dependencies = [
  "blake3",
  "librashader",
 ]
+
+[[package]]
+name = "top-sio"
+version = "0.1.0"
 
 [[package]]
 name = "top-sm83"
