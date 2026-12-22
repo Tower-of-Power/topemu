@@ -72,7 +72,7 @@ use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
     AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, HostedCoreReading,
-    NeoGeoBoardReading, ShellStatus, SpeedBand, SpeedReading,
+    NeoGeoBoardReading, PceSave, ShellStatus, SpeedBand, SpeedReading,
 };
 use top_i18n::t;
 
@@ -189,7 +189,10 @@ impl ShellModel<'_> {
             && self.status.cd.is_none_or(|disc| {
                 matches!(
                     disc.kind,
-                    DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd | DiscKind::Fds
+                    DiscKind::X32Cd { .. }
+                        | DiscKind::NeoGeoCd
+                        | DiscKind::PcFx { .. }
+                        | DiscKind::Fds
                 )
             })
             && self.status.linked_gg.is_none()
@@ -219,7 +222,7 @@ impl ShellModel<'_> {
             && self
                 .status
                 .cd
-                .is_none_or(|disc| disc.kind != DiscKind::MegaLd)
+                .is_none_or(|disc| !matches!(disc.kind, DiscKind::MegaLd | DiscKind::PcFx { .. }))
             && self.status.linked_gg.is_none()
     }
 
@@ -345,8 +348,12 @@ pub enum ShellCommand {
     CdDisc(u32),
     ImportCdBram,
     ExportCdBram,
+    ImportPceSave(PceSave),
+    ExportPceSave(PceSave),
+    ExportPcfxCard,
     OpenNeoGeoCd,
     OpenTdo,
+    OpenPcfx,
     OpenMegaLd {
         japan: bool,
     },
@@ -2240,7 +2247,10 @@ impl Shell {
                     if model.status.cd.is_some_and(|disc| {
                         !matches!(
                             disc.kind,
-                            DiscKind::NeoGeoCd | DiscKind::Tdo | DiscKind::Fds
+                            DiscKind::NeoGeoCd
+                                | DiscKind::Tdo
+                                | DiscKind::PcFx { .. }
+                                | DiscKind::Fds
                         )
                     }) {
                         menu_item(
@@ -2258,6 +2268,11 @@ impl Shell {
                             out,
                         );
                     }
+                    for (save, present) in PceSave::ALL.into_iter().zip(model.status.pce_saves) {
+                        if present {
+                            pce_save_items(ui, save, out);
+                        }
+                    }
                     if model
                         .status
                         .cd
@@ -2270,6 +2285,24 @@ impl Shell {
                             ShellCommand::ExportCdBram,
                             out,
                         );
+                    }
+                    if let Some(DiscKind::PcFx { fxbmp }) = model.status.cd.map(|disc| disc.kind) {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-export-backup-ram"),
+                            true,
+                            ShellCommand::ExportCdBram,
+                            out,
+                        );
+                        if fxbmp {
+                            menu_item(
+                                ui,
+                                &t!("shell-menu-export-pcfx-card"),
+                                true,
+                                ShellCommand::ExportPcfxCard,
+                                out,
+                            );
+                        }
                     }
                     ui.separator();
                     achievements_item(ui, model, out);
@@ -3167,6 +3200,26 @@ fn menu_item(
     }
 }
 
+/// Game → import and export one save memory of a PC Engine.
+fn pce_save_items(ui: &mut Ui, save: PceSave, out: &mut Vec<ShellCommand>) {
+    let (import, export) = match save {
+        PceSave::BackupRam => (
+            t!("shell-menu-import-backup-ram"),
+            t!("shell-menu-export-backup-ram"),
+        ),
+        PceSave::TennokoeBank => (
+            t!("shell-menu-import-tennokoe-bank"),
+            t!("shell-menu-export-tennokoe-bank"),
+        ),
+        PceSave::MemoryBase => (
+            t!("shell-menu-import-memory-base"),
+            t!("shell-menu-export-memory-base"),
+        ),
+    };
+    menu_item(ui, &import, true, ShellCommand::ImportPceSave(save), out);
+    menu_item(ui, &export, true, ShellCommand::ExportPceSave(save), out);
+}
+
 /// The BIOS-only boots, in Game → Start console without a game. The
 /// systems sidebar's context menu offers the same list (UX-A2, plan r3
 /// §2.2 M3), and each sends the command the old "(no disc)" items sent.
@@ -3182,6 +3235,7 @@ const fn console_command(boot: ConsoleBoot) -> ShellCommand {
         ConsoleBoot::MegaLdJapan => ShellCommand::OpenMegaLd { japan: true },
         ConsoleBoot::NeoGeoCd => ShellCommand::OpenNeoGeoCd,
         ConsoleBoot::Tdo => ShellCommand::OpenTdo,
+        ConsoleBoot::PcFx => ShellCommand::OpenPcfx,
     }
 }
 

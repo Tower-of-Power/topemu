@@ -36,6 +36,7 @@ mod pce_audio_cd;
 mod pce_faults;
 mod pce_timing;
 mod pcfx;
+mod pcfx_audio_cd;
 mod pcfx_aurora;
 mod profiler;
 mod snes_events;
@@ -74,6 +75,7 @@ pub use pce_audio_cd::*;
 pub use pce_faults::*;
 pub use pce_timing::*;
 pub use pcfx::*;
+pub use pcfx_audio_cd::*;
 pub use pcfx_aurora::*;
 pub use profiler::*;
 pub use snes_events::*;
@@ -1671,6 +1673,44 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether passive `SoundBox` and KING views are available.
+    fn pcfx_audio_cd_supported(&self) -> bool {
+        false
+    }
+
+    /// Inspect the `SoundBox` at the current cut.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn pcfx_audio_view(&self) -> Result<PcfxAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Inspect the KING CD interface and target at the current cut.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn pcfx_cd_view(&self) -> Result<PcfxCdView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Set which PSG voices are muted in PC-FX host playback.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn set_pcfx_psg_mute(&mut self, _muted: [bool; 6]) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable PC-FX audio/CD counters while a monitor panel is visible.
+    /// Disabling the monitor also clears its PSG mutes.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn set_pcfx_audio_cd_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// PC Engine PSG hardware is available.
     fn pce_audio_supported(&self) -> bool {
         false
@@ -2108,6 +2148,20 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if tracking is unsupported or admission is refused.
     fn set_last_writer_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Address of the active PC Engine guest print rule.
+    fn pce_print_address(&self) -> Option<PceCodeAddress> {
+        None
+    }
+    /// Observe writes at this logical or physical address as console bytes.
+    ///
+    /// # Errors
+    /// The target is invalid or the probe does not support this feature.
+    fn set_pce_print_address(
+        &mut self,
+        _address: Option<PceCodeAddress>,
+    ) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// An owned view of the retained `KDebug` console, if supported.

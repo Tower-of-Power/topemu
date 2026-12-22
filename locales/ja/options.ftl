@@ -604,6 +604,39 @@ option-pce-model-us = TurboGrafx-16（北米）
 # Context: PC Engine console choice. Room: ~28 characters.
 option-pce-model-sgx = SuperGrafx
 
+# Context: PC Engine General tab, which CD drive hardware the console has. Room: ~24 characters.
+option-pce-cd-unit = CDドライブ
+    .help = 本体のCDドライブの種類です。変更するとゲームは最初から始まります。
+# Context: PC Engine CD drive choice. Room: ~28 characters.
+option-pce-cd-unit-auto = 自動
+# Context: PC Engine CD drive choice; hardware names. Room: ~28 characters.
+option-pce-cd-unit-interface = CD-ROM² / TurboGrafx-CD
+# Context: PC Engine CD drive choice; hardware name. Room: ~28 characters.
+option-pce-cd-unit-super = Super CD-ROM²
+# Context: PC Engine CD drive choice; console names. Room: ~28 characters.
+option-pce-cd-unit-duo = Duo / TurboDuo
+# Context: PC Engine CD drive choice; a handheld console and its adapter. Room: ~28 characters.
+option-pce-cd-unit-lt = PC Engine LT + PI-AD18
+# Context: PC Engine General tab, which card boots the CD. Room: ~24 characters.
+option-pce-system-card = CDのシステムカード
+    .help = ディスクを起動するカードです。ファイルはBIOSで追加します。変更するとゲームは最初から始まります。
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-auto = 自動
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v1 = System Card 1.0
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v2 = System Card 2.x
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v3 = System Card 3.0
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-pro = Arcade Card Pro
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-duo = Arcade Card Duo
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-blue = Games Express 青
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-green = Games Express 緑
+
 # Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
 option-pce-encoding = ファイルの並び
     .help = ゲームファイルがカードから吸い出されたときの並びです。黒い画面や乱れた表示になる場合は変更してください。
@@ -790,3 +823,29 @@ option-a7800-palette-auto = 本体の方式
 option-a7800-palette-ntsc = NTSC
 # Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
 option-a7800-palette-pal = PAL
+
+## PC-FX settings and Controls tab.
+
+# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
+option-pcfx-fxbmp = FX-BMP メモリーカード
+    .help = 128 KiB のバックアップメモリーカードを装着します。
+
+# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-pcfx-port1 = コントローラーポート 1
+    .help = このポートに何を接続するかを選びます。
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-none = 未接続
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-pad = PC-FX パッド
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-mouse = PC-FX マウス
+
+# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-pcfx-port2 = コントローラーポート 2
+    .help = このポートに何を接続するかを選びます。
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-none = 未接続
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-pad = PC-FX パッド
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-mouse = PC-FX マウス

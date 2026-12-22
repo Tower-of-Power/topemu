@@ -904,3 +904,59 @@ tdo-nvram-export-profile = Escolha outro destino para a cópia de trabalho. Este
 tdo-control-fire = Disparo
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Ficha
+
+## PC Engine CD.
+
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard1 = CD-ROM² System Card 1.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2 = CD-ROM² System Card 2.x
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2-us = TurboGrafx CD System Card 2.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3 = Super CD-ROM² System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3-us = Super System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-blue = Cartão azul da Games Express
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-green = Cartão verde da Games Express
+# Context: BIOS list status of a PC Engine CD boot card with no file. Room: ~16 characters.
+pce-bios-missing = Não encontrado
+# Context: BIOS list status: the file has the wrong size; $expected is in KiB, $actual in bytes. Room: one line.
+pce-bios-size = Tamanho errado: { $actual } bytes em vez de { $expected } KiB
+# Context: BIOS list status: the file is no known boot card. Room: one line.
+pce-bios-unknown = Dump desconhecido
+# Context: BIOS list status: the file is another card; $found is that card's name. Room: one line.
+pce-bios-mismatch = Este é { $found }
+
+## PC-FX desktop.
+
+# Context: Game menu item and Home button that boot a PC-FX console without a disc inserted. Room: ~24 characters.
+pcfx-start-console = PC-FX (sem disco)
+# Context: BIOS settings row and launch-failure text: the PC-FX console BIOS. Room: ~28 characters.
+settings-bios-slot-pcfx-bios = BIOS do PC-FX
+# Context: BIOS settings status when no PC-FX BIOS file is chosen or found. Room: ~20 characters.
+pcfx-bios-needed = Falta o arquivo
+# Context: BIOS settings note under the PC-FX BIOS row; says which files are accepted.
+pcfx-bios-accepted = BIOS do PC-FX 1.00, 1 MiB.
+# Context: BIOS settings note and launch refusal for the 1.01 PC-FX BIOS, which cannot boot yet.
+pcfx-bios-unqualified = O BIOS 1.01 do PC-FX ainda não é compatível. Escolha o BIOS 1.00.
+# Context: BIOS settings note and launch refusal when there is no PC-FX BIOS.
+pcfx-bios-missing = Escolha um BIOS do PC-FX em Configurações → BIOS.
+# Context: The chosen PC-FX BIOS file has the wrong size; $bytes is its size.
+pcfx-bios-size = Este arquivo tem { $bytes } bytes. Um BIOS do PC-FX tem 1 MiB.
+# Context: The chosen PC-FX BIOS file is not one of the recognised dumps.
+pcfx-bios-unknown = Este arquivo não é um BIOS do PC-FX conhecido.
+# Context: The chosen file is the ROM of the PC-FXGA expansion card for PCs.
+pcfx-bios-fxga = Este é o ROM da placa PC-FXGA, não o BIOS do console.
+# Context: The chosen file is the ROM of the FX-SCSI adapter; FX-SCSI is its product name.
+pcfx-bios-scsi = Este é o ROM do FX-SCSI, não o BIOS do console.
+# Context: The chosen PC-FX BIOS file cannot be read; $error is the system's message.
+pcfx-bios-unreadable = Não foi possível ler o arquivo do BIOS: { $error }
+# Context: Launch refusal for a disc made for the PC-FXGA expansion card.
+pcfx-disc-fxga = Discos de PC-FXGA não são compatíveis.
+# Context: Launch refusal for a disc set that mixes PC-FX discs with another console's.
+pcfx-disc-foreign = Um disco deste conjunto pertence a outro sistema.
+# Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
+pcfx-export-live = Escolha outro arquivo. O console grava a memória de backup neste.

@@ -54,6 +54,9 @@ pub(crate) fn bind(
     line: u32,
     bound_line: &mut Option<u32>,
 ) -> Result<Vec<u32>, DebugError> {
+    if line == 0 {
+        return Err(DebugError::InvalidTarget);
+    }
     let path = table.resolve_file(file).ok_or(DebugError::InvalidTarget)?;
     let (actual, ranges) = table
         .code_at_or_after(path, line)

@@ -44,6 +44,18 @@ pub struct HostedCoreReading<'a> {
     pub serialization_note: Option<&'a str>,
 }
 
+/// A save memory of a running PC Engine that the player can import or export.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PceSave {
+    BackupRam,
+    TennokoeBank,
+    MemoryBase,
+}
+
+impl PceSave {
+    pub const ALL: [Self; 3] = [Self::BackupRam, Self::TennokoeBank, Self::MemoryBase];
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent indicators can appear together.
 pub struct ShellStatus<'a> {
@@ -54,6 +66,8 @@ pub struct ShellStatus<'a> {
     pub linked_gg: Option<super::GgPresentation>,
     pub sms_vdp: bool,
     pub cd: Option<&'a DiscReading>,
+    /// Which save memories a running PC Engine has, in [`PceSave::ALL`] order.
+    pub pce_saves: [bool; 3],
     pub mdplus: Option<(&'a DiscReading, bool)>,
     pub speed: Option<SpeedReading>,
     pub recording_seconds: Option<f64>,
@@ -128,10 +142,16 @@ impl ShellStatus<'_> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscKind {
     MegaCd,
-    X32Cd { exact: bool },
+    X32Cd {
+        exact: bool,
+    },
     MegaLd,
     NeoGeoCd,
     Tdo,
+    /// PC-FX, with whether an FX-BMP card is fitted.
+    PcFx {
+        fxbmp: bool,
+    },
     Fds,
 }
 
@@ -147,7 +167,7 @@ impl DiscKind {
             Self::X32Cd { exact: true } => "shell-debugger-notice-32x-cd",
             Self::X32Cd { exact: false } => "shell-debugger-notice-32x-cd-exact",
             Self::MegaLd => "shell-debugger-notice-mega-ld",
-            Self::NeoGeoCd | Self::Tdo | Self::Fds => return None,
+            Self::NeoGeoCd | Self::Tdo | Self::PcFx { .. } | Self::Fds => return None,
         };
         Some(t!(id))
     }

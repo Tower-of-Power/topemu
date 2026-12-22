@@ -46,6 +46,8 @@ pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod pce;
+pub(crate) mod pcecd;
+pub(crate) mod pcfx;
 mod pcfx_symbols;
 pub(crate) mod snes;
 mod source;
@@ -330,6 +332,7 @@ enum Launch {
     X32Cd(Box<X32CdLaunch>),
     Ngcd(Box<ngcd::Media>),
     Tdo(Box<tdo::Media>),
+    Pcfx(Box<pcfx::Media>),
     Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
@@ -956,6 +959,7 @@ pub(crate) fn stage_game_traced(
     Ok(staged)
 }
 
+#[allow(clippy::too_many_lines)] // Route one opened disc to its system.
 pub(crate) fn stage_disc(
     config: &Config,
     folders: &crate::folders::Folders,
@@ -965,7 +969,33 @@ pub(crate) fn stage_disc(
 ) -> Result<Staged, Refusal> {
     use top_content::{DiscFamily, DiscIdentification};
     if crate::disc_target::is_playlist(&source.path) {
-        return stage_selected_disc(config, folders, source, None, DiscFamily::Sega, trace);
+        // A playlist is a Sega set unless its first disc is a PC-FX disc.
+        // An unreadable one keeps the Sega path's diagnosis.
+        let pcfx = top_content::read_disc_playlist(&source.path)
+            .ok()
+            .and_then(|members| members.into_iter().next())
+            .and_then(|member| {
+                ngcd::probe(
+                    &member,
+                    &top_content::ImportOptions::new(),
+                    &ngcd::stream_options(folders, config),
+                )
+                .ok()
+            })
+            .filter(|probe| {
+                probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx)
+            });
+        let (choice, family) = match pcfx {
+            Some(probe) => (
+                Some(ngcd::Choice {
+                    path: source.path.clone(),
+                    probe,
+                }),
+                DiscFamily::PcFx,
+            ),
+            None => (None, DiscFamily::Sega),
+        };
+        return stage_selected_disc(config, folders, source, choice, family, trace);
     }
     let refuse = |error: String| Refusal {
         source: Box::new(source.clone()),
@@ -999,6 +1029,13 @@ pub(crate) fn stage_disc(
     {
         return Err(refuse(
             "This disc identifies as 3DO. Open it again to choose its system.".into(),
+        ));
+    }
+    if retry_mega_cd
+        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx)
+    {
+        return Err(refuse(
+            "This disc identifies as PC-FX. Open it again to choose its system.".into(),
         ));
     }
     let explicit_sega = retry_mega_cd
@@ -1134,35 +1171,8 @@ pub(crate) fn stage_selected_disc(
                 Problem::new(summary, "Disc launch"),
             ))
         }
-        top_content::DiscFamily::PceCd => {
-            let key = imported
-                .map(|choice| choice.probe.disc.pce_cd_sha1())
-                .transpose()
-                .map_err(|error| {
-                    Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
-                })?
-                .map(|hash| format!("pcecd-{:x}", sha1::digest::Output::<sha1::Sha1>::from(hash)));
-            Err(Refusal::new(
-                source,
-                key,
-                Problem::new("PC Engine CD is not supported yet.", "Disc launch"),
-            ))
-        }
-        top_content::DiscFamily::PcFx => {
-            let fxga = imported
-                .and_then(|choice| choice.probe.evidence.pcfx)
-                .is_some_and(|disc| disc.board == top_content::PcfxBoard::Fxga);
-            let summary = if fxga {
-                "PC-FXGA discs are not supported."
-            } else {
-                "PC-FX is not supported yet."
-            };
-            Err(Refusal::new(
-                source,
-                None,
-                Problem::new(summary, "Disc launch"),
-            ))
-        }
+        top_content::DiscFamily::PceCd => pcecd::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::PcFx => pcfx::stage(config, folders, source, imported, trace),
     }
 }
 
@@ -1199,7 +1209,7 @@ fn stage_sega_disc_set(
         if !explicit && !probe.evidence.allows_sega_tray() {
             if probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PceCd) {
                 return Err(refuse(io::Error::other(format!(
-                    "{}: PC Engine CD is not supported yet.",
+                    "{} is a PC Engine CD. Open it separately to play it.",
                     path.display(),
                 ))));
             }
@@ -2211,6 +2221,7 @@ impl Staged {
             }
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Tdo(media) => return media.diagnostic_media(),
+            Launch::Pcfx(media) => return media.diagnostic_media(),
             Launch::Jag(_) => info.system = "jag",
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
@@ -2230,7 +2241,12 @@ impl Staged {
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
             Launch::Nes(nes) => return nes.diagnostic_media(),
-            Launch::Pce(pce) => info.region = Some(pce.console().into()),
+            Launch::Pce(pce) => {
+                if let Some(disc) = pce.disc_diagnostics() {
+                    return disc;
+                }
+                info.region = Some(pce.console().into());
+            }
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -2278,6 +2294,14 @@ impl Staged {
     pub(crate) fn tdo_titles(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::Tdo(media) => Some(&media.titles),
+            _ => None,
+        }
+    }
+
+    /// A PC-FX launch's disc titles, and whether its FX-BMP card is fitted.
+    pub(crate) fn pcfx(&self) -> Option<(&[String], bool)> {
+        match &self.launch {
+            Launch::Pcfx(media) => Some((&media.titles, media.fxbmp())),
             _ => None,
         }
     }
@@ -2372,8 +2396,12 @@ impl Staged {
         self.discovery = Some(Discovery { mdplus, cd });
     }
 
-    /// SHA-1 of the primary cartridge bytes the session starts with.
+    /// SHA-1 of the primary cartridge bytes the session starts with, or the
+    /// catalogue identity of a PC Engine disc.
     pub fn rom_sha1(&self) -> String {
+        if let Some(sha1) = self.pce_disc_sha1() {
+            return sha1.into();
+        }
         let bytes = match &self.launch {
             Launch::Linked(linked) => &*linked.seats[0].payload,
             Launch::Snes(snes) => snes.canonical_rom_bytes(),
@@ -2387,6 +2415,21 @@ impl Staged {
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
+    }
+
+    pub(crate) fn pce_disc_sha1(&self) -> Option<&str> {
+        match &self.launch {
+            Launch::Pce(pce) => pce.disc_sha1(),
+            _ => None,
+        }
+    }
+
+    /// The saves folder and installed memories of a PC Engine start.
+    pub(crate) fn pce_saves(&self) -> Option<(std::path::PathBuf, [Option<String>; 3])> {
+        match &self.launch {
+            Launch::Pce(pce) => Some(pce.saves()),
+            _ => None,
+        }
     }
 
     pub(crate) fn libretro(&self) -> Option<&libretro::LibretroLaunch> {
@@ -2438,7 +2481,8 @@ impl Staged {
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::Tdo(_)
-            | Launch::A7800(_) => None,
+            | Launch::A7800(_)
+            | Launch::Pcfx(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -2537,6 +2581,14 @@ impl Staged {
         matches!(self.launch, Launch::Pbc(_))
     }
 
+    /// PC Engine sidecar names and import diagnostics.
+    pub fn pce_symbols(&self) -> Option<(&top_session::pce_symbols::PceSymbols, &[String])> {
+        match &self.launch {
+            Launch::Pce(start) => Some((&start.symbols, &start.symbol_diagnostics)),
+            _ => None,
+        }
+    }
+
     /// Pocket sidecar names, and why a file beside the image was not loaded.
     pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
         match &self.launch {
@@ -2568,6 +2620,7 @@ impl Staged {
             | Launch::X32Cd(_)
             | Launch::Ngcd(_)
             | Launch::Tdo(_)
+            | Launch::Pcfx(_)
             | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::A2600(_)
@@ -2598,6 +2651,7 @@ impl Staged {
             | Launch::X32Cd(_)
             | Launch::Ngcd(_)
             | Launch::Tdo(_)
+            | Launch::Pcfx(_)
             | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::A2600(_)
@@ -2661,6 +2715,11 @@ impl Staged {
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Tdo(media) = &self.launch {
+            return media
+                .spawn(clock, &self.files.save, options)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Pcfx(media) = &self.launch {
             return media
                 .spawn(clock, &self.files.save, options)
                 .map_err(|error| self.refusal(&error));

@@ -45,6 +45,8 @@ fn firmware(profile: Profile) -> Firmware {
         expansion: (profile.board == Board::Cd).then(|| Image::new(&vec![0xff; 0x4_0000])),
         console_class: Console::Open,
         expansion_class: Expansion::Retail,
+        memory_track: None,
+        cd_eeprom_seed: None,
     }
 }
 
@@ -2151,6 +2153,226 @@ mod cd {
             jerry.read(0xa14a, end, grid.system_period().get()),
             Some(0x5249)
         );
+    }
+
+    fn storage(part: Option<super::super::MemoryTrack>) -> System<Jag> {
+        let boot = Firmware::synthetic_cd(&[], &[0x12, 0x34]);
+        let boot = match part {
+            Some(part) => boot.with_memory_track(part),
+            None => boot,
+        };
+        let cart = part.map(|_| {
+            super::super::Cartridge::parse(&[0x60, 0xfe], super::super::CartridgeFormat::Raw)
+                .unwrap()
+        });
+        let mut sys = System::jag_power_on_cartridge(boot, cart, 0, NonZeroU64::MIN).unwrap();
+        sys.machine.sys.board.state.overlay_done = true;
+        sys.machine.sys.bus.state.memcon1 = 3;
+        sys
+    }
+
+    fn track_word(sys: &mut System<Jag>, offset: u32, data: Option<u16>, at: u64) -> u16 {
+        let board = &mut sys.machine.sys.board;
+        let bus = &mut sys.machine.sys.bus;
+        let addr = 0x80_0000 + 4 * offset;
+        let kind = if data.is_some() {
+            CycleKind::Write
+        } else {
+            CycleKind::Read
+        };
+        let mut bytes = [0; 8];
+        bytes[..2].copy_from_slice(&data.unwrap_or_default().to_be_bytes());
+        let target = board.decode(addr, CPU, kind, 5, bus.state.memcon1);
+        let beat = Beat {
+            target,
+            addr,
+            len: 2,
+            byte_enable: 0xc0,
+            data: bytes,
+            ..Beat::default()
+        };
+        u16::try_from(board.effect(beat, CPU, kind, at, bus).0).unwrap()
+    }
+
+    fn track_command(sys: &mut System<Jag>, command: u16, at: u64) {
+        track_word(sys, 0x5555, Some(0xaa), at);
+        track_word(sys, 0x2aaa, Some(0x55), at);
+        track_word(sys, 0x5555, Some(command), at);
+    }
+
+    #[test]
+    fn absent_memory_track_and_cd_eeprom_have_separate_selects() {
+        use super::super::SaveKind;
+        let mut sys = storage(None);
+        assert!(sys.jag_save_image(SaveKind::MemoryTrack).is_none());
+        assert!(!sys.jag_seed_save(SaveKind::MemoryTrack, &[]));
+        assert_eq!(track_word(&mut sys, 0, None, 0), 0x1234);
+        access(&mut sys, 0, Some(0));
+        track_command(&mut sys, 0x90, 0);
+        assert_eq!(track_word(&mut sys, 0, None, 0), 0xffff);
+
+        assert!(sys.jag_seed_save(SaveKind::CdUnit, &[0x55; 128]));
+        assert!(!sys.jag_seed_save(SaveKind::CdUnit, &[0; 127]));
+        let bits = |sys: &mut System<Jag>, data: u16, count: u8| {
+            for bit in (0..count).rev() {
+                let di = if data & (1 << bit) != 0 { 4 } else { 0 };
+                access(sys, 0x2c, Some(di));
+                access(sys, 0x2c, Some(di | 2));
+            }
+        };
+        bits(&mut sys, 0x130, 9); // EWEN
+        access(&mut sys, 0x2c, Some(1));
+        bits(&mut sys, 0x143, 9); // WRITE word 3
+        bits(&mut sys, 0xa2, 8);
+        let mut tools = sys.jag_file_tools().unwrap();
+        let mut file = vec![0; tools.bound];
+        let size = sys.jag_save_file(&mut file, &mut tools).unwrap();
+        let mut restored = storage(None);
+        restored.jag_load_file(&file[..size], &mut tools).unwrap();
+        bits(&mut restored, 0x4c, 8);
+        access(&mut restored, 0x2c, Some(1));
+        access(&mut restored, 0x2c, Some(0));
+        assert_eq!(access(&mut restored, 0x2c, None), 0);
+        let deadline = restored
+            .machine
+            .sys
+            .board
+            .cd
+            .as_ref()
+            .unwrap()
+            .nvm
+            .eeprom
+            .deadline()
+            .unwrap();
+        sample(&mut restored, deadline);
+        assert_eq!(access(&mut restored, 0x2c, None), 8);
+        bits(&mut restored, 0x183, 9); // READ word 3
+        assert_eq!(access(&mut restored, 0x2c, None), 0); // dummy bit
+        let mut word = 0;
+        for _ in 0..16 {
+            bits(&mut restored, 0, 1);
+            word = (word << 1) | (access(&mut restored, 0x2c, None) >> 3);
+        }
+        assert_eq!(word, 0xa24c);
+        let saved = restored.jag_save_image(SaveKind::CdUnit).unwrap();
+        assert_eq!(saved.generation, 1);
+        assert_eq!(saved.bytes[4..10], [0x55, 0x55, 0xa2, 0x4c, 0x55, 0x55]);
+    }
+
+    #[test]
+    fn atmel_flash_formats_a_page_after_positional_restore() {
+        use super::super::{MemoryTrack, SaveKind};
+        let part = Some(MemoryTrack::At29c010);
+        let mut sys = storage(part);
+        assert!(sys.jag_save_image(SaveKind::Cartridge).is_none());
+        assert_eq!(track_word(&mut sys, 0, None, 0), 0x1234);
+        access(&mut sys, 0, Some(0));
+        sys.machine.sys.bus.state.memcon1 = 5;
+        assert_eq!(track_word(&mut sys, 0, None, 0), 0x60fe);
+        sys.machine.sys.bus.state.memcon1 = 3;
+        assert_eq!(track_word(&mut sys, 0, None, 0), 0xff);
+
+        let rate = sys.jag_timebase().ticks_per_second();
+        let id_delay = rate.div_ceil(100);
+        track_command(&mut sys, 0x90, 0);
+        assert_eq!(track_word(&mut sys, 0, None, id_delay - 1), 0xff);
+        assert_eq!(track_word(&mut sys, 0, None, id_delay), 0x1f);
+        assert_eq!(track_word(&mut sys, 1, None, id_delay), 0xd5);
+        track_word(&mut sys, 0, Some(0xf0), id_delay);
+        assert_eq!(track_word(&mut sys, 0, None, id_delay), 0x1f);
+        track_command(&mut sys, 0xf0, id_delay);
+        let at = 2 * id_delay;
+        assert_eq!(track_word(&mut sys, 0, None, at), 0xff);
+
+        let mut staged = storage(part);
+        access(&mut staged, 0, Some(0));
+        track_command(&mut staged, 0xa0, 0);
+        for i in 0..64 {
+            track_word(&mut staged, i, Some(0xda), 0);
+        }
+        let bytes = position(&staged);
+        let mut restored = storage(part);
+        restored
+            .jag_decode(&bytes, &mut restored.state_scratch())
+            .unwrap();
+        for i in 64..128 {
+            track_word(&mut restored, i, Some(0xda), 0);
+        }
+        let load = (rate * 150).div_ceil(1_000_000);
+        assert_eq!(track_word(&mut restored, 127, None, load - 1), 0xff);
+        assert_eq!(track_word(&mut restored, 127, None, load), 0x7f);
+        assert_eq!(
+            track_word(&mut restored, 127, None, load + id_delay - 1),
+            0x7f
+        );
+        assert_eq!(
+            restored
+                .jag_save_image(SaveKind::MemoryTrack)
+                .unwrap()
+                .generation,
+            0
+        );
+        assert_eq!(track_word(&mut restored, 127, None, load + id_delay), 0xda);
+        let save = restored.jag_save_image(SaveKind::MemoryTrack).unwrap();
+        assert_eq!(save.generation, 1);
+        assert_eq!(save.bytes[..128], [0xda; 128]);
+        assert_eq!(save.bytes[128], 0xff);
+    }
+
+    #[test]
+    fn amd_flash_restores_unlock_and_busy_erase_and_toggles_per_read() {
+        use super::super::{MemoryTrack, SaveKind};
+        let part = Some(MemoryTrack::Am29f010);
+        let mut sys = storage(part);
+        let mut seed = vec![0xff; 0x2_0000];
+        seed[0x4000] = 0x6f;
+        seed[0x8000] = 0x5a;
+        assert!(sys.jag_seed_save(SaveKind::MemoryTrack, &seed));
+        access(&mut sys, 0, Some(0));
+        track_command(&mut sys, 0x90, 0);
+        assert_eq!(track_word(&mut sys, 0, None, 0), 1);
+        assert_eq!(track_word(&mut sys, 1, None, 0), 0x20);
+        track_word(&mut sys, 1, Some(0xf0), 0);
+
+        track_command(&mut sys, 0xa0, 0);
+        track_word(&mut sys, 0x4000, Some(0xf3), 0);
+        let rate = sys.jag_timebase().ticks_per_second();
+        let program = (rate * 14).div_ceil(1_000_000);
+        let first = track_word(&mut sys, 0x4000, None, program - 1);
+        let next = track_word(&mut sys, 0x4000, None, program - 1);
+        assert_eq!(first ^ next, 0x40);
+        assert_eq!(first & 0x80, 0);
+        assert_eq!(track_word(&mut sys, 0x4000, None, program), 0x63);
+
+        // Save the completed program and staged erase prefix. The following
+        // erase is also serialized with its polling toggle in flight.
+        track_command(&mut sys, 0x80, program);
+        track_word(&mut sys, 0x5555, Some(0xaa), program);
+        track_word(&mut sys, 0x2aaa, Some(0x55), program);
+        let mut tools = sys.jag_file_tools().unwrap();
+        let mut file = vec![0; tools.bound];
+        let size = sys.jag_save_file(&mut file, &mut tools).unwrap();
+        let mut restored = storage(part);
+        restored.jag_load_file(&file[..size], &mut tools).unwrap();
+        track_word(&mut restored, 0x4000, Some(0x30), 0);
+        let first = track_word(&mut restored, 0x4000, None, 0);
+        assert_eq!(first & 0x80, 0);
+
+        let size = restored.jag_save_file(&mut file, &mut tools).unwrap();
+        sys.jag_load_file(&file[..size], &mut tools).unwrap();
+        assert_eq!(track_word(&mut sys, 0x4000, None, rate - 1), first ^ 0x40);
+        assert_eq!(track_word(&mut sys, 0x4000, None, rate), 0xff);
+        assert_eq!(track_word(&mut sys, 0x8000, None, rate), 0x5a);
+        assert_eq!(
+            sys.jag_save_image(SaveKind::MemoryTrack)
+                .unwrap()
+                .generation,
+            2
+        );
+
+        track_command(&mut sys, 0x80, rate);
+        track_command(&mut sys, 0x10, rate);
+        assert_eq!(track_word(&mut sys, 0x8000, None, 2 * rate), 0xff);
     }
 
     #[test]
