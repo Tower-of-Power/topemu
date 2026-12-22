@@ -12,7 +12,7 @@
   - Rockwell index `$0B` (`$3BC197` odd lane on MD, `$FB:C196` even byte on SNES): drives D7 low (`$00/$80`, no energy at the call-progress tone detector).
   - Other bits retain console bus residue (MDR on SNES, open bus on MD).
 - Hardware evidence: The archived Genesis driver, Fullsnes SNES port survey, and Rockwell RC2324DPL/RC2424DPL interface documentation identify both bits. The settled values agree with an empty transmitter and absence of dial tone. The hack holds them constant and leaves other bits to bus residue.
-- Evidence that would settle the remaining approximation: Capture the timing, full bytes, lane drive and preceding modem writes after reset and in dial mode on Genesis and SNES XBAND hardware (including U-3064 configuration waits). Compare a disconnected jack and a line simulator.
+- Evidence that would settle the remaining approximation: Capture the timing, full bytes, lane drive and preceding modem writes after reset and in dial mode on Genesis and SNES XBAND hardware (including U-3064 configuration waits). Compare a disconnected jack and a line simulator. [U-0601](../unknowns/U-0601-md-xband-asic-modem.md) holds the Mega Drive test design and the decision rule.
 - References: [MD data-pump mapping and offline status](../../crates/top-cart/src/xband.rs) (behaviour note 7), [SNES XBAND specification](../../crates/top-core/src/snes/xband.rs) (behaviour note 5), [shared ASIC module](../../crates/top-cart/src/xband_asic.rs), and [U-3064](../unknowns/U-3064-snes-xband-modem-idle.md).
-- Disable in the XBAND session's hypothesis settings (or `--no-offline-modem` in SNES headless launch); active status is bound into machine and File savestate identity and refused under Hardcore/Ranked/Verify claims.
-- Issues: #689, #947
+- Disable in the XBAND session's hypothesis settings (or `--no-offline-modem` in SNES headless launch); active status is bound into machine and File savestate identity. SNES sessions refuse Hardcore, Ranked and Verify claims while it is on. Mega Drive sessions accept it at its registry default and list it in the integrity report.
+- Issues: #265 (hardware measurement, legacy #689), #947 (SNES adapter)
