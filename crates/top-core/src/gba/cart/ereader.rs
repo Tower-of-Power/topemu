@@ -761,6 +761,7 @@ impl Camera {
             (SerialPhase::Idle, _) | (SerialPhase::Read, 8) => true,
             (SerialPhase::Read, bit) => {
                 self.registers
+                    .as_slice()
                     .get(usize::from(self.register_index()))
                     .copied()
                     .unwrap_or(0)

@@ -171,58 +171,79 @@ pub fn import(bytes: &[u8], format: CardFormat) -> Result<Vec<CardStrip>, CardEr
     }
 }
 
-// Candidate strip lengths are all multiples of the corresponding block size.
-// Count complete paths backwards, saturating at two, to avoid backtracking.
+// The file offsets form a forward-only graph. Count valid paths up to two
+// and retain a predecessor for reconstruction once there is exactly one.
 fn segmented(bytes: &[u8], raw: bool) -> Result<Vec<CardStrip>, CardError> {
     let unit = if raw { RAW_BLOCK } else { DATA };
     if bytes.is_empty() || bytes.len() % unit != 0 {
         return Err(CardError::Format);
     }
     let end = bytes.len() / unit;
-    let mut paths = vec![(0u8, None); end + 1];
-    paths[end].0 = 1;
-    let mut error = CardError::Format;
-    for i in (0..end).rev() {
+    let mut paths = vec![(0u8, 0usize, None); end + 1];
+    paths[0].0 = 1;
+    let mut failure = (0, CardError::Format);
+    for i in 0..end {
+        let (count, strip, _) = paths[i];
+        if count == 0 {
+            continue;
+        }
         for g in GEOMETRIES {
             let len = if raw { g.raw_len() } else { g.bin_len() };
             let next = i + len / unit;
-            if paths.get(next).is_none_or(|step| step.0 == 0) {
+            let Some(path) = paths.get_mut(next) else {
                 continue;
-            }
+            };
             let candidate = &bytes[i * unit..next * unit];
             let checked = if raw {
+                // Check the header before allocating a candidate correction buffer.
                 block_header(candidate, &[], g)
+                    .ok_or(CardError::BlockHeader { strip })
+                    .and_then(|header| decode_raw(&mut candidate.to_vec(), &[], g, strip, header))
                     .map(|_| ())
-                    .ok_or(CardError::BlockHeader { strip: 0 })
             } else {
-                validate_bin(candidate, g, 0).map(|_| ())
+                validate_bin(candidate, g, strip).map(|_| ())
             };
             match checked {
                 Ok(()) => {
-                    let count = paths[i].0 + paths[next].0;
-                    paths[i] = (count.min(2), Some((next, g)));
+                    let total = (path.0 + count).min(2);
+                    *path = (total, strip + 1, Some((i, g)));
                 }
-                Err(failure) if i == 0 => error = failure,
-                Err(_) => {}
+                Err(error) => {
+                    let detail = |error| match error {
+                        CardError::Codeword { .. } | CardError::DataChecksum { .. } => 2,
+                        CardError::Format => 0,
+                        _ => 1,
+                    };
+                    if (i, detail(error)) > (failure.0, detail(failure.1)) {
+                        failure = (i, error);
+                    }
+                }
             }
         }
     }
-    if paths[0].0 > 1 {
-        return Err(CardError::Ambiguous);
+    match paths[end].0 {
+        0 => return Err(failure.1),
+        1 => {}
+        _ => return Err(CardError::Ambiguous),
     }
-    let mut strips = Vec::new();
-    let mut i = 0;
-    while let Some((next, g)) = paths[i].1 {
-        let candidate = &bytes[i * unit..next * unit];
-        let index = strips.len();
-        strips.push(if raw {
-            from_raw(candidate.to_vec(), &[], g, index, None)?
-        } else {
-            from_bin(candidate.to_vec(), g, index)?
-        });
-        i = next;
+    let mut offsets = Vec::new();
+    let mut next = end;
+    while let Some((i, g)) = paths[next].2 {
+        offsets.push((g, &bytes[i * unit..next * unit]));
+        next = i;
     }
-    if i == end { Ok(strips) } else { Err(error) }
+    offsets
+        .into_iter()
+        .rev()
+        .enumerate()
+        .map(|(index, (g, candidate))| {
+            if raw {
+                from_raw(candidate.to_vec(), &[], g, index, None)
+            } else {
+                from_bin(candidate.to_vec(), g, index)
+            }
+        })
+        .collect()
 }
 
 fn block_header(raw: &[u8], erased: &[bool], g: Geometry) -> Option<[u8; 24]> {
@@ -264,6 +285,26 @@ fn from_raw(
     original: Option<Swipe>,
 ) -> Result<CardStrip, CardError> {
     let header = block_header(&raw, erased, g).ok_or(CardError::BlockHeader { strip })?;
+    let (bin, global_checksum_ok) = decode_raw(&mut raw, erased, g, strip, header)?;
+    let swipe = match original {
+        Some(swipe) => swipe,
+        None => make_swipe(bitmap::render(g, &raw))?,
+    };
+    Ok(CardStrip {
+        swipe,
+        bin: Some(bin.into_boxed_slice()),
+        raw: Some(raw.into_boxed_slice()),
+        global_checksum_ok,
+    })
+}
+
+fn decode_raw(
+    raw: &mut [u8],
+    erased: &[bool],
+    g: Geometry,
+    strip: usize,
+    header: [u8; 24],
+) -> Result<(Vec<u8>, bool), CardError> {
     for (b, block) in raw.chunks_exact_mut(RAW_BLOCK).enumerate() {
         let i = (2 * b) % 24;
         block[..2].copy_from_slice(&header[i..i + 2]);
@@ -281,16 +322,7 @@ fn from_raw(
         bin.extend_from_slice(&word[..DATA]);
     }
     let global_checksum_ok = validate_bin(&bin, g, strip)?;
-    let swipe = match original {
-        Some(swipe) => swipe,
-        None => make_swipe(bitmap::render(g, &raw))?,
-    };
-    Ok(CardStrip {
-        swipe,
-        bin: Some(bin.into_boxed_slice()),
-        raw: Some(raw.into_boxed_slice()),
-        global_checksum_ok,
-    })
+    Ok((bin, global_checksum_ok))
 }
 
 fn from_bin(bin: Vec<u8>, g: Geometry, strip: usize) -> Result<CardStrip, CardError> {
@@ -498,6 +530,14 @@ mod tests {
         assert_eq!(strips[1].swipe(), second[0].swipe());
         raw.push(0);
         assert!(import(&raw, CardFormat::Raw).is_err());
+
+        let mut bin = first[0].full_bin().unwrap().to_vec();
+        bin.extend_from_slice(second[0].full_bin().unwrap());
+        bin[1344 + DATA] ^= 1;
+        assert!(matches!(
+            import(&bin, CardFormat::Bin),
+            Err(CardError::DataChecksum { strip: 1 })
+        ));
     }
 
     fn launch() -> GbaSession {

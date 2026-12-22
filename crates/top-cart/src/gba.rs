@@ -328,6 +328,9 @@ pub fn scan_markers(rom: &[u8]) -> Vec<SaveMarker> {
 }
 
 /// Resolve the board once, before construction.
+///
+/// An e-Reader revision fixes its Flash chip and geometry. Save overrides and
+/// SDK markers apply only to boards without an e-Reader.
 #[must_use]
 pub fn resolve(rom: &[u8], explicit: Overrides, catalog: Option<CatalogRecord>) -> BoardProfile {
     let markers = scan_markers(rom);

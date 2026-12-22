@@ -367,10 +367,10 @@ impl Stateful for Machine {
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         Self::describe_instances(w);
-        self.describe_reader(w);
         if self.devices.cart.video_pak().is_some() {
             descriptor::<VideoPakState, W>(VIDEO_PAK, VIDEO_PAK_VERSION, w);
         }
+        self.describe_reader(w);
     }
 
     fn positional_scalar_len(&self) -> usize {
