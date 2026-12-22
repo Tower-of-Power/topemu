@@ -1,3 +1,10 @@
+---
+system: jag
+component: "OP malformed lists"
+question: "How do invalid type/depth, null or cyclic links, and misaligned headers behave?"
+impact: medium
+impact_note: "observe the last fetched phrase, writes and IRQ on synthetic malformed lists."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2836 — Jaguar OP malformed lists and addressing
 

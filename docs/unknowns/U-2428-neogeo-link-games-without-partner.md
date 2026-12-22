@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Link games without a partner"
+question: "What does the real communications MCU return on 200000 and 200001 with nothing on the cable? The three games poll the same two bytes and the stub suffices (#1064, 2026-12-18); the real answer is open"
+impact: medium
+impact_note: "single-cabinet AES profiles of the three linkable titles"
+filed_from: "link-cable section of the [Neo Geo MVS specification](../../crates/top-neogeo/src/mvs.rs) (issue #974) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2428 — Link games without a partner
 

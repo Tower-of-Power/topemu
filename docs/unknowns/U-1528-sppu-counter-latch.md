@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "At what master clock do software and external H/V latch inputs sample relative to the PPU counter, and what does STAT78.6 report with the input low?"
+impact: medium
+impact_note: "light-gun and counter edge reads."
+---
 # U-1528 — Counter latch input phase and flag visibility
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

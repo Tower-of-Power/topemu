@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Arbitration"
+question: "Which Tom edge makes a competing request, CPU interrupt assertion, INT2 effect or release visible to arbitration?"
+impact: high
+impact_note: "deterministic grants when a transfer ends as priority changes."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2810 — Grant, release and interrupt ties
 

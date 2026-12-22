@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Development board firmware"
+question: "Which visible reset-to-ready states and ordinary Alpine host responses differ across stock Stubulator revisions?"
+impact: low
+impact_note: "development profile compatibility."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2804 — Stubulator startup and debugger revisions
 

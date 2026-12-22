@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Lid, media change and reset"
+question: "Which lid, disc-presence and cartridge-removal transitions drive mechanism/console reset, clear the TOC, and report DSA status or errors? Trace the lid switch, reset pins, FIFO, DSA traffic and TOC validity during empty boot, close-empty, insert, open during playback, and a stock BIOS 4.x disc swap."
+impact: high
+impact_note: "empty boot, eject and in-game disc swaps"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2863 — Lid, media change and reset
 

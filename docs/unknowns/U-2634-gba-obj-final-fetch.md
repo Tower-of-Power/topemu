@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Which final OBJ fetches reserve OAM/VRAM, and which of their pixels reach the buffer in free and normal modes"
+question: "Which final OBJ fetches reserve OAM/VRAM, and which of their pixels reach the buffer in free and normal modes?"
+impact: unrated
+filed_from: "S-GBA-PPU (#468)"
+---
 # U-2634 — Which final OBJ fetches reserve OAM/VRAM, and which of their pixels reach the buffer in free and normal modes
 
 - System: `gba`

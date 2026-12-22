@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Barcode Boy optical decode"
+question: "Which short codes work, and can the reader signal a failed decode on the wire?"
+impact: medium
+impact_note: "Format and error handling affect scan fixtures"
+filed_from: "[Barcode Boy](../../crates/top-core/src/gb/barcode.rs) and [Pocket Sonar](../../crates/top-core/src/gb/cart/sonar.rs) specs (issue #821)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2020 — Barcode Boy short codes and failed decodes
 

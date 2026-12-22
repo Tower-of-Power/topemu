@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Coprocessor reset"
+question: "After a normal stock reset, on which controller edge can the first GPU, OP and blitter transfers run?"
+impact: medium
+impact_note: "ordering of initial GPU, Object Processor and blitter activity."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2802 — First coprocessor bus cycle after reset
 

@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Timing comparison"
+question: "How closely do the fitted 68000 and contention costs agree across PAL and additional NTSC boards?"
+impact: medium
+impact_note: "portable timing validation across retail revisions."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2818 — NTSC and PAL bus timing calibration
 

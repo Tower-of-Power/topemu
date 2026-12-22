@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Debug DIPs and the development BIOS"
+question: "How does the development BIOS use the two debug DIP bytes located through the 32-bit pointer at 00010E of the cartridge header, what does shorting the AES jumper JP1..."
+impact: low
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2412 — Debug DIPs and the development BIOS
 

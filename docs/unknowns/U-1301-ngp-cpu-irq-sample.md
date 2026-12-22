@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "TLCS-900/H interrupt sampling"
+question: "Which edge selects a pending interrupt, especially at RETI and vector acknowledge?"
+impact: high
+impact_note: changes nesting and interrupt latency
+---
 # U-1301 — TLCS-900/H interrupt sampling
 
 ## Question

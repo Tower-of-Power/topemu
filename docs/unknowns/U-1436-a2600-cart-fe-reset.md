@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Does a cold reset access $01FE on every board revision, and does an arbitrary following byte change the bank using D5 alone?"
+impact: high
+impact_note: "Decathlon can fetch an invalid vector from bank 1."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1436 — FE reset and next-cycle data
 

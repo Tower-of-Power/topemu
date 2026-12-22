@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Sub-CPU contention / IRQ latency"
+question: "How many cycles does the sub-CPU lose under Word-RAM/PRG-RAM contention, and what is the main-to-sub and sub-to-main interrupt latency?"
+impact: high
+impact_note: "streaming and FMV budgets depend on it"
+---
 # U-0023 — Sub-CPU cycle stealing and main/sub interrupt latency on Mega CD
 
 - System: `mcd`

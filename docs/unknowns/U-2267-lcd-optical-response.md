@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "LCD optical response"
+question: "Which stock panels shipped and what optical rise/fall curves do they exhibit?"
+impact: low
+impact_note: presentation ghosting only
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2267 — Stock LCD panel type and optical response
 

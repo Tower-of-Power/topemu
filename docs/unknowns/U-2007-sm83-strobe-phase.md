@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CPU bus strobe phase"
+question: "At which T-cycle of the M-cycle does a read sample and a write take effect for each register, model and speed, and which accesses see the old value, see the new value..."
+impact: high
+impact_note: "Mid-scanline register writes (STAT, LCDC, SCX, palettes, WX) and APU register timing produce tearing and..."
+filed_from: "[SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2007 — Read-sample and write-strobe phase inside the M-cycle
 

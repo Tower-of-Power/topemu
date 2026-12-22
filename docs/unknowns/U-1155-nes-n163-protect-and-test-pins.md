@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Namco 163 board"
+question: "Which boards require the exact high-nibble WRAM key, and how are the auxiliary pins and diagnostic CHR substitution wired?"
+impact: medium
+impact_note: "A permissive key can corrupt saves. Diagnostic or pin-driven modes can change CHR and IRQ behavior on boards using them."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1155 — N163 protection mask and special pin decode
 

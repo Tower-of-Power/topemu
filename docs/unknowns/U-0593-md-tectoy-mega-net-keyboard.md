@@ -1,3 +1,11 @@
+---
+system: md
+component: "Tec Toy keyboard"
+question: "What does the original accessory put on the wire, and which clients accept it?"
+impact: medium
+impact_note: "Brazilian text input"
+filed_from: "MD keyboard survey on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0593 — Tec Toy Mega Net keyboard wire protocol and compatibility
 

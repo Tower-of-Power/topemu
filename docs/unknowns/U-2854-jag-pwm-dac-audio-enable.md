@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Jerry: audio output"
+question: "Are the PWM DAC outputs connected on a retail board, and does `JOYSTICK` bit 8 clear mute the console?"
+impact: low
+impact_note: no known retail software depends on either
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2854 — PWM DACs and the joystick audio-enable bit
 

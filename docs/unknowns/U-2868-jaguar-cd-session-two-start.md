@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Session-2 addresses"
+question: "Where are INDEX 00 and INDEX 01 on the conflicting Frog Feast and Robinson's Requiem entries?"
+impact: high
+impact_note: "exact TOC and track placement for both pressings"
+---
 # U-2868 — Frog Feast and Robinson's Requiem session-2 starts
 
 ## Question

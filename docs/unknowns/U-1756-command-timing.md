@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6273 command timing and interrupts"
+question: "What are command, macro, sprite and clear latencies and contention rules, and on which cycles do busy flags and swap boundaries change?"
+impact: medium
+impact_note: "speed of card titles."
+filed_from: "[PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21"
+---
 # U-1756 — HuC6273 command timing and interrupts
 
 ## Question

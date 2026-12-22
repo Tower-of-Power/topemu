@@ -1,3 +1,10 @@
+---
+system: md
+component: "I/O chip registers"
+question: "Per I/O implementation, what are the Version nibble and bit 4, DISK with each add-on, upper-lane and alias decode, S-Ctrl readback and power-on/reset latch values?"
+impact: medium
+impact_note: boot code and drivers read these on every board
+---
 # U-0170 — I/O chip revision and bus matrix
 
 - System: `md`

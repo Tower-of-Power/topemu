@@ -1,3 +1,11 @@
+---
+system: gg
+component: "Palette write latch"
+question: "Does the saved red/green byte share the read-data buffer, and what happens after an intervening VRAM access or successive odd palette writes?"
+impact: medium
+impact_note: colour updates
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0409 — GG colour latch across intervening accesses
 

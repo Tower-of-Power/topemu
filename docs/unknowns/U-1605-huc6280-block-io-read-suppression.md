@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "How broadly does the zero-data internal I/O rule apply to block-source reads, including IRQ mirrors and the external video and CD boundaries?"
+impact: high
+impact_note: "block copies and peripheral side effects."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1605 — HuC6280 block io read suppression
 
 ## Question

@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Tom and Jerry host ports"
+question: "What happens if software uses a lone byte, an unpaired word or a reversed pair at a host port with width-sensitive staging?"
+impact: medium
+impact_note: "correct visibility of writes into coprocessor RAM and MMIO."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2814 — Host-port access sizes and ordering
 

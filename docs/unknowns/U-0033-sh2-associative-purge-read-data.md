@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 cache"
+question: "What does a read from SH-2 associative-purge space ($40000000 alias) return on hardware?"
+impact: medium
+impact_note: "strict-mode lint must know the value class"
+---
 # U-0033 — Data returned by reads of associative-purge space
 
 - System: `32x`

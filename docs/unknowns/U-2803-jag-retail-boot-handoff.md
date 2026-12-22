@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Firmware handoff"
+question: "How do stock K and M console ROMs differ in startup timing and register state at normal cartridge handoff?"
+impact: medium
+impact_note: "stable reset-to-game timing across retail board profiles."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2803 — Retail startup timing and handoff state
 

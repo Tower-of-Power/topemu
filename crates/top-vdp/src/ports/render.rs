@@ -200,6 +200,7 @@
 use super::Ports;
 use crate::{Access, Line, Raster, Width};
 use crate::{Control, Region};
+use top_bus::av::md_layers::{MdLayerEvent, MuxDot};
 use top_bus::av::md_raster::{
     MdRasterBeam, MdRasterEvent, MdRasterEventKind as RasterEvent, SpriteScanDecision,
     SpriteTileResult,
@@ -463,6 +464,23 @@ impl LayerSink for RasterTap<'_> {
             beam,
             kind,
         });
+    }
+}
+
+/// Forwards the ordinary layer records of one dot.
+struct MuxTap<'a>(&'a mut dyn FnMut(MdLayerEvent<'_>));
+
+impl LayerSink for MuxTap<'_> {
+    const ENABLED: bool = true;
+
+    fn state(&mut self, _: Position, _: &[u8; 24], cram: &[u8]) {
+        (self.0)(MdLayerEvent::Palette(cram));
+    }
+    fn mux(&mut self, dot: MuxDot) {
+        (self.0)(MdLayerEvent::Dot(dot));
+    }
+    fn fetch(&mut self, fetch: Fetch, bytes: &[u8]) {
+        (self.0)(MdLayerEvent::Fetch(fetch, bytes));
     }
 }
 
@@ -1381,6 +1399,47 @@ impl Ports {
             }
             if palette {
                 sink.palette(self.palette_attribution(dot.code));
+            }
+            self.observe_backdrop(sink, core::slice::from_ref(&dot.code));
+            sink.dot(next, &dot);
+            next = next.saturating_add(u64::from(dot.period));
+        }
+        Ok(())
+    }
+
+    /// Sample the same dot and slot operations and report the layer records
+    /// a presentation compositor needs. Mode 4 has none.
+    /// # Errors
+    /// Returns the first unsupported rendering mode or disabled hypothesis.
+    #[cold]
+    #[inline(never)]
+    pub fn sample_dots_layers<S: DotSink>(
+        &mut self,
+        hack: VideoHacks,
+        mut next: u64,
+        until: u64,
+        sink: &mut S,
+        emit: &mut dyn FnMut(MdLayerEvent<'_>),
+    ) -> Result<(), RenderError> {
+        if self.raster.mode4() || sink.wants_palette() {
+            return self.sample_dots(hack, next, until, sink);
+        }
+        let plan = self.sample_plan.clone();
+        let mux = sink.wants_md_transparency();
+        let mut tap = MuxTap(emit);
+        while next < until {
+            if next != 0 {
+                self.tick_for(sink, next);
+            }
+            let plan = plan.as_ref().map_err(|e| *e)?;
+            let source = |address| sink.source(address, next);
+            let dot = if mux {
+                self.dot_with_mux::<true, _>(plan, hack, &mut tap, source)?
+            } else {
+                self.dot(plan, hack, &mut tap, source)?
+            };
+            if S::BACKDROP {
+                sink.backdrop(self.ld_backdrop(dot.code));
             }
             self.observe_backdrop(sink, core::slice::from_ref(&dot.code));
             sink.dot(next, &dot);
@@ -2364,6 +2423,23 @@ impl Ports {
             let sample = self.pixel::<MUX>(plan);
             if native {
                 tap.native(pos, sample);
+            } else if x < plan.timing.width
+                && self.line_active
+                && !plan.vblank.contains(&line)
+                && !(x < 8 && self.raster.state.reg[0] & 32 != 0)
+            {
+                let column = usize::from(x);
+                tap.mux(MuxDot {
+                    at: pos,
+                    x,
+                    columns: plan.timing.width,
+                    plane_a: self.picture.planes[0][column & 63],
+                    plane_b: self.picture.planes[1][column & 63],
+                    sprite: self.picture.shift[column & 7],
+                    backdrop: self.raster.state.reg[7] & 63,
+                    shadow_highlight: self.raster.state.reg[12] & 8 != 0,
+                    code: sample,
+                });
             }
             sample
         } else {

@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Bus timing"
+question: "How long do internal Tom and Jerry register beats take after select?"
+impact: medium
+impact_note: "ASIC effect and CPU wait placement."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2819 — Jaguar internal I/O effect cost
 

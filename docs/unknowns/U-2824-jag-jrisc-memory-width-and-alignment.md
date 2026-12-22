@@ -1,3 +1,11 @@
+---
+system: jag
+component: "Local width and external alignment"
+question: "What data and byte lanes are used for each misaligned access and each subword or phrase opcode targeting local SRAM?"
+impact: high
+impact_note: "The result can change a graphics lookup, an audio buffer or an adjacent mailbox."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2824 — Jaguar RISC local width and external alignment
 
 **Question.** What data and byte lanes are used for each misaligned access and each subword or phrase opcode targeting local SRAM?

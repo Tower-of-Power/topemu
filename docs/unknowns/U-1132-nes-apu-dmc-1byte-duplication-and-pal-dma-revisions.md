@@ -1,3 +1,10 @@
+---
+system: nes
+component: "DMC DMA revisions"
+question: "Which exact RP2A03/RP2A07/UA6527P revisions exhibit the 1-byte sample duplication glitch, implicit abort window, and PAL opcode-only DMA / `$4016` conflict behavior?"
+impact: medium
+impact_note: "cycle-exact controller polling and DPCM sync diagnostics"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1132 — DMC 1-byte sample duplication glitch, implicit abort window, and PAL DMA revision matrix
 

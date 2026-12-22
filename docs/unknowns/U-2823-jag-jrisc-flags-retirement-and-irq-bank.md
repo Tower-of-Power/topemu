@@ -1,3 +1,11 @@
+---
+system: jag
+component: "FLAGS retirement and IRQ bank timing"
+question: "When do the flags, register-bank selection and interrupt mask become visible after stores and control transfers?"
+impact: high
+impact_note: "Audio and graphics handlers rely on the bank used by their return and by the first target instruction."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2823 — Jaguar RISC flags retirement and irq bank timing
 
 **Question.** When do the flags, register-bank selection and interrupt mask become visible after stores and control transfers?

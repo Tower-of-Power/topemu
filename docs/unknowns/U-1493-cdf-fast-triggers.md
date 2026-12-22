@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "CDF family"
+question: "How do CDFJ+ drivers enable `LDX #`, `LDY #` and a stream offset, and is a `JMP $0000` pattern read during a phantom read a real trigger?"
+impact: medium
+impact_note: "misfires change a data stream's position."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1493 — CDF fast fetch and fast jump trigger rules
 

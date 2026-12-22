@@ -1,3 +1,11 @@
+---
+system: ym2151
+component: "Timers and CSM"
+question: "Which slot sees overflow, clear, reset and CSM edges?"
+impact: medium
+impact_note: "Rapid CSM and cycle-exact status depend on ordering."
+filed_from: "[YM2151 OPM specification](../../crates/top-ym2151/src/lib.rs) (issue #598)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1857 — YM2151 timer phase, IRQ and CSM ordering
 

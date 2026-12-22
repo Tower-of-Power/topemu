@@ -1,3 +1,11 @@
+---
+system: nes
+component: "OAM row corruption and misaligned evaluation"
+question: "Which source/destination row and byte select are active on each enable or disable phase, and when does a misaligned evaluation preserve sprite-zero identity?"
+impact: medium
+impact_note: "raster multiplexing and nonaligned OAMADDR can change evaluated sprite identity and contents"
+filed_from: "NES PPU research (#499)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1116 — OAM row corruption and misaligned evaluation
 

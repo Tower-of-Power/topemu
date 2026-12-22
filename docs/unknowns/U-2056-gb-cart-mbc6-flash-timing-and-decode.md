@@ -1,3 +1,11 @@
+---
+system: gb
+component: "MBC6 flash"
+question: "On `DMG-A32-01` (*Net de Get*), what are the exact `FLASH_WP` decode mask, `MX29F008TC-14` erase/program cycle counts and toggle bits, and power-on bank states?"
+impact: low
+impact_note: "Only *Net de Get* uses MBC6; flash polling and `/WP` gating affect flash writes."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2056 — MBC6 Macronix flash timings, `/WP` decode width and status toggle bits
 

@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Pregap and lead-in data"
+question: "Which regions omitted by the audited dumps are required for an unmodified BIOS boot?"
+impact: high
+impact_note: "LLE qualification and choice of input image"
+---
 # U-2869 — Missing pregap and lead-in bytes during Jaguar CD boot
 
 ## Question
@@ -27,6 +34,8 @@ boot observations.
 
 ## Current implementation choice
 
-Keep missing bytes marked as unavailable. Qualify boot by pressing and input
+The retail BIOS seeks six frames before the first track of the second session
+and reads through the pause. When a dump omits that pause the drive plays it
+as digital silence. Keep other missing bytes marked as unavailable. Qualify boot by pressing and input
 representation. See the [media spec](../../crates/top-content/src/disc/model.rs)
 and [CD unit spec issue](https://github.com/Tower-of-Power/topemu/issues/562).

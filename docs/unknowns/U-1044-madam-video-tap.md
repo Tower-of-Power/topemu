@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Native video tap"
+question: "Which digital color and key signals cross the stock encoder boundary on integrated and extension boards?"
+impact: medium
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1044 — Integrated and external video routing and native tap
 
 - **Question** — Which digital color and key signals cross the stock encoder boundary on integrated and extension boards?

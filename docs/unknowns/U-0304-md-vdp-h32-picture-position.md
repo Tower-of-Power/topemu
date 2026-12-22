@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP horizontal timing (H32)"
+question: "Is H32 X = 0 at internal H `0x01A` (die model) or `0x018` (Exodus)?"
+impact: medium
+impact_note: "H32 picture and borders two pixels apart against HSYNC and the HV counter"
+filed_from: "VDP-H40 reconciliation on 2026-11-30"
+---
 # U-0304 — H32: where does the picture sit against the H counter?
 
 - System: `md`

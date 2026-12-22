@@ -1,3 +1,11 @@
+---
+system: md
+component: "Echo EWF"
+question: "Which PCM rate applies to the targeted release?"
+impact: medium
+impact_note: determines exported sample pitch and duration
+filed_from: "[M14 music editor](../adr/0018-music-editor.md)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0923 — Echo EWF PCM playback rate
 

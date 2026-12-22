@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA register delays"
+question: "Which chips delay PF, colour, score and player or ball transfers together?"
+impact: medium
+impact_note: "a one-clock delay can change which playfield cell or player copy updates"
+---
 # U-1418 — TIA register delays
 
 **Question** — Which chips delay PF, colour, score and player or ball transfers together?

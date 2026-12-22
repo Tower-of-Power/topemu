@@ -1,3 +1,9 @@
+---
+system: jag
+component: "Jerry UART launch and baud-change phase"
+question: "When does an idle holding register launch a character, and can a new divider change a character in flight?"
+impact: low
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2858 — Jerry UART launch and baud-change phase
 

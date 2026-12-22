@@ -1,3 +1,11 @@
+---
+system: jag
+component: "Reset, MMIO and stopped-core state"
+question: "Which values survive or appear on reset, and which host writes and interrupt sources affect a stopped or single-stepping core?"
+impact: medium
+impact_note: "The debugger and host startup code can observe different IRQ latches, bank selection, PC and reserved readback."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2830 — Jaguar RISC reset, mmio and stopped-core state
 
 **Question.** Which values survive or appear on reset, and which host writes and interrupt sources affect a stopped or single-stepping core?

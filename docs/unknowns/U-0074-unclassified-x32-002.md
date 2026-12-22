@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Unclassified (known-bugs 32X-002)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Choppy scroll and freeze after mo..."
+impact: medium
+impact_note: "console-verified divergence, subsystem unknown"
+---
 # U-0074 — Undiagnosed divergence: Yet Another Tilemap and Super Scaler Demo [32X-002]
 
 - System: `32x`

@@ -1,3 +1,10 @@
+---
+system: md
+component: "Discrete SN76489 vs SN76489A"
+question: "Does the SN76489A take its noise output one or two LFSR stages after the SN76489, and did an SN76489N ÷2 / 500 kHz part exist?"
+impact: low
+impact_note: "discrete reference variants only, not an MD profile"
+---
 # U-0290 — Discrete SN76489 vs SN76489A: noise output stage and input divider
 
 - System: `md` (discrete reference variants; SG-1000, ColecoVision and BBC-class boards, not an MD profile)

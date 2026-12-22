@@ -1,3 +1,9 @@
+---
+system: jag
+component: "Active register writes and undocumented reads"
+question: "Which MMIO lanes latch during active DMA and what values does the next transaction observe?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2842 — Active register writes and undocumented reads
 

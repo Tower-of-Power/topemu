@@ -1,3 +1,10 @@
+---
+system: md
+component: "SVP SSP1601 flags"
+question: "What are the L/OV equations, OP saturation versus suppression (AL), MACS/MOD flag effects and the unknown condition selectors?"
+impact: medium
+impact_note: "N/Z settled, the rest open"
+---
 # U-0191 — SSP1601 flag and condition truth tables
 
 - System: `md`

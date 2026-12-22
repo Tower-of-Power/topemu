@@ -1,3 +1,10 @@
+---
+system: jag
+component: "DSA wire replies and timing"
+question: "What are the boot-time mode and status replies, the long TOC control/address and terminator payloads, and DSA/seek timing on a retail mechanism? Capture DATA, STROBE and ACK with guest bus cycles on stock units. Compare short/long seeks, both speeds, pause/resume, status, short/long TOCs and a multi-session disc."
+impact: high
+impact_note: "CD transport, multisession and streaming"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2861 — DSA wire replies and timing
 

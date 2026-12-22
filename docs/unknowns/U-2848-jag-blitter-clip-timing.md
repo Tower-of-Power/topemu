@@ -1,3 +1,9 @@
+---
+system: jag
+component: "A1 clip timing and destination masks"
+question: "When do the documented early or missed colour and depth clips occur, including with A2 as destination?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2848 — A1 clip timing and destination masks
 

@@ -1,3 +1,9 @@
+---
+system: sg1000 / sc3000
+component: "SG board revisions"
+question: "Which SG board revisions share discrete-chip timing?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0520 · Which SG board revisions share discrete-chip timing?
 

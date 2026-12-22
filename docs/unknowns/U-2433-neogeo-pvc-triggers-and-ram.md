@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "PVC triggers and RAM state"
+question: "Which write addresses trigger the NEO-PVC bank switch and colour conversion, and what does its RAM hold at power-on and after a reset?"
+impact: medium
+impact_note: "PVC titles; MAME triggers, RAM zero at power-on"
+filed_from: "[Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2433 — PVC triggers and RAM state
 

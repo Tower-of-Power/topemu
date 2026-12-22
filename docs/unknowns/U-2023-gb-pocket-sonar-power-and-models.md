@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Pocket Sonar power and host models"
+question: "How do separate power transitions and later handhelds affect the sample port?"
+impact: medium
+impact_note: "Affected hosts may only see a blank chart"
+filed_from: "[Barcode Boy](../../crates/top-core/src/gb/barcode.rs) and [Pocket Sonar](../../crates/top-core/src/gb/cart/sonar.rs) specs (issue #821)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2023 — Pocket Sonar power transitions and model compatibility
 

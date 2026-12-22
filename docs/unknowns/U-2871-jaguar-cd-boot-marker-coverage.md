@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Boot-marker coverage"
+question: "Which verified pressings or dump variants fall outside the bounded marker probe?"
+impact: low
+impact_note: "explicit Jaguar CD selection remains available"
+---
 # U-2871 — Coverage of the Jaguar CD boot-marker probe
 
 ## Question

@@ -1,3 +1,10 @@
+---
+system: jag
+component: "ROM0 decode"
+question: "Where does the fitted 128 KiB console ROM mirror on retail K and M boards?"
+impact: medium
+impact_note: "correct reset vectors and reads around the console ROM aperture."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2801 — Physical console ROM mirrors
 

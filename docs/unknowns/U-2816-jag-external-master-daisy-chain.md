@@ -1,3 +1,10 @@
+---
+system: jag
+component: "External arbitration"
+question: "What are the request, grant and release delays for a real external master contending with Tom or Jerry?"
+impact: low
+impact_note: "accurate handoff to future external board masters."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2816 — External master daisy-chain timing
 

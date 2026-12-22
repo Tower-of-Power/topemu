@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Synthetic cartridge"
+question: "Do the register addresses, Z80 ports and header layout the synthetic cartridge assumes match a Neo Geo cartridge system?"
+impact: low
+impact_note: "narrowed: the oracle runs the fixture to mailbox status 1; palette, LSPC and ADPCM-A writes are not read back"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2415 — Register and port assumptions of the synthetic Neo Geo cartridge
 

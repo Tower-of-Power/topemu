@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey timer CTLB"
+question: "What do ordinary `TIMnCTLB[7:4]` read back, how long do `BORROW_IN`/`BORROW_OUT` persist, when does `LAST_CLOCK` toggle, and what are the exact side effects of writing `CTLB.1`?"
+impact: medium
+impact_note: "Software-clocked timers and `CTLB` polling (`timers.lnx`, `timers2.lnx`, `audio.lnx`)"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2212 — Timer CTLB upper nibble, transient borrow/last-clock flags, and software borrow-in writes
 

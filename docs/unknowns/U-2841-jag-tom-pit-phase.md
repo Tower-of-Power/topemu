@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Tom PIT"
+question: "Which counter bits can be read and when do byte or word writes restart phase?"
+impact: medium
+impact_note: "trace PIT readback and GPU/CPU IRQ during writes around expiry."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2841 — Tom PIT phase and readback
 

@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Do clipped, non-wrapping affine tile samples reserve both VRAM slots, and what addresses appear"
+question: "Do clipped, non-wrapping affine tile samples reserve both VRAM slots, and what addresses appear?"
+impact: unrated
+filed_from: "S-GBA-PPU (#468)"
+---
 # U-2631 — Do clipped, non-wrapping affine tile samples reserve both VRAM slots, and what addresses appear
 
 - System: `gba`

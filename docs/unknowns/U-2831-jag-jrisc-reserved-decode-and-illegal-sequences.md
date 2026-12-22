@@ -1,3 +1,11 @@
+---
+system: jag
+component: "Reserved decode and illegal sequences"
+question: "What does reserved DSP opcode 62 do, and how do unused fields and forbidden adjacent instructions affect retirement?"
+impact: low
+impact_note: "Opcode conformance, debuggers and machine-generated code should report consistent behavior."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2831 — Jaguar RISC reserved decode and illegal sequences
 
 **Question.** What does reserved DSP opcode 62 do, and how do unused fields and forbidden adjacent instructions affect retirement?

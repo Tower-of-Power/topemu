@@ -1,3 +1,9 @@
+---
+system: pce
+component: "Memory Base 128 trailer and identification"
+question: "Exactly when do Memory Base 128 and Save-Kun restore downstream input after read and write, and how do their identification bits and upper-end addresses differ?"
+impact: medium
+---
 # U-1649 — Memory Base 128 trailer and identification
 
 ## Question

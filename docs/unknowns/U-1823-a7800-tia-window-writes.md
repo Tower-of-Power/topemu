@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "INPTCTRL / TIA"
+question: "Which TIA-window writes reach the TIA in 7800 mode, and does `WSYNC` stall?"
+impact: medium
+impact_note: audio and timing before the lock
+filed_from: "[Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1823 — TIA writes and `WSYNC` in 7800 mode
 

@@ -1,3 +1,11 @@
+---
+system: nes
+component: "FDS Quick Disk timing & motor"
+question: "What are exact `149.333...`-cycle bit-rate phasing, motor spin-up/rewind latencies, and end-of-disk IRQ assertion on `HVC-022` / Twin Famicom?"
+impact: high
+impact_note: "load/NMI races (*Ai Senshi Nicol*) and end-of-disk IRQ (*Kosodate Gokko*)"
+filed_from: "Famicom Disk System research (#853)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1162 — Quick Disk exact bit-rate phasing, motor spin-up/rewind latency, and end-of-disk IRQ edge
 

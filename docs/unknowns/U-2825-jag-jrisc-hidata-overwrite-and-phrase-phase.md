@@ -1,3 +1,11 @@
+---
+system: jag
+component: "GPU HIDATA clobber and phrase timing"
+question: "What does every non-phrase external read place in HIDATA, and at which edge does STOREP capture it?"
+impact: medium
+impact_note: "A RISC interrupt handler and a subsequent phrase store can see different high words."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2825 — Jaguar RISC gpu hidata clobber and phrase timing
 
 **Question.** What does every non-phrase external read place in HIDATA, and at which edge does STOREP capture it?

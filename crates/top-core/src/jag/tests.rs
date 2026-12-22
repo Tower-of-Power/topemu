@@ -730,6 +730,163 @@ fn mmio(
         .0
 }
 
+fn local_risc_program(variant: Variant, words: &[u16], registers: &[(u8, u32)]) -> System<Jag> {
+    let mut fitted = firmware(Profile::default());
+    fitted.console.bytes[0x100..0x102].copy_from_slice(&[0x60, 0xfe]); // BRA.S to itself.
+    fitted.console = Image::new(&fitted.console.bytes);
+    let mut sys = System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap();
+    let machine = &mut sys.machine.sys;
+    for (index, &word) in (0..).zip(words) {
+        mmio(
+            &mut machine.board,
+            &mut machine.bus,
+            variant.sram_base() + 2 * index,
+            word,
+            CycleKind::Write,
+            0,
+        );
+    }
+    let risc = match variant {
+        Variant::Gpu => &mut machine.board.gpu,
+        Variant::Dsp => &mut machine.board.jerry.dsp,
+    };
+    for &(reg, value) in registers {
+        risc.set_register(0, reg, value);
+    }
+    assert!(risc.write_local(variant.control_base() + 0x14, 1));
+    sys
+}
+
+fn lockstep_each_system_clock(
+    make: fn() -> System<Jag>,
+    clocks: u64,
+    mut inspect: impl FnMut(&System<Jag>, u64),
+) -> Trace {
+    let mut plain = make();
+    let mut play = make();
+    let period = plain.jag_timebase().system_period().get();
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    let mut plain_recovery = plain.slot();
+    let mut play_recovery = play.slot();
+    let mut origin = play.slot();
+    let start = Time::jag(period);
+    // Let the first edge consume the setup's host SRAM port reservations.
+    for (sys, recovery) in [
+        (&mut play, &mut play_recovery),
+        (&mut plain, &mut plain_recovery),
+    ] {
+        assert!(
+            matches!(sys.run_until(&mut exact, start, recovery), RunOutcome::Reached(t) if t == start)
+        );
+        exact.obs.0.clear();
+    }
+    play.save(&mut origin).unwrap();
+    let (mut plain_scratch, mut plain_cache) = plain.hash_tools();
+    let (mut play_scratch, mut play_cache) = play.hash_tools();
+    for clock in 2..=clocks {
+        let cut = Time::jag(clock * period);
+        assert!(
+            matches!(plain.run_until(&mut exact, cut, &mut plain_recovery), RunOutcome::Reached(t) if t == cut)
+        );
+        // Replay Play in one call so it uses the cached deadlines and can
+        // skip intermediate clocks before reaching this comparison cut.
+        play.load(&mut origin).unwrap();
+        assert!(
+            matches!(play.run_until(&mut Play, cut, &mut play_recovery), RunOutcome::Reached(t) if t == cut)
+        );
+        assert_eq!(
+            play.state_hash(&mut play_scratch, &mut play_cache).unwrap(),
+            plain
+                .state_hash(&mut plain_scratch, &mut plain_cache)
+                .unwrap(),
+            "system clock {clock}"
+        );
+        inspect(&plain, cut.edge - period);
+    }
+    exact.obs
+}
+
+#[test]
+fn gpu_local_launch_holds_lower_rank_through_internal_blitter_clocks() {
+    use super::device::Device;
+
+    fn make() -> System<Jag> {
+        let mut sys = local_risc_program(
+            Variant::Gpu,
+            &[47 << 10 | 1, 47 << 10 | 2 << 5 | 3], // Start the blit, then stop the GPU.
+            &[(0, 0xf0_2238), (1, 0x2001_0040), (2, 0xf0_2114)],
+        );
+        let machine = &mut sys.machine.sys;
+        // 16-bit pixel mode, empty clip rectangle, 48 clipped pixels.
+        for (addr, word) in [
+            (0xf0_2204, 1),
+            (0xf0_2206, 0x0020),
+            (0xf0_223c, 1),
+            (0xf0_223e, 48),
+        ] {
+            mmio(
+                &mut machine.board,
+                &mut machine.bus,
+                addr,
+                word,
+                CycleKind::Write,
+                0,
+            );
+        }
+        let dsp = &mut machine.board.jerry.dsp;
+        assert!(dsp.write_local(0xf1_a110, 0xe0_0100));
+        assert!(dsp.write_local(0xf1_a114, 0x0801)); // External fetches hold at rank 7.
+        sys
+    }
+
+    let mut contested = false;
+    let trace = lockstep_each_system_clock(make, 72, |sys, at| {
+        let machine = &sys.machine.sys;
+        contested |= machine.board.blitter.held_rank() == Some(5)
+            && machine.board.blitter.deadline().is_some()
+            && machine.board.jerry.held_rank() == Some(7)
+            && machine.bus.debug_waiting(at) & (1 << DSP) != 0
+            && machine.bus.can_grant(at);
+    });
+    assert!(contested, "rank 5 must hold off the waiting rank-7 fetch");
+    assert!(
+        !trace
+            .0
+            .iter()
+            .any(|&(master, _)| master == GPU || master == BLITTER)
+    );
+}
+
+#[test]
+fn dsp_local_serial_write_moves_play_deadline_before_the_audio_cut() {
+    fn make() -> System<Jag> {
+        local_risc_program(
+            Variant::Dsp,
+            &[
+                46 << 10 | 1,          // STOREW r1,(r0), start internal serial mode.
+                46 << 10 | 2 << 5 | 3, // STOREW r3,(r2), shorten the serial divider.
+                47 << 10 | 4 << 5 | 3, // STORE r3,(r4), stop the DSP.
+            ],
+            &[(0, 0xf1_a156), (1, 5), (2, 0xf1_a152), (4, 0xf1_a114)],
+        )
+    }
+
+    let mut sampled = false;
+    let trace = lockstep_each_system_clock(make, 96, |sys, at| {
+        let machine = &sys.machine.sys;
+        let period = machine.bus.period;
+        let chip = &machine.board.jerry.chip;
+        if chip.serial_output().word_select == Some(true) {
+            assert!(!machine.board.jerry.dsp.running());
+            assert_eq!(chip.serial_debug(period), (0, 5, Some(period)));
+            assert!(at < sys.jag_timebase().audio_48k_period());
+            sampled = true;
+        }
+    });
+    assert!(sampled, "Jerry must sample the new deadline");
+    assert!(!trace.0.iter().any(|&(master, _)| master == DSP));
+}
+
 const STARTUP_BLIT: usize = 0x4000;
 const STARTUP_GPU: usize = 0x5000;
 const STARTUP_LIST: usize = 0x2000;
@@ -1604,6 +1761,10 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
         addr: 0x1a00,
         ..request(OP, 0)
     });
+    bus.post(Request {
+        addr: 0x1c00,
+        ..request(CPU, 0)
+    });
     let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
     let mut exec =
         Execution::new_reference(&mut trace, Time::jag(64), Jag::table(TableKind::Exact));
@@ -1613,7 +1774,8 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
         bus.effect(at, &mut board, &mut exec);
         board.blitter.finish_bus(&mut bus, &mut signals);
         board.blitter.post(at, &mut bus);
-        if let Some(owner) = bus.winner(at, board.blitter.bushi(), [false; 2], None) {
+        let hold = board.blitter.held_rank();
+        if let Some(owner) = bus.winner(at, board.blitter.bushi(), [false; 2], hold) {
             bus.grant(at, owner, &board);
         }
     }
@@ -1640,6 +1802,7 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
             (BLITTER, 0x1800, 13, 13, 24), // Implicit background read.
             (OP, 0x1a00, 0, 24, 29),       // Arbitration can proceed on turnaround.
             (BLITTER, 0x1800, 25, 29, 40), // New row after OP, four beats.
+            (CPU, 0x1c00, 0, 40, 47),      // Waits for the whole blit.
         ]
     );
     assert_eq!(
@@ -2476,18 +2639,18 @@ mod cd {
             let system = grid.system_period().get();
             let mut jerry = top_jerry::Jerry::default();
             jerry.write(0xa156, 0x14, 0xffff, start, system);
-            for edge in 0..=7 * 64 {
+            for edge in 0..=8 * 64 {
                 let at = start + edge * half;
                 let signal = sample(&mut sys, at);
                 assert!(signal.jerry_serial.is_some());
                 let _ = jerry.sample(at, system, signal.jerry_serial);
-                assert_eq!(signal.jerry, u8::from(edge == 7 * 64));
+                assert_eq!(signal.jerry, u8::from(edge == 8 * 64));
             }
-            assert_eq!(jerry.read(0xa14e, start, system), Some(0x1122));
-            assert_eq!(jerry.read(0xa14a, start, system), Some(0x3344));
+            assert_eq!(jerry.read(0xa14a, start, system), Some(0x1122));
+            assert_eq!(jerry.read(0xa14e, start, system), Some(0x3344));
             assert_ne!(access(&mut sys, 0, None) & (1 << 9), 0);
             for port in [0x24, 0x28, 0x24, 0x28, 0x24, 0x28, 0x24, 0x28] {
-                assert_eq!(access(&mut sys, port, None), 0x1122_3344);
+                assert_eq!(access(&mut sys, port, None), 0x3344_1122);
             }
             assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
         }
@@ -2538,7 +2701,7 @@ mod cd {
             }
             assert!(sample(&mut sys, end + 2 * half).jerry_serial.is_none());
             for _ in 0..16 {
-                assert_eq!(access(&mut sys, 0x24, None), 0x1122_3344);
+                assert_eq!(access(&mut sys, 0x24, None), 0x3344_1122);
             }
             assert_eq!(access(&mut sys, 0x24, None), 0);
         }
@@ -2627,19 +2790,19 @@ mod cd {
             let signals = sample(&mut sys, at);
             assert!(signals.jerry_serial.is_some());
             let _ = jerry.sample(at, system, signals.jerry_serial);
-            if edge % 64 == 0 && received.len() < pair_count * 4 {
+            if edge != 0 && edge % 64 == 0 && received.len() < pair_count * 4 {
                 let port = if edge & 64 == 0 { 0x24 } else { 0x28 };
                 received.extend_from_slice(&access(&mut sys, port, None).to_be_bytes());
             }
         }
-        assert_eq!(received, expected[..pair_count * 4]);
+        assert_eq!(received, expected[2..][..pair_count * 4]);
         let sync = MARKER.repeat(16);
         assert_eq!(
             received.windows(sync.len()).position(|bytes| bytes == sync),
-            Some(SECTOR_BYTES - 32)
+            Some(SECTOR_BYTES - 32 - 2)
         );
-        assert_eq!(jerry.read(0xa14e, start, system), Some(0x1234));
-        assert_eq!(jerry.read(0xa14a, start, system), Some(0xabcd));
+        assert_eq!(jerry.read(0xa14a, start, system), Some(0x1234));
+        assert_eq!(jerry.read(0xa14e, start, system), Some(0xabcd));
     }
 
     #[test]
@@ -2666,10 +2829,37 @@ mod cd {
             let data = mode & 8 != 0;
             assert_eq!(pins.is_none(), data);
             assert_eq!(access(&mut sys, 0, None) & (1 << 14) != 0, data);
+            let half = sys.jag_timebase().external_half_period(false);
+            for edge in 1..=64 {
+                sample(&mut sys, start + edge * half);
+            }
             assert_eq!(
                 access(&mut sys, 0x24, None),
-                if data { 0 } else { 0x4154_5249 }
+                if data { 0 } else { 0x5249_4154 }
             );
+        }
+    }
+
+    #[test]
+    fn cd_undumped_session_pause_is_silent_and_seekable() {
+        for mode in [1, 9] {
+            let mut sys = with_disc(disc(true));
+            let start = seek_msf(&mut sys, mode, 2);
+            let half = sys.jag_timebase().external_half_period(false);
+            let edges = sys.jag_timebase().sector_period(false) / half;
+            // One pause frame, then the first pair of the second session.
+            let mut first = [0; 2];
+            for edge in 0..edges + 64 {
+                let pins = sample(&mut sys, start + edge * half).jerry_serial.unwrap();
+                if edge < edges {
+                    assert!(!pins.data);
+                } else if pins.clock && edge > edges + 1 {
+                    let half = usize::from(edge > edges + 33);
+                    first[half] = first[half] << 1 | u32::from(pins.data);
+                }
+            }
+            assert_eq!(first, [0x1122, 0x3344 >> 1]);
+            assert_eq!(access(&mut sys, 0, None) & (1 << 14), 0);
         }
     }
 
@@ -2689,13 +2879,13 @@ mod cd {
             let signals = sample(&mut sys, at);
             assert!(signals.jerry_serial.is_some());
             let _ = jerry.sample(at, system, signals.jerry_serial);
-            if edge % 64 == 0 && edge < boundary {
+            if edge != 0 && edge % 64 == 0 && edge < boundary {
                 assert_ne!(access(&mut sys, 0x24, None), 0);
             }
         }
         assert_ne!(access(&mut sys, 0, None) & (1 << 14), 0);
         assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
-        assert_eq!(jerry.read(0xa14a, start, system), Some(0x5249));
+        assert_eq!(jerry.read(0xa14e, start, system), Some(0x5249));
         assert!(
             sample(&mut sys, start + (boundary + 2) * half)
                 .jerry_serial
@@ -2759,15 +2949,15 @@ mod cd {
         run(&mut restored, &mut Play, end);
         assert_eq!(position(&split), position(&baseline));
         assert_eq!(position(&restored), position(&baseline));
-        assert_eq!(access(&mut baseline, 0x24, None), 0x4154_5249);
-        assert_eq!(access(&mut restored, 0x28, None), 0x4154_5249);
+        assert_eq!(access(&mut baseline, 0x24, None), 0x5249_4154);
+        assert_eq!(access(&mut restored, 0x28, None), 0x5249_4154);
         let jerry = &restored.machine.sys.board.jerry.chip;
         assert_eq!(
-            jerry.read(0xa14e, end, grid.system_period().get()),
+            jerry.read(0xa14a, end, grid.system_period().get()),
             Some(0x4154)
         );
         assert_eq!(
-            jerry.read(0xa14a, end, grid.system_period().get()),
+            jerry.read(0xa14e, end, grid.system_period().get()),
             Some(0x5249)
         );
     }

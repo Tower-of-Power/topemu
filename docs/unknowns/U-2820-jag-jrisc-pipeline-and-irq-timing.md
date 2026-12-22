@@ -1,3 +1,11 @@
+---
+system: jag
+component: "Pipeline and interrupt entry"
+question: "When do issue, writeback, local memory service, and interrupt entry occur on each core?"
+impact: high
+impact_note: "Cycle errors can shift host polling, audio IRQ service and GPU handshakes."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2820 — Jaguar RISC pipeline and interrupt entry
 
 **Question.** When do issue, writeback, local memory service, and interrupt entry occur on each core?

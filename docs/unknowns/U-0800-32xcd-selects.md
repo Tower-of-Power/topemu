@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: external selects
+question: "Do the empty adapter and Mode 1 cart preserve the expected CD selects for every initiator across ADEN and RV changes?"
+impact: high
+impact_note: "vector and DMA routing"
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0800 — 32X CD external selects
 

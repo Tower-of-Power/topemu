@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Timer visit, cascade and slack-write semantics"
+question: "How do live writes race with timer slots, and what do the fourth control bit, timer-0 carry and slack limits do on shipping chips?"
+impact: high
+impact_note: "timer calibration, chained counters and instruction-level interrupt traces depend on the exact tick of a visit"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1012 — Timer visit, cascade and slack-write semantics
 

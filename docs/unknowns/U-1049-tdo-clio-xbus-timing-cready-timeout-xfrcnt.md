@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "CLIO XBUS host"
+question: "What is the exact `CREADY` abort timeout threshold in `X25M` ticks, what timing does `TYPE0` use, and what tail behaviour occurs on non-word-aligned `XFRCNT` DMA?"
+impact: medium
+impact_note: "boot probing and XBUS/CD-ROM DMA streaming"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1049 — CLIO XBUS TYPE0..4 timing, CREADY timeout threshold, and non-word-aligned XFRCNT
 

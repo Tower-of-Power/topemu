@@ -1,3 +1,10 @@
+---
+system: jag
+component: "OP scaling"
+question: "Which FIRSTPIX and remainder phases apply at clipping, zero scale and scaled RGB24?"
+impact: medium
+impact_note: "compare striped source pixels, line-buffer results and header writeback."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2837 — Jaguar OP scaling edges
 

@@ -8,7 +8,7 @@ use top_time::Time;
 
 use crate::exec::{Exec, Execution, Resource};
 
-use super::super::board::{Board, DRAM_MASK};
+use super::super::board::{Board, DRAM_MASK, undriven};
 use super::super::debug::{Capture, DebugAccess, DebugEvent};
 use super::super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 
@@ -935,12 +935,40 @@ impl<D: Capture> Bus for ReadyPort<'_, D> {
     }
 }
 
-pub(in crate::jag) struct RiscPort<'a> {
+pub(in crate::jag) struct RiscPort<'a, F> {
     pub bus: &'a mut Arbiter,
     pub at: u64,
+    /// One beat on the core's local device registers, at most 16 bits wide.
+    pub device: F,
 }
 
-impl top_jrisc::Bus for RiscPort<'_> {
+impl<F: FnMut(Beat, bool) -> Option<u64>> top_jrisc::Bus for RiscPort<'_, F> {
+    fn local(&mut self, _: u64, r: top_jrisc::Request) -> u64 {
+        let width = r.width as u8;
+        let bytes = r.data.to_be_bytes();
+        let (mut offset, mut value) = (0, 0);
+        while offset < width {
+            let addr = r.address + u32::from(offset);
+            let len = (width - offset).min(if addr & 1 == 0 { 2 } else { 1 });
+            let mut data = [0; 8];
+            let from = usize::from(8 - width + offset);
+            data[..usize::from(len)].copy_from_slice(&bytes[from..from + usize::from(len)]);
+            let beat = Beat {
+                target: Target::Asic,
+                addr,
+                len,
+                data,
+                byte_enable: u8::MAX,
+                ..Beat::default()
+            };
+            let part = (self.device)(beat, r.kind == top_jrisc::Kind::Write)
+                .unwrap_or_else(|| undriven(len));
+            value = value << (8 * len) | part;
+            offset += len;
+        }
+        value
+    }
+
     fn access(&mut self, _: u64, r: top_jrisc::Request) -> Option<u64> {
         let owner = match r.master {
             top_jrisc::Variant::Gpu => GPU,

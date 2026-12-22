@@ -18,6 +18,7 @@ use core::num::NonZeroU64;
 use top_bus::{
     CycleKind, CycleStatus, Event, HackId, Limit, Master, Stop,
     arbitration::{Deadline, DmaChannel},
+    guest::{GuestAccess, GuestCpu, GuestDiagnosticKind},
 };
 use top_m68000::{Config, DebugRegister, Inputs, M68000};
 use top_state::{MachineIdentity, StateError, Synced};
@@ -27,7 +28,7 @@ use super::{
     CdSpeed, JagOptions, JagTimebase, Profile,
     av::AvCapture,
     board::Board,
-    bus::{Arbiter, Port, ReadyPort, RiscPort, deadline},
+    bus::{Arbiter, Beat, Port, ReadyPort, RiscPort, deadline},
     cart::{Cartridge, CartridgeFormat},
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
@@ -41,8 +42,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-16/tie-1";
-pub const EPOCH: u32 = 16;
+pub(super) const POLICY: &[u8] = b"jag/epoch-17/tie-1";
+pub const EPOCH: u32 = 17;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -218,14 +219,37 @@ impl Board {
         bus: &mut Arbiter,
         signals: &mut Signals,
         debug: &mut D,
-    ) {
-        let mut port = RiscPort { bus, at };
+    ) -> bool {
+        let was = self.blitter.active();
+        let mut active_write = None;
+        let blitter = &mut self.blitter;
+        let mut port = RiscPort {
+            bus,
+            at,
+            device: |beat: Beat, write: bool| {
+                if D::ENABLED && write && blitter.debug_active_write(beat) {
+                    active_write.get_or_insert(beat.addr);
+                }
+                blitter.access(beat, write)
+            },
+        };
         let busy = core::mem::take(&mut self.gpu_host_busy);
         let tick = if D::ENABLED {
             let (tick, trace) = self
                 .gpu
                 .tick_debug_faults(&mut port, busy, debug.faults_enabled());
+            if let Some(address) = active_write.filter(|_| debug.faults_enabled()) {
+                debug.push(DebugEvent::GuestFault(super::faults::diagnostic(
+                    GuestDiagnosticKind::JagActiveBlitterWrite,
+                    GuestCpu::JagGpu,
+                    GuestAccess::Write,
+                    address,
+                    trace.transfer_pc,
+                )));
+            }
             observe_risc(debug, Variant::Gpu, tick, trace);
+            self.blitter
+                .observe_edge(was, true, &self.tom.raster, debug);
             tick
         } else {
             self.gpu.tick(&mut port, busy)
@@ -241,7 +265,7 @@ impl Board {
         if self.gpu.take_cpu_irq() {
             signals.tom |= 1 << 1;
         }
-        self.jerry.tick(at, bus, debug);
+        self.jerry.tick(at, bus, &self.wave, debug)
     }
 
     fn observe_irqs<D: Capture>(&self, signals: &Signals, debug: &mut D) {
@@ -305,7 +329,7 @@ impl JagMachine {
         debug: &mut D,
         peripherals_due: bool,
         mut cpu_wait: CpuWait,
-    ) -> CpuWait {
+    ) -> (CpuWait, bool) {
         if cpu_wait != CpuWait::Clock
             && (self.board.state.reset == Some(at) || self.bus.effect_deadline() == Some(at))
         {
@@ -378,14 +402,14 @@ impl JagMachine {
         }
 
         let system_edge = board.state.next_system == at;
-        if system_edge {
+        let jerry_write = system_edge && {
             board.state.next_system = deadline(at, 1, self.bus.period);
-            board.tick_risc(at, &mut self.bus, &mut signals, debug);
-        }
+            board.tick_risc(at, &mut self.bus, &mut signals, debug)
+        };
         board.observe_irqs(&signals, debug);
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
-            return CpuWait::Clock;
+            return (CpuWait::Clock, false);
         }
         let same_ipl = inputs.ipl == board.state.ipl;
         // A blocked run posted the same request or tried the same active
@@ -395,11 +419,12 @@ impl JagMachine {
         } else {
             self.tick_cpu(at, &inputs, run, debug)
         };
-        if self.post_and_grant(at, run, debug) || !same_ipl {
+        let wait = if self.post_and_grant(at, run, debug) || !same_ipl {
             CpuWait::Clock
         } else {
             wait
-        }
+        };
+        (wait, jerry_write)
     }
 
     fn tick_cpu<X: Exec, D: Capture>(
@@ -560,11 +585,15 @@ impl JagMachine {
             return false;
         }
         let gpu_dma = board.gpu.flags() & 0x8000 != 0;
-        let hold = board
-            .op
-            .held_rank()
-            .or_else(|| board.jerry.held_rank())
-            .or_else(|| super::gpu::held_rank(&board.gpu));
+        let hold = [
+            board.op.held_rank(),
+            board.jerry.held_rank(),
+            super::gpu::held_rank(&board.gpu),
+            board.blitter.held_rank(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let owner = self.bus.winner(
             at,
             board.blitter.bushi(),
@@ -696,8 +725,11 @@ impl Composition for Jag {
                 }
                 let due = at >= peripherals;
                 let reschedule = due || machine.bus.peripheral_effect_at(at);
-                cpu_wait = machine.step_with_peripherals(at, run, &mut (), due, cpu_wait);
-                if reschedule {
+                let (wait, jerry_write) =
+                    machine.step_with_peripherals(at, run, &mut (), due, cpu_wait);
+                cpu_wait = wait;
+                // DSP register writes bypass the main-bus effect phase.
+                if reschedule || jerry_write {
                     peripherals = machine.peripheral_deadline();
                 }
                 cursor = at + 1;

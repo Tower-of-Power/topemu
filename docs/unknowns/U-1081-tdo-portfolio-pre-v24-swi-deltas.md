@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Portfolio OS SWI tables"
+question: "Which SWI indices differed in Portfolio 1.0–1.4, did post-Nov-1994 V24/2.5 wire `SetSystemState` (`0x1002B`), and what SWI tables exist for reserved system folios (`6`, `7`, `8`, `10`, `15`)?"
+impact: low
+impact_note: "diagnostic SWI naming only; live folio names and vectors remain available"
+filed_from: "[Portfolio OS debugging spec](../specs/3do-portfolio-os-debug.md) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1081 — Pre-V24 and post-Nov-1994 Portfolio SWI table deltas and unlisted system folios
 

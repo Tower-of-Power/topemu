@@ -153,8 +153,11 @@ pub mod a2600;
 mod a2600_scheme;
 pub mod a5200;
 pub mod a7800;
+pub mod a8;
 pub use a2600_scheme::{MapperError as A2600MapperError, Scheme as A2600Scheme};
 mod board;
+#[cfg(feature = "identify")]
+mod cart_envelope;
 mod eeprom;
 mod flash;
 pub mod gb;

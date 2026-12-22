@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "Which master clocks stretch the PAL long line, and when do SETINI field controls take effect for the exceptional line and field counts?"
+impact: high
+impact_note: "raster position and region parity."
+---
 # U-1520 — Raster counter exceptions and interlace sampling
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: gate array
+question: "What do the gate-array version register and the AR hold latches return?"
+impact: low
+filed_from: "[PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1716 — What do the gate-array version register and the AR hold latches return
 

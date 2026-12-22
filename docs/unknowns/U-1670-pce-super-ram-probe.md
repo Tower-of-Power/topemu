@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Super RAM"
+question: "Which addresses and mirrors identify each Super provider, and how does an onboard RAM-enable latch interact with a card in the same machine?"
+impact: high
+impact_note: "System 3 RAM detection and boot."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1670: Super RAM provider signatures and power-on enable
 
 ## Question

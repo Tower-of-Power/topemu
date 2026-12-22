@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "DSPP ISA edge cases"
+question: "What is `OP_MASK` bit ordering, how does `BSEL=1000` rotate-left-1 handle Carry, what does `0x8000*0x8000` return, and what `C`/`V` flags do `NEG`/`ADDC`/`SUBB`/`A±1` set?"
+impact: medium
+impact_note: "DSPP fixtures and multi-precision filter math"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1053 — DSPP OP_MASK bit order, BSEL=1000 rotate carry, 0x8000*0x8000 multiply, and ALU C/V flags
 

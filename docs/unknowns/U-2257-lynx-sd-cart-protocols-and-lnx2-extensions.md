@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Media headers / SD carts"
+question: "Are `\"LNX2\"` and LNX byte `$3F` SD-API stable standards, and how should GameDrive/ElCheapoSD APIs stay deterministic without host FS I/O in `top-core`?"
+impact: low
+impact_note: "SD-API homebrew only; Gearlynx header parsing, `.e2p` supported, SD-card command APIs deferred"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2257 — Extended LNX/LNX2 SD-API bytes and deterministic virtual-SD boundary
 

@@ -1,3 +1,10 @@
+---
+system: a5200, a7800
+component: "NMI lost at the IRQ/BRK status push"
+question: "Is the loss unconditional, or does it depend on the source's pulse width? Does MARIA trigger it?"
+impact: medium
+impact_note: "SALLY discards the edge"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1902 — NMI lost at the IRQ or BRK status push
 

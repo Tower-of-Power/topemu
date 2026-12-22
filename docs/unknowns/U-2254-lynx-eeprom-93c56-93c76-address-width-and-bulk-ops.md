@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "`93Cxx` Microwire EEPROM"
+question: "Should `93C56`/`93C76` use Microchip's padded `8/9` & `10/11` address frames or Gearlynx's `7/8` & `9/10`, should `ERAL`/`WRAL` execute, and which `A1` edge clocks?"
+impact: medium
+impact_note: "`93C56`/`93C76` homebrew saves; Gearlynx shorter widths, `ERAL`/`WRAL` no-op, `A1` rising edge"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2254 — `93C56`/`93C76` wire address width, `ERAL`/`WRAL` support and `A1` clock edge
 

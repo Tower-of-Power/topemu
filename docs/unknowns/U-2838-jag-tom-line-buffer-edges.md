@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Tom line buffers"
+question: "When do buffer aliases, 32-bit writes and BGEN clear take effect around HDB?"
+impact: medium
+impact_note: "write tagged words around each swap and capture fixed aliases and scanout."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2838 — Tom line-buffer alias and clear edges
 

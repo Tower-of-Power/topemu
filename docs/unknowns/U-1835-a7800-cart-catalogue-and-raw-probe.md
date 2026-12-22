@@ -1,3 +1,10 @@
+---
+system: a7800
+component: "Catalogue evidence gaps and raw BIN collisions"
+question: "Which catalogue rows can move from header claims or single-source records to board evidence, and how often can a plausible 7800 footer and geometry occur in MD and 2600 binaries?"
+impact: low
+filed_from: "[S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581)"
+---
 # U-1835 — Catalogue evidence gaps and raw BIN collisions
 
 - System: `a7800`

@@ -1,3 +1,9 @@
+---
+system: gba
+component: "GBA SWI scratch registers and arithmetic edges"
+question: "Which scratch values survive each ARM and Thumb SWI, what reset register writes are observable, and how are extreme arithmetic or affine coefficients rounded?"
+impact: medium
+---
 # U-2673 — GBA SWI scratch registers and arithmetic edges
 
 ## Question

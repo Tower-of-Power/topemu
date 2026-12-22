@@ -15,6 +15,11 @@
 //! ends the stream after clocking out the preceding pair's last bit if needed
 //! (provisional error handling, U-2862/U-2867).
 //!
+//! Dumps without the two-second pause before a session's first track leave
+//! those frames outside every session. The BIOS starts its boot read six
+//! frames before that track, so the drive accepts a seek there and plays
+//! the pause as the digital silence the CD standard requires (U-2869).
+//!
 //! A fixed host override changes data serialization at the same sector
 //! boundary as a guest speed change, using the latched guest mode to
 //! distinguish data from CD-DA. DSA replies, seeking, and CD-DA retain
@@ -34,13 +39,15 @@ use top_jerry::SerialInput;
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::JagTimebase;
 
-use crate::{CdMedia, CdRawStatus, CdSession, Frame, SectorKind};
+use crate::{CdLayout, CdMedia, CdRawStatus, CdSession, Frame, SectorKind};
 
 use super::cdunit::DRIVE_CHUNK;
 use super::debug::{Capture, DebugEvent};
 
 const PAIRS: u16 = 588;
 const HALF_EDGES: u8 = 64;
+/// Frames of the standard pause before a session's first program frame.
+const SESSION_PAUSE: u32 = 150;
 const NO_DISC: u16 = 0x0402;
 const NO_TOC: u16 = 0x0408;
 const BAD_COMMAND: u16 = 0x0401;
@@ -375,6 +382,7 @@ impl Drive {
                 .sessions()
                 .iter()
                 .find(|s| (s.start..s.lead_out).contains(&absolute))
+                .or_else(|| undumped_pause(layout, absolute))
                 .copied()
         } else {
             Self::session(media, 0).filter(|s| (s.start..s.lead_out).contains(&absolute))
@@ -538,7 +546,10 @@ impl Drive {
             return;
         };
         let words = [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])];
-        chip.publish_pair(words);
+        // Butch note 7: a FIFO entry is a right word and the next left word.
+        if self.state.pair != 0 || self.state.frame != self.state.seek_frame {
+            chip.publish_pair([self.state.words[1], words[0]]);
+        }
         self.state.words = if self.state.sector_mode & 8 == 0 && self.state.volume != 255 {
             words.map(|word| {
                 let sample = i32::from(i16::from_ne_bytes(word.to_ne_bytes()));
@@ -561,7 +572,12 @@ impl Drive {
             return false;
         };
         let mut frame = Frame::default();
-        if self.state.mode & 8 != 0 {
+        if media
+            .layout()
+            .is_some_and(|layout| undumped_pause(layout, self.state.frame).is_some())
+        {
+            // `frame` already holds silence without a Q channel.
+        } else if self.state.mode & 8 != 0 {
             if !matches!(
                 media.read_raw(self.state.frame, &mut frame),
                 Ok(CdRawStatus::Stored | CdRawStatus::Synthesized)
@@ -597,6 +613,21 @@ impl Drive {
         chip.frame(u32::from_be_bytes([0, m, s, f]));
         true
     }
+}
+
+/// The session whose undumped pause contains `absolute`.
+fn undumped_pause(layout: &CdLayout, absolute: u32) -> Option<&CdSession> {
+    if layout.track_at(absolute).is_some() {
+        return None;
+    }
+    layout.sessions().iter().find(|session| {
+        layout
+            .tracks()
+            .get(usize::from(session.first_track).saturating_sub(1))
+            .is_some_and(|track| {
+                (track.index_one.saturating_sub(SESSION_PAUSE)..session.start).contains(&absolute)
+            })
+    })
 }
 
 const fn tag(op: u8, payload: u8) -> u16 {

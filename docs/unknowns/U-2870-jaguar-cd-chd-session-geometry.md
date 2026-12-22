@@ -1,3 +1,10 @@
+---
+system: jag
+component: "CHD session geometry"
+question: "Which writers preserve enough information to determine absolute session geometry?"
+impact: medium
+impact_note: "session-aware CHD admission"
+---
 # U-2870 — Jaguar CD session geometry across CHD writers
 
 ## Question

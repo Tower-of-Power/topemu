@@ -1,3 +1,9 @@
+---
+system: pce
+component: "Populous RAM size and aliases"
+question: "How much independent SRAM is on the retail HuCard, and which of pages 40–5F select it?"
+impact: medium
+---
 # U-1645 — Populous RAM size and aliases
 
 ## Question

@@ -1,3 +1,10 @@
+---
+system: md
+component: "Cartridge mapper (315-5779)"
+question: "What does each retail 315-5779 latch for the high bank bits, byte versus word strobes, a bank past the ROM, and a read of the /TIME registers?"
+impact: high
+impact_note: every banked retail cartridge
+---
 # U-0160 — Retail 315-5779 bank latch, strobes and /TIME reads
 
 - System: `md`

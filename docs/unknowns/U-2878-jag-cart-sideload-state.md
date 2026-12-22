@@ -1,3 +1,10 @@
+---
+system: jag
+component: executable loading
+question: "What video, Jerry and vector state does a development upload find, as left by the boot ROM and the upload tool?"
+impact: medium
+impact_note: development uploads only
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2878 — Machine state at executable entry
 

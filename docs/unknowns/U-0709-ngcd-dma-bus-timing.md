@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD DMA arbitration, cycle cost and completion edge"
+question: "When does the DMA own the 68000 bus, when are stores visible, and which edge sets decoder flags or raises a board IRQ?"
+impact: medium
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0709 — Neo Geo CD DMA arbitration, cycle cost and completion edge
 

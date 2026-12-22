@@ -1,3 +1,11 @@
+---
+system: sms
+component: "Glasses and Rapid Fire"
+question: "How quickly do glasses shutters settle?"
+impact: medium
+impact_note: peripheral timing
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0453 — 3D shutter and Rapid Fire timing
 

@@ -87,6 +87,13 @@ impl Blitter {
         self.engine.bushi()
     }
 
+    /// A running command keeps requesting through its internal ticks, so only
+    /// higher ranks can enter. A collision stop releases the bus.
+    pub fn held_rank(&self) -> Option<u8> {
+        (self.engine.active() && self.engine.action() != Action::Stopped)
+            .then(|| if self.bushi() { 5 } else { 10 })
+    }
+
     pub fn status(&self) -> u32 {
         self.engine.status()
     }

@@ -1,3 +1,10 @@
+---
+system: md
+component: "Cartridge protection devices"
+question: "What do the unlicensed-cartridge protection devices and bit-swap mappers actually do on PCB hardware, per family?"
+impact: medium
+impact_note: "emulator responses are modelled stand-ins"
+---
 # U-0017 — Real logic of unlicensed cartridge protection and mapper devices
 
 - System: `md`

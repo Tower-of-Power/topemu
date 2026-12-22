@@ -1,3 +1,10 @@
+---
+system: jag
+component: "External serial clock behavior"
+question: "What are the receiver and DAC clock phases and IRQ behavior at idle, stop, seek and both speeds, including switching between internal and external clocks? Probe the serial bit/word clocks, data and DSP IRQ while toggling CD_jeri and SMODE during 1× audio, 2× data, pause and seek."
+impact: medium
+impact_note: "audio startup, clock changes and optional DSP data transfers"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2867 — External serial clock behavior
 

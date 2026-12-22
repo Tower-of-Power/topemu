@@ -1,3 +1,10 @@
+---
+system: jag
+component: "Jerry: interrupt controller"
+question: "Do timer, serial, UART and DSP events set their `JINTCTRL` pending bit while their enable is clear, and does Tom's enable affect Jerry's latch?"
+impact: low
+impact_note: affects only software that polls a disabled source
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2850 — Jerry pending latches for disabled sources
 

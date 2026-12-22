@@ -1,3 +1,10 @@
+---
+system: jag
+component: "DRAM refresh"
+question: "How do the eight-cycle threshold, OP STOP and a REFRATE write interact when they occur close together?"
+impact: high
+impact_note: "refresh stalls during busy lines and the first access after refresh."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2811 — Refresh threshold and OP STOP
 

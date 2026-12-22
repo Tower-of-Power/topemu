@@ -1,3 +1,10 @@
+---
+system: jag
+component: "CPU and Jerry adapter"
+question: "What are the 68000 and Jerry synchronization delays, and can another master run between the beats of a split request?"
+impact: high
+impact_note: "write visibility, read sampling and grant boundaries on narrow targets."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2813 — Split transfer and external handshake
 

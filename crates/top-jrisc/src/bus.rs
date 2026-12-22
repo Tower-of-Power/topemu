@@ -50,4 +50,8 @@ pub trait Bus {
     /// a pending (master, seq) must never repeat an effect. Return data in the
     /// low bits, first byte in the most significant lane of the transfer.
     fn access(&mut self, now: u64, request: Request) -> Option<u64>;
+
+    /// Transfer to a device register inside the core's own address space
+    /// (note 8), served by the local bus in this tick. The effect is final.
+    fn local(&mut self, now: u64, request: Request) -> u64;
 }

@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Irritating Maze trackball and outputs"
+question: "What width, direction and wrap do the trackball position counters have, which select values return X, Y or the joystick, and what do the 16 serial outputs drive..."
+impact: low
+impact_note: "The Irritating Maze only"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2462 — Irritating Maze trackball and outputs
 

@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "CV cartridge"
+question: "CV images with non-power-of-two lengths: tile at original length or pad before mirroring?"
+impact: low
+impact_note: "catalogued CV images are 2048 or 4096 bytes"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1459 — Padding and mirroring for short CV images
 
