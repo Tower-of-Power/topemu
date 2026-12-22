@@ -319,21 +319,61 @@ fn input_serial(ui: &mut Ui, view: &GbaIoPanel) {
         view.keys[1],
         &[("IRQ", 14, 1), ("AND", 15, 1)],
     );
-    fields(
-        ui,
-        "SIOCNT",
-        view.sio[0],
-        &[("MODE", 12, 3), ("IRQ", 14, 1)],
-    );
+    let [sio, rcnt] = view.sio;
+    fields(ui, "SIOCNT", sio, &[("MODE", 12, 3), ("IRQ", 14, 1)]);
+    match (sio >> 12) & 3 {
+        0 | 1 => fields(
+            ui,
+            "SIOCNT",
+            sio,
+            &[
+                ("SC_INTERNAL", 0, 1),
+                ("SC_FAST", 1, 1),
+                ("SI", 2, 1),
+                ("SO", 3, 1),
+                ("START", 7, 1),
+            ],
+        ),
+        2 => fields(
+            ui,
+            "SIOCNT",
+            sio,
+            &[
+                ("BAUD", 0, 3),
+                ("SI", 2, 1),
+                ("SD", 3, 1),
+                ("ID", 4, 3),
+                ("ERROR", 6, 1),
+                ("START", 7, 1),
+            ],
+        ),
+        _ => fields(
+            ui,
+            "SIOCNT",
+            sio,
+            &[
+                ("BAUD", 0, 3),
+                ("CTS", 2, 1),
+                ("PARITY", 3, 1),
+                ("TX", 10, 1),
+                ("RX", 11, 1),
+            ],
+        ),
+    }
     fields(
         ui,
         "RCNT",
-        view.sio[1],
+        rcnt,
         &[
             ("SC", 0, 1),
             ("SD", 1, 1),
             ("SI", 2, 1),
             ("SO", 3, 1),
+            ("SC_DIR", 4, 1),
+            ("SD_DIR", 5, 1),
+            ("SI_DIR", 6, 1),
+            ("SO_DIR", 7, 1),
+            ("SI_IRQ", 8, 1),
             ("MODE", 14, 3),
         ],
     );

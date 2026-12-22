@@ -578,3 +578,36 @@ fn workspace_captures_hblank_and_admits_palette_edits_at_the_stopped_cut() {
         .unwrap();
     assert!(session.gba_events_view().unwrap().fields.is_empty());
 }
+
+#[test]
+fn workspace_video_edits_validate_alignment_and_use_the_effect_edge() {
+    use top_host_api::{DebugError, GbaVideoRegion, Probe, WorkspaceCommand};
+
+    let mut session = launch(1);
+    let command = |region, offset| WorkspaceCommand::GbaEditVideo {
+        region,
+        offset,
+        value: 0x1234,
+    };
+    assert_eq!(
+        command(GbaVideoRegion::Oam, 0x400).apply(&mut session),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        command(GbaVideoRegion::Vram, 1).apply(&mut session),
+        Err(DebugError::InvalidTarget)
+    );
+    session.pause().unwrap();
+    let cut = session.cut();
+    command(GbaVideoRegion::Vram, 0x17ffe)
+        .apply(&mut session)
+        .unwrap();
+    assert_eq!(session.debug_peek(cut, 0x0601_7ffe, Size::Word).unwrap(), 0);
+    run(&mut session, true);
+    assert_eq!(
+        session
+            .debug_peek(session.cut(), 0x0601_7ffe, Size::Word)
+            .unwrap(),
+        0x1234
+    );
+}

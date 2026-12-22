@@ -15,6 +15,12 @@ impl AgbPpu {
         &self.state.base.regs
     }
 
+    /// First physical VRAM byte available to OBJ fetches in the current mode.
+    #[must_use]
+    pub const fn object_tile_base(&self) -> u32 {
+        super::memory::obj_boundary(self.video_mode())
+    }
+
     /// Dimensions in tiles and affine format of the selected background.
     #[must_use]
     pub fn map_shape(&self, bg: u8) -> Option<(u16, u16, bool)> {

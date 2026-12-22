@@ -666,6 +666,28 @@ impl Probe for GbaSession {
         )
     }
 
+    fn gba_edit_video(
+        &mut self,
+        region: top_host_api::GbaVideoRegion,
+        offset: u32,
+        value: u16,
+    ) -> Result<(), DebugError> {
+        let base = match region {
+            top_host_api::GbaVideoRegion::Vram => 0x0600_0000,
+            top_host_api::GbaVideoRegion::Oam => 0x0700_0000,
+        };
+        if !region.contains_halfword(offset) {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.write(
+            GBA_ARM_BUS,
+            base + u64::from(offset),
+            3,
+            u64::from(value),
+            self.cut().into(),
+        )
+    }
+
     fn set_gba_audio_mix(&mut self, muted: u8, solo: u8) -> Result<(), DebugError> {
         self.permit_debug()?;
         self.debugger()

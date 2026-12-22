@@ -227,7 +227,7 @@ impl AgbPpu {
             return None;
         }
         let addr = sprite.pattern_address(x, y, self.state.base.regs[0] & 0x40 != 0);
-        if addr < super::memory::obj_boundary(self.video_mode()) {
+        if addr < self.object_tile_base() {
             return None;
         }
         let byte = self.vram.get(usize::try_from(addr).ok()?)?;

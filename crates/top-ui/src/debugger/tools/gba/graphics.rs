@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use egui::{Color32, ColorImage, DragValue, ScrollArea, TextureHandle, Ui, vec2};
-use top_host_api::{GbaGraphicsRequest as Request, GbaGraphicsView, WorkspaceCommand};
+use top_host_api::{
+    GbaGraphicsRequest as Request, GbaGraphicsView, GbaVideoRegion, WorkspaceCommand,
+};
 use top_i18n::t;
 
 use super::super::{
@@ -35,6 +37,8 @@ pub(in crate::debugger) struct Viewer {
     layer_mask: u8,
     swatch: u16,
     color: String,
+    vram_edit: WordEdit,
+    oam_edit: WordEdit,
 }
 
 impl Default for Viewer {
@@ -53,6 +57,8 @@ impl Default for Viewer {
             layer_mask: 0x1f,
             swatch: 0,
             color: String::new(),
+            vram_edit: WordEdit::default(),
+            oam_edit: WordEdit::default(),
         }
     }
 }
@@ -99,6 +105,16 @@ impl Viewer {
             }
         });
         self.controls(ui, view);
+        let write = match self.page {
+            Page::Tiles | Page::Map | Page::Bitmap => {
+                self.vram_edit.show(ui, GbaVideoRegion::Vram, running)
+            }
+            Page::Oam => self.oam_edit.show(ui, GbaVideoRegion::Oam, running),
+            _ => None,
+        };
+        if write.is_some() {
+            return write;
+        }
         if self.request() != request {
             return None;
         }
@@ -187,9 +203,11 @@ impl Viewer {
             Page::Tiles => {
                 ui.selectable_value(&mut self.obj, false, "BG");
                 ui.selectable_value(&mut self.obj, true, "OBJ");
-                self.block = self.block.min(if self.obj { 1 } else { 3 });
+                let min = u8::from(self.obj && view.obj_tile_base == 0x14000);
+                let max = if self.obj { 1 } else { 3 };
+                self.block = self.block.clamp(min, max);
                 ui.label(t!("debug-gba-charblock"));
-                ui.add(DragValue::new(&mut self.block).range(0..=if self.obj { 1 } else { 3 }));
+                ui.add(DragValue::new(&mut self.block).range(min..=max));
                 ui.selectable_value(&mut self.depth8, false, "4 bpp");
                 ui.selectable_value(&mut self.depth8, true, "8 bpp");
                 if !self.depth8 {
@@ -307,5 +325,59 @@ impl Viewer {
             }
         })
         .inner
+    }
+}
+
+#[derive(Default)]
+struct WordEdit {
+    offset: String,
+    value: String,
+}
+
+impl WordEdit {
+    fn show(&mut self, ui: &mut Ui, region: GbaVideoRegion, running: bool) -> Option<Command> {
+        let name = match region {
+            GbaVideoRegion::Vram => "VRAM",
+            GbaVideoRegion::Oam => "OAM",
+        };
+        ui.collapsing(format!("{} {name}", t!("debug-gba-edit")), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t!("debug-gba-offset"));
+                ui.add_enabled(
+                    !running,
+                    egui::TextEdit::singleline(&mut self.offset).desired_width(68.),
+                );
+                ui.label(t!("debug-gba-word"));
+                ui.add_enabled(
+                    !running,
+                    egui::TextEdit::singleline(&mut self.value).desired_width(55.),
+                );
+                let offset = u32::from_str_radix(self.offset.trim().trim_start_matches('$'), 16)
+                    .ok()
+                    .filter(|offset| region.contains_halfword(*offset));
+                let value = u16::from_str_radix(self.value.trim().trim_start_matches('$'), 16).ok();
+                let command = offset.zip(value).map(|(offset, value)| {
+                    Command::Workspace(WorkspaceCommand::GbaEditVideo {
+                        region,
+                        offset,
+                        value,
+                    })
+                });
+                if ui
+                    .add_enabled(
+                        !running && command.is_some(),
+                        egui::Button::new(t!("debug-gba-apply")),
+                    )
+                    .clicked()
+                {
+                    command
+                } else {
+                    None
+                }
+            })
+            .inner
+        })
+        .body_returned
+        .flatten()
     }
 }

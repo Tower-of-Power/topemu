@@ -1700,3 +1700,6 @@ debug-gba-blend-none = Kein Farbeffekt
 debug-gba-blend-alpha = Alpha-Mischung
 debug-gba-blend-light = Aufhellen
 debug-gba-blend-dark = Abdunkeln
+debug-gba-edit = Bearbeiten
+debug-gba-offset = Byte-Offset (hex)
+debug-gba-word = Halbwort (hex)

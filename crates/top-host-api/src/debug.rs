@@ -1607,6 +1607,19 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Queue a raw halfword access to physical GBA video storage.
+    ///
+    /// # Errors
+    /// Requires mutation admission and an aligned, in-range offset.
+    fn gba_edit_video(
+        &mut self,
+        _region: GbaVideoRegion,
+        _offset: u32,
+        _value: u16,
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Select host playback sources. Solo takes priority over mute.
     ///
     /// # Errors

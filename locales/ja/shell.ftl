@@ -1697,3 +1697,6 @@ debug-gba-blend-none = 色効果なし
 debug-gba-blend-alpha = アルファ合成
 debug-gba-blend-light = 明るくする
 debug-gba-blend-dark = 暗くする
+debug-gba-edit = 編集
+debug-gba-offset = バイトオフセット（16 進）
+debug-gba-word = 半ワード（16 進）

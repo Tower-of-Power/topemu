@@ -253,22 +253,25 @@ impl GbaSession {
                 depth8,
                 obj,
                 bank,
-            } if block < 4 => {
+            } => {
                 let bytes = if depth8 { 64 } else { 32 };
                 let base = u32::from(block) * 0x4000 + if obj { 0x10000 } else { 0 };
+                let valid =
+                    block < 4 && (!obj || (ppu.object_tile_base()..0x18000).contains(&base));
                 let palette = if depth8 { 0 } else { (bank & 15) * 16 };
-                Some(image(128, if depth8 { 128 } else { 256 }, |x, y| {
-                    let tile = u32::from(y / 8 * 16 + x / 8);
-                    let index = ppu.tile_texel(
-                        base + tile * bytes,
-                        depth8,
-                        x.to_le_bytes()[0] & 7,
-                        y.to_le_bytes()[0] & 7,
-                    )?;
-                    Some(ppu.palette_color(obj, palette | index))
-                }))
+                valid.then(|| {
+                    image(128, if depth8 { 128 } else { 256 }, |x, y| {
+                        let tile = u32::from(y / 8 * 16 + x / 8);
+                        let index = ppu.tile_texel(
+                            base + tile * bytes,
+                            depth8,
+                            x.to_le_bytes()[0] & 7,
+                            y.to_le_bytes()[0] & 7,
+                        )?;
+                        Some(ppu.palette_color(obj, palette | index))
+                    })
+                })
             }
-            GbaGraphicsRequest::Tiles { .. } => None,
             GbaGraphicsRequest::Map(bg) => ppu.map_shape(bg).map(|(width, height, _)| {
                 image(width * 8, height * 8, |x, y| ppu.map_color(bg, x, y))
             }),
@@ -304,6 +307,7 @@ impl GbaSession {
             image,
             sprite,
             object_cost,
+            obj_tile_base: ppu.object_tile_base(),
         }
     }
 

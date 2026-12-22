@@ -107,6 +107,26 @@ pub enum GbaGraphicsRequest {
     Layers(u8),
 }
 
+/// Physical video storage whose halfwords the debugger can queue for editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GbaVideoRegion {
+    Vram,
+    Oam,
+}
+
+impl GbaVideoRegion {
+    /// Whether this physical byte offset starts a complete halfword.
+    #[must_use]
+    pub const fn contains_halfword(self, offset: u32) -> bool {
+        offset & 1 == 0
+            && offset
+                < match self {
+                    Self::Vram => 0x18000,
+                    Self::Oam => 0x400,
+                }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GbaGraphicsImage {
     pub width: u16,
@@ -121,6 +141,7 @@ pub struct GbaGraphicsView {
     pub image: Option<GbaGraphicsImage>,
     pub sprite: Option<([u16; 3], [i16; 4])>,
     pub object_cost: Option<(u16, u16)>,
+    pub obj_tile_base: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
