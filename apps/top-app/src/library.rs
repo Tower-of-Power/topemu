@@ -983,6 +983,19 @@ const A26_ROWS: [(Button, &str); 7] = [
 const A26_CONSOLE: [(Button, &str); 2] =
     [(Button::Start, "Game Reset"), (Button::Select, "Select")];
 
+/// An Atari 5200 port: the stick, its two fire buttons, Start and Pause. The
+/// rest of the keypad has fixed keys and the on-screen keypad.
+const A52_ROWS: [(Button, &str); 8] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Lower fire"),
+    (Button::A, "Upper fire"),
+    (Button::Start, "Start"),
+    (Button::Select, "Pause"),
+];
+
 /// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
 const LYNX_ROWS: [(Button, &str); 9] = [
     SMS_ROWS[0],
@@ -1085,6 +1098,7 @@ pub(crate) fn binding_section(
         Layout::GameGear => GG_ROWS.as_slice(),
         Layout::NeoGeoCd | Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
+        Layout::Atari5200 => A52_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
@@ -1143,11 +1157,21 @@ pub(crate) fn control_section(
 fn port_title(layout: Layout, port: Port) -> &'static str {
     match (layout, port) {
         (
-            Layout::MegaDrive | Layout::Snes | Layout::Libretro | Layout::Nes | Layout::PcFx,
+            Layout::MegaDrive
+            | Layout::Snes
+            | Layout::Libretro
+            | Layout::Nes
+            | Layout::Atari5200
+            | Layout::PcFx,
             Port::One,
         ) => "Port 1",
         (
-            Layout::MegaDrive | Layout::Snes | Layout::Libretro | Layout::Nes | Layout::PcFx,
+            Layout::MegaDrive
+            | Layout::Snes
+            | Layout::Libretro
+            | Layout::Nes
+            | Layout::Atari5200
+            | Layout::PcFx,
             Port::Two,
         ) => "Port 2",
         (Layout::MasterSystem, Port::One) => "Pad 1",
@@ -1309,6 +1333,7 @@ where
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear
+                | Layout::Atari5200
                 | Layout::NeoGeoCd
                 | Layout::NeoGeo
                 | Layout::NeoGeoPocket

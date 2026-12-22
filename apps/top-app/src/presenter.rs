@@ -639,6 +639,7 @@ pub(crate) fn shell_status<'a>(
     ShellStatus {
         mars_view: None,
         sms_vdp: false,
+        keypad: false,
         loose_cartridge: false,
         no_disc: false,
         can_link_gg: false,

@@ -41,7 +41,10 @@ mod tests;
 
 pub use movie::{A5200_FRAME_CUT, A5200Identity, A5200Movie, A5200Seed};
 pub use observe::A5200SharedObserver;
-pub use present::{A5200Artifact, A5200Aspect, A5200Crop, A5200Palette, A5200Presentation};
+pub use present::{
+    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_PALETTE_KEY, A5200Artifact,
+    A5200Aspect, A5200Crop, A5200Palette, A5200Presentation,
+};
 pub use state::A5200Checkpoint;
 
 pub type A5200Session = NativeSession<A5200>;
@@ -734,6 +737,16 @@ impl CoreSession for A5200Session {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        // Picture settings never reach the machine, so they apply during
+        // replay and under a claim too.
+        if let HostEventKind::Option { key, value } = &ev.kind {
+            let mut presentation = self.settings.0.clone();
+            if !presentation.set_option(key, value) {
+                return Err(EventError::Unsupported);
+            }
+            self.set_presentation(presentation);
+            return Ok(());
+        }
         if self.staging.playback.is_some() {
             return Err(EventError::Refused);
         }

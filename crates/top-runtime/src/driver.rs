@@ -967,6 +967,12 @@ impl Driver<'_> {
             Command::Input(event) => self.input(event)?,
             Command::SetPortDevice { port, device } => self.set_port_device(port, device)?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
+            Command::A5200Keypad { port, keys } => {
+                self.update_input(|input| input.set_a5200_keys(port, keys));
+            }
+            Command::A5200Sticks(sticks) => {
+                self.update_input(|input| input.set_a5200_sticks(sticks));
+            }
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
