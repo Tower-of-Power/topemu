@@ -264,3 +264,17 @@
 //!
 //! These notes were authored on the research side of the clean-room process.
 //! The pinned references are evidence for the prose specification.
+
+use alloc::boxed::Box;
+
+/// #669 moves this linear scheme into the Atari 7800 cartridge crate.
+pub(super) struct Flat(pub(super) Box<[u8]>);
+
+impl Flat {
+    pub(super) fn read(&self, _master: super::BusMaster, address: u16) -> Option<u8> {
+        let start = 0x1_0000 - self.0.len();
+        self.0
+            .get(usize::from(address).checked_sub(start)?)
+            .copied()
+    }
+}

@@ -18,26 +18,36 @@ pub(super) const B_CMD: usize = 14;
 pub(super) const B_COUNT: usize = 15;
 pub(super) const B_SRCD: usize = 16;
 pub(super) const B_DSTD: usize = 18;
-const B_SRCZ1: usize = 22;
-const B_SRCZ2: usize = 24;
+pub(super) const B_DSTZ: usize = 20;
+pub(super) const B_SRCZ1: usize = 22;
+pub(super) const B_SRCZ2: usize = 24;
 pub(super) const B_PATD: usize = 26;
+pub(super) const B_IINC: usize = 28;
+pub(super) const B_ZINC: usize = 29;
 const B_STOP: usize = 30;
 
 pub(super) const SRCEN: u32 = 1 << 0;
+pub(super) const SRCENZ: u32 = 1 << 1;
 pub(super) const SRCENX: u32 = 1 << 2;
 pub(super) const DSTEN: u32 = 1 << 3;
+pub(super) const DSTENZ: u32 = 1 << 4;
+pub(super) const DSTWRZ: u32 = 1 << 5;
 pub(super) const CLIP_A1: u32 = 1 << 6;
 pub(super) const NOGO: u32 = 1 << 7;
 pub(super) const UPDA1F: u32 = 1 << 8;
 pub(super) const UPDA1: u32 = 1 << 9;
 pub(super) const UPDA2: u32 = 1 << 10;
 pub(super) const DSTA2: u32 = 1 << 11;
+pub(super) const GOURD: u32 = 1 << 12;
+pub(super) const GOURZ: u32 = 1 << 13;
 pub(super) const TOPBEN: u32 = 1 << 14;
 pub(super) const PATDSEL: u32 = 1 << 16;
 pub(super) const ADDDSEL: u32 = 1 << 17;
+pub(super) const ZMODE: u32 = 7 << 18;
+pub(super) const BKGWREN: u32 = 1 << 28;
 pub(super) const BUSHI: u32 = 1 << 29;
-pub(super) const DEFERRED: u32 =
-    (1 << 1) | (3 << 4) | (3 << 12) | (7 << 18) | (15 << 25) | (1 << 30);
+pub(super) const SRCSHADE: u32 = 1 << 30;
+pub(super) const DEFERRED: u32 = 7 << 25;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Registers(pub [u32; 31]);
@@ -47,7 +57,7 @@ impl Registers {
         (u64::from(self.0[index + 1]) << 32) | u64::from(self.0[index])
     }
 
-    fn set_phrase(&mut self, index: usize, value: u64) {
+    pub fn set_phrase(&mut self, index: usize, value: u64) {
         let bytes = value.to_be_bytes();
         self.0[index] = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
         self.0[index + 1] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);

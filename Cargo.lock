@@ -3341,6 +3341,7 @@ dependencies = [
  "top-m68000",
  "top-m92",
  "top-madam",
+ "top-maria",
  "top-md",
  "top-mikey",
  "top-mmi-synth",
@@ -3857,6 +3858,7 @@ dependencies = [
  "top-mmi-synth",
  "top-probe",
  "top-state",
+ "top-time",
 ]
 
 [[package]]

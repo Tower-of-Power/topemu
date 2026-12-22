@@ -232,7 +232,7 @@ impl Stateful for JagMachine {
         describe::<Tom>(w, super::tom::CHUNK, super::tom::VERSION);
         describe::<top_jrisc::Continuation>(w, gpu::CHUNK, 1);
         describe::<op::ObjectProcessor>(w, op::CHUNK, op::VERSION);
-        describe::<blitter::State>(w, blitter::CHUNK, 1);
+        describe::<blitter::State>(w, blitter::CHUNK, blitter::VERSION);
         describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
         describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
         describe::<Ports>(w, super::ports::CHUNK, 1);
@@ -345,7 +345,7 @@ impl FileMachine for JagMachine {
         visit(v, super::tom::CHUNK, super::tom::VERSION, &mut s.tom)?;
         visit(v, gpu::CHUNK, 1, &mut s.gpu)?;
         visit(v, op::CHUNK, op::VERSION, &mut s.op)?;
-        visit(v, blitter::CHUNK, 1, &mut s.blitter)?;
+        visit(v, blitter::CHUNK, blitter::VERSION, &mut s.blitter)?;
         visit(v, jerry::CHUNK, 1, &mut s.jerry)?;
         visit(v, jerry::DSP_CHUNK, 1, &mut s.dsp)?;
         visit(v, super::ports::CHUNK, 1, &mut s.ports)?;
@@ -466,10 +466,14 @@ fn registered_file_layouts_match_descriptors() {
         (jerry::CHUNK.0, layout::<top_jerry::Jerry>()),
         (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
         (super::ports::CHUNK.0, layout::<Ports>()),
-        (blitter::CHUNK.0, layout::<blitter::State>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }
     assert_locked_layout(op::CHUNK.0, op::VERSION, layout::<op::ObjectProcessor>());
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
+    assert_locked_layout(
+        blitter::CHUNK.0,
+        blitter::VERSION,
+        layout::<blitter::State>(),
+    );
 }
