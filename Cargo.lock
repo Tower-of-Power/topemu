@@ -3653,7 +3653,7 @@ name = "top-machine-a8"
 version = "0.1.0"
 dependencies = [
  "sha1",
- "sha2",
+ "sha2 0.10.9",
  "top-6502",
  "top-a8",
  "top-antic",

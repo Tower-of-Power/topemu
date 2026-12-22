@@ -43,7 +43,7 @@ impl Clock {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct Video {
     // Zero denotes a colour that GTIA still needs the next AN code to resolve.
     #[id(1)]
