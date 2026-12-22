@@ -1974,7 +1974,7 @@ impl System<Sms> {
                 BoardVideo::Sega(vdp) => vdp.vram(),
                 BoardVideo::Ti(vdp) => vdp.vram(),
             },
-            SmsDebugMemory::Cram => m.vdp.sega().map_or(&[], super::Vdp::cram),
+            SmsDebugMemory::Cram => m.vdp.sega().map_or(&[], Vdp::cram),
             SmsDebugMemory::Sram => self.sms_cart_ram(),
         }
     }
