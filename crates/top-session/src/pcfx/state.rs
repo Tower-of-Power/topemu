@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Slot, Positional and File states, managed tokens and rewind.
 //!
-//! The session envelope is a magic, the private-timeline flag, the board's own
-//! image and a checksum. The board image carries the host input queue and
+//! The session envelope is a magic, the private-timeline flag, the selected
+//! disc, the board's own image and a checksum. The board image carries the host input queue and
 //! validates identity and continuations before it commits anything.
 
 use alloc::vec::Vec;
@@ -54,6 +54,7 @@ pub struct PcfxCheckpoint {
     digests: Option<FrameDigests>,
     playback: Option<Playback>,
     private: bool,
+    selected: u8,
 }
 
 impl PcfxSession {
@@ -85,6 +86,7 @@ impl PcfxSession {
             digests: self.digests,
             playback: self.playback.clone(),
             private: self.private,
+            selected: self.selected,
         })
     }
 
@@ -112,6 +114,7 @@ impl PcfxSession {
         self.digests = checkpoint.digests;
         self.playback.clone_from(&checkpoint.playback);
         self.private = checkpoint.private;
+        self.selected = checkpoint.selected;
         Ok(())
     }
 
@@ -122,7 +125,13 @@ impl PcfxSession {
     /// Refuses unsupported contexts and provisional cuts.
     pub fn save_bytes(&mut self, context: StateContext) -> Result<Vec<u8>, StateError> {
         let mut bytes = MAGIC.to_vec();
-        bytes.extend_from_slice(&[VERSION, form(context)?, u8::from(self.private)]);
+        let header = [
+            VERSION,
+            form(context)?,
+            u8::from(self.private),
+            self.selected,
+        ];
+        bytes.extend_from_slice(&header);
         let from = bytes.len();
         if context == StateContext::File {
             let tools = self.states.file(&self.system)?;
@@ -164,12 +173,12 @@ impl PcfxSession {
         if checksum(body) != u64::from_le_bytes(*sum) {
             return Err(StateError::Invalid);
         }
-        let (&[version, wire, private], native) =
+        let (&[version, wire, private, selected], native) =
             payload.split_first_chunk().ok_or(StateError::Invalid)?;
         if version != VERSION || wire != form {
             return Err(StateError::Incompatible);
         }
-        if private > 1 {
+        if private > 1 || usize::from(selected) >= self.discs.len().max(1) {
             return Err(StateError::Invalid);
         }
         if context == StateContext::File {
@@ -192,6 +201,7 @@ impl PcfxSession {
         }
         self.after_restore();
         self.private = private != 0;
+        self.selected = selected;
         Ok(())
     }
 

@@ -5,8 +5,9 @@
 //! index. The session owns the A/V prefix, the picture, movies, rewind,
 //! run-ahead and integrity admission.
 //!
-//! The board mounts no CD drive yet, so a launch with a disc is refused and
-//! there is no media control: tray and disc changes arrive with the drive.
+//! A launch carries an ordered disc set with the first disc mounted. Eject and
+//! insert are timed board inputs; choosing a disc while the tray is open is a
+//! session selection that the insert then carries to the board.
 
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -66,34 +67,19 @@ pub struct PcfxBoot {
     pub bios: PcfxBios,
     /// Whether the FX-BMP memory card is fitted.
     pub fxbmp: bool,
-    /// The disc in the drive, in the timeline shape every CD family imports.
-    pub disc: Option<CdMedia>,
+    /// The disc set in order, in the timeline shape every CD family imports.
+    /// The first is mounted at power-on; empty boots the console without one.
+    pub discs: Vec<CdMedia>,
 }
-
-/// A refused launch. No session is built.
-#[derive(Debug, Eq, PartialEq)]
-pub enum PcfxLaunchError {
-    Firmware(PcfxBiosError),
-    /// The board mounts no CD drive yet.
-    DiscUnsupported,
-}
-
-impl core::fmt::Display for PcfxLaunchError {
-    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Firmware(error) => error.fmt(out),
-            Self::DiscUnsupported => out.write_str("PC-FX disc playback is not available yet."),
-        }
-    }
-}
-
-impl core::error::Error for PcfxLaunchError {}
 
 /// Native PC-FX session for one resolved console profile.
 #[allow(clippy::struct_excessive_bools)] // Independent timeline flags.
 pub struct PcfxSession {
     system: System<Pcfx>,
     instance: NonZeroU64,
+    discs: Box<[CdMedia]>,
+    /// The disc an insert mounts: the last one mounted or chosen.
+    selected: u8,
     info: CoreInfo,
     devices: Vec<PortDevice>,
     options: Vec<OptionDef>,
@@ -124,15 +110,20 @@ struct Predictor {
     capture: Capture,
 }
 
-/// Build the board and plug a pad into the first port.
+/// Build the board and plug in its port devices.
 fn power_on(
     bios: PcfxBios,
     fxbmp: bool,
+    discs: Box<[CdMedia]>,
     instance: NonZeroU64,
     ports: [PcfxPortDevice; 2],
-) -> Result<System<Pcfx>, PcfxLaunchError> {
-    let mut system = System::pcfx_power_on(PcfxProfile::console(&bios, fxbmp), bios, instance)
-        .map_err(PcfxLaunchError::Firmware)?;
+) -> Result<System<Pcfx>, PcfxBiosError> {
+    let mut system = System::pcfx_power_on_with_discs(
+        PcfxProfile::console(&bios, fxbmp),
+        bios,
+        instance,
+        discs,
+    )?;
     for (port, device) in (0u8..).zip(ports) {
         if device != PcfxPortDevice::None {
             // A fresh queue at cut zero accepts both ports.
@@ -148,14 +139,13 @@ impl PcfxSession {
     /// Cold boot a resolved console.
     ///
     /// # Errors
-    /// Refuses firmware the board does not admit and any disc.
-    pub fn boot(boot: PcfxBoot, instance: NonZeroU64) -> Result<Self, PcfxLaunchError> {
-        if boot.disc.is_some() {
-            return Err(PcfxLaunchError::DiscUnsupported);
-        }
+    /// Refuses firmware the board does not admit and a malformed disc set.
+    pub fn boot(boot: PcfxBoot, instance: NonZeroU64) -> Result<Self, PcfxBiosError> {
+        let discs = boot.discs.into_boxed_slice();
         let system = power_on(
             boot.bios,
             boot.fxbmp,
+            discs.clone(),
             instance,
             [PcfxPortDevice::Pad, PcfxPortDevice::None],
         )?;
@@ -165,6 +155,8 @@ impl PcfxSession {
             options: vec![fxbmp_option()],
             system,
             instance,
+            discs,
+            selected: 0,
             info: CoreInfo {
                 name: "TopEmu PC-FX".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -193,7 +185,7 @@ impl PcfxSession {
         })
     }
 
-    /// Power cycle the console, keeping what is plugged into its ports.
+    /// Power cycle the console, keeping its ports, tray and backup memory.
     fn reboot(&mut self) -> Result<(), EventError> {
         let instance = self.instance.checked_add(1).ok_or(EventError::Refused)?;
         let held = |port| {
@@ -210,9 +202,15 @@ impl PcfxSession {
             PcfxBios::resolve(Some(image))
         }
         .map_err(|_| EventError::Refused)?;
-        let mut system =
-            power_on(bios, profile.fxbmp(), instance, ports).map_err(|_| EventError::Refused)?;
+        let disc = self.system.pcfx_disc(self.cut());
+        let mut system = power_on(bios, profile.fxbmp(), self.discs.clone(), instance, ports)
+            .map_err(|_| EventError::Refused)?;
         system.pcfx_carry_backups(&self.system);
+        if !self.discs.is_empty() && disc != (Some(0), false) {
+            system
+                .submit_pcfx(Time::pcfx(0), PcfxHostEvent::Disc(disc.0))
+                .map_err(|_| EventError::Refused)?;
+        }
         self.system = system;
         self.instance = instance;
         *self.states = state::Tools::new(&self.system);
@@ -572,7 +570,11 @@ impl CoreSession for PcfxSession {
     }
 
     fn media(&mut self) -> Option<&mut dyn MediaControl> {
-        None
+        if self.discs.is_empty() {
+            None
+        } else {
+            Some(self)
+        }
     }
 
     fn memory(&self) -> &dyn MemoryMap {
@@ -591,6 +593,9 @@ impl CoreSession for PcfxSession {
         }
         if at.edge < cut.edge {
             return Err(EventError::Past);
+        }
+        if let HostEventKind::DiscIndex(index) = event.kind {
+            return self.select_disc(at, index);
         }
         if let HostEventKind::Reset(kind) = event.kind {
             return match kind {
@@ -723,6 +728,37 @@ impl CoreSession for PcfxSession {
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
+    }
+}
+
+impl MediaControl for PcfxSession {
+    fn ejected(&self) -> bool {
+        self.system.pcfx_disc(self.cut()).1
+    }
+
+    fn image_count(&self) -> u32 {
+        u32::try_from(self.discs.len()).unwrap_or(u32::MAX)
+    }
+
+    fn image_index(&self) -> u32 {
+        let mounted = self.system.pcfx_disc(self.cut()).0;
+        u32::from(mounted.unwrap_or(self.selected))
+    }
+
+    fn set_ejected(&mut self, ejected: bool) -> Result<(), ControlError> {
+        let at = self.cut();
+        match self
+            .host_input(at, &HostEventKind::DiscEjected(ejected))
+            .map_err(input::control_error)?
+        {
+            Some(event) => self.submit_input(at, event).map_err(input::control_error),
+            None => Ok(()),
+        }
+    }
+
+    fn set_image_index(&mut self, index: u32) -> Result<(), ControlError> {
+        self.select_disc(self.cut(), index)
+            .map_err(input::control_error)
     }
 }
 

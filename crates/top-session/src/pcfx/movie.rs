@@ -15,6 +15,8 @@ use super::{
 const MAGIC: &[u8; 8] = b"TOPPCFXM";
 const VERSION: u8 = 1;
 const ENTRY_LEN: usize = 28;
+/// Entry value of an eject.
+const NO_DISC: u16 = 256;
 
 /// One admitted input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +87,7 @@ impl PcfxMovie {
                     dx,
                     dy,
                 } => (3, port, u16::from(buttons), [dx, dy]),
+                PcfxHostEvent::Disc(disc) => (4, 0, disc.map_or(NO_DISC, u16::from), [0; 2]),
                 PcfxHostEvent::Write { .. } => return Err(StateError::Invalid),
             };
             bytes.extend_from_slice(&entry.accepted_at.edge.to_le_bytes());
@@ -172,6 +175,7 @@ fn decode_entry(bytes: &[u8]) -> Result<PcfxMovieEntry, StateError> {
             dx,
             dy,
         },
+        4 if port == 0 && value <= NO_DISC => PcfxHostEvent::Disc(u8::try_from(value).ok()),
         _ => return Err(StateError::Invalid),
     };
     Ok(PcfxMovieEntry {

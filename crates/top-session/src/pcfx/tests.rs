@@ -3,9 +3,9 @@ use alloc::{vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
 use top_host_api::{
-    AudioSink, CoreSession, DebugError, Effect, EffectSink, EventError, ExecutionPhase,
-    FrameOutputs, HostEvent, HostEventKind, PcmBatch, PortSet, ResetKind, RunControl, RunOutcome,
-    StateContext, StateError, Time, VideoOut,
+    AudioSink, ControlError, CoreSession, DebugError, Effect, EffectSink, EventError,
+    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, MediaControl, PcmBatch, PortSet,
+    ResetKind, RunControl, RunOutcome, StateContext, StateError, Time, VideoOut,
 };
 
 use super::{input::pad_word, *};
@@ -22,7 +22,25 @@ fn boot(fxbmp: bool) -> PcfxSession {
     let boot = PcfxBoot {
         bios: bios(),
         fxbmp,
-        disc: None,
+        discs: Vec::new(),
+    };
+    PcfxSession::boot(boot, NonZeroU64::MIN).unwrap()
+}
+
+/// A console with two discs that differ only in length.
+fn boot_discs() -> PcfxSession {
+    let disc = |lead_out| {
+        let track = top_core::CdTrack {
+            start: 0,
+            index_one: 150,
+            data: false,
+        };
+        top_core::CdMedia::try_new(vec![track].into_boxed_slice(), lead_out).unwrap()
+    };
+    let boot = PcfxBoot {
+        bios: bios(),
+        fxbmp: false,
+        discs: vec![disc(152), disc(153)],
     };
     PcfxSession::boot(boot, NonZeroU64::MIN).unwrap()
 }
@@ -91,22 +109,50 @@ fn boots_with_a_pad_and_delivers_fields() {
 }
 
 #[test]
-fn disc_launch_is_refused_until_the_drive_is_mounted() {
-    let tracks = vec![top_core::CdTrack {
-        start: 0,
-        index_one: 150,
-        data: false,
-    }];
-    let media = top_core::CdMedia::try_new(tracks.into_boxed_slice(), 152).unwrap();
-    let boot = PcfxBoot {
-        bios: bios(),
-        fxbmp: false,
-        disc: Some(media),
-    };
-    assert_eq!(
-        PcfxSession::boot(boot, NonZeroU64::MIN).err(),
-        Some(PcfxLaunchError::DiscUnsupported)
-    );
+fn discs_are_swapped_through_the_tray() {
+    let mut session = boot_discs();
+    assert!(!session.ejected());
+    assert_eq!((session.image_count(), session.image_index()), (2, 0));
+    // A disc is chosen only with the tray open.
+    assert_eq!(session.set_image_index(1), Err(ControlError::Refused));
+    session.set_ejected(true).unwrap();
+    assert!(session.ejected());
+    assert_eq!(session.image_index(), 0);
+    field(&mut session);
+    let open = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(session.set_image_index(2), Err(ControlError::Unsupported));
+    session.set_image_index(1).unwrap();
+    session.set_ejected(false).unwrap();
+    field(&mut session);
+    assert!(!session.ejected());
+    assert_eq!(session.image_index(), 1);
+    session.load_bytes(StateContext::File, &open).unwrap();
+    assert!(session.ejected());
+    assert_eq!(session.image_index(), 0);
+
+    // Another disc set is another machine.
+    assert!(boot(false).load_bytes(StateContext::File, &open).is_err());
+    assert!(boot(false).media().is_none());
+}
+
+#[test]
+fn a_movie_replays_a_disc_change() {
+    let mut session = boot_discs();
+    session.begin_movie().unwrap();
+    session.set_ejected(true).unwrap();
+    field(&mut session);
+    session.set_image_index(1).unwrap();
+    session.set_ejected(false).unwrap();
+    field(&mut session);
+    let movie = session.finish_movie().unwrap();
+    let movie = PcfxMovie::decode(&movie.encode().unwrap()).unwrap();
+    let mut replay = boot_discs();
+    replay.play_movie(&movie).unwrap();
+    while replay.cut().edge < movie.end().edge {
+        field(&mut replay);
+    }
+    assert_eq!(replay.image_index(), 1);
+    assert_eq!(replay.state_hash().unwrap(), session.state_hash().unwrap());
 }
 
 #[test]

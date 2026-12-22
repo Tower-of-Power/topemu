@@ -55,7 +55,7 @@ impl PcfxRuntimeSession {
     pub fn open(launch: PcfxLaunch) -> io::Result<Self> {
         PcfxSession::boot(launch.boot, launch.instance)
             .map(Self::from)
-            .map_err(io::Error::other)
+            .map_err(|error| io::Error::other(error.to_string()))
     }
 
     /// Access native input submission, movie playback, and checkpoint controls.

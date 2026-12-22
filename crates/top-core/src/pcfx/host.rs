@@ -266,6 +266,28 @@ impl System<Pcfx> {
         )
     }
 
+    /// The mounted disc and whether the tray is open at `at`: the drive now,
+    /// then every queued disc change admitted by the next whole clock.
+    #[must_use]
+    pub fn pcfx_disc(&self, at: Time) -> (Option<u8>, bool) {
+        let drive = &self.machine.sys.bus.drive;
+        let by = at.edge.next_multiple_of(PcfxTimebase::CLOCK);
+        self.machine
+            .sys
+            .clock
+            .host
+            .iter()
+            .flatten()
+            .take_while(|event| event.at <= by)
+            .fold(
+                (drive.mounted, drive.chip.state().tray_open()),
+                |held, event| match event.decode() {
+                    PcfxHostEvent::Disc(disc) => (disc, disc.is_none()),
+                    _ => held,
+                },
+            )
+    }
+
     /// Queue for admission at the given stamp (reset and debug writes round up to a clock).
     ///
     /// # Errors
