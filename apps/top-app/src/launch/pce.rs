@@ -32,9 +32,10 @@ use top_content::{
 };
 use top_host_api::{OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
-    Clock, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceAccessories, PceBase,
-    PceController, PceDevice, PceLaunchOptions, PceLiveOptions, PcePadSwitches, PceRegion,
-    PceViewport, PreparedPce, Runtime, RuntimeOptions, config::Config,
+    Clock, PCE_AVENUE3_SWITCH_KEY, PCE_AVENUE6_MODE_KEY, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY,
+    PCE_TURBO_I_KEY, PCE_TURBO_II_KEY, PCE_VIEWPORT_KEY, PceAccessories, PceBase, PceController,
+    PceDevice, PceLaunchOptions, PceLiveOptions, PcePadSwitches, PceRegion, PceViewport,
+    PreparedPce, Runtime, RuntimeOptions, config::Config,
 };
 use top_ui::settings::DataFolder;
 

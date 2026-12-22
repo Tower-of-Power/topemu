@@ -402,11 +402,13 @@ pub(crate) fn default_gb_bindings() -> Vec<Binding> {
 
 /// PC Engine rows: the D-pad, `II` and `I` on the pad's south and east
 /// buttons, as on the original pad, then Select and Run. III to VI are on the
-/// other face and shoulder buttons.
+/// other face and shoulder buttons, and on D, Q, W and E.
 pub(crate) fn default_pce_bindings() -> Vec<Binding> {
     let mut bindings = default_gb_bindings();
-    for button in [Button::Y, Button::L, Button::X, Button::R] {
+    let extra = [Button::Y, Button::L, Button::X, Button::R];
+    for (button, key) in extra.into_iter().zip([0x07, 0x14, 0x1a, 0x08]) {
         bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+        bindings.push(Binding::new(Control::Key(key), Port::One, button));
     }
     bindings
 }
