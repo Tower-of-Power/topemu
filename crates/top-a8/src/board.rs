@@ -7,8 +7,8 @@
 //!    drives only the mask returned by the selected device. Refresh leaves
 //!    both latches alone, as does a debugger peek.
 //! 3. The 800 split-bus route covers $C000–CFFF, $D100–D3FF, $D500–FFFF,
-//!    and cartridge selects. The second slot and its arbitration belong to
-//!    the early-board implementation (#1822).
+//!    and cartridge selects. Its right slot and the arbitration between the
+//!    two slots are in [`crate::early_board`].
 //!
 //! See the address map and board notes 1–5 in `top-core/src/a8/mod.rs`.
 //! The XE pull-up and PIA decay choices follow U-3301 and U-3303.
@@ -20,10 +20,12 @@ use top_state::{MemBlock, MemId, StateError, file::PowerOn, pod_struct};
 use crate::{
     console::{ConsoleKey, ConsolePanel},
     controller::ControllerDevice,
+    early_board::{self, RightSlot},
     keyboard::KeyboardConnector,
     mmu::{BusMaster, Io, Mmu, Region, RomImages},
     pia_wiring,
     profile::{BoardProfile, Boot, LaunchError, OpenBus, ResetCircuit},
+    xegs::{self, MissingGameRom},
 };
 
 /// Latched bus data and published mapping pins. The live PIA and cartridge
@@ -76,6 +78,7 @@ pub struct Board {
     mmu: Mmu,
     pia: Pia,
     primary: Slot,
+    right: RightSlot,
 }
 
 impl Board {
@@ -119,7 +122,30 @@ impl Board {
             mmu,
             pia,
             primary,
+            right: RightSlot::default(),
         })
+    }
+
+    /// Fit the 800's right slot before any vector read.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a cartridge this board or connector cannot take.
+    pub fn mount_right(&mut self, slot: Slot) -> Result<(), LaunchError> {
+        self.right = RightSlot::mount(self.profile, slot)?;
+        self.publish_claims();
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn right(&self) -> &Slot {
+        self.right.slot()
+    }
+
+    /// What the host should tell the player about this launch.
+    #[must_use]
+    pub const fn warning(&self) -> Option<MissingGameRom> {
+        xegs::missing_game_rom(self.profile, self.mmu.has_game_image())
     }
 
     #[must_use]
@@ -197,7 +223,9 @@ impl Board {
             Region::Io(Io::Pia(rs)) => Driven::byte(self.pia.read(rs, edge.time.edge, samples)),
             Region::Io(Io::Expansion) => Driven::OPEN,
             Region::Io(io) => read_io(io),
-            Region::Cartridge(_) => self.primary.read(edge),
+            Region::Cartridge(_) => {
+                early_board::arbitrate(self.primary.read(edge), self.right.read(edge))
+            }
             _ => self.mmu.peek(region),
         };
         let sample = self.resolve(edge.address, region, driven);
@@ -215,7 +243,10 @@ impl Board {
             Region::Io(Io::Pia(rs)) => self.pia.write(rs, edge.time.edge, value),
             Region::Io(Io::Expansion) => {}
             Region::Io(io) => write_io(io, value),
-            Region::Cartridge(_) => self.primary.write(edge, value),
+            Region::Cartridge(_) => {
+                self.primary.write(edge, value);
+                self.right.write(edge, value);
+            }
             _ => self.mmu.write(region, value),
         }
         self.retain(edge.address, region, value);
@@ -237,7 +268,10 @@ impl Board {
             Region::Io(Io::Pia(rs)) => Driven::byte(self.pia.peek(rs, edge.time.edge, samples)),
             Region::Io(Io::Expansion) => Driven::OPEN,
             Region::Io(io) => peek_io(io),
-            Region::Cartridge(_) => self.primary.peek(edge.address),
+            Region::Cartridge(_) => early_board::arbitrate(
+                self.primary.peek(edge.address),
+                self.right.peek(edge.address),
+            ),
             _ => self.mmu.peek(region),
         };
         self.resolve(edge.address, region, driven)
@@ -247,9 +281,14 @@ impl Board {
     /// the PIA pin API and sample IRQ after the run loop settles SIO.
     pub fn publish_after_strobe(&mut self) {
         self.state.portb = pia_wiring::mapping_levels(self.profile, self.pia.port(Side::B));
-        let claims = self.primary.claims();
-        self.state.rd4 = claims.rd4;
-        self.state.rd5 = claims.rd5;
+        self.publish_claims();
+    }
+
+    /// RD4 and RD5 as the connectors drive them now.
+    fn publish_claims(&mut self) {
+        let left = self.primary.claims();
+        self.state.rd4 = left.rd4 || self.right.claims().rd4;
+        self.state.rd5 = left.rd5;
     }
 
     /// Board-facing part of a button reset. For RNMI the caller schedules
@@ -272,8 +311,7 @@ impl Board {
     ) -> [bool; 4] {
         let mut pins = ports.map(ControllerDevice::trigger_level);
         if self.profile.has_mmu() {
-            pins[2] = !self.profile.has_game_rom() || keyboard.connected();
-            pins[3] = self.state.rd5;
+            [pins[2], pins[3]] = xegs::sense_levels(self.profile, keyboard, self.state.rd5);
         }
         pins
     }
@@ -314,11 +352,8 @@ impl Board {
         }
     }
 
-    /// Split-bus routing hook for the 800 right slot and early-board I/O.
     fn uses_secondary_bus(&self, address: u16, region: Region) -> bool {
-        self.profile.open_bus() == OpenBus::Split800
-            && (matches!(region, Region::Cartridge(_))
-                || matches!(address, 0xc000..=0xcfff | 0xd100..=0xd3ff | 0xd500..=0xffff))
+        self.profile.open_bus() == OpenBus::Split800 && early_board::on_io_bus(address, region)
     }
 }
 
@@ -335,10 +370,7 @@ pub fn apply_boot_inputs(
         panel.set_key(ConsoleKey::Option, boot == Boot::BasicOff);
     }
     if profile.has_game_rom() && boot != Boot::BasicOff {
-        panel.set_key(
-            ConsoleKey::Select,
-            (boot == Boot::Game) == keyboard.connected(),
-        );
+        panel.set_key(ConsoleKey::Select, xegs::select_held(boot, keyboard));
     }
 }
 

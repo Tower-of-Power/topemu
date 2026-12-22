@@ -181,6 +181,10 @@ impl Mmu {
         &self.ram
     }
 
+    pub(crate) const fn has_game_image(&self) -> bool {
+        self.rom.game.is_some()
+    }
+
     /// Fitted writable block for the state visitor.
     pub const fn ram_mut(&mut self) -> &mut MemBlock {
         &mut self.ram
