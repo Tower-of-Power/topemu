@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use top_audio::pce::{PceMixState, PceMixer};
 use top_huc6280::{Cpu, Phase, Snapshot};
 use top_state::{
-    Form, Get, MachineIdentity, MemBlock, Pod, Put, Scratch, StateError, Stateful,
+    Form, Get, MachineIdentity, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Medium, PowerOn, Schema, Visitor,
@@ -336,7 +336,13 @@ macro_rules! instances {
         if $configured {
             $visit!(bram, BramState, BRAM_PATH, BRAM_CHUNK, VERSION);
         }
-        $visit!(card, CardState, mapper::PATH, mapper::CHUNK, VERSION);
+        $visit!(
+            card,
+            CardState,
+            mapper::PATH,
+            mapper::CHUNK,
+            mapper::VERSION
+        );
         if $configured {
             $visit!(cd, CdState, cd::PATH, cd::CHUNK, VERSION);
         }
@@ -384,6 +390,7 @@ impl Stateful for Machine {
     }
 
     fn load_scalars(&mut self, s: &PceScalars) {
+        self.devices.card.load(s.card);
         self.cpu.load_scalars(&s.cpu);
         self.devices.input = Input::Pad(s.input);
         match (&mut self.devices.expansion, &mut self.devices.sound) {
@@ -399,7 +406,7 @@ impl Stateful for Machine {
 
     fn validate(s: &PceScalars, config: &Parameters) -> Result<(), StateError> {
         Cpu::validate(&s.cpu, &())?;
-        if s.card.linear != config.profile.linear as u8
+        if !s.card.fits(config.profile.mapper)
             || s.input.pins > 3
             || s.cd.is_some() != config.cd.is_some()
             || s.board.irq > 1
@@ -428,8 +435,20 @@ impl Stateful for Machine {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        const _: () = assert!(MemId::ordered(&[
+            cd::board::BRAM,
+            mapper::RAM,
+            cd::board::WORK,
+            cd::board::STAGED,
+            board::WRAM,
+        ]));
         if let Expansion::Cd(cd) = &self.devices.expansion {
             f(&cd.bram);
+        }
+        if let Some(ram) = self.devices.card.ram() {
+            f(ram);
+        }
+        if let Expansion::Cd(cd) = &self.devices.expansion {
             f(&cd.work);
             f(&cd.drive.staged);
         }
@@ -439,6 +458,11 @@ impl Stateful for Machine {
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         if let Expansion::Cd(cd) = &mut self.devices.expansion {
             f(&mut cd.bram);
+        }
+        if let Some(ram) = self.devices.card.ram_mut() {
+            f(ram);
+        }
+        if let Expansion::Cd(cd) = &mut self.devices.expansion {
             f(&mut cd.work);
             f(&mut cd.drive.staged);
         }
@@ -561,6 +585,7 @@ impl PceScalars {
                 && board.seq == 0
                 && !board.pending_reset
                 && board.accepted_irq.is_none()
+                && self.card.latch == 0
                 && self.input.pins == 0
                 && self.input.pressed == 0;
         }
@@ -624,6 +649,9 @@ fn visit_instances<V: Visitor>(
     configured: bool,
 ) -> Result<(), Error> {
     macro_rules! visit {
+        (card, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            visitor.instance($path, &mapper::file_schema(), &mut s.card)?;
+        };
         (cd, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
             visitor.instance(
                 $path,

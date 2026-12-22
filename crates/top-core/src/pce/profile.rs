@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Resolved, synthetic CORE1 compositions (ADR-0033 §1).
+//!
+//! The region strap is its own input. Dump bit order is settled by the image
+//! loader and never reaches the profile.
+
+use super::mapper;
 
 /// Base parts admitted to the synthetic profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,14 +32,9 @@ pub enum PceRevision {
     Huc6280A = 1,
 }
 
-/// Wiring of the linear HuCard aperture.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum PceLinear {
-    #[default]
-    Split = 0,
-    Flat512K = 1,
-}
+/// Mapper fitted to the card in the slot, already resolved by the loader
+/// (`top_cart::pce::Prepared::mapper`).
+pub use top_cart::pce::Mapper as PceMapper;
 
 /// Base settings for a board with one VDC/VCE and one digital pad. A CD
 /// composition supplies its expansion and normalized firmware separately.
@@ -43,7 +43,7 @@ pub struct PceProfile {
     pub base: PceBase,
     pub region: PceRegion,
     pub revision: PceRevision,
-    pub linear: PceLinear,
+    pub mapper: PceMapper,
     pub boot_seed: u64,
 }
 
@@ -59,7 +59,7 @@ impl PceProfile {
             self.region as u8,
             self.revision as u8,
             self.revision as u8,
-            self.linear as u8,
+            mapper::code(self.mapper),
             1,
             0,
             0,
