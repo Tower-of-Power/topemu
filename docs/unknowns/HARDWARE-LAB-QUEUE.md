@@ -361,6 +361,8 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2803, Retail startup timing and handoff state](U-2803-jag-retail-boot-handoff.md). Capture ordinary startup and first game fetch with the same retail cartridge.
 - **Blocked** — [U-2805, IPL1 and interrupt acknowledge timing](U-2805-jag-ipl1-iack-pending-sources.md). Capture IPL1, IACK and INT1/INT2 with two pending sources.
 - **Blocked** — [U-2806, GPU bootstrap completion](U-2806-jag-gpu-bootstrap-completion.md). Passively observe the ordinary stock startup transition.
+- **Blocked** — [U-2807, Cartridge rejection observation](U-2807-jag-cart-rejection-observation.md). Compare retained retail startup traces with the visible rejection screen.
+- **Blocked** — [U-2808, Cartridge ROM decode](U-2808-jag-cart-rom-decode.md). Capture upper ROM1 reads on physical cartridge boards.
 - **Blocked** — [U-2819, Internal ASIC register effect cost](U-2819-jag-asic-effect-cost.md). Measure register strobes and CPU waits on Tom and Jerry.
 - **Blocked** — [U-2810, Grant, release and interrupt ties](U-2810-jag-grant-release-and-interrupt-ties.md). Sweep requester and CPU interrupt timing around a grant boundary.
 - **Blocked** — [U-2811, Refresh threshold and OP STOP](U-2811-jag-refresh-threshold-and-op-stop.md). Trace RAS and CAS at the refresh threshold and at OP STOP.

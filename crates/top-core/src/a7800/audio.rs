@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Canonical mono board projection (ADR-0038). The native TIA closure supplies
-//! the held level. #679 adds connector contributions before projection.
+//! Canonical mono board projection (ADR-0038 and sound wiring quirks 11–13).
 
+use super::Machine;
 use top_state::Pod;
 use top_time::A7800Timebase;
 
@@ -24,9 +24,9 @@ impl Mixer {
         top_audio::grid_tick(self.index, hz)
     }
 
-    pub(super) fn integrate(&mut self, at: u64) {
+    fn integrate(&mut self, at: u64, connector_level: i32) {
         let width = i64::try_from(at - self.at).expect("within one PCM interval");
-        self.area += i64::from(self.tia_level) * width;
+        self.area += i64::from(i32::from(self.tia_level) + connector_level) * width;
         self.at = at;
     }
 
@@ -41,7 +41,14 @@ impl Mixer {
         (first, [sample; 2])
     }
 
-    pub(super) fn valid(self, hz: u64, cut: u64, consumed_through: u64, tia_level: u16) -> bool {
+    pub(super) fn valid(
+        self,
+        hz: u64,
+        cut: u64,
+        consumed_through: u64,
+        tia_level: u16,
+        pokeys: u64,
+    ) -> bool {
         // Bound index before using it as a successor.
         let expected = (u128::from(consumed_through) * u128::from(RATE)).div_ceil(u128::from(hz));
         if u128::from(self.index) != expected || self.at != cut || self.tia_level != tia_level {
@@ -51,6 +58,27 @@ impl Mixer {
         start <= cut
             && cut <= self.next(hz)
             && self.area >= 0
-            && self.area.unsigned_abs() <= (cut - start) * u64::from(top_tia::audio::FULL_SCALE)
+            && self.area.unsigned_abs()
+                <= (cut - start) * (u64::from(top_tia::audio::FULL_SCALE) + pokeys * 32_768)
+    }
+}
+
+impl Machine {
+    pub(super) fn integrate_audio(&mut self, at: u64) {
+        // The held POKEY levels are derived from the native chip states.
+        let connector = if self.bus.control.fallback() {
+            0
+        } else {
+            self.bus.sound.level()
+        };
+        self.mixer.integrate(at, connector);
+    }
+}
+
+impl super::System<super::A7800> {
+    /// Inspect the held TIA contribution before board mixing.
+    #[must_use]
+    pub const fn a7800_tia_audio_level(&self) -> u16 {
+        self.machine.sys.mixer.tia_level
     }
 }

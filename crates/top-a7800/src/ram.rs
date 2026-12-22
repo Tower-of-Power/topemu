@@ -2,14 +2,15 @@
 //! Tier-1 cartridge RAM decodes from S-A78-CART note 3. Physical chip
 //! capacity and the number of reachable bytes can differ.
 
-use super::BusMaster;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RamDecode {
     Full,
     HighHalf,
     MirrorA8,
     MirrorA8Low4K,
+    MasterSelected,
+    LatchSelected,
+    SouperPaged,
 }
 
 impl RamDecode {
@@ -20,12 +21,13 @@ impl RamDecode {
             Self::Full => 0x4000,
             Self::HighHalf | Self::MirrorA8 => 0x2000,
             Self::MirrorA8Low4K => 0x800,
+            Self::MasterSelected | Self::LatchSelected | Self::SouperPaged => 0x8000,
         }
     }
 
     /// Translate the cart address to a physical offset.
     #[must_use]
-    pub fn offset(self, _master: BusMaster, address: u16) -> Option<usize> {
+    pub(super) fn offset(self, address: u16) -> Option<usize> {
         if !(0x4000..0x8000).contains(&address) {
             return None;
         }
@@ -37,23 +39,24 @@ impl RamDecode {
             Self::MirrorA8 | Self::MirrorA8Low4K => {
                 Some((offset & 0xff) | ((offset & !0x1ff) >> 1))
             }
+            Self::MasterSelected | Self::LatchSelected | Self::SouperPaged => None,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BusMaster::Sally, RamDecode};
+    use super::RamDecode;
 
     #[test]
     fn ram_select_and_a8_mirrors() {
-        assert_eq!(RamDecode::Full.offset(Sally, 0x7fff), Some(0x3fff));
-        assert_eq!(RamDecode::HighHalf.offset(Sally, 0x5fff), None);
-        assert_eq!(RamDecode::HighHalf.offset(Sally, 0x6000), Some(0));
-        assert_eq!(RamDecode::MirrorA8.offset(Sally, 0x42ff), Some(0x1ff));
-        assert_eq!(RamDecode::MirrorA8.offset(Sally, 0x43ff), Some(0x1ff));
-        assert_eq!(RamDecode::MirrorA8.offset(Sally, 0x7fff), Some(0x1fff));
-        assert_eq!(RamDecode::MirrorA8Low4K.offset(Sally, 0x4fff), Some(0x7ff));
-        assert_eq!(RamDecode::MirrorA8Low4K.offset(Sally, 0x5000), None);
+        assert_eq!(RamDecode::Full.offset(0x7fff), Some(0x3fff));
+        assert_eq!(RamDecode::HighHalf.offset(0x5fff), None);
+        assert_eq!(RamDecode::HighHalf.offset(0x6000), Some(0));
+        assert_eq!(RamDecode::MirrorA8.offset(0x42ff), Some(0x1ff));
+        assert_eq!(RamDecode::MirrorA8.offset(0x43ff), Some(0x1ff));
+        assert_eq!(RamDecode::MirrorA8.offset(0x7fff), Some(0x1fff));
+        assert_eq!(RamDecode::MirrorA8Low4K.offset(0x4fff), Some(0x7ff));
+        assert_eq!(RamDecode::MirrorA8Low4K.offset(0x5000), None);
     }
 }
