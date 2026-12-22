@@ -19,6 +19,8 @@ pub mod a2600;
 pub mod a5200;
 pub mod a7800;
 mod access;
+#[doc(hidden)]
+pub mod atari8_bus;
 mod cd_layout;
 mod cdrom;
 pub mod cpu_identity;

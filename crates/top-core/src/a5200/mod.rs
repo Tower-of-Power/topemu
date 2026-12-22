@@ -312,8 +312,6 @@ pub use mutation::{DebugRegister, MutationError};
 mod controller;
 mod debug;
 mod gtia;
-mod lazy_audio;
-mod lazy_video;
 mod output;
 mod run;
 mod state;
