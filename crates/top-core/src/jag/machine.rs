@@ -359,7 +359,7 @@ impl JagMachine {
             self.bus = Arbiter::new(self.bus.period);
             self.cpu = M68000::power_on(
                 cpu_config(self.params.grid),
-                crate::md::initial_main(),
+                crate::cpu_identity::initial_main(),
                 next_cpu,
             );
         }
@@ -899,14 +899,14 @@ impl System<Jag> {
                 bus: Arbiter::new(grid.system_period().get()),
                 av: AvCapture::default(),
                 sideload,
-                cpu: M68000::power_on(cpu_config(grid), crate::md::initial_main(), 0),
+                cpu: M68000::power_on(cpu_config(grid), crate::cpu_identity::initial_main(), 0),
             },
             instance,
             &MachineIdentity {
                 fingerprint,
                 behaviour_epoch: EPOCH,
                 tables: TABLE.fingerprint(),
-                continuations: &crate::md::continuation_identity(),
+                continuations: &crate::cpu_identity::continuation_identity(),
                 host_event_capacity: 1,
             },
         )

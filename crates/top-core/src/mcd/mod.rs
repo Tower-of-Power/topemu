@@ -11,12 +11,40 @@
 //! `MdCd` sessions only: a Mega Drive with a Mega CD attachment, with or
 //! without a cartridge, and the CD side of 32X CD compositions. Device
 //! contracts live in their own modules: gate array and registers
-//! `crate::mcd::gate`, Word RAM `crate::mcd::word`, backup RAM
-//! `crate::mcd::bram`, BIOS image/identity `crate::mcd::bios`, CDC
+//! `top_mcd::gate`, Word RAM `top_mcd::word`, backup RAM
+//! `top_mcd::bram`, BIOS image/identity `crate::mcd::bios`, CDC
 //! `crate::mcd::cdc`, CDD/CD-DA/subcode `crate::mcd::cdd`, PCM
-//! `crate::mcd::pcm`, stamp engine `crate::mcd::graphics`, Sub CPU
+//! `crate::mcd::pcm`, stamp engine `top_mcd::graphics`, Sub CPU
 //! `crate::mcd::sub`. Host disc supply and the tray/session contract are in
 //! `crates/top-content/src/disc/stream.rs` and `crates/top-content/src/firmware.rs`.
+//!
+//! # Physical units
+//!
+//! The Mega CD is one box on the Mega Drive expansion port. "Kernel" says
+//! whether the module needs `System`, `Composition`, `Execution` or another
+//! item of this crate's kernel. Units marked `top_mcd` are in
+//! `crates/top-mcd`; the rest is the assembly.
+//!
+//! | Unit | Module | Kernel |
+//! |---|---|---|
+//! | Expansion-port connector, console side: B = `$000000` or `$400000`, `/CART`, posted crossings | `md::CdPort` in `adapter.rs` (compiled inside `md`), `Boot`, `Window`, `Crossing`, `CdLink` here | yes |
+//! | Sub 68000, its bus, reset and IPL lines | `sub`; fast runner in `play` | yes |
+//! | Gate array: registers, interrupts, timer, PRG-RAM banking and protection | `top_mcd::gate`; diagnostics and PAC tap in `gate` | device no |
+//! | Word RAM mapping, ownership and refresh profile | `top_mcd::word` | no |
+//! | Stamp engine of the gate array | `top_mcd::graphics`; clock, arbitration and observation in `graphics` | device no |
+//! | RF5C164 PCM | `top_audio::rf5c164`, re-exported by `pcm` | no |
+//! | LC8951 CDC and its 16 KiB buffer | `cdc` | only `diagnostics` and the `cdrom` EDC/ECC helpers |
+//! | CDD drive, fader, subcode, tray | `cdd` | only `diagnostics`; shares its file with the disc media types |
+//! | Internal backup RAM (8 KiB) | `top_mcd::bram`; host import/export in `bram` | store no |
+//! | Boot ROM image, region and model identity | `top_mcd::bios`; board straps and boot configurations in `bios` | image no |
+//! | Cartridge in the console slot, Mode 1 and MSU-MD | `top_cart` board; collision check in `top_mcd::cartridge` | no |
+//! | Backup RAM cartridge | `top_cart` mappers; the 32X CD one in `x32cd::ram_cart` | not a unit of this module |
+//! | `LaserActive` Sega PAC board and field codes | `play::pac`, `vbi`; bridge and player in `crate::mld` | PAC yes, codes no |
+//! | Disc media contract | `CdMedia`, `CdTrack`, `CdSector`, `CdToc`, `Frame`, `FrameSource`, `MediaFault`, `SectorKind` in `cdd` | no; shared with other CD families |
+//!
+//! Mega CD plus Mega Drive is the hand-written composition [`MdCd`]. The
+//! Mega LD reuses it through `CdBoard::SegaPac` and the `PAC` const parameter;
+//! `x32cd` composes `CdIsland` and `CdLink` with the 32X.
 //!
 //! # Overview
 //!
@@ -56,7 +84,7 @@
 //! Sub-address-space, attachment, playable-profile and disc-set
 //! contracts as implemented. H-INT vector words are in
 //! `crates/top-core/src/mcd/bios.rs`; RES0, Sub-control and timer rules
-//! are in `crates/top-core/src/mcd/gate.rs`; CDD replies are in
+//! are in `crates/top-mcd/src/gate.rs`; CDD replies are in
 //! `crates/top-core/src/mcd/cdd.rs`.
 //!
 //! ## 1. Boot select and the Main memory map
@@ -126,10 +154,10 @@
 //!
 //! ```text
 //! | Contract | Evidence / confidence |
-//! | Cartridge boot (Mode 1) puts the Main CD boot-ROM aperture at `$400000–$41FFFF`, PRG window at `$420000`, Word RAM at `$600000`; gate I/O stays `$A12000`. Main reset vectors still come from the cartridge/normal MD boot path. | Gate array §§1–3 (`crates/top-core/src/mcd/gate.rs`), Sega Hardware Manual pp.5–8, 55–58: `official`; cartridge startup explained in Mode 1 guide <https://plutiedev.com/subcpu-in-mode1>: `single-source`. |
+//! | Cartridge boot (Mode 1) puts the Main CD boot-ROM aperture at `$400000–$41FFFF`, PRG window at `$420000`, Word RAM at `$600000`; gate I/O stays `$A12000`. Main reset vectors still come from the cartridge/normal MD boot path. | Gate array §§1–3 (`crates/top-mcd/src/gate.rs`), Sega Hardware Manual pp.5–8, 55–58: `official`; cartridge startup explained in Mode 1 guide <https://plutiedev.com/subcpu-in-mode1>: `single-source`. |
 //! | Software can inspect the BIOS header at `$400100` for the four-byte `SEGA` signature. Return the user's actual mapped bytes; never inject a signature. | Mode 1 guide, “Check if a Mega CD is present”: `single-source`, programmer documentation. |
 //! | Version-register `$A10001` bit 5 is active low for Mega CD attachment (0 attached, 1 absent). Preserve region/version and other bits. | Same guide, presence checks: `single-source`. This is expansion presence, **not disc-in-tray status**; a mounted disc's tray/transport status belongs to CDD. |
-//! | At expansion B+`$70` the documented Main level-4 vector uses the high half at `$70` and low latch at `$72`, writable through `$A12006` as a word. The latch cold-resets to all ones. | Gate array §3 (`crates/top-core/src/mcd/gate.rs`), Sega H p.58: `official`. Distinguishing forced FFFF versus ROM high word remains U-0222: `unknown`. |
+//! | At expansion B+`$70` the documented Main level-4 vector uses the high half at `$70` and low latch at `$72`, writable through `$A12006` as a word. The latch cold-resets to all ones. | Gate array §3 (`crates/top-mcd/src/gate.rs`), Sega H p.58: `official`. Distinguishing forced FFFF versus ROM high word remains U-0222: `unknown`. |
 //! | Sub resets through vectors in PRG-RAM, so cartridge software may upload and run its own Sub program. BIOS availability does not force BIOS routines to execute. | Gate array §3, H pp.7–8,56: `official` for reset/map; Mode 1 guide, introduction/startup: `single-source` for BIOS-free software takeover. |
 //! ```
 //!
@@ -218,7 +246,7 @@
 //!
 //!
 //! Strict-only stop inventory (trigger -> `Unknown` evidence; file lines
-//! rot, so only the named functions in `crate::mcd::gate` are normative):
+//! rot, so only the named functions in `top_mcd::gate` are normative):
 //!
 //! - HOCK transition -> `Cdd` (U-0019); TC9 commit for seek/play -> `Seek`
 //!   (U-0020); any fader access -> `Fader` (U-0212); sector delivery and
@@ -227,7 +255,7 @@
 //!   destination change in flight, DMA Word-RAM-vs-stamp -> `CdcDma` (U-0211).
 //! - Wave/PCM accesses -> `PcmWave` (U-0230); reset during grant -> U-0123,
 //!   INT2 coincident with IACK -> U-0124, other control transitions ->
-//!   U-0023 (adopted effective-state rule in `crate::mcd::gate`).
+//!   U-0023 (adopted effective-state rule in `top_mcd::gate`).
 //! - Reserved Sub reads, RES0 write, graphics-active reset, unsupported
 //!   mode handoff -> U-0225/U-0220/U-0233/U-0021; Word RAM refresh and
 //!   ownership edges -> `Refresh`/`WordRam` (U-0024/U-0021); timer edge vs
@@ -236,7 +264,7 @@
 //!
 //! Stops that also occur non-strict (no ignore-write/zero-read shims):
 //! unimplemented BRAM/PCM windows (`BusEffect`, U-0120 — implement the
-//! reviewed slices in `crate::mcd::bram`/`crate::mcd::pcm`); fader gain
+//! reviewed slices in `top_mcd::bram`/`crate::mcd::pcm`); fader gain
 //! above `$400` or any DEF bits on boards that model a filter (U-0212);
 //! `$400070` vector reads use the ROM-high model in the non-strict profile
 //! with byte-write evidence still U-0222; ungranted Main PRG access stays
@@ -247,7 +275,7 @@
 //! stay `WordRam`/`Reserved` (U-0021/U-0225); graphics byte writes, busy
 //! writes, zero-size and 1M starts stay `GraphicsLatches`/`WordRam`
 //! (U-0233/U-0021), except a Main-owned 2M start waits for handoff
-//! non-strict (see `crate::mcd::graphics`).
+//! non-strict (see `top_mcd::graphics`).
 //!
 //! IRQ6 policy: every delivered sector publishes subcode (ring advances
 //! 98 bytes, sync slot untouched, 96 symbols atomic, level-6 pending set)
@@ -404,20 +432,20 @@
 //! Numbers U-0538 to U-0549 are left for parallel 32X branches.
 //!
 //! - U-0550 — what the MD front-panel reset does to the Mega CD side (adopted: MD side only, consensus G/B).
-//! - U-0551 — contents of a never-written or battery-dead internal BRAM (`crate::mcd::bram`).
+//! - U-0551 — contents of a never-written or battery-dead internal BRAM (`top_mcd::bram`).
 //! - U-0552 — drive response to CDD commands 5, B, E, F (`crate::mcd::cdd`).
 //! - U-0570 — tray travel and TOC read time (`crate::mcd::cdd`); U-0019/U-0020 packet and seek timing.
 //! - U-0023 contention/interrupt latency, U-0124 same-instant write winner, U-0021/U-0024 Word RAM timing/refresh, U-0210-U-0213 drive unknowns, U-0220-U-0225 gate unknowns, U-0230 PCM bus, U-0233/U-0234 graphics — each owned by its module header.
 //!
 //! # References
 //!
-//! 1. **H** — Sega Mega-CD Hardware Manual v1.0 pp. 5-8, 55-58 (Main windows, base selection); `official`. Full manual citation in `crate::mcd::gate` References.
+//! 1. **H** — Sega Mega-CD Hardware Manual v1.0 pp. 5-8, 55-58 (Main windows, base selection); `official`. Full manual citation in `top_mcd::gate` References.
 //! 2. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/{scd.c,cdd.c,cdc.c,cd_cart.c}`, `core/{genesis.c,loadrom.c,mem68k.c}`, `libretro/libretro.c`. The Mega CD contract (`consensus` where G+B agree against A).
 //! 3. **B** — `BlastEm` at `1935a96634f89ff43ee43bcdbeb1d7257c70afdb` (libretro mirror), `{segacd.c,cdd_mcu.c,lc8951.c,genesis.c}`.
 //! 4. **A** — ares at `1875ec6ec4` (archived fork `f14ca405` for disc-boot rows), `ares/md/mcd/{mcd.cpp,cdd.cpp,cdc.cpp}`.
 //! 5. **TM** — TMSS boot-ROM and bus contracts (`crates/top-core/src/md/board.rs`): `/CART` overlay enable, empty-slot float baseline, `/DISK` version bit.
 //! 6. Mode 1 guide (Sik, plutiedev.com/subcpu-in-mode1); `single-source` programmer documentation for the `SEGA` signature probe, `$A10001` bit 5, and BIOS-free software takeover.
-//! 7. Device contracts by module: `crate::mcd::gate` (addresses, lanes, registers, Word RAM/PRG-RAM, interrupts, BRAM decode), `crate::mcd::cdd`/`crate::mcd::cdc` (drive), `crate::mcd::pcm` (RF5C164), `crate::mcd::graphics` (stamp), `crate::mcd::bram`, `crate::mcd::bios`, `crate::mcd::word`.
+//! 7. Device contracts by module: `top_mcd::gate` (addresses, lanes, registers, Word RAM/PRG-RAM, interrupts, BRAM decode), `crate::mcd::cdd`/`crate::mcd::cdc` (drive), `crate::mcd::pcm` (RF5C164), `top_mcd::graphics` (stamp), `top_mcd::bram`, `crate::mcd::bios`, `top_mcd::word`.
 //! 8. Host disc/tray/streaming contract: `crates/top-content/src/disc/stream.rs`, `crates/top-content/src/disc/mod.rs`, `crates/top-content/src/disc/pairing.rs`.
 mod bios;
 mod bram;
@@ -427,7 +455,7 @@ use crate::exec::static_table;
 pub use bios::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CdBios, CdBiosError, CdBiosIdentity, CdBiosStatus,
     CdBoard, CdCartridgeConflict, CdLoadError, CdModel, CdRegion, MSU_MD_NONSTRICT_PROFILE,
-    Mode1Config, Mode2Config, check_cartridge_conflict,
+    Mode1Config, Mode2Config, cd_region_from_board, check_cartridge_conflict,
 };
 pub use bram::{CD_BRAM_LEN, CdBramError};
 mod cdc;
@@ -443,8 +471,8 @@ pub use pcm::CONTRACT_VERSION as PCM_CONTRACT_VERSION;
 pub(crate) mod play;
 mod sub;
 mod vbi;
+use top_mcd::word;
 pub use vbi::{PictureVbi, VbiEntry, VbiField, VbiTable};
-mod word;
 pub use word::WordRamProfile;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
@@ -1442,8 +1470,8 @@ impl CdPlayView<'_> {
                 let value = self.c.gate.register(Port::Main, offset, &req, edge)?;
                 if req.kind.is_write() && self.c.diagnostics.enabled() {
                     match offset {
-                        0 => self.c.gate.note_control(&mut self.c.diagnostics),
-                        2 => self.c.gate.note_word_ram(&mut self.c.diagnostics),
+                        0 => gate::note_control(&self.c.gate, &mut self.c.diagnostics),
+                        2 => gate::note_word_ram(&self.c.gate, &mut self.c.diagnostics),
                         _ => {}
                     }
                 }
@@ -1573,7 +1601,12 @@ impl CdPlayView<'_> {
         if self.config.strict && (!self.c.gate.released || self.c.gate.requested) {
             return Err((release, Unknown::WordRam.into()));
         }
-        if self.c.gate.word.sub_wait::<PAC>(cycle.req().addr) {
+        if self
+            .c
+            .gate
+            .word
+            .sub_wait(sub_address::<PAC>(cycle.req().addr))
+        {
             return Ok(());
         }
         if self.config.strict {
@@ -2419,7 +2452,7 @@ impl crate::DiagnosticMachine for CdMachine {
         self.md.set_diagnostics(enabled);
         self.c.diagnostics.enable(enabled);
         if enabled {
-            self.c.gate.note_word_ram(&mut self.c.diagnostics);
+            gate::note_word_ram(&self.c.gate, &mut self.c.diagnostics);
             self.c.cdd.note_fader(&mut self.c.diagnostics);
         }
     }
@@ -2435,8 +2468,8 @@ impl crate::DiagnosticMachine for CdMachine {
                 .cdd
                 .note_drive(self.config.media(self.c.inserted), &mut self.c.diagnostics);
             self.c.cdd.note_fader(&mut self.c.diagnostics);
-            self.c.gate.note_word_ram(&mut self.c.diagnostics);
-            self.c.gate.note_control(&mut self.c.diagnostics);
+            gate::note_word_ram(&self.c.gate, &mut self.c.diagnostics);
+            gate::note_control(&self.c.gate, &mut self.c.diagnostics);
         }
         self.c
             .diagnostics
@@ -2550,8 +2583,8 @@ impl Stateful for CdMachine {
             let timing = cycle.timing();
             let addr = cycle.req().addr;
             let wait = match config.board {
-                CdBoard::MegaCd => s.board.lines.word_mode.sub_wait::<false>(addr),
-                CdBoard::SegaPac => s.board.lines.word_mode.sub_wait::<true>(addr),
+                CdBoard::MegaCd => s.board.lines.word_mode.sub_wait(sub_address::<false>(addr)),
+                CdBoard::SegaPac => s.board.lines.word_mode.sub_wait(sub_address::<true>(addr)),
             };
             if timing.end.is_none() && (!wait || s.board.lines.arbitration.is_some()) {
                 return Err(StateError::InvalidScalar);
@@ -3423,7 +3456,7 @@ impl System<MdCd> {
         identity: [u8; 16],
         instance: NonZeroU64,
     ) -> Result<Self, CdLoadError> {
-        let [main, sound] = md::continuation_identity();
+        let [main, sound] = crate::cpu_identity::continuation_identity();
         Synced::new(
             m,
             instance,
@@ -3491,7 +3524,7 @@ impl System<MdCd> {
                 (CdBoard::SegaPac, discs, sides, digest, authored)
             }
         };
-        let expected_region = CdRegion::from_board(board);
+        let expected_region = cd_region_from_board(board);
         let bios_id = bios.identity();
         if expected_region != Some(bios_id.region) {
             return Err(CdLoadError::BiosRegionMismatch {
