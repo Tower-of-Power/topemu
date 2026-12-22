@@ -112,6 +112,21 @@ pub enum WorkspaceCommand {
     /// Pocket BIOS system-call log.
     GbaSwi(bool),
     ClearGbaSwi,
+    GbaEvents(bool),
+    ClearGbaEvents,
+    GbaEditPalette {
+        index: u16,
+        value: u16,
+    },
+    GbaEditVideo {
+        region: super::GbaVideoRegion,
+        offset: u32,
+        value: u16,
+    },
+    GbaAudioMix {
+        muted: u8,
+        solo: u8,
+    },
     GbaExceptionStops {
         irq: bool,
         exception: bool,
@@ -159,6 +174,8 @@ impl WorkspaceCommand {
                 | Self::Refine(_)
                 | Self::NeoSystemDebugDips(_)
                 | Self::SnesPpuEditCgram { .. }
+                | Self::GbaEditPalette { .. }
+                | Self::GbaEditVideo { .. }
         )
     }
 
@@ -197,6 +214,15 @@ impl WorkspaceCommand {
             Self::NgpIterations(on) => probe.set_ngp_iterations(on),
             Self::GbaSwi(on) => probe.set_gba_swi_tracking(on),
             Self::ClearGbaSwi => probe.clear_gba_swi_log(),
+            Self::GbaEvents(on) => probe.set_gba_events(on),
+            Self::ClearGbaEvents => probe.clear_gba_events(),
+            Self::GbaEditPalette { index, value } => probe.gba_edit_palette(index, value),
+            Self::GbaEditVideo {
+                region,
+                offset,
+                value,
+            } => probe.gba_edit_video(region, offset, value),
+            Self::GbaAudioMix { muted, solo } => probe.set_gba_audio_mix(muted, solo),
             Self::GbaExceptionStops { irq, exception } => {
                 probe.set_gba_exception_stops(irq, exception)
             }

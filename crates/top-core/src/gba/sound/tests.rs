@@ -525,3 +525,26 @@ fn restore_rejects_impossible_state() {
         Err(StateError::InvalidScalar)
     );
 }
+
+#[test]
+fn debugger_monitor_mixes_only_selected_pwm_sources_on_the_pcm_grid() {
+    let mut sound = Sound::power_on();
+    let mut monitor = SoundMonitor::new(&sound);
+    sound.psg.write_reg(0x84, 0x80);
+    let pwm = MonitorPwm {
+        shares: [[1024, 0], [0, 0], [0, 0], [0, 0], [0, 2048], [0, 0]],
+        bias: 0x200,
+        powered: true,
+    };
+    assert_eq!(monitor.advance(GbaCut::new(0), &sound, Some(pwm), 1), None);
+    let at = GbaCut::new(GbaTimebase::AUDIO_SAMPLE);
+    let canonical = sound.publish_sample(at).unwrap();
+    assert_eq!(canonical.frame, [0, 0]);
+    assert_eq!(
+        monitor.advance(at, &sound, None, 1),
+        Some(PcmSample {
+            index: 0,
+            frame: [2048, 0]
+        })
+    );
+}

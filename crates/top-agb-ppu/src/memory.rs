@@ -305,6 +305,6 @@ fn location(beat: VideoBeat, mode: u8) -> Option<(usize, u8)> {
     Some((offset as usize, bank))
 }
 
-const fn obj_boundary(mode: u8) -> u32 {
+pub(super) const fn obj_boundary(mode: u8) -> u32 {
     if mode < 3 { 0x10000 } else { 0x14000 }
 }
