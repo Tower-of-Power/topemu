@@ -544,6 +544,11 @@ impl Arbiter {
         );
     }
 
+    /// The first tick at which a new grant may start.
+    pub fn release(&self) -> u64 {
+        self.state.release
+    }
+
     pub fn effect_deadline(&self) -> Option<u64> {
         self.state.active.map(|g| g.effect)
     }

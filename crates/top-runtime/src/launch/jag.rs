@@ -206,7 +206,8 @@ mod tests {
         first.write((1, vec![1, 2])).unwrap();
         first.replies.recv().unwrap().1.unwrap();
         stale.write((1, vec![3, 4])).unwrap();
-        assert!(card_conflict(&stale.replies.recv().unwrap().1.unwrap_err()).is_some());
+        let conflict = stale.replies.recv().unwrap().1.unwrap_err();
+        assert!(card_conflict(&conflict).is_some());
         assert_eq!(fs::read(path).unwrap(), [1, 2]);
 
         stale.close().unwrap();
