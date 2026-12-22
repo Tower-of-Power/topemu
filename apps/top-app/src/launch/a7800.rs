@@ -198,30 +198,47 @@ fn prepare_problem(error: &io::Error, region: Region, path: &Path) -> Problem {
     }
 }
 
-fn preflight_problem(error: PreflightError, save: &Path, scores: &Path, rom: &Path) -> Problem {
+fn preflight_problem(
+    error: PreflightError,
+    save: &Path,
+    scores: &Path,
+    eeprom: &Path,
+    rom: &Path,
+) -> Problem {
     match error {
         PreflightError::Save { path, error } => crate::load_error::from_start(&error, &path),
         PreflightError::Launch(LaunchError::Board(PowerOnError::HscSramSize(actual))) => {
             crate::load_error::battery_size(scores, actual, 2048)
         }
-        PreflightError::Launch(LaunchError::Board(PowerOnError::BatterySize { .. })) => {
-            Problem::typed(
-                ProblemKind::BatterySize {
-                    save: save.to_owned(),
-                },
-                "",
-                error_text(&LaunchError::Board(PowerOnError::BatterySize {
-                    expected: None,
-                    actual: 0,
-                })),
-            )
-        }
+        PreflightError::Launch(LaunchError::Board(PowerOnError::BatterySize {
+            expected,
+            actual,
+        })) => size_problem(save, actual, expected),
+        PreflightError::Launch(LaunchError::Board(PowerOnError::EepromSize {
+            expected,
+            actual,
+        })) => size_problem(eeprom, actual, expected),
         PreflightError::Launch(error) => {
             Problem::a7800(A7800Problem::Unsupported, error_text(&error))
         }
         PreflightError::Content(text) => {
             Problem::a7800(A7800Problem::Header, format!("{text} ({})", rom.display()))
         }
+    }
+}
+
+/// A save file of the wrong size. `expected` is `None` when the board has
+/// nothing to hold it.
+fn size_problem(path: &Path, actual: usize, expected: Option<usize>) -> Problem {
+    match expected {
+        Some(expected) => crate::load_error::battery_size(path, actual, expected),
+        None => Problem::typed(
+            ProblemKind::BatterySize {
+                save: path.to_owned(),
+            },
+            "",
+            format!("This cartridge has no save memory, but the file holds {actual} bytes."),
+        ),
     }
 }
 
@@ -350,11 +367,13 @@ pub(super) fn stage(
     .with_settings(rt::Settings::read(|name| pbc_option(config, &key, name)));
     let save = prepared.save_path().map(Path::to_path_buf);
     let scores = prepared.hsc_path().map(Path::to_path_buf);
+    let eeprom = prepared.eeprom_path().map(Path::to_path_buf);
     prepared.preflight().map_err(|error| {
         refuse(preflight_problem(
             error,
             save.as_deref().unwrap_or(&source.path),
             scores.as_deref().unwrap_or(&source.path),
+            eeprom.as_deref().unwrap_or(&source.path),
             &source.path,
         ))
     })?;

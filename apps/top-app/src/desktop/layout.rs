@@ -714,7 +714,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let body = if prompt.conflict {
                     top_i18n::t!("dialog-a7800-board-conflict-body")
                 } else {
-                    let size = (prompt.file_len / 1024).to_string();
+                    let size = prompt.file_len.div_ceil(1024).to_string();
                     top_i18n::t!("dialog-a7800-board-body", size = size.as_str())
                 };
                 let choices: Vec<String> = prompt

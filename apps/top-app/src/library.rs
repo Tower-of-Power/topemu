@@ -970,10 +970,9 @@ const A26_ROWS: [(Button, &str); 7] = [
 const A26_CONSOLE: [(Button, &str); 2] =
     [(Button::Start, "Game Reset"), (Button::Select, "Select")];
 
-/// An Atari 7800 jack: the stick and the `ProLine` pad's two buttons. A 2600
-/// joystick and paddles use the left one, or both.
-/// Every button a 7800 jack can take. The last six belong to a SNES pad on a
-/// SNES2Atari adapter, and the page drops them for every other controller.
+/// Every button an Atari 7800 jack can take: the stick and the `ProLine` pad's
+/// two buttons, then those of a SNES pad on a SNES2Atari adapter, which the
+/// page drops for every other controller.
 const A78_ROWS: [(Button, &str); 12] = [
     SMS_ROWS[0],
     SMS_ROWS[1],
