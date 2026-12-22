@@ -2231,3 +2231,12 @@ gba-link-keys-hint-first = Arrows · Z X · A S · Backspace · Enter
 gba-link-keys-hint-second = I J K L · N M · U O · H · P
 # Context: Keys of keyboard 3 (numeric keypad), in the order: directions, B A, L R, Select, Start.
 gba-link-keys-hint-third = Keypad 8 4 6 2 · 0 . · 7 9 · + · Enter
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = Memory bus by processor
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = Share of each field spent holding the bus. Counting costs a little speed while this panel is open.
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = waited { $percent }% · { $transfers } transfers

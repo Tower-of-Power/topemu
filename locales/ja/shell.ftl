@@ -2176,3 +2176,32 @@ gba-link-keys-hint-first = 矢印 · Z X · A S · Backspace · Enter
 gba-link-keys-hint-second = I J K L · N M · U O · H · P
 # Context: Keys of keyboard 3 (numeric keypad), in the order: directions, B A, L R, Select, Start.
 gba-link-keys-hint-third = テンキー 8 4 6 2 · 0 . · 7 9 · + · Enter
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = プロセッサー別のメモリバス
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = 各フィールドのうちバスを占有した割合です。このパネルを開いている間は、計測のぶん少し遅くなります。
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = 待ち { $percent }% · 転送 { $transfers } 回
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+shell-debugger-profiler = プロファイラー
+shell-debugger-capture-start = 記録を開始
+shell-debugger-capture-stop = 記録を停止
+shell-debugger-capture-clear = 履歴を消去
+shell-debugger-jag-profile-totals = { $instructions } 命令 · 基準ティック { $ticks }
+shell-debugger-jag-profile-time = 命令の開始から完了までの時間を数えます。命令の時間は重なることがあります。
+shell-debugger-jag-profile-loss = 部分的なプロファイル · 省略した実行 { $omitted } · 対応のない完了 { $unpaired } · 破棄した開始 { $abandoned }
+shell-debugger-jag-profile-columns = アドレス    実行回数     ティック
+shell-debugger-jag-load = バス負荷
+shell-debugger-jag-load-field = 直近の完全な映像フィールド · 基準ティック { $ticks }
+shell-debugger-jag-load-master = バスマスター
+shell-debugger-jag-load-busy = バス占有率
+shell-debugger-jag-load-grants = 獲得回数
+shell-debugger-jag-load-wait = 待ちティック
+shell-debugger-jag-load-waiting = バス負荷を見るには、映像フィールドを1つ最後まで実行してください。
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter

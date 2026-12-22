@@ -304,14 +304,14 @@ ereader-card-invalid = This is not a usable e-Reader card file.
 ereader-card-refused = The card was not scanned. Cards cannot be scanned in Hardcore mode or while a movie plays.
 # Context: Error when the e-Reader has no room for more card strips.
 ereader-card-queue-full = The e-Reader already holds as many strips as it can. Scan some of them first.
-jaguar-cd-speed-unqualified = Fixed CD speeds require a qualified Jaguar CD firmware row. Select native CD speed to continue.
+jaguar-cd-speed-unqualified = A fixed CD speed needs a Jaguar CD firmware verified for it. Set CD data speed to Guest-controlled to continue.
 jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar board, firmware, media and machine settings.
 jaguar-state-save-mismatch = Slot { $slot } requires the EEPROM and Memory Track images from the start of the original session.
 jaguar-state-invalid = Slot { $slot } could not be loaded because the Jaguar state is invalid or damaged.
 jaguar-claim-cd-speed = Integrity claims require guest-controlled Jaguar CD data speed.
 jaguar-claim-clock-scale = Integrity claims require the stock Jaguar console clock.
 jaguar-claim-idle-loop = Integrity claims require Jaguar idle-loop skipping to be off.
-jaguar-claim-unqualified = This Jaguar firmware and media combination is still awaiting qualification for integrity claims.
+jaguar-claim-unqualified = This Jaguar firmware and disc or cartridge combination has not been verified for integrity claims yet.
 
 ## Atari 7800 launch and run failures.
 
@@ -378,3 +378,54 @@ cheats-gba-refused = The codes were not applied: { $reason }
 cheats-gba-too-many = too many codes are enabled.
 # Context: Reason completing cheats-gba-refused.
 cheats-gba-session = the running session does not accept cheats (Hardcore mode or a movie).
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Launch-failure reason: no Jaguar boot ROM. Room: a paragraph.
+jaguar-need-boot = The Jaguar boot ROM was not found. Choose it in Settings → BIOS.
+# Context: Launch-failure reason: the chosen boot ROM file does not match the Boot ROM setting. Room: a paragraph.
+jaguar-wrong-boot = The file chosen for the Jaguar boot ROM in Settings → BIOS does not match the Boot ROM setting. Choose a matching verified image there, or press Use folder to find one automatically.
+# Context: Launch-failure reason: no Jaguar DSP wave table ROM. Room: a paragraph.
+jaguar-need-wave = The Jaguar DSP wave ROM was not found. Choose it in Settings → BIOS.
+# Context: Launch-failure reason: the chosen DSP wave ROM file is another image. Room: a paragraph.
+jaguar-wrong-wave = The file selected for the Jaguar DSP wave ROM is not the expected image. Choose a verified one in Settings → BIOS.
+# Context: Launch-failure reason: no Jaguar CD BIOS. Room: a paragraph.
+jaguar-need-cd-bios = The Jaguar CD BIOS was not found. Choose it in Settings → BIOS.
+# Context: Launch-failure reason: the chosen Jaguar CD BIOS file does not match the CD BIOS setting. Room: a paragraph.
+jaguar-wrong-cd-bios = The file selected for the Jaguar CD BIOS does not match the CD BIOS setting. Choose a verified image in Settings → BIOS.
+# Context: Launch-failure reason: a developer boot ROM was combined with the retail CD BIOS. Room: a paragraph.
+jaguar-need-developer-bios = The selected boot ROM needs the developer CD BIOS. In this game's settings, set CD BIOS to Developer, or choose another Boot ROM.
+# Context: Status line naming the running console: console name, TV standard, boot ROM. Room: one line.
+jaguar-board-full = { $console } · { $region } · { $boot }
+# Context: Launch-failure reason and settings line: the file is not a Jaguar cartridge image. Room: a paragraph.
+jaguar-cartridge-invalid = This file is not a usable Jaguar cartridge image.
+# Context: Game settings, cartridge line; $size is a whole number of megabytes. Room: ~32 characters.
+jaguar-cartridge-size = { $size } MB cartridge
+# Context: Error when a file is chosen for a Jaguar BIOS slot it does not fit; $role is the slot name. Room: a paragraph.
+jaguar-bios-invalid = This file cannot be used as the { $role }.
+# Context: Launch-failure reason: a firmware file could not be read; $role is the slot name. Room: a paragraph.
+jaguar-bios-unreadable = { -product-name } could not read the { $role }. Check the file in Settings → BIOS.
+# Context: Error: the chosen path is a folder or a device, not a file. Room: a paragraph.
+jaguar-bios-not-a-file = The chosen path is not a file.
+# Context: BIOS settings row, description of the console boot ROM. Room: one line.
+jaguar-bios-boot-detail = Console boot ROM, 128 KiB: Series K, Model M or a Stubulator.
+# Context: BIOS settings row, description of the DSP wave table ROM. Room: one line.
+jaguar-bios-wave-detail = The DSP's 4 KiB wave table ROM, needed to start any Jaguar game.
+# Context: BIOS settings row, description of the retail Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-detail = Retail CD unit BIOS, 256 KiB, needed for Jaguar CD games.
+# Context: BIOS settings row, description of the developer Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-developer-detail = Developer CD unit BIOS, 256 KiB, used when CD BIOS is set to Developer.
+# Context: BIOS settings row, description of the Memory Track cartridge image. Room: one line.
+jaguar-bios-memory-track-detail = The program on the Memory Track save cartridge. Optional, used by Jaguar CD.
+# Context: BIOS settings row status: an optional file that was not chosen. Room: ~28 characters.
+jaguar-bios-optional = Optional · none chosen
+# Context: BIOS settings row status: a required file that was not found. Room: ~28 characters.
+jaguar-bios-not-found = Not found
+# Context: Launch-failure reason: the disc image lost its session layout. Room: a paragraph.
+jaguar-disc-flattened = This disc image does not keep the two sessions of a Jaguar CD, so the console cannot boot it. A flattened CHD does this; use the CUE/BIN dump it was made from.
+# Context: Launch-failure reason: the session layout of the disc image is ambiguous. Room: a paragraph.
+jaguar-disc-ambiguous = This disc image's session layout can be read in more than one way. Use a CUE/BIN dump that marks its sessions.
+# Context: Launch-failure reason: the session layout of the disc image contradicts its tracks. Room: a paragraph.
+jaguar-disc-contradictory = This disc image's session layout contradicts its tracks. Use a verified dump of the disc.
+# Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
+jaguar-disc-flattened-hint = If this is a Jaguar CD game, the image has lost its session layout (a flattened CHD); use the CUE/BIN dump instead.

@@ -2179,3 +2179,32 @@ gba-link-keys-hint-first = Setas · Z X · A S · Backspace · Enter
 gba-link-keys-hint-second = I J K L · N M · U O · H · P
 # Context: Keys of keyboard 3 (numeric keypad), in the order: directions, B A, L R, Select, Start.
 gba-link-keys-hint-third = Numérico 8 4 6 2 · 0 . · 7 9 · + · Enter
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = Barramento por processador
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = Parcela de cada campo com o barramento ocupado. A contagem custa um pouco de velocidade enquanto o painel está aberto.
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = espera { $percent }% · { $transfers } transferências
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+shell-debugger-profiler = Profiler
+shell-debugger-capture-start = Iniciar captura
+shell-debugger-capture-stop = Parar captura
+shell-debugger-capture-clear = Limpar histórico
+shell-debugger-jag-profile-totals = { $instructions } instruções · { $ticks } ticks de referência
+shell-debugger-jag-profile-time = Conta o tempo do início da instrução até sua conclusão. Os tempos das instruções podem se sobrepor.
+shell-debugger-jag-profile-loss = Perfil parcial · { $omitted } execuções omitidas · { $unpaired } conclusões sem par · { $abandoned } inícios abandonados
+shell-debugger-jag-profile-columns = Endereço   Execuções        Ticks
+shell-debugger-jag-load = Carga do barramento
+shell-debugger-jag-load-field = Último campo de vídeo completo · { $ticks } ticks de referência
+shell-debugger-jag-load-master = Mestre
+shell-debugger-jag-load-busy = Uso do barramento
+shell-debugger-jag-load-grants = Concessões
+shell-debugger-jag-load-wait = Ticks de espera
+shell-debugger-jag-load-waiting = Avance um campo de vídeo completo para ver a carga do barramento.
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter

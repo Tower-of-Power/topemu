@@ -2179,3 +2179,32 @@ gba-link-keys-hint-first = Flechas · Z X · A S · Retroceso · Intro
 gba-link-keys-hint-second = I J K L · N M · U O · H · P
 # Context: Keys of keyboard 3 (numeric keypad), in the order: directions, B A, L R, Select, Start.
 gba-link-keys-hint-third = Numérico 8 4 6 2 · 0 . · 7 9 · + · Intro
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = Bus de memoria por procesador
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = Parte de cada campo con el bus ocupado. El recuento resta algo de velocidad mientras el panel está abierto.
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = espera { $percent }% · { $transfers } transferencias
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+shell-debugger-profiler = Perfilador
+shell-debugger-capture-start = Iniciar captura
+shell-debugger-capture-stop = Detener captura
+shell-debugger-capture-clear = Borrar historial
+shell-debugger-jag-profile-totals = { $instructions } instrucciones · { $ticks } ticks de referencia
+shell-debugger-jag-profile-time = Cuenta el tiempo desde que empieza la instrucción hasta que se retira. Los tiempos pueden solaparse.
+shell-debugger-jag-profile-loss = Perfil parcial · { $omitted } ejecuciones omitidas · { $unpaired } retiradas sin pareja · { $abandoned } inicios abandonados
+shell-debugger-jag-profile-columns = Dirección      Veces        Ticks
+shell-debugger-jag-load = Carga del bus
+shell-debugger-jag-load-field = Último campo de vídeo completo · { $ticks } ticks de referencia
+shell-debugger-jag-load-master = Maestro
+shell-debugger-jag-load-busy = Uso del bus
+shell-debugger-jag-load-grants = Concesiones
+shell-debugger-jag-load-wait = Ticks de espera
+shell-debugger-jag-load-waiting = Avanza un campo de vídeo completo para ver la carga del bus.
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter

@@ -300,6 +300,8 @@ impl Shell {
                 true,
                 ShellCommand::ToggleKeypad,
             );
+        }
+        if model.status.stick_calibration {
             list.player(
                 Game,
                 t!("shell-menu-calibrate-stick"),

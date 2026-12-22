@@ -149,6 +149,15 @@ pub trait RuntimeSession {
         None
     }
 
+    /// Count the Jaguar shared bus per master while a monitor panel is open.
+    /// Observation only; other consoles ignore it.
+    fn capture_jag_load(&mut self, _on: bool) {}
+
+    /// The latest completed field of that count.
+    fn jag_load(&self) -> Option<top_host_api::JagLoadView> {
+        None
+    }
+
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         None
     }

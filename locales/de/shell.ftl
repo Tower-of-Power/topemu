@@ -1904,8 +1904,8 @@ debug-jag-port = Anschluss { $port }
 debug-jag-port-empty = Leer
 debug-jag-port-pad = Jaguar-Pad
 debug-jag-port-tap = Team Tap
-debug-jag-port-rotary = Drehregler
-debug-jag-port-rotary-id = Drehregler mit ID-Diode
+debug-jag-port-rotary = Drehregler-Controller
+debug-jag-port-rotary-id = Drehregler-Controller mit ID-Diode
 debug-jag-port-mouse-st = ST-Maus
 debug-jag-port-mouse-amiga = Amiga-Maus
 debug-jag-port-mouse-amiga-st = Amiga-Maus am ST-Adapter
@@ -2179,3 +2179,32 @@ gba-link-keys-hint-first = Pfeile · Z X · A S · Rücktaste · Eingabe
 gba-link-keys-hint-second = I J K L · N M · U O · H · P
 # Context: Keys of keyboard 3 (numeric keypad), in the order: directions, B A, L R, Select, Start.
 gba-link-keys-hint-third = Ziffernblock 8 4 6 2 · 0 . · 7 9 · + · Eingabe
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = Speicherbus je Prozessor
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = Anteil jedes Halbbilds, in dem der Bus belegt ist. Das Zählen kostet etwas Tempo, solange dieses Fenster offen ist.
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = Wartezeit { $percent }% · { $transfers } Übertragungen
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+shell-debugger-profiler = Profiler
+shell-debugger-capture-start = Aufzeichnung starten
+shell-debugger-capture-stop = Aufzeichnung stoppen
+shell-debugger-capture-clear = Verlauf leeren
+shell-debugger-jag-profile-totals = { $instructions } Befehle · { $ticks } Referenz-Ticks
+shell-debugger-jag-profile-time = Gezählt wird vom Start bis zum Abschluss eines Befehls. Befehlszeiten können sich überlappen.
+shell-debugger-jag-profile-loss = Teilprofil · { $omitted } ausgelassene Ausführungen · { $unpaired } Abschlüsse ohne Start · { $abandoned } verworfene Starts
+shell-debugger-jag-profile-columns = Adresse Ausführungen        Ticks
+shell-debugger-jag-load = Busauslastung
+shell-debugger-jag-load-field = Letztes vollständiges Halbbild · { $ticks } Referenz-Ticks
+shell-debugger-jag-load-master = Master
+shell-debugger-jag-load-busy = Busanteil
+shell-debugger-jag-load-grants = Zuteilungen
+shell-debugger-jag-load-wait = Warte-Ticks
+shell-debugger-jag-load-waiting = Führe ein vollständiges Halbbild aus, um die Busauslastung zu sehen.
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter

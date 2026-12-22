@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The Atari 5200 on-screen keypad (ADR-0036 section 6).
+//! The on-screen controller keypad of the Atari 5200 (ADR-0036 section 6) and
+//! the Jaguar.
 //!
 //! # Overview
 //!
 //! Every 5200 controller has Start, Pause, Reset and twelve number keys, and
-//! many games do not start without them. This floating window offers them
-//! over the running game: the game is not paused and the keyboard stays with
-//! the game. Keys carry the game's own names when the catalogue knows them.
-//! The player may add a picture of their own above the keys.
+//! many games do not start without them. A Jaguar pad has the twelve number
+//! keys. This floating window offers them over the running game: the game is
+//! not paused and the keyboard stays with the game. Keys carry the game's own
+//! names when the catalogue knows them. The player may add a picture of their
+//! own above the keys, such as a scan of the game's overlay card.
 //!
 //! # Input
 //!
@@ -31,7 +33,47 @@ use top_i18n::t;
 use crate::design::{self, Button, radius, space, text};
 use crate::pad::{PadAction, pad_actions};
 
-/// The keys as the controller lays them out.
+/// Which console's controller the window draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeypadKind {
+    /// Start, Pause and Reset over the twelve number keys; key masks are
+    /// [`top_host_api::a5200::Key::mask`].
+    #[default]
+    Atari5200,
+    /// The twelve number keys; bit 0 is `1`, then across and down to `#` at
+    /// bit 11.
+    Jaguar,
+}
+
+/// The Jaguar keys as the pad lays them out.
+const JAG_MARKS: [[&str; 3]; 4] = [
+    ["1", "2", "3"],
+    ["4", "5", "6"],
+    ["7", "8", "9"],
+    ["*", "0", "#"],
+];
+
+impl KeypadKind {
+    const fn rows(self) -> usize {
+        match self {
+            Self::Atari5200 => ROWS.len(),
+            Self::Jaguar => JAG_MARKS.len(),
+        }
+    }
+
+    /// The mark printed on a key and the bit it reports.
+    fn cap(self, row: usize, column: usize) -> (String, u16) {
+        match self {
+            Self::Atari5200 => {
+                let key = ROWS[row][column];
+                (face(key), key.mask())
+            }
+            Self::Jaguar => (JAG_MARKS[row][column].into(), 1 << (row * 3 + column)),
+        }
+    }
+}
+
+/// The 5200 keys as the controller lays them out.
 const ROWS: [[PadKey; 3]; 5] = [
     [PadKey::Start, PadKey::Pause, PadKey::Reset],
     [PadKey::One, PadKey::Two, PadKey::Three],
@@ -85,6 +127,10 @@ pub fn key_name(labels: &str, key: PadKey) -> Option<&str> {
         PadKey::Zero => "0",
         PadKey::Hash => "#",
     };
+    name_of(labels, mark)
+}
+
+fn name_of<'a>(labels: &'a str, mark: &str) -> Option<&'a str> {
     labels
         .split('|')
         .filter_map(|entry| entry.split_once('='))
@@ -94,6 +140,7 @@ pub fn key_name(labels: &str, key: PadKey) -> Option<&str> {
 /// What the host tells the window each pass.
 #[derive(Clone, Copy)]
 pub struct KeypadModel<'a> {
+    pub kind: KeypadKind,
     /// The controller ports with something plugged in, counted from 0.
     pub ports: &'a [u8],
     /// The catalogue's key names for this game.
@@ -182,14 +229,18 @@ impl Keypad {
         let mut pressed = None;
         let mut close = false;
         if self.takes_pad {
-            (pressed, close) = self.navigate(ctx);
+            (pressed, close) = self.navigate(ctx, model.kind.rows());
         }
         close |= ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         let mut open = true;
         let mut down = 0;
         let mut tapped = 0;
+        let id = match model.kind {
+            KeypadKind::Atari5200 => "a5200 keypad",
+            KeypadKind::Jaguar => "jaguar keypad",
+        };
         let shown = Window::new(t!("keypad-title"))
-            .id(Id::unique("a5200 keypad"))
+            .id(Id::unique(id))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -206,7 +257,7 @@ impl Keypad {
                             .alt_text(t!("keypad-picture-alt")),
                     );
                 }
-                self.keys(ui, model.labels, &mut down, &mut tapped);
+                self.keys(ui, model, &mut down, &mut tapped);
                 if let Some(problem) = model.picture_problem {
                     ui.label(text::help(problem));
                 }
@@ -227,8 +278,8 @@ impl Keypad {
         {
             self.takes_pad = false;
         }
-        if let Some(key) = pressed {
-            tapped |= key.mask();
+        if let Some((row, column)) = pressed {
+            tapped |= model.kind.cap(row, column).1;
             close = true;
         }
         self.report(down, tapped, &mut actions);
@@ -277,20 +328,21 @@ impl Keypad {
         ui.add_space(space::XS);
     }
 
-    fn keys(&self, ui: &mut Ui, labels: Option<&str>, down: &mut u16, tapped: &mut u16) {
+    fn keys(&self, ui: &mut Ui, model: &KeypadModel<'_>, down: &mut u16, tapped: &mut u16) {
         egui::Grid::new("a5200 keypad keys")
             .spacing(vec2(space::XS, space::XS))
             .show(ui, |ui| {
-                for (row, keys) in ROWS.iter().enumerate() {
-                    for (column, &key) in keys.iter().enumerate() {
-                        let name = labels.and_then(|labels| key_name(labels, key));
+                for row in 0..model.kind.rows() {
+                    for column in 0..3 {
+                        let (legend, bits) = model.kind.cap(row, column);
+                        let name = model.labels.and_then(|labels| name_of(labels, &legend));
                         let selected = self.takes_pad && self.selected == (row, column);
-                        let response = key_button(ui, key, name, selected);
+                        let response = key_button(ui, &legend, name, selected);
                         if response.is_pointer_button_down_on() {
-                            *down |= key.mask();
+                            *down |= bits;
                         }
                         if response.clicked() {
-                            *tapped |= key.mask();
+                            *tapped |= bits;
                         }
                     }
                     ui.end_row();
@@ -301,7 +353,9 @@ impl Keypad {
     fn footer(&self, ui: &mut Ui, model: &KeypadModel<'_>, actions: &mut Vec<KeypadAction>) {
         design::divider(ui, space::SM);
         ui.horizontal_wrapped(|ui| {
-            if ui.add(Button::ghost(&t!("keypad-calibrate"))).clicked() {
+            if model.kind == KeypadKind::Atari5200
+                && ui.add(Button::ghost(&t!("keypad-calibrate"))).clicked()
+            {
                 actions.push(KeypadAction::Calibrate { port: self.port });
             }
             if ui
@@ -323,7 +377,7 @@ impl Keypad {
     /// Move and press with a controller. The pads also send arrow, Enter and
     /// Escape keys to the interface; those are taken here so that they do not
     /// act a second time on the window underneath.
-    fn navigate(&mut self, ctx: &Context) -> (Option<PadKey>, bool) {
+    fn navigate(&mut self, ctx: &Context, rows: usize) -> (Option<(usize, usize)>, bool) {
         ctx.input_mut(|input| {
             for key in [
                 Key::ArrowUp,
@@ -338,14 +392,16 @@ impl Keypad {
         });
         let mut pressed = None;
         let mut close = false;
+        // A keypad left on the last row of a longer layout stays inside.
+        self.selected.0 = self.selected.0.min(rows - 1);
         for event in pad_actions(ctx).into_iter().filter(|event| event.pressed) {
             let (row, column) = self.selected;
             match event.action {
                 PadAction::Up => self.selected.0 = row.saturating_sub(1),
-                PadAction::Down => self.selected.0 = (row + 1).min(ROWS.len() - 1),
+                PadAction::Down => self.selected.0 = (row + 1).min(rows - 1),
                 PadAction::Left => self.selected.1 = column.saturating_sub(1),
-                PadAction::Right => self.selected.1 = (column + 1).min(ROWS[0].len() - 1),
-                PadAction::Confirm if !event.repeat => pressed = Some(ROWS[row][column]),
+                PadAction::Right => self.selected.1 = (column + 1).min(2),
+                PadAction::Confirm if !event.repeat => pressed = Some(self.selected),
                 PadAction::Back | PadAction::QuickMenu if !event.repeat => close = true,
                 _ => {}
             }
@@ -355,11 +411,10 @@ impl Keypad {
 }
 
 /// One key: its mark, and the game's name for it below.
-fn key_button(ui: &mut Ui, key: PadKey, name: Option<&str>, selected: bool) -> Response {
-    let mark = face(key);
+fn key_button(ui: &mut Ui, mark: &str, name: Option<&str>, selected: bool) -> Response {
     let spoken = match name {
-        Some(name) => t!("keypad-key-named", key = mark.as_str(), name = name),
-        None => mark.clone(),
+        Some(name) => t!("keypad-key-named", key = mark, name = name),
+        None => mark.to_owned(),
     };
     let (rect, response) = ui.allocate_exact_size(vec2(KEY_WIDTH, KEY_HEIGHT), Sense::CLICK);
     response
@@ -378,7 +433,7 @@ fn key_button(ui: &mut Ui, key: PadKey, name: Option<&str>, selected: bool) -> R
         ui.painter().text(
             rect.center_top() + vec2(0., space::XS),
             Align2::CENTER_TOP,
-            &mark,
+            mark,
             font,
             ink,
         );
@@ -398,7 +453,7 @@ fn key_button(ui: &mut Ui, key: PadKey, name: Option<&str>, selected: bool) -> R
         );
     } else {
         ui.painter()
-            .text(rect.center(), Align2::CENTER_CENTER, &mark, font, ink);
+            .text(rect.center(), Align2::CENTER_CENTER, mark, font, ink);
     }
     if selected {
         design::focus_ring_at(ui, rect, radius::MD);
@@ -421,6 +476,15 @@ mod tests {
         assert_eq!(key_name(labels, PadKey::Zero), Some("Joystick/Keypad"));
         assert_eq!(key_name(labels, PadKey::One), None);
         assert_eq!(key_name(labels, PadKey::Start), None);
+    }
+
+    #[test]
+    fn jaguar_keys_report_one_bit_each_from_1_to_the_hash() {
+        let kind = KeypadKind::Jaguar;
+        assert_eq!(kind.rows(), 4);
+        assert_eq!(kind.cap(0, 0), ("1".to_owned(), 1));
+        assert_eq!(kind.cap(3, 1), ("0".to_owned(), 1 << 10));
+        assert_eq!(kind.cap(3, 2), ("#".to_owned(), 1 << 11));
     }
 
     #[test]

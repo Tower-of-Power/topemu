@@ -8,7 +8,7 @@ use top_runtime::{
     Status,
     performance::{Hooks, LiveFrame, Measurement, Stage, X32CdGroup, measure},
 };
-use top_ui::shell::performance::{PanelData, Row};
+use top_ui::shell::performance::{JagMaster, PanelData, Row};
 
 #[derive(Clone, Copy)]
 enum System {
@@ -33,6 +33,7 @@ enum System {
     Lynx,
     Pcfx,
     PcEngine,
+    Jaguar,
 }
 
 impl System {
@@ -58,6 +59,7 @@ impl System {
                 Family::S32x => Self::Mars,
                 Family::Atari2600 => Self::Atari2600,
                 Family::Atari5200 => Self::Atari5200,
+                Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
@@ -90,7 +92,10 @@ impl System {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel)
                 || top_runtime::performance::PCE_STAGES.contains(&stage);
         }
-        if matches!(self, Self::Tdo | Self::GameBoyAdvance | Self::Atari5200) {
+        if matches!(
+            self,
+            Self::Tdo | Self::GameBoyAdvance | Self::Atari5200 | Self::Jaguar
+        ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         if matches!(self, Self::Atari7800) {
@@ -192,6 +197,7 @@ impl System {
             }
             Stage::Scheduler if matches!(self, Self::Snes) => "Coordination (board, DMA, audio)",
             Stage::Scheduler if matches!(self, Self::Nes) => "Console (2A03/2A07, PPU, APU)",
+            Stage::Scheduler if matches!(self, Self::Jaguar) => "Console (68000, Tom, Jerry)",
             _ => stage.label(),
         }
     }
@@ -220,6 +226,32 @@ fn mean_available(values: impl Iterator<Item = Duration>) -> Option<f32> {
         (sum + value, count + 1)
     });
     (count != 0).then(|| sum.as_secs_f32() * 1000. / f32::from(count))
+}
+
+/// Each bus master's share of the last completed field. Empty until a whole
+/// field has been counted.
+fn jag_bus(load: Option<top_host_api::JagLoadView>) -> Vec<JagMaster> {
+    let Some(load) = load else {
+        return Vec::new();
+    };
+    let field = load.end.edge.saturating_sub(load.start.edge).max(1);
+    #[allow(clippy::cast_precision_loss)] // A field is far below 2^52 ticks.
+    let share = |ticks: u64| ticks as f32 / field as f32;
+    [
+        ("68000", load.m68k),
+        ("GPU", load.gpu),
+        ("DSP", load.dsp),
+        ("Object Processor", load.object_processor),
+        ("Blitter", load.blitter),
+    ]
+    .into_iter()
+    .map(|(name, row)| JagMaster {
+        name,
+        held: share(row.busy),
+        waiting: share(row.wait),
+        transfers: row.transfers,
+    })
+    .collect()
 }
 
 fn mean_ms(sum: Duration, n: usize) -> f32 {
@@ -255,6 +287,9 @@ impl History {
             status,
             super::presentation::content_period(status.content_rate),
         );
+        if game.family == Family::Jaguar {
+            data.jaguar = Some(jag_bus(status.jag_load));
+        }
         let (fill, underruns) = game.core.runtime.audio_snapshot();
         data.audio = (fill, status.audio.target, underruns);
         data
@@ -329,6 +364,7 @@ impl History {
         let rows = self.component_rows(system);
         let measured_ms = rows.iter().map(|row| row.ms).sum::<f32>();
         PanelData {
+            jaguar: None,
             mld: self.mld_rows(status),
             presenter_rows: vec![
                 (
@@ -493,6 +529,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     #[allow(clippy::cast_precision_loss)] // Display refresh metadata.
+    #[allow(clippy::too_many_lines)] // One report field per line.
     pub(super) fn toggle_recording(&mut self, window: &top_platform_sdl::Window) -> io::Result<()> {
         if self.recording.is_some() {
             self.stop_recording();
@@ -542,6 +579,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::PcEngine, _) => "pce",
                 (Family::SuperGrafx, _) => "sgx",
                 (Family::Atari5200, _) => "a52",
+                (Family::Jaguar, _) => "jag",
             }
         };
         let stamp = std::time::SystemTime::now()

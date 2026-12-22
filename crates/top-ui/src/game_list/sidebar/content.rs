@@ -958,6 +958,9 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::SuperGrafx => ("SGX", "sys:sgx"),
         System::NeoGeo => ("NEO", "sys:neogeo"),
         System::Tdo => ("3DO", "sys:tdo"),
+        // The games repository does not publish Jaguar labels yet.
+        System::Jaguar => ("JAG", ""),
+        System::JaguarCd => ("JAGCD", ""),
         System::PcFx => ("PCFX", "sys:pcfx"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),

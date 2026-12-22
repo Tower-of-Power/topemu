@@ -1099,6 +1099,20 @@ const A52_ROWS: [(Button, &str); 8] = [
     (Button::Select, "Pause"),
 ];
 
+/// A Jaguar port: the D-pad, the three fire buttons as they sit on the pad,
+/// Option and Pause. The twelve keypad keys are on the keypad device rows.
+const JAG_ROWS: [(Button, &str); 9] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::A, "A"),
+    (Button::B, "B"),
+    (Button::Y, "C"),
+    (Button::Select, "Option"),
+    (Button::Start, "Pause"),
+];
+
 /// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
 const LYNX_ROWS: [(Button, &str); 9] = [
     SMS_ROWS[0],
@@ -1210,6 +1224,7 @@ pub(crate) fn binding_section(
         Layout::Atari2600 => A26_ROWS.as_slice(),
         Layout::Atari7800 => A78_ROWS.as_slice(),
         Layout::Atari5200 => A52_ROWS.as_slice(),
+        Layout::Jaguar => JAG_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
@@ -1274,6 +1289,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Libretro
             | Layout::Nes
             | Layout::Atari5200
+            | Layout::Jaguar
             | Layout::PcFx,
             Port::One,
         ) => "Port 1",
@@ -1283,6 +1299,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Libretro
             | Layout::Nes
             | Layout::Atari5200
+            | Layout::Jaguar
             | Layout::PcFx,
             Port::Two,
         ) => "Port 2",
@@ -1411,6 +1428,7 @@ pub(crate) struct BindingsView<'a, K, H> {
 }
 
 /// The Controls page's ports and rows.
+#[allow(clippy::too_many_lines)] // One port layout per system.
 pub(crate) fn bindings_page<K, H>(
     view: &BindingsView<'_, K, H>,
     layout: Layout,
@@ -1454,6 +1472,9 @@ where
                     .map(|key| (*key).into()),
                 Layout::PcEngine => Some(crate::launch::pce::PCE_PORT_KEY.into()),
                 Layout::PcFx => crate::launch::pcfx::PORTS
+                    .get(index)
+                    .map(|key| (*key).into()),
+                Layout::Jaguar => crate::launch::jag::PORTS
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear

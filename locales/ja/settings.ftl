@@ -1001,3 +1001,57 @@ settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必�
 
 # Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
 settings-bios-slot-gba-bios = Game Boy Advance BIOS
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: BIOS settings row and launch-failure text: the Jaguar console boot ROM. Room: ~32 characters.
+settings-bios-slot-jag-boot = Jaguar ブートROM
+# Context: BIOS settings row and launch-failure text: the Jaguar DSP wave table ROM. Room: ~32 characters.
+settings-bios-slot-jag-wave = Jaguar DSP 波形ROM
+# Context: BIOS settings row and launch-failure text: the retail Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios = Jaguar CD BIOS · 市販版
+# Context: BIOS settings row and launch-failure text: the developer Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios-developer = Jaguar CD BIOS · 開発用
+# Context: BIOS settings row and launch-failure text: the Memory Track save cartridge image. Room: ~32 characters.
+settings-bios-slot-jag-memory-track = Memory Track カートリッジ
+# Context: Title of the Jaguar save manager window. Room: ~28 characters.
+jag-saves-title = Jaguar のセーブデータ
+# Context: Settings button that opens the Jaguar save manager. Room: ~32 characters.
+jag-saves-open = Jaguar のセーブデータを管理
+# Context: Button in the Jaguar save manager that reads the files again. Room: ~24 characters.
+jag-saves-reload = セーブデータを再読み込み
+# Context: Help line under the Jaguar save images. Room: two lines.
+jag-saves-backup-note = 読み込みや削除をしても、以前のファイルは名前に .bak を付けて同じ場所に残ります。
+# Context: Jaguar save manager: this save has no file yet. Room: ~40 characters.
+jag-saves-empty = まだ保存されていません。
+# Context: Jaguar save manager: file size; $bytes is a byte count. Room: ~24 characters.
+jag-saves-size = { $bytes } バイト
+# Context: Jaguar save manager: a running game holds this save. Room: two lines.
+jag-saves-in-use = このセーブデータを読み込んだり削除したりする前に、実行中のゲームを終了してください。
+# Context: Button: copy one Jaguar save to a chosen file. Room: ~20 characters.
+jag-saves-export = 書き出す
+# Context: Button: replace one Jaguar save with a chosen file. Room: ~20 characters.
+jag-saves-import = 読み込む
+# Context: Button: delete one Jaguar save. Room: ~20 characters.
+jag-saves-delete = 削除
+# Context: Second press that confirms deleting a Jaguar save. Room: ~24 characters.
+jag-saves-confirm-delete = 削除を確定
+# Context: Name of the save memory inside the Jaguar CD unit. Room: one line.
+jag-saves-cd-eeprom = CD ユニットの EEPROM(全ディスク共通)
+# Context: Name of the Memory Track save cartridge memory. Room: one line.
+jag-saves-memory-track = Memory Track(全ディスク共通)
+# Context: Name of the save memory on a Jaguar cartridge. Room: one line.
+jag-saves-cartridge = カートリッジの EEPROM
+# Context: Jaguar save manager: the cartridge has no save memory. Room: one line.
+jag-saves-none = このカートリッジにはセーブ用のメモリがありません。
+jag-saves-no-memory-track = Memory Track は装着されていません。設定 → BIOS でカートリッジイメージを選び、「Memory Track」の設定を確認してください。
+# Context: Jaguar save manager opened without a game. Room: two lines.
+jag-saves-choose-game = カートリッジのセーブデータを管理するには、ゲームの設定を開いてください。
+# Context: Import error: the chosen file has the wrong size; $expected and $found are byte counts. Room: two lines.
+jag-saves-wrong-size = ファイルは { $found } バイトですが、このセーブデータには { $expected } バイト必要です。
+# Context: Confirmation after exporting a Jaguar save. Room: one line.
+jag-saves-exported = セーブデータを書き出しました。
+# Context: Confirmation after importing a Jaguar save. Room: one line.
+jag-saves-imported = セーブデータを読み込みました。
+# Context: Confirmation after deleting a Jaguar save. Room: one line.
+jag-saves-deleted = セーブデータを削除しました。
