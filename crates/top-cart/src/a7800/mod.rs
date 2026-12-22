@@ -169,7 +169,7 @@ pub use header::{Header, Image, Malformed, RawHardware, Unsupported};
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]
 pub use resolver::{
     BoardChoice, Conflict, Conflicts, Firmware, Identity, MediaRole, Resolution, ResolveError,
-    probe_length, resolve,
+    probe_length, resolve, resolve_with_expansion,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -346,9 +346,6 @@ impl BoardConfig {
                 && (intrinsic_window
                     || window_end != 0
                     || (self.mapper == Mapper::Linear && linear_start <= 0x4000)))
-            || (self.expansion == Expansion::HighScore
-                && self.mapper == Mapper::Linear
-                && linear_start == 0x3000)
         {
             return Err(Malformed::WindowConflict);
         }

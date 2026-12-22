@@ -45,6 +45,7 @@ pub(crate) struct Endpoints {
 
 #[derive(Clone, Copy)]
 pub(crate) enum AuxiliarySave {
+    A7800Hsc,
     CdBram,
     XbandGame,
     LynxNvram,
@@ -81,6 +82,8 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
                     return Ok(None);
                 };
                 opened
+            } else if matches!(store, AuxiliarySave::A7800Hsc) {
+                SaveWorker::start_a7800_battery(path.clone())?
             } else {
                 SaveWorker::start(path.clone())?
             };
@@ -2201,6 +2204,9 @@ impl SaveRam {
             return Ok(());
         }
         let image = match self.auxiliary {
+            Some(AuxiliarySave::A7800Hsc) => session
+                .a7800_hsc_write()
+                .map(|(id, bytes)| (id, bytes, false)),
             Some(AuxiliarySave::CdBram) => session.cd_bram_write(),
             Some(AuxiliarySave::Pce(store)) => session
                 .pce_session()
@@ -2253,6 +2259,7 @@ impl SaveRam {
             session.acknowledge_pcb_battery(id, ack);
         } else {
             match self.auxiliary {
+                Some(AuxiliarySave::A7800Hsc) => session.acknowledge_a7800_hsc(id, ack),
                 Some(AuxiliarySave::CdBram) => session.acknowledge_cd_bram(id, ack),
                 Some(AuxiliarySave::Pce(store)) => {
                     if let Some(pce) = session.pce_session() {
