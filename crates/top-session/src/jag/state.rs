@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MPL-2.0
+use alloc::{collections::VecDeque, vec, vec::Vec};
+use sha2::{Digest, Sha256};
+use top_core::jag::SaveKind;
+use top_host_api::{StateContext, StateError, StateSink, Time};
+use top_state::file::{self, Directory, Key, SessionChunk};
+
+use super::{INPUT_LIMIT, Input, InputQueue, JagSession};
+use crate::state::{encode_slot, file_error, positional_error, thumbnail};
+
+const KEY: Key = Key {
+    tag: *b"JHST",
+    path: [0; 4],
+    kind: 0x80,
+};
+const MAGIC: &[u8; 4] = b"JHS1";
+const EVENT_SIZE: usize = 11;
+
+fn file(context: StateContext) -> Result<bool, StateError> {
+    match context {
+        StateContext::File => Ok(true),
+        StateContext::SameInstance | StateContext::SameBinary => Ok(false),
+        _ => Err(StateError::Unsupported),
+    }
+}
+
+impl JagSession {
+    /// Whether a desktop slot can name a completed field at the live cut.
+    #[must_use]
+    pub fn slot_ready(&self) -> bool {
+        self.cut().edge != 0 && self.field.is_none()
+    }
+
+    /// Encode a completed field with the desktop slot metadata and thumbnail.
+    ///
+    /// # Errors
+    /// The session is inside a field or its state cannot be encoded.
+    pub fn save_named_slot(&self, label: &str) -> Result<Vec<u8>, StateError> {
+        if !self.slot_ready() {
+            return Err(StateError::Invalid);
+        }
+        let (width, height) = crate::SlotInfo::THUMBNAIL_SIZE;
+        let thumb = self
+            .video
+            .frame()
+            .map_or_else(|| vec![0; width * height * 3], thumbnail);
+        let mut tools = self.system.jag_file_tools().map_err(file_error)?;
+        let payload = self.journal_bytes()?;
+        let journal = journal_chunk(&payload);
+        let bound = tools
+            .bound
+            .checked_add(journal.encoded_len().map_err(file_error)?)
+            .ok_or(StateError::BufferTooSmall)?;
+        let fingerprint = self.system.jag_state_identity().0;
+        encode_slot(
+            self.system.jag_fields_completed().saturating_sub(1),
+            Sha256::digest(fingerprint).into(),
+            label,
+            &thumb,
+            bound,
+            |out, chunks| {
+                self.system.jag_save_file_with_session(
+                    out,
+                    &mut tools,
+                    &[chunks[0], chunks[1], journal],
+                )
+            },
+        )
+    }
+
+    pub(super) fn save_bytes(
+        &self,
+        context: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<(), StateError> {
+        let journal = self.journal_bytes()?;
+        if file(context)? {
+            let mut tools = self.system.jag_file_tools().map_err(file_error)?;
+            let chunk = journal_chunk(&journal);
+            let bound = tools
+                .bound
+                .checked_add(chunk.encoded_len().map_err(file_error)?)
+                .ok_or(StateError::BufferTooSmall)?;
+            let mut bytes = vec![0; bound];
+            let used = self
+                .system
+                .jag_save_file_with_session(&mut bytes, &mut tools, &[chunk])
+                .map_err(file_error)?;
+            sink.write(&bytes[..used])
+        } else {
+            let mut bytes = vec![0; self.system.jag_positional_len()];
+            self.system
+                .jag_encode(&mut bytes, &mut self.system.state_scratch())
+                .map_err(positional_error)?;
+            sink.write(&journal)?;
+            sink.write(&bytes)
+        }
+    }
+
+    fn journal_bytes(&self) -> Result<Vec<u8>, StateError> {
+        let count = u16::try_from(self.events.len()).map_err(|_| StateError::Invalid)?;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        for save in &self.saves {
+            bytes.extend_from_slice(&save.as_ref().map_or([0; 32], |save| save.initial_digest));
+        }
+        bytes.extend_from_slice(&count.to_le_bytes());
+        for (at, event) in &self.events {
+            let (port, buttons) = match *event {
+                Input::Pad { port, buttons } => (port, buttons),
+                Input::Reset => (2, 0),
+            };
+            bytes.extend_from_slice(&at.edge.to_le_bytes());
+            bytes.push(port);
+            bytes.extend_from_slice(&buttons.to_le_bytes());
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn load_bytes(
+        &mut self,
+        context: StateContext,
+        bytes: &[u8],
+    ) -> Result<(), StateError> {
+        let is_file = file(context)?;
+        let (pending, core) = if is_file {
+            let mut directory = Directory::new(128);
+            let journal = file::session_chunks(bytes, &mut directory)
+                .map_err(file_error)?
+                .find(|chunk| chunk.key == KEY && chunk.version == 1 && chunk.layout == 0)
+                .ok_or(StateError::Incompatible)?;
+            let (pending, tail) = self.read_journal(journal.payload)?;
+            if !tail.is_empty() {
+                return Err(StateError::Invalid);
+            }
+            (pending, bytes)
+        } else {
+            self.read_journal(bytes)?
+        };
+
+        self.system
+            .save(&mut self.recovery)
+            .map_err(positional_error)?;
+        if is_file {
+            let mut tools = self.system.jag_file_tools().map_err(file_error)?;
+            self.system
+                .jag_load_file(core, &mut tools)
+                .map_err(file_error)?;
+        } else {
+            let mut scratch = self.system.state_scratch();
+            self.system
+                .jag_decode(core, &mut scratch)
+                .map_err(positional_error)?;
+        }
+        if pending
+            .front()
+            .is_some_and(|(at, _)| at.edge < self.cut().edge)
+        {
+            self.system
+                .load(&mut self.recovery)
+                .map_err(positional_error)?;
+            return Err(StateError::Invalid);
+        }
+
+        self.events = pending;
+        self.field = None;
+        self.video.invalidate_prefix();
+        let _ = self.pause.take_debug_pause();
+        let _ = self.pause.take_field_pause();
+        for kind in SaveKind::ALL {
+            if let Some(journal) = &mut self.saves[kind as usize]
+                && let Some(image) = self.system.jag_save_image(kind)
+            {
+                journal.restored(image);
+            }
+        }
+        self.private = false;
+        Ok(())
+    }
+
+    fn read_journal<'a>(&self, bytes: &'a [u8]) -> Result<(InputQueue, &'a [u8]), StateError> {
+        let mut bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
+        for save in &self.saves {
+            let (digest, remaining) = bytes.split_first_chunk().ok_or(StateError::Invalid)?;
+            if *digest != save.as_ref().map_or([0; 32], |save| save.initial_digest) {
+                return Err(StateError::Incompatible);
+            }
+            bytes = remaining;
+        }
+        let (count, bytes) = bytes.split_first_chunk().ok_or(StateError::Invalid)?;
+        let count = usize::from(u16::from_le_bytes(*count));
+        if count > INPUT_LIMIT {
+            return Err(StateError::Invalid);
+        }
+        let (journal, tail) = bytes
+            .split_at_checked(count * EVENT_SIZE)
+            .ok_or(StateError::Invalid)?;
+        Ok((decode_events(journal)?, tail))
+    }
+}
+
+fn journal_chunk(payload: &[u8]) -> SessionChunk<'_> {
+    SessionChunk {
+        key: KEY,
+        version: 1,
+        layout: 0,
+        payload,
+    }
+}
+
+fn decode_events(bytes: &[u8]) -> Result<InputQueue, StateError> {
+    let mut pending = VecDeque::new();
+    for record in bytes.chunks_exact(EVENT_SIZE) {
+        let (edge, rest) = record.split_first_chunk().ok_or(StateError::Invalid)?;
+        let (&port, buttons) = rest.split_first().ok_or(StateError::Invalid)?;
+        let edge = u64::from_le_bytes(*edge);
+        let buttons = u16::from_le_bytes(buttons.try_into().map_err(|_| StateError::Invalid)?);
+        if edge == u64::MAX
+            || pending
+                .back()
+                .is_some_and(|(time, _): &(Time, Input)| edge < time.edge)
+        {
+            return Err(StateError::Invalid);
+        }
+        let event = match port {
+            0 | 1 => Input::Pad { port, buttons },
+            2 if buttons == 0 => Input::Reset,
+            _ => return Err(StateError::Invalid),
+        };
+        pending.push_back((Time::jag(edge), event));
+    }
+    Ok(pending)
+}

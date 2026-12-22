@@ -130,6 +130,18 @@ pub(super) struct Image {
     pub medium: Medium,
 }
 
+impl Clone for Image {
+    fn clone(&self) -> Self {
+        Self {
+            bytes: self.bytes.clone(),
+            medium: Medium {
+                hash: self.medium.hash,
+                len: self.medium.len,
+            },
+        }
+    }
+}
+
 impl Image {
     pub(super) fn new(bytes: &[u8]) -> Self {
         Self {
@@ -167,6 +179,7 @@ impl Image {
 }
 
 /// Resolved input. The board sees immutable bytes and their role identities.
+#[derive(Clone)]
 pub struct Firmware {
     pub(super) profile: Profile,
     pub(super) console: Image,

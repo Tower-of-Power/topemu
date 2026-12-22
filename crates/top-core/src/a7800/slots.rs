@@ -236,10 +236,13 @@ impl Machine {
         self.cpu
             .effect(proposal.id, at, |_| data)
             .expect("one effect per slot");
-        // RIOT IRQ is unwired. #650 supplies staged DLI and #679 resolves
-        // live cartridge IRQ after the register effect.
+        // RIOT IRQ is unwired. #650 supplies staged DLI.
+        let lines = Lines {
+            irq_low: self.cartridge_irq_low(),
+            ..Lines::default()
+        };
         self.cpu
-            .sample(proposal.id, at, Lines::default())
+            .sample(proposal.id, at, lines)
             .expect("one sample per slot");
         slot.captured = Some(data);
         self.board.slot = Some(slot);

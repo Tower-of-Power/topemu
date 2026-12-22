@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! GBA configuration identity and deterministic inputs (ADR-0034).
 
+pub use top_cart::gba::{FlashId, SaveHardware};
 use top_time::GbaCut;
 
 use super::ports::SioPins;
@@ -32,23 +33,6 @@ pub enum GbaBoot {
     OpenIntro(Sha256),
     DirectCart { vectors: BiosImage, preset_rev: u16 },
     DirectMultiboot { vectors: BiosImage, preset_rev: u16 },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FlashId {
-    pub manufacturer: u8,
-    pub device: u8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SaveHardware {
-    None,
-    Sram32K,
-    Flash64K(FlashId),
-    Flash128K(FlashId),
-    Eeprom512B,
-    Eeprom8K,
-    EepromUnresolved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
