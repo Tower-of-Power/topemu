@@ -120,7 +120,7 @@ impl super::A7800Session {
         let fitted = 3
             | (u32::from(pokey[0].is_some()) * 0x3c)
             | (u32::from(pokey[1].is_some()) * 0x3c0)
-            | (u32::from(self.system.a7800_xm_ym2151().is_some()) * 0x3f_fc00);
+            | (u32::from(self.system.a7800_xm_ym2151().is_some()) * 0x003f_fc00);
         let mix = A7800AudioMix {
             muted: mix.muted & fitted,
             solo: mix.solo & fitted,
@@ -144,7 +144,8 @@ fn pokey_view(chip: PokeyDebugView, clock_millihertz: u64) -> A7800PokeyAudio {
 }
 
 // Timer periods and waveform routing follow POKEY quirks 2, 3 and 6.
-// Cartridge Φ2 can stretch, so this is pitch at the board's fast Φ2 rate.
+// Use the fitted chip's nominal input clock. Cartridge Φ2 can stretch,
+// while XM POKEY runs at a fixed crystal-derived rate.
 fn pokey_pitch(chip: &PokeyDebugView, i: usize, clock_millihertz: u64) -> Option<u64> {
     let control = chip.audctl;
     let audc = chip.audc[i];
