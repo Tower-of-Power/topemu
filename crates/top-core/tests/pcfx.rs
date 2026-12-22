@@ -830,3 +830,130 @@ fn debugger_rollback_preserves_the_presentation_mix() {
     assert!(expected.0.iter().all(|&pair| pair == [0, 0]));
     assert_eq!(actual.0, expected.0);
 }
+
+#[test]
+fn fxga_aliases_irq_and_mid_command_state() {
+    const IO: u32 = 0x0050_0000;
+    const MEM: u32 = 0x8050_0000;
+    let bios = PcfxBios::synthetic(fixture::mailbox_image().into_boxed_slice()).unwrap();
+    let mut card =
+        System::pcfx_power_on(PcfxProfile::fxga(&bios, false), bios, NonZeroU64::MIN).unwrap();
+    for (space, base) in [(PcfxSpace::Io, IO), (PcfxSpace::Memory, MEM)] {
+        assert_eq!(card.pcfx_peek(space, base, PcfxWidth::Half), 32);
+        assert_eq!(card.pcfx_peek(space, base + 0x2e, PcfxWidth::Half), 0x0100);
+        assert_eq!(boot(false).pcfx_peek(space, base, PcfxWidth::Half), 0);
+    }
+    assert_eq!(card.pcfx_peek(PcfxSpace::Io, 0xe80, PcfxWidth::Half), 7);
+    for (space, address, width, data) in [
+        (PcfxSpace::Memory, MEM + 0x2_0000, PcfxWidth::Half, 0x01a5),
+        (PcfxSpace::Io, IO + 0x0c, PcfxWidth::Half, 0x0200),
+        (PcfxSpace::Io, 0xe40, PcfxWidth::Half, 0x7e),
+        (PcfxSpace::Memory, MEM, PcfxWidth::Word, 0xbeef_a201),
+        (PcfxSpace::Memory, 0xf800_0006, PcfxWidth::Half, 0x0008),
+    ] {
+        card.submit_pcfx(
+            Time::pcfx(0),
+            PcfxHostEvent::Write {
+                space,
+                address,
+                width,
+                data,
+            },
+        )
+        .unwrap();
+    }
+    let pending = Time::pcfx(1);
+    assert_eq!(
+        card.run_pcfx_with_output(&mut Play, pending, &mut ()),
+        RunOutcome::Reached(pending)
+    );
+    assert_eq!(card.pcfx_peek(PcfxSpace::Io, IO, PcfxWidth::Half), 30);
+    assert_eq!(
+        card.pcfx_peek(PcfxSpace::Io, IO + 0x1_0000, PcfxWidth::Half),
+        0xa5
+    );
+    assert_eq!(
+        card.pcfx_peek(PcfxSpace::Memory, 0xf800_0004, PcfxWidth::Half),
+        8
+    );
+
+    let mut saved = card.slot();
+    card.save(&mut saved).unwrap();
+    let mut scratch = card.state_scratch();
+    let mut positional = vec![0; card.pcfx_positional_len()];
+    card.pcfx_encode(&mut positional, &mut scratch).unwrap();
+    let mut tools = card.pcfx_file_tools().unwrap();
+    let mut wire = vec![0; tools.bound];
+    let len = card.pcfx_save_file(&mut wire, &mut tools).unwrap();
+
+    let end = Time::pcfx(512 * Q + 1);
+    let advance = |card: &mut System<Pcfx>| {
+        assert_eq!(
+            card.run_pcfx_with_output(&mut Play, end, &mut ()),
+            RunOutcome::Reached(end)
+        );
+        assert_eq!(card.pcfx_peek(PcfxSpace::Io, 0xe00, PcfxWidth::Half) & 1, 1);
+        assert_eq!(card.pcfx_v810().interrupts().irq, Some(15));
+        assert_eq!(card.pcfx_peek(PcfxSpace::Io, IO, PcfxWidth::Half), 32);
+    };
+    advance(&mut card);
+    card.load(&mut saved).unwrap();
+    advance(&mut card);
+    card.pcfx_decode(&positional, &mut scratch).unwrap();
+    advance(&mut card);
+    card.pcfx_load_file(&wire[..len], &mut tools).unwrap();
+    advance(&mut card);
+}
+
+#[test]
+fn fxga_upload_runs_the_last_image_and_fills_unbacked_ram() {
+    use top_core::pcfx::{HuExeError, HuExeProgram};
+
+    let data = fixture::huexe_image(0xe00, 4, &[0x21, 0x43, 0x65, 0x87]);
+    let bss = fixture::huexe_image(0xe02, 2, &[]);
+    let mut asm = fixture::Asm::new();
+    asm.op32(0x35, 3, 3, 0); // Store the startup SP at [SP].
+    asm.op16(0x1a, 0, 0);
+    let executable = fixture::huexe_image(0x8000, 8, &asm.finish());
+    let first = HuExeProgram::parse([&data, &bss, &executable]).unwrap();
+    let second = HuExeProgram::parse([&bss, &data, &executable]).unwrap();
+    let load = |program| {
+        let bios = PcfxBios::synthetic(fixture::mailbox_image().into_boxed_slice()).unwrap();
+        System::pcfx_power_on_with_program(
+            PcfxProfile::fxga(&bios, false),
+            bios,
+            NonZeroU64::MIN,
+            program,
+        )
+        .unwrap()
+    };
+    let mut core = load(&first);
+    assert_eq!(core.pcfx_v810().pc(), 0x8000);
+    assert_eq!(core.pcfx_v810().registers()[3], 0xe00);
+    assert_eq!(&core.pcfx_dram()[0xe00..0xe04], &[0x21, 0x43, 0, 0]);
+    assert_eq!(&core.pcfx_dram()[0x8006..0x8008], &[0, 0]);
+    assert_ne!(
+        core.pcfx_replay_fingerprint(),
+        load(&second).pcfx_replay_fingerprint()
+    );
+    let end = Time::pcfx(100 * Q + 1);
+    assert_eq!(
+        core.run_pcfx_with_output(&mut Play, end, &mut ()),
+        RunOutcome::Reached(end)
+    );
+    assert_eq!(&core.pcfx_dram()[0xe00..0xe04], &[0, 0xe, 0, 0]);
+
+    let outside = fixture::huexe_image(0x1f_ffff, 2, &[]);
+    assert_eq!(
+        HuExeProgram::parse([outside]).err(),
+        Some(HuExeError::SegmentRamRange)
+    );
+    assert_eq!(
+        HuExeProgram::parse([&b"HuEXE001"[..]]).err(),
+        Some(HuExeError::Header)
+    );
+    assert_eq!(
+        HuExeProgram::parse::<&[u8]>([]).err(),
+        Some(HuExeError::Empty)
+    );
+}

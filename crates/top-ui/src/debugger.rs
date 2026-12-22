@@ -7,6 +7,7 @@
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
 mod console;
 mod hardware;
+mod interrupt_breaks;
 mod memory;
 mod source;
 mod symbols;
@@ -1645,6 +1646,7 @@ impl Debugger {
                 });
             }
         }
+        cmd = interrupt_breaks::show(ui, probe, cpu.source, rules).or(cmd);
         self.rule_list(ui, probe, rules, &mut cmd);
         cmd
     }

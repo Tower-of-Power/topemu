@@ -96,7 +96,7 @@
 //! 000C00-000CFF    System control                      0          0
 //! 000E00-000EFF    Interrupt controller                0          0
 //! 000F00-000FFF    Timer                               0          0
-//! 500000-52FFFF    HuC6273, PC-FXGA only               0          0   (also seen with port bit 31 set)
+//! 500000-5FFFFF    HuC6273, PC-FXGA only               0          0   (also seen with port bit 31 set)
 //! 600000-6FFFFF    FX-SCSI adapter control             0          0   (adapter only)
 //! 780000-7FFFFF    FX-SCSI adapter ROM                 0          0   (adapter only)
 //! ```
@@ -404,6 +404,8 @@ pub const PCFX_CHIP_IO_WRITE_WAIT: u32 = 2;
 
 /// BIOS ROM size in bytes.
 pub const PCFX_BIOS_SIZE: usize = 0x10_0000;
+/// SHA-1 of the retail PC-FXGA debugger/IPL ROM.
+pub const PCFX_FXGA_BIOS_SHA1: &str = "a9372202a5db302064c994fcda9b24d29bb1b41c";
 /// SHA-1 of the catalogued console boot ROMs, v1.00 then v1.01.
 pub const PCFX_BIOS_SHA1: [&str; 2] = [
     "1a77fd83e337f906aecab27a1604db064cf10074",
