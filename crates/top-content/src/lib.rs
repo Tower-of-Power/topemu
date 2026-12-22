@@ -16,8 +16,9 @@ pub mod a2600 {
 /// Atari 5200 resolver and mounted cartridge, shared by every host.
 pub mod a5200 {
     pub use top_cart::a5200::{
-        CartState, Cartridge, CartridgeError, Fact, HeaderEvidence, HeaderRejection, Hotspot,
-        Introspect, Provenance, Resolution, ResolveError, Scheme, Window, lookup_sha1, resolve,
+        CATALOGUE_SCHEMA, CartState, Cartridge, CartridgeError, Fact, HeaderEvidence,
+        HeaderRejection, Hotspot, Introspect, Provenance, Resolution, ResolveError, Scheme, Window,
+        facts, lookup_sha1, resolve,
     };
 }
 

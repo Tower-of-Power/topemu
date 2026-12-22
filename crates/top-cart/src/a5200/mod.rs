@@ -145,7 +145,7 @@
 //!
 //! ## Board-facing interface
 //!
-//! [`resolve`] (feature `identify`) turns one input member into a scheme and
+//! `resolve` (feature `identify`) turns one input member into a scheme and
 //! its payload. [`Cartridge::new`] mounts them. From then on the board sees
 //! only [`Cartridge`] and never branches on [`Scheme`]:
 //!
