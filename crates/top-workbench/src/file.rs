@@ -9,13 +9,16 @@
 //! identity  := law:u16 seats:list(seat) cables:list(cable)
 //! seat      := system:bytes media:32 options:32 law:16 numerator:u64
 //!              denominator:u64 domain:u8 phase:u64
-//! cable     := kind:8 revision:u32 latency:u64 ends:list(seat:u8 connector:8)
+//! cable     := kind:8 revision:u32 latency:u64 ends:list(end)
+//! end       := 0 seat:u8 connector:8 | 1 name:8 recorded:u8
 //! router    := list(route)
 //! route     := 1 seat:u8 port:u8
 //!            | 2 list(seat:u8 port:u8)
 //!            | 3 seat:u8 port:u8 map:16*u16
-//! state     := turns:u64 router list(place) records:list(bytes)
+//! state     := turns:u64 router list(place) records:list(record)
 //! place     := 0 | 1 edge:u64 ticks:u64 (0 | 1 held:u64) image:bytes
+//! record    := run:u64 outside:list(end:u8 value:u64)
+//!              arrivals:list(at:u64 end:u8 value:u64) state:bytes
 //! list(x)   := count:u64 x*
 //! bytes     := length:u64 byte*
 //! ```
@@ -43,9 +46,10 @@ pub const BENCH_FILE_VERSION: u16 = 1;
 /// `schemas/bench.lock`.
 pub const BENCH_FILE_LAYOUT: &str = "law:u16 \
 seats:[system:bytes media:32 options:32 law:16 numerator:u64 denominator:u64 domain:u8 phase:u64] \
-cables:[kind:8 revision:u32 latency:u64 ends:[seat:u8 connector:8]] \
+cables:[kind:8 revision:u32 latency:u64 ends:[0 seat:u8 connector:8|1 name:8 recorded:u8]] \
 turns:u64 router:[1 seat:u8 port:u8|2 [seat:u8 port:u8]|3 seat:u8 port:u8 map:16*u16] \
-seats:[0|1 edge:u64 ticks:u64 held:[0|1 turn:u64] image:bytes] records:[bytes]";
+seats:[0|1 edge:u64 ticks:u64 held:[0|1 turn:u64] image:bytes] \
+records:[run:u64 outside:[end:u8 value:u64] arrivals:[at:u64 end:u8 value:u64] state:bytes]";
 
 /// One seat at a bench cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,6 +63,30 @@ pub struct SeatState {
     pub image: SeatImage,
 }
 
+/// A value on its way through a cable.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Arrival {
+    /// The receiver's tick, on the cable's clock.
+    pub at: u64,
+    /// The end where it arrives.
+    pub end: u8,
+    pub value: u64,
+}
+
+/// One cable at a bench cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CableState {
+    /// The cable's clock: the ticks its seats have run since power-on. A hold
+    /// does not advance it.
+    pub run: u64,
+    /// Values given to ends outside the bench at this cut, by end.
+    pub outside: Vec<(u8, u64)>,
+    /// Values not yet delivered, in order.
+    pub arrivals: Vec<Arrival>,
+    /// The cable's own record. Opaque to the bench.
+    pub state: Vec<u8>,
+}
+
 /// A bench at one bench cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BenchFile {
@@ -69,7 +97,7 @@ pub struct BenchFile {
     /// One entry per seat of the identity, `None` for a removed seat.
     pub seats: Vec<Option<SeatState>>,
     /// One record per cable of the identity.
-    pub cables: Vec<Vec<u8>>,
+    pub cables: Vec<CableState>,
 }
 
 impl BenchFile {
@@ -111,7 +139,20 @@ impl BenchFile {
                     None
                 })
             })?,
-            cables: from.list(|from| Ok(from.bytes()?.to_vec()))?,
+            cables: from.list(|from| {
+                Ok(CableState {
+                    run: from.u64()?,
+                    outside: from.list(|from| Ok((from.u8()?, from.u64()?)))?,
+                    arrivals: from.list(|from| {
+                        Ok(Arrival {
+                            at: from.u64()?,
+                            end: from.u8()?,
+                            value: from.u64()?,
+                        })
+                    })?,
+                    state: from.bytes()?.to_vec(),
+                })
+            })?,
         };
         if file.seats.len() != file.identity.seats.len()
             || file.cables.len() != file.identity.cables.len()
@@ -140,8 +181,20 @@ impl BenchFile {
             }
         }
         put_len(out, self.cables.len());
-        for record in &self.cables {
-            put_bytes(out, record);
+        for cable in &self.cables {
+            out.extend(cable.run.to_be_bytes());
+            put_len(out, cable.outside.len());
+            for (end, value) in &cable.outside {
+                out.push(*end);
+                out.extend(value.to_be_bytes());
+            }
+            put_len(out, cable.arrivals.len());
+            for arrival in &cable.arrivals {
+                out.extend(arrival.at.to_be_bytes());
+                out.push(arrival.end);
+                out.extend(arrival.value.to_be_bytes());
+            }
+            put_bytes(out, &cable.state);
         }
     }
 }

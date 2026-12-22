@@ -15,12 +15,13 @@
 //!         | 5 turn:u64 list(seat:u8)
 //!         | 6 turn:u64 list(seat:u8)
 //!         | 7 turn:u64 seat:u8 image:bytes
+//!         | 8 turn:u64 cable:u8 end:u8 value:u64
 //! ```
 //!
 //! `identity`, `router`, `route` and `state` are those of the bench file, and
 //! `event` is that of [`top_host_api::wire`]. The records are an input, a
-//! change of route, a reset (soft or power-on), a removal, a hold, a release
-//! and an import. `end` is the number of completed turns when the recording
+//! change of route, a reset (soft or power-on), a removal, a hold, a release,
+//! an import and a value from outside the bench. `end` is the number of completed turns when the recording
 //! stopped.
 //!
 //! The layout is append-only and pinned like the bench file's. A new event
@@ -46,7 +47,7 @@ pub const BENCH_MOVIE_VERSION: u16 = 1;
 /// The grammar of the module header on one line. Its XXH64 is the digest in
 /// `schemas/bench.lock`.
 pub const BENCH_MOVIE_LAYOUT: &str = "start:0 identity router|1 file:1 end:u64 \
-records:[1 turn:u64 seat:u8 event|2 turn:u64 player:u8 route|3 turn:u64 seat:u8 kind:1|2|4 turn:u64 seat:u8|5 turn:u64 [seat:u8]|6 turn:u64 [seat:u8]|7 turn:u64 seat:u8 image:bytes]";
+records:[1 turn:u64 seat:u8 event|2 turn:u64 player:u8 route|3 turn:u64 seat:u8 kind:1|2|4 turn:u64 seat:u8|5 turn:u64 [seat:u8]|6 turn:u64 [seat:u8]|7 turn:u64 seat:u8 image:bytes|8 turn:u64 cable:u8 end:u8 value:u64]";
 
 /// Where a movie begins.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -84,6 +85,8 @@ pub enum PlayError {
     /// The movie begins at power-on and the bench has already run or taken
     /// an event.
     NotAtPowerOn,
+    /// The bench has an end outside whose arrivals are not recorded.
+    NotReplayable,
     Load(LoadError),
 }
 
@@ -93,6 +96,9 @@ impl BenchMovie {
     /// # Errors
     /// Refuses a bench with another identity or in the wrong place.
     pub fn play<S: Seat>(&self, bench: &mut Bench<S>) -> Result<Replay<'_>, PlayError> {
+        if !bench.identity().replayable() {
+            return Err(PlayError::NotReplayable);
+        }
         match &self.start {
             MovieStart::Cut(file) => {
                 bench.load(file).map_err(PlayError::Load)?;
@@ -159,7 +165,7 @@ impl BenchMovie {
 }
 
 fn put_record(out: &mut Vec<u8>, record: &Record) {
-    let (tag, seat) = match record {
+    let (tag, subject) = match record {
         Record::Input { seat, .. } => (1, Some(seat.0)),
         Record::Bench { event, .. } => match event {
             BenchEvent::Route { player, .. } => (2, Some(*player)),
@@ -168,11 +174,12 @@ fn put_record(out: &mut Vec<u8>, record: &Record) {
             BenchEvent::Hold { .. } => (5, None),
             BenchEvent::Release { .. } => (6, None),
             BenchEvent::Import { seat, .. } => (7, Some(seat.0)),
+            BenchEvent::Outside { cable, .. } => (8, Some(*cable)),
         },
     };
     out.push(tag);
     out.extend(record.turn().to_be_bytes());
-    out.extend(seat);
+    out.extend(subject);
     match record {
         Record::Input { event, .. } => encode_event(event, out),
         Record::Bench { event, .. } => match event {
@@ -187,6 +194,10 @@ fn put_record(out: &mut Vec<u8>, record: &Record) {
                 out.extend(seats.iter().map(|seat| seat.0));
             }
             BenchEvent::Import { image, .. } => put_bytes(out, &image.0),
+            BenchEvent::Outside { end, value, .. } => {
+                out.push(*end);
+                out.extend(value.to_be_bytes());
+            }
         },
     }
 }
@@ -228,6 +239,11 @@ fn read_record(from: &mut Reader<'_>) -> Result<Record, FileError> {
         7 => BenchEvent::Import {
             seat: from.seat()?,
             image: SeatImage(from.bytes()?.to_vec()),
+        },
+        8 => BenchEvent::Outside {
+            cable: from.u8()?,
+            end: from.u8()?,
+            value: from.u64()?,
         },
         _ => return Err(FileError::Malformed),
     };

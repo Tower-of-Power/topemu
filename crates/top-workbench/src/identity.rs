@@ -41,6 +41,23 @@ impl PlacedSeat {
     }
 }
 
+/// Where one end of a cable is plugged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CableEnd {
+    Seat {
+        seat: SeatIndex,
+        connector: ConnectorName,
+    },
+    /// Something that is not a seat: a modem line or a host device (§2.7,
+    /// C9). What arrives there is a bench event.
+    Outside {
+        name: ConnectorName,
+        /// Whether the log records what arrives. A bench with an end that is
+        /// not recorded cannot be replayed.
+        recorded: bool,
+    },
+}
+
 /// One fitted cable.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CableIdentity {
@@ -49,7 +66,7 @@ pub struct CableIdentity {
     pub revision: u32,
     /// Delay in receiver ticks (§2.7, C4).
     pub latency: u64,
-    pub ends: Vec<(SeatIndex, ConnectorName)>,
+    pub ends: Vec<CableEnd>,
 }
 
 /// Everything two benches must share before one may load the other's file:
@@ -84,6 +101,20 @@ impl BenchIdentity {
         let mut bytes = Vec::new();
         self.put(&mut bytes);
         xxh64(&bytes)
+    }
+
+    /// Whether a log of this bench holds everything that reaches it.
+    #[must_use]
+    pub fn replayable(&self) -> bool {
+        !self.cables.iter().flat_map(|cable| &cable.ends).any(|end| {
+            matches!(
+                end,
+                CableEnd::Outside {
+                    recorded: false,
+                    ..
+                }
+            )
+        })
     }
 
     /// Compare field by field. A match does not rest on the digest.
@@ -128,9 +159,18 @@ impl BenchIdentity {
             out.extend(cable.revision.to_be_bytes());
             out.extend(cable.latency.to_be_bytes());
             put_len(out, cable.ends.len());
-            for (seat, connector) in &cable.ends {
-                out.push(seat.0);
-                out.extend(connector.0);
+            for end in &cable.ends {
+                match end {
+                    CableEnd::Seat { seat, connector } => {
+                        out.extend([0, seat.0]);
+                        out.extend(connector.0);
+                    }
+                    CableEnd::Outside { name, recorded } => {
+                        out.push(1);
+                        out.extend(name.0);
+                        out.push(u8::from(*recorded));
+                    }
+                }
             }
         }
     }
@@ -144,11 +184,25 @@ impl BenchIdentity {
                     kind: from.array()?,
                     revision: from.u32()?,
                     latency: from.u64()?,
-                    ends: from.list(|from| Ok((from.seat()?, ConnectorName(from.array()?))))?,
+                    ends: from.list(read_end)?,
                 })
             })?,
         })
     }
+}
+
+fn read_end(from: &mut Reader<'_>) -> Result<CableEnd, FileError> {
+    Ok(if from.flag()? {
+        CableEnd::Outside {
+            name: ConnectorName(from.array()?),
+            recorded: from.flag()?,
+        }
+    } else {
+        CableEnd::Seat {
+            seat: from.seat()?,
+            connector: ConnectorName(from.array()?),
+        }
+    })
 }
 
 fn read_seat(from: &mut Reader<'_>) -> Result<PlacedSeat, FileError> {

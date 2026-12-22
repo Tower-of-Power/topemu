@@ -86,9 +86,13 @@ pub use bench::{
     Bench, BenchError, BenchHost, BenchStatus, HostSample, LoadError, PowerOnError, Refusal,
     RefusalReason, SaveError, StepError, TurnEnd, TurnReport,
 };
-pub use file::{BENCH_FILE_LAYOUT, BENCH_FILE_MAGIC, BENCH_FILE_VERSION, BenchFile, SeatState};
+pub use file::{
+    Arrival, BENCH_FILE_LAYOUT, BENCH_FILE_MAGIC, BENCH_FILE_VERSION, BenchFile, CableState,
+    SeatState,
+};
 pub use identity::{
-    BenchIdentity, CableIdentity, ConnectorName, IdentityMismatch, LAW_REVISION, PlacedSeat,
+    BenchIdentity, CableEnd, CableIdentity, ConnectorName, IdentityMismatch, LAW_REVISION,
+    PlacedSeat,
 };
 pub use instant::{ClockError, Instant, SeatClock};
 pub use log::{BenchEvent, BenchLog, Record, Replay, ReplayError};

@@ -51,7 +51,20 @@ fn sample() -> BenchFile {
                 kind: *b"cable-01",
                 revision: 3,
                 latency: 1,
-                ends: vec![(A, ext), (B, ext)],
+                ends: vec![
+                    CableEnd::Seat {
+                        seat: A,
+                        connector: ext,
+                    },
+                    CableEnd::Seat {
+                        seat: B,
+                        connector: ext,
+                    },
+                    CableEnd::Outside {
+                        name: ConnectorName(*b"line\0\0\0\0"),
+                        recorded: true,
+                    },
+                ],
             }],
         },
         turns: 0x0102_0304_0506_0708,
@@ -73,7 +86,16 @@ fn sample() -> BenchFile {
             }),
             None,
         ],
-        cables: vec![vec![0x55]],
+        cables: vec![CableState {
+            run: 7,
+            outside: vec![(2, 0x44)],
+            arrivals: vec![Arrival {
+                at: 8,
+                end: 1,
+                value: 0x7f,
+            }],
+            state: vec![0x55],
+        }],
     }
 }
 
@@ -140,6 +162,14 @@ fn sample_movie() -> BenchMovie {
                 event: BenchEvent::Import {
                     seat: B,
                     image: SeatImage(vec![0x66, 0x77]),
+                },
+            },
+            Record::Bench {
+                turn: 6,
+                event: BenchEvent::Outside {
+                    cable: 0,
+                    end: 2,
+                    value: 0x0123_4567_89ab_cdef,
                 },
             },
         ]),
@@ -481,6 +511,24 @@ fn a_file_from_another_bench_changes_nothing() {
         seat.held = Some(0);
     }
     refuse(&file, LoadError::Inconsistent);
+}
+
+#[test]
+fn an_unrecorded_end_outside_makes_the_bench_not_replayable() {
+    let mut identity = sample().identity;
+    assert!(identity.replayable());
+    let Some(CableEnd::Outside { recorded, .. }) = identity.cables[0].ends.last_mut() else {
+        panic!("the last end is outside");
+    };
+    *recorded = false;
+    assert!(!identity.replayable());
+    let event = BenchEvent::Outside {
+        cable: 0,
+        end: 2,
+        value: 1,
+    };
+    let none = BenchError::NoOutsideEnd { cable: 0, end: 2 };
+    assert_eq!(pair().apply(event), Err(none));
 }
 
 #[test]

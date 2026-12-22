@@ -84,6 +84,11 @@ pub enum BenchError {
         error: StateError,
         undone: bool,
     },
+    /// The cable has no such end, or the end is plugged into a seat.
+    NoOutsideEnd {
+        cable: u8,
+        end: u8,
+    },
     /// See [`BenchStatus::Broken`].
     Broken,
 }
@@ -409,6 +414,13 @@ impl<S: Seat> Bench<S> {
                 self.release(moves);
             }
             BenchEvent::Import { seat, image } => self.import(*seat, image)?,
+            // No cable can be fitted yet.
+            BenchEvent::Outside { cable, end, .. } => {
+                return Err(BenchError::NoOutsideEnd {
+                    cable: *cable,
+                    end: *end,
+                });
+            }
         }
         self.log.push(Record::Bench {
             turn: self.turns,

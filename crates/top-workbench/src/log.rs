@@ -41,6 +41,14 @@ pub enum BenchEvent {
         seat: SeatIndex,
         image: SeatImage,
     },
+    /// A value that something outside the bench drives on its end of a cable
+    /// (§2.7, C9), at the instant of the cut. A replay feeds the record and
+    /// never the outside.
+    Outside {
+        cable: u8,
+        end: u8,
+        value: u64,
+    },
 }
 
 /// One accepted record. `turn` is the number of turns completed before it.
