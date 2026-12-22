@@ -137,7 +137,7 @@ impl BoardBus {
             divider,
             sync_dots: 0,
             frame_start: false,
-            vertical_sync: false,
+            vertical_sync: self.encoder.vsync(),
             fallback_vblank: false,
             service: false,
             dot: false,

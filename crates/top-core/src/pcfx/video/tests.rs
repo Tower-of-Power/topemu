@@ -150,6 +150,11 @@ fn rainbow_kram_strips_reach_the_mixer_with_line_latched_palette_priority_and_ke
     register(&mut core, start(38), 0x300, 10, 0x7171);
     register(&mut core, start(39), 0x300, 0, 0x4408);
 
+    let mut blanking = Picture::default();
+    run(&mut core, start(22), &mut blanking);
+    assert!(blanking.0.is_empty());
+    assert_eq!(core.pcfx_encoder().status & 0x8000, 0);
+
     // Cut in the active display, with a fetched KING row, promoted Rainbow
     // strip, sampled palette and part of the VDC dot line in flight.
     run(&mut core, start(22) + 243 * Q + 1, &mut ());
@@ -265,4 +270,49 @@ fn interlaced_field_cut_samples_the_new_parity_at_wrap() {
         assert!(info.complete);
         assert_eq!(info.parity, parity);
     }
+}
+
+#[test]
+fn upper_vdc_pen_wins_and_transparent_upper_pen_reveals_lower_vdc() {
+    use top_bus::av::{FieldWriter, SourceId, SourceLine, SourceSpan};
+    use top_huc6270::Vdc;
+
+    let mut core = boot();
+    for (chip, pattern, port) in [(0, 0x00ff, 0x400), (1, 0xf000, 0x500)] {
+        let mut words = vec![0x0100; 0x1_0000];
+        words[0x1000..0x1008].fill(pattern);
+        words[0x1008..0x1010].fill(0);
+        core.machine.sys.bus.vdc[chip]
+            .restore_block(Vdc::VRAM_BLOCK, &words)
+            .unwrap();
+        register(&mut core, 0, port, 5, 0x80);
+        // HDS = 32 dots, putting HDW at encoder display clock zero.
+        register(&mut core, 0, port, 0x0a, 0x0300);
+    }
+    register(&mut core, 0, 0x300, 0, 0x0100);
+    palette(&mut core, 0, 1, 0x2888);
+    palette(&mut core, 0, 2, 0x5888);
+
+    // The first external VSYNC latches both VDCs out of burst mode.
+    let first = core.pcfx_field();
+    core.run_pcfx_field(&mut Play, first, &mut ());
+    let field = core.pcfx_field();
+    let mut lines = vec![SourceLine::default(); 240];
+    let mut spans = vec![SourceSpan::default(); 240];
+    let mut codes = vec![PixelCode(0); 240 * 256];
+    let mut sink = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+    assert_eq!(
+        core.run_pcfx_field(&mut Play, field, &mut sink),
+        RunOutcome::Reached(field.target)
+    );
+    let packet = sink.finish_source(core.pcfx_field_info(field).unwrap(), SourceId::PcfxMixer, 0);
+    assert_eq!(packet.lines[0].raster, 22);
+    assert_eq!(
+        PcfxSample::decode(packet.codes[1]),
+        Some(PcfxSample::Yuv([0x58, 128, 128]))
+    );
+    assert_eq!(
+        PcfxSample::decode(packet.codes[5]),
+        Some(PcfxSample::Yuv([0x28, 128, 128]))
+    );
 }
