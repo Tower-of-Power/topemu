@@ -34,11 +34,11 @@ mod state;
 mod tests;
 mod video;
 
-pub use debug::{PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_PHYSICAL_SPACE, PCE_WRAM_SPACE};
 pub use movie::{PceMovie, PceMovieEntry};
 pub use save::{PceSaveDetach, PceSaveDetachReason};
 pub use state::PceCheckpoint;
 pub use top_core::pce::PceSaveStore;
+pub use top_host_api::{PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_PHYSICAL_SPACE, PCE_WRAM_SPACE};
 pub use video::{PCE_CROP_REVISION, PCE_PIXEL_ASPECT, PCE_RASTER_WIDTH, PceViewport};
 
 pub const PCE_VIEWPORT_KEY: &str = "pce.viewport";
@@ -124,6 +124,7 @@ impl PceSession {
         let saves =
             PceSaveStore::ALL.map(|store| system.pce_save_image(store).map(save::Store::new));
         let states = state::States::new(&system);
+        let debugger = debug::Debugger::new(&system);
         Self {
             system,
             saves,
@@ -145,7 +146,7 @@ impl PceSession {
             lcd_previous: None,
             lcd_shown: None,
             options: pce_option_schema(),
-            debugger: debug::Debugger::new(),
+            debugger,
             cheats: Patches::default(),
             devices: [PortDevice {
                 id: PCE_JOYPAD,
@@ -609,6 +610,9 @@ impl CoreSession for PceSession {
         let resumed = self.capture.is_some();
         if !resumed {
             self.apply_cheats();
+            if ctl.phase == ExecutionPhase::Retained {
+                self.apply_pce_freezes();
+            }
         }
         let profiling = self
             .profiling

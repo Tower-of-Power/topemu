@@ -1483,6 +1483,20 @@ pub struct PcfxStorageWrite {
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
+    /// Subscribe to PC Engine architectural context for CPU probes.
+    const PCE_DEBUG: bool = false;
+
+    /// Called immediately before the corresponding generic probe. The borrowed
+    /// reader exposes driven storage at that phase without issuing a bus cycle.
+    fn pce_debug(
+        &mut self,
+        _: &ProbeEvent,
+        _: pce_observe::CpuSample,
+        _: Option<pce_observe::AccessSample>,
+        _: &dyn Fn(bool, u32) -> Option<(u8, pce_observe::StorageByte)>,
+    ) {
+    }
+
     /// Subscribe to 3DO system telemetry. Default off for existing observers.
     const TDO_SYSTEM: bool = false;
     fn tdo_system(&mut self, _: tdo_observe::TdoRasterStamp, _: tdo_observe::TdoSystemEvent) {}

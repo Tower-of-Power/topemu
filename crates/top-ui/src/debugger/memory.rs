@@ -278,8 +278,19 @@ impl Window {
                 let text = self.input.trim();
                 if cpu.is_some() {
                     request.expression = Some(text.to_owned());
-                } else if let Some(offset) =
-                    super::parse_address(text).filter(|&offset| offset <= region.end)
+                } else if let Some(offset) = (if request.space == top_host_api::PCE_PHYSICAL_SPACE
+                    && view
+                        .cpus()
+                        .iter()
+                        .any(|cpu| cpu.name == top_host_api::PCE_CPU_NAME)
+                    && text.contains(':')
+                {
+                    top_host_api::parse_pce_bank_address(text)
+                        .map(|address| u64::from(address.physical()))
+                } else {
+                    super::parse_address(text)
+                })
+                .filter(|&offset| offset <= region.end)
                 {
                     request.start = offset;
                 } else {
@@ -401,10 +412,10 @@ fn show_writer(
                         format!(" ({name}+${offset:X})")
                     }
                 });
+            let address = super::listing_address(cpu, pc);
             let text = format!(
-                "Last written by {} at PC ${pc:0w$X}{symbol} {value_time}",
-                cpu.name,
-                w = cpu.address_digits
+                "Last written by {} at PC ${address}{symbol} {value_time}",
+                cpu.name
             );
             let link = ui.link(text);
             describe(ui, &link, "Show writing instruction in the listing");

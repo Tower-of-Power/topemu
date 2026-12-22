@@ -453,3 +453,206 @@ fn only_file_restore_detaches_and_the_notice_identifies_the_private_store() {
     assert_eq!(session.primary_save(store).unwrap(), changed);
     assert!(session.save_write(store).is_none());
 }
+
+fn run_debug(session: &mut PceSession, audio: &mut Audio) -> RunOutcome {
+    session.run_frame(
+        RunControl {
+            video: false,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio,
+            effects: &mut Effects,
+        },
+    )
+}
+
+#[test]
+fn debugger_qualifies_strobes_and_replays_same_cut_edits() {
+    use top_host_api::{
+        AccessFilter, AccessKind, AccessPhase, AccessSpace, LastWriter, PCE_MPR_SPACE,
+        PceBankAddress, PceCodeAddress, RegisterPoke, Rule, RuleOptions, RuleSelector, StopDetail,
+        WriterOrigin,
+    };
+
+    let mut rom = vec![0; 8192];
+    rom[..12].copy_from_slice(&[
+        0xa9, 0xf8, // LDA #$F8
+        0x53, 0x02, // TAM #$02
+        0xa9, 0x42, // LDA #$42
+        0x8d, 0x00, 0x20, // STA $2000
+        0x4c, 0x09, 0xe0, // JMP $E009
+    ]);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let mut session = PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let mut audio = Audio::default();
+    session.set_last_writer_tracking(true).unwrap();
+    let id = session
+        .set_rule(Rule {
+            source: PCE_CPU_SOURCE,
+            selector: RuleSelector::ConditionalAccess {
+                access: AccessFilter {
+                    space: AccessSpace::Architectural(PCE_MPR_SPACE),
+                    addresses: 1..=1,
+                    kind: AccessKind::Write,
+                    lanes: 1,
+                    phase: AccessPhase::Post,
+                    value: Some(0x42),
+                    status: Some(0),
+                },
+                options: RuleOptions {
+                    condition: Some("cpu.MPR1 == $f8 && peek8(physical, physical) == value".into()),
+                    once: true,
+                    ..RuleOptions::default()
+                },
+            },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_debug(&mut session, &mut audio) else {
+        panic!("watchpoint")
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert!(!stop.stops[0].pending);
+    assert!(matches!(
+        stop.stops[0].detail,
+        StopDetail::Access {
+            address: 1,
+            value: Some(0x42),
+            ..
+        }
+    ));
+    assert!(session.rule_status(id).unwrap().disabled);
+    let LastWriter::Covered { write, .. } = session.last_writer(PCE_LOGICAL_SPACE, 0x2000).unwrap()
+    else {
+        panic!("retained writer")
+    };
+    let physical = PceCodeAddress::Physical(PceBankAddress::new(0, 6).unwrap()).pc();
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: physical });
+    assert_eq!(
+        session.listing(PCE_CPU_SOURCE, physical, 1).unwrap()[0].text,
+        "STA $2000"
+    );
+
+    let pc = PceCodeAddress::Physical(PceBankAddress::new(0, 9).unwrap()).pc();
+    let id = session
+        .set_rule(Rule {
+            source: PCE_CPU_SOURCE,
+            selector: RuleSelector::Instruction { pc },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_debug(&mut session, &mut audio) else {
+        panic!("execute rule")
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    session.clear_rule(id).unwrap();
+    session
+        .poke_register(RegisterPoke {
+            master: PCE_CPU_SOURCE,
+            name: "MPR1",
+            value: 0xf9,
+        })
+        .unwrap();
+    session.undo_mutation().unwrap();
+    assert_eq!(session.system.pce_cpu().registers.mpr[1], 0xf8);
+    session.redo_mutation().unwrap();
+    assert_eq!(session.system.pce_cpu().registers.mpr[1], 0xf9);
+
+    session.edit_memory(PCE_WRAM_SPACE, 0, &[0x7b]).unwrap();
+    session.undo_mutation().unwrap();
+    let mut byte = [0];
+    session.peek(PCE_WRAM_SPACE, 0, &mut byte).unwrap();
+    assert_eq!(byte, [0x42]);
+    session.redo_mutation().unwrap();
+    session.peek(PCE_WRAM_SPACE, 0, &mut byte).unwrap();
+    assert_eq!(byte, [0x7b]);
+}
+
+#[test]
+fn debugger_steps_over_out_line_and_field() {
+    use top_host_api::{Rule, RuleSelector, StepUnit, StopDetail};
+
+    let mut rom = vec![0; 8192];
+    rom[..10].copy_from_slice(&[0x20, 0x06, 0xe0, 0x4c, 0x00, 0xe0, 0xea, 0x60, 0xea, 0xea]);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let mut session = PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let mut audio = Audio::default();
+    let bp = session
+        .set_rule(Rule {
+            source: PCE_CPU_SOURCE,
+            selector: RuleSelector::Instruction { pc: 0xe000 },
+        })
+        .unwrap();
+    assert!(matches!(
+        run_debug(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    session.clear_rule(bp).unwrap();
+    session
+        .poke_register(top_host_api::RegisterPoke {
+            master: PCE_CPU_SOURCE,
+            name: "MPR1",
+            value: 0xf8,
+        })
+        .unwrap();
+    let mut step = |session: &mut PceSession, unit: StepUnit| {
+        let id = session.step(unit).unwrap();
+        let RunOutcome::Stopped(stop) = run_debug(session, &mut audio) else {
+            panic!("step {unit:?}")
+        };
+        assert_eq!(stop.stops[0].rule_id, id);
+        assert_eq!(stop.stops[0].detail, StopDetail::Step(unit));
+        stop
+    };
+    let master = PCE_CPU_SOURCE;
+    step(&mut session, StepUnit::Over { master });
+    assert_eq!(session.system.pce_cpu().registers.pc, 0xe003);
+    step(&mut session, StepUnit::RunTo { master, pc: 0xe006 });
+    step(&mut session, StepUnit::Out { master });
+    assert_eq!(session.system.pce_cpu().registers.pc, 0xe003);
+    step(&mut session, StepUnit::Line);
+    assert_eq!(session.cut().edge % Grid::LINE, 0);
+    assert!(step(&mut session, StepUnit::Field).field_finalized);
+}
+
+#[test]
+fn debugger_freezes_a_current_physical_search_result() {
+    use top_host_api::{
+        DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+        MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+    };
+
+    let mut session = boot();
+    // First run admits reset, whose RAM initialization precedes the freeze.
+    frame(&mut session, &mut Audio::default());
+    session.edit_memory(PCE_WRAM_SPACE, 7, &[0x2a]).unwrap();
+    let result = session
+        .memory_search_start(MemorySearchRequest {
+            space: PCE_WRAM_SPACE,
+            address: 0,
+            len: 16,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Little,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Exact(0x2a),
+        })
+        .unwrap();
+    assert_eq!(session.memory_search_page(0, 1).unwrap().rows[0].address, 7);
+    session
+        .freeze_memory_search_result(&result.revision, 7)
+        .unwrap();
+    session.edit_memory(PCE_WRAM_SPACE, 7, &[0x19]).unwrap();
+    assert_eq!(
+        session.freeze_memory_search_result(&result.revision, 7),
+        Err(DebugError::Unavailable)
+    );
+    frame(&mut session, &mut Audio::default());
+    let mut byte = [0];
+    session.peek(PCE_WRAM_SPACE, 7, &mut byte).unwrap();
+    assert_eq!(byte, [0x2a]);
+    assert!(!session.mutation_transcript().unwrap().can_undo);
+}

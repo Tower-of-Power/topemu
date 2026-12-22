@@ -105,3 +105,73 @@ pub struct PceObservation {
     pub at: Time,
     pub fact: PceFact,
 }
+
+/// A physical CPU address before the board resolves any mirror or mapper window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct BankAddress {
+    bank: u8,
+    offset: u16,
+}
+
+impl BankAddress {
+    #[must_use]
+    pub const fn new(bank: u8, offset: u16) -> Option<Self> {
+        if offset < 0x2000 {
+            Some(Self { bank, offset })
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn from_physical(address: u32) -> Option<Self> {
+        if address < 0x20_0000 {
+            Some(Self {
+                bank: (address >> 13) as u8,
+                offset: (address & 0x1fff) as u16,
+            })
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn bank(self) -> u8 {
+        self.bank
+    }
+
+    #[must_use]
+    pub const fn offset(self) -> u16 {
+        self.offset
+    }
+
+    #[must_use]
+    pub const fn physical(self) -> u32 {
+        ((self.bank as u32) << 13) | self.offset as u32
+    }
+}
+
+impl core::fmt::Display for BankAddress {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(out, "{:02X}:{:04X}", self.bank, self.offset)
+    }
+}
+
+/// Architectural operands sampled at an instruction or bus probe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CpuSample {
+    pub a: u8,
+    pub x: u8,
+    pub y: u8,
+    pub s: u8,
+    pub p: u8,
+    pub pc: u16,
+    pub mpr: [u8; 8],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AccessSample {
+    pub address: Address,
+    pub data: Option<u8>,
+    pub status: Option<crate::CycleStatus>,
+}

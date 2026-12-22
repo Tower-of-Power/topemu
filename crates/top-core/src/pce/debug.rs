@@ -3,13 +3,14 @@
 
 use alloc::vec::Vec;
 
-use top_bus::pce_observe::StorageByte;
+use top_bus::pce_observe::{BankAddress, StorageByte};
 use top_huc6270::Beam;
 use top_huc6280::{Access, Cpu, Io, Lines, Phase, Read, Registers, Snapshot, Speed, translate};
 use top_hucpsg::ChannelView;
 use top_state::{Pod, Put};
 
 use super::{Pce, PceSpace, decode::PortRead, mapper::arcade, video};
+mod storage;
 use crate::System;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,6 +27,17 @@ pub struct PcePeek {
     pub physical: u32,
     pub value: Read,
     pub storage: Option<StorageByte>,
+}
+
+/// A logical address and its resolution at one mapper cut. The storage key
+/// distinguishes mapper windows that use the same physical bus address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PceResolvedAddress {
+    pub logical: u16,
+    pub page: u8,
+    pub physical: BankAddress,
+    pub storage: Option<StorageByte>,
+    pub mpr: [u8; 8],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,7 +188,7 @@ impl System<Pce> {
         let irq_pins = machine.devices.lines();
         let io = IoView::new(cpu, irq_pins);
         PceCpuView {
-            registers: cpu.registers(),
+            registers: cpu.debug_registers(),
             speed: cpu.speed(),
             phase: cpu.phase(),
             pending: cpu.pending_access(),
@@ -220,6 +232,48 @@ impl System<Pce> {
             level: psg.level(),
             stem: sound.mixer().psg_stem(),
         }
+    }
+
+    /// Resolve a CPU address for a listing, symbol, or debugger query.
+    ///
+    /// # Panics
+    /// Never: translating a 16-bit address always yields a 21-bit address.
+    #[must_use]
+    pub fn pce_resolve_address(&self, logical: u16) -> PceResolvedAddress {
+        let mpr = self.machine.sys.cpu.registers().mpr;
+        let peek = self.pce_peek_logical(logical);
+        PceResolvedAddress {
+            logical,
+            page: logical.to_be_bytes()[0] >> 5,
+            physical: BankAddress::from_physical(peek.physical).expect("translated CPU address"),
+            storage: peek.storage,
+            mpr,
+        }
+    }
+
+    /// Generation of the current debugger mutation and load history.
+    #[must_use]
+    pub const fn pce_debug_epoch(&self) -> u64 {
+        self.debug_epoch
+    }
+
+    /// Atomically replace the architectural image at a fetch boundary.
+    ///
+    /// # Errors
+    /// Refuses a CPU with an in-flight instruction or interrupt.
+    pub fn pce_set_registers(&mut self, registers: Registers) -> Result<(), crate::StateError> {
+        let machine = &mut self.machine.sys;
+        // The power-on cut is a canonical reset seed.
+        if machine.board.cpu_edge.is_none() {
+            return Err(crate::StateError::InvalidScalar);
+        }
+        let cpu = &mut machine.cpu;
+        let before = cpu.debug_registers();
+        cpu.set_debug_registers(registers)?;
+        if cpu.debug_registers() != before {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(())
     }
 
     #[must_use]
