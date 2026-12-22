@@ -8,18 +8,20 @@ use top_bus::{
     Size, SourceId,
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
-    pce_observe::{PceFact, PceObservation, TransferPhase},
+    pce_observe::{PceFact, PceObservation, TransferPhase, VideoOwner},
 };
+use top_huc6270::BusOwner;
 use top_huc6280::{Access, AccessKind, Direction, Event as CpuEvent, Phase, Retirement};
 use top_state::Slot;
 use top_time::{DomainId, PceTimebase as Grid, Time};
 
 use super::{
     Pce, PceHostInput,
-    board::{CD, CD_DMA, CPU, Machine, TABLE, VIDEO, VIDEO_DMA},
+    board::{CD, CD_DMA, CPU, Machine, TABLE, VIDEO},
     cpu_bus::{self, CpuBus, Effect},
     expansion::Expansion,
     state::PceScalars,
+    video,
 };
 use crate::{
     Exec, Inspect, Rewind, RuleMatch, RunOutcome, System, TableKind,
@@ -65,22 +67,39 @@ impl Machine {
         next.include(Some(self.board.next_master));
         next.include(Some(self.devices.sound.next_edge()));
         next.include(Some(self.devices.video.next_edge()));
-        for channel in VIDEO_DMA {
-            next.include(self.devices.video.dma_edge(channel));
-        }
         next.include(self.devices.expansion.next_edge());
         next.include(self.devices.expansion.dma_edge(CD_DMA));
         next.next_at(cut)
     }
 
     fn run<X: Exec>(&mut self, run: &mut Execution<'_, X>, from: u64, sink: &mut dyn FrameSink) {
+        self.run_until(run, from, sink, None);
+    }
+
+    fn run_until<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        from: u64,
+        sink: &mut dyn FrameSink,
+        field: Option<u64>,
+    ) {
         run.irq_at[usize::from(CPU)] = self.board.accepted_irq.map(Time::pce);
         let mut cursor = from;
         loop {
             let at = {
                 let hooks = run.exec.hooks();
                 let _guard = hooks.scope(Stage::PceBoard);
-                let at = self.deadline(cursor, run.stop_at);
+                let mut limit = run.stop_at;
+                if let Some(target) = field {
+                    let (current, _, end) = self.field_bounds(cursor);
+                    if current >= target {
+                        limit = limit.min(end);
+                    }
+                }
+                let at = self.deadline(cursor, limit);
+                if at.is_none() {
+                    run.stop_at = limit;
+                }
                 if at.is_some() {
                     hooks.work(Stage::PceBoard, 1);
                 }
@@ -199,19 +218,46 @@ impl Machine {
         at: u64,
         sink: &mut dyn FrameSink,
     ) {
-        let line = {
+        let due = self.devices.video.next_edge() == at;
+        let observe = X::OBSERVED && X::Obs::BUS_STREAMS;
+        let (line, status) = {
             let hooks = run.exec.hooks();
             let _guard = hooks.scope(Stage::PceVideo);
-            for channel in VIDEO_DMA {
-                if self.devices.video.dma_edge(channel) == Some(at) {
-                    self.devices.video.service_slot(channel, at);
-                }
-            }
-            if self.devices.video.next_edge() == at {
+            if due {
                 hooks.work(Stage::PceVideo, 1);
             }
-            self.devices.video.service_raster(at, sink)
+            self.devices.video.service_raster(at, sink, observe)
         };
+        if due && observe {
+            for transfer in self.devices.video.transfers() {
+                let owner = match transfer.owner {
+                    BusOwner::Display => VideoOwner::Display,
+                    BusOwner::Cpu => VideoOwner::CpuPort,
+                    BusOwner::VramDma => VideoOwner::VramDma,
+                    BusOwner::SatbDma => VideoOwner::SatbDma,
+                };
+                let storage = transfer.populated.then_some(if transfer.satb {
+                    video::SATB
+                } else {
+                    video::VRAM
+                });
+                fact(
+                    run,
+                    at,
+                    VIDEO,
+                    PceFact::VideoBus {
+                        owner,
+                        address: transfer.address,
+                        word: transfer.word,
+                        write: transfer.write,
+                        storage,
+                    },
+                );
+            }
+            if status != 0 {
+                fact(run, at, VIDEO, PceFact::VideoStatus(status));
+            }
+        }
         if let Some((field, line)) = line {
             fact(run, at, VIDEO, PceFact::Raster { field, line });
         }
@@ -436,6 +482,20 @@ impl Machine {
                     storage,
                 },
             );
+            if let (
+                top_huc6280::Target::Mapped {
+                    physical: physical @ 0x1f_e400..=0x1f_e7ff,
+                    ..
+                },
+                Direction::Write(_),
+            ) = (access.target, access.direction)
+            {
+                if physical.trailing_zeros() >= 3 {
+                    if let Some(chips) = self.devices.video.chips() {
+                        fact(run, at, VIDEO, PceFact::VceControl(chips.vce.control()));
+                    }
+                }
+            }
             let space = cpu_bus::space(&self.devices, access) as u16;
             run.event(
                 CPU,
@@ -522,23 +582,53 @@ const fn cycle_kind(access: Access) -> CycleKind {
     }
 }
 
+impl Machine {
+    fn field_bounds(&self, cut: u64) -> (u64, u64, u64) {
+        self.devices.video.chips().map_or_else(
+            || {
+                let index = cut / Grid::FIELD;
+                let start = index * Grid::FIELD;
+                (index, start, start + Grid::FIELD)
+            },
+            video::Single::field,
+        )
+    }
+}
+
 impl System<Pce> {
-    /// Next stock field rollover. A rollover already reached by the cut
-    /// starts the next field when the scheduler admits that edge.
+    /// Predict the next physical field rollover from the current D2 selection.
     #[must_use]
     pub fn pce_field_end(&self) -> Option<Time> {
-        Grid::deadline(0, self.cut().edge / Grid::FIELD + 1, Grid::FIELD).map(Time::pce)
+        let cut = self.cut().edge;
+        let (_, _, end) = self.machine.sys.field_bounds(cut);
+        let end = if cut == end {
+            let lines = self
+                .machine
+                .sys
+                .devices
+                .video
+                .chips()
+                .map_or(video::LINES, |chips| chips.vce.frame_lines());
+            Grid::deadline(end, 1, u64::from(lines) * Grid::LINE)?
+        } else {
+            end
+        };
+        Machine::live_cut(end).then_some(Time::pce(end))
     }
 
-    /// Describe the stock field which started at or contains the supplied
-    /// prefix cut. Consumers with a retained prefix can supply its cut.
+    /// Describe the current native field from a retained or partial prefix.
     #[must_use]
     pub fn pce_field_info(&self, prefix: Time) -> Option<FieldInfo> {
         let cut = Grid::edge(prefix).ok()?;
-        let index = cut / Grid::FIELD;
-        let start = index * Grid::FIELD;
-        let end = Grid::deadline(start, 1, Grid::FIELD)?;
-        let local = cut - start;
+        let (index, start, end) = self.machine.sys.field_bounds(cut);
+        // At an exclusive rollover cut a new capture belongs to the
+        // pending field. An earlier prefix still addresses the completed field.
+        let (index, start, end) = if cut == end && self.cut().edge == end {
+            (index + 1, end, self.pce_field_end()?.edge)
+        } else {
+            (index, start, end)
+        };
+        let local = cut.checked_sub(start)?;
         (cut <= self.cut().edge && self.cut().edge <= end).then_some(FieldInfo {
             index,
             complete: cut == start && self.cut().edge == end,
@@ -556,7 +646,41 @@ impl System<Pce> {
         })
     }
 
-    /// Advance the board using the CORE1 Exact schedule and publish the
+    /// Run to the actual field rollover, reconsidering the boundary after
+    /// each video edge and CPU effect. The next field's edge remains due.
+    pub fn run_pce_field<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        sink: &mut dyn FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason> {
+        if exec.stopping() {
+            return RunOutcome::InvalidPolicy;
+        }
+        if self.machine.sys.devices.video.chips().is_none() {
+            let Some(end) = self.pce_field_end() else {
+                return RunOutcome::InvalidTarget;
+            };
+            return self.run_pce(exec, end, sink);
+        }
+        let from = self.cut().edge;
+        let (index, start, end) = self.machine.sys.field_bounds(from);
+        let next = from == end;
+        let origin = if next { end } else { start };
+        let Some(limit) =
+            Grid::deadline(origin, 263, Grid::LINE).filter(|&cut| Machine::live_cut(cut))
+        else {
+            return RunOutcome::InvalidTarget;
+        };
+        let mut run = Execution::new_reference(exec, Time::pce(limit), &TABLE);
+        self.machine
+            .sys
+            .run_until(&mut run, from, sink, Some(index + u64::from(next)));
+        let cut = Time::pce(run.stop_at);
+        self.machine.set_cut(cut);
+        RunOutcome::Reached(cut)
+    }
+
+    /// Advance the board using the PCE Exact schedule and publish the
     /// retained native video and canonical PCM directly to the sink.
     pub fn run_pce<X: Exec>(
         &mut self,

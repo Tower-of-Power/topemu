@@ -294,6 +294,12 @@ fn machine(controller: PceController) -> System<Pce> {
     System::new_pce(profile, &rom(), NonZeroU64::MIN).unwrap()
 }
 
+fn refused(sys: &mut System<Pce>, input: PceHostInput) {
+    let before = root(sys);
+    assert_eq!(sys.pce_input(None, input), Err(PceError::Device));
+    assert_eq!(root(sys), before);
+}
+
 fn mixed() -> PceController {
     PceController::TurboTap([
         PceDevice::Pad,
@@ -410,11 +416,6 @@ fn inputs_the_topology_cannot_take_are_refused_before_queuing() {
     };
     let mut digital = machine(PceController::Digital);
     let mut socket = machine(PceController::Socket(PceDevice::Mouse));
-    let refused = |sys: &mut System<Pce>, input| {
-        let before = root(sys);
-        assert_eq!(sys.pce_input(None, input), Err(PceError::Device));
-        assert_eq!(root(sys), before);
-    };
     refused(
         &mut digital,
         PceHostInput::Device {

@@ -26,5 +26,8 @@ requesters.
 
 The Z path dispatches the enabled source and destination depth reads and the
 destination depth write through the same arbiter. A suppressed depth write
-retires in one internal tick. Phrase Z comparisons with BKGWREN clear use
-the colour background from an explicit or implicit destination read.
+retires in one internal tick. Phrase bit, data and Z comparisons with
+BKGWREN clear use the colour background from an explicit or implicit
+destination read. Font reads retain the byte address in both modes. The
+arbiter splits an unaligned phrase at physical bus boundaries using the
+same rules as other transfers.

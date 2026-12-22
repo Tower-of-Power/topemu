@@ -247,13 +247,18 @@ impl PceSession {
     }
 
     fn run_to(&mut self, target: Time, profiling: Option<Callbacks>) -> Option<()> {
+        (self.run_capture(Some(target), profiling)? == target).then_some(())
+    }
+
+    fn run_capture(&mut self, target: Option<Time>, profiling: Option<Callbacks>) -> Option<Time> {
         let mut capture = self.take_capture()?;
         let outcome = match profiling {
             Some(hooks) => {
                 let _scope = hooks.scope(Stage::Scheduler);
                 if let Some(callbacks) = hooks.sampling {
                     let sampled = SampleState::new(callbacks);
-                    let outcome = self.system.run_pce(
+                    let outcome = run_capture_step(
+                        &mut self.system,
                         &mut ProfiledPlay(sampled.hooks()),
                         target,
                         &mut capture,
@@ -261,14 +266,18 @@ impl PceSession {
                     sampled.finish();
                     outcome
                 } else {
-                    self.system
-                        .run_pce(&mut ProfiledPlay(hooks), target, &mut capture)
+                    run_capture_step(
+                        &mut self.system,
+                        &mut ProfiledPlay(hooks),
+                        target,
+                        &mut capture,
+                    )
                 }
             }
-            None => self.system.run_pce(&mut Play, target, &mut capture),
+            None => run_capture_step(&mut self.system, &mut Play, target, &mut capture),
         };
         self.capture = Some(capture);
-        matches!(outcome, top_core::RunOutcome::Reached(cut) if cut == target).then_some(())
+        outcome
     }
 
     fn predict(&mut self) -> Option<Picture> {
@@ -276,24 +285,31 @@ impl PceSession {
         let depth = depth.get();
         crate::run_ahead::with_private_slot(&mut self.system, slot, |system| {
             for _ in 1..depth {
-                let target = system.pce_field_end()?;
-                if system.run_pce(&mut Play, target, &mut ())
-                    != top_core::RunOutcome::Reached(target)
-                {
-                    return None;
-                }
+                run_capture_step(system, &mut Play, None, &mut ())?;
             }
             let start = system.cut();
-            let target = system.pce_field_end()?;
             let mut capture = Capture::new(start, system.pce_field_info(start)?.start);
-            if system.run_pce(&mut Play, target, &mut capture)
-                != top_core::RunOutcome::Reached(target)
-            {
-                return None;
-            }
+            run_capture_step(system, &mut Play, None, &mut capture)?;
             let field = capture.field(system.pce_field_info(start)?);
             field.info.complete.then(|| Picture::render(&field))
         })?
+    }
+}
+
+fn run_capture_step<X: top_core::Exec>(
+    system: &mut System<Pce>,
+    exec: &mut X,
+    target: Option<Time>,
+    capture: &mut dyn top_core::av::FrameSink,
+) -> Option<Time> {
+    let outcome = match target {
+        Some(at) => system.run_pce(exec, at, capture),
+        None => system.run_pce_field(exec, capture),
+    };
+    if let top_core::RunOutcome::Reached(at) = outcome {
+        Some(at)
+    } else {
+        None
     }
 }
 
@@ -468,9 +484,9 @@ impl CoreSession for PceSession {
         let profiling = self
             .profiling
             .filter(|_| ctl.phase == ExecutionPhase::Retained);
-        if self.run_to(target, profiling).is_none() {
+        let Some(end) = self.run_capture(None, profiling) else {
             return RunOutcome::Stopped(stopped(self.cut(), target));
-        }
+        };
         let capture = self.capture.take().expect("field prefix just recorded");
         let Some(info) = self.system.pce_field_info(capture.prefix) else {
             return RunOutcome::Stopped(stopped(self.cut(), target));
@@ -517,7 +533,7 @@ impl CoreSession for PceSession {
                 .map_or(VideoOut::None, VideoOut::Software);
         }
         if paused {
-            let mut reason = stopped(target, target);
+            let mut reason = stopped(end, end);
             reason.field_finalized = true;
             RunOutcome::Stopped(reason)
         } else {
