@@ -5,6 +5,9 @@
 //! writes each as `design-<scene>.png`, for a person to look at what the
 //! design tokens (`top_ui::design`, frontend.md "Design tokens") come to
 //! on screen.
+#[path = "support/a7800_screens.rs"]
+mod a7800_screens;
+
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use top_gfx::{
@@ -2877,13 +2880,13 @@ fn atari_2600_secam_console_disables_the_tv_type_switch() {
     state.dump("atari-console-bar-secam");
 }
 
-/// The Atari 2600 settings rows as a desktop offers them.
-struct A2600Rows(
+/// Settings schema and its defaults for the gallery.
+struct GalleryOptions(
     Vec<top_host_api::OptionCategory>,
     Vec<top_host_api::OptionDef>,
 );
 
-impl top_host_api::OptionSet for A2600Rows {
+impl top_host_api::OptionSet for GalleryOptions {
     fn categories(&self) -> &[top_host_api::OptionCategory] {
         &self.0
     }
@@ -2898,9 +2901,9 @@ impl top_host_api::OptionSet for A2600Rows {
     }
 }
 
-fn a2600_rows() -> A2600Rows {
+fn a2600_rows() -> GalleryOptions {
     let (categories, rows) = top_session::a2600_option_schema(true);
-    A2600Rows(categories, rows)
+    GalleryOptions(categories, rows)
 }
 
 #[test]
