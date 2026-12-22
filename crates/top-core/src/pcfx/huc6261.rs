@@ -1039,3 +1039,6 @@ impl Stateful for Huc6261 {
         Huc6261::blocks_mut(self, f);
     }
 }
+
+mod fixture_timing;
+pub(super) use fixture_timing::{Edge, Timing};

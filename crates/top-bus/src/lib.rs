@@ -1559,6 +1559,10 @@ pub trait Observer {
     /// A fact about the bus cycle that follows (its `cycle_backing`, then its
     /// `ProbeEvent::After`).
     fn cycle_fact(&mut self, _master: MasterId, _fact: CycleFact) {}
+    /// Optional PC-FX device-edge rule, evaluated after the application.
+    fn pcfx_application(&mut self, _: ResourceId, _: &Apply) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
     fn event(&mut self, master: MasterId, event: &Event);
     fn apply(&mut self, resource: ResourceId, event: &Apply);
     fn reserve(&mut self, _resource: ResourceId, _reservation: &Reservation) {}

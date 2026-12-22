@@ -30,11 +30,14 @@ enum System {
     Snes,
     Nes,
     Lynx,
+    Pcfx,
 }
 
 impl System {
-    fn for_game(game: &super::Running) -> Self {
-        if crate::launch::tdo::game_key(&game.key) {
+    fn for_game(game: &super::Running, status: &Status) -> Self {
+        if status.cut.domain == top_core::Time::pcfx(0).domain {
+            Self::Pcfx
+        } else if crate::launch::tdo::game_key(&game.key) {
             Self::Tdo
         } else if game
             .cd
@@ -72,10 +75,13 @@ impl System {
         use Stage::{
             BusDecode, CdDrive, CdStamp, Fm, Idle, K2geRender, LspcRender, LspcTiming, M68000,
             MdContext, MdMaterialize, MdTail, Mix, NesVideo, NgcdDma, NgcdMix, NgcdOutput, NgpMcu,
-            NgpMix, Panel, Presentation, Psg, Recovery, Scheduler, ShMaster, ShSlave, SnesCpu,
-            SnesDsp, SnesPpu, SnesSmp, Sub68000, Svp, T6w28, Tlcs900, Ui, Vdp, Video, XChip,
-            XDevices, XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
+            NgpMix, Panel, PcfxAudio, PcfxCpu, PcfxKing, PcfxVideo, Presentation, Psg, Recovery,
+            Scheduler, ShMaster, ShSlave, SnesCpu, SnesDsp, SnesPpu, SnesSmp, Sub68000, Svp, T6w28,
+            Tlcs900, Ui, Vdp, Video, XChip, XDevices, XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
         };
+        if matches!(self, Self::Pcfx) {
+            return top_runtime::performance::PCFX_STAGES.contains(&stage);
+        }
         if matches!(self, Self::Tdo | Self::GameBoyAdvance | Self::Atari5200) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
@@ -131,7 +137,11 @@ impl System {
             | Stage::PceVideo
             | Stage::PceSound
             | Stage::PceInput
-            | Stage::PceExpansion => false,
+            | Stage::PceExpansion
+            | PcfxCpu
+            | PcfxVideo
+            | PcfxKing
+            | PcfxAudio => false,
         }
     }
 
@@ -204,7 +214,7 @@ impl History {
 
     pub(super) fn view_for_game(&self, game: &super::Running, status: &Status) -> PanelData {
         let mut data = self.view(
-            System::for_game(game),
+            System::for_game(game, status),
             status,
             super::presentation::content_period(status.content_rate),
         );
@@ -274,6 +284,11 @@ impl History {
     }
 
     fn view(&self, system: System, status: &Status, budget: Duration) -> PanelData {
+        let budget = if matches!(system, System::Pcfx) && budget.is_zero() {
+            top_runtime::performance::pcfx_field_budget(false)
+        } else {
+            budget
+        };
         let rows = self.component_rows(system);
         let measured_ms = rows.iter().map(|row| row.ms).sum::<f32>();
         PanelData {
@@ -456,11 +471,13 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         };
         let status = game.core.runtime.status();
-        let system = System::for_game(game);
+        let system = System::for_game(game, &status);
         let system_id = if matches!(system, System::Pbc) {
             "md-pbc"
         } else if matches!(system, System::MarsCd) {
             "32xcd"
+        } else if matches!(system, System::Pcfx) {
+            "pcfx"
         } else if matches!(system, System::Tdo) {
             "tdo"
         } else {
