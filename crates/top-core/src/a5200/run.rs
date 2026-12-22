@@ -2,25 +2,29 @@
 
 use alloc::vec::Vec;
 
-use top_6502::{AccessKind, Direction, Lines, Proposal, Timing};
-use top_antic::{Beam, PreCpu};
+use top_6502::{AccessKind, Cpu, Direction, Lines, Proposal, Sally};
+use top_antic::{Antic, Beam, DmaKind};
+#[cfg(test)]
+use top_antic::{PmDelivery, SlotStart};
 use top_bus::{
     CycleKind, Observer, ProbeEvent,
     a5200::{Detail, Interrupt, Owner},
-    av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
+    av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, PixelCode, VideoStandard},
 };
+use top_gtia::{ColourClock, Gtia, Resolved};
+use top_pokey::Pokey;
 use top_state::Slot;
 use top_time::Time;
 
 use super::board::{Select, select};
 use super::controller::since_input_clock;
 use super::debug::{A5200Observe, ProbePhase, owner};
-use super::lazy_video::LazyVideo;
-use super::output::{A5200ArmedOutput, Output};
+use super::output::A5200ArmedOutput;
 use super::state::{Scalars, SlotPhase};
 use super::{A5200, COLOUR_TICKS, DOMAIN, LINE_TICKS, Machine, SLOT_TICKS};
 use crate::{
     Exec, Inspect, Rewind, RuleMatch, RunOutcome, System, TableKind,
+    atari8_bus::{self, Board, Output, Phase},
     exec::{
         Composition, DebugHistory, Execution, Hit, Pass, Resource, ResourceTable, RunMark, flatten,
         site_order, take_ties,
@@ -53,127 +57,36 @@ impl Composition for A5200 {
     }
 
     fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, _: u64) {
-        machine.run_output(run, &mut ());
+        atari8_bus::run_output(machine, run, &mut () as &mut dyn FrameSink);
     }
 }
 
-impl Machine {
-    fn run_output<X: Exec>(&mut self, run: &mut Execution<'_, X>, sink: &mut dyn FrameSink) {
-        let mut output = Output::new(sink);
-        let mut video = LazyVideo::EMPTY;
-        loop {
-            let mut input = self.board.next_input();
-            let at = self.board.next_half.min(input);
-            if at >= run.stop_at {
-                break;
-            }
-            let try_granted = !X::OBSERVED
-                && at + COLOUR_TICKS < run.stop_at.min(input)
-                && self.board.phase == SlotPhase::Closed
-                && !self.board.reset_pending
-                && !self.board.reset_held;
-            if try_granted && let Some(an) = self.antic.open_ready_slot(self.board.shared_bus) {
-                self.granted_slot(at, an, &mut output, &mut video);
-                continue;
-            }
-            if X::OBSERVED {
-                run.through = Some(at);
-            }
-            let mut pot_inputs_changed = false;
-            while input == at {
-                if !X::OBSERVED {
-                    video.settle(self, &mut output);
-                    self.settle_audio(&mut output);
-                }
-                if self.board.pop_input().apply(&mut self.board) {
-                    self.update_triggers();
-                    pot_inputs_changed = true;
-                }
-                input = self.board.next_input();
-            }
-            let clock_due = self.board.next_half == at;
-            if clock_due && at % SLOT_TICKS != 0 {
-                self.transfer(run, at, pot_inputs_changed, &mut output, &mut video);
-            } else {
-                if pot_inputs_changed {
-                    self.drive_pots(since_input_clock(at));
-                }
-                if clock_due {
-                    self.open_slot(run, at, try_granted, &mut output, &mut video);
-                }
-            }
-            if clock_due {
-                if X::OBSERVED {
-                    self.observe_audio(run, at);
-                }
-                if X::OBSERVED || !output.lazy_audio.deferred_current {
-                    self.audio_edge(at, &mut output);
-                }
-                self.board.next_half += COLOUR_TICKS;
-            }
-        }
-        if !X::OBSERVED {
-            video.settle(self, &mut output);
-        }
-        self.finish_output(run.stop_at, &mut output);
+impl Board for Machine {
+    const COLOUR_TICKS: u64 = COLOUR_TICKS;
+    const PCM_RATE: u32 = top_audio::a5200::RATE;
+    const CPU_MASTER: u8 = SALLY;
+
+    type Select = Select;
+    type Completion = (Option<u16>, bool, bool, bool);
+
+    #[inline]
+    fn cpu(&mut self) -> &mut Cpu<Sally> {
+        &mut self.cpu
     }
 
     #[inline]
-    fn granted_slot(
-        &mut self,
-        at: u64,
-        even_an: u8,
-        output: &mut Output<'_>,
-        video: &mut LazyVideo,
-    ) {
-        // The plain ANTIC opening only touches ANTIC, so it can be checked
-        // before consuming the previous CPU receipt at this same edge.
-        let (address, direction) = self.cpu.begin_granted_slot(at);
-        let beam = self.antic.beam();
-        #[cfg(test)]
-        {
-            self.probe.slot = Some(top_antic::SlotStart {
-                halt: false,
-                rdy: true,
-                nmi: false,
-                refresh: false,
-                special_address: None,
-            });
-            self.probe.pm = None;
-        }
-        video.clock(self, output, beam, false, even_an);
-        self.clock_lazy_audio(at, false, output);
-        self.play_audio_edge(at, output);
+    fn antic(&mut self) -> &mut Antic {
+        &mut self.antic
+    }
 
-        let phi2 = at + COLOUR_TICKS;
-        self.board.next_half = phi2;
-        let selected = select(address);
-        let gtia = selected == Select::Gtia;
-        let gtia_read = gtia && direction == Direction::Read;
-        self.clock_lazy_audio(
-            phi2,
-            super::lazy_audio::needs_eager_audio(selected, address, direction),
-            output,
-        );
-        if gtia_read {
-            let odd_an = self.antic.odd_an();
-            video.clock(self, output, beam, true, odd_an);
-        }
-        if gtia {
-            video.settle(self, output);
-        }
-        let data = self.cpu_bus(selected, address, direction);
-        if !gtia_read {
-            let odd_an = self.antic.odd_an();
-            video.clock(self, output, beam, true, odd_an);
-        }
-        let lines = self.lines();
-        self.finish_antic();
-        self.cpu
-            .sample_granted_slot(at, phi2, at + SLOT_TICKS, data, lines);
-        self.board.held_read = None;
-        self.play_audio_edge(phi2, output);
-        self.board.next_half = at + SLOT_TICKS;
+    #[inline]
+    fn gtia(&mut self) -> &mut Gtia {
+        &mut self.gtia
+    }
+
+    #[inline]
+    fn pokey(&mut self) -> &mut Pokey {
+        &mut self.pokey
     }
 
     fn lines(&self) -> Lines {
@@ -185,452 +98,128 @@ impl Machine {
         }
     }
 
-    fn dma_read<X: Exec>(
-        &mut self,
-        run: &mut Execution<'_, X>,
-        at: u64,
-        address: u16,
-        owner: Owner,
-        output: &mut Output<'_>,
-    ) {
-        let selected = select(address);
-        if !X::OBSERVED && selected == Select::Pokey {
-            self.settle_audio(output);
+    #[inline]
+    fn next_half(&self) -> u64 {
+        self.board.next_half
+    }
+
+    #[inline]
+    fn set_next_half(&mut self, at: u64) {
+        self.board.next_half = at;
+    }
+
+    #[inline]
+    fn phase(&self) -> Phase {
+        match self.board.phase {
+            SlotPhase::Closed => Phase::Closed,
+            SlotPhase::Dma => Phase::Dma,
+            SlotPhase::Rdy => Phase::Rdy,
+            SlotPhase::Granted => Phase::Granted,
+            SlotPhase::Reset => Phase::Reset,
         }
-        let banks = if X::OBSERVED {
-            self.cart.banks()
-        } else {
-            [0; 2]
+    }
+
+    #[inline]
+    fn set_phase(&mut self, phase: Phase) {
+        self.board.phase = match phase {
+            Phase::Closed => SlotPhase::Closed,
+            Phase::Dma => SlotPhase::Dma,
+            Phase::Rdy => SlotPhase::Rdy,
+            Phase::Granted => SlotPhase::Granted,
+            Phase::Reset => SlotPhase::Reset,
         };
-        if let Some(byte) = self.read_selected(selected, address) {
-            self.board.shared_bus = byte;
-        }
-        if X::OBSERVED {
-            self.observe(
-                run,
-                at,
-                self.antic.beam(),
-                Detail::Read {
-                    owner,
-                    address,
-                    value: self.board.shared_bus,
-                },
-            );
-            self.observe_bank(run, at, self.antic.beam(), address, banks);
-        }
     }
 
-    fn open_slot<X: Exec>(
-        &mut self,
-        run: &mut Execution<'_, X>,
-        at: u64,
-        tried_plain: bool,
-        output: &mut Output<'_>,
-        video: &mut LazyVideo,
-    ) {
-        self.complete_cpu(run, at, self.antic.beam());
-        let reset = self.step_reset(run, at, output, video);
-        let beam = self.antic.beam();
-        if X::OBSERVED {
-            run.a5200_timing(self.debug_position(beam), false, at, reset);
-        }
-        let (start, pre, opening) = if !X::OBSERVED
-            && !tried_plain
-            && let Some((start, pre)) = self.antic.open_plain_slot(self.board.shared_bus)
-        {
-            (start, pre, None)
-        } else {
-            let start = self.antic.begin_slot(self.board.shared_bus);
-            let opening = if X::OBSERVED {
-                self.antic.opening_dma().map(owner)
-            } else {
-                None
-            };
-            if X::OBSERVED {
-                self.observe_opening(run, at, beam, start.nmi, opening);
-            }
-            if let Some(address) = start.special_address {
-                if !X::OBSERVED && select(address) == Select::Gtia {
-                    video.settle(self, output);
-                }
-                self.dma_read(run, at, address, opening.unwrap_or(Owner::Idle), output);
-            }
-            let pre = self.antic.complete_pre_cpu(self.board.shared_bus);
-            (start, pre, opening)
-        };
-        #[cfg(test)]
-        {
-            self.probe.slot = Some(start);
-            self.probe.pm = pre.pm;
-        }
-        let proposal = if start.halt {
-            // ANTIC can raise an NMI that SALLY retains even with the bus
-            // released. On a granted cycle recognition belongs to phi2.
-            self.cpu.hold_offered_cycle(self.lines());
-            None
-        } else {
-            self.cpu.proposal()
-        };
-        self.even_clock(run, beam, pre, output, video);
-        if X::OBSERVED {
-            self.clock_pokey();
-        } else {
-            self.clock_lazy_audio(at, false, output);
-        }
-        self.board.phase = match proposal {
-            _ if start.halt => SlotPhase::Dma,
-            None => SlotPhase::Reset,
-            Some(request) if !start.rdy && request.would_read_now() => SlotPhase::Rdy,
-            Some(request) => {
-                if request.kind == AccessKind::Opcode && X::OBSERVED {
-                    self.debug_probe(
-                        run,
-                        ProbeEvent::Insn {
-                            master: SALLY,
-                            pc: u32::from(request.logical_address),
-                            at,
-                        },
-                        beam,
-                        None,
-                        ProbePhase::Other,
-                    );
-                }
-                let effect = at + COLOUR_TICKS;
-                self.cpu
-                    .grant(
-                        request.id,
-                        at,
-                        Timing::timed(effect, effect, at + SLOT_TICKS),
-                    )
-                    .expect("SALLY grant follows its proposal");
-                self.board.held_read = None;
-                SlotPhase::Granted
-            }
-        };
-        if X::OBSERVED && opening.is_none() {
-            self.observe_slot_owner(run, at, beam);
-        }
+    #[inline]
+    fn shared_bus(&self) -> u8 {
+        self.board.shared_bus
     }
 
-    /// Clocks POKEY at phi2, before new pot drives and the CPU effect.
-    fn clock_transfer_audio(
-        &mut self,
-        at: u64,
-        grant: Option<Proposal>,
-        pot_inputs_changed: bool,
-        output: &mut Output<'_>,
-    ) {
-        if self.antic.beam().cycle == 0 && output.wants_pixels() {
-            // Odd AN can publish the previous raster before this edge's mix.
-            self.settle_audio(output);
-        }
-        let eager = pot_inputs_changed
-            || grant.is_some_and(|request| {
-                super::lazy_audio::needs_eager_audio(
-                    select(request.pin_address),
-                    request.pin_address,
-                    request.direction,
-                )
-            });
-        self.clock_lazy_audio(at, eager, output);
+    #[inline]
+    fn clear_held_read(&mut self) {
+        self.board.held_read = None;
     }
 
-    /// Applies a pending warm reset or releases RES one slot later. Returns
-    /// whether the reset starts in this slot.
-    fn step_reset<X: Exec>(
-        &mut self,
-        run: &mut Execution<'_, X>,
-        at: u64,
-        output: &mut Output<'_>,
-        video: &mut LazyVideo,
-    ) -> bool {
-        let reset = self.board.reset_pending;
-        if reset {
-            if !X::OBSERVED {
-                self.settle_audio(output);
-            }
-            if X::OBSERVED {
-                self.observe(run, at, self.antic.beam(), Detail::Reset);
-            }
-            if !X::OBSERVED {
-                video.settle(self, output);
-            }
-            self.antic.warm_reset();
-            self.cpu.reset(true);
-            self.board.held_read = None;
-            self.board.reset_pending = false;
-            self.board.reset_held = true;
-            self.board.retime = self.board.retime.wrapping_add(1);
-        } else if self.board.reset_held {
-            self.cpu.reset(false);
-            self.board.reset_held = false;
-        }
-        reset
+    fn has_held_read(&self) -> bool {
+        self.board.held_read.is_some()
     }
 
-    fn even_clock<X: Exec>(
-        &mut self,
-        run: &mut Execution<'_, X>,
-        beam: Beam,
-        pre: PreCpu,
-        output: &mut Output<'_>,
-        video: &mut LazyVideo,
-    ) {
-        if X::OBSERVED {
-            let mut seen = None;
-            self.gtia_clock(
-                beam,
-                false,
-                pre.even_an,
-                pre.pm,
-                output,
-                Some(|signals: top_gtia::Signals| {
-                    seen = Some(signals.pack());
-                }),
-            );
-            if let Some(signals) = seen {
-                Self::observe_colour_clock(run, beam, 2 * beam.cycle, signals);
-            }
-        } else {
-            if let Some(pm) = pre.pm {
-                video.settle(self, output);
-                self.gtia_dma(beam, pm);
-            }
-            video.clock(self, output, beam, false, pre.even_an);
-        }
+    fn peek_held_read(&mut self, address: u16) {
+        self.board.held_read = self.bus_peek(address);
     }
 
-    fn drive_held_read<X: Exec>(
-        &mut self,
-        address: u16,
-        output: &mut Output<'_>,
-        video: &mut LazyVideo,
-    ) {
-        // RDY leaves the address driven. Latch it once without asserting
-        // the selected device's read strobe, even across intervening DMA.
-        if self.board.held_read.is_none() {
-            if !X::OBSERVED && select(address) == Select::Gtia {
-                video.settle(self, output);
-            }
-            if !X::OBSERVED && select(address) == Select::Pokey {
-                self.settle_audio(output);
-            }
-            self.board.held_read = self.bus_peek(address);
-        }
+    fn drive_held_read(&mut self) {
         if let Some(byte) = self.board.held_read {
             self.board.shared_bus = byte;
         }
     }
 
     #[inline]
-    fn complete_cpu<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, beam: Beam) {
-        if let Some(id) = self.cpu.occupied() {
-            let (interrupt, instruction, returning, nmi_selected) = if X::OBSERVED {
-                (
-                    self.cpu.debug_interrupt_vector(),
-                    self.cpu.debug_completing_instruction(),
-                    self.cpu.debug_completing_return(),
-                    self.cpu.debug_nmi_selected(),
-                )
-            } else {
-                (None, false, false, false)
-            };
-            self.cpu
-                .complete(id, at)
-                .expect("previous phi2 sample is due");
-            if X::OBSERVED {
-                run.last_commit[usize::from(SALLY)] = at;
-                if !nmi_selected && self.cpu.debug_nmi_selected() {
-                    self.observe(run, at, beam, Detail::NmiAccepted);
-                }
-                if !self.board.reset_pending
-                    && let Some(vector) = interrupt
-                {
-                    let source = if vector == 0xfffa {
-                        Interrupt::Nmi
-                    } else {
-                        Interrupt::Pokey
-                    };
-                    let pc = self.cpu.registers().pc;
-                    self.debug_probe(
-                        run,
-                        ProbeEvent::HandlerEntry {
-                            master: SALLY,
-                            pc: u32::from(pc),
-                            at,
-                        },
-                        beam,
-                        Some(source),
-                        ProbePhase::Other,
-                    );
-                    self.observe(run, at, beam, Detail::InterruptEntry { source, pc });
-                } else if instruction && self.cpu.debug_at_dispatch() {
-                    self.debug_probe(
-                        run,
-                        ProbeEvent::InsnEnd { master: SALLY, at },
-                        beam,
-                        None,
-                        ProbePhase::End { returning },
-                    );
-                }
-            }
-        }
+    fn next_input(&self) -> u64 {
+        self.board.next_input()
     }
 
-    fn transfer<X: Exec>(
-        &mut self,
-        run: &mut Execution<'_, X>,
-        at: u64,
-        pot_inputs_changed: bool,
-        output: &mut Output<'_>,
-        video: &mut LazyVideo,
-    ) {
-        let beam = self.antic.beam();
-        if X::OBSERVED {
-            run.a5200_timing(self.debug_position(beam), true, at, false);
+    fn apply_input(&mut self) -> bool {
+        let changed = self.board.pop_input().apply(&mut self.board);
+        if changed {
+            self.update_triggers();
         }
-        let grant = self.cpu.in_flight().map(|(request, _, _)| request);
-        let selected = grant.map_or(Select::Undriven, |request| select(request.pin_address));
-        // The key scan sees newly accepted pins. The charge increment ends
-        // at this edge with the old drive, before changing the POT inputs.
-        if X::OBSERVED {
-            self.clock_pokey();
-        } else {
-            self.clock_transfer_audio(at, grant, pot_inputs_changed, output);
-        }
-        if pot_inputs_changed {
-            self.drive_pots(since_input_clock(at));
-        }
-        if let Some(request) = grant
-            && X::OBSERVED
-        {
-            self.debug_probe(
-                run,
-                ProbeEvent::Before {
-                    master: SALLY,
-                    addr: u32::from(request.pin_address),
-                    kind: cycle_kind(request),
-                    at,
-                },
-                beam,
-                None,
-                ProbePhase::Other,
-            );
-        }
-        let gtia_access = selected == Select::Gtia;
-        let gtia_read =
-            gtia_access && grant.is_some_and(|request| request.direction == Direction::Read);
-        if gtia_read {
-            self.odd_clock(run, output, video);
-        }
-        if !X::OBSERVED && gtia_access {
-            video.settle(self, output);
-        }
-        if let Some(request) = grant {
-            let banks = if X::OBSERVED {
-                self.cart.banks()
-            } else {
-                [0; 2]
-            };
-            let window = if X::OBSERVED {
-                self.debug_cart_window(request)
-            } else {
-                None
-            };
-            let byte = self.cpu_bus(selected, request.pin_address, request.direction);
-            if X::OBSERVED {
-                self.observe_cpu_effect(run, at, beam, request, byte, (banks, window));
-            }
-            self.cpu
-                .effect_on(request, at, |_| byte)
-                .expect("SALLY effect follows grant once");
-        }
-        if !gtia_read {
-            self.odd_clock(run, output, video);
-        }
-        if let Some(address) = self.antic.playfield_address() {
-            let owner = if X::OBSERVED {
-                owner(self.antic.transfer_dma())
-            } else {
-                Owner::Idle
-            };
-            if !X::OBSERVED && select(address) == Select::Gtia {
-                video.settle(self, output);
-            }
-            self.dma_read(run, at, address, owner, output);
-        } else if self.board.phase == SlotPhase::Rdy
-            && let Some(request) = self.cpu.proposal()
-        {
-            self.drive_held_read::<X>(request.pin_address, output, video);
-        }
-        let lines = self.lines();
-        if X::OBSERVED {
-            self.antic.finish_slot(self.board.shared_bus);
-            if self.antic.beam().frame_cut() {
-                self.board.fields = self.board.fields.wrapping_add(1);
-            }
-        } else {
-            self.finish_antic();
-        }
-        if let Some(request) = grant {
-            self.cpu
-                .sample(request.id, at, lines)
-                .expect("sample follows the phi2 effect");
-        } else {
-            // RDY waits still see phi2 pin levels. HALT may already have
-            // latched the opening NMI edge and this sample preserves it.
-            self.cpu.hold_offered_cycle(lines);
-        }
-        self.board.phase = SlotPhase::Closed;
+        changed
     }
 
-    fn odd_clock<X: Exec>(
-        &mut self,
-        run: &mut Execution<'_, X>,
-        output: &mut Output<'_>,
-        video: &mut LazyVideo,
-    ) {
-        let an = self.antic.odd_an();
-        let beam = self.antic.beam();
-        if !X::OBSERVED {
-            video.clock(self, output, beam, true, an);
-            return;
-        }
-        let mut seen = None;
-        self.gtia_clock(
-            beam,
-            true,
-            an,
-            None,
-            output,
-            Some(|signals: top_gtia::Signals| {
-                seen = Some(signals.pack());
-            }),
-        );
-        if let Some(signals) = seen {
-            Self::observe_colour_clock(run, beam, 2 * beam.cycle + 1, signals);
+    fn drive_pots(&mut self, at: u64) {
+        Machine::drive_pots(self, since_input_clock(at));
+    }
+
+    #[inline]
+    fn can_coalesce(&self) -> bool {
+        !self.board.reset_pending && !self.board.reset_held
+    }
+
+    #[inline]
+    fn reset_pending(&self) -> bool {
+        self.board.reset_pending
+    }
+
+    #[inline]
+    fn step_reset(&mut self, _at: u64) {
+        if self.board.reset_pending {
+            self.assert_warm_reset();
+        } else if self.board.reset_held {
+            self.cpu.reset(false);
+            self.board.reset_held = false;
         }
     }
 
     #[inline]
-    fn finish_antic(&mut self) {
-        if !self.antic.finish_plain_slot() {
-            self.antic.finish_slot(self.board.shared_bus);
-            if self.antic.beam().frame_cut() {
-                self.board.fields = self.board.fields.wrapping_add(1);
-            }
-        }
+    fn cpu_select(&self, address: u16, _direction: Direction) -> Select {
+        select(address)
+    }
+
+    fn antic_select(&self, address: u16) -> Select {
+        select(address)
     }
 
     #[inline]
-    fn play_audio_edge(&mut self, at: u64, output: &mut Output<'_>) {
-        if !output.lazy_audio.deferred_current {
-            self.audio_edge(at, output);
-        }
+    fn is_gtia(selected: Select) -> bool {
+        selected == Select::Gtia
+    }
+
+    fn is_pokey(selected: Select) -> bool {
+        selected == Select::Pokey
     }
 
     #[inline]
-    fn cpu_bus(&mut self, selected: Select, address: u16, direction: Direction) -> u8 {
+    fn needs_eager_audio(selected: Select, address: u16, direction: Direction) -> bool {
+        // CONSOL writes can change both pot drive and the mixer speaker input.
+        selected == Select::Pokey
+            || selected == Select::Gtia
+                && address & 0x1f == 0x1f
+                && matches!(direction, Direction::Write(_))
+    }
+
+    #[inline]
+    fn cpu_bus(&mut self, _at: u64, selected: Select, address: u16, direction: Direction) -> u8 {
         let driven = match direction {
             Direction::Read => {
                 let Some(byte) = self.read_selected(selected, address) else {
@@ -646,6 +235,285 @@ impl Machine {
         self.board.cpu_bus = driven;
         self.board.shared_bus = driven;
         driven
+    }
+
+    fn observed_cpu_bus<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+        selected: Select,
+        request: Proposal,
+    ) -> u8 {
+        let banks = self.cart.banks();
+        let window = self.debug_cart_window(request);
+        let byte = self.cpu_bus(at, selected, request.pin_address, request.direction);
+        self.observe_cpu_effect(run, at, beam, request, byte, (banks, window));
+        byte
+    }
+
+    fn dma_read<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        selected: Select,
+        address: u16,
+        kind: Option<DmaKind>,
+    ) {
+        let banks = if X::OBSERVED {
+            self.cart.banks()
+        } else {
+            [0; 2]
+        };
+        if let Some(byte) = self.read_selected(selected, address) {
+            self.board.shared_bus = byte;
+        }
+        if X::OBSERVED {
+            self.observe(
+                run,
+                at,
+                self.antic.beam(),
+                Detail::Read {
+                    owner: kind.map_or(Owner::Idle, owner),
+                    address,
+                    value: self.board.shared_bus,
+                },
+            );
+            self.observe_bank(run, at, self.antic.beam(), address, banks);
+        }
+    }
+
+    #[inline]
+    fn field_cut(&mut self) {
+        self.board.fields = self.board.fields.wrapping_add(1);
+    }
+
+    #[inline]
+    fn clock_pokey(&mut self) {
+        Machine::clock_pokey(self);
+    }
+
+    #[inline]
+    fn can_defer_audio(&self) -> bool {
+        !self.board.drive.has_split()
+    }
+
+    fn audio_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
+        self.audio
+            .clock(at, self.pokey.audio().mixed, |index, pcm| {
+                output.pcm(index, pcm);
+            });
+    }
+
+    fn audio_batch(
+        &mut self,
+        first: u64,
+        clocks: u16,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
+    ) {
+        self.audio.clock_constant(
+            first,
+            COLOUR_TICKS,
+            clocks,
+            self.pokey.audio().mixed,
+            |index, pcm| {
+                output.pcm(index, pcm);
+            },
+        );
+    }
+
+    fn pack_colour(colour: ColourClock) -> PixelCode {
+        PixelCode(super::video::pack(colour))
+    }
+
+    fn video_clock(
+        &mut self,
+        beam: Beam,
+        x: u8,
+        resolved: Resolved,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
+    ) {
+        self.video.clock(
+            self.board.next_half,
+            beam,
+            x,
+            resolved,
+            |raster, origin, at, code| {
+                output.pixel(raster, origin, at, code);
+            },
+        );
+    }
+
+    fn video_clocks(
+        &mut self,
+        origin: u64,
+        raster: u16,
+        at: u64,
+        words: &[PixelCode],
+        held: Option<ColourClock>,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
+    ) {
+        self.video.clocks(origin, raster, at, words, held, output);
+    }
+
+    fn finish_output(&mut self, cut: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
+        self.video.finish(cut, |raster, origin, at, code| {
+            output.pixel(raster, origin, at, code);
+        });
+        self.audio.finish(cut, |index, pcm| output.pcm(index, pcm));
+    }
+
+    #[cfg(test)]
+    fn capture_opening(&mut self, start: SlotStart, pm: Option<PmDelivery>) {
+        self.probe.slot = Some(start);
+        self.probe.pm = pm;
+    }
+
+    #[cfg(test)]
+    fn capture_an(&mut self, an: u8) {
+        self.probe.an = an;
+    }
+
+    fn before_cpu_complete(&self) -> Self::Completion {
+        (
+            self.cpu.debug_interrupt_vector(),
+            self.cpu.debug_completing_instruction(),
+            self.cpu.debug_completing_return(),
+            self.cpu.debug_nmi_selected(),
+        )
+    }
+
+    fn after_cpu_complete<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+        (interrupt, instruction, returning, nmi_selected): Self::Completion,
+    ) {
+        if !nmi_selected && self.cpu.debug_nmi_selected() {
+            self.observe(run, at, beam, Detail::NmiAccepted);
+        }
+        if !self.board.reset_pending
+            && let Some(vector) = interrupt
+        {
+            let source = if vector == 0xfffa {
+                Interrupt::Nmi
+            } else {
+                Interrupt::Pokey
+            };
+            let pc = self.cpu.registers().pc;
+            self.debug_probe(
+                run,
+                ProbeEvent::HandlerEntry {
+                    master: SALLY,
+                    pc: u32::from(pc),
+                    at,
+                },
+                beam,
+                Some(source),
+                ProbePhase::Other,
+            );
+            self.observe(run, at, beam, Detail::InterruptEntry { source, pc });
+        } else if instruction && self.cpu.debug_at_dispatch() {
+            self.debug_probe(
+                run,
+                ProbeEvent::InsnEnd { master: SALLY, at },
+                beam,
+                None,
+                ProbePhase::End { returning },
+            );
+        }
+    }
+
+    fn observe_timing<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+        odd: bool,
+        reset: bool,
+    ) {
+        run.a5200_timing(self.debug_position(beam), odd, at, reset);
+    }
+
+    fn observe_reset<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
+        self.observe(run, at, self.antic.beam(), Detail::Reset);
+    }
+
+    fn observe_opening<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+        nmi: bool,
+        kind: Option<DmaKind>,
+    ) {
+        Machine::observe_opening(self, run, at, beam, nmi, kind.map(owner));
+    }
+
+    fn observe_slot_owner<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64, beam: Beam) {
+        Machine::observe_slot_owner(self, run, at, beam);
+    }
+
+    fn observe_insn<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+        request: Proposal,
+    ) {
+        self.debug_probe(
+            run,
+            ProbeEvent::Insn {
+                master: SALLY,
+                pc: u32::from(request.logical_address),
+                at,
+            },
+            beam,
+            None,
+            ProbePhase::Other,
+        );
+    }
+
+    fn observe_before<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+        request: Proposal,
+    ) {
+        self.debug_probe(
+            run,
+            ProbeEvent::Before {
+                master: SALLY,
+                addr: u32::from(request.pin_address),
+                kind: cycle_kind(request),
+                at,
+            },
+            beam,
+            None,
+            ProbePhase::Other,
+        );
+    }
+
+    fn observe_colour<X: Exec>(&self, run: &mut Execution<'_, X>, beam: Beam, x: u8, signals: u32) {
+        Self::observe_colour_clock(run, beam, x, signals);
+    }
+
+    fn observe_audio<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
+        Machine::observe_audio(self, run, at);
+    }
+}
+
+impl Machine {
+    #[cold]
+    fn assert_warm_reset(&mut self) {
+        self.antic.warm_reset();
+        self.cpu.reset(true);
+        self.board.held_read = None;
+        self.board.reset_pending = false;
+        self.board.reset_held = true;
+        self.board.retime = self.board.retime.wrapping_add(1);
     }
 }
 
@@ -783,7 +651,11 @@ impl System<A5200> {
         self.machine.begin_provisional();
         let mut run = Execution::new_reference(exec, target, &TABLE);
         run.from = from.edge;
-        self.machine.sys.run_output(&mut run, output);
+        atari8_bus::run_output(
+            &mut self.machine.sys,
+            &mut run,
+            output as &mut dyn FrameSink,
+        );
         let cut = Time::md(run.stop_at);
         self.machine.set_cut(cut);
         RunOutcome::Reached(cut)
@@ -985,7 +857,7 @@ impl System<A5200> {
         run.pass = pass;
         run.from = from.edge;
         run.with_matches();
-        self.machine.sys.run_output(&mut run, output);
+        atari8_bus::run_output(&mut self.machine.sys, &mut run, output);
         let edge = if pass == Pass::Ties {
             from.edge
         } else {
