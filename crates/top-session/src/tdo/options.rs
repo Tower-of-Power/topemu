@@ -163,10 +163,7 @@ impl TdoReplayIdentity {
     ) -> Self {
         let (machine, behaviour_epoch, schema) = system.tdo_state_identity();
         let config = system.tdo_config();
-        let disc_manifest_sha256 = match disc {
-            Some(mounted) => Some(mounted.manifest_digest()),
-            None => None,
-        };
+        let disc_manifest_sha256 = disc.map(TdoDisc::manifest_digest);
         Self {
             machine,
             behaviour_epoch,

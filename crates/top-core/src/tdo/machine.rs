@@ -1834,11 +1834,8 @@ impl<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool> Bus
 
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             if let Some(packet) = mei.filter(|_| status == CycleStatus::Ok) {
-                observe_system(
-                    self.run,
-                    raster_stamp(&self.bus.clio, b.in_flight_effect),
-                    TdoSystemEvent::MeiCommand(packet),
-                );
+                let stamp = raster_stamp(&self.bus.clio, b.in_flight_effect);
+                observe_system(self.run, stamp, TdoSystemEvent::MeiCommand(packet));
             }
         }
 
