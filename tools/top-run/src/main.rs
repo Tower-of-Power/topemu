@@ -17,7 +17,9 @@ mod x32cd;
 
 use std::{env, ffi::OsString, fs, io, num::NonZeroU64, path::PathBuf, process::ExitCode};
 
-use top_content::{CartridgeKind, Family, FamilyChoice, Source, identify_family};
+use top_content::{
+    CartridgeKind, Family, FamilyChoice, FamilyError, Foreign, Source, identify_family,
+};
 use top_core::av::{
     AudioSink, FieldWriter, PcmBatch, PixelCode, SourceLine, SourceSpan, audio_digest,
 };
@@ -153,9 +155,12 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
             return Err(error);
         }
     };
-    if let Ok(resolution) =
-        identify_family(Some(selected.game_path()), &bytes, bytes.len() as u64, None)
-            .and_then(|candidates| candidates.resolve(FamilyChoice::Auto))
+    let resolution = identify_family(Some(selected.game_path()), &bytes, bytes.len() as u64, None)
+        .and_then(|candidates| candidates.resolve(FamilyChoice::Auto));
+    if let Err(error @ FamilyError::Foreign(Foreign::UnsupportedExtension { .. })) = resolution {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, error));
+    }
+    if let Ok(resolution) = resolution
         && matches!(
             resolution.family,
             Family::Lynx
