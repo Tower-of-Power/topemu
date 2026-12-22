@@ -23,7 +23,7 @@ pub const FIELD_TICKS: u64 = LINE_TICKS as u64 * LINES_PER_FIELD as u64;
 
 const WRAM_SIZE: usize = 0x2000;
 const TI_INPUT_TICKS: NonZeroU32 = NonZeroU32::new(15).unwrap();
-const SC_HACKS: VideoHacks = VideoHacks::TI_DEFAULT.with(HackId::ScBusRead, true);
+const SC_HACKS: VideoHacks = VideoHacks::STRICT.with(HackId::ScBusRead, true);
 
 const Z80_CONFIG: Z80Config = Z80Config {
     master: CPU,
@@ -99,7 +99,7 @@ impl SmsBoard {
         if self.is_sc() {
             SC_HACKS
         } else {
-            VideoHacks::TI_DEFAULT
+            VideoHacks::STRICT
         }
     }
 
