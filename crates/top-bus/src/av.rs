@@ -169,6 +169,17 @@ pub struct Span {
     pub period: u64,
 }
 
+/// NEC PAC presentation latches for one VCE line.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PceLdLine {
+    /// Mounted side slot and absolute picture index.
+    pub picture: Option<(u8, u32)>,
+    pub second: bool,
+    pub mode: u8,
+    /// Sprite, background, backdrop, blanking.
+    pub weights: [u8; 4],
+}
+
 /// Borrowed line segments. Split calls at a common period are contiguous in
 /// time and belong to one canonical span in the consumer.
 pub trait FrameSink {
@@ -199,6 +210,12 @@ pub trait FrameSink {
     /// Canonical consumers keep receiving the original output.
     fn pce_pcm(&mut self, canonical: PcmBatch<'_>, _listening: [i16; 2]) {
         self.pcm(canonical);
+    }
+
+    /// Optional NEC PAC presentation data alongside the canonical VCE spans.
+    fn pce_ld_line(&mut self, _raster: u16, _line: PceLdLine) {}
+    fn pce_ld_dot(&mut self, _class: u8, _overlay: PixelCode, span: Span, pixel: PixelCode) {
+        self.span(span, &[pixel]);
     }
 
     /// Opt in to Game Boy APU inspection on the same grid as canonical PCM.
@@ -247,6 +264,12 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn positioned_span(&mut self, x: u16, span: Span, codes: &[PixelCode]) {
         self.video.positioned_span(x, span, codes);
+    }
+    fn pce_ld_line(&mut self, raster: u16, line: PceLdLine) {
+        self.video.pce_ld_line(raster, line);
+    }
+    fn pce_ld_dot(&mut self, class: u8, overlay: PixelCode, span: Span, pixel: PixelCode) {
+        self.video.pce_ld_dot(class, overlay, span, pixel);
     }
     fn wants_pixels(&self) -> bool {
         self.video.wants_pixels()

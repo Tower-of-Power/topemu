@@ -37,6 +37,7 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         Some(ListedDisc::MegaCd) => "Mega CD",
         Some(ListedDisc::X32Cd) => "32X CD",
         Some(ListedDisc::MegaLd) => crate::launch::mld::NAME,
+        Some(ListedDisc::PceLd) => crate::launch::pceld::NAME,
         Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::NAME,
         Some(ListedDisc::Tdo) => "3DO",
         Some(ListedDisc::PcFx) => crate::launch::pcfx::NAME,
@@ -373,6 +374,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(ListedDisc::MegaCd) => System::MegaCd,
                         Some(ListedDisc::X32Cd) => System::X32Cd,
                         Some(ListedDisc::MegaLd) => System::MegaLd,
+                        Some(ListedDisc::PceLd) => System::PcEngineLd,
                         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
                         Some(ListedDisc::Tdo) => System::Tdo,
                         Some(ListedDisc::PceCd) => System::PcEngineCd,
@@ -593,6 +595,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             .map_err(io::Error::other)
                         })
                         .map(|probe| (crate::launch::pcfx::disc_key(&probe.disc), source))
+                    }
+                    Some(ListedDisc::PceLd) => {
+                        crate::launch::pceld::key_at(&source.path).map(|key| (key, source))
                     }
                     Some(ListedDisc::MegaLd) => {
                         crate::launch::mld::game_key(&source.path).map(|key| (key, source))

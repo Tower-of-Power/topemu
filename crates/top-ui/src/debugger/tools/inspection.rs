@@ -554,7 +554,13 @@ fn decode_trace_instruction(
 
 fn show_cdl_page(ui: &mut Ui, probe: &dyn Probe, supported: TraceCpuMask, page: &CdlPage) {
     let (id, start, flags, symbols) = page;
-    let markers = cdl_cpu_markers(supported);
+    let markers = cdl_cpu_markers(
+        supported,
+        probe
+            .cpus()
+            .iter()
+            .any(|cpu| cpu.source == top_host_api::GBA_ARM),
+    );
     let cpus = if markers.is_empty() {
         String::new()
     } else {
@@ -597,7 +603,13 @@ fn preview(data: &[u8]) -> String {
     }
 }
 
-fn cdl_cpu_markers(supported: TraceCpuMask) -> Vec<(CdlFlags, char, &'static str)> {
+fn cdl_cpu_markers(supported: TraceCpuMask, gba: bool) -> Vec<(CdlFlags, char, &'static str)> {
+    if gba {
+        return vec![
+            (top_host_api::GBA_CDL_ARM, 'A', "A ARM"),
+            (top_host_api::GBA_CDL_THUMB, 'T', "T Thumb"),
+        ];
+    }
     let mut markers = Vec::new();
     if supported.contains(TraceCpuMask::M68K) {
         markers.push((CdlFlags::M68K, '6', "6 68000"));
@@ -676,6 +688,15 @@ fn register_summary(registers: top_host_api::TraceRegisters) -> String {
         }
         TraceRegisters::Spc700 { a, x, y, sp, psw } => {
             return format!("A={a:02X} X={x:02X} Y={y:02X} SP={sp:02X} PSW={psw:02X}");
+        }
+        TraceRegisters::GbaArm {
+            args: [r0, r1, r2, r3],
+            sp,
+            cpsr,
+        } => {
+            return format!(
+                "R0={r0:08X} R1={r1:08X} R2={r2:08X} R3={r3:08X} SP={sp:08X} CPSR={cpsr:08X}"
+            );
         }
         TraceRegisters::V810 { gpr, psw } => {
             return format!("SP={:08X} LP={:08X} PSW={psw:08X}", gpr[3], gpr[31]);

@@ -14,7 +14,7 @@
 
 use alloc::boxed::Box;
 
-use top_audio::pce::{PceMixState, PceMixer};
+use top_audio::pce::{LdAudio, PceMixState, PceMixer};
 use top_bus::{
     av::{FrameSink, PcmBatch},
     pce_observe::StorageByte,
@@ -273,6 +273,22 @@ impl Sound {
             debug_assert!(applied.is_ok(), "the board runs forward");
         }
         due
+    }
+
+    pub fn restore_ld_audio(&mut self, audio: LdAudio) {
+        self.mix.restore_ld_audio(audio);
+    }
+
+    pub fn set_ld_audio(&mut self, at: u64, audio: LdAudio) {
+        if let Some(listening) = &mut self.listening {
+            let applied = listening.mixer.set_ld_audio(at, audio, published);
+            debug_assert!(applied.is_ok());
+        }
+        let applied = self.mix.set_ld_audio(at, audio, published);
+        debug_assert!(
+            applied.is_ok(),
+            "output is closed before an LD audio update"
+        );
     }
 
     pub fn set_cdda(&mut self, at: u64, sample: [i16; 2]) {

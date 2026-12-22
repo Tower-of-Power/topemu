@@ -75,6 +75,17 @@ pub fn pce_save_filename(
     }
 }
 
+/// Backup RAM belongs to the NEC PAC rather than a standalone Duo.
+#[must_use]
+pub fn pce_ld_bram_filename(region: PceRegion) -> String {
+    let region = if region == PceRegion::Japan {
+        "jp"
+    } else {
+        "us"
+    };
+    format!("pce-bram-laseractive-nec-{region}.srm")
+}
+
 impl PceSession {
     /// Filename for an installed physical store. The CD firmware and loaded
     /// media do not participate in this key.
@@ -82,7 +93,13 @@ impl PceSession {
     pub fn save_filename(&self, store: PceSaveStore) -> Option<String> {
         self.system.pce_save_image(store)?;
         let profile = self.profile();
-        let unit = self.system.pce_cd_board().map(|board| board.unit);
+        let board = self.system.pce_cd_board();
+        if store == PceSaveStore::Bram
+            && board.is_some_and(|board| board.firmware == top_core::pce::cd::FirmwareRole::NecPac)
+        {
+            return Some(pce_ld_bram_filename(profile.region));
+        }
+        let unit = board.map(|board| board.unit);
         Some(pce_save_filename(profile.base, profile.region, unit, store))
     }
 

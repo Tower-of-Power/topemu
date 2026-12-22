@@ -1082,6 +1082,112 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = Arcade Card RAM
 shell-pce-arcade-ports = Arcade Card ports
 
+## Atari chip debugger pages (GTIA and POKEY).
+
+# Context: GTIA page when the registers cannot be read. Room: one line.
+shell-gtia-unavailable = The GTIA viewers are unavailable at this cut.
+# Context: GTIA page heading over the colour register swatches. Room: ~24 characters.
+shell-gtia-colours = Colour registers
+# Context: GTIA page heading over the player and missile table. Room: ~30 characters.
+shell-gtia-objects = Players and missiles
+# Context: Column heading: the player or missile. Room: ~10 characters.
+shell-gtia-object = Object
+# Context: Column heading: horizontal position. Room: ~10 characters.
+shell-gtia-position = Position
+# Context: Column heading: size multiplier. Room: ~10 characters.
+shell-gtia-width = Width
+# Context: Column heading: graphics bits. Room: ~10 characters.
+shell-gtia-graphics = Graphics
+# Context: Shown when the four missiles act as a fifth player. Room: one line.
+shell-gtia-fifth = The missiles form a fifth player.
+# Context: Shown when overlapping players mix their colours. Room: one line.
+shell-gtia-multicolour = Overlapping players mix their colours.
+# Context: GTIA page heading over the collision matrix. Room: ~24 characters.
+shell-gtia-collisions = Collisions
+# Context: GTIA page heading of the debug render. Room: ~24 characters.
+shell-gtia-render = Debug render
+# Context: Checkbox that turns the debug render on. Room: ~40 characters.
+shell-gtia-render-show = Show the debug render
+# Context: Note under the debug render checkbox. Room: a paragraph.
+shell-gtia-render-note = A parallel picture in fixed colours per object. It never changes the game's picture or the emulation.
+# Context: Debug render view choice: visible area only. Room: ~20 characters.
+shell-gtia-render-window = Picture window
+# Context: Debug render view choice: whole raster. Room: ~24 characters.
+shell-gtia-render-raw = Every colour clock
+# Context: Shown before the first frame exists. Room: one line.
+shell-gtia-render-waiting = Run a field to see the frame.
+# Context: Debug render layer toggle. Room: ~20 characters.
+shell-gtia-layer-background = Background
+# Context: Debug render layer toggle for data of GTIA modes 9 and 11. Room: ~24 characters.
+shell-gtia-layer-mode-data = GTIA mode data
+# Context: Legend of the debug render: blanked area. Room: ~20 characters.
+shell-gtia-render-blank = Blank
+# Context: Legend of the debug render: priority conflict drawn black by the chip. Room: ~24 characters.
+shell-gtia-render-conflict = Priority conflict
+# Context: POKEY page when the chip cannot be read. Room: one line.
+shell-pokey-unavailable = The POKEY viewers are unavailable at this cut.
+# Context: Heading of one sound channel; $number is 1 to 4. Room: ~16 characters.
+shell-pokey-channel = Channel { $number }
+# Context: Checkbox that silences a channel. Room: ~10 characters.
+shell-pokey-mute = Mute
+# Context: Checkbox that plays only the chosen channels. Room: ~10 characters.
+shell-pokey-solo = Solo
+# Context: Note above the channels. Room: one line.
+shell-pokey-mix-note = Mute and solo affect playback only. Solo overrides mute.
+# Context: Button that clears mute and solo. Room: ~30 characters.
+shell-pokey-reset = Reset mute and solo
+# Context: Channel waveform: a plain square wave. Room: ~24 characters.
+shell-pokey-tone-pure = Pure tone
+# Context: Channel waveform: a square wave with gaps. Room: ~24 characters.
+shell-pokey-tone-gated = Gated tone
+# Context: Channel waveform: noise from the 9 or 17 bit generator. Room: ~30 characters.
+shell-pokey-noise-long = Long-polynomial noise
+# Context: Channel waveform: noise from the 4 bit generator. Room: ~24 characters.
+shell-pokey-noise-poly4 = 4-bit noise
+# Context: Channel holds its level without a waveform. Room: ~24 characters.
+shell-pokey-volume-only = Volume only
+# Context: Channel volume and current output level, both 0 to 15. Room: one line.
+shell-pokey-volume = Volume { $volume } · Output { $level }
+# Context: Channel divider clock and current count. Room: one line.
+shell-pokey-clock = Clock { $clock } · Counter { $counter }
+# Context: Value of the divider clock: the chip's own clock. Room: ~20 characters.
+shell-pokey-clock-input = chip input
+# Context: Value of the divider clock: the paired channel. Room: ~20 characters.
+shell-pokey-clock-linked = paired channel
+# Context: Channel is the low byte of a 16-bit pair. Room: one line.
+shell-pokey-low-of-pair = Low half of a linked pair
+# Context: Input clocks between two pulses of a channel. Room: one line.
+shell-pokey-period = Period { $clocks } clocks
+# Context: POKEY page heading over the interrupt table. Room: ~24 characters.
+shell-pokey-irq = Interrupts
+# Context: Column heading: interrupt enabled. Room: ~12 characters.
+shell-pokey-enabled = Enabled
+# Context: Column heading: interrupt waiting. Room: ~12 characters.
+shell-pokey-pending = Pending
+# Context: POKEY page heading over the paddle inputs. Room: ~24 characters.
+shell-pokey-pots = Pot inputs
+# Context: A pot input is still being measured. Room: ~14 characters.
+shell-pokey-pot-tracking = counting
+# Context: A pot input has crossed its threshold. Room: ~20 characters.
+shell-pokey-pot-above = above threshold
+# Context: POKEY page heading over keyboard and serial status. Room: ~40 characters.
+shell-pokey-keyboard = Keyboard and serial status
+# Context: Status flag set. Room: one line.
+shell-pokey-framing-error = Serial framing error
+# Context: Status flag set. Room: one line.
+shell-pokey-key-overrun = Keyboard overrun
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-overrun = Serial overrun
+# Context: The serial input pin reads high. Room: one line.
+shell-pokey-serial-high = Serial input is high
+# Context: Status flag set. Room: one line.
+shell-pokey-shift-down = Shift is down
+# Context: Status flag set. Room: one line.
+shell-pokey-key-down = A key is down
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-busy = Serial input is busy
+
+
 ## PC Engine debugger symbols and guest output
 
 shell-debugger-pce-step-source = Step source
