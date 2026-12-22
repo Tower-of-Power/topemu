@@ -249,7 +249,10 @@ impl Machine {
                 && let Some(sample) = self.maria.emit_dot(line_ram)
             {
                 let selected = !self.bus.control.tia_video();
-                if selected && present_video && let Some(sink) = output.as_deref_mut() {
+                if selected
+                    && present_video
+                    && let Some(sink) = output.as_deref_mut()
+                {
                     video::emit(sink, at, sample);
                 }
                 observe(
