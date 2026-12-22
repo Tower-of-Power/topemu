@@ -100,7 +100,9 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
         .any(|arg| arg.to_string_lossy().starts_with("--headless"));
     let has_gdb = args.iter().any(|arg| {
         let s = arg.to_string_lossy();
-        s == "--gdb" || s.starts_with("--gdb=") || matches!(s, "--gdb-read-only" | "--gdb-write")
+        s == "--gdb"
+            || s.starts_with("--gdb=")
+            || matches!(s.as_ref(), "--gdb-read-only" | "--gdb-write")
     });
     if has_headless && has_gdb {
         return Err(io::Error::other(
