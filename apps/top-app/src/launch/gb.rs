@@ -29,11 +29,12 @@ use top_runtime::{
     firmware::Slot,
     launch::gb::{
         self as rt, BootClass, BootMode, DEFAULT_CUSTOM_PALETTE, DEFAULT_SEED, GB_BLEND_KEY,
-        GB_BOOT_MODE_KEY, GB_CORRECTION_KEY, GB_CUSTOM_PALETTE_KEY, GB_MODEL_KEY, GB_PALETTE_KEY,
-        GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RUN_AHEAD_KEY, GbCartridgeSummary, GbCgbMode,
-        GbDesktop, GbLaunchParams, GbPresentation, GbProfile, ResolveError, SgbModel,
-        UnsupportedMapper,
+        GB_BOOT_MODE_KEY, GB_CORRECTION_KEY, GB_CUSTOM_PALETTE_KEY, GB_MODEL_KEY, GB_ON_GBA_KEY,
+        GB_PALETTE_KEY, GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RUN_AHEAD_KEY,
+        GbCartridgeSummary, GbCgbMode, GbDesktop, GbLaunchParams, GbPresentation, GbProfile,
+        GbScreen, ResolveError, SgbModel, UnsupportedMapper,
     },
+    launch::gba::GBA_SCREEN_KEY,
     snes::{
         Board as SnesBoard, BootMode as SnesBootMode, IplRequest,
         PowerOnPolicy as SnesPowerOnPolicy, SgbBiosInput, SnesLaunch, build_snes_sgb_session,
@@ -286,6 +287,15 @@ fn prefer_cgb(config: &Config, key: &str) -> bool {
     option(config, key, GB_PREFER_CGB_KEY) == Some("on")
 }
 
+/// The hardware model the player chose. "Run as on a GBA" wins over it.
+fn model_choice<'a>(config: &'a Config, key: &str) -> Option<&'a str> {
+    if option(config, key, GB_ON_GBA_KEY) == Some("on") {
+        Some("agb")
+    } else {
+        option(config, key, GB_MODEL_KEY)
+    }
+}
+
 fn boot_mode(config: &Config, key: &str, role: Role) -> BootMode {
     let configured = BootMode::from_key(option(config, key, GB_BOOT_MODE_KEY));
     if configured == BootMode::Auto && forced_open_boot(config, role) {
@@ -332,7 +342,19 @@ fn resolve_presentation(
         .unwrap_or(DEFAULT_CUSTOM_PALETTE);
     let palette_auto = matches!(palette_choice, None | Some("auto"));
     let palette = rt::resolve_palette(profile, palette_choice, custom_raw);
-    let correction = rt::resolve_correction(option(config, key, GB_CORRECTION_KEY));
+    // On a GBA the picture sits on its 240×160 panel and, unless a correction
+    // was chosen for this game or for Game Boy, takes the GBA screen model's.
+    let (screen, correction) = match option(config, key, GB_CORRECTION_KEY) {
+        choice if profile != GbProfile::Agb => (GbScreen::Native, rt::resolve_correction(choice)),
+        Some(choice) => (GbScreen::Centred, rt::resolve_correction(Some(choice))),
+        None => {
+            let gba = top_runtime::launch::gba::resolve_presentation(
+                option(config, key, GBA_SCREEN_KEY),
+                None,
+            );
+            (GbScreen::Centred, gba.screen.gb_correction())
+        }
+    };
     let blend = rt::resolve_blend(option(config, key, GB_BLEND_KEY));
     (
         GbPresentation {
@@ -340,6 +362,7 @@ fn resolve_presentation(
             correction,
             blend,
             crop: [0; 4],
+            screen,
         },
         custom_palette,
         palette_auto,
@@ -407,11 +430,8 @@ pub(crate) fn cartridge_status(
         .and_then(std::ffi::OsStr::to_str);
     match rt::inspect_cartridge(bytes, ext, true) {
         Ok(summary) => {
-            let profile = rt::resolve_profile(
-                &summary,
-                option(config, key, GB_MODEL_KEY),
-                prefer_cgb(config, key),
-            );
+            let profile =
+                rt::resolve_profile(&summary, model_choice(config, key), prefer_cgb(config, key));
             let mut text = format!(
                 "{} · {} ({} KiB ROM",
                 rt::profile_display_name(profile),
@@ -500,6 +520,11 @@ pub(super) struct GbStart {
 }
 
 impl GbStart {
+    /// Whether the cartridge runs on a GBA, whose pad has `L` and `R`.
+    pub(super) const fn on_gba(&self) -> bool {
+        matches!(self.params.profile, GbProfile::Agb)
+    }
+
     pub(super) const fn console(&self) -> &'static str {
         rt::profile_display_name(self.params.profile)
     }
@@ -735,7 +760,7 @@ pub(super) fn stage(
 
     let profile = rt::resolve_profile(
         &summary,
-        option(config, &key, GB_MODEL_KEY),
+        model_choice(config, &key),
         prefer_cgb(config, &key),
     );
     let role = rt::profile_role(profile);
@@ -960,11 +985,7 @@ pub(crate) fn headless(
         .map_err(|mapper| {
             io::Error::other(cartridge_problem(ResolveError::UnsupportedMapper(mapper)).summary)
         })?;
-    let profile = rt::resolve_profile(
-        &summary,
-        option(config, key, GB_MODEL_KEY),
-        prefer_cgb(config, key),
-    );
+    let profile = rt::resolve_profile(&summary, model_choice(config, key), prefer_cgb(config, key));
     if sgb_model_for(profile).is_some() {
         return Err(io::Error::other(
             "Super Game Boy boots as an SNES session; use headless_sgb instead.",
@@ -996,11 +1017,7 @@ pub(crate) fn is_sgb_selection(config: &Config, key: &str, rom: &[u8], explicit:
     let Ok(summary) = rt::inspect_cartridge(rom, None, explicit) else {
         return false;
     };
-    let profile = rt::resolve_profile(
-        &summary,
-        option(config, key, GB_MODEL_KEY),
-        prefer_cgb(config, key),
-    );
+    let profile = rt::resolve_profile(&summary, model_choice(config, key), prefer_cgb(config, key));
     sgb_model_for(profile).is_some()
 }
 
@@ -1022,11 +1039,7 @@ pub(crate) fn headless_sgb(
         .map_err(|mapper| {
             io::Error::other(cartridge_problem(ResolveError::UnsupportedMapper(mapper)).summary)
         })?;
-    let profile = rt::resolve_profile(
-        &summary,
-        option(config, key, GB_MODEL_KEY),
-        prefer_cgb(config, key),
-    );
+    let profile = rt::resolve_profile(&summary, model_choice(config, key), prefer_cgb(config, key));
     let model = sgb_model_for(profile).ok_or_else(|| {
         io::Error::other("Configured Game Boy model is not Super Game Boy (sgb/sgb2).")
     })?;

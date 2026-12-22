@@ -2634,6 +2634,11 @@ impl Staged {
         matches!(self.launch, Launch::Pbc(_))
     }
 
+    /// Whether this is a Game Boy cartridge running on a GBA.
+    pub fn gb_on_gba(&self) -> bool {
+        matches!(&self.launch, Launch::Gb(start) if start.on_gba())
+    }
+
     /// PC Engine sidecar names and import diagnostics.
     pub fn pce_symbols(&self) -> Option<(&top_session::pce_symbols::PceSymbols, &[String])> {
         match &self.launch {

@@ -650,6 +650,8 @@ struct Running {
     patched: Option<std::sync::Arc<Vec<u8>>>,
     enhanced_psg: Option<bool>,
     family: top_content::Family,
+    /// A Game Boy cartridge on a GBA, so `L` and `R` reach it.
+    gb_on_gba: bool,
     /// The controllers in the jacks of a running Atari 5200, fixed at start.
     a5200: Option<a5200::A5200Running>,
     ngcd: bool,
