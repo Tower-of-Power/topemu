@@ -10,8 +10,8 @@ use alloc::{
 use top_core::{
     Apply, CycleKind, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time,
     pce::{
-        PceAccessSample, PceAddress, PceBankAddress, PceCpuSample, PceFact, PceObservation,
-        PceResolvedAddress, StorageByte, TransferPhase, VideoOwner, cpu_translate,
+        PceAccessSample, PceAddress, PceBankAddress, PceCaptureDetail, PceCpuSample, PceFact,
+        PceObservation, PceResolvedAddress, StorageByte, TransferPhase, VideoOwner, cpu_translate,
     },
 };
 use top_host_api::{
@@ -512,6 +512,23 @@ impl Observer for Watch {
     fn wants_pce_capture(&self) -> bool {
         self.timing.as_ref().is_some_and(|timing| timing.recording)
             || self.code.as_ref().is_some_and(|code| code.active())
+    }
+
+    fn wants_pce_detail(&self, detail: PceCaptureDetail) -> bool {
+        let timing = self.timing.as_ref().is_some_and(|timing| timing.recording);
+        match detail {
+            PceCaptureDetail::Timing => timing,
+            PceCaptureDetail::Instruction => {
+                timing
+                    || self
+                        .code
+                        .as_ref()
+                        .is_some_and(|code| code.needs_instructions())
+            }
+            PceCaptureDetail::ActivePalette => {
+                self.code.as_ref().is_some_and(|code| code.finding_faults())
+            }
+        }
     }
 
     fn pce_capture(&mut self, _: u8, observation: PceObservation) {

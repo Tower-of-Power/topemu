@@ -51,6 +51,14 @@ pub enum VideoOwner {
     SatbDma,
 }
 
+/// Additional retained facts whose collection can be enabled independently.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaptureDetail {
+    Timing,
+    Instruction,
+    ActivePalette,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceFact {
     Transfer {

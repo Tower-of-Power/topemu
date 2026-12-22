@@ -82,6 +82,10 @@ impl PceCode {
             || self.faults.is_some()
     }
 
+    pub(crate) const fn needs_instructions(&self) -> bool {
+        self.trace.is_some() || self.profiler.is_some() || self.faults.is_some()
+    }
+
     pub(crate) fn observe(&mut self, observation: PceObservation) {
         let PceObservation { at, fact } = observation;
         match fact {

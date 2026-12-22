@@ -8,7 +8,9 @@ use top_bus::{
     Size, SourceId,
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
-    pce_observe::{AccessSample, CpuSample, PceFact, PceObservation, TransferPhase, VideoOwner},
+    pce_observe::{
+        AccessSample, CaptureDetail, CpuSample, PceFact, PceObservation, TransferPhase, VideoOwner,
+    },
 };
 use top_huc6270::BusOwner;
 use top_huc6280::{Access, AccessKind, Direction, Event as CpuEvent, Phase, Retirement};
@@ -367,7 +369,7 @@ impl Machine {
 
     fn begin_cycle<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
         if self.cpu.at_instruction_boundary() {
-            if wants_capture(run) {
+            if pce_captures(run, |obs| obs.wants_pce_detail(CaptureDetail::Instruction)) {
                 capture(
                     run,
                     CPU,
@@ -434,7 +436,7 @@ impl Machine {
 
     fn cpu_step<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, budget: u32) {
         let phase = self.cpu.phase();
-        let capture_timing = wants_capture(run);
+        let capture_timing = pce_captures(run, |obs| obs.wants_pce_detail(CaptureDetail::Timing));
         let timer = capture_timing && self.timer_irq();
         let old_mpr = if X::OBSERVED {
             self.cpu.registers().mpr
@@ -489,7 +491,7 @@ impl Machine {
     fn retire<X: Exec>(&mut self, run: &mut Execution<'_, X>, retirement: Retirement, at: u64) {
         match retirement {
             Retirement::Instruction { pc, opcode } => {
-                if wants_capture(run) {
+                if pce_captures(run, |obs| obs.wants_pce_detail(CaptureDetail::Instruction)) {
                     capture(
                         run,
                         CPU,
@@ -628,7 +630,9 @@ impl Machine {
             && X::Obs::PCE_CAPTURE
             && matches!(access.direction, Direction::Write(_))
             && storage.is_some_and(|byte| byte.id == video::PALETTE)
-            && wants_capture(run)
+            && pce_captures(run, |obs| {
+                obs.wants_pce_detail(CaptureDetail::ActivePalette)
+            })
             && let Some(chips) = self.devices.video.chips()
             && chips.active_picture(at)
         {
@@ -729,20 +733,17 @@ fn fact<X: Exec>(run: &mut Execution<'_, X>, at: u64, master: u8, fact: PceFact)
             }),
         );
     }
-    if wants_capture(run) {
+    if pce_captures(run, Observer::wants_pce_capture) {
         capture(run, master, at, fact);
     }
 }
 
 #[inline]
-fn wants_capture<X: Exec>(run: &mut Execution<'_, X>) -> bool {
+fn pce_captures<X: Exec>(run: &mut Execution<'_, X>, wants: impl FnOnce(&X::Obs) -> bool) -> bool {
     X::OBSERVED
         && X::Obs::PCE_CAPTURE
         && matches!(run.pass, Pass::Run | Pass::Retain)
-        && run
-            .exec
-            .observer()
-            .is_some_and(|observer| observer.wants_pce_capture())
+        && run.exec.observer().is_some_and(|observer| wants(observer))
 }
 
 fn capture<X: Exec>(run: &mut Execution<'_, X>, master: u8, at: u64, fact: PceFact) {
