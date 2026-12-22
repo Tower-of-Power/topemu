@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Expansion routing for the installed CD interface and its RAM.
 
-mod tennokoe2;
-
 use alloc::boxed::Box;
 
 use top_bus::arbitration::DmaChannel;
+use top_pce::tennokoe2;
 use top_state::{MemBlock, MemClass, Pod};
 
 use super::{
@@ -14,8 +13,8 @@ use super::{
         self, CdBoard, CdBoot, CdView, Drive, DriveState, TrayEvent,
         adpcm::{Adpcm, AdpcmView},
         board::{
-            BramState, STAGED, SUPER_END, SUPER_SIG, SUPER_START, SuperRam, SuperState, WORK,
-            new_bram, peek_ram, write_ram,
+            BRAM_START, BramState, PORT_START, STAGED, SUPER_END, SUPER_SIG, SUPER_START, SuperRam,
+            SuperState, WORK, new_bram, peek_ram, write_ram,
         },
     },
     decode::{PortRead, PortWrite},
@@ -25,9 +24,7 @@ use super::{
 use crate::pce::board::Machine;
 
 const WORK_START: u32 = 0x10_0000;
-const BRAM_START: u32 = 0x1e_e000;
 const SUPER_SIG_END: u32 = SUPER_SIG + 7;
-const PORT_START: u32 = 0x1f_f800;
 pub(super) const FADER_PORT: u32 = PORT_START + 15;
 
 const IO_START: u32 = 0x1f_e000;
@@ -200,7 +197,7 @@ impl CdExpansion {
         }
         let address = self.cd_alias(address, true);
         if let Some(read) = self.arcade.as_ref().and_then(|card| card.peek(address)) {
-            return read;
+            return read.into();
         }
         match address {
             SUPER_START..=SUPER_END => self
@@ -235,7 +232,7 @@ impl CdExpansion {
         }
         let address = self.cd_alias(address, true);
         if let Some(read) = self.arcade.as_mut().and_then(|card| card.read(address)) {
-            return read;
+            return read.into();
         }
         if (PORT_START..=FADER_PORT).contains(&address) {
             let port = port_index(address);
@@ -267,7 +264,7 @@ impl CdExpansion {
             .as_mut()
             .and_then(|card| card.write(address, data))
         {
-            return write;
+            return write.into();
         }
         match address {
             SUPER_START..=SUPER_END => self

@@ -9,11 +9,12 @@
 
 use top_state::MemBlock;
 
-use super::{
-    BRAM_START, BramState, PORT_START, PortRead, PortWrite, new_bram, peek_ram, write_ram,
+use crate::{
+    cd::{BRAM_START, BramState, PORT_START, new_bram, peek_ram, write_ram},
+    port::{PortRead, PortWrite},
 };
 
-pub(in crate::pce) struct Tennokoe2 {
+pub struct Tennokoe2 {
     pub ram: MemBlock,
     pub gate: BramState,
 }

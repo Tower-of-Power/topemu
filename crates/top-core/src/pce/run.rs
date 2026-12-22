@@ -358,7 +358,8 @@ impl Machine {
                 _ => None,
             };
             if due {
-                self.devices.video.service_raster(at, sink, observe, pac)
+                let line = pac.map(|pac| move |raster| pac.line(raster));
+                self.devices.video.service_raster(at, sink, observe, line)
             } else {
                 (None, [0; 2])
             }

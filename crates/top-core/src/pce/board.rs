@@ -496,6 +496,9 @@ use crate::{
 };
 use top_bus::arbitration::DmaChannel;
 
+pub use top_pce::PceError;
+pub(super) use top_pce::input::QUEUE;
+
 register_masters!(PceMaster { Cpu, Video, Cd });
 
 pub(super) const CPU: u8 = PceMaster::Cpu as u8;
@@ -510,7 +513,6 @@ pub(super) const PATH: [u8; 4] = *b"PCE0";
 pub(super) const WRAM: MemId = MemId { path: PATH, key: 1 };
 pub(super) const POLICY: &[u8] =
     b"PCE CORE1 synthetic; master lattice; tie order 1; VCE tap 1; mixer 1";
-pub(super) const QUEUE: u16 = 64;
 pub(super) const MASTER: NonZeroU64 = NonZeroU64::new(Grid::MASTER).unwrap();
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PceMaster::COUNT },
@@ -519,33 +521,6 @@ pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
 const _: () = assert!(TABLE.closed(PceMaster::COUNT));
 
 pub struct Pce;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PceError {
-    RomSize,
-    SaveImage,
-    ExpansionConflict,
-    State(StateError),
-    Time(PceTimeError),
-    Past,
-    QueueFull,
-    OrdinalExhausted,
-    /// The installed topology has no device in that slot that takes the input.
-    Device,
-    CdMedia,
-    CdUnavailable,
-    LdFirmwareMissing,
-    LdFirmwareInvalid,
-    LdMediaMissing,
-    LdMediaInvalid,
-    /// The Arcade Card Duo adds no 192 KiB, so it needs Super CD-ROM² or
-    /// Duo hardware. Original units take the Arcade Card Pro.
-    ArcadeDuoNeedsSuperCd,
-    /// The Arcade Card is the slot occupant: no banked `HuCard` mapper can
-    /// share it.
-    ArcadeSlotOccupied,
-    GamesExpressHardware(cd::GamesExpressHardwareError),
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceHostInput {
@@ -765,7 +740,8 @@ impl System<Pce> {
         let mut pac = Pac::new(sides);
         pac.card = hucard
             .map(|rom| SlotCard::new(rom, PceMapper::Linear))
-            .transpose()?;
+            .transpose()
+            .map_err(|_| PceError::RomSize)?;
         Self::new_pce_board(
             profile,
             firmware,
@@ -853,7 +829,7 @@ impl System<Pce> {
                 .validate_games_express(profile)
                 .map_err(PceError::GamesExpressHardware)?;
         }
-        let card = SlotCard::new(rom, profile.mapper)?;
+        let card = SlotCard::new(rom, profile.mapper).map_err(|_| PceError::RomSize)?;
         let mut params = Parameters::new(profile, card.bytes(), accessories, single_video);
         let expansion = if let Some(boot) = boot {
             if !boot.board.accepts_firmware(rom.len()) {

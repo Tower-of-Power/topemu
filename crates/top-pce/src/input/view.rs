@@ -5,7 +5,6 @@
 use top_time::Time;
 
 use super::{Input, PceButtons, PceDevice, PceTurbo, port::SlotState};
-use crate::{System, pce::Pce};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PceMouseView {
@@ -66,30 +65,28 @@ fn slot_view(slot: &SlotState) -> PceSlotView {
     }
 }
 
-impl System<Pce> {
-    #[must_use]
-    pub fn pce_controllers(&self) -> PceControllerView {
-        match &self.machine.sys.devices.input {
-            Input::Pad(pad) => {
-                // The CORE1 pad reports as a plain pad with no switches.
-                let mut slots = [SlotState::default(); 5];
-                slots[0] = SlotState {
-                    kind: PceDevice::Pad as u8,
-                    lines: pad.pins,
-                    pressed: u16::from(pad.pressed),
-                    ..SlotState::default()
-                };
-                PceControllerView {
-                    pins: pad.pins,
-                    tap: None,
-                    slots: slots.each_ref().map(slot_view),
-                }
+/// Inspect the socket without moving a line.
+pub fn controllers(input: &Input) -> PceControllerView {
+    match input {
+        Input::Pad(pad) => {
+            // The CORE1 pad reports as a plain pad with no switches.
+            let mut slots = [SlotState::default(); 5];
+            slots[0] = SlotState {
+                kind: PceDevice::Pad as u8,
+                lines: pad.pins,
+                pressed: u16::from(pad.pressed),
+                ..SlotState::default()
+            };
+            PceControllerView {
+                pins: pad.pins,
+                tap: None,
+                slots: slots.each_ref().map(slot_view),
             }
-            Input::Port(port) => PceControllerView {
-                pins: port.pins,
-                tap: port.is_tap().then_some(port.selected),
-                slots: port.slots.each_ref().map(slot_view),
-            },
         }
+        Input::Port(port) => PceControllerView {
+            pins: port.pins,
+            tap: port.is_tap().then_some(port.selected),
+            slots: port.slots.each_ref().map(slot_view),
+        },
     }
 }

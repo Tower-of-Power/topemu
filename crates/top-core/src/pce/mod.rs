@@ -5,23 +5,26 @@
 //!
 //! # Physical units
 //!
-//! | Unit | Module | Attaches to |
-//! |---|---|---|
-//! | Console: CPU bus, work RAM, decode | `board`, `cpu_bus`, `decode` | |
-//! | Video (VDC, VCE; SuperGrafx second VDC and VPC) | `video` | console |
-//! | Sound (PSG and mixer) | `sound` | console |
-//! | HuCard and its mappers | `mapper` | card slot |
-//! | Arcade Card | `mapper::arcade` | card slot, with a CD unit |
-//! | CD-ROM² units, System Cards, work and Super RAM | `cd`, `expansion` | rear expansion, card slot |
-//! | Tennokoe 2 | `expansion::tennokoe2` | rear expansion |
-//! | Pads, mouse, tap | `input` | controller port |
-//! | Memory Base 128 | `input::memory_base` | controller port, pass-through |
-//! | `LaserActive` NEC PAC | `ld` | Mega LD player |
+//! | Unit or connector | Implementation | Attaches to | Kernel needed |
+//! |---|---|---|---|
+//! | Console board: CPU bus, work RAM, routing | `board`, `cpu_bus`, `decode`; `top_huc6280`, `top_pce::{decode, port, profile}` | | Assembly |
+//! | Video (VDC, VCE; SuperGrafx second VDC and VPC) | `top_pce::video`, `top_huc6270` | console | No |
+//! | Sound (PSG and mixer) | `top_pce::sound`, `top_hucpsg`, `top_audio::pce` | console | No |
+//! | Card slot, `HuCard` and its mappers | `top_cart::pce::card` | console | No |
+//! | Arcade Card | `top_cart::pce::card::arcade` | card slot, with a CD unit | No |
+//! | Rear expansion connector | `expansion` | console | No, holds the CD drive |
+//! | CD units, System Cards, backup and Super RAM | `top_pce::cd` | rear expansion, card slot | No |
+//! | CD drive, CD-DA and ADPCM | `cd::{transport, playback, adpcm}` | CD unit | No, uses the disc types of `top_core` |
+//! | Tennokoe 2 | `top_pce::tennokoe2` | rear expansion | No |
+//! | Controller port, pads, mouse and tap | `top_pce::input` | console | No |
+//! | Memory Base 128 | `top_pce::input::memory_base` | controller port, pass-through | No |
+//! | `LaserActive` NEC PAC | `ld` | Mega LD player | No, uses the player and disc types of `top_core` |
 //!
 //! The kernel (`System`, `Execution`, `Composition`) is used by `board`,
-//! `run`, `state`, `debug`, `debug::storage` and `input::view`. The only
-//! other family used is `mld`, for the player that the NEC PAC shares with
-//! the Sega PAC.
+//! `run`, `state`, `debug` and `debug::storage`. The only other family used
+//! is `mld`, for the player that the NEC PAC shares with the Sega PAC. The
+//! disc types (`CdMedia`, `CdToc`, `Frame`, `CdRegion`) come from `mcd`
+//! through the crate root.
 
 pub mod board;
 pub mod cd;
@@ -37,20 +40,18 @@ mod cpu_bus;
 mod debug;
 mod decode;
 mod expansion;
-mod input;
-mod mapper;
-mod profile;
 mod run;
-mod sound;
 mod state;
-mod video;
+
+// The units outside this crate, under the names the assembly uses.
+use top_cart::pce::card as mapper;
+use top_pce::{input, profile, sound, video};
 
 pub use board::{Machine, Pce, PceAccessories, PceError, PceHostInput, PceSaveStore};
 pub use debug::{
     PceCpuView, PcePeek, PcePsgView, PceRasterView, PceResolvedAddress, PceSpaceInfo, PceVideoByte,
     PceVideoView, PceVpcView,
 };
-pub use decode::PceSpace;
 pub use input::view::{PceControllerView, PceMouseView, PceSlotView};
 pub use input::{
     PceButtons, PceController, PceDevice, PceDeviceInput, PcePad3Switch, PcePad6Mode, PceTurbo,
@@ -63,6 +64,7 @@ pub use top_bus::pce_observe::{
     CaptureDetail as PceCaptureDetail, CpuSample as PceCpuSample, PceFact, PceObservation,
     StorageByte, TransferPhase, VdcLine, VideoOwner,
 };
+pub use top_pce::decode::PceSpace;
 pub use video::PCE_BLANK;
 
 #[cfg(test)]
