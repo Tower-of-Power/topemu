@@ -170,6 +170,23 @@ fn a5200_testboot_reset_and_pin_clocks() {
 }
 
 #[test]
+fn a5200_cold_dram_is_striped_for_every_seed() {
+    for seed in [1, 2] {
+        let sys = boot(Config {
+            power: top_state::file::PowerOn {
+                seed,
+                ..Default::default()
+            },
+            ..Config::default()
+        });
+        for address in 0..0x4000 {
+            let expected = if address % 8 < 4 { 0xff } else { 0 };
+            assert_eq!(sys.a5200_peek(address), expected, "${address:04X}");
+        }
+    }
+}
+
+#[test]
 fn a5200_power_seed_and_warm_reset() {
     let mut warm = boot(Config::default());
     let mut same = boot(Config::default());

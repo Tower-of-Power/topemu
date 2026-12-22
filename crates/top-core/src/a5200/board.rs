@@ -9,7 +9,10 @@ use top_antic::{Antic, Timing};
 use top_cart::a5200::{Cartridge, CartridgeError, Scheme};
 use top_gtia::Gtia;
 use top_pokey::Pokey;
-use top_state::{MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
+use top_state::{
+    MemBlock, MemClass, MemId, StateError, Synced,
+    file::{FillProfile, PowerOn},
+};
 use top_time::Time;
 
 use super::controller::Device;
@@ -23,6 +26,23 @@ pub(super) const DRAM: MemId = MemId {
     key: 1,
 };
 const DRAM_LEN: usize = 0x4000;
+
+/// Cold DRAM contents.
+///
+/// Uncharged cells read as ones on one side of each sense amplifier and as
+/// zeros on the other, so the array starts in address stripes, not in noise.
+/// Four bytes of ones then four of zeros is the 5200 wiring pattern of
+/// Altirra 4.40 (U-1951). The monitor clears only page zero and `$3000-$3CFF`,
+/// so software sees the rest: uniform noise can hang a game that never did
+/// on the console.
+const fn cold_dram(power: PowerOn, offset: usize) -> u8 {
+    match power.profile {
+        FillProfile::Zeros => 0,
+        FillProfile::Ones => 0xff,
+        FillProfile::Seeded if offset & 4 == 0 => 0xff,
+        FillProfile::Seeded => 0,
+    }
+}
 pub(super) const BIOS_LEN: usize = 0x0800;
 const STOCK_BIOS: [[u8; 20]; 2] = [
     [
@@ -244,7 +264,7 @@ impl System<A5200> {
         let power = config.power;
         let mut dram = MemBlock::new(DRAM, MemClass::Volatile, DRAM_LEN);
         for offset in 0..DRAM_LEN {
-            let byte = power.byte(DRAM.path, 0, u16::from(DRAM.key), offset as u64);
+            let byte = cold_dram(power, offset);
             let written = dram.set(offset, byte);
             debug_assert!(written);
         }

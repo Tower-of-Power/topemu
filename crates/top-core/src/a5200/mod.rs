@@ -225,10 +225,11 @@
 //!     monitor's subsequent initialization writes are observable traffic.
 //!     Use port 1 selected and POT supply initially off as in Altirra's
 //!     cold-reset callback. RAM, undefined chip state and initial open-bus
-//!     charge are distinct from the fixed reset controls. Model undefined
-//!     values reproducibly from an explicit power-on seed, using only
-//!     deterministic emulated state. A controller Reset press merely
-//!     changes the keypad state. (Official on reset wiring \[1\],
+//!     charge are distinct from the fixed reset controls. Start DRAM in
+//!     Altirra's 5200 stripes, four bytes of ones then four of zeros, and
+//!     take other undefined values from an explicit power-on seed. The
+//!     monitor clears only page zero and `$3000-$3CFF`. A controller Reset
+//!     press merely changes the keypad state. (Official on reset wiring \[1\],
 //!     single-source Altirra on cold defaults \[6\]\[10\]\[11\],
 //!     U-1951.)
 //!
