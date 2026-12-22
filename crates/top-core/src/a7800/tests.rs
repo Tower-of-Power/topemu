@@ -374,6 +374,68 @@ mod cartridge_sound {
     }
 
     #[test]
+    fn pokey_uses_one_clock_per_slow_and_fast_slot() {
+        let mut system = fitted(
+            Pokey::At0450,
+            Irq::default(),
+            &[0x4c, 4, 0xf0],
+            A7800TimingProfile::Ntsc,
+        );
+        let half_clock = |system: &System<A7800>| {
+            let state = system.machine.sys.bus.sound.snapshot()[0].unwrap();
+            let mut chip = top_pokey::Pokey::new();
+            top_state::Stateful::load_scalars(&mut chip, &state);
+            chip.half_clock()
+        };
+        let slow = A7800Timebase::CPU_SLOW;
+        let fast = A7800Timebase::CPU_FAST;
+        let master = A7800Timebase::MASTER_PERIOD;
+        let switch = 12 * slow;
+        for (edge, expected) in [
+            (slow / 2, 0),
+            (slow / 2 + 1, 1),
+            (slow - master, 1),
+            (slow - master + 1, 2),
+            (switch + fast / 2, 24),
+            (switch + fast / 2 + 1, 25),
+            (switch + fast - master, 25),
+            (switch + fast - master + 1, 26),
+        ] {
+            run(&mut system, edge);
+            assert_eq!(half_clock(&system), expected);
+        }
+    }
+
+    #[test]
+    fn pokey_irqen_write_at_timer_completion_is_seen_before_sally_poll() {
+        // The timer's first fast pulse is T+8 after STIMER (POKEY quirk 4).
+        // Two NOPs and the following absolute STA take exactly eight cycles.
+        for (register, vector_expected) in [(0x5e, false), (0x50, true)] {
+            let mut system = fitted(
+                Pokey::At0450,
+                Irq { pokey_1: true, ..Irq::default() },
+                &[
+                    0x58, // CLI
+                    0xa9, 3, 0x8d, 0x5f, 4, // Start chip.
+                    0xa9, 0x40, 0x8d, 0x58, 4, // Fast timer 1.
+                    0xa9, 1, 0x8d, 0x5e, 4, // IRQEN.
+                    0xa9, 0, 0x8d, 0x59, 4, // STIMER.
+                    0xea, 0xea,
+                    0x8d, register, 4, // Clear IRQEN on the pulse, or leave it set.
+                    0x4c, 30, 0xf0,
+                ],
+                A7800TimingProfile::Ntsc,
+            );
+            let mut vector_read = false;
+            system.machine.sys.advance(0, 8000, None, Some(&mut |s| {
+                vector_read |= s.proposal.pin_address == 0xfffe
+                    && s.proposal.direction == Direction::Read;
+            })).unwrap();
+            assert_eq!(vector_read, vector_expected);
+        }
+    }
+
+    #[test]
     fn pokey_irq_routes_are_independent_and_level_sensitive() {
         for routes in [
             Irq::default(),
