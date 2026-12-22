@@ -124,7 +124,10 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
                 .get_ref()
                 .is_some_and(|inner| inner.is::<top_content::ArchiveError>())
                 && let Ok((_, _, resolution)) = source.read_family(FamilyChoice::Auto, None)
-                && matches!(resolution.family, Family::Lynx | Family::Atari5200)
+                && matches!(
+                    resolution.family,
+                    Family::Lynx | Family::Atari5200 | Family::Atari7800
+                )
             {
                 return Err(unsupported_family(resolution.family));
             }
@@ -134,7 +137,10 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
     if let Ok(resolution) =
         identify_family(Some(selected.game_path()), &bytes, bytes.len() as u64, None)
             .and_then(|candidates| candidates.resolve(FamilyChoice::Auto))
-        && matches!(resolution.family, Family::Lynx | Family::Atari5200)
+        && matches!(
+            resolution.family,
+            Family::Lynx | Family::Atari5200 | Family::Atari7800
+        )
     {
         return Err(unsupported_family(resolution.family));
     }
