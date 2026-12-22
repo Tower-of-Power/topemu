@@ -254,7 +254,7 @@ impl Operation {
     fn source_depth(&self) -> u64 {
         let current = self.regs.phrase(B_SRCZ1);
         let shift = if self.has(SRCENZ | DSTWRZ) {
-            self.shift & 48
+            self.shift & 0x30
         } else {
             0
         };
