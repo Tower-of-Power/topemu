@@ -165,7 +165,8 @@ fn disassembly(ui: &mut Ui, cpu: &DebugCpu, current: Option<&Location>, row: &So
             let (job, _) = listing_row(
                 ui,
                 instruction,
-                [cpu.address_digits, 0, hex(&instruction.bytes).len()],
+                [0, hex(&instruction.bytes).len()],
+                super::listing_address(cpu, instruction.pc),
                 here,
                 false,
             );
