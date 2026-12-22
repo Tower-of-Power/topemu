@@ -33,6 +33,22 @@ pod_struct!(AuroraState {
     3 => sprite: SpriteState,
 });
 
+impl AuroraState {
+    /// IRQ level in a saved continuation.
+    #[must_use]
+    pub const fn irq_line(&self) -> bool {
+        self.front.regs.irq_status & self.front.regs.irq_mask & !1 != 0
+    }
+
+    /// # Errors
+    /// Refuses inconsistent engine continuations.
+    pub fn validate(&self) -> Result<(), top_state::StateError> {
+        self.front.validate()?;
+        self.pixel.validate()?;
+        self.sprite.validate()
+    }
+}
+
 /// Scalar continuation of the Aurora host interface, TE and device timeline.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FrontState {

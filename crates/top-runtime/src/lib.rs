@@ -56,7 +56,8 @@ pub use clock::{Clock, MonotonicClock};
 pub use content::{PceLaunchOptions, PceLiveOptions, PreparedPce};
 pub use events::EventReceiver;
 pub use io_worker::{
-    atomic_replace, ngcd_card_is_blank, save_error_path, save_prepared_ngcd_card_if_blank,
+    A7800BatteryFile, atomic_replace, ngcd_card_is_blank, save_error_path,
+    save_prepared_ngcd_card_if_blank,
 };
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
 pub use ngp_desktop::{

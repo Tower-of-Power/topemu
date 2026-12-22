@@ -722,3 +722,35 @@ fn base_and_matrix_changes_wait_for_hsync_but_mode_and_size_apply_immediately() 
 
 #[path = "transfer_tests.rs"]
 mod transfers;
+
+#[test]
+fn observed_line_fetches_match_the_passive_preview() {
+    let mut king = King::power_on();
+    reg(&mut king, 0x10, 1);
+    reg(&mut king, 0x2c, 0x33);
+    program(&mut king, &[(0, 0), (8, 0)]);
+    put(&mut king, 0, 0, 0, 0x8000);
+    king.board_raster(FIRST_ACTIVE_RASTER, true);
+    let mut hits = [false; 2];
+    king.board_latch_line_observed(Some(&mut |fetch| {
+        if fetch.address.is_some() {
+            if fetch.slot == 0 && fetch.bank_matches {
+                hits[0] = true;
+            }
+            if fetch.slot == 8 && !fetch.bank_matches {
+                hits[1] = true;
+            }
+        }
+    }));
+    assert_eq!(hits, [true; 2]);
+    let row: [BgPixel; LINE_PIXELS] = core::array::from_fn(|x| pixel(&king, 0, x));
+    let before_raster = king.raster();
+    let mut preview = std::vec::Vec::new();
+    king.debug_layer_preview(0, |pixel| preview.push(pixel));
+    assert_eq!(&preview[..LINE_PIXELS], &row);
+    assert_eq!(king.raster(), before_raster);
+    assert_eq!(
+        core::array::from_fn::<_, LINE_PIXELS, _>(|x| pixel(&king, 0, x)),
+        row
+    );
+}
