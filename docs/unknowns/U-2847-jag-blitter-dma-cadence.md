@@ -16,3 +16,10 @@ Capture request, grant and write signals for each transfer port, alignment and p
 ## Current implementation choice
 
 Use the documented arbitration and bus service model in notes 11 and 15.
+
+For the initial colour path, reuse an explicit destination read for merge.
+With DSTEN clear, issue a separate read for a partial phrase or packed pixel
+with an enabled write. Merge the sampled background into the requested
+transfer width. An inhibited colour slot takes one internal tick and issues
+no write. Local turnaround and outer steps leave the arbiter open to other
+requesters.

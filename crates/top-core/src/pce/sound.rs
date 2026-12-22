@@ -8,8 +8,11 @@
 //! the chip's counters trail emulated time by the quiet ticks since then.
 //! Every change of chip or mixer state happens at such an event or at a
 //! 48 kHz boundary, so split and restored runs save the same bytes.
+//!
+//! The fitted CD interface selects the mixer's output path and feeds CD-DA
+//! and the `$180F` fader. A card-only board has neither.
 
-use top_audio::pce::{OutputPath, PceMixState, PceMixer};
+use top_audio::pce::{PceMixState, PceMixer};
 use top_bus::{
     av::{FrameSink, PcmBatch},
     pce_observe::StorageByte,
@@ -26,7 +29,7 @@ use super::{
 pub(super) const PATH: [u8; 4] = *b"MIX0";
 pub(super) const CHUNK: [u8; 4] = *b"PCMX";
 /// Version 1 was the silent CORE1 timeline, under another identity.
-pub(super) const VERSION: u16 = 2;
+pub(super) const VERSION: u16 = 3;
 /// The waveform block of the PSG instance.
 pub(super) const WAVE: MemId = MemId {
     path: Psg::PATH,
@@ -44,22 +47,23 @@ pub(super) struct SoundState {
     ticks: u64,
 }
 
-const fn revision(profile: PceProfile) -> Revision {
+pub(super) const fn revision(profile: PceProfile) -> Revision {
     match profile.revision {
         PceRevision::Huc6280 => Revision::HuC6280,
         PceRevision::Huc6280A => Revision::HuC6280A,
     }
 }
 
-fn mixer(profile: PceProfile) -> PceMixer {
-    // No admitted profile has a CD interface yet.
-    PceMixer::power_on(revision(profile), OutputPath::Card)
-}
-
 impl SoundState {
-    pub fn validate(self, psg: &PsgScalars, profile: PceProfile) -> Result<(), StateError> {
+    /// `board` is the configuration's power-on mixer.
+    pub fn validate(
+        self,
+        psg: &PsgScalars,
+        profile: PceProfile,
+        board: PceMixer,
+    ) -> Result<(), StateError> {
         Psg::validate(psg, &revision(profile))?;
-        if mixer(profile).valid(&self.mix) {
+        if board.valid(&self.mix) {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
@@ -68,10 +72,15 @@ impl SoundState {
 
     /// Whether no PSG reload or output pair before `cut` is still pending.
     /// Call after [`SoundState::validate`].
-    pub fn valid_cut(self, psg: &PsgScalars, profile: PceProfile, cut: u64) -> bool {
+    pub fn valid_cut(
+        self,
+        psg: &PsgScalars,
+        profile: PceProfile,
+        mut board: PceMixer,
+        cut: u64,
+    ) -> bool {
         let mut chip = Psg::new(revision(profile), Psg::PATH);
         chip.load_scalars(psg);
-        let mut board = mixer(profile);
         if board.restore(self.mix).is_err() {
             return false;
         }
@@ -98,12 +107,12 @@ pub(super) struct Sound {
 }
 
 impl Sound {
-    pub fn new(profile: PceProfile) -> Self {
+    pub fn new(profile: PceProfile, mix: PceMixer) -> Self {
         let psg = Psg::new(revision(profile), Psg::PATH);
         let due = u64::from(psg.ticks_to_event()) - 1;
         Self {
             psg,
-            mix: mixer(profile),
+            mix,
             ticks: 0,
             due,
         }
@@ -210,6 +219,16 @@ impl Sound {
             debug_assert!(applied.is_ok(), "the board runs forward");
         }
         due
+    }
+
+    pub fn set_cdda(&mut self, at: u64, sample: [i16; 2]) {
+        let applied = self.mix.set_cdda(at, sample, published);
+        debug_assert!(applied.is_ok(), "output is closed before a CD-DA update");
+    }
+
+    pub fn write_fader(&mut self, at: u64, value: u8) {
+        let applied = self.mix.write_fader(at, value, published);
+        debug_assert!(applied.is_ok(), "output is closed before a fader write");
     }
 
     /// Run the PSG at tick `at`, a multiple of the PSG period.
