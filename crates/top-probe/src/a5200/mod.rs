@@ -2,9 +2,9 @@
 //! Atari 5200 debugger symbols and source lines (SALLY, cartridge banks).
 //!
 //! Used in: the Atari 5200 debugger (M-A52 DBG-7). The importers read the text
-//! sidecars of MADS, xasm, `ATasm`, DASM and ca65/ld65 (cc65). Nothing here
-//! touches an emulated bus. Source-level stepping and the session wiring are
-//! not part of this module.
+//! sidecars of MADS, xasm, `ATasm`, DASM and ca65/ld65 (cc65), and the linked
+//! ELF files of llvm-mos. Nothing here touches an emulated bus. Source-level
+//! stepping and breakpoints are in the session (`top_session`, `a5200/symbols.rs`).
 //!
 //! Places
 //!
@@ -58,6 +58,14 @@
 //! 10. DASM `-s` and `-l`: the parsers and the pairing are those of
 //!     [`crate::a2600`] (items 4 and 5 there), with the 5200's cartridge window.
 //!     A listed address below `$4000` has no image offset.
+//! 11. llvm-mos linked ELF files: the reader is that of [`crate::a2600`]
+//!     (items 12 to 16 there). The `atari5200-supercart` link script \[6] puts
+//!     the fixed region at `$00004000`, bank `n` at `$01004000 + n * $10000`
+//!     and repeats the fixed region at the start of every 32 KiB bank of the
+//!     image. A banked address has the image offset
+//!     `n * $8000 + address - $4000`. With one bank the fixed region has the
+//!     offset `address - $4000`; with more it lies in every bank and so has
+//!     none. The cartridge tail at `$BFC0` has the offset of the last bank.
 //!
 //! Known unknowns: U-1958 (importer details the documentation leaves open).
 //!
@@ -70,13 +78,17 @@
 //!   <https://github.com/pfusik/xasm/blob/master/xasm.1.asciidoc>.
 //! - \[4] `ATasm` manual, <https://github.com/CycoPH/atasm>.
 //! - \[5] cc65 `ld65` users guide, <https://cc65.github.io/doc/ld65.html>.
+//! - \[6] llvm-mos SDK, `mos-platform/atari5200-supercart/link.ld`,
+//!   <https://github.com/llvm-mos/llvm-mos-sdk>.
 
+mod llvm;
 mod text;
 
 use crate::{
     a2600::{
         dasm,
         listing::{Listing, Window},
+        unpaired_symbols,
     },
     symbols::ld65,
 };
@@ -274,6 +286,9 @@ pub struct A5200Symbols {
     image_rows: BTreeMap<u32, usize>,
     bus_rows: BTreeMap<(u16, u16), usize>,
     lines: BTreeMap<(usize, u32), Vec<Place>>,
+    /// What a host read of the source files, by recorded path: the text, or
+    /// why there is none.
+    texts: BTreeMap<String, Result<String, String>>,
 }
 
 impl A5200Symbols {
@@ -305,31 +320,48 @@ impl A5200Symbols {
     #[must_use]
     pub fn resolve(&self, address: u16, bank: u16, image: Option<u32>) -> Option<(&str, u32)> {
         let cart = in_cart(u32::from(address));
-        if cart
-            && let Some(image) = image
-            && let Some((&at, ids)) = self.by_image.range(..=image).next_back()
-            && image - at < MAX_OFFSET
-        {
-            return Some((&self.entries[ids[0]].name, image - at));
-        }
-        [bank, 0].into_iter().find_map(|bank| {
+        let banked = image.filter(|_| cart).and_then(|image| {
+            let (&at, ids) = self.by_image.range(..=image).next_back()?;
+            let offset = image - at;
+            // A name in the previous bank of the image is not behind this byte.
+            (offset < MAX_OFFSET && offset <= u32::from(address) - 0x4000)
+                .then(|| (self.entries[ids[0]].name.as_str(), offset))
+        });
+        let plain = [bank, 0].into_iter().find_map(|bank| {
             let (&(_, at), ids) = self.by_bus.range((bank, 0)..=(bank, address)).next_back()?;
             let offset = u32::from(address - at);
             (in_cart(u32::from(at)) == cart && offset < MAX_OFFSET)
                 .then(|| (self.entries[ids[0]].name.as_str(), offset))
-        })
+        });
+        match (banked, plain) {
+            (Some(banked), Some(plain)) if plain.1 < banked.1 => Some(plain),
+            (banked, plain) => banked.or(plain),
+        }
     }
 
     /// The file and line that produced the byte at a program counter.
     #[must_use]
     pub fn line_for(&self, address: u16, bank: u16, image: Option<u32>) -> Option<(&str, u32)> {
+        let row = &self.rows[self.row_for(address, bank, image)?];
+        Some((&self.files[row.file], row.line))
+    }
+
+    /// A key for the line [`Self::line_for`] names: equal keys are the same file
+    /// and line, and it is meaningful only for this table.
+    #[must_use]
+    pub fn line_key(&self, address: u16, bank: u16, image: Option<u32>) -> Option<(usize, u32)> {
+        let row = &self.rows[self.row_for(address, bank, image)?];
+        Some((row.file, row.line))
+    }
+
+    fn row_for(&self, address: u16, bank: u16, image: Option<u32>) -> Option<usize> {
         let by_image = image
             .filter(|_| in_cart(u32::from(address)))
             .and_then(|offset| {
                 let (&start, &row) = self.image_rows.range(..=offset).next_back()?;
                 (offset - start < self.rows[row].len).then_some(row)
             });
-        let row = by_image.or_else(|| {
+        by_image.or_else(|| {
             [bank, 0].into_iter().find_map(|bank| {
                 let (&(_, start), &row) = self
                     .bus_rows
@@ -337,9 +369,7 @@ impl A5200Symbols {
                     .next_back()?;
                 (u32::from(address - start) < self.rows[row].len).then_some(row)
             })
-        })?;
-        let row = &self.rows[row];
-        Some((&self.files[row.file], row.line))
+        })
     }
 
     /// The places of every row of this exact file and line.
@@ -349,6 +379,112 @@ impl A5200Symbols {
             .get(file)
             .and_then(|&file| self.lines.get(&(file, line)))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// The first line at or after `line` that has code, and the places of its rows.
+    #[must_use]
+    pub fn code_at_or_after(&self, file: &str, line: u32) -> Option<(u32, &[Place])> {
+        let file = *self.file_ids.get(file)?;
+        let (&(owner, actual), places) = self.lines.range((file, line)..).next()?;
+        (owner == file).then_some((actual, places.as_slice()))
+    }
+
+    /// The recorded path, or the one file whose path ends with `file` after a
+    /// separator, such as a base name.
+    #[must_use]
+    pub fn resolve_file(&self, file: &str) -> Option<&str> {
+        if let Some((path, _)) = self.file_ids.get_key_value(file) {
+            return Some(path);
+        }
+        let mut matches = self.file_ids.keys().filter(|path| {
+            path.strip_suffix(file)
+                .is_some_and(|prefix| prefix.ends_with(['/', '\\']))
+        });
+        let path = matches.next()?;
+        matches.next().is_none().then_some(path.as_str())
+    }
+
+    /// Every place a name means.
+    pub fn places(&self, name: &str) -> impl Iterator<Item = Place> {
+        self.names
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|&id| self.entries[id].place)
+    }
+
+    /// Whether nothing has been imported: no name and no source row.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.rows.is_empty()
+    }
+
+    #[must_use]
+    pub fn has_lines(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
+    /// Record the text of a source file, or why a host could not read it. The
+    /// importers never read source text: the host does, from the recorded paths
+    /// in [`Self::files`].
+    pub fn set_text(&mut self, file: &str, text: Result<String, String>) {
+        self.texts.insert(file.into(), text);
+    }
+
+    /// The text of a recorded source file, or the reason a host gave for having
+    /// none. `None` when the host recorded nothing for it.
+    #[must_use]
+    pub fn text(&self, file: &str) -> Option<Result<&str, &str>> {
+        self.texts
+            .get(file)
+            .map(|text| text.as_ref().map(String::as_str).map_err(String::as_str))
+    }
+
+    /// Import the files a host found for one program, each by its content: ELF,
+    /// ld65, a label table, a listing, a DASM symbol file with its listing, or
+    /// an `ATasm` symbol export. `image_len` is the cartridge payload length,
+    /// which an ELF file needs. Returns what the user should be told; a refused
+    /// file adds nothing and does not stop the others.
+    pub fn import_files(&mut self, files: &[(&str, &[u8])], image_len: u32) -> Vec<String> {
+        let mut messages = Vec::new();
+        let listings: Vec<(&str, &str)> = files
+            .iter()
+            .filter_map(|&(name, bytes)| {
+                let text = core::str::from_utf8(bytes).ok()?;
+                (detect(text) == Some(Sidecar::DasmListing)).then_some((name, text))
+            })
+            .collect();
+        for &(name, bytes) in files {
+            let result = if bytes.starts_with(b"\x7fELF") {
+                self.add_llvm_mos(name, bytes, image_len)
+            } else if let Ok(text) = core::str::from_utf8(bytes) {
+                match detect(text) {
+                    Some(Sidecar::Ld65DebugInfo) => self.add_ld65(name, text),
+                    Some(Sidecar::LabelTable) => self.add_label_table(name, text),
+                    Some(Sidecar::Listing) => self.add_listing(name, text),
+                    Some(Sidecar::DasmSymbols) => {
+                        let listing = listings
+                            .iter()
+                            .filter_map(|&listing| {
+                                unpaired_symbols(text, listing.1).map(|left| (left, listing))
+                            })
+                            .min_by_key(|&(left, _)| left)
+                            .map(|(_, listing)| listing);
+                        self.add_dasm(name, text, listing)
+                    }
+                    // Read with its symbol file.
+                    Some(Sidecar::DasmListing) => continue,
+                    None => self.add_atasm_symbols(name, text),
+                }
+            } else {
+                Err(error(name, ErrorKind::UnknownFormat))
+            };
+            match result {
+                Ok(warnings) => messages.extend(warnings),
+                Err(error) => messages.push(format!("symbols not loaded: {error}")),
+            }
+        }
+        messages
     }
 
     /// Every file that has at least one row, by recorded path.

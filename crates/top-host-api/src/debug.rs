@@ -1876,6 +1876,11 @@ pub trait Probe {
     fn armed(&self) -> bool {
         false
     }
+    /// Whether [`Self::break_at_label`] takes a name of this CPU, for a probe
+    /// whose breakpoint field also takes bare addresses.
+    fn supports_labels(&self, _master: SourceId) -> bool {
+        false
+    }
     /// # Errors
     /// Unknown or ambiguous label, or a refused rule.
     fn break_at_label(&mut self, _name: &str) -> Result<RuleId, DebugError> {

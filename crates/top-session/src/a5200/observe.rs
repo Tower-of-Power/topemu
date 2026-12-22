@@ -19,7 +19,7 @@
 //! | #546 | `gtia` | GTIA register writes and player/missile reads |
 //! | #549 | `pokey` | POKEY register writes and IRQ entry |
 //! | #552 | `memory` | SALLY probes, transfers and mapper switches |
-//! | #556 | `symbols` | SALLY instruction probes and current cartridge mapping |
+//! | #556 | `symbols` | SALLY instruction probes and current cartridge mapping (see its header) |
 //! | #558 | `faults` | SALLY probes, transfers, register writes and mapper switches |
 //!
 //! DLI and VBI provenance follows the observed NMI edge through SALLY's
@@ -28,6 +28,7 @@
 
 use alloc::{
     collections::{BTreeMap, VecDeque},
+    sync::Arc,
     vec::Vec,
 };
 use top_core::a5200::debug_bus::{Context, Detail, Event as BoardEvent, Interrupt, Position};
@@ -35,6 +36,7 @@ use top_core::{Apply, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time
 use top_host_api::{
     AccessPhase, AccessSpace, RuleHit, RuleHitCategory, RuleId, RuleStatus, StopDetail,
 };
+use top_probe::a5200::A5200Symbols;
 
 use super::debug::{BUS, SALLY};
 use super::rules::{self, ArmedRule, PendingStep};
@@ -52,6 +54,8 @@ pub struct A5200SharedObserver {
     pub(super) stop_address: Option<u16>,
     pub(super) rules: BTreeMap<RuleId, ArmedRule>,
     pub(super) step: Option<PendingStep>,
+    /// The table a source step reads lines from.
+    pub(super) symbols: Arc<A5200Symbols>,
     pub(super) statuses: BTreeMap<RuleId, RuleStatus>,
     pub(super) hits: VecDeque<RuleHit>,
     pub(super) nmi: Option<Interrupt>,
@@ -204,9 +208,8 @@ impl Observer for A5200SharedObserver {
         waived: &[u64],
     ) -> Flow<Self::Reason> {
         self.keep_probe(event);
-        let Some(sample) =
-            rules::Sample::new(event, ctx.interrupt.map(|kind| self.interrupt_source(kind)))
-        else {
+        let interrupt = ctx.interrupt.map(|kind| self.interrupt_source(kind));
+        let Some(sample) = rules::Sample::new(event, interrupt, ctx.window) else {
             return Flow::Continue;
         };
         let mut stops = Vec::new();
@@ -232,7 +235,7 @@ impl Observer for A5200SharedObserver {
         }
         if let Some(step) = self.step
             && !waived.contains(&step.id)
-            && step.matches(&sample, ctx)
+            && step.matches(&sample, ctx, &self.symbols)
         {
             stops.push(RuleMatch {
                 rule_id: step.id,

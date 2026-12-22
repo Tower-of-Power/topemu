@@ -458,3 +458,83 @@ fn beam_step_follows_the_real_beam_after_a_queued_reset() {
     assert_eq!(session.beam().unwrap().line, 0);
     assert_eq!(session.beam().unwrap().clock, 0);
 }
+
+/// Labels and listing rows for the loop of [`fixture`]: `lda`, `sta`, then
+/// `inc` and `jmp` at `$B006`.
+fn load_loop_symbols(session: &mut A5200Session) {
+    let lab = "mads 2.1.0\nLabel table:\n00\tB001\tSTART\n00\tB006\tSPIN\n";
+    let lst = "mads 2.1.0\n\
+Source: game.asm\n\
+     1 B001 A9 28\t\tlda #$28\n\
+     2 B003 8D 1A C0\t\tsta colbk\n\
+     3 B006 E6 80\t\tinc $80\n\
+     4 B008 4C 06 B0\t\tjmp spin\n";
+    let messages =
+        session.load_symbol_files(&[("game.lab", lab.as_bytes()), ("game.lst", lst.as_bytes())]);
+    assert!(messages.is_empty(), "{messages:?}");
+    session.set_source_text(
+        "game.asm",
+        Ok("lda #$28\nsta colbk\ninc $80\njmp spin\n".into()),
+    );
+}
+
+#[test]
+fn labels_name_the_listing_and_bind_breakpoints() {
+    let mut session = fixture();
+    load_loop_symbols(&mut session);
+    let rows = session.listing(SALLY, 0xb006, 2).unwrap();
+    assert_eq!(rows[0].label, Some(("SPIN".into(), 0)));
+    assert_eq!(rows[1].target, Some(("SPIN".into(), 0)));
+    assert!(session.supports_labels(SALLY));
+
+    let id = session.break_at_label("SPIN").unwrap();
+    let hit = stop(&mut session);
+    assert_eq!(hit.stops[0].rule_id, id);
+    assert_eq!(hit.stops[0].detail, StopDetail::Instruction { pc: 0xb006 });
+    assert!(session.break_at_label("NOWHERE").is_err());
+}
+
+#[test]
+fn a_source_line_breakpoint_and_a_source_step_follow_the_listing() {
+    let mut session = fixture();
+    load_loop_symbols(&mut session);
+    let id = session
+        .set_rule(Rule {
+            source: SALLY,
+            selector: RuleSelector::SourceLine {
+                file: "game.asm".into(),
+                line: 2,
+                bound_line: None,
+            },
+        })
+        .unwrap();
+    let hit = stop(&mut session);
+    assert_eq!(hit.stops[0].rule_id, id);
+    assert_eq!(hit.stops[0].detail, StopDetail::Instruction { pc: 0xb003 });
+    session.clear_rule(id).unwrap();
+
+    step(&mut session, StepUnit::Source { master: SALLY });
+    assert_eq!(session.location(SALLY).unwrap().pc, 0xb006);
+    let view = session.source_view(SALLY, Some(0xb006), true).unwrap();
+    let top_host_api::SourceView::Excerpt {
+        current_line,
+        lines,
+        diagnostic,
+        ..
+    } = view
+    else {
+        panic!("wanted an excerpt");
+    };
+    assert_eq!((current_line, diagnostic), (3, None));
+    assert_eq!(lines[2].listing[0].pc, 0xb006);
+}
+
+#[test]
+fn replacing_the_symbols_drops_the_breakpoints_bound_to_them() {
+    let mut session = fixture();
+    load_loop_symbols(&mut session);
+    session.break_at_label("SPIN").unwrap();
+    session.set_symbols(top_probe::a5200::A5200Symbols::default());
+    assert!(session.rules().is_empty());
+    assert!(session.source_view(SALLY, Some(0xb006), false).is_none());
+}

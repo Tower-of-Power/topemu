@@ -150,7 +150,7 @@ pub(super) fn excerpt_projected(
     })
 }
 
-fn display_text(text: &str) -> String {
+pub(crate) fn display_text(text: &str) -> String {
     let mut chars = text.chars();
     let mut shown: String = chars.by_ref().take(MAX_DISPLAY_CHARS).collect();
     if chars.next().is_some() {

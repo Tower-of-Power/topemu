@@ -29,6 +29,12 @@ impl System<A5200> {
         self.machine.sys.cart.window(address)
     }
 
+    /// Length of the cartridge payload.
+    #[must_use]
+    pub fn a5200_rom_len(&self) -> usize {
+        self.machine.sys.cart.rom().len()
+    }
+
     /// Whether the next SALLY operation is an opcode fetch.
     #[must_use]
     pub fn a5200_between_instructions(&self) -> bool {
@@ -193,6 +199,14 @@ impl Machine {
         returning: bool,
     ) {
         let r = self.cpu.registers();
+        let window = match event {
+            ProbeEvent::Insn { pc, .. } => u16::try_from(pc).ok().and_then(|pc| {
+                use top_cart::a5200::Introspect;
+                let window = self.cart.window(pc)?;
+                Some((window.bank, u32::try_from(window.offset).ok()?))
+            }),
+            _ => None,
+        };
         run.a5200_probe(
             &event,
             &Context {
@@ -214,6 +228,7 @@ impl Machine {
                 },
                 interrupt,
                 returning,
+                window,
             },
         );
     }

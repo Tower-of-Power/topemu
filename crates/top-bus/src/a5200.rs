@@ -92,4 +92,7 @@ pub struct Context<P> {
     /// Vector actually taken on a handler-entry probe. BRK/reset do not set it.
     pub interrupt: Option<Interrupt>,
     pub returning: bool,
+    /// Cartridge bank and payload offset mapped at the instruction an `Insn`
+    /// probe names. `None` for other probes and outside the cartridge.
+    pub window: Option<(u8, u32)>,
 }

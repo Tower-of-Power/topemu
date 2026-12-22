@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 5200 native session (ADR-0036 §§2, 4, 6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use top_core::{
     Inspect, Play, ProbeEvent, Scratch, Slot, System, TableKind,
@@ -33,6 +33,7 @@ mod palette;
 mod present;
 mod rules;
 mod state;
+mod symbols;
 #[cfg(test)]
 mod tests;
 
@@ -92,6 +93,7 @@ pub struct A5200Staging {
     rewind_capacity: usize,
     inspect: Option<A5200Inspect>,
     debug_serial: u64,
+    symbols: Arc<top_probe::a5200::A5200Symbols>,
     provenance: Provenance,
     catalogued: bool,
     firmware: FirmwareRole,
@@ -163,6 +165,7 @@ impl SessionSystem for System<A5200> {
             rewind_capacity: 0,
             inspect: None,
             debug_serial: 1,
+            symbols: Arc::default(),
             provenance,
             catalogued,
             firmware,
