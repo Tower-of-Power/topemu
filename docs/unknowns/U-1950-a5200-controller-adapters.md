@@ -31,4 +31,5 @@ Wico and Masterplay are separate jack profiles in the machine identity. The thre
 digital positions are the CX52 guest values 0, 128 and 255 (1, 114 and 227 slow-scan
 counts), and the Masterplay profile refuses any other value. These endpoints are a
 TopEmu choice. The auxiliary fire button and the remote Start selection have no state in
-the machine: the host maps them onto the fire levels and the keypad Start key.
+the machine: the host maps them onto the fire levels and the keypad Start key. The host
+helpers read two opposite digital directions held together as the centre.
