@@ -131,7 +131,7 @@ impl BoardBus {
         &mut self,
         at: u64,
         sink: &mut impl FrameSink,
-        mut observe: Option<&mut dyn FnMut(PcfxBeam, PcfxEventKind)>,
+        mut observe: Option<&mut impl FnMut(PcfxBeam, PcfxEventKind)>,
     ) -> Option<LineEvent> {
         let position = u64::from(self.video.position(at));
         let divider = self.encoder.dot_divider().to_le_bytes()[0];
@@ -217,7 +217,7 @@ impl BoardBus {
         edges.line
     }
 
-    fn latch_video(&mut self, at: u64, observe: Option<&mut dyn FnMut(PcfxBeam, PcfxEventKind)>) {
+    fn latch_video(&mut self, at: u64, observe: Option<&mut impl FnMut(PcfxBeam, PcfxEventKind)>) {
         let raster = self.encoder.raster();
         self.king.board_rainbow(raster, &mut self.rainbow);
         if let Some(emit) = observe {

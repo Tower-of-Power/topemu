@@ -48,7 +48,7 @@ impl Drive {
 
     pub fn clock(
         &mut self,
-        observe: Option<&mut dyn FnMut(SectorRead)>,
+        observe: Option<&mut impl FnMut(SectorRead)>,
     ) -> Result<DriveOutput, MediaFault> {
         let disc = self
             .mounted

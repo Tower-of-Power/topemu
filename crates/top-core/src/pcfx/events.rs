@@ -43,7 +43,12 @@ impl BoardBus {
         Some(PcfxEventKind::Write {
             chip,
             port,
-            value: beat.write?,
+            value: beat.write?
+                & match beat.width {
+                    Width::Byte => 0xff,
+                    Width::Half => 0xffff,
+                    Width::Word => u32::MAX,
+                },
             size: match beat.width {
                 Width::Byte => Size::Byte,
                 Width::Half => Size::Word,

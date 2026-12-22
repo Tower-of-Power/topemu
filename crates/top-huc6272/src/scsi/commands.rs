@@ -190,7 +190,7 @@ impl CdDrive {
     pub(super) fn clock_read<D: CdDisc>(
         &mut self,
         disc: Option<&D>,
-        observe: &mut Option<&mut dyn FnMut(super::SectorRead)>,
+        observe: &mut Option<&mut impl FnMut(super::SectorRead)>,
     ) -> Result<(), D::Fault> {
         if self.phase() == ScsiPhase::MessageOut {
             return Ok(());
@@ -249,7 +249,7 @@ impl CdDrive {
     fn read_header<D: CdDisc>(
         &mut self,
         disc: Option<&D>,
-        observe: &mut Option<&mut dyn FnMut(super::SectorRead)>,
+        observe: &mut Option<&mut impl FnMut(super::SectorRead)>,
     ) -> Result<(), D::Fault> {
         let lba = self.state.read_lba;
         let Some(disc) = disc else {

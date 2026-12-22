@@ -153,7 +153,7 @@ impl CdDrive {
     pub(super) fn clock_audio<D: CdDisc>(
         &mut self,
         disc: Option<&D>,
-        observe: &mut Option<&mut dyn FnMut(super::SectorRead)>,
+        observe: &mut Option<&mut impl FnMut(super::SectorRead)>,
     ) -> Result<DriveOutput, D::Fault> {
         if !matches!(self.state.audio_state, PLAYING | SCANNING) {
             let pcm = core::mem::take(&mut self.state.mute_pending).then_some([0; 2]);
@@ -194,7 +194,7 @@ impl CdDrive {
     fn load_audio<D: CdDisc>(
         &mut self,
         disc: Option<&D>,
-        observe: &mut Option<&mut dyn FnMut(super::SectorRead)>,
+        observe: &mut Option<&mut impl FnMut(super::SectorRead)>,
     ) -> Result<bool, D::Fault> {
         let next = self.state.audio_next;
         let scan = self.state.audio_state == SCANNING;

@@ -314,7 +314,7 @@ impl CdDrive {
     /// # Errors
     /// A normalized media provider failure leaves this clock unconsumed.
     pub fn clock<D: CdDisc>(&mut self, disc: Option<&D>) -> Result<DriveOutput, D::Fault> {
-        self.clock_with_sectors(disc, None)
+        self.clock_with_sectors(disc, None::<&mut fn(SectorRead)>)
     }
 
     /// Advance the drive and optionally report media reads at this clock.
@@ -325,7 +325,7 @@ impl CdDrive {
     pub fn clock_with_sectors<D: CdDisc>(
         &mut self,
         disc: Option<&D>,
-        mut observe: Option<&mut dyn FnMut(SectorRead)>,
+        mut observe: Option<&mut impl FnMut(SectorRead)>,
     ) -> Result<DriveOutput, D::Fault> {
         // An invalid READ HEADER may coincide with an audio frame fetch.
         // Preserve the pending header if that fetch hits a host fault.

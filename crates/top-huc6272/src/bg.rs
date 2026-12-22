@@ -286,7 +286,7 @@ impl King {
     pub(crate) fn fetch_dot(
         &mut self,
         clock: u16,
-        observe: &mut Option<&mut dyn FnMut(BgFetch)>,
+        observe: &mut Option<&mut impl FnMut(BgFetch)>,
     ) -> u8 {
         if clock < FETCH_START || !self.visible_raster() || self.state.regs[0x15] == 0 {
             return 0;

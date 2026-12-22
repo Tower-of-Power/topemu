@@ -7,7 +7,7 @@ use core::num::NonZeroU64;
 use sha1::{Digest, Sha1};
 use top_bus::{
     av::{FrameSink, PcmBatch},
-    pcfx_events::{PcfxEventKind, PcfxSector},
+    pcfx_events::{PcfxBeam, PcfxEventKind, PcfxSector},
 };
 use top_huc6272::{
     SCSI_PUMP_CLOCKS, SoundChannel,
@@ -533,7 +533,11 @@ impl PcfxMachine {
             }
             Ok(Some(output))
         } else {
-            self.bus.drive.clock(None).map(Some).map_err(fault)
+            self.bus
+                .drive
+                .clock(None::<&mut fn(SectorRead)>)
+                .map(Some)
+                .map_err(fault)
         }
     }
 
@@ -580,7 +584,8 @@ impl PcfxMachine {
                     }),
                 )
             } else {
-                self.bus.video_edge(at, sink, None)
+                self.bus
+                    .video_edge(at, sink, None::<&mut fn(PcfxBeam, PcfxEventKind)>)
             };
             hooks.work(Stage::PcfxVideo, 1);
             if X::OBSERVED
