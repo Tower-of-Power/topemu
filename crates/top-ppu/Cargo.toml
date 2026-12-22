@@ -14,3 +14,6 @@ top-time = { path = "../top-time" }
 
 [lints]
 workspace = true
+
+[package.metadata.top-arch]
+layer = "chip"
