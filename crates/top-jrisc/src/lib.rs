@@ -827,6 +827,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
 mod alu;
 mod bus;
 mod cpu;
@@ -835,7 +837,10 @@ mod disasm;
 mod state;
 
 pub use bus::{Bus, Kind, Request, Width};
-pub use cpu::{Commit, Cpu, DebugFaults, DebugFlowFault, DebugTick, Issue, Tick, Transfer};
+pub use cpu::{
+    Commit, Cpu, DebugFaults, DebugFlowFault, DebugTick, DirtySram, Issue, LocalRun, LocalStop,
+    Tick, Transfer,
+};
 pub use decode::{Decoded, Op, decode};
 pub use disasm::{Disassembly, disassemble};
 pub use state::{Continuation, State, Variant};

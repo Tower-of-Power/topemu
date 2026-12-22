@@ -7,8 +7,11 @@ use crate::state::{
 };
 use crate::{Bus, Kind, State, Variant, Width};
 
+mod batch;
 mod memory;
 mod ports;
+
+pub use batch::{DirtySram, LocalRun, LocalStop};
 
 /// Opcode issue. For MOVEI this record is emitted when its final literal
 /// arrives, with both literal words and the original opcode address.
@@ -84,6 +87,7 @@ pub struct DebugFaults {
 pub struct Cpu {
     st: State,
     irq_cleared: u8,
+    decoded: batch::DecodeCache,
 }
 
 impl Cpu {
@@ -135,6 +139,7 @@ impl Cpu {
                 seq: 0,
             },
             irq_cleared: 0,
+            decoded: batch::DecodeCache::new(),
         }
     }
 
@@ -148,6 +153,7 @@ impl Cpu {
         Ok(Self {
             st: *st,
             irq_cleared: 0,
+            decoded: batch::DecodeCache::new(),
         })
     }
 
@@ -299,10 +305,11 @@ impl Cpu {
         Some(word)
     }
 
-    fn ready_result(&self) -> Option<usize> {
+    fn ready_result<const PACKED: bool>(&self) -> Option<usize> {
         self.st
             .results
             .iter()
+            .take_while(|slot| !PACKED || slot.is_some())
             .position(|slot| slot.is_some_and(|r| r.ready <= self.now()))
     }
 
@@ -328,6 +335,16 @@ impl Cpu {
     }
 
     fn pending_registers(&self) -> u64 {
+        self.st
+            .results
+            .iter()
+            .flatten()
+            .fold(self.pending_unit_registers::<false>(), |mask, latch| {
+                mask | Self::register_bit(latch.register)
+            })
+    }
+
+    fn pending_unit_registers<const LOCAL: bool>(&self) -> u64 {
         let result = |latch: ResultLatch| Self::register_bit(latch.register);
         let load = |memory: Memory| {
             if memory.kind == Kind::Read {
@@ -336,19 +353,18 @@ impl Cpu {
                 0
             }
         };
-        let mut pending = 0;
-        for latch in self.st.results.iter().flatten() {
-            pending |= result(*latch);
-        }
-        pending |= self.st.divider.map_or(0, |d| result(d.result));
-        pending |= self.st.matrix.map_or(0, |m| result(m.result));
+        let mut pending = self.st.divider.map_or(0, |d| result(d.result));
         pending |= self.st.local.map_or(0, load);
         pending |= self.st.external[0].map_or(0, load);
         pending |= self.st.external[1].map_or(0, load);
-        pending | self.st.gateway.and_then(|g| g.operand).map_or(0, load)
+        if !LOCAL {
+            pending |= self.st.matrix.map_or(0, |m| result(m.result));
+            pending |= self.st.gateway.and_then(|g| g.operand).map_or(0, load);
+        }
+        pending
     }
 
-    fn can_issue(&self, inst: Decoded, bank: u8, retiring_reg: u8) -> bool {
+    fn can_issue<const PACKED: bool>(&self, inst: Decoded, bank: u8, retiring_reg: u8) -> bool {
         let bank = bank << 5;
         let reads = inst.form.reads;
         let operands = [
@@ -368,9 +384,6 @@ impl Cpu {
                 dependencies |= Self::register_bit(32 | (inst.a.wrapping_add(offset) & 31));
             }
         }
-        if dependencies != 0 && dependencies & self.pending_registers() != 0 {
-            return false;
-        }
         let flags = match inst.op {
             Op::Addc | Op::Subc => 2,
             Op::Jump | Op::Jr => {
@@ -380,14 +393,21 @@ impl Cpu {
             }
             _ => 0,
         };
-        if inst.form.reads_flags
+        if (dependencies != 0 || flags != 0)
             && self
                 .st
                 .results
                 .iter()
+                .take_while(|slot| !PACKED || slot.is_some())
                 .flatten()
-                .any(|r| r.flag_mask & flags != 0)
+                .any(|r| {
+                    (inst.form.reads_flags && r.flag_mask & flags != 0)
+                        || Self::register_bit(r.register) & dependencies != 0
+                })
         {
+            return false;
+        }
+        if dependencies != 0 && dependencies & self.pending_unit_registers::<PACKED>() != 0 {
             return false;
         }
         if retiring_reg != NO_REG
@@ -399,19 +419,21 @@ impl Cpu {
         inst.op != Op::Div || self.st.divider.is_none()
     }
 
+    fn advance_divider(&mut self) {
+        self.advance_divider_by(1);
+    }
+
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "REMAIN exposes the raw partial remainder truncated to 32 bits"
     )]
-    fn advance_divider(&mut self) {
+    fn advance_divider_by(&mut self, ticks: u64) {
         let Some(mut div) = self.st.divider else {
             return;
         };
-        for _ in 0..2 {
-            if div.left == 0 {
-                break;
-            }
+        let iterations = u64::from(div.left).min(ticks.saturating_mul(2));
+        for _ in 0..iterations {
             let adjustment = if div.work < 0 {
                 div.divisor
             } else {
@@ -500,7 +522,7 @@ impl Cpu {
         bank: u8,
         literals: Option<[u16; 2]>,
         slot: Option<Redirect>,
-        tick: &mut Tick,
+        tick: Option<&mut Tick>,
     ) {
         if let Some(redirect) = slot {
             self.flush_fetch(redirect.target);
@@ -509,16 +531,18 @@ impl Cpu {
         if self.st.ctrl & STEP != 0 && self.st.redirect.is_none() {
             self.st.step_go = false;
         }
-        tick.issue = Some(Issue {
-            pc,
-            word,
-            literals,
-            bank,
-            next_pc: self.pc(),
-        });
+        if let Some(tick) = tick {
+            tick.issue = Some(Issue {
+                pc,
+                word,
+                literals,
+                bank,
+                next_pc: self.pc(),
+            });
+        }
     }
 
-    fn continue_immediate(&mut self, tick: &mut Tick) {
+    fn continue_immediate(&mut self, tick: Option<&mut Tick>) {
         let (Some(mut imm), Some(word)) = (self.st.immediate, self.pop_word()) else {
             return;
         };
@@ -547,9 +571,9 @@ impl Cpu {
         inst: Decoded,
         bank: u8,
         word: u16,
-        tick: &mut Tick,
+        tick: Option<&mut Tick>,
         debug: Option<&mut DebugTick>,
-    ) {
+    ) -> bool {
         let pc = self.pc();
         let s = self.register(
             (if inst.op == Op::Movefa {
@@ -571,7 +595,7 @@ impl Cpu {
         let operand = self.memory_for(inst, s, d, result, self.st.redirect.is_some());
         let memory = operand.map(|(memory, _)| memory);
         if memory.is_some_and(|access| !self.can_enqueue(access)) {
-            return;
+            return false;
         }
         if DEBUG && let Some(debug) = debug {
             if debug.faults_enabled {
@@ -596,7 +620,7 @@ impl Cpu {
                 bank,
                 low: None,
             });
-            return;
+            return true;
         }
         let slot = self.st.redirect.take();
         if let Some(value) = alu::execute(inst, s, d, self.st.flags, self.st.modulo, self.st.acc) {
@@ -618,6 +642,7 @@ impl Cpu {
             self.execute_control(inst, result, s, d, slot.is_some());
         }
         self.finish_issue(pc, word, bank, None, slot, tick);
+        true
     }
 
     fn issue_faults(&self, inst: Decoded, result: ResultLatch) -> DebugFaults {
@@ -737,9 +762,13 @@ impl Cpu {
         }
     }
 
-    fn try_irq(&mut self, tick: &mut Tick) -> bool {
+    fn enabled_irqs(&self) -> u8 {
         let enables = (((self.st.flags >> 4) & 31) as u8) | (((self.st.flags >> 11) & 32) as u8);
-        let eligible = self.st.irq & enables;
+        self.st.irq & enables
+    }
+
+    fn try_irq(&mut self, tick: &mut Tick) -> bool {
+        let eligible = self.enabled_irqs();
         if eligible == 0
             || self.st.flags & IMASK != 0
             || self.st.mac_chain
@@ -892,40 +921,43 @@ impl Cpu {
         if matrix_busy && !local_busy {
             self.advance_matrix::<DEBUG>(if DEBUG { debug.as_deref_mut() } else { None });
         }
-        let retiring = self.ready_result();
+        let retiring = self.ready_result::<false>();
         let mut retiring_reg = NO_REG;
         if let Some(slot) = retiring {
             retiring_reg = self.st.results[slot].map_or(NO_REG, |r| r.register);
             tick.commit = self.commit(slot);
         }
         let late_operand = self.read_indexed_store(if DEBUG { debug.as_deref_mut() } else { None });
-        let flags_store_pending = self.st.local.is_some_and(|memory| {
-            memory.kind == Kind::Write && memory.address & !3 == self.variant().control_base()
-        });
-        if self.running() && !matrix_busy && !self.irq_stack_pending() && !flags_store_pending {
+        if self.running()
+            && !matrix_busy
+            && !self.irq_stack_pending()
+            && !self.flags_store_pending()
+        {
             if self.st.refill != 0 {
                 self.st.refill -= 1;
             } else if self.st.immediate.is_some() {
-                self.continue_immediate(&mut tick);
+                self.continue_immediate(Some(&mut tick));
                 if tick.commit.is_none() {
-                    tick.commit = self.ready_result().and_then(|slot| self.commit(slot));
+                    tick.commit = self
+                        .ready_result::<false>()
+                        .and_then(|slot| self.commit(slot));
                 }
             } else if !self.try_irq(&mut tick)
                 && self.st.words_ready > 0
                 && !late_operand
-                && (retiring.is_none() || self.ready_result().is_none())
+                && (retiring.is_none() || self.ready_result::<false>().is_none())
             {
                 // Retirement has removed the producer the scoreboard used to
                 // exclude. Its destination still occupies the write port.
                 let bank = self.active_bank();
                 let word = self.st.words[0];
                 let inst = decode(self.variant(), word);
-                if self.can_issue(inst, bank, retiring_reg) {
+                if self.can_issue::<false>(inst, bank, retiring_reg) {
                     self.issue::<DEBUG>(
                         inst,
                         bank,
                         word,
-                        &mut tick,
+                        Some(&mut tick),
                         if DEBUG { debug } else { None },
                     );
                 }

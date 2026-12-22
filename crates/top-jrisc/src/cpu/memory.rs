@@ -5,6 +5,16 @@ use crate::state::{ADDRESS, DMAEN, Gateway, Memory, ResultLatch};
 use crate::{Bus, Kind, Request, Variant, Width};
 
 impl Cpu {
+    pub(super) fn operand_ready(&self, memory: Memory) -> bool {
+        !memory.late_read && memory.ready <= self.now()
+    }
+
+    pub(super) fn flags_store_pending(&self) -> bool {
+        self.st.local.is_some_and(|memory| {
+            memory.kind == Kind::Write && memory.address & !3 == self.variant().control_base()
+        })
+    }
+
     pub(super) fn irq_stack_pending(&self) -> bool {
         self.st.local.is_some_and(|memory| memory.irq_stack)
             || self
@@ -26,7 +36,7 @@ impl Cpu {
 
     /// Board devices on the core's own local bus: the blitter for the GPU,
     /// Jerry's audio registers and the wave ROM for the DSP.
-    fn local_device(&self, address: u32) -> bool {
+    pub(super) fn local_device(&self, address: u32) -> bool {
         match self.variant() {
             Variant::Gpu => matches!(address, 0xf0_2200..=0xf0_229f),
             Variant::Dsp => matches!(address, 0xf1_a124..=0xf1_afff | 0xf1_d000..=0xf1_dfff),
@@ -189,43 +199,43 @@ impl Cpu {
     }
 
     fn fetch_address(&self) -> Option<u32> {
-        (self.running()
-            && self.st.refill == 0
-            && self.st.words_ready <= 2
-            && !self.irq_stack_pending())
-        .then(|| self.pc().wrapping_add(2 * u32::from(self.st.words_ready)) & ADDRESS)
+        if self.running() && !self.irq_stack_pending() {
+            self.fetch_address_unblocked()
+        } else {
+            None
+        }
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a fetched long contains two 16-bit instructions"
-    )]
+    pub(super) fn fetch_address_unblocked(&self) -> Option<u32> {
+        (self.st.refill == 0 && self.st.words_ready <= 2)
+            .then(|| self.pc().wrapping_add(2 * u32::from(self.st.words_ready)) & ADDRESS)
+    }
+
     fn deliver_fetch(&mut self, pair: u32) {
         if let Some(address) = self.fetch_address() {
-            let first = if self.st.endian & 4 == 0 {
-                pair as u16
-            } else {
-                (pair >> 16) as u16
-            };
-            let second = if self.st.endian & 4 == 0 {
-                (pair >> 16) as u16
-            } else {
-                pair as u16
-            };
-            let index = usize::from(self.st.words_ready);
-            if address & 2 == 0 {
-                self.st.words[index] = first;
-                self.st.words_ready += 1;
-            }
-            self.st.words[usize::from(self.st.words_ready)] = second;
+            self.deliver_pair(address, pair);
+        }
+    }
+
+    pub(super) fn deliver_pair(&mut self, address: u32, pair: u32) {
+        let [a, b, c, d] = pair.to_be_bytes();
+        let [mut first, mut second] = [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])];
+        if self.st.endian & 4 == 0 {
+            core::mem::swap(&mut first, &mut second);
+        }
+        let index = usize::from(self.st.words_ready);
+        if address & 2 == 0 {
+            self.st.words[index] = first;
             self.st.words_ready += 1;
         }
+        self.st.words[usize::from(self.st.words_ready)] = second;
+        self.st.words_ready += 1;
     }
 
     pub(super) fn fetch_local(&mut self, tick: &mut Tick) {
         if let Some(address) = self.fetch_address().filter(|a| self.own_sram(*a)) {
             let row = self.read_local(address & !3).unwrap_or(0);
-            self.deliver_fetch(row);
+            self.deliver_pair(address, row);
             tick.transfer = Some(Transfer {
                 seq: None,
                 kind: Kind::Fetch,
@@ -252,7 +262,7 @@ impl Cpu {
     }
 
     fn start_gateway(&mut self) -> Option<Gateway> {
-        let operand = self.st.external[0].filter(|m| m.ready <= self.now() && !m.late_read);
+        let operand = self.st.external[0].filter(|m| self.operand_ready(*m));
         let request = if let Some(m) = operand {
             self.st.external = [self.st.external[1], None];
             self.request(m.address, m.kind, m.width, m.data)
@@ -272,7 +282,7 @@ impl Cpu {
         clippy::cast_possible_truncation,
         reason = "a phrase delivers its low word to the register file"
     )]
-    fn finish_memory(&mut self, memory: Memory, data: u64) {
+    pub(super) fn finish_memory(&mut self, memory: Memory, data: u64) {
         if memory.kind == Kind::Read {
             if memory.width == Width::Phrase {
                 self.st.hidata = (data >> 32) as u32;
@@ -292,8 +302,11 @@ impl Cpu {
         clippy::cast_possible_truncation,
         reason = "SRAM is addressed in 32-bit rows"
     )]
-    fn service_local(&mut self, memory: Memory) -> u64 {
+    pub(super) fn service_local(&mut self, memory: Memory) -> u64 {
         let address = memory.address;
+        if self.control_offset(address) == Some(0) {
+            self.settle_flags();
+        }
         if memory.kind == Kind::Read {
             let high = u64::from(self.read_local(address).unwrap_or(0));
             if memory.width == Width::Phrase {
@@ -400,11 +413,7 @@ impl Cpu {
         if host_busy {
             return true;
         }
-        if let Some(memory) = self
-            .st
-            .local
-            .filter(|m| m.ready <= self.now() && !m.late_read)
-        {
+        if let Some(memory) = self.st.local.filter(|m| self.operand_ready(*m)) {
             self.st.local = None;
             if DEBUG && let Some(debug) = debug {
                 self.observe_memory(memory, debug);
@@ -418,9 +427,6 @@ impl Cpu {
                     memory.data
                 }
             } else {
-                if self.control_offset(memory.address) == Some(0) {
-                    self.settle_flags();
-                }
                 self.service_local(memory)
             };
             self.finish_memory(memory, data);

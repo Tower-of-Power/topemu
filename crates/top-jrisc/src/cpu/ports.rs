@@ -83,6 +83,7 @@ impl Cpu {
         if self.own_sram(address) {
             let index = ((address - self.variant().sram_base()) >> 2) as usize;
             self.st.sram[index & 2047] = value;
+            self.decoded.invalidate(index);
             return true;
         }
         match self.control_offset(address) {
