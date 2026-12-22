@@ -187,7 +187,7 @@ fn run_ahead_keeps_authoritative_audio_and_rewind_repeats_digests() {
     frame(&mut predict, &mut replayed_audio);
     assert_eq!(predict.digests(), direct.digests());
     assert_eq!(predict.state_hash().unwrap(), direct.state_hash().unwrap());
-    let first = replayed_audio.first.unwrap() as usize;
+    let first = usize::try_from(replayed_audio.first.unwrap()).unwrap();
     assert_eq!(replayed_audio.samples, plain_audio.samples[first..]);
 }
 

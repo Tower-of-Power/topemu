@@ -36,6 +36,7 @@ pub use video::{PCE_CROP_REVISION, PCE_PIXEL_ASPECT, PCE_RASTER_WIDTH, PceViewpo
 pub const PCE_VIEWPORT_KEY: &str = "pce.viewport";
 pub const PCE_RUN_AHEAD_KEY: &str = "pce.run_ahead";
 pub const PCE_JOYPAD: u32 = 1;
+const TICK_RATE: NonZeroU64 = NonZeroU64::new(Grid::TICKS_PER_SECOND).unwrap();
 const PCM_RATE: Ratio = ratio(48_000, 1);
 const CAPS: SessionCaps = SessionCaps {
     probe: false,
@@ -116,7 +117,7 @@ impl PceSession {
 
     #[must_use]
     pub const fn ticks_per_second() -> NonZeroU64 {
-        NonZeroU64::new(Grid::TICKS_PER_SECOND).unwrap()
+        TICK_RATE
     }
 
     #[must_use]
