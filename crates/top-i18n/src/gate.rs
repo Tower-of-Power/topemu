@@ -748,7 +748,7 @@ impl<'a> Target<'a> {
 
 /// The lock beside a catalogue file: `shell.lock` for `shell.ftl`.
 fn lock_name(file: &str) -> String {
-    format!("{}.lock", file.trim_end_matches(".ftl"))
+    format!("{}.lock", file.strip_suffix(".ftl").unwrap_or(file))
 }
 
 /// The repository root, from this crate's manifest directory.
