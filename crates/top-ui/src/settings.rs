@@ -207,6 +207,8 @@ pub struct CartridgePage {
     pub sms_family: bool,
     /// An Atari 2600 cartridge: the choice is a bank-switching scheme.
     pub a2600_scheme: bool,
+    /// An Atari 5200 cartridge: the choice is the cartridge type.
+    pub a5200_cartridge: bool,
     /// A Neo Geo AES/MVS cartridge: the choice is a board variant row (I-NG-VARIANTS).
     pub neogeo_board: bool,
     pub coprocessor: Option<CartridgeCoprocessor>,
@@ -2565,6 +2567,8 @@ fn cartridge_page(
             t!("settings-cartridge-help-neogeo")
         } else if page.a2600_scheme {
             t!("settings-cartridge-help-a2600")
+        } else if page.a5200_cartridge {
+            t!("settings-cartridge-help-a5200")
         } else if page.sms_family {
             t!("settings-cartridge-help-sms")
         } else {
@@ -2613,6 +2617,8 @@ fn cartridge_page(
                     "neogeo"
                 } else if page.a2600_scheme {
                     "a2600"
+                } else if page.a5200_cartridge {
+                    "a5200"
                 } else {
                     "cartridge"
                 }

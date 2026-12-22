@@ -1051,3 +1051,52 @@ shell-pce-message-in = メッセージ入力
 shell-pce-arcade = アーケードカード
 shell-pce-arcade-ram = アーケードカード RAM
 shell-pce-arcade-ports = アーケードカードのポート
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
+shell-menu-keypad = テンキー
+# Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
+shell-menu-calibrate-stick = ジョイスティック調整…
+# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+keypad-title = テンキー
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-start = スタート
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-pause = ポーズ
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-reset = リセット
+# Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
+keypad-port = ポート { $port }
+# Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
+keypad-key-named = { $key }: { $name }
+# Context: Screen reader name of the picture the player chose to show above the keypad.
+keypad-picture-alt = このゲームのテンキー用の画像
+# Context: Keypad window button: opens joystick calibration. Room: ~28 characters.
+keypad-calibrate = ジョイスティック調整…
+# Context: Keypad window button: picks a PNG file to show above the keys. Room: ~22 characters.
+keypad-choose-picture = 画像を選ぶ…
+# Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
+keypad-remove-picture = 画像を外す
+# Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
+keypad-pad-hint = 十字キーで移動。下のボタンで押し、右のボタンで閉じます。
+# Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
+keypad-picture-unreadable = この画像は表示できません。PNG ファイルを選んでください。
+# Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
+calibration-title = ジョイスティック調整（ポート { $port }）
+# Context: Joystick calibration, step 1. Room: two lines.
+calibration-rest = スティックから指を離して「次へ」を選んでください。
+# Context: Joystick calibration, step 2. Room: two lines.
+calibration-circle = スティックを端まで数回ぐるりと回して「保存」を選んでください。
+# Context: Joystick calibration, help for players using a gamepad. South and East are button positions. Room: two lines.
+calibration-pad-hint = 下のボタン：次へ／保存。右のボタン：キャンセル。
+# Context: Joystick calibration button: go to step 2. Room: ~16 characters.
+calibration-next = 次へ
+# Context: Joystick calibration button: keep what was measured. Room: ~16 characters.
+calibration-save = 保存
+# Context: Joystick calibration button: go back to step 1. Room: ~18 characters.
+calibration-restart = やり直す
+# Context: Joystick calibration button: forget the measurements and use the standard range. Room: ~18 characters.
+calibration-defaults = 初期値を使う
+# Context: Screen reader name of the square that shows where the stick is.
+calibration-plot = スティックの位置

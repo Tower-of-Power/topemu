@@ -206,3 +206,18 @@ error-libretro-load-game = libretro コアはこのファイルを読み込め�
 error-libretro-no-core = .{ $extension } ファイルに対応する libretro コアがありません。設定 → Libretro コアから追加してください。
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = この libretro コアは { -product-name } と互換性がありません。{ $detail }
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.
+error-a5200-bios-missing = { $slot } が見つかりません。「設定」→「BIOS」でお持ちのファイルを選んでください。
+# Context: Launch-failure reason: the chosen Atari 5200 BIOS file cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.
+error-a5200-bios-unusable = { -product-name } は { $slot } を使えませんでした。「設定」→「BIOS」でファイルを確認してください。{ $detail }
+# Context: Launch-failure reason: an incomplete Atari 5200 .car file. Room: a paragraph.
+error-a5200-cart-truncated = このファイルは不完全です。ゲームの完全なコピーを用意してください。
+# Context: Launch-failure reason: the cartridge type saved for this game does not match the file. Auto is the menu choice. Room: a paragraph.
+error-a5200-cart-wrong-choice = このゲームに選んだカートリッジの種類はファイルに合いません。ゲームの設定で「カートリッジの種類」を「自動」にしてください。
+# Context: Launch-failure reason: the file is not the size of any Atari 5200 cartridge; $bytes is the size in bytes as plain digits. Room: a paragraph.
+error-a5200-cart-size = このファイルは { $bytes } バイトで、Atari 5200 のカートリッジの大きさではありません。
+# Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
+error-a5200-cart-ambiguous = このファイルは 2 種類のカートリッジに当てはまります。ゲームの設定でカートリッジの種類を選んでください。

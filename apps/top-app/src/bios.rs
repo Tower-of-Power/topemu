@@ -641,6 +641,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Tdo => tdo::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
+        System::Atari5200 => key == Slot::A5200Stock.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
         // HuCards need no firmware.
         System::PcEngine | System::SuperGrafx => false,
@@ -718,6 +719,7 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Super Game Boy 2 (SGB2) SNES program BIOS",
             "Optional 524,288-byte SGB2 SNES program ROM (snes-sgb2-bios, v1.0). Needed only when launching a Game Boy game on Super Game Boy 2.",
         ),
+        Slot::A5200Stock => ("Atari 5200 BIOS", "Needed to run Atari 5200 games."),
         Slot::A7800NtscBios => ("Atari 7800 NTSC BIOS", "Required for NTSC Atari 7800 boot."),
         Slot::A7800PalBios => ("Atari 7800 PAL BIOS", "Required for PAL Atari 7800 boot."),
         Slot::A7800HscRom => (

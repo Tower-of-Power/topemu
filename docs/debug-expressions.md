@@ -278,3 +278,17 @@ accept an optional space `lynx`/`bus` (default when omitted), `dram`/`ram`,
 Loaded 65SC02 symbols resolve as bare unique names or `65sc02:name` /
 `lynx:name`. See the [Atari Lynx debugger guide](debug-atari-lynx.md#expressions)
 for examples.
+
+## PC Engine conditions
+
+Use `cpu.A`, `cpu.X`, `cpu.Y`, `cpu.S`, `cpu.P`, `cpu.PC` and
+`cpu.MPR0` through `cpu.MPR7` for the register image at the probe.
+`flag_n`, `flag_v`, `flag_t`, `flag_d`, `flag_i`, `flag_z` and
+`flag_c` read individual status bits. `tick` is the master edge.
+
+`address`, `physical`, `page` and `bank` describe the matched transfer.
+`value` reads the write payload, sampled read byte or storage-backed opcode.
+`status` exists after a read or write strobe. `peek8(cpu, address)` and
+`peek8(physical, address)` read backed storage without invoking guest ports.
+For example, `cpu.MPR1 == $f8 && value == $42` can qualify a write rule
+on MPR page 1.

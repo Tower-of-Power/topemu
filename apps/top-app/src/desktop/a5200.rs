@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The Atari 5200 screens of a running game: the on-screen keypad, joystick
+//! calibration and the player's keypad picture.
+
+use std::{
+    io::{self, Cursor},
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
+
+use top_host_api::a5200::Profile;
+use top_i18n::t;
+use top_runtime::{
+    Command,
+    input::{self, A5200_JACKS, A5200Method, Layout, StickCalibration},
+};
+use top_ui::{
+    ColorImage, TextureHandle, TextureOptions, Ui,
+    calibration::{Calibration, CalibrationAction, CalibrationModel},
+    keypad::{Keypad, KeypadAction, KeypadModel},
+    shell::ShellCommand,
+};
+
+use super::Desktop;
+use crate::launch::a5200 as launch;
+
+/// The largest picture file read, and the largest side drawn from it.
+const PICTURE_BYTES: u64 = 16 * 1024 * 1024;
+const PICTURE_SIDE: u32 = 4096;
+
+/// What a running Atari 5200 game fixed when it started.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct A5200Running {
+    /// The controllers in the jacks.
+    pub profiles: [Profile; A5200_JACKS],
+    /// The catalogue's key names for the game.
+    pub labels: Option<&'static str>,
+}
+
+impl A5200Running {
+    fn ports(&self) -> Vec<u8> {
+        (0_u8..)
+            .zip(self.profiles)
+            .filter_map(|(port, profile)| (profile != Profile::Disconnected).then_some(port))
+            .collect()
+    }
+}
+
+/// The player's picture as last loaded.
+struct Picture {
+    path: PathBuf,
+    loaded: Result<TextureHandle, String>,
+}
+
+/// The screens' state. A closed or replaced game starts it over.
+#[derive(Default)]
+pub(super) struct A5200Desk {
+    pub keypad: Keypad,
+    calibration: Option<(u8, Calibration)>,
+    picture: Option<Picture>,
+    choose_picture: bool,
+    picker: Option<mpsc::Receiver<io::Result<Option<PathBuf>>>>,
+}
+
+/// What a pass of the screens reads.
+pub(super) struct A5200Model {
+    running: A5200Running,
+    picture: Option<PathBuf>,
+    /// The raw position of the stick being calibrated.
+    position: [i16; 2],
+}
+
+/// What the screens asked for in a pass.
+#[derive(Default)]
+pub(super) struct A5200Actions {
+    keypad: Vec<KeypadAction>,
+    calibration: Option<(u8, CalibrationAction)>,
+}
+
+impl A5200Desk {
+    /// A window of these screens is open: Escape and the quick menu button
+    /// are its own.
+    pub(super) const fn is_open(&self) -> bool {
+        self.keypad.is_open() || self.calibration.is_some()
+    }
+
+    /// Calibration is a dialog: the game gets no keys while it is up.
+    pub(super) const fn modal(&self) -> bool {
+        self.calibration.is_some()
+    }
+
+    /// Whether the controllers move in the interface.
+    pub(super) const fn takes_pad(&self) -> bool {
+        self.keypad.takes_pad() || self.calibration.is_some()
+    }
+
+    /// Run a menu command. Returns keys the game must be told about.
+    pub(super) fn command(&mut self, command: &ShellCommand) -> Option<KeypadAction> {
+        match command {
+            ShellCommand::ToggleKeypad if self.keypad.is_open() => return self.keypad.close(),
+            ShellCommand::ToggleKeypad => self.keypad.open(false),
+            ShellCommand::OpenKeypadForPad => self.keypad.open(true),
+            ShellCommand::CalibrateStick => return self.calibrate(0),
+            _ => {}
+        }
+        None
+    }
+
+    fn calibrate(&mut self, port: u8) -> Option<KeypadAction> {
+        self.calibration = Some((port, Calibration::default()));
+        self.keypad.close()
+    }
+
+    /// Draw the open screens.
+    pub(super) fn show(&mut self, ui: &Ui, model: &A5200Model) -> A5200Actions {
+        let mut actions = A5200Actions::default();
+        if let Some((port, calibration)) = &mut self.calibration {
+            let port = *port;
+            actions.calibration = calibration
+                .show(
+                    ui,
+                    CalibrationModel {
+                        port,
+                        position: model.position,
+                        least_travel: StickCalibration::MIN_TRAVEL,
+                    },
+                )
+                .map(|action| (port, action));
+        }
+        if self.keypad.is_open() {
+            self.load_picture(ui, model.picture.as_deref());
+            let ports = model.running.ports();
+            let (picture, problem) = match &self.picture {
+                Some(picture) => match &picture.loaded {
+                    Ok(texture) => (Some(texture), None),
+                    Err(problem) => (None, Some(problem.as_str())),
+                },
+                None => (None, None),
+            };
+            actions.keypad = self.keypad.show(
+                ui.ctx(),
+                &KeypadModel {
+                    ports: &ports,
+                    labels: model.running.labels,
+                    picture,
+                    picture_problem: problem,
+                },
+            );
+        }
+        actions
+    }
+
+    /// Read the chosen picture once per choice.
+    fn load_picture(&mut self, ui: &Ui, path: Option<&Path>) {
+        let Some(path) = path else {
+            self.picture = None;
+            return;
+        };
+        if self
+            .picture
+            .as_ref()
+            .is_some_and(|picture| picture.path == path)
+        {
+            return;
+        }
+        let loaded = read_picture(path)
+            .map(|image| {
+                ui.ctx()
+                    .load_texture("a5200 keypad picture", image, TextureOptions::default())
+            })
+            .ok_or_else(|| t!("keypad-picture-unreadable"));
+        self.picture = Some(Picture {
+            path: path.to_owned(),
+            loaded,
+        });
+    }
+}
+
+/// A PNG file as a picture, or `None` when it cannot be shown.
+fn read_picture(path: &Path) -> Option<ColorImage> {
+    let file = std::fs::metadata(path).ok()?;
+    if !file.is_file() || file.len() > PICTURE_BYTES {
+        return None;
+    }
+    decode_picture(&std::fs::read(path).ok()?)
+}
+
+fn decode_picture(bytes: &[u8]) -> Option<ColorImage> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    if !(1..=PICTURE_SIDE).contains(&info.width) || !(1..=PICTURE_SIDE).contains(&info.height) {
+        return None;
+    }
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut buffer).ok()?;
+    let size = [frame.width as usize, frame.height as usize];
+    let data = &buffer[..frame.buffer_size()];
+    let channels = match frame.color_type {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Indexed => return None,
+    };
+    let rgba: Vec<u8> = data
+        .chunks_exact(channels)
+        .flat_map(|pixel| match *pixel {
+            [grey] => [grey, grey, grey, u8::MAX],
+            [grey, alpha] => [grey, grey, grey, alpha],
+            [red, green, blue] => [red, green, blue, u8::MAX],
+            [red, green, blue, alpha] => [red, green, blue, alpha],
+            _ => [0; 4],
+        })
+        .collect();
+    Some(ColorImage::from_rgba_unmultiplied(size, &rgba))
+}
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// What the screens read this pass, while one is open.
+    pub(super) fn a5200_model(&self) -> Option<A5200Model> {
+        let game = self.game.as_ref()?;
+        let running = game.a5200?;
+        if !self.a5200.is_open() {
+            return None;
+        }
+        let position = self.a5200.calibration.as_ref().map_or([0; 2], |(port, _)| {
+            let jack = usize::from(*port);
+            let method = launch::sticks(&self.config.settings, &game.key)
+                .get(jack)
+                .map_or(A5200Method::Analog, |stick| stick.method);
+            let bindings = self.binding_layer(Layout::Atari5200, Some(&game.key));
+            let (controller, axis) = input::a5200_stick_source(&bindings, jack, method);
+            let sticks = self.input.clone().raw_sticks();
+            [sticks[controller][axis], sticks[controller][axis + 1]]
+        });
+        Some(A5200Model {
+            running,
+            picture: launch::option(&self.config.settings, &game.key, launch::OVERLAY_KEY)
+                .map(PathBuf::from),
+            position,
+        })
+    }
+
+    /// Act on what the screens asked for.
+    pub(super) fn handle_a5200(&mut self, actions: A5200Actions) {
+        for action in actions.keypad {
+            match action {
+                KeypadAction::Keys { port, keys } => {
+                    self.send_a5200(Command::A5200Keypad { port, keys });
+                }
+                KeypadAction::ChoosePicture => self.a5200.choose_picture = true,
+                KeypadAction::RemovePicture => self.set_a5200_picture(None),
+                KeypadAction::Calibrate { port } => {
+                    if let Some(KeypadAction::Keys { port, keys }) = self.a5200.calibrate(port) {
+                        self.send_a5200(Command::A5200Keypad { port, keys });
+                    }
+                }
+                KeypadAction::Close => {}
+            }
+        }
+        if let Some((port, action)) = actions.calibration {
+            self.a5200.calibration = None;
+            self.store_calibration(usize::from(port), action);
+        }
+    }
+
+    fn send_a5200(&mut self, command: Command) {
+        let Some(game) = self.game.as_mut().filter(|game| game.a5200.is_some()) else {
+            return;
+        };
+        if let Err(error) = game.core.send(command) {
+            self.report(error);
+        }
+    }
+
+    /// Calibration belongs to the player's controller, so it is saved for
+    /// every game.
+    fn store_calibration(&mut self, jack: usize, action: CalibrationAction) {
+        let Some(&name) = launch::CALIBRATION_KEYS.get(jack) else {
+            return;
+        };
+        let value = match action {
+            CalibrationAction::Cancel => return,
+            CalibrationAction::UseDefaults => None,
+            CalibrationAction::Save(travel) => Some(
+                StickCalibration {
+                    centre: travel.centre,
+                    min: travel.min,
+                    max: travel.max,
+                }
+                .to_setting(),
+            ),
+        };
+        match value {
+            Some(value) => {
+                self.config.settings.options.insert(name.into(), value);
+            }
+            None => {
+                self.config.settings.options.remove(name);
+            }
+        }
+        // A value saved for one game would hide the new one.
+        let key = self.game.as_ref().map(|game| game.key.clone());
+        if let Some(game) = key
+            .as_ref()
+            .and_then(|key| self.config.settings.game_options.get_mut(key))
+        {
+            game.remove(name);
+        }
+        self.save_config();
+        if let Some(key) = key {
+            let sticks = launch::sticks(&self.config.settings, &key);
+            self.send_a5200(Command::A5200Sticks(sticks));
+        }
+    }
+
+    fn set_a5200_picture(&mut self, path: Option<&Path>) {
+        let Some(key) = self.game.as_ref().map(|game| game.key.clone()) else {
+            return;
+        };
+        let options = self
+            .config
+            .settings
+            .game_options
+            .entry(key.clone())
+            .or_default();
+        if let Some(path) = path.and_then(Path::to_str) {
+            options.insert(launch::OVERLAY_KEY.into(), path.into());
+        } else {
+            options.remove(launch::OVERLAY_KEY);
+            if options.is_empty() {
+                self.config.settings.game_options.remove(&key);
+            }
+        }
+        self.a5200.picture = None;
+        self.save_config();
+    }
+
+    /// Open the file chooser for a picture and take its answer. Returns
+    /// whether the screen needs redrawing.
+    pub(super) fn pump_a5200(&mut self, window: &top_platform_sdl::Window) -> bool {
+        if std::mem::take(&mut self.a5200.choose_picture) {
+            let (send, receive) = mpsc::channel();
+            match top_platform_sdl::choose_picture(window, move |choice| {
+                let _ = send.send(choice);
+            }) {
+                Ok(()) => self.a5200.picker = Some(receive),
+                Err(error) => self.report(error),
+            }
+            return true;
+        }
+        let Some(choice) = self
+            .a5200
+            .picker
+            .as_ref()
+            .and_then(|receive| receive.try_recv().ok())
+        else {
+            return false;
+        };
+        self.a5200.picker = None;
+        match choice {
+            Ok(Some(path)) => self.set_a5200_picture(Some(&path)),
+            Ok(None) => {}
+            Err(error) => self.report(error),
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plugged_ports_have_a_keypad() {
+        let running = A5200Running {
+            profiles: [
+                Profile::Cx52,
+                Profile::Disconnected,
+                Profile::Trackball,
+                Profile::Disconnected,
+            ],
+            labels: None,
+        };
+        assert_eq!(running.ports(), [0, 2]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_png_is_not_shown() {
+        assert!(decode_picture(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_toggle_opens_and_closes_the_keypad() {
+        let mut desk = A5200Desk::default();
+        assert_eq!(desk.command(&ShellCommand::ToggleKeypad), None);
+        assert!(desk.is_open() && !desk.takes_pad());
+        assert_eq!(desk.command(&ShellCommand::ToggleKeypad), None);
+        assert!(!desk.is_open());
+        desk.command(&ShellCommand::OpenKeypadForPad);
+        assert!(desk.takes_pad());
+        desk.command(&ShellCommand::CalibrateStick);
+        assert!(desk.modal() && !desk.keypad.is_open());
+    }
+}

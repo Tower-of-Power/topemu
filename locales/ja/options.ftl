@@ -654,3 +654,153 @@ option-pce-lcd = GT液晶画面
 option-pce-lcd-off = オフ
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = オン
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Atari 5200 General tab: how many controller ports the console has. Room: ~24 characters.
+option-a5200-model = 本体
+    .help = 本体のコントローラー端子の数です。
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-four = コントローラー端子 4 つ
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-two = コントローラー端子 2 つ
+# Context: Atari 5200 Controls tab: what is plugged into port 1. Room: ~28 characters.
+option-a5200-port1 = ポート 1 のコントローラー
+    .help = 本体のこの端子に接続するものです。
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-cx52 = ジョイスティック（CX52）
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-wico = Wico アナログスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-masterplay = Masterplay とデジタルジョイスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-none = なし
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 1. Room: ~32 characters.
+option-a5200-port1-input = ポート 1 のジョイスティック操作
+    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-analog = アナログスティック
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-digital = 方向のみ
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-mouse = マウス
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 1. Room: ~28 characters.
+option-a5200-port1-deadzone = ポート 1 のデッドゾーン
+    .help = ゲームが反応するまでにスティックを倒す量です。
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port1-deadzone-0 = オフ
+# Context: Atari 5200 Controls tab: what is plugged into port 2. Room: ~28 characters.
+option-a5200-port2 = ポート 2 のコントローラー
+    .help = 本体のこの端子に接続するものです。
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-cx52 = ジョイスティック（CX52）
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-wico = Wico アナログスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-masterplay = Masterplay とデジタルジョイスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-none = なし
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 2. Room: ~32 characters.
+option-a5200-port2-input = ポート 2 のジョイスティック操作
+    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-analog = アナログスティック
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-digital = 方向のみ
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-mouse = マウス
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-right-stick = プレイヤー 1 の右スティック
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 2. Room: ~28 characters.
+option-a5200-port2-deadzone = ポート 2 のデッドゾーン
+    .help = ゲームが反応するまでにスティックを倒す量です。
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port2-deadzone-0 = オフ
+# Context: Atari 5200 Controls tab: what is plugged into port 3. Room: ~28 characters.
+option-a5200-port3 = ポート 3 のコントローラー
+    .help = 本体のこの端子に接続するものです。
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-cx52 = ジョイスティック（CX52）
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-wico = Wico アナログスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-masterplay = Masterplay とデジタルジョイスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-none = なし
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 3. Room: ~32 characters.
+option-a5200-port3-input = ポート 3 のジョイスティック操作
+    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-analog = アナログスティック
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-digital = 方向のみ
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-mouse = マウス
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 3. Room: ~28 characters.
+option-a5200-port3-deadzone = ポート 3 のデッドゾーン
+    .help = ゲームが反応するまでにスティックを倒す量です。
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port3-deadzone-0 = オフ
+# Context: Atari 5200 Controls tab: what is plugged into port 4. Room: ~28 characters.
+option-a5200-port4 = ポート 4 のコントローラー
+    .help = 本体のこの端子に接続するものです。
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-cx52 = ジョイスティック（CX52）
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-wico = Wico アナログスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-masterplay = Masterplay とデジタルジョイスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-none = なし
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 4. Room: ~32 characters.
+option-a5200-port4-input = ポート 4 のジョイスティック操作
+    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-analog = アナログスティック
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-digital = 方向のみ
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-mouse = マウス
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 4. Room: ~28 characters.
+option-a5200-port4-deadzone = ポート 4 のデッドゾーン
+    .help = ゲームが反応するまでにスティックを倒す量です。
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port4-deadzone-0 = オフ
+# Context: Atari 5200 Video tab: which colors the picture uses. Room: ~24 characters.
+option-a5200-palette = パレット
+    .help = 画面に使う色の組です。
+# Context: Palette choice: colors measured from a real console. Room: ~24 characters.
+option-a5200-palette-measured = 実測
+# Context: Palette choice: the standard comparison colors. Room: ~24 characters.
+option-a5200-palette-reference = リファレンス
+# Context: Atari 5200 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a5200-artifact = アーティファクトカラー
+    .help = 細かい模様でテレビに現れる色です。
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-off = オフ
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-normal = オン
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a5200-artifact-reversed = オン（色を入れ替え）
+# Context: Atari 5200 Video tab: whether the border around the picture is shown. Room: ~24 characters.
+option-a5200-crop = 枠
+    .help = 画面の周りの枠を隠すか、全体を表示します。
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-active = 隠す
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-full = 表示
+# Context: Atari 5200 Video tab: the shape of the picture. Room: ~24 characters.
+option-a5200-aspect = 画面の比率
+    .help = 画面の形です。
+# Context: Aspect choice: as on a television. Room: ~24 characters.
+option-a5200-aspect-television = テレビ
+# Context: Aspect choice. Room: ~24 characters.
+option-a5200-aspect-square = 正方形ピクセル

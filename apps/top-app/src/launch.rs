@@ -33,6 +33,7 @@ use crate::{
 };
 
 pub(crate) mod a2600;
+pub(crate) mod a5200;
 pub(crate) mod gb;
 pub(crate) mod jag;
 pub(crate) mod libretro;
@@ -60,6 +61,8 @@ pub(crate) struct Refusal {
     pub disc_choice: Option<Box<ngcd::Choice>>,
     pub lynx_geometry: Option<Box<lynx::GeometryChoice>>,
     pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
+    /// An Atari 5200 file that fits two cartridge types.
+    pub a5200_scheme: Option<Box<a5200::SchemeChoice>>,
     pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
     /// The game key of a `HuCard` whose bit order the player has to choose.
     pub pce_order: Option<String>,
@@ -75,6 +78,7 @@ impl Refusal {
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            a5200_scheme: None,
             nes_board: None,
             pce_order: None,
             problem: Box::new(problem),
@@ -329,6 +333,7 @@ enum Launch {
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
+    A5200(Box<a5200::A5200Start>),
     Gb(Box<gb::GbStart>),
     Lynx(Box<lynx::LynxStart>),
     Jag(Box<top_runtime::launch::jag::JagLaunch>),
@@ -923,6 +928,7 @@ pub(crate) fn stage_game_traced(
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
+                a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
                 problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
@@ -967,6 +973,7 @@ pub(crate) fn stage_disc(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        a5200_scheme: None,
         nes_board: None,
         pce_order: None,
         problem: Box::new(Problem::new(error, "Disc import")),
@@ -1040,6 +1047,7 @@ pub(crate) fn stage_disc(
         disc_choice: Some(Box::new(choice)),
         lynx_geometry: None,
         libretro_choice: None,
+        a5200_scheme: None,
         nes_board: None,
         pce_order: None,
         problem: Box::new(Problem::new(summary, detail)),
@@ -1582,6 +1590,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Atari2600 {
         return a2600::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::Atari5200 {
+        return a5200::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
     }
@@ -1801,6 +1812,7 @@ fn stage_pbc(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        a5200_scheme: None,
         nes_board: None,
         pce_order: None,
         problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
@@ -1879,6 +1891,7 @@ fn stage_sms(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        a5200_scheme: None,
         nes_board: None,
         pce_order: None,
         problem: Box::new(problem),
@@ -1992,6 +2005,7 @@ fn stage_gg_seat(
                     disc_choice: None,
                     lynx_geometry: None,
                     libretro_choice: None,
+                    a5200_scheme: None,
                     nes_board: None,
                     pce_order: None,
                     problem: Box::new(load_error::unreadable(&error)),
@@ -2010,6 +2024,7 @@ fn stage_gg_seat(
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
+                a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
                 problem: Box::new(problem),
@@ -2206,6 +2221,10 @@ impl Staged {
             Launch::Jag(_) => info.system = "jag",
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
+            Launch::A5200(start) => {
+                info.region = Some("NTSC".into());
+                info.firmware.push(start.diagnostic_firmware());
+            }
             Launch::Gb(gb) => {
                 info.region = Some(gb.console().into());
                 info.firmware.extend(gb.diagnostic_firmwares());
@@ -2376,6 +2395,28 @@ impl Staged {
         }
     }
 
+    /// The Atari 5200 jacks and how the host drives them, for the input
+    /// sampler of this start.
+    /// The catalogue's key names of a staged Atari 5200 game.
+    pub(crate) fn a5200_labels(&self) -> Option<&'static str> {
+        match &self.launch {
+            Launch::A5200(start) => start.labels(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn a5200_jacks(
+        &self,
+    ) -> Option<(
+        [top_host_api::a5200::Profile; top_runtime::input::A5200_JACKS],
+        [top_runtime::input::A5200Stick; top_runtime::input::A5200_JACKS],
+    )> {
+        match &self.launch {
+            Launch::A5200(start) => Some(start.jacks()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_jag(&self) -> bool {
         matches!(&self.launch, Launch::Jag(_))
     }
@@ -2417,6 +2458,7 @@ impl Staged {
             | Launch::Lynx(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
+            | Launch::A5200(_)
             | Launch::Tdo(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
@@ -2553,6 +2595,7 @@ impl Staged {
             | Launch::Gb(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
+            | Launch::A5200(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -2582,6 +2625,7 @@ impl Staged {
             | Launch::Gb(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
+            | Launch::A5200(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -2684,6 +2728,17 @@ impl Staged {
                         error = error.to_string()
                     )))
                 });
+        }
+        if let Launch::A5200(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Atari 5200 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
         }
         if let Launch::Lynx(lynx) = &self.launch {
             if media.is_some() {
@@ -2987,6 +3042,7 @@ impl Staged {
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            a5200_scheme: None,
             nes_board: None,
             pce_order: None,
             problem: Box::new(problem),
@@ -3001,6 +3057,7 @@ impl Staged {
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            a5200_scheme: None,
             nes_board: None,
             pce_order: None,
             problem: Box::new(load_error::from_start(error, &self.files.save)),

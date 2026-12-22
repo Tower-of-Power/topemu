@@ -215,6 +215,7 @@ settings-value-adapters = Homebrew / Adapter
 settings-cartridge-board-heading = { $kind ->
         [neogeo] Platine
         [a2600] Modulschema
+        [a5200] Modultyp
        *[cartridge] Modulplatine
     }
 # Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
@@ -896,3 +897,10 @@ tdo-nvram-export-profile = Wähle ein anderes Ziel für die Arbeitskopie. Dieser
 tdo-control-fire = Feuer
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Münze
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
+settings-cartridge-help-a5200 = Auto nutzt, was über die Datei bekannt ist. Wähle einen Typ, wenn das Spiel nicht startet oder falsch aussieht.
+# Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
+settings-bios-slot-a5200-stock-bios = Atari 5200 BIOS

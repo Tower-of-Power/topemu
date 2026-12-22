@@ -206,3 +206,18 @@ error-libretro-load-game = Der libretro-Kern konnte diese Datei nicht laden. { $
 error-libretro-no-core = Kein installierter libretro-Kern unterstützt .{ $extension }-Dateien. Füge einen Kern unter Einstellungen → Libretro-Kerne hinzu.
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Dieser libretro-Kern ist nicht mit { -product-name } kompatibel. { $detail }
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.
+error-a5200-bios-missing = { $slot } wurde nicht gefunden. Wähle deine Kopie unter Einstellungen → BIOS.
+# Context: Launch-failure reason: the chosen Atari 5200 BIOS file cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.
+error-a5200-bios-unusable = { -product-name } konnte { $slot } nicht verwenden. Prüfe die Datei unter Einstellungen → BIOS. { $detail }
+# Context: Launch-failure reason: an incomplete Atari 5200 .car file. Room: a paragraph.
+error-a5200-cart-truncated = Diese Datei ist unvollständig. Besorge eine vollständige Kopie des Spiels.
+# Context: Launch-failure reason: the cartridge type saved for this game does not match the file. Auto is the menu choice. Room: a paragraph.
+error-a5200-cart-wrong-choice = Der für dieses Spiel gewählte Modultyp passt nicht zur Datei. Stelle in den Einstellungen des Spiels den Modultyp auf Auto.
+# Context: Launch-failure reason: the file is not the size of any Atari 5200 cartridge; $bytes is the size in bytes as plain digits. Room: a paragraph.
+error-a5200-cart-size = Diese Datei ist { $bytes } Byte groß. Das ist keine Größe eines Atari 5200-Moduls.
+# Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
+error-a5200-cart-ambiguous = Diese Datei passt zu zwei Modultypen. Wähle den Modultyp in den Einstellungen des Spiels.
