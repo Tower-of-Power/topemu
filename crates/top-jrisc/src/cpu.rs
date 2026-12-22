@@ -331,8 +331,8 @@ impl Cpu {
                 .is_some_and(|m| m.kind == Kind::Read && m.register == reg)
     }
 
-    fn can_issue(&self, inst: Decoded, retiring: Option<usize>) -> bool {
-        let bank = self.active_bank() << 5;
+    fn can_issue(&self, inst: Decoded, bank: u8, retiring_reg: u8) -> bool {
+        let bank = bank << 5;
         let reads = inst.form.reads;
         let operands = [
             (A, bank | inst.a),
@@ -344,14 +344,13 @@ impl Cpu {
         let enabled = operands.into_iter().filter(|(bit, _)| reads & bit != 0);
         if enabled
             .clone()
-            .any(|(_, reg)| self.pending_register(reg, retiring))
+            .any(|(_, reg)| self.pending_register(reg, None))
         {
             return false;
         }
         if reads & MATRIX != 0
-            && (0..((self.st.mtxc & 15) as u8).div_ceil(2)).any(|offset| {
-                self.pending_register(32 | (inst.a.wrapping_add(offset) & 31), retiring)
-            })
+            && (0..((self.st.mtxc & 15) as u8).div_ceil(2))
+                .any(|offset| self.pending_register(32 | (inst.a.wrapping_add(offset) & 31), None))
         {
             return false;
         }
@@ -365,24 +364,24 @@ impl Cpu {
             _ => 0,
         };
         if inst.form.reads_flags
-            && self.st.results.iter().enumerate().any(|(i, slot)| {
-                Some(i) != retiring && slot.is_some_and(|r| r.flag_mask & flags != 0)
-            })
+            && self
+                .st
+                .results
+                .iter()
+                .flatten()
+                .any(|r| r.flag_mask & flags != 0)
         {
             return false;
         }
-        if let Some(slot) = retiring {
-            let register = self.st.results[slot].map_or(NO_REG, |r| r.register);
-            let mut ports = enabled.map(|(_, reg)| reg);
-            if register != NO_REG
-                && ports.next().is_some_and(|first| {
-                    first != register
-                        && ports.clone().any(|reg| reg != first)
-                        && !ports.any(|reg| reg == register)
-                })
-            {
-                return false;
-            }
+        let mut ports = enabled.map(|(_, reg)| reg);
+        if retiring_reg != NO_REG
+            && ports.next().is_some_and(|first| {
+                first != retiring_reg
+                    && ports.clone().any(|reg| reg != first)
+                    && !ports.any(|reg| reg == retiring_reg)
+            })
+        {
+            return false;
         }
         inst.op != Op::Div || self.st.divider.is_none()
     }
@@ -886,15 +885,12 @@ impl Cpu {
             self.advance_matrix::<DEBUG>(if DEBUG { debug.as_deref_mut() } else { None });
         }
         let retiring = self.ready_result();
-        let bank = self.active_bank();
-        let word = self.st.words[0];
-        let inst = decode(self.variant(), word);
-        let ready = self.can_issue(inst, retiring);
+        let mut retiring_reg = NO_REG;
         if let Some(slot) = retiring {
+            retiring_reg = self.st.results[slot].map_or(NO_REG, |r| r.register);
             tick.commit = self.commit(slot);
         }
         let late_operand = self.read_indexed_store(if DEBUG { debug.as_deref_mut() } else { None });
-        let write_collision = retiring.is_some() && self.ready_result().is_some();
         let flags_store_pending = self.st.local.is_some_and(|memory| {
             memory.kind == Kind::Write && memory.address & !3 == self.variant().control_base()
         });
@@ -908,17 +904,23 @@ impl Cpu {
                 }
             } else if !self.try_irq(&mut tick)
                 && self.st.words_ready > 0
-                && ready
-                && !write_collision
                 && !late_operand
+                && (retiring.is_none() || self.ready_result().is_none())
             {
-                self.issue::<DEBUG>(
-                    inst,
-                    bank,
-                    word,
-                    &mut tick,
-                    if DEBUG { debug } else { None },
-                );
+                // Retirement has removed the producer the scoreboard used to
+                // exclude. Its destination still occupies the write port.
+                let bank = self.active_bank();
+                let word = self.st.words[0];
+                let inst = decode(self.variant(), word);
+                if self.can_issue(inst, bank, retiring_reg) {
+                    self.issue::<DEBUG>(
+                        inst,
+                        bank,
+                        word,
+                        &mut tick,
+                        if DEBUG { debug } else { None },
+                    );
+                }
             }
         }
         if !local_busy && !matrix_busy && !self.irq_stack_pending() && tick.transfer.is_none() {
