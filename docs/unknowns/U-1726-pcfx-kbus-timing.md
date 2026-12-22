@@ -27,3 +27,9 @@ opportunities after active picture are reserved for refresh in both
 banks. HBlank-only SoundBox requests and the other clients use the
 remaining slots in priority order. These phases are deterministic
 implementation choices within the open timing question.
+
+The board composition evaluates the BG and Rainbow reads at the line latch
+and fetches SoundBox words on the nibble tick. Its CPU and real SCSI DMA
+requests use the four-clock grid from the encoder's line start. The
+comparator uses the separate encoder raster edge. ADR-0037 records these
+scheduling choices and their state identity.
