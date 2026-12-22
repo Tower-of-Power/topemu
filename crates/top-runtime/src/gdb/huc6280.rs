@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Little-endian HuC6280 RSP target for the PC Engine family.
+//! Little-endian `HuC6280` RSP target for the PC Engine family.
 //!
 //! Memory and instruction addresses are logical. The PCE probe resolves
 //! the current MPR mapping for each access and uses storage identities for

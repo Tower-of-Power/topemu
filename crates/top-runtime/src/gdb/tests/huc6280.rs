@@ -128,24 +128,24 @@ impl Stub {
     }
 }
 
+fn assert_read_only_target(session: PceSession) {
+    assert!(!session.default_allow_writes());
+    let mut stub = Stub::new(session, false);
+    assert!(crate::session::RuntimeSession::gdb_target(&mut stub.session).is_some());
+    assert_eq!(stub.send("?"), "T05thread:1;");
+    let xml = stub.send("qXfer:features:read:target.xml:0,3fff");
+    assert!(xml.contains("<architecture>huc6280</architecture>"));
+    assert_eq!(xml.matches("<reg ").count(), 15);
+    assert_eq!(stub.send("g").len(), 32);
+    assert_eq!(stub.send("P0=42"), "E30");
+    assert_eq!(stub.send("M2000,1:42"), "E30");
+}
+
 #[test]
 fn attaches_to_hucard_supergrafx_and_cd() {
-    for session in [
-        card(PceProfile::default()),
-        card(PceProfile::supergrafx()),
-        cd(),
-    ] {
-        assert!(!session.default_allow_writes());
-        let mut stub = Stub::new(session, false);
-        assert!(crate::session::RuntimeSession::gdb_target(&mut stub.session).is_some());
-        assert_eq!(stub.send("?"), "T05thread:1;");
-        let xml = stub.send("qXfer:features:read:target.xml:0,3fff");
-        assert!(xml.contains("<architecture>huc6280</architecture>"));
-        assert_eq!(xml.matches("<reg ").count(), 15);
-        assert_eq!(stub.send("g").len(), 32);
-        assert_eq!(stub.send("P0=42"), "E30");
-        assert_eq!(stub.send("M2000,1:42"), "E30");
-    }
+    assert_read_only_target(card(PceProfile::default()));
+    assert_read_only_target(card(PceProfile::supergrafx()));
+    assert_read_only_target(cd());
 }
 
 #[test]
