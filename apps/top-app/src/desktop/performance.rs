@@ -178,6 +178,9 @@ impl System {
             Stage::Presentation => "Frame overhead",
             Stage::Scheduler if matches!(self, Self::Ngcd | Self::NeoGeo) => "Scheduler loop",
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
+            Stage::Scheduler if matches!(self, Self::Atari7800) => {
+                "Console (board, RIOT, cartridge)"
+            }
             Stage::Scheduler if matches!(self, Self::Atari5200) => {
                 "Console (6502, ANTIC, GTIA, POKEY)"
             }
