@@ -292,6 +292,10 @@ fn accepted_tails() {
 
 #[test]
 fn every_invalid_file_has_its_error() {
+    use MediaError::{
+        BadRecordSize, BadSectorIndex, DataOutOfRange, DuplicateTrack, MissingSectorList,
+        ShortSectorList, Truncated, UnterminatedChunks,
+    };
     // One record: header at 0, list chunk at 32 (one entry at 40), data chunk
     // at 48, its 128 bytes at 56, terminator at 184.
     let good = record(&track(0, vec![sector(1, 0, 128)]));
@@ -306,7 +310,7 @@ fn every_invalid_file_has_its_error() {
         track.extras = vec![(kind, 1, 0)];
         file(&[record(&track)])
     };
-    let whole = file(&[good.clone()]);
+    let whole = file(std::slice::from_ref(&good));
     let mut short_tail = whole.clone();
     short_tail.extend_from_slice(&[1, 0, 0, 0]);
     let mut stub_tail = whole.clone();
@@ -314,10 +318,6 @@ fn every_invalid_file_has_its_error() {
     let mut far = whole.clone();
     far[28..32].copy_from_slice(&word(10_000));
 
-    use MediaError::{
-        BadRecordSize, BadSectorIndex, DataOutOfRange, DuplicateTrack, MissingSectorList,
-        ShortSectorList, Truncated, UnterminatedChunks,
-    };
     let cases = [
         (whole[..47].to_vec(), Truncated),
         (far, Truncated),

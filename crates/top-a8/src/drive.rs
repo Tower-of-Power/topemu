@@ -841,8 +841,8 @@ impl Drive {
 
     /// Puts a disk in the drive before power-on. Returns `false` for an index
     /// the shelf does not have.
-    pub fn load(&mut self, index: u8, shelf: &DiskShelf) -> bool {
-        let Some(disk) = shelf.disk(index) else {
+    pub fn load(&mut self, index: u8, disks: &DiskShelf) -> bool {
+        let Some(disk) = disks.disk(index) else {
             return false;
         };
         self.st.inserted = index.saturating_add(1);
@@ -900,15 +900,15 @@ impl Drive {
     }
 
     /// Runs everything before `now` and the steps and transmit edges at `now`.
-    pub fn transmit(&mut self, now: u64, shelf: &mut DiskShelf) {
-        let disk = shelf.held(self.st.inserted);
+    pub fn transmit(&mut self, now: u64, disks: &mut DiskShelf) {
+        let disk = disks.held(self.st.inserted);
         self.run(now, true, disk);
     }
 
     /// Observes the computer's lines at `now`, after its bus access, and takes
     /// the samples due at this tick.
-    pub fn receive(&mut self, now: u64, lines: HostLines, shelf: &mut DiskShelf) {
-        let mut disk = shelf.held(self.st.inserted);
+    pub fn receive(&mut self, now: u64, lines: HostLines, disks: &mut DiskShelf) {
+        let mut disk = disks.held(self.st.inserted);
         self.run(now, true, disk.as_deref_mut());
         let asserted = !lines.command;
         if asserted && !self.st.asserted {
@@ -934,13 +934,13 @@ impl Drive {
     /// Puts disk `index` of the shelf in the drive at `now` and returns the
     /// index of the one taken out. A host event takes effect before the steps
     /// of its own tick. An index the shelf does not have empties the drive.
-    pub fn insert(&mut self, now: u64, index: u8, shelf: &mut DiskShelf) -> Option<u8> {
-        self.change_disk(now, Some(index), shelf)
+    pub fn insert(&mut self, now: u64, index: u8, disks: &mut DiskShelf) -> Option<u8> {
+        self.change_disk(now, Some(index), disks)
     }
 
     /// Takes the disk out at `now`.
-    pub fn eject(&mut self, now: u64, shelf: &mut DiskShelf) -> Option<u8> {
-        self.change_disk(now, None, shelf)
+    pub fn eject(&mut self, now: u64, disks: &mut DiskShelf) -> Option<u8> {
+        self.change_disk(now, None, disks)
     }
 
     /// The scalar state, saved with [`Drive::blocks`].
@@ -1116,16 +1116,16 @@ impl Drive {
         }
     }
 
-    fn change_disk(&mut self, now: u64, index: Option<u8>, shelf: &mut DiskShelf) -> Option<u8> {
-        let mut disk = shelf.held(self.st.inserted);
+    fn change_disk(&mut self, now: u64, index: Option<u8>, disks: &mut DiskShelf) -> Option<u8> {
+        let mut disk = disks.held(self.st.inserted);
         self.run(now, false, disk.as_deref_mut());
         self.settle_motor(now, disk.as_deref());
         let previous = self.inserted();
-        let next = index.filter(|&index| shelf.disk(index).is_some());
+        let next = index.filter(|&index| disks.disk(index).is_some());
         self.st.inserted = next.map_or(0, |index| index.saturating_add(1));
         self.st.mount = self.st.mount.wrapping_add(1);
         self.st.controller = 0xef;
-        let disk = next.and_then(|index| shelf.disk(index));
+        let disk = next.and_then(|index| disks.disk(index));
         self.st.head = last_track(disk);
         if let Some(disk) = disk {
             self.st.percom = percom_of(disk.geometry());

@@ -93,14 +93,14 @@ pub(super) fn parse(bytes: &[u8]) -> Result<DiskImage, MediaError> {
         }
         let record = tail.get(..size).ok_or(MediaError::Truncated)?;
         at += size;
-        let (number, side) = (record[8], record[9]);
-        if u16_at(record, 4) != Some(0) || side > 1 {
+        let (number, face) = (record[8], record[9]);
+        if u16_at(record, 4) != Some(0) || face > 1 {
             continue;
         }
-        if !seen.insert((number, side)) {
+        if !seen.insert((number, face)) {
             return Err(MediaError::DuplicateTrack);
         }
-        let track = parse_track(record, number, side)?;
+        let track = parse_track(record, number, face)?;
         copies += track.entries.len();
         if copies > usize::from(u16::MAX) {
             return Err(MediaError::TooLarge);
@@ -111,7 +111,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<DiskImage, MediaError> {
 }
 
 /// Walks the chunk chain of a track record and reads its sector list.
-fn parse_track(record: &[u8], number: u8, side: u8) -> Result<Track<'_>, MediaError> {
+fn parse_track(record: &[u8], number: u8, face: u8) -> Result<Track<'_>, MediaError> {
     let count = usize::from(u16_at(record, 10).ok_or(MediaError::Truncated)?);
     let default_size = 128u16 << (record[14] & 3);
     let flags = u32_at(record, 16).ok_or(MediaError::Truncated)?;
@@ -198,7 +198,7 @@ fn parse_track(record: &[u8], number: u8, side: u8) -> Result<Track<'_>, MediaEr
     }
     Ok(Track {
         number,
-        side,
+        side: face,
         mfm: flags & TRACK_MFM != 0,
         entries,
     })
