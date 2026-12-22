@@ -138,10 +138,10 @@ default = true
 [[hacks]]
 id = "HACK-0016"
 title = "Discrete TI VDP access and status phase"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
-issue = 542
-default = true
+issue = 253
+default = false
 
 [[hacks]]
 id = "HACK-0017"

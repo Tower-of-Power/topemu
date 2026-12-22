@@ -42,6 +42,7 @@ pub mod ngp;
 pub mod pce;
 pub mod pcfx;
 pub mod profile;
+pub mod run;
 pub mod sms;
 pub mod snes;
 pub mod tdo;
@@ -72,6 +73,7 @@ pub use x32cd::{
 
 pub use access::{HistoryStamp, MachineAccess, MachineOwner, Provisional};
 pub use diagnostics::{DiagnosticEvent, DiagnosticMachine, Drive, DriveState, DriveStatus};
+pub use exec::MAX_MASTERS;
 pub use exec::{
     AddressRegister, ArbiterId, AuditDeclaration, AuditError, BusCounters, Composition, Counters,
     Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, MasterSlot, Play,

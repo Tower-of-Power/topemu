@@ -19,7 +19,7 @@
 
 use top_state::pod_struct;
 
-use super::{ACTIVE_LINES, COLLISION, Error, Event, FRAME, OVERFLOW, TiVdp};
+use super::{ACTIVE_LINES, COLLISION, Event, FRAME, OVERFLOW, TiVdp};
 use crate::legacy_picture::{
     MULTICOLOR_BITS, glyph_pixel, graphics_i_colour_address, graphics_ii_row_address,
     multicolor_row_address, name_address, pattern_row_address, sprite_covers, sprite_row,
@@ -122,15 +122,12 @@ impl TiVdp {
         }
     }
 
-    pub(super) fn step_dot(
-        &mut self,
-        next: u64,
-        emit: &mut impl FnMut(Event),
-    ) -> Result<(), Error> {
+    pub(super) fn step_dot(&mut self, next: u64, emit: &mut impl FnMut(Event)) {
         let (tick, line, dot) = self.next_dot();
-        if line == ACTIVE_LINES && dot == 0 {
-            self.require_timing(tick, emit)?;
+        self.service_transfer(tick, line, dot);
+        if line == ACTIVE_LINES && dot == 0 && self.state.status & FRAME == 0 {
             self.state.status |= FRAME;
+            self.state.frame_edge = Some(tick);
         }
         if line < ACTIVE_LINES {
             let mode = self.mode();
@@ -138,7 +135,6 @@ impl TiVdp {
                 self.state.sprites = SpriteLine::EMPTY;
             }
             if dot == GRAPHICS_START && self.display_enabled() && mode.sprites() {
-                self.require_timing(tick, emit)?;
                 self.evaluate_sprites(line);
             }
             if dot >= GRAPHICS_START && self.display_enabled() && mode.sprites() {
@@ -154,7 +150,6 @@ impl TiVdp {
             }
         }
         self.state.next_dot = next;
-        Ok(())
     }
 
     fn signal(&self, mode: Mode, line: u16, dot: u16) -> VideoSignal {

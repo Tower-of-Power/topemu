@@ -62,11 +62,6 @@ fn video_defaults_match_the_registry() {
                 assert!(!VideoHacks::DEFAULT.used(id));
                 VideoHacks::PBC_DEFAULT
             }
-            HackId::TiVdpAccessPhase => {
-                assert!(!VideoHacks::DEFAULT.used(id));
-                assert!(!VideoHacks::PBC_DEFAULT.used(id));
-                VideoHacks::TI_DEFAULT
-            }
             _ => VideoHacks::DEFAULT,
         };
         assert_eq!(defaults.used(id), default, "{name}");
