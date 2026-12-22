@@ -132,8 +132,8 @@ pub use budget::{
 pub use cue::{cue_bin_members, cue_watch_paths};
 pub use error::{DiscError, ErrorKind};
 pub use family::{
-    DiscCandidates, DiscEvidence, DiscFamily, DiscIdentification, IsoDiagnostic,
-    SegaDiscTargetHint, identify_disc,
+    DiscCandidates, DiscEvidence, DiscFamily, DiscIdentification, IsoDiagnostic, PcfxBoard,
+    PcfxBootRecord, PcfxBootVerdict, PcfxDisc, PcfxRecordFault, SegaDiscTargetHint, identify_disc,
 };
 pub use import::{
     DiscFileProbe, ImportOptions, ResidentDisc, StreamOptions, import_cooked_iso, import_cue,

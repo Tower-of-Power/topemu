@@ -46,7 +46,7 @@ const EXPECTED_MARK_TILE: [u8; 16] = [
 const MIN_HANDOVER_TICKS: u64 = 1_350_000 * 4;
 const MAX_HANDOVER_TICKS: u64 = 1_750_000 * 4;
 
-/// Expected handover window for the CGB/AGB open splash (nominal 19 VBlanks up to holdoff).
+/// Expected handover window for the CGB/AGB open splash (nominal 19 vertical blanks up to holdoff).
 const MIN_COLOR_HANDOVER_TICKS: u64 = 1_200_000 * 4;
 const MAX_COLOR_HANDOVER_TICKS: u64 = 3_200_000 * 4;
 
@@ -602,7 +602,9 @@ fn parse_rgb_configs(readme: &str) -> BTreeMap<String, PaletteTriplet> {
     configs
 }
 
-fn parse_auto_and_collisions(readme: &str) -> (Vec<(u8, String)>, Vec<(u8, u8, String)>) {
+type PaletteSelectors = (Vec<(u8, String)>, Vec<(u8, u8, String)>);
+
+fn parse_auto_and_collisions(readme: &str) -> PaletteSelectors {
     let auto_sec = readme
         .split("### Automatic selector")
         .nth(1)
@@ -881,17 +883,17 @@ fn open_dmg_and_mgb_handover_zero_and_nonzero_checksum() {
     let mgb_boot = build_open_boot("mgb");
     let logo = synthetic_logo();
 
-    let (dmg_nz_at, dmg_nz_div) = boot_and_verify(GbProfile::DmgB, &dmg_boot, &logo, 0x41, None);
-    let (dmg_z_at, dmg_z_div) = boot_and_verify(GbProfile::DmgB, &dmg_boot, &logo, 0xe7, None);
-    let (mgb_nz_at, mgb_nz_div) = boot_and_verify(GbProfile::Mgb, &mgb_boot, &logo, 0x41, None);
-    let (mgb_z_at, mgb_z_div) = boot_and_verify(GbProfile::Mgb, &mgb_boot, &logo, 0xe7, None);
-
-    assert_eq!(dmg_nz_at, dmg_z_at);
-    assert_eq!(dmg_nz_at, mgb_nz_at);
-    assert_eq!(dmg_nz_at, mgb_z_at);
-    assert_eq!(dmg_nz_div, dmg_z_div);
-    assert_eq!(dmg_nz_div, mgb_nz_div);
-    assert_eq!(dmg_nz_div, mgb_z_div);
+    let expected = boot_and_verify(GbProfile::DmgB, &dmg_boot, &logo, 0x41, None);
+    for (profile, boot, checksum) in [
+        (GbProfile::DmgB, &dmg_boot, 0xe7),
+        (GbProfile::Mgb, &mgb_boot, 0x41),
+        (GbProfile::Mgb, &mgb_boot, 0xe7),
+    ] {
+        assert_eq!(
+            boot_and_verify(profile, boot, &logo, checksum, None),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -913,10 +915,12 @@ fn open_dmg_and_mgb_accept_malformed_headers_without_lockup() {
         assert_eq!((at_zero_logo, div_zero_logo), (base_at, base_div));
         assert_eq!((at_ones_logo, div_ones_logo), (base_at, base_div));
 
-        let (at_bad_nz, div_bad_nz) = boot_and_verify(profile, boot, &good_logo, 0x41, Some(0x99));
-        let (at_bad_z, div_bad_z) = boot_and_verify(profile, boot, &good_logo, 0x41, Some(0x00));
-        assert_eq!((at_bad_nz, div_bad_nz), (base_at, base_div));
-        assert_eq!((at_bad_z, div_bad_z), (base_at, base_div));
+        for checksum in [0x99, 0x00] {
+            assert_eq!(
+                boot_and_verify(profile, boot, &good_logo, 0x41, Some(checksum)),
+                (base_at, base_div)
+            );
+        }
 
         let (at_both, div_both) = boot_and_verify(profile, boot, &ones_logo, 0x41, Some(0x55));
         assert_eq!((at_both, div_both), (base_at, base_div));

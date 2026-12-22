@@ -16,3 +16,7 @@ Sweep every source/destination offset at 1/2/4bpp, then expand walking bits into
 ## Current implementation choice
 
 Use the pinned VJ alignment and compare rules in notes 7, 9 and 14.
+
+The colour implementation rejects launches using reserved pixel sizes or
+A2 increment encoding and reports them through the blitter diagnostic.
+Other width encodings use the address formula in note 4.
