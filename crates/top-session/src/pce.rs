@@ -344,7 +344,7 @@ impl PceSession {
         })
     }
 
-    fn record_field_cadence(&mut self, info: top_host_api::FieldInfo, complete: bool) {
+    fn record_field_cadence(&mut self, info: top_core::av::FieldInfo, complete: bool) {
         let period = info.end - info.start;
         if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
             self.field_ticks = period;
