@@ -333,9 +333,10 @@ sees only the connector's pins or bytes.
   resolves shared wires with no latency, several times inside one edge
   (§1.2). No schedule with `L >= 1` reproduces that. It stays fused, as one
   seat with several screens, until one of two things is decided with
-  evidence: a re-specified cable with one tick of latency, or a joint-edge
+  evidence: a re-specified cable with a latency (one master cycle is the
+  natural candidate), or a joint-edge
   mode in which the bench steps a component edge by edge. Neither is
-  designed here. Whether one tick of latency is defensible against hardware
+  designed here. Whether such a latency is defensible against hardware
   evidence is recorded as
   [U-3400](../unknowns/U-3400-gba-link-wire-latency.md).
 - C9. **An end outside the bench.** A cable end may be something that is not
@@ -615,8 +616,8 @@ delegation.
   (`crates/top-host-api/src/lib.rs:97`); the kernel entry takes any target.
 - Whether any session type is `Send`. The design does not need it (§2.12).
 - Hot-plug behaviour of every link connector.
-- Whether a Game Boy Advance cable with one tick of latency is defensible
-  against hardware evidence (C8, U-3400). Multi-boot and wireless adapter
+- Whether a Game Boy Advance cable with a latency of one master cycle is
+  defensible against hardware evidence (C8, U-3400). Multi-boot and wireless adapter
   timing were not examined.
 - How the integrity gate would treat a bench of several seats was not
   designed; the first version refuses (§2.9).

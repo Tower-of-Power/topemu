@@ -1,7 +1,7 @@
 ---
 system: gba
 component: "GBA link cable wire latency"
-question: "Is a model in which a level driven on SC, SD or SO reaches the other console one bus edge later distinguishable from the hardware, or from today's same-edge model, by any software?"
+question: "Is a model in which a level driven on SC, SD or SO reaches the other console one master cycle later distinguishable from the hardware, or from today's same-edge model, by any software?"
 impact: medium
 impact_note: "decides whether the Game Boy Advance link can become a bench cable (ADR-0040 C8)"
 filed_from: "[ADR-0040](../adr/0040-multi-machine-bench.md) §2.7 C8"
@@ -13,10 +13,11 @@ filed_from: "[ADR-0040](../adr/0040-multi-machine-bench.md) §2.7 C8"
 
 The fused link composition resolves the shared wires of the Game Boy Advance
 link with no latency: one immutable pin vector is computed from every seat's
-drive and presented to every seat inside the same bus edge, in several
-phases of that edge. Would a model in which a driven level reaches the other
-consoles one bus edge later (about 59.6 ns) give a different result for any
-software, and which of the two is closer to the hardware?
+drive and presented to every seat inside the same oscillator edge, in
+several phases of that edge. Would a model in which a driven level reaches
+the other consoles one master cycle later (375 ticks of the Game Boy Advance
+domain, about 59.6 ns; `crates/top-time/src/gba.rs:98-99`) give a different
+result for any software, and which of the two is closer to the hardware?
 
 ## Why it matters
 
@@ -35,7 +36,7 @@ polling, multi-boot and third-party accessories all sit on these wires.
   Confidence: this is the current implementation choice, not hardware
   evidence.
 - Physics: a cable of about one metre propagates in a few nanoseconds, an
-  order of magnitude below one bus edge, and the receiving console
+  order of magnitude below one master cycle, and the receiving console
   synchronises an external input to its own clock. Neither figure has been
   measured for this hardware. Confidence: unverified.
 - No source read so far states the input synchronisation delay of the SIO
@@ -47,7 +48,7 @@ polling, multi-boot and third-party accessories all sit on these wires.
 
 1. Analysis without hardware: enumerate every place where one seat samples a
    wire in the same edge another seat changes it, and decide for each whether
-   a one-edge delay can change an observable value. If none can, the two
+   a delay of one master cycle can change an observable value. If none can, the two
    models are equivalent for software and the choice is free.
 2. A two-console test program that drives a pin from a timed store on one
    console and samples it in a tight loop on the other, comparing the first
