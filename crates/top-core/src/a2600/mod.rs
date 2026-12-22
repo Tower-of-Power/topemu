@@ -966,7 +966,7 @@ impl System<A2600> {
         {
             stops.push(StopRequest {
                 site: StopSite::FieldEnd,
-                source: SourceId::Device(Target::Tia as u16),
+                source: top_bus::SourceId::Device(Target::Tia as u16),
                 at: cut,
                 occurrence: boundary.sequence,
                 rule_id: step.rule_id,

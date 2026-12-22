@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_6502::Snapshot;
 use top_state::{
-    Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
+    MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, PowerOn, Schema, Visitor,
     },
@@ -210,8 +210,8 @@ impl Stateful for Machine {
         describe::<Tia, _>(w, TIA_PATH, TIA_CHUNK);
         describe::<top_riot::Registers, _>(w, RIOT_PATH, RIOT_CHUNK);
         describe::<Latches, _>(w, CART_PATH, CART_CHUNK);
-        describe::<Jack, _>(w, LEFT_PATH, JACK_CHUNK);
-        describe::<Jack, _>(w, RIGHT_PATH, JACK_CHUNK);
+        describe::<top_a2600::io::Jack, _>(w, LEFT_PATH, JACK_CHUNK);
+        describe::<top_a2600::io::Jack, _>(w, RIGHT_PATH, JACK_CHUNK);
         describe::<InputPins, _>(w, INPUT_PATH, INPUT_CHUNK);
         describe::<eeprom::Serial, _>(w, eeprom::PATH, SERIAL_CHUNK);
         describe::<TiaSound, _>(w, SOUND_PATH, SOUND_CHUNK);

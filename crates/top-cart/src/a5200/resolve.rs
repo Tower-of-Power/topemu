@@ -5,9 +5,10 @@
 use alloc::{format, string::String};
 use sha1::{Digest, Sha1};
 
+use crate::cart_envelope::{self, HEADER_LEN};
+
 use super::{Fact, Scheme, lookup_sha1};
 
-const HEADER_LEN: usize = 16;
 const TRAILER_LEN: usize = 24;
 const SIXTEEN: [Scheme; 2] = [Scheme::Linear16TwoChip, Scheme::Linear16OneChip];
 const FORTY: [Scheme; 2] = [Scheme::BountyBob, Scheme::BountyBobFixedFirst];
@@ -131,25 +132,20 @@ pub const fn needs_full_digest(len: u64) -> bool {
 }
 
 fn split(input: &[u8]) -> Result<(&[u8], HeaderEvidence), ResolveError> {
-    if !input.starts_with(b"CART") {
-        return Ok((input, HeaderEvidence::Absent));
-    }
-    let (header, payload) = input
-        .split_at_checked(HEADER_LEN)
-        .ok_or(ResolveError::TruncatedHeader)?;
-    let word = |at: usize| {
-        u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+    let (payload, header) =
+        cart_envelope::split(input).map_err(|_| ResolveError::TruncatedHeader)?;
+    let Some(header) = header else {
+        return Ok((payload, HeaderEvidence::Absent));
     };
-    let checksum = payload
-        .iter()
-        .fold(0u32, |sum, &byte| sum.wrapping_add(u32::from(byte)));
-    let evidence = match Scheme::from_cart_type(word(4)) {
-        _ if word(12) != 0 => HeaderEvidence::Rejected(HeaderRejection::ReservedNotZero),
-        None => HeaderEvidence::Rejected(HeaderRejection::UnsupportedType(word(4))),
+    let evidence = match Scheme::from_cart_type(header.type_id) {
+        _ if header.reserved != 0 => HeaderEvidence::Rejected(HeaderRejection::ReservedNotZero),
+        None => HeaderEvidence::Rejected(HeaderRejection::UnsupportedType(header.type_id)),
         Some(scheme) if scheme.payload_len() != payload.len() => {
             HeaderEvidence::Rejected(HeaderRejection::Length)
         }
-        Some(_) if word(8) != checksum => HeaderEvidence::Rejected(HeaderRejection::Checksum),
+        Some(_) if !header.checksum_matches(payload) => {
+            HeaderEvidence::Rejected(HeaderRejection::Checksum)
+        }
         Some(scheme) => HeaderEvidence::Valid(scheme),
     };
     Ok((payload, evidence))
