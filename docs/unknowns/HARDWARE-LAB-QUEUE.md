@@ -149,6 +149,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 ## SG-1000 / SC-3000 (`sg1000`, `sc3000`)
 
 - [U-0521 — SC-3000 floating and overlapping I/O reads](U-0521-sc-bus-contention.md) (I/O read bus; impact low — software probe for the refresh residue at $E0 and for VDP data against the PPI port C latch at $9E, removes HACK-0017)
+- [U-0525 — TI VDP slots, overspeed accesses and lost frame flag on Sega boards](U-0525-sg-vdp-access-phase.md) (discrete TMS9918A / TMS9929A; impact medium — paired-access and F-polling ROM with an on-screen result, then a logic-analyser trace of the VRAM strobes against sync and /INT)
 - [U-0528 — Interrupt acknowledge byte and unused SG pad bits](U-0528-sg-sc-bus-levels.md) (undriven bus levels; impact low — IM 2 table probe on both machines and odd pad reads on a bare SG)
 
 ## Mega CD (`mcd`)

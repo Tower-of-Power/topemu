@@ -94,6 +94,11 @@ fn retail_fighting_stick_and_arcade_pod_have_distinct_framing() {
     assert!(link.validate(NTSC).is_ok());
 }
 
+const NTSC_GUN: Host = Host::LightGun {
+    buttons: 0x11,
+    aim: Some([160, 10]),
+};
+
 #[test]
 fn pad_headphone_route_and_gun_leds_latch_from_the_final_word() {
     let mut link = TdoPbusState::power_on();

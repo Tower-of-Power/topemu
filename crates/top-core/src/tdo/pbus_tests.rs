@@ -6,8 +6,8 @@ use top_time::{TdoStandard, TdoTimebase};
 use crate::{
     System,
     tdo::{
-        Tdo, TdoProfile,
-        tests::{boot_synthetic, file_bytes, positional_bytes, run_to},
+        Tdo, TdoFaultProbe, TdoProfile,
+        tests::{boot_synthetic, file_bytes, positional_bytes, run_faults_to, run_to},
     },
 };
 use top_tdo::pbus_chain::{BIT_CLOCKS, LOAD_CLOCKS, Phase, TdoController, TdoPbusState};
@@ -458,9 +458,9 @@ fn live_arm_descriptor_rewrite_or_cancel_while_wire_is_active() {
             })
             .expect("live ARM rewrite");
         let load = system.tdo_pbus().next_edge().unwrap();
-        let mut faults = super::super::TdoFaultProbe::default();
+        let mut faults = TdoFaultProbe::default();
         for cut in [strobe - 1, strobe, strobe + 1] {
-            super::super::tests::run_faults_to(&mut system, cut, &mut faults);
+            run_faults_to(&mut system, cut, &mut faults);
             let mut found = faults.found().iter().map(|d| d.kind);
             let expected = (cut > strobe && !cancelled)
                 .then_some(top_bus::guest::GuestDiagnosticKind::TdoPbusRewrite);
