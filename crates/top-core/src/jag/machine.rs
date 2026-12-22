@@ -149,6 +149,35 @@ pub(super) fn cpu_config(grid: JagTimebase) -> Config {
     }
 }
 
+impl Board {
+    /// The OP's pixel step, reporting stored words only to a debugger.
+    fn tick_pixels<D: Capture>(&mut self, at: u64, debug: &mut D) {
+        if !D::ENABLED {
+            self.op.engine.tick_pixels(&mut self.tom.raster, at);
+            return;
+        }
+        self.op
+            .engine
+            .tick_pixels_observed(&mut self.tom.raster, at, &mut |first, words| {
+                for (word, &value) in (first..).zip(words) {
+                    if let Ok(word) = u16::try_from(word) {
+                        debug.push(DebugEvent::OpWrite { word, value });
+                    }
+                }
+            });
+    }
+
+    fn observe_irqs<D: Capture>(&self, signals: &Signals, debug: &mut D) {
+        if D::ENABLED && signals.tom != 0 {
+            debug.push(DebugEvent::TomIrq {
+                sources: signals.tom,
+                hc: self.tom.raster.read(4).unwrap_or_default(),
+                vc: self.tom.raster.read(6).unwrap_or_default(),
+            });
+        }
+    }
+}
+
 impl JagMachine {
     pub(super) fn next(&self, from: u64, target: u64) -> Option<u64> {
         let board = &self.board;
@@ -205,7 +234,9 @@ impl JagMachine {
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
             observe_field(debug, &board.tom.raster, at, self.bus.period);
-            board.op.sample_video(at, &board.tom.raster, &mut self.bus);
+            board
+                .op
+                .sample_video(at, &board.tom.raster, &mut self.bus, debug);
         }
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
@@ -221,11 +252,11 @@ impl JagMachine {
         board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
         if board.state.next_system == at {
-            board.op.engine.tick_pixels(&mut board.tom.raster, at);
+            board.tick_pixels(at, debug);
         }
         board
             .op
-            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals);
+            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
         if let Some(cd) = &mut board.cd {
@@ -260,6 +291,7 @@ impl JagMachine {
             }
             board.jerry.tick(at, &mut self.bus, debug);
         }
+        board.observe_irqs(&signals, debug);
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
             return;
