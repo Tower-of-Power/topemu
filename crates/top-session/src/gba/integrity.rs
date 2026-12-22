@@ -255,7 +255,8 @@ impl GbaSession {
     }
 
     /// The effective image a Hardcore achievement lookup must hash, or `None`
-    /// when this machine cannot hold a claim.
+    /// when this machine cannot hold a claim. `Some` says nothing about the
+    /// cold boot; the claim entry checks that.
     #[must_use]
     pub fn hardcore_lookup_image(&self) -> Option<&[u8]> {
         if self.claim_refusal().is_some() {
@@ -277,14 +278,17 @@ impl GbaSession {
     /// `true` enters Hardcore with this session's own evidence.
     ///
     /// # Errors
-    /// Same as [`Self::enter_integrity_claim`].
+    /// Same as [`Self::enter_integrity_claim`], and refuses while a Ranked or
+    /// Verify claim is active.
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), GbaClaimError> {
         if !enabled {
             self.leave_integrity_claim();
             return Ok(());
         }
-        if self.gate.active_claim().is_some() {
-            return Ok(());
+        match self.gate.active_claim() {
+            Some(IntegrityClaim::Hardcore) => return Ok(()),
+            Some(_) => return Err(GbaClaimError::Refused(CLAIMED)),
+            None => {}
         }
         let evidence = self
             .claim_evidence()

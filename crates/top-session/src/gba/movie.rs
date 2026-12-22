@@ -311,8 +311,9 @@ impl GbaSession {
 
     /// # Errors
     /// Playback requires matching cold evidence and a structurally valid stream.
+    /// An active claim refuses it: a movie may carry cheats and device input.
     pub fn start_playback(&mut self, movie: GbaMovie) -> Result<(), GbaMovieError> {
-        if !self.movie_available() {
+        if self.gate.forced || !self.movie_available() {
             return Err(GbaMovieError::Busy);
         }
         movie.validate()?;

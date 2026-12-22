@@ -115,7 +115,8 @@ pub struct GbaNetplay {
 
 impl GbaNetplay {
     /// Compare complete cold evidence before taking ownership of the session.
-    /// A Ranked session enters its claim before this call. It ends at the
+    /// Open play passes an unclaimed session. A Ranked session enters its
+    /// claim before this call. It ends at the
     /// first desync, before any peer state is accepted.
     ///
     /// # Errors

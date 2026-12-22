@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use top_core::gba::{CartInput, GbaCut, GbaInput, KeyMask, SensorSample};
 use top_host_api::{CoreSession, EnhancementClass, StateContext};
 
-use super::{BOOT, CHEATS, GbaClaimError, MOVIE, VERIFY};
+use super::{BOOT, CHEATS, CLAIMED, GbaClaimError, MOVIE, VERIFY};
 use crate::{
     IntegrityClaim,
     gba::{
@@ -185,4 +185,25 @@ fn ranked_desync_ends_the_claim_before_resync() {
     ranked.request_resync();
     assert_eq!(ranked.active_integrity_claim(), None);
     ranked.install_resync(source.resync_snapshot()).unwrap();
+}
+
+#[test]
+fn active_claim_refuses_playback() {
+    let mut source = admitted(1);
+    source.start_recording().unwrap();
+    source.set_live_cheats(source.cut(), &[cheat()]).unwrap();
+    run(&mut source, false);
+    let movie = source.finish_recording().unwrap();
+
+    let mut session = admitted(2);
+    claim(&mut session, IntegrityClaim::Ranked).unwrap();
+    assert_eq!(
+        session.start_playback(movie),
+        Err(crate::gba::GbaMovieError::Busy)
+    );
+    assert_eq!(
+        session.set_integrity_mode(true),
+        Err(GbaClaimError::Refused(CLAIMED))
+    );
+    session.start_recording().unwrap();
 }
