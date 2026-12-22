@@ -388,6 +388,22 @@ fn eeprom_write_busy_window_and_read_reply() {
 }
 
 #[test]
+fn state_restores_a_busy_write_window() {
+    let mut cart = mount(vec![0; 4], board(SaveHardware::Eeprom512B));
+    send(&mut cart, T0, "10 101011");
+    send(&mut cart, T0, &"0".repeat(65));
+    let ready = GbaCut::new(101_400 * CYCLE);
+    let mut saved = CartScalars::empty_slot();
+    cart.save_scalars(&mut saved);
+    assert_eq!(saved.deadline(), Some(ready));
+    assert_eq!(receive(&mut cart, ready, 1), [1]);
+    assert_eq!(cart.next_deadline(), None);
+    cart.load_scalars(&saved);
+    assert_eq!(cart.next_deadline(), Some(ready));
+    assert_eq!(receive(&mut cart, GbaCut::new(101_399 * CYCLE), 1), [0]);
+}
+
+#[test]
 fn large_eeprom_uses_the_low_ten_address_bits() {
     let mut image = vec![0xff; 0x2000];
     image[0x808] = 0x96;

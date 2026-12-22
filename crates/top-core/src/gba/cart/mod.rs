@@ -425,6 +425,7 @@ impl Cartridge {
         self.scalars.flash = Flash::COLD;
         self.scalars.eeprom.reset();
         self.scalars.rtc.deselect();
+        self.eeprom_hint = None;
     }
 
     /// The next cut at which the cartridge changes state by itself.
