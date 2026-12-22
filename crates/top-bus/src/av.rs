@@ -694,6 +694,35 @@ impl AudioSink for () {
     fn push(&mut self, _: PcmBatch<'_>) {}
 }
 
+/// Output that a stopped run can roll back to the end of its retained prefix.
+///
+/// A discarded pass writes tentative spans and samples. The sink must forget
+/// them when the run restores its entry state and replays only the prefix, and
+/// it must append the replayed prefix once, so that a run with stops produces
+/// the output of one without.
+pub trait Retain: FrameSink {
+    /// A position in the output.
+    type Mark: Copy;
+
+    /// The end of what the sink holds.
+    fn mark(&self) -> Self::Mark;
+
+    /// Forget everything after `mark`.
+    fn resume(&mut self, mark: Self::Mark);
+}
+
+impl Retain for FieldWriter<'_> {
+    type Mark = FieldPrefix;
+
+    fn mark(&self) -> FieldPrefix {
+        self.prefix()
+    }
+
+    fn resume(&mut self, mark: FieldPrefix) {
+        FieldWriter::resume(self, mark);
+    }
+}
+
 impl FrameSink for () {
     fn wants_pixels(&self) -> bool {
         false
