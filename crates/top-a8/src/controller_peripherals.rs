@@ -8,7 +8,7 @@
 //!
 //! Values below are electrical readback levels (1 = high). For a zero-based
 //! jack index `j`, pins 1–4 are the low-to-high bits of its four-bit PIA
-//! nibble, pin 6 reaches GTIA TRIGj, pin 9 reaches POT(2j) (A), and pin 5
+//! nibble, pin 6 reaches GTIA `TRIGj`, pin 9 reaches POT(2j) (A), and pin 5
 //! reaches POT(2j+1) (B). Pins 7 and 8 supply +5 V and ground. An unused
 //! digital contact reads high, and an unused POT contact is open. Timed
 //! counts below refer to nominal slow POT scans after POTGO, with chip
@@ -159,16 +159,16 @@
 //!   `8/1/high` under the compatibility profile. Scan POT afresh
 //!   after each change before comparing its latched readback.
 //!
-//! ### 5. Koala Technologies KoalaPad
+//! ### 5. Koala Technologies `KoalaPad`
 //!
-//! - **Contacts (single-source, Atari KoalaPad book and emulator
+//! - **Contacts (single-source, Atari `KoalaPad` book and emulator
 //!   corroboration for the physical axes and two tablet buttons).**
 //!   X is pin 9/POT A; Y is pin 5/POT B. Left and right tablet buttons
 //!   pull pins 3 and 4 low independently. Surface contact is detected
 //!   by the POT pair. A passive stylus or a finger produces the same
 //!   position signals. Altirra shares a tablet model with the CX77
 //!   and also accepts an optional active-low stylus button on pin 1;
-//!   the physical KoalaPad described in the book has two buttons.
+//!   the physical `KoalaPad` described in the book has two buttons.
 //!   Keep surface contact and button changes independent. [2][7][8][12]
 //! - **Transfer and pen up.** In the physical book's convention,
 //!   counts are high toward the top and left, near zero toward the
@@ -217,7 +217,8 @@
 //!   sensing. The rendered color contributes squared brightness,
 //!   using its low nibble plus 2 if the hue nibble is nonzero.
 //!   The separable weights across both dimensions are 1,2,1. Scale
-//!   the weighted sum by 289 and compare against 104. Accumulate
+//!   the weighted sum by 289. The provisional threshold is 104/289
+//!   on that scale (U-3379). Accumulate
 //!   down the window until the first qualifying row, at most once
 //!   per field. A pure black window stays idle. [7][13][15]
 //! - **Pulse and latch.** Altirra detects at the qualifying line's
@@ -260,8 +261,9 @@
 //!
 //! - U-3375 — Mechanical encoder scale, power-on phase and Trak-Ball JS timing.
 //! - U-3376 — CX85 power-on data, rollover timing and held-key selection.
-//! - U-3377 — Physical KoalaPad transfer and pen-up drive.
+//! - U-3377 — Physical `KoalaPad` transfer and pen-up drive.
 //! - U-3378 — Physical XG-1 optical response and pulse timing.
+//! - U-3379 — XG-1 compatibility threshold units.
 //!
 //! ## References
 //!
@@ -284,3 +286,27 @@
 //!
 //! Provenance: Stage 1 research consulted Altirra and Atari800 source
 //! and published hardware references.
+
+pub mod amiga_mouse;
+pub mod cx85;
+pub mod koalapad;
+pub mod st_mouse;
+pub mod trackball;
+pub mod xg1;
+
+mod mouse_motion;
+
+use crate::controller::PotDrive;
+
+const STEP: i64 = 1 << 16;
+
+const fn nominal_pot(count: u32) -> PotDrive {
+    PotDrive::Position(count << 16)
+}
+
+const fn button_pot(pressed: bool) -> PotDrive {
+    nominal_pot(if pressed { 1 } else { 228 })
+}
+
+#[cfg(test)]
+mod tests;
