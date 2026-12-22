@@ -64,10 +64,15 @@ const CPUS: [DebugCpu; 1] = [DebugCpu {
     ram_start: 0x2000,
 }];
 const SOURCES: [(SourceId, &str); 1] = [(PCE_CPU_SOURCE, "HuC6280")];
-const SPACES: [(AddressSpace, &str); 3] = [
+const ARCADE_RAM: AddressSpace = AddressSpace(18);
+const ARCADE_PORTS: AddressSpace = AddressSpace(19);
+const BASE_SPACES: usize = 3;
+const SPACES: [(AddressSpace, &str); 5] = [
     (PCE_LOGICAL_SPACE, "CPU logical"),
     (PCE_PHYSICAL_SPACE, "CPU physical"),
     (PCE_WRAM_SPACE, "Work RAM"),
+    (ARCADE_RAM, top_probe::symbols::pce::ARCADE_RAM),
+    (ARCADE_PORTS, top_probe::symbols::pce::ARCADE_PORTS),
 ];
 /// The longest `HuC6280` instruction, a block transfer.
 const LONGEST: usize = 7;
@@ -341,6 +346,38 @@ impl PceSession {
 }
 
 impl Probe for PceSession {
+    fn pce_audio_supported(&self) -> bool {
+        true
+    }
+
+    fn pce_cd_supported(&self) -> bool {
+        self.system.pce_cd_board().is_some()
+    }
+
+    fn pce_audio_view(&self) -> Result<top_host_api::PceAudioView, DebugError> {
+        Ok(crate::debug::pce_audio_cd::audio(
+            &self.system,
+            self.psg_muted,
+        ))
+    }
+
+    fn pce_cd_debug(&self) -> Result<top_host_api::PceCdView, DebugError> {
+        crate::debug::pce_audio_cd::cd(&self.system).ok_or(DebugError::Unsupported)
+    }
+
+    fn set_pce_psg_mute(&mut self, muted: [bool; 6]) -> Result<(), DebugError> {
+        self.psg_muted = muted;
+        Ok(())
+    }
+
+    fn set_pce_cd_trace(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if self.system.pce_trace_cd(enabled) {
+            Ok(())
+        } else {
+            Err(DebugError::Unsupported)
+        }
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }
@@ -350,7 +387,11 @@ impl Probe for PceSession {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &SPACES
+        if self.system.pce_arcade().is_some() {
+            &SPACES
+        } else {
+            &SPACES[..BASE_SPACES]
+        }
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
@@ -358,6 +399,8 @@ impl Probe for PceSession {
             PCE_LOGICAL_SPACE => Some(0x1_0000),
             PCE_PHYSICAL_SPACE => Some(0x20_0000),
             PCE_WRAM_SPACE => Some(WRAM_LEN),
+            ARCADE_RAM => Some(self.system.pce_arcade_ram()?.len() as u64),
+            ARCADE_PORTS => self.system.pce_arcade().map(|_| 0x100),
             _ => None,
         }
     }
@@ -437,8 +480,26 @@ impl Probe for PceSession {
         if end > len {
             return Err(DebugError::InvalidTarget);
         }
+        if space == ARCADE_RAM {
+            let ram = self
+                .system
+                .pce_arcade_ram()
+                .ok_or(DebugError::Unsupported)?;
+            let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+            let end = usize::try_from(end).map_err(|_| DebugError::InvalidTarget)?;
+            out.copy_from_slice(&ram[start..end]);
+            return Ok(());
+        }
         for (offset, slot) in (0u64..).zip(out) {
             let at = u32::try_from(address + offset).map_err(|_| DebugError::InvalidTarget)?;
+            if space == ARCADE_PORTS {
+                *slot = read(
+                    self.system
+                        .pce_arcade_port(at)
+                        .ok_or(DebugError::InvalidTarget)?,
+                );
+                continue;
+            }
             let peek = match space {
                 PCE_LOGICAL_SPACE => self
                     .system
