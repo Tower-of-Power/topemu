@@ -2447,6 +2447,10 @@ impl Staged {
         }
     }
 
+    pub(crate) fn a5200_bios_fallback(&self) -> bool {
+        matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
+    }
+
     /// The Atari 5200 jacks and how the host drives them, for the input
     /// sampler of this start.
     pub(crate) fn a5200_jacks(

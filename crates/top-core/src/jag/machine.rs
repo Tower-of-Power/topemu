@@ -40,8 +40,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-13/tie-1";
-pub const EPOCH: u32 = 13;
+pub(super) const POLICY: &[u8] = b"jag/epoch-14/tie-1";
+pub const EPOCH: u32 = 14;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -205,9 +205,7 @@ impl JagMachine {
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
             observe_field(debug, &board.tom.raster, at, self.bus.period);
-            board
-                .op
-                .sample_video(at, &board.tom.raster, board.state.unlocked, &mut self.bus);
+            board.op.sample_video(at, &board.tom.raster, &mut self.bus);
         }
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
@@ -336,11 +334,9 @@ impl JagMachine {
         let board = &mut self.board;
         for channel in CHANNELS {
             match channel.key {
-                Dma::Refresh => self
-                    .bus
-                    .refresh(at, !board.state.unlocked || board.op.idle()),
-                Dma::Blitter if board.state.unlocked => board.blitter.post(at, &mut self.bus),
-                Dma::Op if board.state.unlocked => board.op.post(at, &mut self.bus),
+                Dma::Refresh => self.bus.refresh(at, board.op.idle()),
+                Dma::Blitter => board.blitter.post(at, &mut self.bus),
+                Dma::Op => board.op.post(at, &mut self.bus),
                 _ => {}
             }
         }

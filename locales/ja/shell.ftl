@@ -81,6 +81,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = ゲーム再開時にスロット { $slot } へ保存します。
+shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
 
 ## Quick menu and background session (UX-A4).
 
@@ -1371,3 +1372,13 @@ calibration-restart = やり直す
 calibration-defaults = 初期値を使う
 # Context: Screen reader name of the square that shows where the stick is.
 calibration-plot = スティックの位置
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = GTIA 書き込みシャドー
+debug-a5200-antic-shadow = ANTIC 書き込みシャドー
+debug-a5200-pokey-shadow = POKEY 書き込みシャドー
+debug-a5200-profile-banks = カートリッジバンク別の集計
+debug-a5200-unbanked = バンクなし
+debug-a5200-profile-interrupts = 割り込みハンドラー
+debug-a5200-bank-cost = { $name } · { $instructions } 命令 · マスタークロック { $ticks } サイクル
+debug-a5200-handler-cost = { $source } ({ $address }) · { $entries } 回 · マスタークロック { $ticks } サイクル（呼び出し先を含む）

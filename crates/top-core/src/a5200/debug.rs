@@ -3,11 +3,15 @@
 
 use top_6502::{AccessKind, Direction, Proposal};
 use top_antic::{Beam, DmaKind};
-use top_bus::Size;
-use top_bus::a5200::{AccessRole, Chip, Context, Detail, Event, Interrupt, Owner, Position};
+use top_bus::a5200::{
+    AccessRole, BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position,
+    RAM_BACKING, ROM_BACKING,
+};
+use top_bus::{CycleBacking, Size};
+use top_cart::a5200::{Introspect, Window};
 use top_time::Time;
 
-use super::board::{Select, select};
+use super::board::{BIOS_LEN, Select, select};
 use super::{
     A5200, Machine,
     run::{SALLY, cycle_kind},
@@ -15,9 +19,10 @@ use super::{
 };
 use crate::{Exec, ProbeEvent, System, exec::Execution};
 
+#[derive(Clone, Copy)]
 pub(super) enum ProbePhase {
     Other,
-    Transfer(AccessKind),
+    Transfer(AccessKind, Option<CycleBacking>),
     End { returning: bool },
 }
 
@@ -162,7 +167,7 @@ impl Machine {
         beam: Beam,
         request: Proposal,
         byte: u8,
-        banks: [u8; 2],
+        (banks, cart_window): ([u8; 2], Option<Window>),
     ) {
         if !X::OBSERVED {
             return;
@@ -195,8 +200,49 @@ impl Machine {
             },
             beam,
             None,
-            ProbePhase::Transfer(request.kind),
+            ProbePhase::Transfer(request.kind, self.cycle_backing(request, cart_window)),
         );
+    }
+
+    pub(super) fn debug_cart_window(&self, request: Proposal) -> Option<Window> {
+        (request.direction == Direction::Read
+            && select(request.pin_address) == Select::Cart
+            && !self.cart.reads_from_switched_bank())
+        .then(|| self.cart.window(request.pin_address))
+        .flatten()
+    }
+
+    fn cycle_backing(
+        &self,
+        request: Proposal,
+        cart_window: Option<Window>,
+    ) -> Option<CycleBacking> {
+        let address = request.pin_address;
+        let (space, offset, bank) = match select(address) {
+            Select::Dram => (RAM_BACKING, u32::from(address), 0),
+            Select::Cart if request.direction == Direction::Read => {
+                let window = if self.cart.reads_from_switched_bank() {
+                    self.cart.window(address)
+                } else {
+                    cart_window
+                }?;
+                (
+                    ROM_BACKING,
+                    u32::try_from(window.offset).ok()?,
+                    u16::from(window.bank),
+                )
+            }
+            Select::Bios if request.direction == Direction::Read => {
+                let offset = usize::from(address) & (BIOS_LEN - 1);
+                (BIOS_BACKING, u32::try_from(offset).ok()?, 0)
+            }
+            _ => return None,
+        };
+        Some(CycleBacking {
+            space,
+            offset,
+            bank,
+        })
     }
 
     pub(super) fn observe_bank<X: Exec>(
@@ -253,7 +299,11 @@ impl Machine {
                 interrupt,
                 returning: matches!(phase, ProbePhase::End { returning: true }),
                 access_role: match phase {
-                    ProbePhase::Transfer(kind) => Some(access_role(kind)),
+                    ProbePhase::Transfer(kind, _) => Some(access_role(kind)),
+                    _ => None,
+                },
+                backing: match phase {
+                    ProbePhase::Transfer(_, backing) => backing,
                     _ => None,
                 },
             },

@@ -82,6 +82,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = La ranura { $slot } se guarda al reanudar el juego.
+shell-notice-a5200-open-bios = La BIOS original no está disponible. Se usará la BIOS abierta de Atari 5200 integrada.
 
 ## Quick menu and background session (UX-A4).
 
@@ -1374,3 +1375,13 @@ calibration-restart = Repetir
 calibration-defaults = Por defecto
 # Context: Screen reader name of the square that shows where the stick is.
 calibration-plot = Posición del stick
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = Escrituras de GTIA
+debug-a5200-antic-shadow = Escrituras de ANTIC
+debug-a5200-pokey-shadow = Escrituras de POKEY
+debug-a5200-profile-banks = Totales por banco
+debug-a5200-unbanked = Sin banco
+debug-a5200-profile-interrupts = Rutinas de interrupción
+debug-a5200-bank-cost = { $name } · { $instructions } instrucciones · { $ticks } ciclos de reloj maestro
+debug-a5200-handler-cost = { $source } en { $address } · { $entries } entradas · { $ticks } ciclos de reloj maestro, con subrutinas
