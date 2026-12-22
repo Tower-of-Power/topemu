@@ -101,10 +101,10 @@ use top_state::{
 use top_time::DomainId;
 
 use crate::{
-    Composition, CycleKind, CycleStatus, Event, Exec, Execution, Inspect, Play, ProbeEvent,
-    Reservation, Resource, ResourceTable, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite,
-    SubmitError, System, TableKind, Time,
-    exec::{DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties},
+    Composition, CycleKind, CycleStatus, Event, Exec, Execution, Inspect, MachineOwner, Play,
+    ProbeEvent, Reservation, Resource, ResourceTable, Rewind, RuleMatch, RunFault, RunOutcome,
+    StopRequest, StopSite, SubmitError, System, TableKind, Time,
+    run::{Pass, StopPlan, StopWorkspace, run_stoppable, site_order},
 };
 use cart::{Cartridge, ElfOptions, Mapper, MapperError};
 use top_bus::av::{
@@ -836,133 +836,88 @@ impl System<A2600> {
         S: Retain,
     {
         let from = self.cut();
-        let outcome = self.run_frame_observed(exec, horizon, workspace, frame_step, output);
+        let outcome = run_stoppable(
+            self,
+            &owner::KEY,
+            exec,
+            horizon,
+            StopWorkspace {
+                recovery: workspace.recovery,
+                equality: workspace.equality,
+                receipts: None,
+            },
+            &mut FrameStopPlan { output, frame_step },
+        );
         self.frame_result(from, outcome)
     }
+}
 
-    fn run_frame_observed<O, R, S>(
-        &mut self,
-        exec: &mut Inspect<O>,
-        horizon: Time,
-        workspace: &mut FrameWorkspace<'_>,
-        frame_step: Option<RuleMatch<R>>,
-        mut output: Option<&mut S>,
-    ) -> RunOutcome<R>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
-        S: Retain,
-    {
-        let from = self.cut();
-        if A2600::reference_bounds(&self.machine.sys, from, horizon).is_none() {
-            return RunOutcome::InvalidTarget;
-        }
-        if !exec.stopping {
-            return RunOutcome::InvalidPolicy;
-        }
-        if let Err(error) = workspace
-            .equality
-            .check(&self.machine)
-            .and_then(|()| self.save(workspace.recovery))
-        {
-            return RunOutcome::StateError(error);
-        }
-        if from == horizon {
-            return RunOutcome::Reached(from);
-        }
-        if let Some(history) = exec.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                exec.invalidate_history();
-            } else if history.admissions != self.debug_admissions {
-                exec.resume.clear();
-            }
-        }
+mod owner {
+    /// Capability for running the Atari 2600 scheduler.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
 
-        let table = A2600::table(exec.table);
-        let entry = RunMark::take(exec);
-        let mut run = Execution::new(exec, horizon.edge, table);
-        run.pass = Pass::Armed;
-        run.from = from.edge;
-        run.with_matches();
-        self.machine.begin_provisional();
-        let prefix = output.as_deref().map(Retain::mark);
-        if let Some(writer) = output.as_deref_mut() {
-            self.machine.sys.render(&mut run, from.edge, true, writer);
-        } else {
-            self.machine.sys.advance(&mut run, from.edge, true);
-        }
-        let cut = Time::md(run.stop_at);
-        let mut ties = Vec::new();
-        take_ties(&mut run.requests, cut.edge, &mut ties);
+impl MachineOwner for A2600 {
+    type Key = owner::Key;
+}
 
-        if run.through.is_some_and(|at| at >= cut.edge) {
-            entry.restore(run.exec);
-            if let Some((writer, mark)) = output.as_deref_mut().zip(prefix) {
-                writer.resume(mark);
-            }
-            if let Err(e) = top_state::load(&mut self.machine, workspace.recovery) {
-                return RunOutcome::StateError(e);
-            }
-            self.machine.begin_provisional();
-            let mut retain = Execution::new(run.exec, cut.edge, table);
-            retain.pass = Pass::Retain;
-            retain.from = from.edge;
-            retain.with_matches();
-            if let Some(writer) = output.as_deref_mut() {
-                self.machine
-                    .sys
-                    .render(&mut retain, from.edge, true, writer);
-            } else {
-                self.machine.sys.advance(&mut retain, from.edge, true);
-            }
-            // The retained prefix cannot contain a pending event at cut.
-            ties.retain(|hit| hit.at.edge < cut.edge);
-        }
+struct FrameStopPlan<'a, S, R> {
+    output: Option<&'a mut S>,
+    frame_step: Option<RuleMatch<R>>,
+}
 
-        self.machine.set_cut(cut);
-        let exec = run.exec;
-        if let Err(error) = self.frame_equal_cut(exec, cut, workspace.equality, &mut ties) {
-            entry.restore(exec);
-            if let Some((writer, mark)) = output.zip(prefix) {
-                writer.resume(mark);
-            }
-            return RunOutcome::StateError(
-                top_state::load(&mut self.machine, workspace.recovery)
-                    .err()
-                    .unwrap_or(error),
-            );
-        }
+impl<O, R, S> StopPlan<A2600, O, R> for FrameStopPlan<'_, S, R>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    S: Retain,
+{
+    type OutputMark = Option<S::Mark>;
 
-        exec.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            admissions: self.debug_admissions,
-            cut,
-        });
-        if cut != from {
-            exec.resume.clear();
-        }
-        self.frame_stops(from, cut, ties, frame_step)
+    fn mark_output(&mut self) -> Self::OutputMark {
+        self.output.as_deref().map(Retain::mark)
     }
 
-    fn frame_stops<R>(
-        &self,
+    fn rewind_output(&mut self, mark: &Self::OutputMark) {
+        if let Some((writer, mark)) = self.output.as_deref_mut().zip(*mark) {
+            writer.resume(mark);
+        }
+    }
+
+    fn execute(
+        &mut self,
+        machine: &mut Machine,
+        run: &mut Execution<'_, Inspect<O>>,
+        from: Time,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        if run.pass() == Pass::Ties {
+            machine.advance(run, from.edge, false);
+        } else if let Some(writer) = self.output.as_deref_mut() {
+            machine.render(run, from.edge, true, writer);
+        } else {
+            machine.advance(run, from.edge, true);
+        }
+        Ok(())
+    }
+
+    fn equality_target(&self, _: &Machine, cut: Time) -> Option<Time> {
+        (cut.edge < MAX_CUT).then(|| Time::md(cut.edge + 1))
+    }
+
+    fn finish_stops(
+        &mut self,
+        machine: &Machine,
         from: Time,
         cut: Time,
-        ties: Vec<Hit<Vec<RuleMatch<R>>>>,
-        frame_step: Option<RuleMatch<R>>,
-    ) -> RunOutcome<R> {
-        let mut stops = flatten(ties, |_| None);
-        if let Some(boundary) = self
-            .machine
-            .sys
+        stops: &mut Vec<StopRequest<R>>,
+    ) {
+        if let Some(boundary) = machine
             .tia
             .timing
             .boundary()
             .filter(|b| b.at > from.edge && b.at == cut.edge)
-            && let Some(step) = frame_step
+            && let Some(step) = self.frame_step.take()
         {
             stops.push(StopRequest {
                 site: StopSite::FieldEnd,
@@ -976,37 +931,6 @@ impl System<A2600> {
             });
         }
         stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
-        if stops.is_empty() {
-            RunOutcome::Reached(cut)
-        } else {
-            RunOutcome::Stopped { cut, stops }
-        }
-    }
-    fn frame_equal_cut<O, R>(
-        &mut self,
-        exec: &mut Inspect<O>,
-        cut: Time,
-        equality: &mut Slot<Machine>,
-        ties: &mut Vec<Hit<Vec<RuleMatch<R>>>>,
-    ) -> Result<(), StateError>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
-    {
-        if cut.edge == MAX_CUT {
-            return Ok(());
-        }
-        self.save(equality)?;
-        let mark = RunMark::take(exec);
-        let table = A2600::table(exec.table);
-        let mut instant = Execution::new(exec, cut.edge + 1, table);
-        instant.pass = Pass::Ties;
-        instant.from = cut.edge;
-        instant.with_matches();
-        self.machine.begin_provisional();
-        self.machine.sys.advance(&mut instant, cut.edge, false);
-        take_ties(&mut instant.requests, cut.edge, ties);
-        mark.restore(exec);
-        top_state::load(&mut self.machine, equality)
     }
 }
 
