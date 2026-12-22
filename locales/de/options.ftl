@@ -1308,20 +1308,33 @@ option-jag-port-2-mouse-st = Atari-ST-Maus
 option-jag-port-2-mouse-amiga = Amiga-Maus
 # Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
 option-jag-port-2-mouse-amiga-st = Amiga-Maus am ST-Adapter
+# Context: Heading of the Jaguar hardware options in the settings.
 option-category-jag-machine = Jaguar-Konsole
+# Context: Jaguar machine option with its help text: how fast the CD unit reads data.
 option-jag-cd-speed = CD-Datenrate
     .help = Eine feste Rate setzt eine geprüfte CD-Firmware voraus und gilt nur für Daten. CD-Audio bleibt bei 44,1 kHz.
+# Context: Value of CD data speed: the game chooses the speed.
 option-jag-cd-speed-native = Vom Spiel gesteuert
+# Context: Value of CD data speed: always single speed.
 option-jag-cd-speed-1x = Fest 1×
+# Context: Value of CD data speed: always double speed.
 option-jag-cd-speed-2x = Fest 2×
+# Context: Jaguar machine option with its help text: overclocks the whole console.
 option-jag-clock-scale = Konsolentakt
     .help = Skaliert die Takte von CPU, Systembus, Video und internem Audio gemeinsam.
+# Context: Value of Console clock: the original speed.
 option-jag-clock-scale-1-1 = Original (1/1)
+# Context: Value of Console clock: 25 percent faster, as a fraction.
 option-jag-clock-scale-5-4 = 5/4
+# Context: Jaguar machine option with its help text: a speed-up while the console waits. 68000 is a processor.
 option-jag-idle-loop-skip = Leerlauf überspringen
     .help = Überspringt Buszugriffe bei einem 68000-Sprung auf sich selbst im Konsolen-ROM. Das kann die Buskonkurrenz verändern.
+# Context: Jaguar option with its help text: shows the picture earlier to reduce input delay.
 option-jag-run-ahead = Run-ahead
     .help = Zeigt ein vorausberechnetes Halbbild; Ton und Spielstände bleiben beim behaltenen Halbbild.
+# Context: Value of Run-ahead: disabled.
 option-jag-run-ahead-0 = Aus
+# Context: Value of Run-ahead: one field, a 60th or 50th of a second.
 option-jag-run-ahead-1 = 1 Halbbild
+# Context: Value of Run-ahead: two fields.
 option-jag-run-ahead-2 = 2 Halbbilder

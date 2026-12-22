@@ -151,52 +151,18 @@ impl fmt::Display for ResolveError {
 
 impl core::error::Error for ResolveError {}
 
-// Keep the documented tier 2 geometries as evidence so they cannot fall
-// through to an unrelated tier 1 board with the same payload size.
-const TIER_TWO: &[(u32, usize)] = &[
-    (47, 32),
-    (50, 64),
-    (51, 128),
-    (52, 32),
-    (61, 2048),
-    (62, 131_072),
-    (65, 32_768),
-    (66, 65_536),
-    (84, 1032),
-    (85, 520),
-    (94, 64),
-    (95, 128),
-    (96, 256),
-    (97, 1024),
-    (98, 2048),
-    (99, 4096),
-    (100, 8192),
-    (101, 16_384),
-    (102, 32_768),
-];
-
 fn candidates(payload_len: usize) -> Vec<u32> {
     let mut ids: Vec<_> = Scheme::ALL
         .iter()
         .filter(|scheme| scheme.geometry().bytes == payload_len)
         .map(|&scheme| scheme.cart_type())
-        .chain(
-            TIER_TWO
-                .iter()
-                .filter_map(|&(id, kib)| (kib * 1024 == payload_len).then_some(id)),
-        )
         .collect();
     ids.sort_unstable();
     ids
 }
 
 fn expected_len(type_id: u32) -> Option<usize> {
-    if let Some(scheme) = Scheme::from_cart_type(type_id) {
-        return Some(scheme.geometry().bytes);
-    }
-    TIER_TWO
-        .iter()
-        .find_map(|&(id, kib)| (id == type_id).then_some(kib * 1024))
+    Scheme::from_cart_type(type_id).map(|scheme| scheme.geometry().bytes)
 }
 
 fn header_evidence(header: Option<cart_envelope::Header>, payload: &[u8]) -> HeaderEvidence {
