@@ -559,7 +559,7 @@ mod tests {
             Some(pak),
             GbaCartInputs {
                 save: None,
-                rtc: Default::default(),
+                rtc: top_core::gba::cart::RtcSeed::default(),
             },
         )
         .unwrap()

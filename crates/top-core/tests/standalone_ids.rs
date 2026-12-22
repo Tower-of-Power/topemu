@@ -1649,7 +1649,7 @@ fn gba_video_pak_identity() {
 fn gba_ereader_identity() {
     let (tag, version, layout) = top_core::gba::gba_ereader_layout();
     assert_eq!((tag, version), (*b"GBAE", 1));
-    assert_eq!(layout, 0x572ed69721c39bd0);
+    assert_eq!(layout, 0x572e_d697_21c3_9bd0);
     top_state::file::assert_locked_layout(tag, version, layout);
 }
 

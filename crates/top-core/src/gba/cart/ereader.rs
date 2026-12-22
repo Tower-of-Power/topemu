@@ -982,7 +982,7 @@ impl ReaderState {
             }
             _ => {}
         }
-        if self.control & 24 != 24 || self.status & 2 != 0 {
+        if self.control & 0x18 != 0x18 || self.status & 2 != 0 {
             return false;
         }
         self.admit();
