@@ -57,6 +57,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0194 — SVP clock ratio, phase and shared-memory arbitration](U-0194-md-svp-clock-shared-access.md) (SVP clocking; impact low/medium — VCLK, SVP clock node, ROM/DRAM strobes, PAL and NTSC)
 - [U-0195 — SVP VDP-DMA source pipeline](U-0195-md-svp-dma-source-pipeline.md) (SVP DMA source; impact medium — unique-word sources, VRAM sentinels, beat capture)
 - [U-0196 — SVP reset state, interrupts and $A15008](U-0196-md-svp-reset-interrupts.md) (SVP reset/interrupts; impact low/medium — distinct IRAM handlers, INT/SS pin capture, cold vs warm reset)
+- [U-0197 — Retail SVP accesses after the internal-ROM bootstrap](U-0197-md-svp-retail-irom-coverage.md) (SVP program memory; impact low/medium — post-bootstrap state probe, header matrix, warm reset, bootstrap duration, retail fetch gaps; needs SVP hardware)
 - [U-0017 — Real logic of unlicensed cartridge protection and mapper devices](U-0017-md-unlicensed-protection-hardware-truth.md) (Cartridge protection devices; impact medium — emulator responses are modelled stand-ins)
 - [U-0018 — Generic rules for large-ROM banking and save-device fallback detection](U-0018-md-large-rom-banking-save-fallback.md) (Cartridge mappers / save; impact medium — no artificial ROM size limit is a VISION requirement)
 - [U-0062 — Undiagnosed divergence: Shadow of the Beast [MD-097]](U-0062-unclassified-md-097.md) (Unclassified (known-bugs MD-097); impact medium — console-verified divergence, subsystem unknown)

@@ -3,7 +3,7 @@ use top_bus::CycleKind;
 use top_time::Time;
 
 use crate::board::{admit, low};
-use crate::state::Phase;
+use crate::state::{Descriptor, Phase, Pmc, PmcPhase};
 use crate::{ConditionZero, Event, Request, Resource, Scalars, Svp, word};
 
 const L: u16 = 0x1000;
@@ -313,16 +313,46 @@ impl From<Request> for Blocked {
     }
 }
 
+/// Internal words still answered by the chip when no IROM is supplied
+/// (crate header, boot header and note 5): the rejected-cartridge loop, the
+/// default interrupt handler and the four vectors. The rest of the range
+/// belongs to the missing library (HACK-0010).
+const fn boot_word(address: u16) -> Option<u16> {
+    Some(match address {
+        0xfc00 => LD_PC,
+        0xfc01 => REJECTED,
+        0xfc04 | 0xfc05 => 0x0000, // NOP
+        0xfc06 => 0x9405,          // MOD F, set IE
+        0xfc07 => 0x0065,          // RET
+        0xfffc => 0xfc08,          // RESET vector
+        0xfffd => STUBS,
+        0xfffe => STUBS + 2,
+        0xffff => STUBS + 4,
+        _ => return None,
+    })
+}
+
+/// `LD PC,#imm16`.
+const LD_PC: u16 = 0x0860;
+/// Loop entered when the cartridge header is rejected.
+const REJECTED: u16 = 0xfc00;
+/// Shared default interrupt handler.
+const HANDLER: u16 = 0xfc04;
+/// First of the three two-word interrupt stubs in IRAM.
+const STUBS: u16 = 0x03fa;
+
 /// Program-fetch clocks per slot by region (crate header, note 9):
-/// IRAM (`< $0400`) and IROM (`>= $FC00` in the supplied-IROM mapping) take
-/// one DSP clock per slot; cartridge ROM — and the HACK-0010 cartridge
-/// overlay of the missing IROM range — take five (`hw-measured` ~216 ns
+/// IRAM (`< $0400`) and IROM (`>= $FC00` in the supplied-IROM mapping, or a
+/// `boot_word` without one) take one DSP clock per slot; cartridge ROM — and
+/// the HACK-0010 cartridge overlay of the rest of the missing IROM range —
+/// take five (`hw-measured` ~216 ns
 /// external MPYA ≈ five clocks at the measured rate, nominal inference;
 /// IRAM long runs approach one clock per slot). Fetch source and data
 /// source are charged separately; do not scale mixed-region operations by
 /// one blanket ROM cycle.
 fn fetch_clocks(address: u16, cartridge_boot: bool) -> u8 {
-    if address < 0x0400 || (address >= 0xfc00 && !cartridge_boot) {
+    if address < 0x0400 || (address >= 0xfc00 && (!cartridge_boot || boot_word(address).is_some()))
+    {
         1
     } else {
         5
@@ -380,11 +410,11 @@ impl Svp<'_> {
         }
         match self.s.pipe.phase {
             Phase::Reset => {
-                self.s.pc = if self.using_cartridge_boot() {
-                    0x0400
+                if self.using_cartridge_boot() {
+                    self.documented_boot();
                 } else {
-                    self.program(0xfffc, CycleKind::Read, at, overlay, grant)?
-                };
+                    self.s.pc = self.program(0xfffc, CycleKind::Read, at, overlay, grant)?;
+                }
                 self.boundary();
                 Ok(Event::Reset)
             }
@@ -492,6 +522,54 @@ impl Svp<'_> {
         self.s.pipe = crate::Pipeline::at(Phase::Boundary);
     }
 
+    /// Architectural result of the internal bootstrap (crate header, boot
+    /// header and note 5), applied on the RESET edge without an IROM image.
+    /// Its duration and cartridge bus reads are not modelled (HACK-0010).
+    fn documented_boot(&mut self) {
+        const STEP_ONE: u16 = 0x0800;
+        self.s.st = 0;
+        self.s.a = 0;
+        self.s.status = 0;
+        for stub in 0..3 {
+            let index = usize::from(STUBS) + stub * 2;
+            let _ = self.iram.set16w(index, LD_PC);
+            let _ = self.iram.set16w(index + 1, HANDLER);
+        }
+        self.s.writes[4] = Descriptor {
+            cursor: 0x1c_8400,
+            mode: STEP_ONE,
+        };
+        // The PM4 read cursor stops after the word that decided the outcome.
+        let flags = word(&self.rom, 0xe5);
+        let cursor = if word(&self.rom, 0xe4) != 0x5356 {
+            0xe5
+        } else if flags & 0x03ff > 1 {
+            0xe6
+        } else {
+            0xe8
+        };
+        if cursor == 0xe8 {
+            self.s.status = 0xe000 | (flags & 0x1c00);
+            self.s.x = 0;
+            self.s.y = 0;
+            let [_, _, _, r3, _, _, _, r7] = self.s.pointers;
+            self.s.pointers = [0, 0, 0, r3, 0, 0, 0xfc, r7];
+            self.s.pc = word(&self.rom, 0xe7);
+        } else {
+            self.s.pc = REJECTED;
+        }
+        self.s.reads[4] = Descriptor {
+            cursor,
+            mode: STEP_ONE,
+        };
+        self.s.pmc = Pmc {
+            phase: PmcPhase::Address,
+            address: low(cursor),
+            mode: STEP_ONE,
+            displacement: self.s.pmc.displacement,
+        };
+    }
+
     fn take_interrupt(
         &mut self,
         at: Time,
@@ -544,6 +622,9 @@ impl Svp<'_> {
         if addr >= 0xfc00 {
             if let Some(irom) = self.irom.as_deref() {
                 return Ok(word(irom, address - 0xfc00));
+            }
+            if let Some(value) = boot_word(addr) {
+                return Ok(value);
             }
             if !overlay {
                 return Err(Blocked::MissingIrom {
