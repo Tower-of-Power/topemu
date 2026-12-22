@@ -704,12 +704,17 @@ class CrateRegistrationTests(FixtureCase):
                 self.assertIn(f"'top-core' may not depend on '{dep}'", errors[0])
 
     def test_consumers_reach_the_core_through_the_facade_only(self) -> None:
-        for package in ("top-content", "top-probe", "top-session", "top-runtime", "top-libretro"):
+        for package, section in (
+            ("top-content", "dependencies"), ("top-probe", "dependencies"),
+            ("top-session", "dependencies"), ("top-runtime", "dependencies"),
+            ("top-libretro", "dependencies"), ("top-ui", "dev-dependencies"),
+            ("top-libretro-host", "dev-dependencies"),
+        ):
             for dep, expected in (("top-systems", 0), ("top-core", 1)):
                 with self.subTest(package=package, dep=dep):
                     self.add_crate(
                         package,
-                        f'[dependencies]\ntop-core = {{ package = "{dep}", path = "../{dep}" }}\n',
+                        f'[{section}]\ntop-core = {{ package = "{dep}", path = "../{dep}" }}\n',
                     )
                     errors = self.errors_of(arch_lint.check_crates)
                     self.assertEqual(len(errors), expected, errors)

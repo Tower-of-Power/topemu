@@ -51,7 +51,8 @@ name chip and family crates, `top-audio` and `top-sio`.
 Every crate above the machine layer (session, runtime, UI, app, content,
 front-ends and tools) depends on the assembly facade `top-systems`, never on
 `top-core` directly. Use the Cargo dependency alias below, also for
-dev-dependencies. The key preserves Rust imports such as `top_core::System` and
+dev-dependencies (from `apps/` and `tools/` the path is
+`../../crates/top-systems`). The key preserves Rust imports such as `top_core::System` and
 feature references such as `top-core/identify`. A new `top-core` feature that a
 consumer enables needs a forwarding line in `crates/top-systems/Cargo.toml`.
 `tools/arch_lint.py` rejects a direct `top-core` edge.
