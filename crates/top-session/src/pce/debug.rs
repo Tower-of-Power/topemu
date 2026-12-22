@@ -15,7 +15,7 @@ use top_host_api::{
     AddressSpace, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location, PCE_CPU_NAME,
     PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_MPR_SPACE, PCE_PHYSICAL_SPACE, PceBankAddress,
     PceCodeAddress, Probe, Register, Rule, RuleHit, RuleId, RuleStatus, SourceId, StepUnit,
-    StopDetail, StopReason, Time, parse_pce_bank_address,
+    StopDetail, StopReason, Time, parse_pce_bank_address, parse_pce_hex,
 };
 use top_probe::{huc6280, listing::pce::physical_text};
 
@@ -77,6 +77,10 @@ impl Debugger {
             .any(|rule| !rule.status.disabled)
             || self.exec.obs.step.is_some()
             || self.exec.obs.writers.is_some()
+    }
+
+    pub(super) fn has_freezes(&self) -> bool {
+        !self.memory.freezes.is_empty()
     }
 
     pub(super) fn timeline_changed(&mut self, cut: Time) {
@@ -421,7 +425,7 @@ impl Probe for PceSession {
         let address = if space == PCE_PHYSICAL_SPACE && text.contains(':') {
             parse_pce_bank_address(text).map(|address| u64::from(address.physical()))
         } else {
-            u64::from_str_radix(text.trim_start_matches('$'), 16).ok()
+            parse_pce_hex(text)
         };
         address
             .filter(|&address| address < len)

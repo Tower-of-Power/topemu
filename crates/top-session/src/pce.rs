@@ -682,6 +682,7 @@ impl CoreSession for PceSession {
             && ctl.phase == ExecutionPhase::Retained
             && !paused
             && !self.debugger.armed()
+            && !self.debugger.has_freezes()
             && boundary_stop.is_none()
             && let Some(picture) = self.predict()
         {

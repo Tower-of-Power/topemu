@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PC Engine CD command packet mnemonics (CD specification, §4).
 
+use alloc::{format, string::String};
+
 /// Decode the opcode of an accepted command packet.
 #[must_use]
 pub const fn cd_command(opcode: u8) -> Option<&'static str> {

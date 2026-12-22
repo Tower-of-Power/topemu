@@ -1493,7 +1493,7 @@ pub trait Observer {
         _: &ProbeEvent,
         _: pce_observe::CpuSample,
         _: Option<pce_observe::AccessSample>,
-        _: &dyn Fn(bool, u32) -> Option<(u8, pce_observe::StorageByte)>,
+        _: &dyn Fn(bool, u32) -> Option<u8>,
     ) {
     }
 

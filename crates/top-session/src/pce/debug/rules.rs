@@ -485,42 +485,44 @@ impl Observer for Watch {
         event: &ProbeEvent,
         cpu: PceCpuSample,
         access: Option<PceAccessSample>,
-        peek: &dyn Fn(bool, u32) -> Option<(u8, StorageByte)>,
+        peek: &dyn Fn(bool, u32) -> Option<u8>,
     ) {
         self.transitions.clear();
         self.next_fetch = None;
         self.step_hit = false;
+        if let ProbeEvent::AfterWithStatus {
+            kind: CycleKind::Fetch,
+            ..
+        } = event
+            && let Some(PceAccessSample {
+                address: PceAddress::Mapped { logical, physical },
+                data,
+                storage,
+                ..
+            }) = access
+            && let Some(physical) = PceBankAddress::from_physical(physical)
+        {
+            self.next_fetch = Some(Fetch {
+                address: PceResolvedAddress {
+                    logical,
+                    page: logical.to_be_bytes()[0] >> 5,
+                    physical,
+                    storage,
+                    mpr: cpu.mpr,
+                },
+                opcode: data,
+            });
+        }
         let Some(mut sample) = Sample::new(*event, cpu, access) else {
             return;
         };
         if sample.kind == AccessKind::Execute {
-            let capture = self.writers.is_some()
-                || self
-                    .step
-                    .is_some_and(|step| matches!(step.target, StepTarget::Out { .. }));
-            let needs_opcode = self.rules.values().any(|rule| {
+            if self.rules.values().any(|rule| {
                 matches!(
                     &rule.filter, Filter::Access(access) if access.kind == AccessKind::Execute
                 )
-            });
-            if capture || needs_opcode {
-                let byte = peek(false, u32::from(cpu.pc));
-                sample.data = byte.map(|(value, _)| value);
-                if capture
-                    && let Some(physical) =
-                        PceBankAddress::from_physical(cpu_translate(&cpu.mpr, cpu.pc))
-                {
-                    self.next_fetch = Some(Fetch {
-                        address: PceResolvedAddress {
-                            logical: cpu.pc,
-                            page: cpu.pc.to_be_bytes()[0] >> 5,
-                            physical,
-                            storage: byte.map(|(_, storage)| storage),
-                            mpr: cpu.mpr,
-                        },
-                        opcode: sample.data,
-                    });
-                }
+            }) {
+                sample.data = peek(false, u32::from(cpu.pc));
             }
             self.step_hit = self.step.is_some_and(|step| {
                 step.instruction(sample.at, cpu, self.fetch.and_then(|fetch| fetch.opcode))
@@ -528,10 +530,7 @@ impl Observer for Watch {
         }
         for (&id, rule) in &self.rules {
             if !self.reported.contains(&(*event, id))
-                && let Some((status, category, detail)) =
-                    rule.transition(sample, cpu, &|physical, address| {
-                        peek(physical, address).map(|(byte, _)| byte)
-                    })
+                && let Some((status, category, detail)) = rule.transition(sample, cpu, peek)
             {
                 self.transitions.push(Transition {
                     id,
@@ -571,7 +570,8 @@ impl Observer for Watch {
                     origin,
                     source: PCE_CPU_SOURCE,
                     lanes: 1,
-                    value: u64::from(data),
+                    value: top_probe::pce::video_write(event)
+                        .map_or(u64::from(data), |write| u64::from(write.value)),
                     at,
                 };
                 self.writer_journal
@@ -667,9 +667,7 @@ impl Observer for Watch {
         ) {
             return Flow::Continue;
         }
-        if matches!(event, ProbeEvent::Insn { .. })
-            && let Some(fetch) = self.next_fetch
-        {
+        if let Some(fetch) = self.next_fetch {
             self.fetch = Some(fetch);
         }
         if self.step_hit

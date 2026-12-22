@@ -180,4 +180,5 @@ pub struct AccessSample {
     pub address: Address,
     pub data: Option<u8>,
     pub status: Option<crate::CycleStatus>,
+    pub storage: Option<StorageByte>,
 }

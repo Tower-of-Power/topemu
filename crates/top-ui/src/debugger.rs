@@ -1463,7 +1463,7 @@ impl Debugger {
             return None;
         }
         let keys: Vec<_> = rows.iter().map(|r| r.pc).collect();
-        if probe.supports_navigation(cpu.source) {
+        if pce || probe.call_history(cpu.source).is_some() {
             self.listing_focus.keep_or_first(&keys);
             if let Some(pc) = self.listing_focus.row() {
                 let address = listing_address(cpu, *pc);

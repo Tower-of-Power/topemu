@@ -44,7 +44,19 @@ impl PceCodeAddress {
 #[must_use]
 pub fn parse_pce_bank_address(text: &str) -> Option<PceBankAddress> {
     let (bank, offset) = text.trim().split_once(':')?;
-    let bank = u8::from_str_radix(bank.trim_start_matches('$'), 16).ok()?;
-    let offset = u16::from_str_radix(offset.trim_start_matches('$'), 16).ok()?;
+    let bank = u8::try_from(parse_pce_hex(bank)?).ok()?;
+    let offset = u16::try_from(parse_pce_hex(offset)?).ok()?;
     PceBankAddress::new(bank, offset)
+}
+
+/// Parse a hexadecimal PCE debugger address component.
+#[must_use]
+pub fn parse_pce_hex(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let digits = text
+        .strip_prefix('$')
+        .or_else(|| text.strip_prefix("0x"))
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    u64::from_str_radix(digits, 16).ok()
 }

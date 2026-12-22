@@ -395,6 +395,7 @@ impl Machine {
                             Direction::Write(data) => Some(data),
                         },
                         status: None,
+                        storage: None,
                     }),
                 );
                 if X::OBSERVED && X::Obs::BUS_STREAMS {
@@ -576,6 +577,7 @@ impl Machine {
                 address: cpu_bus::address(access),
                 data: Some(transfer.data),
                 status: Some(status),
+                storage,
             }),
         );
     }
@@ -610,7 +612,7 @@ impl Machine {
                 let io = super::debug::IoView::new(&self.cpu, self.devices.lines());
                 let read = self.devices.peek(physical, io);
                 match (read.storage, read.value) {
-                    (Some(storage), top_huc6280::Read::Driven(byte)) => Some((byte, storage)),
+                    (Some(_), top_huc6280::Read::Driven(byte)) => Some(byte),
                     _ => None,
                 }
             });
