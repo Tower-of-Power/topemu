@@ -257,11 +257,12 @@ fn rgb(code: PixelCode) -> [u8; 4] {
     if code.is_blank(SourceId::PceVce) {
         return [0; 4];
     }
-    let channel = |shift| ((code.0 >> shift) & 0x07u32) * 255 / 7;
+    let channel = |shift: u32| ((code.0 >> shift) & 0x07) * 255 / 7;
     let (mut r, mut g, mut b) = (channel(3), channel(6), channel(0));
     if code.0 & 0x600 == 0x600 {
         let y = (299 * r + 587 * g + 114 * b) / 1000;
         (r, g, b) = (y, y, y);
     }
-    ((r << 16) | (g << 8) | b).to_ne_bytes()
+    let word: u32 = (r << 16) | (g << 8) | b;
+    word.to_ne_bytes()
 }
