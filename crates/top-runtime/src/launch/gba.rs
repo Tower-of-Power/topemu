@@ -1016,6 +1016,7 @@ mod tests {
                 (GBA_SAVE_TYPE_KEY, "auto"),
                 (GBA_CLOCK_KEY, "auto"),
                 (GBA_RTC_KEY, "host"),
+                (GBA_LOG_PORTS_KEY, "off"),
                 (GBA_SCREEN_KEY, "agb"),
                 (GBA_BLEND_KEY, "off"),
             ]
