@@ -352,6 +352,147 @@ fn assert_round_trips(sys: &mut System<Jag>, advance: impl Fn(&mut System<Jag>))
 }
 
 #[test]
+fn idle_spans_match_plain_ticks_across_cuts_and_restores() {
+    use top_bus::av::{FrameSink, PixelCode, Span};
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Video(Vec<(Span, Vec<PixelCode>)>);
+
+    impl FrameSink for Video {
+        fn span(&mut self, span: Span, codes: &[PixelCode]) {
+            self.0.push((span, codes.to_vec()));
+        }
+    }
+
+    fn make(video: bool) -> System<Jag> {
+        let mut fitted = firmware(Profile::default());
+        let program = [
+            0x33,
+            0xfc,
+            0x00,
+            0x19,
+            0x00,
+            0xf0,
+            0x00,
+            0x00, // ROMHI
+            0x33,
+            0xfc,
+            0x11,
+            0x0c,
+            0x00,
+            0xf0,
+            0x00,
+            0x02, // REFRATE 1
+            0x33,
+            0xfc,
+            0x00,
+            0x3f,
+            0x00,
+            0xf0,
+            0x00,
+            0x52, // PIT divider
+            0x33,
+            0xfc,
+            0x00,
+            0x1f,
+            0x00,
+            0xf0,
+            0x00,
+            0x50, // PIT every 2048 clocks
+            0x33,
+            0xfc,
+            0x00,
+            0x08,
+            0x00,
+            0xf0,
+            0x00,
+            0xe0, // route PIT to IPL2
+            0x33,
+            0xfc,
+            0x0e,
+            u8::from(video),
+            0x00,
+            0xf0,
+            0x00,
+            0x28, // VMODE
+            0x33,
+            0xfc,
+            0x58,
+            0x07,
+            0x00,
+            0x00,
+            0x10,
+            0x00, // mailbox
+            0x4e,
+            0x72,
+            0x27,
+            0x00, // STOP with IPL2 masked
+        ];
+        fitted.console.bytes[0x100..0x100 + program.len()].copy_from_slice(&program);
+        fitted.console = Image::new(&fitted.console.bytes);
+        System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap()
+    }
+
+    fn capture<X: Exec>(sys: &mut System<Jag>, exec: &mut X, at: u64) -> (Video, JerryPcm)
+    where
+        X::Obs: Rewind,
+    {
+        let mut slot = sys.slot();
+        let cut = Time::jag(at);
+        let (mut video, mut audio) = (Video::default(), JerryPcm::default());
+        assert!(matches!(
+            sys.jag_run_until_av(exec, cut, &mut slot, &mut video, &mut audio),
+            RunOutcome::Reached(t) if t == cut
+        ));
+        (video, audio)
+    }
+
+    fn file(sys: &mut System<Jag>) -> Vec<u8> {
+        let mut tools = sys.jag_file_tools().unwrap();
+        let mut image = vec![0; tools.bound];
+        let len = sys.jag_save_file(&mut image, &mut tools).unwrap();
+        image.truncate(len);
+        image
+    }
+
+    fn hash(sys: &mut System<Jag>) -> u64 {
+        let (mut scratch, mut cache) = sys.hash_tools();
+        sys.state_hash(&mut scratch, &mut cache).unwrap()
+    }
+
+    for video in [false, true] {
+        let mut plain = make(video);
+        let mut fast = make(video);
+        let p = plain.jag_timebase().system_period().get();
+        let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+        let reset = Time::jag(3000 * p + 1);
+        assert!(plain.jag_schedule_reset(reset));
+        assert!(fast.jag_schedule_reset(reset));
+        for cut in [13 * p, 900 * p + 1, 2100 * p - 1] {
+            assert_eq!(
+                capture(&mut fast, &mut Play, cut),
+                capture(&mut plain, &mut exact, cut)
+            );
+            assert_eq!(position(&fast), position(&plain));
+            assert_eq!(hash(&mut fast), hash(&mut plain));
+        }
+
+        assert_eq!(file(&mut fast), file(&mut plain));
+        let end = 5500 * p;
+        let expected = capture(&mut plain, &mut exact, end);
+        let (spans, pcm) = &expected;
+        assert_eq!(!spans.0.is_empty(), video);
+        assert!(!pcm.0.is_empty());
+        assert_round_trips(&mut fast, |sys| {
+            assert_eq!(capture(sys, &mut Play, end), expected);
+            assert_eq!(position(sys), position(&plain));
+        });
+        assert_eq!(&plain.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
+        assert!(exact.obs.0.iter().any(|&(master, _)| master == REFRESH));
+    }
+}
+
+#[test]
 fn bus_tas_hold_and_refresh_grants_round_trip() {
     let make = || {
         let mut fitted = firmware(Profile::default());

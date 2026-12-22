@@ -56,6 +56,37 @@ fn run_local(cpu: &mut Cpu, ticks: usize) -> Vec<Tick> {
 }
 
 #[test]
+fn stopped_clock_fast_path_keeps_pending_load_and_resumes_after_restore() {
+    let mut fast = program(Variant::Gpu, &[ins(41, 0, 1), ins(0, 1, 2), NOP]);
+    fast.set_register(0, 0, EXTERNAL);
+    let mut plain = Cpu::from_state(fast.state()).unwrap();
+    let mut bus = FixtureBus {
+        ready: 9,
+        ..FixtureBus::default()
+    };
+    let mut plain_bus = bus.clone();
+    let ctrl = Variant::Gpu.control_base() + 20;
+    for edge in 0..24 {
+        if edge == 4 || edge == 18 {
+            let go = u32::from(edge == 18);
+            assert!(fast.write_local(ctrl, go));
+            assert!(plain.write_local(ctrl, go));
+        }
+        if edge == 7 || edge == 14 {
+            fast = Cpu::from_state(fast.state()).unwrap();
+        }
+        assert_eq!(
+            fast.tick(&mut bus, false),
+            plain.tick_debug(&mut plain_bus, false).0
+        );
+        assert_eq!(fast.state(), plain.state());
+    }
+    assert_eq!(bus.posted, plain_bus.posted);
+    assert_eq!(bus.completed, plain_bus.completed);
+    assert_eq!(fast.registers(0)[1], 0x1234_5678);
+}
+
+#[test]
 fn arithmetic_and_logical_vectors() {
     // op, A, source, old destination, start ZNC, expected destination, final ZNC
     let vectors = [
