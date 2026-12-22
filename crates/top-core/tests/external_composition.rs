@@ -59,7 +59,7 @@ impl Stateful for Machine {
         self.scalars = *src;
     }
 
-    fn validate(_: &Scalars, _: &()) -> Result<(), StateError> {
+    fn validate(_: &Scalars, &(): &()) -> Result<(), StateError> {
         Ok(())
     }
 
