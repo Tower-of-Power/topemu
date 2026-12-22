@@ -41,8 +41,8 @@ use core::num::NonZeroU64;
 use top_bus::{EdgeRule, Filter, Receiver, Receiving};
 use top_m68000::{M68000, Registers};
 #[cfg(any(test, feature = "md-bench"))]
-use top_state::{MachineIdentity, Synced};
-use top_state::{MemBlock, Pod, Put, StateError, Stateful, xxh64};
+use top_state::{MachineIdentity, Synced, xxh64};
+use top_state::{MemBlock, Pod, Put, StateError, Stateful};
 use top_time::{ClockDef, DomainId, DomainTimebase, Epoch, M68000_TICKS, Ratio, Time, Z80_TICKS};
 use top_z80::{Silicon, Z80, Z80Config};
 
