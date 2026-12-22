@@ -8,7 +8,8 @@ use top_probe::{listing::Cpu, symbols::Symbols};
 #[derive(Default)]
 pub(super) struct Browser {
     symbols: BTreeMap<Cpu, Vec<Row>>,
-    /// Pocket names, keyed by the probe source: 1 is the TLCS-900/H, 2 is the sound Z80.
+    /// Pocket and PC-FX names, keyed by the probe source. Pocket source 1 is the
+    /// TLCS-900/H and 2 is the sound Z80.
     pocket: BTreeMap<u32, Vec<Row>>,
     matches: Vec<usize>,
     query: String,
@@ -73,6 +74,23 @@ impl Browser {
                 (2, rows(top_probe::ngp::Cpu::Z80)),
             ]
             .into(),
+            ..Self::default()
+        }
+    }
+
+    /// Names imported from a PC-FX program's sidecars, shown for `source`.
+    pub fn v810(source: u32, symbols: &top_probe::symbols::v810::V810Symbols) -> Self {
+        let rows = symbols
+            .entries()
+            .map(|entry| Row {
+                address: entry.address,
+                name: entry.name.to_owned(),
+                origin: entry.origin.to_owned(),
+                note: None,
+            })
+            .collect();
+        Self {
+            pocket: [(source, rows)].into(),
             ..Self::default()
         }
     }

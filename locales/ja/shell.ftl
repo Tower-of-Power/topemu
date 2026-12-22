@@ -263,6 +263,8 @@ shell-menu-companion-disc = 組み合わせるディスク
 shell-menu-import-backup-ram = バックアップ RAM を読み込む…
 # Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = バックアップ RAM を書き出す…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = 開発者ツール
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
@@ -1222,3 +1224,51 @@ debug-a5200-entry = 割り込みルーチン開始
 debug-a5200-screen = 画面
 debug-a5200-budget-description = CPU サイクル／記録したサイクル。DLI の走査線は画面の集計にも含まれます。
 debug-a5200-no-events = レジスタ書き込みや割り込みは記録されていません。
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = 表示バッファー { $buffer }
+debug-fxga-depth = Z バッファー
+debug-fxga-texture = テクスチャー RAM
+debug-fxga-bank = テクスチャーバンク
+debug-fxga-beam = Aurora 走査線 { $line } · ドット { $dot }
+debug-fxga-front = 表示中のバッファー: { $buffer }
+debug-fxga-depth-preview = グレースケールは各 Z 値の上位バイトを表します。
+debug-fxga-texture-preview = グレースケールは { $bits } ビットのテクセル値を表します。
+debug-fxga-results = 変換結果
+debug-fxga-fifo = FIFO: { $used } / 32 ワード
+debug-fxga-packet = パケット { $header } · データ { $received } / { $target } ワード
+debug-fxga-recent = 最近のコマンド
+debug-fxga-no-commands = 記録中に完了したコマンドはありません。
+debug-fxga-capture-commands = 完了したコマンドを記録するには、イベント記録を開始してください。
+debug-fxga-state = Aurora バッファー { $buffer } · IRQ 要因 { $causes }
+debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワード
+
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = プログラムの不具合
+debug-a5200-fault-start = 検出を開始
+debug-a5200-fault-stop = 検出を停止
+debug-a5200-fault-clear = 検出結果を消去
+debug-a5200-fault-cold = 書き込み前のRAM読み出しを調べるには、電源投入時から検出を有効にしてください。
+debug-a5200-fault-empty = まだ何も検出されていません。
+debug-a5200-observation = 観察結果
+debug-a5200-fault = プログラムの不具合の可能性
+debug-a5200-copy-prompt = プロンプトをコピー
+debug-a5200-fault-list = ANTICは表示リストの1 KiBページの末尾に達し、次のバイトを同じページの先頭から読みました。意図した動作の場合もあります。
+debug-a5200-fault-screen = ANTICは画面データの4 KiBページの末尾に達し、次のバイトを同じページの先頭から読みました。意図した動作の場合もあります。
+debug-a5200-fault-base = PMBASEまたはCHBASEに書いた値には、このアドレス境界でANTICが無視するビットが含まれています。
+debug-a5200-fault-dli = 前の表示リスト割り込みの処理中に次の割り込みが発生しました。次の割り込みまでに処理から戻るか確認してください。
+debug-a5200-fault-vbi = 次の垂直帰線期間が始まったときも、前回の処理が続いていました。戻るまでに行う処理の量を確認してください。
+debug-a5200-fault-vector = 割り込み処理が、まだ書き込まれていないRAM上のベクターのバイトを読みました。割り込みを有効にする前に両方のバイトを書いてください。
+debug-a5200-fault-irq = 同じPOKEY割り込み要因が、割り込み処理に3回入っても保留されたままでした。処理のどこでその要因を解除するか確認してください。
+debug-a5200-fault-pot = ゲームが測定中にPOTレジスターを読みました。最終値が必要なら、ALLPOTの該当ビットが0になるまで待ってください。
+debug-a5200-fault-ram = CPUが、まだ書き込まれていないRAMのバイトを読みました。プログラムがそのバイトをどこで初期化するか確認してください。
+debug-a5200-fault-stack = スタック上で256バイトを超えるデータを保持しようとして、まだ必要なバイトが上書きされました。プッシュとプルの数や、戻らない呼び出しを確認してください。
+debug-a5200-fault-jam = SALLYがJAM命令を読み込み、実行を停止しました。その命令と、そこに至るまでの流れを確認してください。
+debug-a5200-fault-hotspot = カートリッジのバンク切り替えアドレスに書き込みが発生しました。切り替え範囲の外からのインデックス付き書き込みか、命令に伴う補助的な書き込みです。アドレスと、切り替えが意図したものかを確認してください。
+debug-a5200-fault-facts = アドレス { $address } · フレーム { $frame } · ライン { $line } · サイクル { $slot }
+debug-a5200-fault-value = 値 { $value }
+debug-a5200-fault-pc = CPU命令 { $pc }
+debug-a5200-prompt-observation = Atari 5200でこの動作が意図したものかを確認し、実機の動作を説明してください。
+debug-a5200-prompt-fault = Atari 5200でこの結果が出た原因を調べ、必要であれば修正案を出してください。

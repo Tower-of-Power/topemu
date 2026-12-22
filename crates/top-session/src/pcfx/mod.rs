@@ -53,6 +53,10 @@ use movie::Playback;
 use present::{ASPECT, Capture};
 
 pub const PCFX_FXBMP_KEY: &str = "pcfx_fxbmp";
+/// Port device id of the pad; 0 leaves the port empty.
+pub const PCFX_PAD: u32 = 1;
+/// Port device id of the PC-FX mouse.
+pub const PCFX_MOUSE: u32 = 2;
 
 /// Fields of 263 lines: the console's power-on timing.
 const NOMINAL_TICKS: u64 = 263 * PcfxTimebase::LINE;
@@ -126,6 +130,8 @@ impl core::error::Error for PcfxBackupBootError {}
 pub struct PcfxSession {
     system: System<Pcfx>,
     debug: Option<Box<debug::PcfxDebug>>,
+    /// Sidecar names and source lines, for the debugger only.
+    symbols: Option<Box<top_probe::symbols::v810::V810Symbols>>,
     backups: PcfxBackups,
     instance: NonZeroU64,
     discs: Box<[CdMedia]>,
@@ -243,6 +249,7 @@ impl PcfxSession {
         Self {
             backups: PcfxBackups::new(&system),
             debug: None,
+            symbols: None,
             capture: Capture::new(system.pcfx_field(), system.pcfx_pcm_index()),
             states: Box::new(state::Tools::new(&system)),
             options: vec![fxbmp_option()],

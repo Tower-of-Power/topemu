@@ -156,6 +156,8 @@ pub enum Command {
     UndoLoad,
     ImportCdBram(Vec<u8>),
     ExportCdBram,
+    /// Copy the fitted PC-FX external backup card (FX-BMP).
+    ExportPcfxCard,
     Rewind {
         fields: usize,
     },
@@ -1061,8 +1063,8 @@ impl Runtime {
     ///
     /// # Errors
     /// Returns [`CommandError::Debug`] with [`DebugError::Unsupported`] for
-    /// non-Mega Drive or Power Base Converter sessions, or [`CommandError::Io`]
-    /// if the bind fails or the core thread has exited.
+    /// sessions with no GDB target (including Power Base Converter), or
+    /// [`CommandError::Io`] if the bind fails or the core thread has exited.
     pub fn start_gdb(
         &self,
         addr: std::net::SocketAddr,

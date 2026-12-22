@@ -1646,6 +1646,14 @@ fn gba_video_pak_identity() {
 }
 
 #[test]
+fn gba_ereader_identity() {
+    let (tag, version, layout) = top_core::gba::gba_ereader_layout();
+    assert_eq!((tag, version), (*b"GBAE", 1));
+    assert_eq!(layout, 0x572e_d697_21c3_9bd0);
+    top_state::file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;

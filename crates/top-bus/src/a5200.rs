@@ -83,6 +83,18 @@ pub struct Event {
     pub detail: Detail,
 }
 
+/// The CPU's purpose for a completed transfer, independent of how the board decodes it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessRole {
+    Opcode,
+    Operand,
+    Data,
+    Dummy,
+    StackPush,
+    StackPull,
+    Vector,
+}
+
 /// Borrowed operands at a probe. Peeking never drives the bus.
 pub struct Context<P> {
     pub position: Position,
@@ -92,4 +104,5 @@ pub struct Context<P> {
     /// Vector actually taken on a handler-entry probe. BRK/reset do not set it.
     pub interrupt: Option<Interrupt>,
     pub returning: bool,
+    pub access_role: Option<AccessRole>,
 }
