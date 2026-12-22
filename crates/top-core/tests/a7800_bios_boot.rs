@@ -358,8 +358,9 @@ fn high_score_rom_uses_exact_firmware_and_reopens_a_profile_image() {
     };
     let mut config = config(Region::Ntsc);
     config.cartridge.expansion = Expansion::HighScore;
+    let payload = vec![0; 0x8000];
     assert!(matches!(
-        System::a7800_power_on(config, &[0; 0x8000], &[&bios], INSTANCE),
+        System::a7800_power_on(config, &payload, &[&bios], INSTANCE),
         Err(PowerOnError::HscRomMissing)
     ));
     let mut wrong = rom.clone();
@@ -378,21 +379,21 @@ fn high_score_rom_uses_exact_firmware_and_reopens_a_profile_image() {
         )
     };
     assert!(matches!(
-        boot(&[0; 0x8000], &wrong, None),
+        boot(&payload, &wrong, None),
         Err(PowerOnError::HscRomWrong)
     ));
     assert!(matches!(
-        boot(&[0; 0x8000], &rom, Some(&[0; 4])),
+        boot(&payload, &rom, Some(&[0; 4])),
         Err(PowerOnError::HscSramSize(4))
     ));
-    let mut bytes = boot(&[0; 0x8000], &rom, None)
+    let mut bytes = boot(&payload, &rom, None)
         .unwrap()
         .a7800_hsc_sram()
         .unwrap()
         .to_vec();
     assert_eq!(bytes, [0xff; 2048]);
     bytes[10] = 0x42;
-    let next = boot(&[1; 0x8000], &rom, Some(&bytes)).unwrap();
+    let next = boot(&vec![1; 0x8000], &rom, Some(&bytes)).unwrap();
     assert_eq!(next.a7800_hsc_sram(), Some(bytes.as_slice()));
 }
 
