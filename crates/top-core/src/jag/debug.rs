@@ -15,7 +15,7 @@ pub use top_tom::{
     raster::{Bank, Raster},
 };
 
-pub use super::machine::{BLITTER, CPU, DSP, GPU, OP};
+pub use super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 use super::{
     Jag, JagMachine,
     board::{DRAM_MASK, risc_local},
@@ -56,6 +56,16 @@ pub enum DebugEvent {
     },
     BusRelease {
         end: u64,
+    },
+    /// Masters with ready requests still queued after arbitration.
+    BusWaiting {
+        mask: u8,
+    },
+    /// A DRAM beat selected a different row in its bank.
+    BusPage {
+        bank: u8,
+        row: u32,
+        address: u32,
     },
     RiscStart {
         variant: Variant,
@@ -133,6 +143,10 @@ pub enum DebugEvent {
 /// A phase can be inspected at the current cut before it is retained.
 /// A returned stop edge may be this phase's edge or a later boundary.
 pub trait Debugger {
+    fn bus_timeline_enabled(&self) -> bool {
+        false
+    }
+
     fn load_enabled(&self) -> bool {
         false
     }
@@ -142,6 +156,12 @@ pub trait Debugger {
 }
 
 pub(super) trait Capture {
+    fn bus_timeline_enabled(&self) -> bool {
+        false
+    }
+
+    fn bus_waiting(&mut self, _mask: u8) {}
+
     const ENABLED: bool;
     fn push(&mut self, event: DebugEvent);
     fn load_enabled(&self) -> bool {
@@ -158,12 +178,28 @@ impl Capture for () {
 struct Phase {
     events: Vec<DebugEvent>,
     load: bool,
+    bus_timeline: bool,
+    waiting: Option<u8>,
 }
 
 impl Capture for Phase {
+    fn bus_timeline_enabled(&self) -> bool {
+        self.bus_timeline
+    }
+
+    fn bus_waiting(&mut self, mask: u8) {
+        if self.waiting != Some(mask) {
+            self.waiting = Some(mask);
+            self.push(DebugEvent::BusWaiting { mask });
+        }
+    }
+
     const ENABLED: bool = true;
 
     fn push(&mut self, event: DebugEvent) {
+        if matches!(event, DebugEvent::Reset) {
+            self.waiting = None;
+        }
         self.events.push(event);
     }
 
@@ -294,6 +330,8 @@ impl JagMachine {
         let mut phase = Phase {
             events: Vec::new(),
             load: debugger.load_enabled(),
+            bus_timeline: debugger.bus_timeline_enabled(),
+            waiting: None,
         };
         let mut cut = debugger
             .check(from, &[])

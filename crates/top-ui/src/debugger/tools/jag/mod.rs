@@ -6,13 +6,16 @@
 //! test, a [`Data`] variant when it reads something new, its `capture` and
 //! `show` arms, and a file beside this one.
 
+mod bus;
 mod clut;
 mod line_buffer;
 mod objects;
 mod timing;
 
 use egui::{Color32, ColorImage, Ui};
-use top_host_api::{JagVideoRequest, JagVideoView, Probe, WorkspaceCommand as Action};
+use top_host_api::{
+    JagBusView, JagVideoRequest, JagVideoView, Probe, SourceId, WorkspaceCommand as Action,
+};
 use top_i18n::t;
 
 use super::{super::Command, tracking};
@@ -26,10 +29,18 @@ pub enum Page {
     Clut,
     /// HC/VC, video registers and Tom interrupts.
     Timing,
+    /// Main-bus ownership, waiting masters and DRAM page changes.
+    Bus,
 }
 
 impl Page {
-    const ALL: [Self; 4] = [Self::Objects, Self::LineBuffers, Self::Clut, Self::Timing];
+    const ALL: [Self; 5] = [
+        Self::Objects,
+        Self::LineBuffers,
+        Self::Clut,
+        Self::Timing,
+        Self::Bus,
+    ];
 
     pub(super) fn label(self) -> String {
         match self {
@@ -37,6 +48,7 @@ impl Page {
             Self::LineBuffers => t!("debug-jag-video-line-buffers"),
             Self::Clut => t!("debug-jag-video-clut"),
             Self::Timing => t!("debug-jag-video-timing"),
+            Self::Bus => t!("debug-jag-bus-timeline"),
         }
     }
 
@@ -45,6 +57,7 @@ impl Page {
             Self::Objects | Self::LineBuffers | Self::Clut | Self::Timing => {
                 probe.jag_video_tracking().is_some()
             }
+            Self::Bus => probe.jag_bus_timeline_supported(),
         }
     }
 }
@@ -58,11 +71,13 @@ pub(super) fn pages(probe: &dyn Probe) -> impl Iterator<Item = Page> {
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) struct Request {
     video: JagVideoRequest,
+    bus_address: Option<u32>,
 }
 
 /// One viewer's snapshot, taken on the core thread.
 pub(in crate::debugger) enum Data {
     Video(Option<Box<JagVideoView>>),
+    Bus(Option<JagBusView>),
 }
 
 pub(super) fn capture(probe: &dyn Probe, page: Page, request: Request) -> Data {
@@ -70,6 +85,7 @@ pub(super) fn capture(probe: &dyn Probe, page: Page, request: Request) -> Data {
         Page::Objects | Page::LineBuffers | Page::Clut | Page::Timing => {
             Data::Video(probe.jag_video_view(request.video).ok().map(Box::new))
         }
+        Page::Bus => Data::Bus(probe.jag_bus_timeline(request.bus_address).ok()),
     }
 }
 
@@ -86,19 +102,35 @@ pub struct Viewers {
     objects: objects::Viewer,
     line_buffers: line_buffer::Viewer,
     clut: clut::Viewer,
+    bus: bus::Viewer,
+    jump: Option<(SourceId, u32)>,
 }
 
 impl Viewers {
     pub(super) fn request(&self) -> Request {
         Request {
+            bus_address: self.bus.address(),
             video: JagVideoRequest {
                 object: self.objects.selected(),
             },
         }
     }
 
+    /// Paint the bus timeline and return an instruction link when clicked.
+    pub fn show_bus(&mut self, ui: &mut Ui, view: &JagBusView) -> Option<(SourceId, u32)> {
+        ui.heading(Page::Bus.label());
+        self.bus.show(ui, view)
+    }
+
+    pub(super) fn take_jump(&mut self) -> Option<(SourceId, u32)> {
+        self.jump.take()
+    }
+
     /// Paint one video page.
     pub fn show_video(&mut self, ui: &mut Ui, page: Page, view: &JagVideoView) -> Option<Save> {
+        if page == Page::Bus {
+            return None;
+        }
         ui.heading(page.label());
         match page {
             Page::Objects => self.objects.show(ui, view),
@@ -114,11 +146,20 @@ impl Viewers {
                 timing::show(ui, view);
                 None
             }
+            Page::Bus => None,
         }
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, page: Page, data: &Data) -> Option<Command> {
         match data {
+            Data::Bus(view) => {
+                if let Some(view) = view {
+                    self.jump = self.show_bus(ui, view);
+                } else {
+                    ui.label(t!("debug-jag-bus-unavailable"));
+                }
+                None
+            }
             Data::Video(None) => {
                 ui.label(t!("debug-jag-video-unavailable"));
                 None
@@ -157,5 +198,16 @@ fn save(name: &str, image: &ColorImage) -> Save {
     Save {
         name: name.to_owned(),
         png: crate::vdp::png(image).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_bus_timeline_is_not_offered() {
+        let probe = crate::debugger::View::default();
+        assert!(!Page::Bus.offered(&probe));
     }
 }

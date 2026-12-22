@@ -411,6 +411,16 @@ Direct multiboot preset 1 loads the supplied image at `02000000`,
 sets mode and ID at `020000C4–C5` to Multiplayer child 1, and enters ARM
 at `020000C0`. It sets the SoftReset selector to EWRAM as part of the preset.
 
+### Cable sender
+
+[`mbsender.s`](mbsender.s) is the Game Pak program of the synthetic host that
+uploads a `.mb` image (notes 14 and 15, then SWI 25). It is embedded in
+[`multiboot/sender.rs`](../../crates/top-core/src/gba/multiboot/sender.rs):
+
+```sh
+firmware/gba-openbios/build.sh --sender crates/top-core/src/gba/multiboot/sender.rs
+```
+
 ### Tests
 
 `crates/top-arm/tests/gba_openbios.rs` runs the image on the ARM core with a

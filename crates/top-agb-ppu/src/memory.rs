@@ -84,6 +84,13 @@ impl AgbPpu {
         }
     }
 
+    /// Whether a byte write drives both lanes in the current mapping.
+    /// None means the VRAM address is unmapped.
+    #[must_use]
+    pub fn byte_write_duplicates(&self, beat: VideoBeat) -> Option<bool> {
+        location(beat, self.video_mode()).map(|(_, bank)| matches!(bank, BG_BUSY | PALETTE_BUSY))
+    }
+
     /// Apply a granted write or immediate read after the same-edge samples.
     /// This is the live-mapping counterpart to `try_port`.
     pub fn apply_port(&mut self, at: MasterCycle, beat: VideoBeat, op: PortOp) -> u32 {

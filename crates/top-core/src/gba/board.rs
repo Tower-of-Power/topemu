@@ -394,6 +394,9 @@ use top_bus::{
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::{DomainId, Time};
 
+#[path = "guest.rs"]
+mod guest;
+
 use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
     MasterCycle, SaveHardware, SeatId, SioSignals,
@@ -407,6 +410,7 @@ use super::{
     firmware::{self, Firmware},
     frame::PixelOutput,
     irq::Irq,
+    log_ports::{self, LogPorts},
     ports::{ByteOp, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow, RomOp},
     power::{GAME_PAK, Power, SIO},
     prefetch::Prefetch,
@@ -550,6 +554,8 @@ impl GbaConfig {
             ) => 0,
             (GbaBoot::DirectCart { .. }, GbaContent::Cartridge(_)) => 1,
             (GbaBoot::DirectMultiboot { .. }, GbaContent::Multiboot(_)) => 2,
+            // The cartridge-less cable receiver of a multiboot image.
+            (GbaBoot::StockIntro(_) | GbaBoot::OpenIntro(_), GbaContent::Multiboot(_)) => 3,
             _ => return Err(GbaConfigError::Rom),
         };
         let rom_max = if self.cartridge.video_pak {
@@ -566,8 +572,8 @@ impl GbaConfig {
             }
             GbaContent::Multiboot(media) => {
                 self.empty_pak()
-                    && (0xc8..=256 * 1024).contains(&self.rom.len())
-                    && self.rom.len() % 4 == 0
+                    && (super::GBA_MULTIBOOT_IMAGE_MIN..=super::GBA_MULTIBOOT_IMAGE_MAX)
+                        .contains(&self.rom.len())
                     && media_matches(media, &self.rom)
             }
         } {
@@ -776,6 +782,8 @@ pub struct Machine {
     pub(super) timers: Timers,
     pub(super) mutation_admitted: bool,
     pub(super) cheats: super::cheats::Cheats,
+    /// The developer log ports, only on an identity that asks for them.
+    pub(super) log_ports: Option<Box<LogPorts>>,
 }
 
 pub(super) struct BusPhase {
@@ -915,8 +923,13 @@ fn pak_wait(waitcnt: u16, window: PakWindow, sequential: bool) -> u8 {
 }
 
 impl Transfer {
+    fn dma_residue_channel(self) -> Option<u8> {
+        self.dma_channel
+            .filter(|_| self.req.addr < 0x0200_0000 && !self.req.kind.is_write())
+    }
+
     fn region(self) -> Region {
-        if self.dma_channel.is_some() && self.req.addr < 0x0200_0000 && !self.req.kind.is_write() {
+        if self.dma_residue_channel().is_some() {
             Region::Open
         } else {
             Region::at(self.req.addr, self.wram)
@@ -1161,7 +1174,13 @@ impl Machine {
                 None,
             ),
             GbaContent::NoPak => (None, None),
-            GbaContent::Multiboot(_) => (None, Some(config.rom)),
+            // Only the direct preset holds the image; a cable receiver gets
+            // it over the wire.
+            GbaContent::Multiboot(_) => (
+                None,
+                matches!(config.identity.boot, GbaBoot::DirectMultiboot { .. })
+                    .then_some(config.rom),
+            ),
         };
         let (firmware, cpu) = Firmware::boot(config.identity.boot, 0);
         let mut board = Board::cold(0);
@@ -1181,6 +1200,8 @@ impl Machine {
             timers: Timers::default(),
             mutation_admitted: false,
             cheats: super::cheats::Cheats::default(),
+            log_ports: (config.identity.extensions_sha256 == log_ports::gba_log_ports_extensions())
+                .then(Box::default),
         };
         machine.apply_boot_preset();
         Ok(machine)
@@ -1277,6 +1298,9 @@ impl Machine {
         self.devices.cart.reset(GbaCut::new(edge));
         self.dma = Dma::default();
         self.timers = Timers::default();
+        if let Some(ports) = &mut self.log_ports {
+            ports.reset();
+        }
         self.apply_boot_preset();
     }
 
@@ -1435,6 +1459,9 @@ impl Machine {
             self.mutate(edge, at, trace);
             None
         };
+        if let Some(ports) = &mut self.log_ports {
+            ports.drain(edge, out);
+        }
         // Gate after the current bus effect, before the next reference edge.
         let gated = !was_stopped && self.firmware.power.stopped;
         if gated {
@@ -1541,7 +1568,7 @@ impl Machine {
         }
         self.mutate(edge, at, trace);
 
-        self.apply_held(at, trace)
+        self.apply_held(at, out, trace)
     }
 
     pub(super) fn finish_edge(
@@ -1976,6 +2003,7 @@ impl Machine {
     fn apply_held(
         &mut self,
         at: u64,
+        out: &mut dyn FrameSink,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) -> Option<(Transfer, u32)> {
         let mut tx = self.board.held.filter(|tx| tx.due == at)?;
@@ -2010,6 +2038,9 @@ impl Machine {
             });
         }
         let data = self.effect(at, &mut tx);
+        if out.wants_gba_guest_facts() && !tx.prefetch {
+            self.observe_guest_access(at, tx, data, out);
+        }
         if tx.prefetch {
             emit(trace, || GbaEvent::PrefetchDemand {
                 at: GbaCut::new(self.firmware.power.edge(at)),
@@ -2079,10 +2110,8 @@ impl Machine {
             .kind
             .is_write()
             .then(|| tx.req.data >> (16 * tx.index));
-        if let Some(channel) = tx.dma_channel {
-            if tx.req.addr < 0x0200_0000 && write.is_none() {
-                return self.dma.channels[usize::from(channel)].data & mask(size);
-            }
+        if let Some(channel) = tx.dma_residue_channel() {
+            return self.dma.channels[usize::from(channel)].data & mask(size);
         }
         match tx.region() {
             Region::Bios if write.is_none() => {
@@ -2308,7 +2337,7 @@ impl Machine {
             };
         }
         if addr & 0x00ff_0000 != 0 {
-            return MmioReply::default();
+            return self.log_port(at, addr, size, data);
         }
         let op = data.map_or(Mmio::Read { offset, size }, |value| Mmio::Write {
             offset,
@@ -2368,6 +2397,51 @@ impl Machine {
         MmioReply::default()
     }
 
+    /// I/O above the first 64 KiB, which only the developer log ports decode.
+    fn log_port(&mut self, at: MasterCycle, addr: u32, size: Size, data: Option<u32>) -> MmioReply {
+        let Some(value) = data else {
+            return self.peek_log_port(at.0, addr, size);
+        };
+        if addr & 0x00ff_0000 != 0x00ff_0000 {
+            return MmioReply::default();
+        }
+        let Some(ports) = &mut self.log_ports else {
+            return MmioReply::default();
+        };
+        if let Some(string) = ports.write(low_halfword(addr), size, value) {
+            self.log_string(at, string);
+        }
+        MmioReply::default()
+    }
+
+    fn peek_log_port(&self, at: u64, addr: u32, size: Size) -> MmioReply {
+        match &self.log_ports {
+            Some(ports) if addr & 0x00ff_0000 == 0x00ff_0000 => {
+                read_mmio_lanes(low_halfword(addr), size, |lane| ports.read(lane, at))
+            }
+            _ => MmioReply::default(),
+        }
+    }
+
+    fn log_string(&mut self, at: MasterCycle, string: log_ports::StringOut) {
+        let edge = GbaCut::new(self.firmware.power.edge(at.0));
+        for offset in 0..log_ports::MAX_STRING {
+            let address = string.address.wrapping_add(offset);
+            let byte = self.peek(edge, address, Size::Byte).to_le_bytes()[0];
+            if byte == 0 {
+                break;
+            }
+            if let Some(ports) = &mut self.log_ports {
+                ports.push(byte);
+            }
+        }
+        if string.linefeed
+            && let Some(ports) = &mut self.log_ports
+        {
+            ports.push(b'\n');
+        }
+    }
+
     const fn has_wram_control(&self) -> bool {
         !matches!(self.identity.console, GbaConsole::Ds | GbaConsole::DsLite)
     }
@@ -2381,7 +2455,7 @@ impl Machine {
             };
         }
         if addr & 0x00ff_0000 != 0 {
-            return MmioReply::default();
+            return self.peek_log_port(at, addr, size);
         }
         match offset {
             0..=0x57 => self.devices.ppu.peek_mmio(offset, size),
