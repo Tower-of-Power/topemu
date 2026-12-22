@@ -4,7 +4,7 @@
 //! is a single-speed drive with an LC8951 CDC (`crate::mcd::cdc`) and LC7883
 //! DAC/fader; mechanism and board revision stay in machine identity. The
 //! gate array owns register addresses, lanes, interrupt masks, memory
-//! ownership and arbitration (`top_mcd::gate`).
+//! ownership and arbitration (`crate::mcd::gate`).
 //!
 //! # Used in
 //!
