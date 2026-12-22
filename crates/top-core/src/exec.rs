@@ -1919,7 +1919,7 @@ impl<'a, X: Exec> Execution<'a, X> {
 
     #[cfg(test)]
     pub(crate) fn for_test(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self {
-        Self::new(exec, target, table)
+        Self::new_reference(exec, Time::md(target), table)
     }
 
     pub(crate) fn with_matches<R>(&mut self)

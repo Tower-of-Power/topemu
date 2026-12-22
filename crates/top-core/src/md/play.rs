@@ -14,7 +14,7 @@ use super::{
     RouteExt, Runtime, SOUND, Scheduling, Stop, TIMEBASE, effects, rank, settled_interrupt,
 };
 #[cfg(any(test, feature = "calendar-verify"))]
-use super::{FloorAudit, master_id};
+use super::{FloorAudit, MdPass, master_id};
 
 #[inline]
 pub(super) fn admission_mutated(id: u8) -> bool {
@@ -1144,7 +1144,6 @@ mod tests {
     extern crate std;
     use super::super::super::tests::support;
     use super::*;
-    use crate::md::MdPass;
     use crate::{Board, Inspect, Play, RunOutcome, Silent, TableKind, Time};
     use core::cell::Cell;
     std::thread_local! { static HITS: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
