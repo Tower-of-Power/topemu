@@ -321,6 +321,8 @@ pub mod ngp;
 pub mod snes;
 pub mod tdo;
 
+use top_cart::a7800::Firmware as A7800Firmware;
+
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::{
@@ -412,8 +414,9 @@ impl Slot {
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
             Self::Tmss | Self::MarsMaster | Self::Svp => 2048,
             Self::FdsBios => fds::FDS_BIOS_SIZE,
-            Self::A7800NtscBios | Self::A7800HscRom => 4_096,
-            Self::A7800PalBios => 16_384,
+            Self::A7800NtscBios => A7800Firmware::NtscBios.bytes(),
+            Self::A7800PalBios => A7800Firmware::PalBios.bytes(),
+            Self::A7800HscRom => A7800Firmware::HighScore.bytes(),
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -514,19 +517,19 @@ const C2_MARS: &[Known] = &[
 const CATALOG: &[Known] = &[
     Known {
         slot: Slot::A7800NtscBios,
-        sha1: "d9d134bb6b36907c615a594cc7688f7bfcef5b43",
+        sha1: A7800Firmware::NtscBios.sha1(),
         revision: "Atari 7800 NTSC BIOS",
         cd: None,
     },
     Known {
         slot: Slot::A7800PalBios,
-        sha1: "5a140136a16d1d83e4ff32a19409ca376a8df874",
+        sha1: A7800Firmware::PalBios.sha1(),
         revision: "Atari 7800 PAL BIOS",
         cd: None,
     },
     Known {
         slot: Slot::A7800HscRom,
-        sha1: "a3af676991391a6dd716c79022d4947206b78164",
+        sha1: A7800Firmware::HighScore.sha1(),
         revision: "Atari 7800 High Score Cartridge ROM",
         cd: None,
     },

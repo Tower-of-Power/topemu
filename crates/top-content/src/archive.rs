@@ -605,7 +605,7 @@ fn missing_member() -> io::Error {
 }
 
 /// Read the ordinary scan prefix, extending to the full length only for a
-/// headerless board candidate whose identity requires a complete digest.
+/// candidate whose identity requires a complete digest or a footer probe.
 ///
 /// # Errors
 /// Returns an I/O error if the requested bytes cannot be read.
@@ -613,15 +613,15 @@ pub fn read_prefix(reader: &mut dyn Read, size: u64) -> io::Result<Vec<u8>> {
     let count = size.min(HEAD as u64);
     let mut prefix = Vec::new();
     reader.take(count).read_to_end(&mut prefix)?;
-    let count = if top_cart::identify::needs_board_digest(&prefix, size)
+    let required = if top_cart::identify::needs_board_digest(&prefix, size)
         || top_cart::a2600::needs_catalogue_digest(size)
     {
-        reader.take(size - count).read_to_end(&mut prefix)?;
         size
     } else {
-        count
+        count.max(top_cart::a7800::probe_length(&prefix, size))
     };
-    if prefix.len() as u64 != count {
+    reader.take(required - count).read_to_end(&mut prefix)?;
+    if prefix.len() as u64 != required {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "Incomplete archive member",
@@ -916,6 +916,24 @@ mod tests {
         io::{Cursor, Write},
     };
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn a7800_scan_reads_large_payloads_without_reading_envelope_trailers() {
+        let payload = 147_456_u32;
+        let payload_end = 128 + usize::try_from(payload).unwrap();
+        let mut bytes = vec![0x5a; payload_end + 1024];
+        bytes[0] = 4;
+        bytes[1..10].copy_from_slice(b"ATARI7800");
+        bytes[0x31..0x35].copy_from_slice(&payload.to_be_bytes());
+        let mut reader = bytes.as_slice();
+        let prefix = read_prefix(&mut reader, bytes.len() as u64).unwrap();
+        assert_eq!(prefix, bytes[..payload_end]);
+        assert_eq!(reader, &bytes[payload_end..]);
+
+        let raw = &bytes[128..payload_end];
+        let mut reader = raw;
+        assert_eq!(read_prefix(&mut reader, raw.len() as u64).unwrap(), raw);
+    }
 
     #[test]
     fn library_archive_skips_objects_without_the_bll_signature() {
