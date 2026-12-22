@@ -514,6 +514,49 @@ pub(crate) fn calendar_sample<H: Hooks>(hooks: H, stage: Stage, at: u64) -> Opti
     ((mixed ^ (mixed >> 32)).trailing_zeros() >= 7).then(|| hooks.scope(stage))
 }
 
+pub(crate) enum PceInspectProfile {
+    Full(Callbacks),
+    Sampled(alloc::boxed::Box<SampleState>),
+}
+
+impl PceInspectProfile {
+    pub(crate) fn new(callbacks: Callbacks) -> Self {
+        match callbacks.sampling {
+            Some(sampling) => Self::Sampled(alloc::boxed::Box::new(SampleState::new(sampling))),
+            None => Self::Full(callbacks),
+        }
+    }
+
+    pub(crate) fn finish(self) {
+        if let Self::Sampled(sampled) = self {
+            sampled.finish();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PceInspectHooks<'a>(pub(crate) Option<&'a PceInspectProfile>);
+
+impl<'a> Hooks for PceInspectHooks<'a> {
+    type Guard = (Option<Scope>, Option<SampleScope<'a>>);
+
+    fn scope(self, stage: Stage) -> Self::Guard {
+        match self.0 {
+            Some(PceInspectProfile::Full(hooks)) => (Some(hooks.scope(stage)), None),
+            Some(PceInspectProfile::Sampled(state)) => (None, Some(state.hooks().scope(stage))),
+            None => (None, None),
+        }
+    }
+
+    fn work(self, stage: Stage, count: u64) {
+        match self.0 {
+            Some(PceInspectProfile::Full(hooks)) => hooks.work(stage, count),
+            Some(PceInspectProfile::Sampled(state)) => state.hooks().work(stage, count),
+            None => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,49 +604,6 @@ mod tests {
             assert_eq!(ENTER.load(Ordering::Relaxed), scopes);
             assert_eq!(EXIT.load(Ordering::Relaxed), scopes);
             assert_eq!(WORK.load(Ordering::Relaxed), 7);
-        }
-    }
-}
-
-pub(crate) enum PceInspectProfile {
-    Full(Callbacks),
-    Sampled(alloc::boxed::Box<SampleState>),
-}
-
-impl PceInspectProfile {
-    pub(crate) fn new(callbacks: Callbacks) -> Self {
-        match callbacks.sampling {
-            Some(sampling) => Self::Sampled(alloc::boxed::Box::new(SampleState::new(sampling))),
-            None => Self::Full(callbacks),
-        }
-    }
-
-    pub(crate) fn finish(self) {
-        if let Self::Sampled(sampled) = self {
-            sampled.finish();
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct PceInspectHooks<'a>(pub(crate) Option<&'a PceInspectProfile>);
-
-impl<'a> Hooks for PceInspectHooks<'a> {
-    type Guard = (Option<Scope>, Option<SampleScope<'a>>);
-
-    fn scope(self, stage: Stage) -> Self::Guard {
-        match self.0 {
-            Some(PceInspectProfile::Full(hooks)) => (Some(hooks.scope(stage)), None),
-            Some(PceInspectProfile::Sampled(state)) => (None, Some(state.hooks().scope(stage))),
-            None => (None, None),
-        }
-    }
-
-    fn work(self, stage: Stage, count: u64) {
-        match self.0 {
-            Some(PceInspectProfile::Full(hooks)) => hooks.work(stage, count),
-            Some(PceInspectProfile::Sampled(state)) => state.hooks().work(stage, count),
-            None => {}
         }
     }
 }
