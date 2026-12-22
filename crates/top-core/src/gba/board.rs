@@ -554,6 +554,8 @@ impl GbaConfig {
             ) => 0,
             (GbaBoot::DirectCart { .. }, GbaContent::Cartridge(_)) => 1,
             (GbaBoot::DirectMultiboot { .. }, GbaContent::Multiboot(_)) => 2,
+            // The cartridge-less cable receiver of a multiboot image.
+            (GbaBoot::StockIntro(_) | GbaBoot::OpenIntro(_), GbaContent::Multiboot(_)) => 3,
             _ => return Err(GbaConfigError::Rom),
         };
         let rom_max = if self.cartridge.video_pak {
@@ -570,8 +572,8 @@ impl GbaConfig {
             }
             GbaContent::Multiboot(media) => {
                 self.empty_pak()
-                    && (0xc8..=256 * 1024).contains(&self.rom.len())
-                    && self.rom.len() % 4 == 0
+                    && (super::GBA_MULTIBOOT_IMAGE_MIN..=super::GBA_MULTIBOOT_IMAGE_MAX)
+                        .contains(&self.rom.len())
                     && media_matches(media, &self.rom)
             }
         } {
@@ -1172,7 +1174,13 @@ impl Machine {
                 None,
             ),
             GbaContent::NoPak => (None, None),
-            GbaContent::Multiboot(_) => (None, Some(config.rom)),
+            // Only the direct preset holds the image; a cable receiver gets
+            // it over the wire.
+            GbaContent::Multiboot(_) => (
+                None,
+                matches!(config.identity.boot, GbaBoot::DirectMultiboot { .. })
+                    .then_some(config.rom),
+            ),
         };
         let (firmware, cpu) = Firmware::boot(config.identity.boot, 0);
         let mut board = Board::cold(0);

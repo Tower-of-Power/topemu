@@ -12,6 +12,7 @@ use top_bus::{CycleKind, ProbeEvent, Size};
 use top_state::file::Directory;
 use top_time::Time;
 
+mod multiboot;
 mod sound;
 
 use super::{

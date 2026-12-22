@@ -330,6 +330,10 @@ option-gb-model-dmg0 = Game Boy (DMG-0, early)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb0 = Game Boy Color (CGB-0, early)
 
+# Context: Game Boy General tab, switch that runs the game on a Game Boy Advance. Room: ~28 characters.
+option-gb-on-gba = Run as on a GBA
+    .help = Play on a Game Boy Advance, whatever the hardware model. L or R switches between a centred and a stretched picture, and colours follow the GBA screen model.
+
 # Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
 option-gb-prefer-cgb = Prefer Game Boy Color
     .help = When Hardware model is Auto, run monochrome Game Boy games on Game Boy Color with DMG colourisation.

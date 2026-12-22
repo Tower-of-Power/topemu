@@ -1676,6 +1676,17 @@ fn gba_ereader_identity() {
 }
 
 #[test]
+fn gba_multiboot_identity() {
+    use top_core::gba::gba_multiboot_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_multiboot_layout();
+    assert_eq!((tag, version), (*b"GBAM", 1));
+    assert_eq!(layout, 0x92ee_1bb5_3c53_5c9e);
+    file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
