@@ -1160,5 +1160,96 @@ fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
     assert_eq!(&system.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
 }
 
+#[test]
+fn authored_boot_fixture_decides_cartridge_acceptance() {
+    // Use a signature stand-in defined by this synthetic firmware. The
+    // loader sees the same format and profile in both cases.
+    let mut boot = firmware(Profile::default());
+    let code = [
+        0x33, 0xfc, 0x00, 0x19, 0x00, 0xf0, 0x00, 0x00, // MEMCON1, ROMHI
+        0x0c, 0x79, 0x5a, 0x17, 0x00, 0x80, 0x04, 0x08, // CMPI.W #$5A17,$800408
+        0x66, 0x06, // BNE to refusal loop
+        0x4e, 0xf9, 0x00, 0x80, 0x20, 0x00, // JMP cartridge
+        0x60, 0xfe, // refusal loop
+    ];
+    boot.console.bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
+    boot.console = Image::new(&boot.console.bytes);
+    let mut cart = vec![0; 0x200a];
+    cart[0x400..0x404].copy_from_slice(&[4; 4]);
+    cart[0x404..0x408].copy_from_slice(&0x80_2000_u32.to_be_bytes());
+    cart[0x2000..].copy_from_slice(&[0x33, 0xfc, 0x58, 0x07, 0x00, 0x00, 0x10, 0x00, 0x60, 0xfe]);
+
+    for (signature, expected) in [(0, [0; 2]), (0x5a17_u16, RESULT)] {
+        cart[0x408..0x40a].copy_from_slice(&signature.to_be_bytes());
+        let cartridge = super::Cartridge::parse(&cart, super::CartridgeFormat::J64).unwrap();
+        let mut sys =
+            System::jag_power_on_cartridge(boot.clone(), Some(cartridge), 0, NonZeroU64::MIN)
+                .unwrap();
+        let mut slot = sys.slot();
+        let end = Time::jag(2048 * sys.jag_timebase().system_period().get());
+        assert!(matches!(
+            sys.jag_run_until_av(&mut Play, end, &mut slot, &mut (), &mut ()),
+            RunOutcome::Reached(cut) if cut == end
+        ));
+        assert_eq!(sys.jag_dram()[MAILBOX..MAILBOX + 2], expected);
+    }
+}
+
+#[test]
+fn cartridge_file_restores_mid_command_and_busy_save() {
+    use super::{SaveKind, device::Device};
+
+    let make = || {
+        System::jag_power_on(
+            firmware(Profile::default()),
+            Some(&[0x60, 0xfe]),
+            0,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut sys = make();
+    assert!(sys.jag_seed_save(SaveKind::Cartridge, &[0x33; 128]));
+    assert!(!sys.jag_seed_save(SaveKind::Cartridge, &[0; 127]));
+    let clock = |sys: &mut System<Jag>, data: u16, count: u8| {
+        let cart = &mut sys.machine.sys.board.cart;
+        for bit in (0..count).rev() {
+            let beat = super::bus::Beat {
+                addr: 0xf1_4801,
+                len: 1,
+                data: [u8::from(data & (1 << bit) != 0), 0, 0, 0, 0, 0, 0, 0],
+                byte_enable: 0x80,
+                ..super::bus::Beat::default()
+            };
+            assert_eq!(cart.mmio(beat, true, 0), None);
+        }
+    };
+    clock(&mut sys, 0x130, 9); // EWEN
+    sys.machine.sys.board.cart.reset();
+    clock(&mut sys, 0x145, 9); // WRITE word 5
+    clock(&mut sys, 0xab, 8);
+
+    let mut tools = sys.jag_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = sys.jag_save_file(&mut bytes, &mut tools).unwrap();
+    let mut restored = make();
+    restored.jag_load_file(&bytes[..len], &mut tools).unwrap();
+    clock(&mut restored, 0xcd, 8);
+    let save = restored.jag_save_image(SaveKind::Cartridge).unwrap();
+    assert_eq!(save.generation, 1);
+    assert_eq!(save.bytes[8..14], [0x33, 0x33, 0xab, 0xcd, 0x33, 0x33]);
+    assert!(!restored.machine.sys.board.cart.data_out());
+
+    let len = restored.jag_save_file(&mut bytes, &mut tools).unwrap();
+    let mut busy = make();
+    busy.jag_load_file(&bytes[..len], &mut tools).unwrap();
+    let device = &mut busy.machine.sys.board.cart;
+    let deadline = device.deadline().unwrap();
+    device.host_cut(deadline - 1);
+    assert!(!device.data_out());
+    device.host_cut(deadline);
+    assert!(device.data_out());
+}
+
 #[path = "op_tests.rs"]
 mod op_tests;
