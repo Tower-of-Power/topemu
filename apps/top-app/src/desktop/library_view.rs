@@ -235,6 +235,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Sg1000), false) => System::Sg1000,
         (Some(Family::Sc3000), false) => System::Sc3000,
         (Some(Family::Atari2600), false) => System::Atari2600,
+        (Some(Family::Atari5200), false) => System::Atari5200,
         (Some(Family::NeoGeo), false) => System::NeoGeo,
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
         (Some(Family::NeoGeoPocket), false) => System::NeoGeoPocket,
@@ -247,9 +248,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Lynx), false) => System::Lynx,
         (Some(Family::PcEngine), false) => System::PcEngine,
         (Some(Family::SuperGrafx), false) => System::SuperGrafx,
-        (None | Some(Family::GameBoyAdvance | Family::Atari5200 | Family::Atari7800), false) => {
-            System::Unidentified
-        }
+        (None | Some(Family::GameBoyAdvance | Family::Atari7800), false) => System::Unidentified,
     }
 }
 
@@ -375,10 +374,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(ListedDisc::MegaLd) => System::MegaLd,
                         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
                         Some(ListedDisc::Tdo) => System::Tdo,
+                        Some(ListedDisc::PceCd) => System::PcEngineCd,
                         Some(ListedDisc::PcFx) => System::PcFx,
-                        Some(ListedDisc::Ambiguous | ListedDisc::PceCd | ListedDisc::JaguarCd) => {
-                            System::Unidentified
-                        }
+                        Some(ListedDisc::Ambiguous | ListedDisc::JaguarCd) => System::Unidentified,
                         None => catalogue_system(game.family, game.pbc),
                     },
                     size_bytes: Some(game.size),
@@ -528,20 +526,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .name("library game settings".into())
             .spawn(move || {
                 let settings = match disc {
-                    Some(
-                        ListedDisc::MegaCd
-                        | ListedDisc::X32Cd
-                        | ListedDisc::PceCd
-                        | ListedDisc::JaguarCd,
-                    ) => crate::launch::stage_game_traced(
-                        &config,
-                        &folders,
-                        &source,
-                        None,
-                        &crate::load_trace::Trace::default(),
-                    )
-                    .map(|staged| (staged.key, staged.source))
-                    .map_err(|refusal| io::Error::other(refusal.problem.summary)),
+                    Some(ListedDisc::MegaCd | ListedDisc::X32Cd | ListedDisc::JaguarCd) => {
+                        crate::launch::stage_game_traced(
+                            &config,
+                            &folders,
+                            &source,
+                            None,
+                            &crate::load_trace::Trace::default(),
+                        )
+                        .map(|staged| (staged.key, staged.source))
+                        .map_err(|refusal| io::Error::other(refusal.problem.summary))
+                    }
                     Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo) => crate::launch::ngcd::probe(
                         &source.path,
                         &top_content::ImportOptions::new(),
@@ -556,6 +551,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         (key, source)
                     })
                     .map_err(io::Error::other),
+                    // Settings open without the System Card the start needs.
+                    Some(ListedDisc::PceCd) => {
+                        let streaming = crate::launch::ngcd::stream_options(&folders, &config);
+                        crate::launch::ngcd::probe(
+                            &source.path,
+                            &top_content::ImportOptions::new(),
+                            &streaming,
+                        )
+                        .and_then(|probe| {
+                            crate::launch::pcecd::disc_key(
+                                &probe.disc,
+                                streaming.cache_dir.as_deref(),
+                            )
+                        })
+                        .map(|key| (key, source))
+                        .map_err(io::Error::other)
+                    }
                     Some(ListedDisc::PcFx) if crate::launch::pcfx::is_huexe(&source.path) => {
                         crate::launch::pcfx::huexe_key(&source.path).map(|key| (key, source))
                     }

@@ -72,7 +72,7 @@ use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
     AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, HostedCoreReading,
-    NeoGeoBoardReading, ShellStatus, SpeedBand, SpeedReading,
+    NeoGeoBoardReading, PceSave, ShellStatus, SpeedBand, SpeedReading,
 };
 use top_i18n::t;
 
@@ -348,6 +348,8 @@ pub enum ShellCommand {
     CdDisc(u32),
     ImportCdBram,
     ExportCdBram,
+    ImportPceSave(PceSave),
+    ExportPceSave(PceSave),
     ExportPcfxCard,
     OpenNeoGeoCd,
     OpenTdo,
@@ -399,6 +401,13 @@ pub enum ShellCommand {
     NeoGeoTest,
     NeoGeoService,
     OpenNeoGeoManager,
+    /// Show or hide the Atari 5200 on-screen keypad.
+    ToggleKeypad,
+    /// Open the keypad from a controller: it takes the pads until a key is
+    /// pressed or it closes.
+    OpenKeypadForPad,
+    /// Record the travel of port 1's joystick (Atari 5200).
+    CalibrateStick,
     ToggleFullscreen,
     Quit,
     OpenSettings,
@@ -1114,6 +1123,7 @@ impl Shell {
             QuickAction::LoadState => Hotkey::LoadSlot.enabled(&model, self.slot),
             QuickAction::Rewind => rewind,
             QuickAction::Reset => Hotkey::Reset.enabled(&model, self.slot),
+            QuickAction::Keypad => model.status.keypad,
             QuickAction::Resume
             | QuickAction::States
             | QuickAction::Controllers
@@ -1558,6 +1568,7 @@ impl Shell {
             QuickMenuItem::LoadState => Hotkey::LoadSlot.enabled(model, self.slot),
             QuickMenuItem::Rewind => rewind,
             QuickMenuItem::Reset => Hotkey::Reset.enabled(model, self.slot),
+            QuickMenuItem::Keypad => model.status.keypad,
         });
         let Some(choice) = self.quick_menu.show(ui, menu, enabled, !model.host_overlay) else {
             return;
@@ -1577,6 +1588,10 @@ impl Shell {
                 out.extend([ShellCommand::Reset, ShellCommand::CloseQuickMenu]);
             }
             QuickMenuItem::Rewind => out.push(ShellCommand::RewindField),
+            // The game plays on under the keypad.
+            QuickMenuItem::Keypad => {
+                out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenKeypadForPad]);
+            }
             // Settings open over the menu, which is there again after them.
             QuickMenuItem::Controls => out.push(ShellCommand::OpenControls),
             QuickMenuItem::Settings => out.push(ShellCommand::OpenSettings),
@@ -2221,6 +2236,22 @@ impl Shell {
                             out,
                         );
                     }
+                    if model.status.keypad {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-keypad"),
+                            true,
+                            ShellCommand::ToggleKeypad,
+                            out,
+                        );
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-calibrate-stick"),
+                            true,
+                            ShellCommand::CalibrateStick,
+                            out,
+                        );
+                    }
                     ui.separator();
                     // Previous slot and Next slot stay keys only (M5).
                     self.hotkey_item(ui, model, Hotkey::SaveSlot, out);
@@ -2255,6 +2286,11 @@ impl Shell {
                             ShellCommand::ExportCdBram,
                             out,
                         );
+                    }
+                    for (save, present) in PceSave::ALL.into_iter().zip(model.status.pce_saves) {
+                        if present {
+                            pce_save_items(ui, save, out);
+                        }
                     }
                     if model
                         .status
@@ -3181,6 +3217,26 @@ fn menu_item(
         out.push(command);
         ui.close();
     }
+}
+
+/// Game → import and export one save memory of a PC Engine.
+fn pce_save_items(ui: &mut Ui, save: PceSave, out: &mut Vec<ShellCommand>) {
+    let (import, export) = match save {
+        PceSave::BackupRam => (
+            t!("shell-menu-import-backup-ram"),
+            t!("shell-menu-export-backup-ram"),
+        ),
+        PceSave::TennokoeBank => (
+            t!("shell-menu-import-tennokoe-bank"),
+            t!("shell-menu-export-tennokoe-bank"),
+        ),
+        PceSave::MemoryBase => (
+            t!("shell-menu-import-memory-base"),
+            t!("shell-menu-export-memory-base"),
+        ),
+    };
+    menu_item(ui, &import, true, ShellCommand::ImportPceSave(save), out);
+    menu_item(ui, &export, true, ShellCommand::ExportPceSave(save), out);
 }
 
 /// The BIOS-only boots, in Game → Start console without a game. The

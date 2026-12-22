@@ -7,7 +7,7 @@ mod a2600_condition;
 pub(crate) mod a2600_edit;
 pub(crate) mod a2600_events;
 pub(crate) mod a2600_faults;
-mod a2600_profiler;
+pub(crate) mod a2600_profiler;
 mod access_observer;
 mod audio;
 mod bus_irq;
@@ -2080,7 +2080,9 @@ impl DebugSession {
                 id
             }
             RuleSelector::Field { .. } if rule.source == VDP => state.allocate()?,
-            RuleSelector::Field { .. } | RuleSelector::ConditionalAccess { .. } => {
+            RuleSelector::Field { .. }
+            | RuleSelector::ConditionalAccess { .. }
+            | RuleSelector::GbaWatch(_) => {
                 return Err(DebugError::Unsupported);
             }
         };

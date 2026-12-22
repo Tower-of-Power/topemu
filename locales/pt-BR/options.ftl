@@ -394,6 +394,14 @@ option-gb-lcd-blend-three-quarters = 75%
 option-shader-for-gb = Apresentação LCD
     .help = Um shader desenhado sobre a tela, nunca sobre os menus. Precisa de OpenGL; sem ele, a imagem é desenhada simples. Paleta DMG, correção de cor e mistura de quadros ficam separadas nesta página.
 
+## Atari 5200 BIOS settings.
+
+option-a5200-bios = BIOS de inicialização
+    .help = O modo automático usa a BIOS original quando disponível. A BIOS aberta é para partidas casuais.
+option-a5200-bios-auto = Automático
+option-a5200-bios-stock = BIOS original
+option-a5200-bios-open = BIOS aberta
+
 ## Atari Lynx settings.
 
 # Context: Atari Lynx General tab, hardware model choice. Room: ~24 characters.
@@ -604,6 +612,39 @@ option-pce-model-us = TurboGrafx-16 (EUA)
 # Context: PC Engine console choice. Room: ~28 characters.
 option-pce-model-sgx = SuperGrafx
 
+# Context: PC Engine General tab, which CD drive hardware the console has. Room: ~24 characters.
+option-pce-cd-unit = Unidade de CD
+    .help = O hardware da unidade de CD do console. Uma nova escolha reinicia o jogo.
+# Context: PC Engine CD drive choice. Room: ~28 characters.
+option-pce-cd-unit-auto = Automático
+# Context: PC Engine CD drive choice; hardware names. Room: ~28 characters.
+option-pce-cd-unit-interface = CD-ROM² / TurboGrafx-CD
+# Context: PC Engine CD drive choice; hardware name. Room: ~28 characters.
+option-pce-cd-unit-super = Super CD-ROM²
+# Context: PC Engine CD drive choice; console names. Room: ~28 characters.
+option-pce-cd-unit-duo = Duo / TurboDuo
+# Context: PC Engine CD drive choice; a handheld console and its adapter. Room: ~28 characters.
+option-pce-cd-unit-lt = PC Engine LT com PI-AD18
+# Context: PC Engine General tab, which card boots the CD. Room: ~24 characters.
+option-pce-system-card = System Card de CD
+    .help = O cartão que inicia o disco. Adicione o arquivo dele em BIOS. Uma nova escolha reinicia o jogo.
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-auto = Automático
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v1 = System Card 1.0
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v2 = System Card 2.x
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v3 = System Card 3.0
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-pro = Arcade Card Pro
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-duo = Arcade Card Duo
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-blue = Games Express azul
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-green = Games Express verde
+
 # Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
 option-pce-encoding = Ordem do arquivo
     .help = Como o arquivo do jogo foi copiado do cartão. Mude se o jogo mostrar só uma tela preta ou lixo gráfico.
@@ -647,6 +688,121 @@ option-pce-lcd-off = Desligada
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = Ligada
 
+## PC Engine controller port (#568).
+
+# Context: PC Engine settings, controller port device. Room: ~30 characters.
+option-pce-port = Porta do controle
+    .help = O que está ligado no console. Uma nova escolha reinicia o jogo.
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-pad = Pad de 2 botões
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-turbo-pad = Pad turbo
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-avenue3 = Avenue Pad 3
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-avenue6 = Avenue Pad 6
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-multitap = TurboTap
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-mouse = Mouse
+# Context: PC Engine settings, TurboTap socket 1 device. Room: ~30 characters.
+option-pce-tap1 = Entrada 1 do TurboTap
+    .help = O que está ligado nesta entrada do TurboTap. Uma nova escolha reinicia o jogo.
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-pad = Controle
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-mouse = Mouse
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-empty = Vazia
+# Context: PC Engine settings, TurboTap socket 2 device. Room: ~30 characters.
+option-pce-tap2 = Entrada 2 do TurboTap
+    .help = O que está ligado nesta entrada do TurboTap. Uma nova escolha reinicia o jogo.
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-pad = Controle
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-mouse = Mouse
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-empty = Vazia
+# Context: PC Engine settings, TurboTap socket 3 device. Room: ~30 characters.
+option-pce-tap3 = Entrada 3 do TurboTap
+    .help = O que está ligado nesta entrada do TurboTap. Uma nova escolha reinicia o jogo.
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-pad = Controle
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-mouse = Mouse
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-empty = Vazia
+# Context: PC Engine settings, TurboTap socket 4 device. Room: ~30 characters.
+option-pce-tap4 = Entrada 4 do TurboTap
+    .help = O que está ligado nesta entrada do TurboTap. Uma nova escolha reinicia o jogo.
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-pad = Controle
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-mouse = Mouse
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-empty = Vazia
+# Context: PC Engine settings, TurboTap socket 5 device. Room: ~30 characters.
+option-pce-tap5 = Entrada 5 do TurboTap
+    .help = O que está ligado nesta entrada do TurboTap. Uma nova escolha reinicia o jogo.
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-pad = Controle
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-mouse = Mouse
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-empty = Vazia
+# Context: PC Engine settings, turbo switch of button I. Room: ~30 characters.
+option-pce-turbo-i = Turbo I
+    .help = A chave turbo do botão I, em todos os controles que a têm.
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-off = Desligado
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-fast = Rápido
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-slow = Lento
+# Context: PC Engine settings, turbo switch of button II. Room: ~30 characters.
+option-pce-turbo-ii = Turbo II
+    .help = A chave turbo do botão II, em todos os controles que a têm.
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-off = Desligado
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-fast = Rápido
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-slow = Lento
+# Context: PC Engine settings, Avenue Pad 3 wiring. Room: ~30 characters.
+option-pce-avenue3-switch = Botão III do Avenue Pad 3
+    .help = Qual botão o III aciona.
+# Context: PC Engine Avenue Pad 3 wiring choice. Room: ~16 characters.
+option-pce-avenue3-switch-select = Select
+# Context: PC Engine Avenue Pad 3 wiring choice. Room: ~16 characters.
+option-pce-avenue3-switch-run = Run
+# Context: PC Engine settings, Avenue Pad 6 mode switch. Room: ~30 characters.
+option-pce-avenue6-mode = Modo do Avenue Pad 6
+    .help = Seis botões para os jogos que os leem, dois para os que não leem.
+# Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
+option-pce-avenue6-mode-six = 6 botões
+# Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
+option-pce-avenue6-mode-two = 2 botões
+
 ## PC-FX settings and Controls tab.
 
 # Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
@@ -672,3 +828,153 @@ option-pcfx-port2-none = Desconectado
 option-pcfx-port2-pad = Pad PC-FX
 # Context: PC-FX port 2 choice. Room: ~28 characters.
 option-pcfx-port2-mouse = Mouse do PC-FX
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Atari 5200 General tab: how many controller ports the console has. Room: ~24 characters.
+option-a5200-model = Console
+    .help = Quantas portas de controle o console tem.
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-four = Quatro portas de controle
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-two = Duas portas de controle
+# Context: Atari 5200 Controls tab: what is plugged into port 1. Room: ~28 characters.
+option-a5200-port1 = Controle da porta 1
+    .help = O que está ligado nesta porta do console.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-wico = Controle analógico Wico
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-masterplay = Masterplay com joystick digital
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-none = Nada
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 1. Room: ~32 characters.
+option-a5200-port1-input = Mover o joystick da porta 1 com
+    .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-analog = Analógico
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-digital = Direções liga/desliga
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-mouse = Mouse
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 1. Room: ~28 characters.
+option-a5200-port1-deadzone = Zona morta da porta 1
+    .help = Quanto o analógico precisa se mover para o jogo perceber.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port1-deadzone-0 = Desligada
+# Context: Atari 5200 Controls tab: what is plugged into port 2. Room: ~28 characters.
+option-a5200-port2 = Controle da porta 2
+    .help = O que está ligado nesta porta do console.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-wico = Controle analógico Wico
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-masterplay = Masterplay com joystick digital
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-none = Nada
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 2. Room: ~32 characters.
+option-a5200-port2-input = Mover o joystick da porta 2 com
+    .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-analog = Analógico
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-digital = Direções liga/desliga
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-mouse = Mouse
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-right-stick = Analógico direito do jogador 1
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 2. Room: ~28 characters.
+option-a5200-port2-deadzone = Zona morta da porta 2
+    .help = Quanto o analógico precisa se mover para o jogo perceber.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port2-deadzone-0 = Desligada
+# Context: Atari 5200 Controls tab: what is plugged into port 3. Room: ~28 characters.
+option-a5200-port3 = Controle da porta 3
+    .help = O que está ligado nesta porta do console.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-wico = Controle analógico Wico
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-masterplay = Masterplay com joystick digital
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-none = Nada
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 3. Room: ~32 characters.
+option-a5200-port3-input = Mover o joystick da porta 3 com
+    .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-analog = Analógico
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-digital = Direções liga/desliga
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-mouse = Mouse
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 3. Room: ~28 characters.
+option-a5200-port3-deadzone = Zona morta da porta 3
+    .help = Quanto o analógico precisa se mover para o jogo perceber.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port3-deadzone-0 = Desligada
+# Context: Atari 5200 Controls tab: what is plugged into port 4. Room: ~28 characters.
+option-a5200-port4 = Controle da porta 4
+    .help = O que está ligado nesta porta do console.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-wico = Controle analógico Wico
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-masterplay = Masterplay com joystick digital
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-none = Nada
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 4. Room: ~32 characters.
+option-a5200-port4-input = Mover o joystick da porta 4 com
+    .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-analog = Analógico
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-digital = Direções liga/desliga
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-mouse = Mouse
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 4. Room: ~28 characters.
+option-a5200-port4-deadzone = Zona morta da porta 4
+    .help = Quanto o analógico precisa se mover para o jogo perceber.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port4-deadzone-0 = Desligada
+# Context: Atari 5200 Video tab: which colors the picture uses. Room: ~24 characters.
+option-a5200-palette = Paleta
+    .help = Qual conjunto de cores a imagem usa.
+# Context: Palette choice: colors measured from a real console. Room: ~24 characters.
+option-a5200-palette-measured = Como no console real
+# Context: Palette choice: the standard comparison colors. Room: ~24 characters.
+option-a5200-palette-reference = Padrão
+# Context: Atari 5200 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a5200-artifact = Cores de artefato
+    .help = Adiciona as cores extras que alguns jogos aproveitavam nas TVs antigas.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-off = Desligadas
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-normal = Ligadas
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a5200-artifact-reversed = Ligadas, cores trocadas
+# Context: Atari 5200 Video tab: whether the border around the picture is shown. Room: ~24 characters.
+option-a5200-crop = Bordas
+    .help = Esconde as bordas ou mostra a imagem inteira.
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-active = Ocultas
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-full = Visíveis
+# Context: Atari 5200 Video tab: the shape of the picture. Room: ~24 characters.
+option-a5200-aspect = Proporção da imagem
+    .help = O formato da imagem.
+# Context: Aspect choice: as on a television. Room: ~24 characters.
+option-a5200-aspect-television = TV
+# Context: Aspect choice. Room: ~24 characters.
+option-a5200-aspect-square = Pixels quadrados

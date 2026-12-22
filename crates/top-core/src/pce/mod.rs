@@ -31,7 +31,10 @@ pub use debug::{
     PceVideoView, PceVpcView,
 };
 pub use decode::PceSpace;
-pub use input::PceButtons;
+pub use input::view::{PceControllerView, PceMouseView, PceSlotView};
+pub use input::{
+    PceButtons, PceController, PceDevice, PceDeviceInput, PcePad3Switch, PcePad6Mode, PceTurbo,
+};
 pub use mapper::arcade::{PceArcadePort, PceArcadeView};
 pub use profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
 pub use state::PceFileTools;

@@ -11,10 +11,11 @@ mod living_room_tests;
 use crate::{
     AudioBufferTarget,
     input::{
-        Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_bindings,
-        default_gb_bindings, default_gg_bindings, default_libretro_bindings, default_lynx_bindings,
-        default_neogeo_bindings, default_nes_bindings, default_ngcd_bindings, default_ngp_bindings,
-        default_pce_bindings, default_sms_bindings, default_snes_bindings,
+        Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_a52_bindings,
+        default_bindings, default_gb_bindings, default_gg_bindings, default_libretro_bindings,
+        default_lynx_bindings, default_neogeo_bindings, default_nes_bindings,
+        default_ngcd_bindings, default_ngp_bindings, default_pce_bindings, default_sms_bindings,
+        default_snes_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
 };
@@ -202,6 +203,8 @@ pub struct Config {
     pub ngcd_bindings: Vec<Binding>,
     #[serde(default = "default_a26_bindings")]
     pub a26_bindings: Vec<Binding>,
+    #[serde(default = "default_a52_bindings")]
+    pub a52_bindings: Vec<Binding>,
     #[serde(default = "default_ngp_bindings")]
     pub ngp_bindings: Vec<Binding>,
     #[serde(default = "default_neogeo_bindings")]
@@ -247,6 +250,8 @@ pub struct Config {
     pub game_ngcd_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_a26_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_a52_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_ngp_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -301,6 +306,7 @@ impl Default for Config {
             sms_bindings: default_sms_bindings(),
             ngcd_bindings: default_ngcd_bindings(),
             a26_bindings: default_a26_bindings(),
+            a52_bindings: default_a52_bindings(),
             ngp_bindings: default_ngp_bindings(),
             neogeo_bindings: default_neogeo_bindings(),
             gb_bindings: default_gb_bindings(),
@@ -321,6 +327,7 @@ impl Default for Config {
             game_sms_bindings: BTreeMap::new(),
             game_ngcd_bindings: BTreeMap::new(),
             game_a26_bindings: BTreeMap::new(),
+            game_a52_bindings: BTreeMap::new(),
             game_ngp_bindings: BTreeMap::new(),
             game_neogeo_bindings: BTreeMap::new(),
             game_gb_bindings: BTreeMap::new(),
@@ -349,6 +356,7 @@ impl Config {
             Layout::GameGear => &self.gg_bindings,
             Layout::NeoGeoCd => &self.ngcd_bindings,
             Layout::Atari2600 => &self.a26_bindings,
+            Layout::Atari5200 => &self.a52_bindings,
             Layout::NeoGeoPocket => &self.ngp_bindings,
             Layout::NeoGeo => &self.neogeo_bindings,
             Layout::GameBoy => &self.gb_bindings,
@@ -368,6 +376,7 @@ impl Config {
             Layout::GameGear => &mut self.gg_bindings,
             Layout::NeoGeoCd => &mut self.ngcd_bindings,
             Layout::Atari2600 => &mut self.a26_bindings,
+            Layout::Atari5200 => &mut self.a52_bindings,
             Layout::NeoGeoPocket => &mut self.ngp_bindings,
             Layout::NeoGeo => &mut self.neogeo_bindings,
             Layout::GameBoy => &mut self.gb_bindings,
@@ -388,6 +397,7 @@ impl Config {
             Layout::GameGear => &self.game_gg_bindings,
             Layout::NeoGeoCd => &self.game_ngcd_bindings,
             Layout::Atari2600 => &self.game_a26_bindings,
+            Layout::Atari5200 => &self.game_a52_bindings,
             Layout::NeoGeoPocket => &self.game_ngp_bindings,
             Layout::NeoGeo => &self.game_neogeo_bindings,
             Layout::GameBoy => &self.game_gb_bindings,
@@ -407,6 +417,7 @@ impl Config {
             Layout::GameGear => &mut self.game_gg_bindings,
             Layout::NeoGeoCd => &mut self.game_ngcd_bindings,
             Layout::Atari2600 => &mut self.game_a26_bindings,
+            Layout::Atari5200 => &mut self.game_a52_bindings,
             Layout::NeoGeoPocket => &mut self.game_ngp_bindings,
             Layout::NeoGeo => &mut self.game_neogeo_bindings,
             Layout::GameBoy => &mut self.game_gb_bindings,
@@ -789,6 +800,7 @@ impl ConfigFile {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One entry per controller layout.
     fn queue_save(&mut self, preserve_defaults: bool) -> io::Result<bool> {
         let worker = self.worker.as_ref().ok_or_else(|| worker_gone(()))?;
         if !self.split_needed && self.saved.as_ref() == Some(&self.settings) {
@@ -811,6 +823,7 @@ impl ConfigFile {
             Layout::Nes,
             Layout::PcEngine,
             Layout::PcFx,
+            Layout::Atari5200,
         ] {
             let (key, _) = layout.config_keys();
             if !self.document.contains_key(key)

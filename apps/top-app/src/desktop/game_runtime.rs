@@ -362,6 +362,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             Err(error) => self.report(error),
                         }
                     }
+                    (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
+                        match atomic_replace(&path, &bytes) {
+                            Ok(()) => self.notify(t!("pce-save-exported"), 2.),
+                            Err(error) => self.report(error),
+                        }
+                    }
+                    (Some(Pending::ImportPceSave), Ok(_)) => {
+                        self.notify(t!("pce-save-imported"), 2.);
+                    }
+                    (Some(Pending::ImportPceSave), Err(error)) => {
+                        let message = match error {
+                            CommandError::State(top_host_api::StateError::Refused) => {
+                                t!("pce-save-import-integrity")
+                            }
+                            _ => t!("pce-save-import-refused"),
+                        };
+                        self.report(message);
+                    }
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify("Exported backup RAM".into(), 2.),
@@ -630,6 +648,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     || matches!(
                         game.family,
                         top_content::Family::S32x
+                            | top_content::Family::Atari5200
                             | top_content::Family::Lynx
                             | top_content::Family::Snes
                             | top_content::Family::Nes
@@ -787,6 +806,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Service),
                 None,
             ),
+            ShellCommand::ToggleKeypad
+            | ShellCommand::OpenKeypadForPad
+            | ShellCommand::CalibrateStick => {
+                if game.a5200.is_none() {
+                    return Ok(());
+                }
+                let Some(top_ui::keypad::KeypadAction::Keys { port, keys }) =
+                    self.a5200.command(&command)
+                else {
+                    return Ok(());
+                };
+                (Command::A5200Keypad { port, keys }, None)
+            }
             ShellCommand::OpenNeoGeoManager => {
                 self.neogeo_manager.open();
                 return Ok(());

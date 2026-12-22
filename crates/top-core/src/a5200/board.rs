@@ -23,7 +23,7 @@ pub(super) const DRAM: MemId = MemId {
     key: 1,
 };
 const DRAM_LEN: usize = 0x4000;
-const BIOS_LEN: usize = 0x0800;
+pub(super) const BIOS_LEN: usize = 0x0800;
 const STOCK_BIOS: [[u8; 20]; 2] = [
     [
         0x6a, 0xd7, 0xa1, 0xe8, 0xc9, 0xfa, 0xd4, 0x86, 0xfb, 0xec, 0x94, 0x98, 0xcb, 0x48, 0xbf,
@@ -57,12 +57,14 @@ impl Model {
     }
 }
 
-/// Firmware role selected by the caller.
+/// Firmware role selected by the caller. The tags are stable in boot identities
+/// and movie headers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum FirmwareRole {
-    Stock,
-    Testboot,
+    Stock = 0,
+    Testboot = 1,
+    Open = 2,
 }
 
 /// Cold-entry options.
@@ -80,6 +82,7 @@ pub enum Error {
     MissingFirmware,
     FirmwareLength,
     UnknownStockFirmware,
+    UnexpectedOpenFirmware,
     Cartridge(CartridgeError),
     InputTime,
     /// The jack is absent or empty, or its device does not send this input.
@@ -113,7 +116,7 @@ pub struct Machine {
     pub(super) audio: top_audio::a5200::Mixer,
     pub(super) dram: MemBlock,
     pub(super) cart: Cartridge,
-    bios: Box<[u8]>,
+    pub(super) bios: Box<[u8]>,
     #[cfg(test)]
     pub(super) probe: Pins,
 }
@@ -224,7 +227,11 @@ impl System<A5200> {
         firmware: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, Error> {
-        let bios = firmware.ok_or(Error::MissingFirmware)?;
+        let bios = match (role, firmware) {
+            (FirmwareRole::Open, None) => &super::OPEN_BIOS,
+            (FirmwareRole::Open, Some(_)) => return Err(Error::UnexpectedOpenFirmware),
+            (_, bios) => bios.ok_or(Error::MissingFirmware)?,
+        };
         if bios.len() != BIOS_LEN {
             return Err(Error::FirmwareLength);
         }
