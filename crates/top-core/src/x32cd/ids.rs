@@ -36,6 +36,9 @@ pub(crate) enum LocalMaster {
     Mc(u8),
 }
 
+const _: () =
+    assert!(LocalMaster::Mc(crate::mcd::SUB_MASTER).combined().id() == crate::mcd::SUB_ACTIVITY);
+
 impl LocalMaster {
     pub(crate) const fn combined(self) -> CombinedMaster {
         let id = match self {

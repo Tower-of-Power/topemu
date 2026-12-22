@@ -1418,6 +1418,27 @@ enum Capture {
     Pcm,
 }
 
+/// Delivery of 3DO system events to an observer that subscribes to them.
+pub(super) trait TdoObserve {
+    fn tdo_system(
+        &mut self,
+        stamp: top_bus::tdo_observe::TdoRasterStamp,
+        event: top_bus::tdo_observe::TdoSystemEvent,
+    );
+}
+
+impl<X: crate::Exec> TdoObserve for crate::Execution<'_, X> {
+    fn tdo_system(
+        &mut self,
+        stamp: top_bus::tdo_observe::TdoRasterStamp,
+        event: top_bus::tdo_observe::TdoSystemEvent,
+    ) {
+        if X::OBSERVED && <X::Obs as top_bus::Observer>::TDO_SYSTEM {
+            self.observe(|obs| top_bus::Observer::tdo_system(obs, stamp, event));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::vec;

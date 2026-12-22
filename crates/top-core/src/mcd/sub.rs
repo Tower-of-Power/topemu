@@ -12,6 +12,9 @@ use top_state::{MemBlock, MemClass, MemId, Stateful, pod_struct};
 use top_time::{ClockDef, DomainId, DomainTimebase, Ratio, Time};
 
 pub(super) const SUB: u8 = 3;
+/// Identifier of the Sub CPU in [`Exec::activity`]. Its scheduler slot is taken
+/// by another master in the combined machine, so it has its own number there.
+pub(crate) const SUB_ACTIVITY: u8 = 7;
 pub(super) const CLOCK: ClockDef = ClockDef {
     domain: DomainId::Cd,
     period: NonZeroU64::new(super::SUB_PERIOD as u64).unwrap(),
@@ -505,7 +508,7 @@ impl Island {
         // remains eligible, including a result owed to the caller.
         let stop = loop {
             let debug = if X::OBSERVED {
-                port.exec.exec.sub_activity()
+                port.exec.exec.activity(SUB_ACTIVITY)
             } else {
                 None
             };
@@ -519,7 +522,7 @@ impl Island {
                 },
             );
             if let Some(before) = before
-                && let Some(activity) = port.exec.exec.sub_activity()
+                && let Some(activity) = port.exec.exec.activity(SUB_ACTIVITY)
             {
                 before.record(&self.cpu, activity);
             }

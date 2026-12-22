@@ -25,6 +25,7 @@ mod options;
 mod protection_catalogue;
 mod state;
 mod telemetry;
+pub(crate) use telemetry::NeoBusObserve;
 
 #[cfg(test)]
 mod tests;

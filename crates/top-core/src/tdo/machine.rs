@@ -24,7 +24,7 @@ use top_time::{DomainId, Time};
 
 use super::{
     bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget},
-    debug::Tap,
+    debug::{Tap, TdoObserve},
     faults,
     state::{TdoParameters, TdoScalars},
     video::{NoVideo, SinkOut},

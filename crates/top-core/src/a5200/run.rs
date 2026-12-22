@@ -14,7 +14,7 @@ use top_time::Time;
 
 use super::board::{Select, select};
 use super::controller::since_input_clock;
-use super::debug::{ProbePhase, owner};
+use super::debug::{A5200Observe, ProbePhase, owner};
 use super::lazy_video::LazyVideo;
 use super::output::{A5200ArmedOutput, Output};
 use super::state::{Scalars, SlotPhase};

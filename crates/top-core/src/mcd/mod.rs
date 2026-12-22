@@ -484,6 +484,7 @@ const BEHAVIOUR_EPOCH: u32 = 28;
 const MD_EPOCH: Epoch = Epoch::new(0, 0, 1, 1, 0).unwrap();
 
 pub(crate) const SUB_MASTER: u8 = sub::SUB;
+pub(crate) use sub::SUB_ACTIVITY;
 
 pub(crate) const MD: ClockDef = ClockDef {
     domain: DomainId::Md,

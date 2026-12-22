@@ -57,6 +57,7 @@ pub use input::{
 };
 pub use mapper::arcade::{PceArcadePort, PceArcadeView};
 pub use profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
+pub use run::PceInspectExt;
 pub use state::PceFileTools;
 pub use top_bus::pce_observe::{
     AccessSample as PceAccessSample, Address as PceAddress, BankAddress as PceBankAddress,
