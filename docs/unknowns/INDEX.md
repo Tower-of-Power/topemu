@@ -61,7 +61,7 @@ U-1724 through U-1735 were filed from the [KING specification](../../crates/top-
 
 U-1700 through U-1711 were filed from the [V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643).
 
-U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721..U-1723 stay free for board implementation questions.
+U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722..U-1723 stay free for board implementation questions.
 
 U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21.
 
@@ -955,7 +955,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1649](U-1649-pce-memory-base-tail.md) | pce | Memory Base 128 trailer and identification | Exactly when do Memory Base 128 and Save-Kun restore downstream input after read and write, and how do their identification bits and upper-end addresses differ? | medium |
 | [U-1650](U-1650-pce-board-cold-state.md) | pce | Board revisions and cold state | Which HuC6280-family part is fitted to every retail board revision, and which RAM, latches and clocks have guaranteed electrical cold-start values? | medium |
 | [U-1651](U-1651-pce-expansion-id-and-firmware.md) | pce | CD expansion signatures and firmware | Which CD and backup parts assert the presence strap, what is the real BRAM gate state at power-on, and which System Card and Arcade signature addresses and mirrors are driven by each revision? | medium |
-| [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Populous, Tennokoe Bank and the bit-reversed TurboGrafx-16 dumps? | medium |
+| [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Tennokoe Bank and any other Populous pressing? | medium |
 | [U-1660](U-1660-pce-cd-bus-timing.md) | pce | CD bus | Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo? | high — command selection and reset recovery. |
 | [U-1661](U-1661-pce-cd-irq-qualification.md) | pce | CD IRQ2 | At what bus events do transfer-ready and transfer-done set or clear, and which register accesses have independent IRQ effects? | high — data-transfer and status handlers. |
 | [U-1662](U-1662-pce-cdda-meter-latch.md) | pce | CD-DA meter | Which port toggles the channel and which captures the value, how long is re-latch inhibited, and what sample magnitude is returned? | low — sample displays and polling. |
@@ -999,6 +999,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1718](U-1718-pcfx-bus-access-corner-cases.md) | pcfx | bus and backup | What do gated, odd, byte-wide and unmapped accesses return? | low |
 | [U-1719](U-1719-pcfx-reset-scope.md) | pcfx | reset | What does a reset clear? | low |
 | [U-1720](U-1720-pcfx-fx-scsi-expansion-boot.md) | pcfx | expansion boot | What is the FX-SCSI adapter ROM and how does the firmware use it? | low |
+| [U-1721](U-1721-pcfx-boot-record-selection.md) | pcfx | disc boot record | How does the console BIOS pick the boot track and which record values does it refuse? | medium |
 | [U-1724](U-1724-pcfx-register-readback.md) | pcfx | KING register readback | Which unassigned indices and byte or upper-halfword accesses drive data, and what survives a hardware reset? | medium — Firmware and probes can branch on readback before setting every control. |
 | [U-1725](U-1725-pcfx-irq-acknowledge.md) | pcfx | KING IRQ acknowledgement | Which low and high status strobes clear subcode and raster, and which flags are visible when DMA END and phase mismatch coincide? | medium — The shared IRQ can retrigger indefinitely or lose the next transfer event. |
 | [U-1726](U-1726-pcfx-kbus-timing.md) | pcfx | KING K-BUS timing | What is the exact request-to-grant, visibility and CPU WAIT timing for each KRAM client? | high — Read-after-write, mixed graphics and streaming transfers can encounter different memory contents within one raster. |
@@ -1418,6 +1419,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2855](U-2855-jag-wave-rom-origin.md) | jaguar | Jerry: wave ROM | Do `NTRI`, `NOISE` and the one `CHIRP16` outlier have a generator, and does every console carry the same ROM? | low — the ROM is a user-supplied role |
 | [U-2856](U-2856-jag-timer-edge-cases.md) | jaguar | Jerry: timers | Is a timer with N = M = 0 stopped, does writing one register restart both stages, and what do the readback registers show mid-period? | low — programs use nonzero values |
 | [U-2857](U-2857-jag-uart-interrupt-start-bit.md) | jaguar | Jerry: asynchronous serial | Does enabling `TINTEN` with an empty holding register interrupt at once, and at which counter phase does the double-shift bug occur? | low — link play only |
+| [U-2858](U-2858-jag-uart-launch-phase.md) | jaguar | Jerry UART launch and baud-change phase | When does an idle holding register launch a character, and can a new divider change a character in flight? | low |
+| [U-2859](U-2859-jag-dsp-host-byte-lanes.md) | jaguar | Jerry DSP host byte writes | How do individual byte lanes affect the DSP host halfword latch and SRAM or control word? | low |
 | [U-2860](U-2860-butch-decode-and-fifo.md) | jaguar | Butch bus decode and FIFO phase | Which byte lanes and mirrors decode, which accesses consume a FIFO entry, and what happens at empty/full or on a restarted seek? On Butch 1 and Butch 2, capture bus and serial strobes while reading both FIFO ports at byte, word and longword widths, across seek, empty and full. | high — GPU transfer, register polling and marker alignment |
 | [U-2861](U-2861-butch-dsa-wire-replies.md) | jaguar | DSA wire replies and timing | What are the boot-time mode and status replies, the long TOC control/address and terminator payloads, and DSA/seek timing on a retail mechanism? Capture DATA, STROBE and ACK with guest bus cycles on stock units. Compare short/long seeks, both speeds, pause/resume, status, short/long TOCs and a multi-session disc. | high — CD transport, multisession and streaming |
 | [U-2862](U-2862-butch-subcode-and-irq.md) | jaguar | Subcode and Butch interrupts | How are full subcode channels packed, which bits arm/ack frame-time and time-match, and when do CIRC errors and cleared interrupt sources reassert? Capture both SUBDATA registers, SBCNTRL, SB_TIME and Jerry external IRQ around known audio and CD+G subcode, time matches and a recoverable read error. | medium — CD+G, audio display and interrupt timing |

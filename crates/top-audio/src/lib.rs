@@ -383,7 +383,7 @@ pub use ngcd::NgcdMixer;
 mod pcm;
 mod snes;
 pub use fm::FmReconstruction;
-pub use pcm::PcmInput;
+pub use pcm::{PcmInput, StereoBox};
 pub use snes::{SnesMixer, SnesSample};
 mod psg;
 pub mod pwm;

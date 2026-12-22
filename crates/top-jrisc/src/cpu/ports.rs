@@ -92,7 +92,9 @@ impl Cpu {
                 let mask = if dsp { 0x1_c1f7 } else { 0xc1f7 };
                 self.st.flags = (value & mask) | (self.st.flags & value & IMASK);
                 let clear = (((value >> 9) & 31) as u8) | (((value >> 12) & 32) as u8);
-                self.st.irq &= !(clear & self.variant().irq_mask());
+                let clear = clear & self.variant().irq_mask();
+                self.st.irq &= !clear;
+                self.irq_cleared |= clear;
                 self.st.old_bank = (own && !slot).then_some(bank);
             }
             Some(4) => self.st.mtxc = value & 31,

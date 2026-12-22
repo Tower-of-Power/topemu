@@ -1,51 +1,190 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Jerry adapter for #635. Install the DSP behind the host aperture and use
-//! DSP for external traffic. Sample timers and SSI here, feed DSP IRQ1 for
-//! SSI, and return DINT for Tom source 4 and GPU IRQ1. The board supplies
-//! the separately resolved wave ROM through Jerry's wave aperture.
+//! Jerry's board attachment (ADR-0035). Host beats reach the DSP through
+//! its 16-bit I/O latch. External DSP accesses use the DSP arbiter slot.
+//! Serial pin changes are sampled before tied bus and DSP effects.
 
-use super::{bus::Beat, device::Device, machine::DSP};
+use top_audio::StereoBox;
+use top_jerry::{Jerry as Peripherals, Sample, SerialInput};
+use top_jrisc::{Continuation, Cpu, Kind, State, Variant, Width};
+use top_state::{MemBlock, MemClass, MemId};
+
+use super::{
+    av::AudioCapture,
+    bus::{Arbiter, Beat, RiscPort},
+    machine::DSP,
+};
 
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JJRY", [4, 0, 0, 0]);
 pub(super) const DSP_CHUNK: ([u8; 4], [u8; 4]) = (*b"JRIS", [4, 1, 0, 0]);
 pub(super) const AUDIO_CHUNK: ([u8; 4], [u8; 4]) = (*b"JAUD", [8, 0, 0, 0]);
+pub(super) const DSP_RAM: MemId = MemId {
+    path: DSP_CHUNK.1,
+    key: 1,
+};
+const RAM_BASE: u32 = Variant::Dsp.sram_base();
+const RAM_LEN: usize = Variant::Dsp.sram_size() as usize;
+const RAM_END: u32 = RAM_BASE + Variant::Dsp.sram_size() - 1;
+const CTRL: u32 = Variant::Dsp.control_base() + 0x14;
 
-#[derive(Default)]
-pub(super) struct Jerry;
-
-impl Device for Jerry {
-    fn mmio(&mut self, beat: Beat, write: bool, _: u64) -> Option<u64> {
-        if write {
-            return None;
-        }
-        let reset = match beat.addr & !1 {
-            0xf1_0020 | 0xf1_a148 | 0xf1_a14c | 0xf1_a150 => 0,
-            0xf1_0032 => 0x2100,
-            _ => return None,
-        };
-        Some(beat.select_word(reset))
-    }
+pub(super) struct Jerry {
+    pub chip: Peripherals,
+    pub dsp: Cpu,
+    pub ram: MemBlock,
+    pub audio: StereoBox,
+    control: Option<(u16, u16)>,
+    host_busy: bool,
 }
 
 impl Jerry {
     pub const MASTER: u8 = DSP;
-    #[expect(
-        clippy::unused_self,
-        reason = "dormant adapter hook gains device state in the owning cut"
-    )]
+
+    pub fn new() -> Self {
+        Self {
+            chip: Peripherals::default(),
+            dsp: Cpu::new(Variant::Dsp),
+            ram: MemBlock::new(DSP_RAM, MemClass::Volatile, RAM_LEN),
+            audio: StereoBox::default(),
+            control: None,
+            host_busy: false,
+        }
+    }
+
+    pub fn reset(&mut self, at: u64) {
+        self.chip = Peripherals::default();
+        self.dsp = Cpu::new(Variant::Dsp);
+        let written = self.ram.write(0, &[0; RAM_LEN]);
+        debug_assert!(written);
+        self.audio.advance(at);
+        self.audio.hold([0; 2]);
+        self.control = None;
+        self.host_busy = false;
+    }
+
+    pub fn restore(&mut self, chip: Peripherals, dsp: &Continuation, audio: StereoBox) {
+        let mut words = [0; RAM_LEN / 4];
+        for (src, dst) in self.ram.bytes().chunks_exact(4).zip(&mut words) {
+            *dst = u32::from_be_bytes([src[0], src[1], src[2], src[3]]);
+        }
+        self.chip = chip;
+        self.dsp =
+            Cpu::from_state(&State::with_sram(*dsp, words)).expect("validated DSP continuation");
+        self.audio = audio;
+        self.host_busy = false;
+        self.control = None;
+    }
+
+    pub fn deadline(&self, audio_period: u64) -> u64 {
+        self.audio
+            .deadline(audio_period)
+            .min(self.chip.deadline().unwrap_or(u64::MAX))
+    }
+
+    pub fn close_audio(&mut self, at: u64, period: u64, sink: &mut AudioCapture) {
+        if at == self.audio.deadline(period) {
+            self.audio.advance(at);
+            let (index, pair) = self.audio.close(period);
+            sink.frame(index, pair);
+        }
+    }
+
+    pub fn sample(&mut self, at: u64, system: u64, input: Option<SerialInput>) -> u8 {
+        let Sample { sources, pair } = self.chip.sample(at, system, input);
+        if let Some(pair) = pair {
+            self.audio.advance(at);
+            self.audio.hold(pair);
+        }
+        sources
+    }
+
+    pub fn mmio(
+        &mut self,
+        beat: Beat,
+        owner: u8,
+        write: bool,
+        at: u64,
+        system: u64,
+    ) -> Option<u64> {
+        let addr = beat.addr;
+        let (data, lanes) = beat.word();
+        if matches!(addr, 0xf1_a100..=0xf1_a123 | RAM_BASE..=RAM_END) {
+            if owner != DSP {
+                self.host_busy = true;
+            }
+            if write {
+                if beat.len == 2 && lanes == u16::MAX {
+                    self.dsp.host_write_word(addr, data);
+                    self.sync_word(addr);
+                }
+                return None;
+            }
+            return self
+                .dsp
+                .host_read_word(addr & !1)
+                .map(|word| beat.select_word(word));
+        }
+        let offset = u16::from_be_bytes([addr.to_be_bytes()[2], addr.to_be_bytes()[3]]);
+        if write {
+            if offset & !1 == 0x20 {
+                self.control = Some((data, lanes));
+            } else {
+                self.chip.write(offset, data, lanes, at, system);
+            }
+            None
+        } else {
+            self.chip
+                .read(offset, at, system)
+                .map(|word| beat.select_word(word))
+        }
+    }
+
+    fn sync_word(&mut self, addr: u32) {
+        if (RAM_BASE..=RAM_END).contains(&addr) {
+            if let Some(word) = self.dsp.read_local(addr) {
+                let index = ((addr - RAM_BASE) & !3) as usize;
+                let written = self.ram.write(index, &word.to_be_bytes());
+                debug_assert!(written);
+            }
+        }
+    }
+
+    pub fn tick(&mut self, at: u64, bus: &mut Arbiter) {
+        let mut port = RiscPort { bus, at };
+        let tick = self
+            .dsp
+            .tick(&mut port, core::mem::take(&mut self.host_busy));
+        if let Some(transfer) = tick.transfer {
+            if transfer.seq.is_none() && transfer.kind == Kind::Write {
+                self.sync_word(transfer.address);
+                if transfer.width == Width::Phrase {
+                    self.sync_word(transfer.address + 4);
+                }
+            }
+        }
+    }
+
+    pub fn settle(&mut self, mut sources: u8) -> bool {
+        sources |= u8::from(self.dsp.take_cpu_irq()) << 1;
+        let irq = self.chip.settle(sources, self.control.take());
+        let clears = self.dsp.take_irq_clears();
+        for line in 1..=4 {
+            if irq.contains(line) && clears & (1 << line) == 0 {
+                self.dsp.assert_irq(line);
+            }
+        }
+        self.chip.dint()
+    }
+
     pub fn dma_enabled(&self) -> bool {
-        false
+        self.dsp.flags() & 0x8000 != 0
     }
-    #[expect(
-        clippy::unused_self,
-        reason = "dormant adapter hook gains device state in the owning cut"
-    )]
-    pub fn settle(&mut self, _sources: u8) -> bool {
-        false
+
+    pub fn held_rank(&self) -> Option<u8> {
+        (self.dsp.running()
+            && !matches!(self.dsp.pc(), RAM_BASE..=RAM_END)
+            && self
+                .dsp
+                .read_local(CTRL)
+                .is_some_and(|ctrl| ctrl & (1 << 11) != 0))
+        .then_some(7)
     }
-    #[expect(
-        clippy::unused_self,
-        reason = "dormant adapter hook gains device state in the owning cut"
-    )]
-    pub fn close_audio(&mut self, _at: u64) {}
 }

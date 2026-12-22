@@ -5,8 +5,8 @@ mod boot_volume;
 use boot_volume::{BLOCK, IPL, PVD, boot_volume};
 use top_content::{
     DiscCandidates, DiscFamily, DiscIdentification, ImportOptions, IsoDiagnostic, OperaDiagnostic,
-    OperaIndex, OperaLabelProvenance, OperaSectorRole, StreamOptions, identify_disc, operafs,
-    probe_disc_file, stream_disc,
+    OperaIndex, OperaLabelProvenance, OperaSectorRole, PcfxBoard, PcfxBootVerdict, StreamOptions,
+    identify_disc, operafs, probe_disc_file, stream_disc,
 };
 
 fn write_be_u32(buf: &mut [u8], offset: usize, value: u32) {
@@ -1066,4 +1066,76 @@ fn restoration_handles_negative_lba_and_binds_geometry_to_identity() {
     let records = catalogue(&[row]);
     let (b, _) = open_and_scan(&cue, &ImportOptions::new().with_session_catalogue(&records));
     assert_ne!(a.fingerprint(), b.fingerprint());
+}
+
+const PCFX_MARKER: &[u8] = b"PC-FX:Hu_CD-ROM ";
+const PCE_MARKER: &[u8] = b"PC Engine CD-ROM SYSTEM";
+
+fn pcfx_program(sectors: &mut [[u8; BLOCK]]) {
+    sectors[0][..PCFX_MARKER.len()].copy_from_slice(PCFX_MARKER);
+    for (i, word) in [2_u32, 1, 0x8000, 0x8000].into_iter().enumerate() {
+        sectors[1][0x20 + 4 * i..][..4].copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+/// Audio track 1, then one `MODE1/2352` track per program.
+fn mode1_cue(dir: &std::path::Path, programs: &[Vec<[u8; BLOCK]>]) -> std::path::PathBuf {
+    use std::fmt::Write as _;
+
+    std::fs::write(dir.join("audio.bin"), [0; 2352]).unwrap();
+    let mut text = "FILE \"audio.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n".to_owned();
+    for (i, sectors) in programs.iter().enumerate() {
+        let mut raw = vec![0; 2352 * sectors.len()];
+        for (frame, user) in raw.chunks_mut(2352).zip(sectors) {
+            frame[16..2064].copy_from_slice(user);
+        }
+        std::fs::write(dir.join(format!("{i}.bin")), raw).unwrap();
+        write!(
+            text,
+            "FILE \"{i}.bin\" BINARY\nTRACK {:02} MODE1/2352\nINDEX 01 00:00:00\n",
+            i + 2
+        )
+        .unwrap();
+    }
+    let cue = dir.join("disc.cue");
+    std::fs::write(&cue, text).unwrap();
+    cue
+}
+
+#[test]
+fn pcfx_marker_selects_its_data_track_on_cue_scan_and_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = vec![[0; BLOCK]; 4];
+    pcfx_program(&mut program);
+    let cue = mode1_cue(dir.path(), &[vec![[0; BLOCK]; 4], program]);
+
+    let disc = stream_disc(&cue, &ImportOptions::new(), &StreamOptions::default()).unwrap();
+    let admitted = identify_disc(Some(&disc)).unwrap();
+    let listed = probe_disc_file(&cue, &ImportOptions::new()).unwrap();
+    assert_eq!(listed.evidence, admitted);
+    assert_eq!(
+        admitted.identification,
+        DiscIdentification::Identified(DiscFamily::PcFx)
+    );
+    let pcfx = admitted.pcfx.unwrap();
+    assert_eq!((pcfx.track, pcfx.board), (3, PcfxBoard::Console));
+    assert_eq!(pcfx.verdict, PcfxBootVerdict::Bootable);
+}
+
+#[test]
+fn pcfx_and_pc_engine_evidence_stay_ambiguous() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pcfx = vec![[0; BLOCK]; 4];
+    pcfx_program(&mut pcfx);
+    let mut pce = vec![[0; BLOCK]; 4];
+    pce[1][32..32 + PCE_MARKER.len()].copy_from_slice(PCE_MARKER);
+    let cue = mode1_cue(dir.path(), &[pce, pcfx]);
+
+    let listed = probe_disc_file(&cue, &ImportOptions::new()).unwrap();
+    assert_eq!(
+        listed.evidence.identification,
+        DiscIdentification::Ambiguous {
+            candidates: DiscCandidates::pair(DiscFamily::PceCd, DiscFamily::PcFx),
+        }
+    );
 }
