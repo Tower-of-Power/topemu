@@ -1631,14 +1631,21 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 2));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 3));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
             .iter()
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
-        [(*b"GBAB", 2), (*b"GBAD", 1), (*b"GBAT", 1), (*b"GBAV", 2)]
+        [
+            (*b"GBAB", 3),
+            (*b"GBAD", 1),
+            (*b"GBAT", 1),
+            (*b"GBAV", 2),
+            (*b"GBAS", 1),
+            (*b"AGBP", 1)
+        ]
     );
     for (tag, version, layout) in layouts {
         file::assert_locked_layout(tag, version, layout);
@@ -1902,4 +1909,20 @@ fn atari_7800_board_chunk_registration() {
     for (tag, version, layout) in layouts {
         top_state::file::assert_locked_layout(tag, version, layout);
     }
+}
+
+#[test]
+fn gba_sound_identity() {
+    use top_core::gba::{Sound, SoundState};
+    use top_gb_apu::AgbApu;
+    use top_state::{Stateful, file};
+
+    assert_eq!((Sound::CHUNK, Sound::VERSION), (*b"GBAS", 1));
+    let board = file::layout::<SoundState>();
+    assert_eq!(board, 0x41f7_e3e0_147d_68ea);
+    file::assert_locked_layout(Sound::CHUNK, Sound::VERSION, board);
+    assert_eq!((AgbApu::CHUNK, AgbApu::VERSION), (*b"AGBP", 1));
+    let psg = file::layout::<AgbApu>();
+    assert_eq!(psg, 0x1bcc_edc1_422a_0f1c);
+    file::assert_locked_layout(AgbApu::CHUNK, AgbApu::VERSION, psg);
 }
