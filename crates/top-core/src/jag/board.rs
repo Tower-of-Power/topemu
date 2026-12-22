@@ -195,7 +195,7 @@ impl Board {
         }
         if gpu && matches!(addr, 0xf0_2100..=0xf0_211f | 0xf0_3000..=0xf0_3fff) {
             let word = self.gpu.read_local(addr & !3)?;
-            return word.to_be_bytes().get((addr & 3) as usize).copied();
+            return Some(word.to_be_bytes()[(addr & 3) as usize]);
         }
         let owner = if gpu { GPU } else { CPU };
         let target = self.decode(addr, owner, CycleKind::Read, 0, memcon1);
@@ -232,7 +232,7 @@ impl Board {
                 let row = self.gpu.read_local(canonical & !3)?;
                 let big_io = self.gpu.read_local(0xf0_210c)? & 1 != 0;
                 let ordered = if big_io { row } else { row.rotate_left(16) };
-                ordered.to_be_bytes().get((canonical & 3) as usize).copied()
+                Some(ordered.to_be_bytes()[(canonical & 3) as usize])
             }
             _ => None,
         }
