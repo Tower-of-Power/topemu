@@ -376,8 +376,8 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 
 ## Atari Jaguar Tom
 
-- **Blocked** — U-2835. Trigger OP passes while forcing page transitions and RELEASE changes. Correlate DRAM strobes, line-buffer writes, GPU IRQ3 and delayed OBF with the next HDB edge.
-- **Blocked** — U-2836. On a resettable fixture, issue null and cyclic links, misaligned headers, reserved object types and invalid depths. Record last fetched addresses and line-buffer or IRQ effects.
+- **Blocked** — [U-2835](U-2835-jag-op-bus-and-pass-deadline.md). Trigger OP passes while forcing page transitions and RELEASE changes. Correlate DRAM strobes, line-buffer writes, GPU IRQ3 and delayed OBF with the next HDB edge.
+- **Blocked** — [U-2836](U-2836-jag-op-malformed-lists.md). On a resettable fixture, issue null and cyclic links, misaligned headers, reserved object types and invalid depths. Record last fetched addresses and line-buffer or IRQ effects.
 - **Blocked** — U-2837. Draw striped objects across the buffer boundaries at fractional and zero scale. Sweep FIRSTPIX, reflect and 24-bit depth, then read the mutated phrases.
 - **Blocked** — U-2838. Seed A/B with distinct patterns, write through the current alias and 32-bit aperture immediately around both HDB events, and correlate reads and scanout with BGEN.
 - **Blocked** — U-2839. Sweep VDE, VI and HDB2 across field and blanking edges on NTSC and PAL boards. Capture HC/VC, CPU IRQ, sync and RGB.

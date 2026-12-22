@@ -1,33 +1,169 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Object Processor adapter for #607. Post phrase requests with OP as owner.
-//! Capture HDB in `Device::sample`, publish local writes in `Device::effects`,
-//! and raise Tom source 2 on STOP or GPU IRQ3 for a GPU interrupt object.
-use super::{device::Device, machine::OP};
+//! Connect the Tom Object Processor to HDB, the phrase arbiter and IRQs.
+
+use top_bus::CycleKind;
+use top_state::Pod;
+use top_tom::{
+    op::{Interrupt, ObjectProcessor as Engine},
+    raster::Raster,
+};
+
+use super::{
+    bus::{Arbiter, Beat, BusState, arbiter::Request},
+    device::{Device, Signals},
+    machine::OP,
+};
 
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JOPR", [3, 2, 0, 0]);
+pub(super) const VERSION: u16 = 1;
 
-#[derive(Default)]
-pub(super) struct ObjectProcessor;
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct ObjectProcessor {
+    #[id(1)]
+    pub engine: Engine,
+    #[id(2)]
+    posted_at: Option<u64>,
+    #[id(3)]
+    seq: u32,
+}
 
-impl Device for ObjectProcessor {}
+impl Device for ObjectProcessor {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn mmio(&mut self, beat: Beat, write: bool, _: u64) -> Option<u64> {
+        let [_, _, hi, lo] = beat.addr.to_be_bytes();
+        let word = u16::from_be_bytes([hi, lo]) & !1;
+        if write {
+            let (data, mask) = beat.word();
+            self.engine.write(word, data, mask);
+            None
+        } else {
+            self.engine.read(word).map(|data| beat.select_word(data))
+        }
+    }
+
+    fn post(&mut self, at: u64, bus: &mut Arbiter) {
+        if self.posted_at.is_none() {
+            if let Some(req) = self.request(at) {
+                bus.post(req);
+                self.posted_at = Some(at);
+            }
+        }
+    }
+}
 
 impl ObjectProcessor {
     pub const MASTER: u8 = OP;
 
-    #[expect(
-        clippy::unused_self,
-        reason = "dormant adapter hook gains device state in the owning cut"
-    )]
     pub fn idle(&self) -> bool {
-        true
+        self.engine.idle()
     }
 
     /// The rank ceiling during a pass gap with RELEASE clear.
-    #[expect(
-        clippy::unused_self,
-        reason = "dormant adapter hook gains device state in the owning cut"
-    )]
     pub fn held_rank(&self) -> Option<u8> {
-        None
+        self.engine.holds_bus().then_some(6)
+    }
+
+    pub fn sample_video(&mut self, at: u64, raster: &Raster, unlocked: bool, bus: &mut Arbiter) {
+        let pass = raster.pass();
+        if self.engine.pass().is_some() && self.engine.pass() != pass {
+            self.engine.stop();
+            if bus.drop_pending_op() {
+                self.posted_at = None;
+                self.seq = self.seq.wrapping_add(1);
+            }
+        }
+        if let Some(pass) = pass.filter(|pass| unlocked && pass.start == at) {
+            self.engine.begin(pass, raster.read(6).unwrap_or_default());
+        }
+    }
+
+    /// A granted beat still owns the bus through its effect edge. An expired
+    /// pass publishes no further effects or beats, including writeback.
+    pub fn expired_beat(&self, ready: u64) -> bool {
+        self.posted_at == Some(ready) && !self.accepts_beat(ready)
+    }
+
+    fn accepts_beat(&self, ready: u64) -> bool {
+        self.engine.pass().is_some_and(|pass| ready >= pass.start)
+    }
+
+    pub fn finish_bus(&mut self, bus: &mut Arbiter, raster: &Raster, signals: &mut Signals) {
+        if let Some(ready) = self.posted_at {
+            if let Some(data) = bus.take_dma_result(OP, self.seq) {
+                self.posted_at = None;
+                self.seq = self.seq.wrapping_add(1);
+                if self.accepts_beat(ready) {
+                    match self
+                        .engine
+                        .complete(data, raster.read(4).unwrap_or_default())
+                    {
+                        Some(Interrupt::Gpu) => signals.gpu |= 1 << 3,
+                        Some(Interrupt::Host) => signals.tom |= 1 << 2,
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn request(&self, ready: u64) -> Option<Request> {
+        let slot = self.engine.transfer()?;
+        Some(Request {
+            owner: OP,
+            seq: self.seq,
+            addr: slot.address,
+            width: 8,
+            kind: if slot.write.is_some() {
+                CycleKind::Write
+            } else {
+                CycleKind::Read
+            },
+            data: slot.write.unwrap_or_default(),
+            ready,
+            byte_enable: u8::MAX,
+            ..Request::default()
+        })
+    }
+
+    pub fn valid_at(
+        &self,
+        bus: &BusState,
+        raster: &Raster,
+        cut: u64,
+        period: u64,
+        unlocked: bool,
+    ) -> bool {
+        if self.engine.pass().is_some_and(|pass| {
+            !unlocked
+                || raster.pass() != Some(pass)
+                || pass.start >= cut
+                || pass.start % period != 0
+        }) {
+            return false;
+        }
+        let Some(ready) = self.posted_at else {
+            return bus.matches_dma(OP, None);
+        };
+        unlocked
+            && ready < cut
+            && ready % period == 0
+            && if self.accepts_beat(ready) {
+                self.request(ready)
+                    .is_some_and(|request| bus.matches_dma(OP, Some(request)))
+            } else {
+                bus.matches_expired_op(ready, self.seq)
+            }
+    }
+}
+
+impl crate::System<super::Jag> {
+    /// The latest Object Processor entry skipped for a deferred or invalid
+    /// format. The diagnostic remains available until reset.
+    #[must_use]
+    pub const fn jag_op_unsupported(&self) -> Option<super::JagOpUnsupported> {
+        self.machine.sys.board.op.engine.unsupported()
     }
 }

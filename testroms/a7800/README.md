@@ -53,3 +53,14 @@ cartridge to verify against the BIOS.
 
 The cartridge writes `TOPS` at `$1800` (the `T` last) and schema version 1 at
 `$1804`, then holds a solid green screen.
+
+## MARIA timing
+
+`make -C testroms/a7800 maria-timing OUT=<scratch-dir>` links the unsigned
+`maria-timing.bin` fixture. It counts incoming-zone DLIs at `$0040`, uses
+WSYNC before a live background/palette/CTRL change, and exercises both
+kinds of H16 holes and display-list cutoff. The ignored
+`maria_timing_oracle_golden` test consumes the raw output through the
+synthetic locked-board fixture, via `TOP_A7800_MARIA_TIMING_ROM`. Oracle
+capture settings and the distinction between raster and bus witnesses
+are in [A7800-ORACLE.md](../../docs/tools/A7800-ORACLE.md).
