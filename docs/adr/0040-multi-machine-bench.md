@@ -31,7 +31,9 @@ be deterministic. Breaking savestates is acceptable.
 ### 1.2 What exists today
 
 The kernel runs exactly one machine per `System<C>`. The struct holds one
-composition's machine and schedule (`crates/top-core/src/exec.rs:2931`). It
+composition's machine and its boundary receipts
+(`crates/top-core/src/exec.rs:2931`); the schedule tables come from the
+composition. It
 advances with `run_until` to an exclusive target
 (`crates/top-core/src/exec.rs:2998`), reports its cut
 (`crates/top-core/src/exec.rs:2977`) and saves, loads and hashes itself
@@ -49,10 +51,10 @@ and steps them in one loop. All share one clock domain and one state chunk.
 | Composition | Evidence | Private chunk | Notes |
 |---|---|---|---|
 | `GgPair` | `crates/top-core/src/sms/pair.rs:111`, `:316` | `GGPR` (`:199`) | Two `SmsMachine` and a `Cable`; "At equal edges A is observed before B" (`:347`); one min-deadline loop (`:356`); the cable reaches a board as an injected `LinkPort` (`:400`, `crates/top-core/src/sms/bus.rs:311`); both seats need the same reset origin (`:237`) |
-| `GbPair` | `crates/top-core/src/gb/pair.rs:1526`, `:1676` | `GBPR` (`:1540`) | Serial, infrared and printer are three separate domains (`:38`); one shared 2^24 Hz domain (`:53`) |
-| `GbQuad` | `crates/top-core/src/gb/dmg07.rs:1676` | `GB4P` (`:1562`) | DMG-07 adapter; delivery step of one field (`:750`) |
-| `GbaLink` | `crates/top-core/src/gba/link.rs:217` | `GBLK` (`:32`) | Up to four seats (`:31`); per-seat undo log (`:212`); refuses observed execution (`:226`) |
-| `LynxLink` | `crates/top-core/src/lynx/link.rs:272`, `:651` | `LXLK` (`:455`) | Joins two to eight cold `System<Lynx>` (`:734`) |
+| `GbPair` | `crates/top-core/src/gb/pair.rs:1526`, `:1676` | `GBPR` (`:1540`) | Serial, infrared and printer are three separate domains (`:37-52`); one shared 2^24 Hz domain (`:53-55`); wire latency of one tick (`:309`, `:793`); the fused session cuts on a fixed 280,896-tick grid anchored at cold boot, not on either seat's picture (`:353`, `:792`) |
+| `GbQuad` | `crates/top-core/src/gb/dmg07.rs:1676` | `GB4P` (`:1562`) | DMG-07 adapter; the same one-tick wire latency (`:513`, `:748`, `:1117`); `QUAD_DELIVERY_TICKS` is the fused session's slice, not a wire latency (`:491`, `:750`); cable ports can be attached and detached while running (`:785`, `:1023`) |
+| `GbaLink` | `crates/top-core/src/gba/link.rs:217` | `GBLK` (`:32`) | Up to four seats (`:31`); the wires are resolved on the **same edge**, in several phases (`:277`, `:311`, `:557`); seats run ahead only while no seat stores to an I/O register and fall back otherwise (`:442-445`, undo log `:212`); refuses observed execution (`:226`); slice anchored to seat zero's field (`:770`) |
+| `LynxLink` | `crates/top-core/src/lynx/link.rs:272`, `:651` | `LXLK` (`:455`) | Joins two to eight cold `System<Lynx>` with seat A as anchor (`:734`); drive changes reach the wire at the next tick (`:5`) |
 
 The kernel knows the Game Gear pair by name: `ArbiterId::GgSeatA` and
 `GgSeatB`, with `COUNT` derived from the latter
@@ -60,11 +62,14 @@ The kernel knows the Game Gear pair by name: `ArbiterId::GgSeatA` and
 (`crates/top-core/src/sms/bus.rs:770`, `:771`), and `HackId::GgLinkModel`
 (`crates/top-bus/src/lib.rs:91`).
 
-Every cable model already declares a propagation step of at least one tick:
-Game Gear `GG_LINK_DELAY_MD_TICKS = 1` (`crates/top-sms/src/link.rs:91`,
-"This delay is a scheduling convention", `:33`), Game Boy
-`LINK_DELAY_TICKS = 1` (`crates/top-core/src/gb/pair.rs:793`), Lynx "take
-effect on the wire at the next tick" (`crates/top-core/src/lynx/link.rs:5`).
+Four of the five models declare a wire latency of exactly one tick: Game
+Gear `GG_LINK_DELAY_MD_TICKS = 1` (`crates/top-sms/src/link.rs:91`, "This
+delay is a scheduling convention", `:33`), Game Boy pair and quad
+`LINK_DELAY_TICKS = 1` (`crates/top-core/src/gb/pair.rs:793`,
+`crates/top-core/src/gb/dmg07.rs:748`), Lynx "take effect on the wire at the
+next tick" (`crates/top-core/src/lynx/link.rs:5`). The Game Boy Advance link
+is the exception: it has no latency and resolves the shared wires inside one
+edge (`crates/top-core/src/gba/link.rs:557`).
 The Game Gear cable is already a kernel-free unit with a small interface:
 `deadline`, `levels`, `deliver`, `finish_tick`, `valid`
 (`crates/top-sms/src/link.rs:529`, `:554`, `:562`, `:566`, `:579`, `:596`).
@@ -90,8 +95,9 @@ has a two-screen model with per-screen commands
 threads with two pacers, so the pair is not deterministic as a pair: there
 is no joint savestate, rewind or replay, and no place for a cable.
 
-**(3) Single-machine things that look like pairs.** `x32/pair.rs` is the
-SH-2 pair inside one 32X (`crates/top-core/src/x32/pair.rs:2`). The Sega
+**(3) Single-machine things that look like pairs.** `x32/pair.rs` holds
+the SH7604 masters of the X island of one 32X
+(`crates/top-core/src/x32/pair.rs:2`). The Sega
 add-on stacks and the Super Game Boy device
 (`crates/top-core/src/gb/sgb.rs:900`) are one machine each. They belong to
 ADR-0041 and are out of scope here.
@@ -100,7 +106,8 @@ The runtime is built around one machine: `Driver` owns one session, one
 pacer, one audio path and one effect journal
 (`crates/top-runtime/src/driver.rs:363`, `:369`, `:374`, `:386`, `:389`) and
 `Runtime` owns one core thread (`crates/top-runtime/src/lib.rs:558`, `:564`).
-ADR-0006 records "two machines in one process" as native-only
+ADR-0006 lists "Stop mid-frame, two machines in one process" as native
+only, "Not expressible in the ABI"
 (`docs/adr/0006-frontend-core-contract-and-video-backends.md:242`).
 
 ### 1.3 Laws already in force that the bench must not bend
@@ -119,7 +126,7 @@ ADR-0006 records "two machines in one process" as native-only
 - One thread makes every call into a core
   (`docs/adr/0006-frontend-core-contract-and-video-backends.md:689`).
   Threads live in `top-runtime`; scheduling semantics do not
-  (`docs/adr/0010-island-threads.md:64`).
+  (`docs/adr/0010-island-threads.md:62-64`).
 - No wall-clock time, randomness or thread timing inside `top-core`
   (`AGENTS.md`).
 
@@ -147,8 +154,11 @@ A new `no_std` crate, **`top-workbench`** (the name `top-bench` is taken by
 `tools/top-bench`), holds the law and nothing else: bench instants, the seat
 contract, the turn rule, the input router, the cable contract, the bench log
 and the bench file. It depends on `top-time` and `top-host-api`. It never
-names a family. `tools/arch_lint.py` gets a row for it beside the other
-frontend-pure crates (`tools/arch_lint.py:155`).
+names a family. In `tools/arch_lint.py` it joins `PURE_FRONTEND` (`:155`)
+and gets the entry `{top-time, top-host-api}` in `ALLOWED_WORKSPACE_DEPS`
+(`:214`), which the lint enforces (`:842`): a dependency on the kernel or on
+a family crate fails mechanically. That its source names no family is
+enforced by review.
 
 `top-runtime` implements seats and owns threads, pacing, audio and saves.
 `top-ui` draws. `apps/top-app` wires. Family crates supply cables.
@@ -161,8 +171,12 @@ exposed as `RuntimeSession::ticks_per_second_ratio`
 when the bench powered on. The bench instant of seat edge `e` is
 `(e - o_i) * d_i / n_i` seconds.
 
-- T1. Instants are compared exactly, by cross-multiplication with a widening
-  product. No floating point, no rounding, no shared "bench tick".
+- T1. Instants are compared exactly, by cross-multiplication. No floating
+  point, no rounding, no shared "bench tick". Rates are reduced to lowest
+  terms at power-on. `Ratio` is a pair of 64-bit numbers
+  (`crates/top-host-api/src/av.rs:10`) and an edge is 64-bit, so the product
+  `(e - o_a) * d_a * n_b` needs 192 bits: the comparison uses three 64-bit
+  limbs. A test covers edges at the scale of the kernel's horizon.
 - T2. Something due at instant `t` reaches seat `i` at the first edge of
   seat `i` at or after `t` (ceiling). This is ADR-0002's foreign-edge rule
   applied between machines.
@@ -172,7 +186,10 @@ when the bench powered on. The bench instant of seat edge `e` is
   tolerance and drift are not modelled.
 - T4. Seats of one family joined by a cable have equal rates and aligned
   origins, so T2 is the identity and the law reduces to today's shared
-  domain.
+  domain. This is checked, not assumed: power-on asks each cable whether it
+  accepts its seats' rates, origins and phases and refuses the bench
+  otherwise, as the fused pair refuses unequal reset origins today
+  (`crates/top-core/src/sms/pair.rs:237`, `crates/top-sms/src/link.rs:596`).
 
 ### 2.4 Seat contract
 
@@ -217,6 +234,16 @@ for the first slice.
   start a turn at the same instant see the same sample.
 - S4. The order is chosen by the law, never by host timing. A pacer may delay
   a turn; it may not reorder one.
+- S5. A component with cables takes its turn as a whole. To the turn rule it
+  is one participant at the instant of its least advanced seat. Its turn
+  ends at a bound the cable declares: a fixed grid from power-on (the Game
+  Boy pair's 280,896-tick slice today) or the next field of its anchor seat
+  (Lynx and Game Boy Advance today). It never waits for every seat to reach
+  its own picture boundary, which can stall when one console has its
+  display off (`crates/top-core/src/gb/pair.rs:350-353`).
+- S6. ADR-0002's split invariance holds inside each seat at any bound. At
+  the bench it is claimed at bench cuts only: any way of grouping whole
+  turns into host calls gives the same states.
 
 For unlinked seats the order is not observable in any seat's state. It fixes
 the bench cut, the input log and the pacing. Seats of different field rates
@@ -251,7 +278,11 @@ pins or bytes.
 
 - C1. **Receive is a host event.** A value arriving on a connector enters
   the machine as a timestamped host event on that connector, through the one
-  door of ADR-0003 §10.
+  door of ADR-0003 §10. It is admitted while the seat stands at a cut and is
+  stamped at or after that cut, as ADR-0002 §3.6 rule 1 requires; C5
+  guarantees no delivery is ever earlier than its receiver's cut. A seat
+  that supports only `TurnBound::Field` cannot join a component with a
+  cable.
 - C2. **Send is an edge effect.** A machine reports each change it drives on
   a connector as `(time, connector, value)`.
 - C3. **The cable is a unit.** It lives in the kernel-free family crate, has
@@ -259,27 +290,56 @@ pins or bytes.
   (`deadline`, `deliver`, `finish_tick`). The bench drives it as
   `Box<dyn Cable>`. Stateful hubs (DMG-07) and media between consoles
   (infrared) are cables too.
-- C4. **Latency is declared and at least one receiver tick.** A change driven
-  at instant `t` is delivered at the first receiver edge at or after
-  `t + L`. Today's models all have `L` of one tick.
+- C4. **Latency is declared by the cable and is at least one receiver
+  tick.** A change driven at instant `t` is delivered at the first receiver
+  edge at or after `t + L`. The Game Gear, Game Boy (pair and DMG-07) and
+  Lynx models have `L` of one tick today (§1.2). A hub may add its own
+  internal delays on top; they are cable state, not `L`.
 - C5. **The law is lockstep at the latency.** The reference schedule never
-  lets a seat of a component run beyond `min(peer frontier) + L`. Bit-level
-  timing of a serial link is therefore defined exactly as in the fused
-  models, by construction.
+  lets a seat of a component run beyond `min(peer frontier) + L`. For a
+  model that already has a latency of `L`, bit-level timing of the link is
+  therefore the fused model's, and the differential test below proves it
+  per family rather than taking it on trust.
 - C6. **Faster schedules must be indistinguishable.** Any other schedule is
-  legal only if every seat's state hash equals the reference schedule's at
-  every bench cut. The intended fast schedule is speculative: checkpoint a
-  seat, run it ahead until it drives a connector or reaches the window end,
-  run its peers to that frontier, and on a peer's earlier drive restore the
-  checkpoint and replay to the delivery edge. `GbaLink` already rolls seats
-  back inside the kernel (`crates/top-core/src/gba/link.rs:212`, `:445`).
-- C7. **Cables are fitted at power-on.** Hot-plugging is a later decision and
-  is hardware behaviour to research per connector.
+  legal only if every seat's state hash and every cable record's hash equal
+  the reference schedule's at every bench cut. The intended fast schedule
+  is speculative: checkpoint a seat, run it ahead until it drives a
+  connector or reaches the window end, run its peers to that frontier, and
+  on a peer's earlier drive restore the checkpoint and replay to the
+  delivery edge. `GbaLink` already rolls seats back inside the kernel
+  (`crates/top-core/src/gba/link.rs:212`, `:445`).
+- C7. **Fitting or removing a cable is a bench event**, logged like input
+  and applied at a bench cut. The first cable work supports power-on only.
+  A family whose fused model already changes attachment while running
+  (DMG-07, `crates/top-core/src/gb/dmg07.rs:785`, `:1023`) must reach
+  parity before its fused form is deleted. Electrical behaviour of a live
+  plug is hardware to research per connector.
+- C8. **A same-edge wire is outside this law.** The Game Boy Advance link
+  resolves shared wires with no latency, several times inside one edge
+  (§1.2). No schedule with `L >= 1` reproduces that. It stays fused, as one
+  seat with several screens, until one of two things is decided with
+  evidence: a re-specified cable with one tick of latency, or a joint-edge
+  mode in which the bench steps a component edge by edge. Neither is
+  designed here.
 
 Proof obligation for each migrated family: a differential test that runs the
 bench schedule against the reference schedule and against the fused
-composition while it exists, comparing per-seat state hashes at every field;
-and mutants with `L` of zero and of two ticks that must fail.
+composition while it exists, comparing every seat's state hash and the
+cable record at every bench cut, on workloads that exercise the link's
+interrupts and mid-byte cuts; and mutants with `L` one tick shorter and one
+tick longer that must fail.
+
+Bench-facing connectors, as today's code describes them:
+
+| Family | Connector | What crosses | Evidence |
+|---|---|---|---|
+| Game Gear | EXT port | Seven pins, permuted by the cable; serial and parallel modes are the console's own | `crates/top-sms/src/link.rs:8-11` |
+| Game Boy | Link socket | `SOUT`, `SIN`, `SCK` | `crates/top-core/src/gb/pair.rs:40-43` |
+| Game Boy (CGB, HuC1, HuC3) | Infrared transceiver | Light level | `crates/top-core/src/gb/pair.rs:44-47` |
+| Game Boy Advance | Link socket | `SC`, `SD`, `SI`, `SO` | `crates/top-core/src/gba/link.rs:4-6` |
+| Lynx | ComLynx | One open-collector wire | `crates/top-core/src/lynx/link.rs:2-5` |
+| Neo Geo Pocket | Link socket | Not modelled; only a link-sense bit exists | `crates/top-core/src/ngp/mod.rs:78` |
+| Mega Drive | Controller ports and EXT | See ADR-0041; no cable between two towers is designed here | n/a |
 
 ### 2.8 Fate of today's compositions
 
@@ -289,11 +349,11 @@ and mutants with `L` of zero and of two ticks that must fail.
 | `GbPair` serial | Two consoles and a link cable | Two `Gb` seats and a serial cable | `GBPR` is retired, as above |
 | `GbPair` infrared | Two consoles facing each other | A second cable kind between the same seats | A cable record of its own |
 | Game Boy Printer | One console and a peripheral | Content of the console's link connector, inside one machine (ADR-0041 vocabulary) | Stays in the machine image |
-| `GbQuad` | Four consoles and a DMG-07 | Four seats and a stateful hub cable | `GB4P` is retired; hub state in the cable record |
-| `GbaLink` | Two to four consoles and cables | Seats and a multi-drop cable | `GBLK` is retired |
+| `GbQuad` | Four consoles and a DMG-07 | Four seats and a stateful hub cable with live port attachment | `GB4P` is retired; hub state in the cable record |
+| `GbaLink` | Two to four consoles and cables | **Stays fused for now** (C8): one seat with several screens | `GBLK` stays until C8 is decided |
 | `LynxLink` | Two to eight consoles on ComLynx | Seats and a bus cable | `LXLK` is retired; seat-prefixed block paths are no longer needed |
 | Neo Geo Pocket link (parked) | Two consoles and a cable | Born on the bench; no fused composition is written | n/a |
-| `x32` SH-2 pair, `MdCd`, `S32xCd`, Mega LD, Super Game Boy | One machine | Unchanged; see ADR-0041 | Unchanged |
+| `x32` master pair, `MdCd`, `S32xCd`, Mega LD, Super Game Boy | One machine | Unchanged; see ADR-0041 | Unchanged |
 
 `ArbiterId::GgSeatA` and `GgSeatB` have no user once `GgPair` is deleted and
 leave the kernel in the same change. `HackId::GgLinkModel` keeps its number;
@@ -306,8 +366,16 @@ composition is written for a link partner stands.
 
 ### 2.9 Stops, run-ahead, rewind, debugger
 
-- A stop or a pause on one seat pauses the bench. Unlinked peers are at most
-  one field ahead; cabled peers are aligned to the latency.
+- A stop or a pause on one seat pauses the bench. Peers hold where they
+  are; nothing is rolled back. Unlinked peers are at most one field ahead of
+  the stopped seat, cabled peers within the cable latency. The paused state
+  is therefore ragged, and the interface shows each seat's own instant.
+  Resuming finishes the interrupted turn before the turn rule picks again.
+- A bench save needs every seat able to encode at its cut. A native session
+  saves only at the end of a complete field
+  (`crates/top-runtime/src/session.rs:312`), so a bench stopped inside a
+  field refuses a save until the turn is finished, as one session does
+  today.
 - A seat fault pauses the bench and reports. Removing or resetting a seat is
   a logged bench event.
 - Run-ahead stays private to a seat and works unchanged for unlinked seats.
@@ -325,11 +393,13 @@ composition is written for a link partner stands.
   turn counter, per-seat rates, origins and phase, the router, cable records
   and, per seat in order, that seat's ordinary user-state image, unmodified.
 - I2. Loading is all or nothing: every seat is checkpointed first and
-  restored on any failure.
+  restored on any failure. If a restore itself fails the bench stops and
+  reports; it never runs on a mixture of old and new seats.
 - I3. A seat may be exported or imported as an ordinary single-machine state
   only while it is in a component of one.
 - I4. **Bench identity** is a hash over the law revision, the ordered seat
-  identities, the cables with their latencies, and the router. A bench file
+  identities with each seat's rate, origin and phase, the cables with their
+  latencies, and the router. A bench file
   or movie loads only on an equal identity, as the pair manifest does today
   (`crates/top-core/src/sms/pair.rs:87`).
 - I5. **The bench log** records `(turn, seat, HostEvent)` in acceptance order
@@ -371,8 +441,11 @@ available, never what it is.
   core thread by a factory today and is not required to be `Send`
   (`crates/top-runtime/src/lib.rs:578`, `:584`), so the worker is resident:
   each component's seats are built on their worker and never leave it; the
-  bench thread sends turn requests and waits. This stage ships behind a
-  differential test with injected delays, in the manner of ADR-0010.
+  bench thread sends turn requests and waits. ADR-0006 rule 1 still holds
+  per core: the worker is the only caller of its seats. This stage ships
+  behind its own test: random delays injected into worker turns, results
+  merged strictly in law order, and every seat's state hash, the bench log
+  and the published bench cuts required equal to the one-thread run.
 - Nothing in `top-core` or `top-workbench` spawns, parks or reads a clock.
 
 ### 2.13 Cost budget
@@ -416,7 +489,7 @@ contract with a law that pins them to the fused models' timing.
 
 ## 4. Migration
 
-Each step is one small pull request with its checks. No step before 8
+Each step is one small pull request with its checks. No step before 9
 touches a family or the kernel.
 
 1. This ADR. Check: `python3 tools/arch_lint.py`.
@@ -425,9 +498,12 @@ touches a family or the kernel.
    `python3 tools/arch_lint.py`, clippy for the crate.
 3. Bench file and bench movie, golden bytes. Check:
    `cargo test -p top-workbench`.
-4. `FieldSeat` and `BenchDriver` in `top-runtime`, headless, using
-   `top-test-pattern` seats at two rates. A test injects host-clock jitter
-   and requires equal state hashes. Check: `cargo test -p top-runtime bench`.
+4. `FieldSeat` and `BenchDriver` in `top-runtime`, headless. The existing
+   test fixture `ScriptedPattern` (`crates/top-runtime/src/tests.rs:70`) is a
+   `RuntimeSession` over `top-test-pattern` with one fixed rate
+   (`crates/top-test-pattern/src/lib.rs:28`); it gains a rate parameter so
+   two seats can differ. A test injects host-clock jitter and requires equal
+   state hashes. Check: `cargo test -p top-runtime bench`.
 5. Split layout in `top-ui` and wiring in `apps/top-app`; router and audio
    focus controls. Checks: the interface gallery test and a frame dump.
 6. Bench rewind and bench save slots. Check: `cargo test -p top-runtime bench`.
@@ -438,7 +514,8 @@ touches a family or the kernel.
 9. Game Gear pilot: link connector on the single console, `Until` turns,
    differential test against `GgPair`. Deleting `GgPair`, `GGPR` and the two
    arbiter ids is a separate, announced change.
-10. Game Boy, Lynx and Game Boy Advance, one at a time, on the same recipe.
+10. Game Boy (pair, infrared, then DMG-07 with live attachment) and Lynx,
+    one at a time, on the same recipe. Game Boy Advance waits for C8.
 
 What the cable stage needs from the machine-extraction work: the link
 connector as a unit in the kernel-free family crate, a single-console
@@ -451,8 +528,9 @@ of these.
 
 - Split screen of any two systems becomes deterministic, saveable,
   rewindable and replayable without touching a family.
-- One link mechanism replaces five hand-written compositions over time, and
-  linked consoles gain a debugger.
+- One link mechanism replaces four of the five hand-written compositions
+  over time, and those linked consoles gain a debugger. The Game Boy Advance
+  link is the open case (C8).
 - Savestates of linked sessions break once per migrated family.
 - A new layer and crate to keep small. The bench must never learn a family's
   name; family code reaches it only as a boxed seat or cable.
@@ -486,8 +564,11 @@ of these.
   (`crates/top-host-api/src/lib.rs:97`); the kernel entry takes any target.
 - Whether any session type is `Send`. The design does not need it (§2.12).
 - Hot-plug behaviour of every link connector.
-- Game Boy Advance multi-boot and wireless adapter timing under a bench
-  cable were not examined.
+- Whether a Game Boy Advance cable with one tick of latency is defensible
+  against hardware evidence (C8). Multi-boot and wireless adapter timing
+  were not examined.
+- Hub-internal delays of the DMG-07 beyond the wire latency were read only
+  at `crates/top-core/src/gb/dmg07.rs:1295-1296`, not traced.
 - The exact layout of the bench container and whether it is expressed as a
   registered schema row.
 
