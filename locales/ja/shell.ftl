@@ -1143,6 +1143,45 @@ debug-fx-input = コントローラーポート
 debug-fx-system = システム制御
 debug-fx-timer = タイマー
 
+## Atari 5200 video debugger
+
+debug-a5200-wait = Atari 5200 を実行またはステップ実行して映像処理を記録します。
+debug-a5200-screen-memory = LMS 画面メモリ
+debug-a5200-charset = 文字セット
+debug-a5200-player-missile = プレイヤー／ミサイル
+debug-a5200-single-line = 単一走査線の解像度
+debug-a5200-double-line = 二重走査線の解像度
+debug-a5200-missiles = ミサイル
+debug-a5200-player = プレイヤー { $number }
+debug-a5200-blank = 空白行 × { $count }
+debug-a5200-mode = モード { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = メモリリフレッシュ
+debug-a5200-dl = 表示リスト
+debug-a5200-lms = LMS
+debug-a5200-name = 文字コード
+debug-a5200-data = 文字データ
+debug-a5200-name-data = 文字コードとデータ
+debug-a5200-playfield = プレイフィールド
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = 待機
+debug-a5200-unobserved = 未記録
+debug-a5200-register-write = レジスタ書き込み
+debug-a5200-nmi = NMI
+debug-a5200-irq = POKEY IRQ
+debug-a5200-grid = DMA マップ
+debug-a5200-dma = ANTIC DMA
+debug-a5200-events = イベント
+debug-a5200-budget = サイクル配分
+debug-a5200-listing = 逆アセンブリで表示
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = NMI エッジ
+debug-a5200-entry = 割り込みルーチン開始
+debug-a5200-screen = 画面
+debug-a5200-budget-description = CPU サイクル／記録したサイクル。DLI の走査線は画面の集計にも含まれます。
+debug-a5200-no-events = レジスタ書き込みや割り込みは記録されていません。
+
 ## PC-FXGA debugger
 
 debug-fxga-buffer = 表示バッファー { $buffer }
