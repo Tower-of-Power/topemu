@@ -29,7 +29,7 @@
 //! | Video cable and pixel switch | `video::scanout` | no, but takes the console's `MdOutput` |
 //! | Audio mix of PWM with the console | `crates/top-core/src/md/chips.rs` | yes: it is part of the console mixer |
 //! | Two SH7604, 256 KiB SDRAM, two boot ROMs, SCI cross-link | `top_sh7604` cores in `pair` | yes: `Execution`, `MasterSlot`, `Storage` |
-//! | Mega `EverDrive` PRO: mapper and bus delivery | `pro` | no; held here by `x32cd::ram_cart::PcbSlot` and `MdOptions` |
+//! | Mega `EverDrive` PRO: mapper and bus delivery | `pro` | no; held here by `PcbSlot`, `MdOptions` and the M92 window, which `top-cart` cannot name |
 //! | Mega `EverDrive` PRO: FPGA renderers, SD card, MD+ music | `top_cart::x32` | no |
 //! | Mega `EverDrive` PRO: live M92 window | `top_x32::m92` | no |
 //!
