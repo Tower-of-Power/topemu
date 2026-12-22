@@ -133,9 +133,8 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
     let (bytes, selected) = match source.read(kind) {
         Ok(content) => content,
         Err(error) => {
-            if error
-                .get_ref()
-                .is_some_and(|inner| inner.is::<top_content::ArchiveError>())
+            if let Some(inner) = error.get_ref()
+                && inner.is::<top_content::ArchiveError>()
                 && let Ok((_, _, resolution)) = source.read_family(FamilyChoice::Auto, None)
                 && matches!(
                     resolution.family,
