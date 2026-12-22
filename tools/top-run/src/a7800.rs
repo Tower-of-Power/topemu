@@ -15,7 +15,7 @@ use top_session::{
 
 use top_runtime::{A7800BatteryFile, launch::a7800::HscChoice};
 
-pub(super) const USAGE: &str = "top-run --a7800 ROM [--bios FILE | --bios-dir DIR] [--board header|catalogue] [--hsc auto|on|off] [--hsc-rom FILE] [--frames N] [--saves DIR] [--ram ADDR:BYTE] [--rom BANK:OFFSET:BYTE]";
+pub(super) const USAGE: &str = "top-run --a7800 ROM [--bios FILE | --bios-dir DIR] [--board header|catalogue] [--hsc auto|on|off|xm] [--hsc-rom FILE] [--frames N] [--saves DIR] [--ram ADDR:BYTE] [--rom BANK:OFFSET:BYTE]";
 
 #[derive(Default)]
 struct Options {
@@ -46,6 +46,7 @@ impl Options {
                         Some("auto") => HscChoice::Auto,
                         Some("on") => HscChoice::On,
                         Some("off") => HscChoice::Off,
+                        Some("xm") => HscChoice::Xm,
                         _ => return Err(USAGE.into()),
                     };
                 }
@@ -103,23 +104,20 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
         .map(|(folder, key)| A7800BatteryFile::open(folder.join(battery_filename(key))))
         .transpose()
         .map_err(|error| error.to_string())?;
-    let mut hsc_store = None;
-    let hsc_rom = if cart.board().expansion == Expansion::HighScore {
-        let rom = top_runtime::launch::a7800::resolve_hsc_rom(
-            opts.hsc_rom.as_deref(),
-            opts.firmware.as_deref(),
-        )
+    let expansion = cart.board().expansion;
+    let hsc_rom = top_runtime::launch::a7800::resolve_expansion_hsc_rom(
+        expansion,
+        opts.hsc_rom.as_deref(),
+        opts.firmware.as_deref(),
+    )
+    .map_err(|error| error.to_string())?;
+    let mut hsc_store = opts
+        .saves
+        .as_ref()
+        .filter(|_| expansion != Expansion::None)
+        .map(|folder| A7800BatteryFile::open(folder.join(hsc_filename(cart.board().region))))
+        .transpose()
         .map_err(|error| error.to_string())?;
-        if let Some(folder) = &opts.saves {
-            hsc_store = Some(
-                A7800BatteryFile::open(folder.join(hsc_filename(cart.board().region)))
-                    .map_err(|error| error.to_string())?,
-            );
-        }
-        Some(rom)
-    } else {
-        None
-    };
     let mut session = A7800Session::boot_with_hsc(
         &cart,
         PowerOn::default(),

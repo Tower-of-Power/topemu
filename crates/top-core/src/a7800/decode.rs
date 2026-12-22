@@ -145,10 +145,7 @@ impl Bus {
                 .riot
                 .peek(decode.address, self.swcha(), self.ports.switches),
             Target::Cart => self
-                .hsc
-                .as_ref()
-                .filter(|_| self.control.maria())
-                .and_then(|hsc| hsc.read(decode.address))
+                .read_expansion(master, decode.address)
                 .or_else(|| self.sound.read(decode.address))
                 .or_else(|| self.cart.read(master, decode.address))
                 .unwrap_or(self.residue),
@@ -156,14 +153,16 @@ impl Bus {
         }
     }
 
+    pub(super) fn read_expansion(&self, master: BusMaster, address: u16) -> Option<u8> {
+        let hsc = self.hsc.as_ref().filter(|_| self.control.maria())?;
+        match &self.xm {
+            Some(xm) => xm.read(hsc, address, master),
+            None => hsc.read(address),
+        }
+    }
+
     pub(super) fn debug_cart_rom(&self, master: BusMaster, address: u16) -> Option<usize> {
-        if self.control.maria()
-            && self
-                .hsc
-                .as_ref()
-                .is_some_and(|hsc| hsc.read(address).is_some())
-            || self.sound.read(address).is_some()
-        {
+        if self.read_expansion(master, address).is_some() || self.sound.read(address).is_some() {
             None
         } else {
             self.cart.mapped_rom_offset(master, address)
@@ -359,13 +358,16 @@ impl Machine {
                 }
             }
             Target::Cart => {
-                let hsc_took_it = control.maria()
+                let expansion_claimed = control.maria()
                     && self
                         .bus
                         .hsc
                         .as_mut()
-                        .is_some_and(|hsc| hsc.write(decoded.address, data));
-                if !hsc_took_it && !self.bus.sound.write(decoded.address, data) {
+                        .is_some_and(|hsc| match &mut self.bus.xm {
+                            Some(xm) => xm.write(hsc, decoded.address, data),
+                            None => hsc.write(decoded.address, data),
+                        });
+                if !(expansion_claimed || self.bus.sound.write(decoded.address, data)) {
                     self.bus.cart.write(decoded.address, data);
                 }
                 #[cfg(test)]
