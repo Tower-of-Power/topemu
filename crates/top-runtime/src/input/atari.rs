@@ -21,7 +21,7 @@
 //! while a pad button or a console command asks for them, and the latched
 //! switches flip from the level the machine reports, so a loaded state or a
 //! rewind never leaves the desktop out of step.
-use super::{Button, Control, Input, apply_change, pad_masks};
+use super::{Button, Control, Input, a7800::Tap, apply_change, pad_masks};
 use std::collections::BTreeSet;
 use top_core::a2600::LINE_TICKS;
 use top_host_api::{EventError, HostEvent, HostEventKind, Time, TrackballInput};
@@ -40,6 +40,8 @@ pub enum ConsoleAction {
     ToggleLeftDifficulty,
     /// Flip the right difficulty between A and B.
     ToggleRightDifficulty,
+    /// Press the Atari 7800's Pause for a few fields.
+    Pause,
 }
 
 /// How long a momentary switch stays down when a command presses it, so that a
@@ -185,12 +187,26 @@ impl State {
 impl Input {
     /// Press or flip a console switch from the next field cut.
     pub(crate) fn console_action(&mut self, action: ConsoleAction) {
+        // Only one console's latch runs, so both hear the switch.
         match action {
-            ConsoleAction::GameReset => self.atari.taps[0] = TAP_FIELDS,
-            ConsoleAction::Select => self.atari.taps[1] = TAP_FIELDS,
+            ConsoleAction::GameReset => {
+                self.atari.taps[0] = TAP_FIELDS;
+                self.a7800.tap(Tap::Reset);
+            }
+            ConsoleAction::Select => {
+                self.atari.taps[1] = TAP_FIELDS;
+                self.a7800.tap(Tap::Select);
+            }
+            ConsoleAction::Pause => self.a7800.tap(Tap::Pause),
             ConsoleAction::ToggleColour => self.atari.flips[0] ^= true,
-            ConsoleAction::ToggleLeftDifficulty => self.atari.flips[1] ^= true,
-            ConsoleAction::ToggleRightDifficulty => self.atari.flips[2] ^= true,
+            ConsoleAction::ToggleLeftDifficulty => {
+                self.atari.flips[1] ^= true;
+                self.a7800.flip_difficulty(false);
+            }
+            ConsoleAction::ToggleRightDifficulty => {
+                self.atari.flips[2] ^= true;
+                self.a7800.flip_difficulty(true);
+            }
         }
     }
 

@@ -1517,6 +1517,7 @@ impl Driver<'_> {
                 .min(1);
             input.set_keyboard_capacity(capacity);
             input.observe_console(self.session.console_switches());
+            input.observe_a7800(self.session.a7800_observed());
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
                 if let Some(capture) = &mut self.diagnostics {
                     let buttons = Buttons::from_event(&event.kind);
@@ -2078,6 +2079,7 @@ impl Driver<'_> {
             port_one_device: self.session.port_one_device(),
             port_two_device: self.session.port_two_device(),
             console: self.session.console_switches(),
+            a7800_console: self.session.a7800_observed().map(|seen| seen.console),
             tape: self.session.tape(),
             slot_ready: self.session.slot_ready(),
             gg_audio_focus: self.session.gg_audio_focus(),

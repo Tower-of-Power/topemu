@@ -2,20 +2,27 @@
 //! Atari 7800 content, firmware and per-title battery preflight for headless hosts.
 
 use std::{
-    io,
+    fs, io,
+    num::NonZeroU8,
     path::{Path, PathBuf},
 };
 use top_content::firmware::{Folder, Slot};
 use top_core::{
-    a7800::{BiosRole, PowerOnError, cartridge_battery_key},
-    cartridge::a7800::{Region, resolve},
+    a7800::{BiosRole, cartridge_battery_key},
+    cartridge::a7800::Irq,
 };
+use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_session::{
     A7800Session,
-    a7800::{LaunchError, PowerOn, battery_filename},
+    a7800::{Presentation, battery_filename},
 };
 
-pub use top_core::cartridge::a7800::BoardChoice;
+pub use top_core::a7800::PowerOnError;
+pub use top_core::cartridge::a7800::{
+    BoardChoice, BoardConfig, Controller, Image, Mapper, Pokey, Ram, RamDecode, Region, Resolution,
+    ResolveError, Window, resolve,
+};
+pub use top_session::a7800::{CROP_KEY, Crop, LaunchError, PowerOn, RUN_AHEAD_KEY};
 
 use crate::{Clock, FrameReceiver, Runtime, RuntimeOptions, driver::SavePath};
 
@@ -68,12 +75,353 @@ pub fn resolve_bios(
     slot.read(&image.path)
 }
 
+/// The TV standard override, `auto` for the header's or catalogue's.
+pub const A7800_REGION_KEY: &str = "a7800_region";
+/// The cartridge sound chip override, per game.
+pub const A7800_SOUND_KEY: &str = "a7800_sound";
+/// What is plugged into each jack.
+pub const A7800_PORT_KEYS: [&str; 2] = ["a7800_port_1", "a7800_port_2"];
+/// The difficulty switches at power-on, left then right.
+pub const A7800_DIFFICULTY_KEYS: [&str; 2] = ["a7800_difficulty_left", "a7800_difficulty_right"];
+
+/// A stored board choice that follows the file's header.
+pub const A7800_FROM_HEADER: &str = "header";
+/// A stored board choice that follows the cartridge catalogue.
+pub const A7800_FROM_CATALOGUE: &str = "catalogue";
+
+/// The cartridge layouts a player can choose for an image nothing identifies.
+pub const A7800_BOARDS: [&str; 10] = [
+    "linear",
+    "linear-ram16",
+    "supergame",
+    "supergame-ram16",
+    "supergame-ram32",
+    "supergame-exrom",
+    "linear-bankset",
+    "supergame-bankset",
+    "activision",
+    "absolute",
+];
+
+/// The mapper, `$4000` window and bankset wiring a layout id names.
+fn layout(id: &str) -> Option<(Mapper, Window, bool)> {
+    let ram = |capacity, decode| {
+        Window::Ram(Ram {
+            capacity,
+            decode,
+            battery: false,
+        })
+    };
+    Some(match id {
+        "linear" => (Mapper::Linear, Window::Unclaimed, false),
+        "linear-ram16" => (Mapper::Linear, ram(0x4000, RamDecode::Full), false),
+        "supergame" => (Mapper::SuperGame, Window::ExFix, false),
+        "supergame-ram16" => (Mapper::SuperGame, ram(0x4000, RamDecode::Full), false),
+        "supergame-ram32" => (
+            Mapper::SuperGame,
+            ram(0x8000, RamDecode::LatchSelected),
+            false,
+        ),
+        "supergame-exrom" => (Mapper::SuperGame, Window::ExRom, false),
+        "linear-bankset" => (Mapper::Linear, Window::Unclaimed, true),
+        "supergame-bankset" => (Mapper::SuperGame, Window::ExFix, true),
+        "activision" => (Mapper::Activision, Window::Unclaimed, false),
+        "absolute" => (Mapper::Absolute, Window::Unclaimed, false),
+        _ => return None,
+    })
+}
+
+fn pokey(value: &str) -> Option<Pokey> {
+    Some(match value {
+        "none" => Pokey::None,
+        "pokey-0440" => Pokey::At0440,
+        "pokey-0450" => Pokey::At0450,
+        "pokey-dual" => Pokey::Dual0440And0450,
+        "pokey-0800" => Pokey::At0800,
+        "pokey-4000" => Pokey::At4000,
+        _ => return None,
+    })
+}
+
+fn controller(value: &str) -> Option<Controller> {
+    Some(match value {
+        "proline" => Controller::ProLine,
+        "joystick" => Controller::Joystick,
+        "paddles" => Controller::Paddles,
+        "lightgun" => Controller::LightGun,
+        "none" => Controller::None,
+        _ => return None,
+    })
+}
+
+/// The layouts whose geometry fits a payload of `bytes`.
+#[must_use]
+pub fn boards_for(bytes: usize) -> Vec<&'static str> {
+    A7800_BOARDS
+        .into_iter()
+        .filter(|id| {
+            let Some((mapper, window, bankset)) = layout(id) else {
+                return false;
+            };
+            BoardConfig {
+                mapper,
+                window,
+                bankset,
+                ..BoardConfig::default()
+            }
+            .validate(bytes)
+            .is_ok()
+        })
+        .collect()
+}
+
+/// Turn a game's stored cartridge choice and its overrides into the
+/// resolver's choice. `saved` is the stored board ([`A7800_FROM_HEADER`],
+/// [`A7800_FROM_CATALOGUE`] or one of [`A7800_BOARDS`]) and `option` reads
+/// the effective settings.
+///
+/// An override needs a complete board: it starts from what the image resolves
+/// to, so it keeps the header's other facts.
+#[must_use]
+pub fn board_choice<'a>(
+    image: &[u8],
+    saved: Option<&str>,
+    option: impl Fn(&str) -> Option<&'a str>,
+) -> BoardChoice {
+    let authority = match saved {
+        Some(A7800_FROM_HEADER) => BoardChoice::Header,
+        Some(A7800_FROM_CATALOGUE) => BoardChoice::Catalogue,
+        _ => BoardChoice::Auto,
+    };
+    let picked = saved.and_then(layout);
+    let region = match option(A7800_REGION_KEY) {
+        Some("ntsc") => Some(Region::Ntsc),
+        Some("pal") => Some(Region::Pal),
+        _ => None,
+    };
+    let sound = option(A7800_SOUND_KEY).and_then(pokey);
+    let ports = A7800_PORT_KEYS.map(|key| option(key).and_then(controller));
+    if picked.is_none() && region.is_none() && sound.is_none() && ports == [None; 2] {
+        return authority;
+    }
+    let base = resolve(image, authority)
+        .or_else(|_| resolve(image, BoardChoice::Header))
+        .map(|resolved| *resolved.board());
+    let mut board = match base {
+        Ok(board) => board,
+        // Nothing identifies the image: only a picked layout can complete it.
+        Err(_) if picked.is_some() => BoardConfig::default(),
+        Err(_) => return authority,
+    };
+    if let Some((mapper, window, bankset)) = picked {
+        board.mapper = mapper;
+        board.window = window;
+        board.bankset = bankset;
+    }
+    if let Some(region) = region {
+        board.region = region;
+    }
+    if let Some(sound) = sound {
+        board.pokey = sound;
+        board.irq = Irq {
+            pokey_1: board.irq.pokey_1 && sound != Pokey::None,
+            pokey_2: board.irq.pokey_2 && sound == Pokey::Dual0440And0450,
+            ym2151: board.irq.ym2151,
+        };
+    }
+    for (slot, port) in board.controllers.iter_mut().zip(ports) {
+        if let Some(port) = port {
+            *slot = port;
+        }
+    }
+    BoardChoice::Explicit(board)
+}
+
+/// The settings a 7800 powers on with.
+#[derive(Clone, Debug, Default)]
+pub struct Settings {
+    pub power: PowerOn,
+    pub presentation: Presentation,
+    pub run_ahead: Option<NonZeroU8>,
+}
+
+impl Settings {
+    /// Read the effective settings; absent or unknown values take the default.
+    #[must_use]
+    pub fn read<'a>(option: impl Fn(&str) -> Option<&'a str>) -> Self {
+        Self {
+            power: PowerOn {
+                difficulty_a: A7800_DIFFICULTY_KEYS.map(|key| option(key) == Some("a")),
+                ..PowerOn::default()
+            },
+            presentation: Presentation {
+                crop: match option(CROP_KEY) {
+                    Some("safe") => Crop::SafeTv,
+                    Some("full") => Crop::Full,
+                    _ => Crop::Stock,
+                },
+                ..Presentation::default()
+            },
+            run_ahead: option(RUN_AHEAD_KEY)
+                .and_then(|value| value.parse().ok())
+                .and_then(NonZeroU8::new)
+                .filter(|depth| depth.get() <= 2),
+        }
+    }
+}
+
+/// The 7800 rows of the settings window. The console and the jacks are read
+/// at boot; the crop and run-ahead apply at once. The jacks sit on the
+/// Controls tab, as the Atari 2600's do.
+#[must_use]
+pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let category = |key: &str, label: &str, description: &str| OptionCategory {
+        key: key.into(),
+        label: label.into(),
+        description: description.into(),
+    };
+    let def = |area: &str,
+               key: &str,
+               label: &str,
+               description: &str,
+               list: &[(&str, &str)],
+               class: EnhancementClass| {
+        OptionDef {
+            key: key.into(),
+            label: label.into(),
+            description: description.into(),
+            category: Some(area.into()),
+            values: list
+                .iter()
+                .map(|&(key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: list[0].0.into(),
+            takes_effect_on_load: false,
+            enhancement: Some(class),
+        }
+    };
+    let at_start = |mut row: OptionDef| {
+        row.takes_effect_on_load = true;
+        row
+    };
+    let categories = vec![
+        category(
+            "general",
+            "General",
+            "Atari 7800: the TV standard, the difficulty switches and run-ahead.",
+        ),
+        category(
+            "video",
+            "Video",
+            "Atari 7800 picture. None of this changes the machine.",
+        ),
+        category("controls", "Controls", "What is plugged into each jack."),
+    ];
+    let devices = [
+        ("auto", "From the game"),
+        ("proline", "ProLine pad"),
+        ("joystick", "Atari joystick"),
+        ("paddles", "Atari paddles"),
+        ("lightgun", "XG-1 light gun"),
+        ("none", "Nothing"),
+    ];
+    let mut rows = vec![at_start(def(
+        "general",
+        A7800_REGION_KEY,
+        "TV standard",
+        "Auto uses the standard the game records, and NTSC for a game that records none. Each standard needs its own BIOS.",
+        &[("auto", "Auto"), ("ntsc", "NTSC"), ("pal", "PAL")],
+        EnhancementClass::MachineAltering,
+    ))];
+    for (port, key) in A7800_PORT_KEYS.into_iter().enumerate() {
+        let mut row = at_start(def(
+            "controls",
+            key,
+            if port == 0 { "Left jack" } else { "Right jack" },
+            "What is plugged into this jack.",
+            &devices,
+            EnhancementClass::Configuration,
+        ));
+        row.enhancement = None;
+        rows.push(row);
+    }
+    for (port, key) in A7800_DIFFICULTY_KEYS.into_iter().enumerate() {
+        rows.push(at_start(def(
+            "general",
+            key,
+            if port == 0 {
+                "Left difficulty"
+            } else {
+                "Right difficulty"
+            },
+            "The difficulty switch at power-on. B (Amateur) is how a console ships.",
+            &[("b", "B (Amateur)"), ("a", "A (Pro)")],
+            EnhancementClass::Configuration,
+        )));
+    }
+    rows.push(def(
+        "general",
+        RUN_AHEAD_KEY,
+        "Run-ahead",
+        "Show the picture a field or two ahead of the controls, to hide input delay. It costs the same processing time again for each field.",
+        &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
+        EnhancementClass::MachineAltering,
+    ));
+    rows.push(def(
+        "video",
+        CROP_KEY,
+        "Visible picture",
+        "How much of the picture is shown.",
+        &[
+            ("stock", "Television"),
+            ("safe", "Safe TV area"),
+            ("full", "Full raster"),
+        ],
+        EnhancementClass::FinalPresentation,
+    ));
+    (categories, rows)
+}
+
+/// The cartridge sound chip rows, chosen per game on the Cartridge page.
+#[must_use]
+pub fn sound_option() -> OptionDef {
+    OptionDef {
+        key: A7800_SOUND_KEY.into(),
+        label: "Sound chip".into(),
+        description: "Which POKEY chip the cartridge carries. From the game follows its header or the catalogue.".into(),
+        category: None,
+        values: [
+            ("auto", "From the game"),
+            ("none", "None"),
+            ("pokey-0440", "POKEY at $0440"),
+            ("pokey-0450", "POKEY at $0450"),
+            ("pokey-dual", "Two POKEYs"),
+            ("pokey-0800", "POKEY at $0800"),
+            ("pokey-4000", "POKEY at $4000"),
+        ]
+        .into_iter()
+        .map(|(key, label)| OptionValue {
+            key: key.into(),
+            label: label.into(),
+        })
+        .collect(),
+        default: "auto".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
+}
+
 /// Prepared, fully resolved media for the runtime's confirmed-frame writer.
+#[derive(Clone)]
 pub struct Prepared {
     image: Vec<u8>,
     board: BoardChoice,
     bios: Vec<u8>,
     save_path: Option<PathBuf>,
+    settings: Settings,
 }
 
 impl Prepared {
@@ -107,7 +455,45 @@ impl Prepared {
             board,
             bios,
             save_path,
+            settings: Settings::default(),
         })
+    }
+
+    /// Power on and present with `settings` instead of the defaults.
+    #[must_use]
+    pub fn with_settings(mut self, settings: Settings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// The cartridge's battery file, for a board that has one.
+    #[must_use]
+    pub fn save_path(&self) -> Option<&Path> {
+        self.save_path.as_deref()
+    }
+
+    /// Power on once, with the saved battery, so that a refusal reaches the
+    /// player before a running game is replaced.
+    ///
+    /// # Errors
+    /// Reports what [`Self::spawn`] would refuse.
+    pub fn preflight(&self) -> Result<(), PreflightError> {
+        let battery = match &self.save_path {
+            Some(path) => match fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(PreflightError::Save(error)),
+            },
+            None => None,
+        };
+        boot(
+            &self.image,
+            self.board,
+            &self.settings,
+            &self.bios,
+            battery.as_deref(),
+        )
+        .map(drop)
     }
 
     /// # Errors
@@ -123,26 +509,94 @@ impl Prepared {
             None,
             options,
             move |initial, _| {
-                let resolved = resolve(&self.image, self.board).map_err(|error| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("Atari 7800 content: {error:?}"),
-                    )
-                })?;
-                A7800Session::boot(
-                    &resolved,
-                    PowerOn::default(),
-                    Some(&self.bios),
-                    initial,
-                    top_cheats::Patches::new(),
-                    std::num::NonZeroU64::MIN,
+                boot(&self.image, self.board, &self.settings, &self.bios, initial).map_err(
+                    |error| match error {
+                        PreflightError::Save(error) => error,
+                        PreflightError::Content(text) => {
+                            io::Error::new(io::ErrorKind::InvalidData, text)
+                        }
+                        PreflightError::Launch(error) => {
+                            io::Error::new(io::ErrorKind::InvalidData, error)
+                        }
+                    },
                 )
-                .map_err(launch_error)
             },
         )
     }
 }
 
-fn launch_error(error: LaunchError) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error)
+/// Why a 7800 cannot start.
+#[derive(Debug)]
+pub enum PreflightError {
+    Save(io::Error),
+    Content(String),
+    Launch(LaunchError),
+}
+
+fn boot(
+    image: &[u8],
+    board: BoardChoice,
+    settings: &Settings,
+    bios: &[u8],
+    battery: Option<&[u8]>,
+) -> Result<A7800Session, PreflightError> {
+    let resolved = resolve(image, board)
+        .map_err(|error| PreflightError::Content(format!("Atari 7800 content: {error:?}")))?;
+    let mut session = A7800Session::boot(
+        &resolved,
+        settings.power,
+        Some(bios),
+        battery,
+        top_cheats::Patches::new(),
+        std::num::NonZeroU64::MIN,
+    )
+    .map_err(PreflightError::Launch)?;
+    session.set_presentation(settings.presentation.clone());
+    session.set_run_ahead(settings.run_ahead);
+    Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn none<'a>(_: &str) -> Option<&'a str> {
+        None
+    }
+
+    #[test]
+    fn layouts_follow_the_payload_geometry() {
+        let flat = boards_for(32 * 1024);
+        assert!(flat.contains(&"linear"));
+        assert!(!flat.contains(&"supergame"));
+        let banked = boards_for(128 * 1024);
+        assert!(banked.contains(&"supergame"));
+        assert!(banked.contains(&"activision"));
+        assert!(!banked.contains(&"linear"));
+        assert!(boards_for(5_000).is_empty());
+    }
+
+    #[test]
+    fn a_raw_image_needs_a_picked_layout() {
+        let image = vec![0xff; 32 * 1024];
+        assert_eq!(board_choice(&image, None, none), BoardChoice::Auto);
+        let BoardChoice::Explicit(board) = board_choice(&image, Some("linear"), none) else {
+            panic!("a picked layout is explicit");
+        };
+        assert_eq!(board.mapper, Mapper::Linear);
+        assert!(resolve(&image, BoardChoice::Explicit(board)).is_ok());
+    }
+
+    #[test]
+    fn settings_read_the_switches_and_the_crop() {
+        let settings = Settings::read(|key| match key {
+            "a7800_difficulty_left" => Some("a"),
+            CROP_KEY => Some("safe"),
+            RUN_AHEAD_KEY => Some("2"),
+            _ => None,
+        });
+        assert_eq!(settings.power.difficulty_a, [true, false]);
+        assert_eq!(settings.presentation.crop, Crop::SafeTv);
+        assert_eq!(settings.run_ahead, NonZeroU8::new(2));
+    }
 }
