@@ -148,6 +148,8 @@ enum BiosFault {
     Missing,
     Size(usize),
     Unknown,
+    /// A console revision the core does not admit yet.
+    Unqualified,
     /// A catalogued PC-FX image for another purpose.
     Role(PcfxFirmwareRole),
     Unreadable(String),
@@ -162,6 +164,7 @@ impl BiosFault {
             Self::Role(PcfxFirmwareRole::FxScsi) => t!("pcfx-bios-scsi"),
             Self::Unknown | Self::Role(_) => t!("pcfx-bios-unknown"),
             Self::Unreadable(error) => t!("pcfx-bios-unreadable", error = error.as_str()),
+            Self::Unqualified => t!("pcfx-bios-unqualified"),
         }
     }
 }
@@ -194,6 +197,7 @@ fn admit(path: &Path) -> Result<Arc<[u8]>, BiosFault> {
             .map_err(|error| BiosFault::Unreadable(error.to_string())),
         Err(PcfxLoadError::Unreadable(error)) => Err(BiosFault::Unreadable(error)),
         Err(PcfxLoadError::Refused(error)) => Err(match (catalogued(path), error) {
+            (_, PcfxBiosError::Unqualified(_)) => BiosFault::Unqualified,
             (Some(role), _) => BiosFault::Role(role),
             (None, PcfxBiosError::Size(bytes)) => BiosFault::Size(bytes),
             (None, _) => BiosFault::Unknown,
@@ -201,8 +205,9 @@ fn admit(path: &Path) -> Result<Arc<[u8]>, BiosFault> {
     }
 }
 
-/// A console BIOS in the BIOS folder, found by content. The older revision
-/// wins when both are there.
+/// A console BIOS in the BIOS folder, found by content. Version 1.00, the
+/// admitted one, wins over 1.01, which is still returned alone so that its
+/// refusal names it.
 fn found(folder: &Path) -> Option<PathBuf> {
     let mut found: Vec<_> = std::fs::read_dir(folder)
         .ok()?

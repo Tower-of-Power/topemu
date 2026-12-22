@@ -904,7 +904,9 @@ settings-bios-slot-pcfx-bios = PC-FX BIOS
 # Context: BIOS settings status when no PC-FX BIOS file is chosen or found. Room: ~20 characters.
 pcfx-bios-needed = ファイルが必要です
 # Context: BIOS settings note under the PC-FX BIOS row; says which files are accepted.
-pcfx-bios-accepted = PC-FX BIOS 1.00 または 1.01（1 MiB）。
+pcfx-bios-accepted = PC-FX BIOS 1.00（1 MiB）。
+# Context: BIOS settings note and launch refusal for the 1.01 PC-FX BIOS, which cannot boot yet.
+pcfx-bios-unqualified = PC-FX BIOS 1.01 にはまだ対応していません。BIOS 1.00 を選んでください。
 # Context: BIOS settings note and launch refusal when there is no PC-FX BIOS.
 pcfx-bios-missing = 設定 → BIOS で PC-FX の BIOS を選んでください。
 # Context: The chosen PC-FX BIOS file has the wrong size; $bytes is its size.
