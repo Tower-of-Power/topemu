@@ -4,7 +4,7 @@
 use top_antic::{Beam, PmDelivery, PmTarget};
 use top_gtia::{Config, DmaSlot, Standard, Variant};
 
-use super::Machine;
+use super::{Machine, output::Output};
 
 pub(super) const NTSC_GTIA: Config = Config {
     variant: Variant::Gtia,
@@ -13,7 +13,14 @@ pub(super) const NTSC_GTIA: Config = Config {
 
 impl Machine {
     pub(super) fn gtia_write(&mut self, address: u16, value: u8) {
-        if let Some(latch) = self.gtia.write(self.antic.beam().cycle, address, value) {
+        let change = self.gtia.write(self.antic.beam().cycle, address, value);
+        // A write of the cold latch value also drives the separate audio
+        // source, which powers on low.
+        if address & 0x1f == 0x1f {
+            let latch = change.unwrap_or(self.gtia.console_output());
+            self.audio.set_speaker(latch & 8 != 0);
+        }
+        if let Some(latch) = change {
             self.board.consol = Some(latch);
             self.drive_pots(0);
         }
@@ -30,7 +37,14 @@ impl Machine {
         self.gtia.set_triggers(levels);
     }
 
-    pub(super) fn gtia_clock(&mut self, beam: Beam, odd: bool, an: u8, pm: Option<PmDelivery>) {
+    pub(super) fn gtia_clock(
+        &mut self,
+        beam: Beam,
+        odd: bool,
+        an: u8,
+        pm: Option<PmDelivery>,
+        output: &mut Output<'_>,
+    ) {
         if let Some(pm) = pm {
             let target = match pm.target {
                 PmTarget::Missiles => DmaSlot::Missiles,
@@ -38,9 +52,17 @@ impl Machine {
             };
             self.gtia.dma(beam.cycle, target, pm.byte, pm.odd_line);
         }
-        // Both the current result and a resolved earlier clock feed the
-        // retained raster capture in #491. GTIA commits collisions now.
-        let _resolved = self.gtia.clock(2 * beam.cycle + u8::from(odd), an);
+        let x = 2 * beam.cycle + u8::from(odd);
+        let resolved = self.gtia.clock(x, an);
+        self.video.clock(
+            self.board.next_half,
+            beam,
+            x,
+            resolved,
+            |raster, origin, at, code| {
+                output.pixel(raster, origin, at, code);
+            },
+        );
         #[cfg(test)]
         {
             self.probe.an = an;
