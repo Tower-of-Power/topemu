@@ -50,8 +50,9 @@ impl PromptContext<'_> {
             | GuestCpu::Spc700
             | GuestCpu::Rp2a03
             | GuestCpu::Rp2a07
-            | GuestCpu::Sally => 4,
-            GuestCpu::Arm60 | GuestCpu::Arm7Tdmi | GuestCpu::MadamCel => 8,
+            | GuestCpu::Sally
+            | GuestCpu::MariaDma => 4,
+            GuestCpu::Arm60 | GuestCpu::Arm7Tdmi | GuestCpu::MadamCel | GuestCpu::V810 => 8,
             GuestCpu::Dspp => 3,
             GuestCpu::M68000 | GuestCpu::Z80 | GuestCpu::VdpDma | GuestCpu::W65C816 => 6,
         };

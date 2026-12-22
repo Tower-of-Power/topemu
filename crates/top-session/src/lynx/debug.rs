@@ -1376,7 +1376,9 @@ impl Probe for LynxSession {
             }
             StepUnit::Line => (StepGoal::Line, true),
             StepUnit::Field => (StepGoal::Field, false),
-            StepUnit::Beam(_) => return Err(DebugError::Unsupported),
+            StepUnit::Beam(_) | StepUnit::MariaZone | StepUnit::MariaDli => {
+                return Err(DebugError::Unsupported);
+            }
         };
         let id = self.allocate_rule_id()?;
         let start_edge = self.cut().edge;

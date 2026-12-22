@@ -1,0 +1,946 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The clocked chip. The behaviour notes cited here are in the crate docs.
+
+use top_state::{MemBlock, Pod, StateError, Stateful};
+
+use crate::priority::{self, Palette};
+
+/// Colour clocks in a scan line.
+pub const LINE_CLOCKS: u8 = 228;
+
+/// First and one past the last colour clock of the displayable window.
+const WINDOW_FIRST: u8 = 34;
+const WINDOW_END: u8 = 222;
+
+/// Delayed effects in flight. Board traffic needs at most nine: one register
+/// write and one DMA byte per machine cycle over three cycles.
+const QUEUE_LEN: usize = 16;
+/// The longest effect delay of note 25, counted from the even clock.
+const MAX_DELAY: u8 = 5;
+/// `mode_age` at which a mode change has no transition left.
+const SETTLED: u8 = 4;
+
+const HPOSP0: u8 = 0x00;
+const HPOSM0: u8 = 0x04;
+const SIZEP0: u8 = 0x08;
+const SIZEM: u8 = 0x0C;
+const GRAFP0: u8 = 0x0D;
+const GRAFM: u8 = 0x11;
+const COLPM0: u8 = 0x12;
+const COLPF0: u8 = 0x16;
+const COLBK: u8 = 0x1A;
+const PRIOR: u8 = 0x1B;
+const VDELAY: u8 = 0x1C;
+const GRACTL: u8 = 0x1D;
+const HITCLR: u8 = 0x1E;
+const CONSOL: u8 = 0x1F;
+
+const FIFTH_PLAYER: u8 = 0x10;
+const PF2: u8 = 0x04;
+const PF3: u8 = 0x08;
+
+/// `PRIOR` bits 7-6.
+const OFF: u8 = 0;
+const NINE: u8 = 1;
+const TEN: u8 = 2;
+const ELEVEN: u8 = 3;
+
+/// Which part was fitted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Variant {
+    Gtia,
+    /// No GTIA modes: `PRIOR` bits 7-6 are discarded (note 18).
+    Ctia,
+}
+
+/// The television standard the `PAL` register reports.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Standard {
+    Ntsc,
+    Pal,
+}
+
+/// Construction options. They are not part of the saved state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Config {
+    pub variant: Variant,
+    pub standard: Standard,
+}
+
+/// The object a player/missile DMA cycle delivers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DmaSlot {
+    /// All four missiles in one byte.
+    Missiles,
+    /// Player 0..3. Higher bits are ignored.
+    Player(u8),
+}
+
+/// The resolved output of one colour clock.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ColourClock {
+    /// The colour clock on its line, 0..227.
+    pub x: u8,
+    /// Hue 0..15, shared by both halves.
+    pub hue: u8,
+    /// Luminance 0..15 of the left and right half clock.
+    pub luma: [u8; 2],
+    /// The clock is blanked. Hue and luminance are then 0.
+    pub blank: bool,
+    /// Vertical sync. A sync clock is always blanked too.
+    pub vsync: bool,
+}
+
+impl ColourClock {
+    /// The two 8-bit colour codes, left then right.
+    #[must_use]
+    pub const fn codes(self) -> [u8; 2] {
+        [self.hue << 4 | self.luma[0], self.hue << 4 | self.luma[1]]
+    }
+}
+
+/// The colour clocks completed by one call to [`Gtia::clock`], oldest first.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Resolved {
+    /// The preceding clock, when it was waiting for this clock's code.
+    pub held: Option<ColourClock>,
+    /// This clock, unless it now waits for the next code.
+    pub current: Option<ColourClock>,
+}
+
+impl IntoIterator for Resolved {
+    type Item = ColourClock;
+    type IntoIter =
+        core::iter::Chain<core::option::IntoIter<ColourClock>, core::option::IntoIter<ColourClock>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.held.into_iter().chain(self.current)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Registers {
+    #[id(1)]
+    player_x: [u8; 4],
+    #[id(2)]
+    missile_x: [u8; 4],
+    #[id(3)]
+    player_size: [u8; 4],
+    #[id(4)]
+    missile_sizes: u8,
+    #[id(5)]
+    player_graphics: [u8; 4],
+    #[id(6)]
+    missile_graphics: u8,
+    #[id(7)]
+    player_colours: [u8; 4],
+    #[id(8)]
+    playfield_colours: [u8; 4],
+    #[id(9)]
+    background: u8,
+    #[id(10)]
+    prior: u8,
+    #[id(11)]
+    vdelay: u8,
+    #[id(12)]
+    gractl: u8,
+}
+
+impl Registers {
+    const ZERO: Self = Self {
+        player_x: [0; 4],
+        missile_x: [0; 4],
+        player_size: [0; 4],
+        missile_sizes: 0,
+        player_graphics: [0; 4],
+        missile_graphics: 0,
+        player_colours: [0; 4],
+        playfield_colours: [0; 4],
+        background: 0,
+        prior: 0,
+        vdelay: 0,
+        gractl: 0,
+    };
+
+    const fn mode(&self) -> u8 {
+        self.prior >> 6
+    }
+}
+
+/// The shift register and size counter of one player or missile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Object {
+    #[id(1)]
+    shift: u8,
+    #[id(2)]
+    count: u8,
+}
+
+impl Object {
+    const IDLE: Self = Self { shift: 0, count: 0 };
+
+    /// One colour clock of notes 2 and 3. Returns the pixel.
+    const fn step(&mut self, trigger: bool, image: u8, size: u8) -> bool {
+        if trigger {
+            if self.count != 0 {
+                self.count = 0;
+                self.shift <<= 1;
+            }
+            self.shift |= image;
+        }
+        let pixel = self.shift & 0x80 != 0;
+        self.count = (self.count + 1) & size;
+        if self.count == 0 {
+            self.shift <<= 1;
+        }
+        pixel
+    }
+}
+
+/// The 60 collision latches, one nibble per object. A player's own bit in
+/// `player_player` stays clear.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Hits {
+    #[id(1)]
+    missile_playfield: [u8; 4],
+    #[id(2)]
+    player_playfield: [u8; 4],
+    #[id(3)]
+    missile_player: [u8; 4],
+    #[id(4)]
+    player_player: [u8; 4],
+}
+
+impl Hits {
+    const CLEAR: Self = Self {
+        missile_playfield: [0; 4],
+        player_playfield: [0; 4],
+        missile_player: [0; 4],
+        player_player: [0; 4],
+    };
+}
+
+/// A write or DMA byte waiting for its effect clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Effect {
+    /// Colour clocks still to pass before it applies.
+    #[id(1)]
+    delay: u8,
+    #[id(2)]
+    register: u8,
+    #[id(3)]
+    value: u8,
+    /// The bits `GRAFM` and `PRIOR` take from `value`.
+    #[id(4)]
+    mask: u8,
+}
+
+impl Effect {
+    const NONE: Self = Self {
+        delay: 0,
+        register: 0,
+        value: 0,
+        mask: 0,
+    };
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+enum HeldKind {
+    None = 0,
+    Nine = 1,
+    Eleven = 2,
+    NineEntry = 3,
+}
+
+/// A mode 9 or 11 colour that still needs the low two bits of its value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Held {
+    #[id(1)]
+    kind: HeldKind,
+    #[id(2)]
+    x: u8,
+    /// The priority result before the value modifies it.
+    #[id(3)]
+    colour: u8,
+    /// A player signal is present, so the value is ignored (note 20).
+    #[id(4)]
+    object: bool,
+    /// The data bits that form the high half of the value.
+    #[id(5)]
+    data: u8,
+    /// `COLPF1` luminance, for the mode 9 entry clock.
+    #[id(6)]
+    pf1_luma: u8,
+}
+
+impl Held {
+    const EMPTY: Self = Self {
+        kind: HeldKind::None,
+        x: 0,
+        colour: 0,
+        object: false,
+        data: 0,
+        pf1_luma: 0,
+    };
+
+    /// Notes 20, 21 and 24, with `low` the low two bits of the value.
+    fn resolve(self, low: u8) -> ColourClock {
+        let value = self.data << 2 | low;
+        let mut hue = self.colour >> 4;
+        let mut luma = [self.colour & 0x0F; 2];
+        if self.kind == HeldKind::NineEntry {
+            if value & 8 != 0 {
+                luma[0] = self.pf1_luma;
+            }
+            if value & 4 != 0 {
+                luma[1] = self.pf1_luma;
+            }
+        }
+        if !self.object {
+            match self.kind {
+                HeldKind::Nine | HeldKind::NineEntry => luma = luma.map(|half| half | value),
+                HeldKind::Eleven if value == 0 => luma = [0; 2],
+                HeldKind::Eleven => hue |= value,
+                HeldKind::None => {}
+            }
+        }
+        lit(self.x, hue, luma)
+    }
+}
+
+/// The complete mutable state of a [`Gtia`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct State {
+    #[id(1)]
+    registers: Registers,
+    /// Players 0..3, then missiles 0..3.
+    #[id(2)]
+    objects: [Object; 8],
+    #[id(3)]
+    hits: Hits,
+    /// Oldest first. Entries past `queued` are zero.
+    #[id(4)]
+    queue: [Effect; QUEUE_LEN],
+    #[id(5)]
+    queued: u8,
+    #[id(6)]
+    held: Held,
+    /// The colour clock expected next.
+    #[id(7)]
+    next_x: u8,
+    /// The codes of the previous clock and of the one before it.
+    #[id(8)]
+    codes: [u8; 2],
+    /// The last blank code was 3.
+    #[id(9)]
+    blank_hires: bool,
+    /// `blank_hires` as sampled at the start of the window.
+    #[id(10)]
+    line_hires: bool,
+    /// The high-resolution rendering latch of note 15.
+    #[id(11)]
+    hires: bool,
+    /// The GTIA mode left by the last mode change.
+    #[id(12)]
+    previous_mode: u8,
+    /// Colour clocks since the last mode change, saturating.
+    #[id(13)]
+    mode_age: u8,
+    #[id(14)]
+    trigger_lines: u8,
+    #[id(15)]
+    trigger_latches: u8,
+    #[id(16)]
+    console_latch: u8,
+    #[id(17)]
+    console_lines: u8,
+}
+
+impl State {
+    const POWER_ON: Self = Self {
+        registers: Registers::ZERO,
+        objects: [Object::IDLE; 8],
+        hits: Hits {
+            missile_playfield: [0; 4],
+            player_playfield: [0; 4],
+            missile_player: [0x0F; 4],
+            player_player: [0x0E, 0x0D, 0x0B, 0x07],
+        },
+        queue: [Effect::NONE; QUEUE_LEN],
+        queued: 0,
+        held: Held::EMPTY,
+        next_x: 0,
+        codes: [0; 2],
+        blank_hires: false,
+        line_hires: false,
+        hires: false,
+        previous_mode: OFF,
+        mode_age: SETTLED,
+        trigger_lines: 0x0F,
+        trigger_latches: 0x0F,
+        console_latch: 0x0F,
+        console_lines: 0x0F,
+    };
+}
+
+/// How the current clock turns its inputs into a colour.
+#[derive(Clone, Copy)]
+enum Look {
+    Off,
+    /// Leaving mode 9 or 11: player and missile signals only.
+    ObjectsOnly,
+    NineEntry,
+    /// Mode 9 with each clock's own data doubled.
+    NineDouble,
+    Nine,
+    Ten,
+    Eleven,
+}
+
+/// One GTIA or CTIA.
+///
+/// See the crate docs, "Interface", for the order of calls.
+#[derive(Clone, Debug)]
+pub struct Gtia {
+    config: Config,
+    state: State,
+}
+
+impl Gtia {
+    #[must_use]
+    pub const fn power_on(config: Config) -> Self {
+        Self {
+            config,
+            state: State::POWER_ON,
+        }
+    }
+
+    /// Processes colour clock `x` with ANTIC's 3-bit `code`.
+    ///
+    /// Call it once for every colour clock of every line, in beam order.
+    /// `x` is taken modulo 228 and `code` modulo 8.
+    pub fn clock(&mut self, x: u8, code: u8) -> Resolved {
+        let x = x % LINE_CLOCKS;
+        let code = code & 7;
+        self.apply_due();
+        let (players, missiles) = self.step_objects(x);
+        self.latch_resolution(x, code);
+
+        let held = (self.state.held.kind != HeldKind::None).then(|| {
+            let clock = self.state.held.resolve(data(code));
+            self.state.held = Held::EMPTY;
+            clock
+        });
+        let active = (WINDOW_FIRST..WINDOW_END).contains(&x) && (code == 0 || code >= 4);
+        let current = if active {
+            self.collide(x, code, players, missiles);
+            self.colour(x, code, players, missiles)
+        } else {
+            Some(ColourClock {
+                x,
+                hue: 0,
+                luma: [0; 2],
+                blank: true,
+                vsync: code == 1,
+            })
+        };
+
+        self.state.codes = [code, self.state.codes[0]];
+        self.state.mode_age = (self.state.mode_age + 1).min(SETTLED);
+        self.state.next_x = (x + 1) % LINE_CLOCKS;
+        Resolved { held, current }
+    }
+
+    /// Delivers the byte of a player/missile DMA slot in machine cycle
+    /// `cycle`. `odd_line` is bit 0 of ANTIC's line counter. `GRACTL` and
+    /// `VDELAY` are tested now (notes 6 and 7).
+    pub fn dma(&mut self, cycle: u8, slot: DmaSlot, byte: u8, odd_line: bool) {
+        let Registers { gractl, vdelay, .. } = self.state.registers;
+        let delayed = if odd_line { 0 } else { vdelay };
+        match slot {
+            DmaSlot::Missiles => {
+                if gractl & 1 == 0 {
+                    return;
+                }
+                let mask = (0..4)
+                    .filter(|n| delayed & (1 << n) == 0)
+                    .fold(0, |mask, n| mask | 3 << (2 * n));
+                if mask != 0 {
+                    self.schedule(cycle, 3, GRAFM, byte, mask);
+                }
+            }
+            DmaSlot::Player(n) => {
+                let n = n & 3;
+                if gractl & 2 != 0 && delayed & (0x10 << n) == 0 {
+                    self.schedule(cycle, 3, GRAFP0 + n, byte, 0xFF);
+                }
+            }
+        }
+    }
+
+    /// A CPU write in machine cycle `cycle`. Only the low five address bits
+    /// are decoded. Returns the console output latch if the write changed it.
+    pub fn write(&mut self, cycle: u8, address: u16, value: u8) -> Option<u8> {
+        let register = address.to_le_bytes()[0] & 0x1F;
+        match register {
+            HPOSP0..SIZEP0 => self.schedule(cycle, 5, register, value, 0xFF),
+            SIZEP0..COLPM0 => self.schedule(cycle, 3, register, value, 0xFF),
+            COLPM0..PRIOR => self.schedule(cycle, 1, register, value & 0xFE, 0xFF),
+            PRIOR => {
+                let modes = match self.config.variant {
+                    Variant::Gtia => 0xC0,
+                    Variant::Ctia => 0,
+                };
+                self.schedule(cycle, 1, PRIOR, value, 0x2F | modes);
+                self.schedule(cycle, 2, PRIOR, value, FIFTH_PLAYER);
+            }
+            VDELAY => self.state.registers.vdelay = value,
+            GRACTL => {
+                if self.state.registers.gractl & 4 == 0 && value & 4 != 0 {
+                    self.state.trigger_latches = self.state.trigger_lines;
+                }
+                self.state.registers.gractl = value & 7;
+            }
+            HITCLR => self.schedule(cycle, 3, HITCLR, 0, 0),
+            CONSOL.. => {
+                let latch = value & 0x0F;
+                if latch != self.state.console_latch {
+                    self.state.console_latch = latch;
+                    return Some(latch);
+                }
+            }
+        }
+        None
+    }
+
+    /// Reads a register. No read has a side effect, so this also serves as
+    /// the peek. A read in machine cycle `c` follows the call to `clock` for
+    /// colour clock `2c + 1` (note 25).
+    #[must_use]
+    pub fn read(&self, address: u16) -> u8 {
+        let register = address.to_le_bytes()[0] & 0x1F;
+        let n = usize::from(register & 3);
+        let s = &self.state;
+        match register {
+            0x00..=0x03 => s.hits.missile_playfield[n],
+            0x04..=0x07 => s.hits.player_playfield[n],
+            0x08..=0x0B => s.hits.missile_player[n],
+            0x0C..=0x0F => s.hits.player_player[n],
+            0x10..=0x13 => {
+                let levels = if s.registers.gractl & 4 == 0 {
+                    s.trigger_lines
+                } else {
+                    s.trigger_latches
+                };
+                (levels >> n) & 1
+            }
+            0x14 => match self.config.standard {
+                Standard::Ntsc => 0x0F,
+                Standard::Pal => 0x01,
+            },
+            0x15..=0x1E => 0x0F,
+            _ => s.console_lines & !s.console_latch & 0x0F,
+        }
+    }
+
+    /// Sets the four trigger line levels, bit `n` for `TRIGn`, 1 = released.
+    /// Call it at every level change so the latches see short presses.
+    pub const fn set_triggers(&mut self, levels: u8) {
+        self.state.trigger_lines = levels & 0x0F;
+        if self.state.registers.gractl & 4 != 0 {
+            self.state.trigger_latches &= levels;
+        }
+    }
+
+    /// Sets the four console input levels, 1 when not driven.
+    pub const fn set_console_inputs(&mut self, levels: u8) {
+        self.state.console_lines = levels & 0x0F;
+    }
+
+    /// The console output latch. A 1 bit pulls its line low. See note 1 for
+    /// what a board shows before the first change.
+    #[must_use]
+    pub const fn console_output(&self) -> u8 {
+        self.state.console_latch
+    }
+
+    /// The colour clock still waiting for the next code, if any.
+    #[must_use]
+    pub fn held_clock(&self) -> Option<u8> {
+        (self.state.held.kind != HeldKind::None).then_some(self.state.held.x)
+    }
+
+    fn schedule(&mut self, cycle: u8, after: u8, register: u8, value: u8, mask: u8) {
+        let line = u16::from(LINE_CLOCKS);
+        let target = (2 * u16::from(cycle) + u16::from(after)) % line;
+        let ahead = (target + line - u16::from(self.state.next_x)) % line;
+        // A target that has already passed applies on the next clock.
+        let delay = u8::try_from(ahead)
+            .ok()
+            .filter(|&delay| delay <= MAX_DELAY)
+            .unwrap_or(0);
+        if usize::from(self.state.queued) == QUEUE_LEN {
+            // Unreachable with bus traffic. Stay total by applying the oldest.
+            let oldest = self.state.queue[0];
+            self.state.queue.copy_within(1.., 0);
+            self.state.queued -= 1;
+            self.apply(oldest);
+        }
+        self.state.queue[usize::from(self.state.queued)] = Effect {
+            delay,
+            register,
+            value,
+            mask,
+        };
+        self.state.queued += 1;
+    }
+
+    fn apply_due(&mut self) {
+        let queued = self.state.queued;
+        let mut kept = 0_u8;
+        for i in 0..usize::from(queued) {
+            let mut effect = self.state.queue[i];
+            if effect.delay == 0 {
+                self.apply(effect);
+            } else {
+                effect.delay -= 1;
+                self.state.queue[usize::from(kept)] = effect;
+                kept += 1;
+            }
+        }
+        self.state.queue[usize::from(kept)..usize::from(queued)].fill(Effect::NONE);
+        self.state.queued = kept;
+    }
+
+    fn apply(&mut self, effect: Effect) {
+        let Effect {
+            register,
+            value,
+            mask,
+            ..
+        } = effect;
+        let r = &mut self.state.registers;
+        let index = |base: u8| usize::from(register - base);
+        match register {
+            HPOSP0..HPOSM0 => r.player_x[index(HPOSP0)] = value,
+            HPOSM0..SIZEP0 => r.missile_x[index(HPOSM0)] = value,
+            SIZEP0..SIZEM => r.player_size[index(SIZEP0)] = value & 3,
+            SIZEM => r.missile_sizes = value,
+            GRAFP0..GRAFM => r.player_graphics[index(GRAFP0)] = value,
+            GRAFM => r.missile_graphics = (r.missile_graphics & !mask) | (value & mask),
+            COLPM0..COLPF0 => r.player_colours[index(COLPM0)] = value,
+            COLPF0..COLBK => r.playfield_colours[index(COLPF0)] = value,
+            COLBK => r.background = value,
+            PRIOR => {
+                let old = r.mode();
+                r.prior = (r.prior & !mask) | (value & mask);
+                if r.mode() != old {
+                    self.state.previous_mode = old;
+                    self.state.mode_age = 0;
+                }
+            }
+            HITCLR => self.state.hits = Hits::CLEAR,
+            // VDELAY, GRACTL and CONSOL act at once and are never queued.
+            _ => {}
+        }
+    }
+
+    /// Returns the player and missile pixel masks of clock `x`.
+    fn step_objects(&mut self, x: u8) -> (u8, u8) {
+        let r = &self.state.registers;
+        let (players, missiles) = self.state.objects.split_at_mut(4);
+        let mut player_mask = 0;
+        let mut missile_mask = 0;
+        for (n, object) in players.iter_mut().enumerate() {
+            if object.step(x == r.player_x[n], r.player_graphics[n], r.player_size[n]) {
+                player_mask |= 1 << n;
+            }
+        }
+        for (n, object) in missiles.iter_mut().enumerate() {
+            // The pair of missile `n`, moved to the top two bits.
+            let image = (r.missile_graphics >> (2 * n)) << 6;
+            let size = (r.missile_sizes >> (2 * n)) & 3;
+            if object.step(x == r.missile_x[n], image, size) {
+                missile_mask |= 1 << n;
+            }
+        }
+        (player_mask, missile_mask)
+    }
+
+    /// The mode that decodes this clock's data (note 23).
+    const fn data_mode(&self) -> u8 {
+        if self.state.mode_age == 0 {
+            self.state.previous_mode
+        } else {
+            self.state.registers.mode()
+        }
+    }
+
+    fn latch_resolution(&mut self, x: u8, code: u8) {
+        if code == 2 || code == 3 {
+            self.state.blank_hires = code == 3;
+        }
+        if x == WINDOW_FIRST {
+            self.state.line_hires = self.state.blank_hires;
+            self.state.hires = self.state.blank_hires;
+        }
+        if self.data_mode() != OFF {
+            self.state.hires = false;
+        }
+    }
+
+    /// Mode 10's value at this clock and the code that supplied its low half.
+    fn ten_value(&self, x: u8, code: u8) -> (u8, u8) {
+        let [last, before] = self.state.codes;
+        let entering = self.state.previous_mode == OFF && self.state.registers.mode() == TEN;
+        match self.state.mode_age {
+            1 | 2 if entering => (data(last) << 2 | data(code), code),
+            3 if entering => (data(last) * 5, last),
+            // The steady pairing, one clock late (note 22).
+            _ if x & 1 != 0 => (data(last) << 2 | data(code), code),
+            _ => (data(before) << 2 | data(last), last),
+        }
+    }
+
+    /// Mode 10's player and playfield signals (note 22).
+    fn ten_signals(&self, x: u8, code: u8) -> (u8, u8) {
+        let (value, low_code) = self.ten_value(x, code);
+        let player = if value < 4 { 1 << value } else { 0 };
+        let background = !self.state.line_hires && low_code == 0;
+        let playfield = if value & 4 != 0 && !background {
+            1 << (value & 3)
+        } else {
+            0
+        };
+        (player, playfield)
+    }
+
+    /// The playfield signals the collision latches see (note 13).
+    fn collision_field(&self, x: u8, code: u8) -> u8 {
+        match self.data_mode() {
+            OFF => {
+                let field = match code {
+                    0..4 => 0,
+                    _ if !self.state.hires => 1 << (code - 4),
+                    _ if data(code) != 0 => PF2,
+                    _ => 0,
+                };
+                // The first clock decoded as off after a GTIA mode (note 24).
+                let leaving = self.state.mode_age == 1 && self.state.previous_mode != OFF;
+                if leaving && field != 0 {
+                    1 << data(self.state.codes[0])
+                } else {
+                    field
+                }
+            }
+            TEN => self.ten_signals(x, code).1,
+            _ => 0,
+        }
+    }
+
+    fn collide(&mut self, x: u8, code: u8, players: u8, missiles: u8) {
+        let field = self.collision_field(x, code);
+        let hits = &mut self.state.hits;
+        for n in 0..4 {
+            let bit = 1 << n;
+            if missiles & bit != 0 {
+                hits.missile_playfield[n] |= field;
+                hits.missile_player[n] |= players;
+            }
+            if players & bit != 0 {
+                hits.player_playfield[n] |= field;
+                hits.player_player[n] |= players & !bit;
+            }
+        }
+    }
+
+    /// The interpretation of notes 23 and 24 for the colour output.
+    const fn look(&self) -> Look {
+        let mode = self.state.registers.mode();
+        let previous = self.state.previous_mode;
+        let age = self.state.mode_age;
+        match (previous, mode, age) {
+            (TEN, OFF, 0 | 1) => Look::Ten,
+            (NINE | ELEVEN, OFF, 0 | 1) => Look::ObjectsOnly,
+            (_, OFF, _) | (OFF, TEN | ELEVEN, 0) => Look::Off,
+            (OFF, NINE, 0) => Look::NineEntry,
+            (OFF, NINE, 1 | 2) => Look::NineDouble,
+            (_, NINE, _) => Look::Nine,
+            (_, TEN, _) => Look::Ten,
+            _ => Look::Eleven,
+        }
+    }
+
+    /// The colour of an active clock, or `None` if it has to wait.
+    fn colour(&mut self, x: u8, code: u8, players: u8, missiles: u8) -> Option<ColourClock> {
+        let r = self.state.registers;
+        let palette = Palette {
+            players: r.player_colours,
+            playfields: r.playfield_colours,
+            background: r.background,
+        };
+        let fifth = r.prior & FIFTH_PLAYER != 0;
+        let objects = players | if fifth { 0 } else { missiles };
+        let fifth_pf3 = if fifth && missiles != 0 { PF3 } else { 0 };
+        let mix = |players, field| priority::mix(players, field, r.prior, palette);
+        let pf1_luma = r.playfield_colours[1] & 0x0F;
+        let plain = |colour: u8| Some(lit(x, colour >> 4, [colour & 0x0F; 2]));
+        let held = |kind, colour, data| Held {
+            kind,
+            x,
+            colour,
+            object: objects != 0,
+            data,
+            pf1_luma,
+        };
+
+        match self.look() {
+            Look::Off => {
+                let hires = self.state.hires;
+                let field = match code {
+                    0..4 => 0,
+                    _ if hires => PF2,
+                    _ => 1 << (code - 4),
+                };
+                let colour = mix(objects, field | fifth_pf3);
+                let mut luma = [colour & 0x0F; 2];
+                if hires {
+                    if data(code) & 2 != 0 {
+                        luma[0] = pf1_luma;
+                    }
+                    if data(code) & 1 != 0 {
+                        luma[1] = pf1_luma;
+                    }
+                }
+                Some(lit(x, colour >> 4, luma))
+            }
+            Look::ObjectsOnly => plain(mix(objects, 0)),
+            Look::NineEntry => {
+                let field = if code == 7 && !self.state.hires {
+                    PF3
+                } else {
+                    0
+                };
+                let colour = mix(objects, field | fifth_pf3);
+                self.state.held = held(HeldKind::NineEntry, colour, data(code));
+                None
+            }
+            Look::NineDouble => {
+                let colour = mix(objects, fifth_pf3);
+                Some(held(HeldKind::Nine, colour, data(code)).resolve(data(code)))
+            }
+            look @ (Look::Nine | Look::Eleven) => {
+                let kind = if matches!(look, Look::Nine) {
+                    HeldKind::Nine
+                } else {
+                    HeldKind::Eleven
+                };
+                let colour = mix(objects, fifth_pf3);
+                if x & 1 == 0 {
+                    self.state.held = held(kind, colour, data(code));
+                    None
+                } else {
+                    let high = data(self.state.codes[0]);
+                    Some(held(kind, colour, high).resolve(data(code)))
+                }
+            }
+            Look::Ten => {
+                let (player, field) = self.ten_signals(x, code);
+                plain(mix(objects | player, field | fifth_pf3))
+            }
+        }
+    }
+}
+
+/// The two data bits of a playfield code, 0 for any other code (note 19).
+const fn data(code: u8) -> u8 {
+    code.saturating_sub(4)
+}
+
+const fn lit(x: u8, hue: u8, luma: [u8; 2]) -> ColourClock {
+    ColourClock {
+        x,
+        hue,
+        luma,
+        blank: false,
+        vsync: false,
+    }
+}
+
+fn nibbles(values: &[u8]) -> bool {
+    values.iter().all(|&value| value <= 0x0F)
+}
+
+impl Stateful for Gtia {
+    type Scalars = State;
+    type Config = Config;
+    const CHUNK: [u8; 4] = *b"GTIA";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Self::Config {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.state;
+    }
+
+    fn load_scalars(&mut self, src: &Self::Scalars) {
+        self.state = *src;
+    }
+
+    fn validate(s: &Self::Scalars, config: &Self::Config) -> Result<(), StateError> {
+        let r = &s.registers;
+        let queued = usize::from(s.queued);
+        let queue_ok = queued <= QUEUE_LEN
+            && s.queue.iter().enumerate().all(|(i, effect)| {
+                if i < queued {
+                    effect.delay <= MAX_DELAY && effect.register <= HITCLR
+                } else {
+                    *effect == Effect::NONE
+                }
+            });
+        let registers_ok = r.player_size.iter().all(|&size| size <= 3)
+            && r.gractl <= 7
+            && (config.variant == Variant::Gtia || r.mode() == OFF);
+        let held_ok = if s.held.kind == HeldKind::None {
+            s.held == Held::EMPTY
+        } else {
+            s.held.x < LINE_CLOCKS && s.held.data <= 3 && s.held.pf1_luma <= 0x0F
+        };
+        let hits = &s.hits;
+        let hits_ok = nibbles(&hits.missile_playfield)
+            && nibbles(&hits.player_playfield)
+            && nibbles(&hits.missile_player)
+            && nibbles(&hits.player_player)
+            && (0..4).all(|n| hits.player_player[n] & (1 << n) == 0);
+        if !queue_ok
+            || !registers_ok
+            || !held_ok
+            || !hits_ok
+            || s.objects.iter().any(|object| object.count > 3)
+            || s.next_x >= LINE_CLOCKS
+            || s.codes.iter().any(|&code| code > 7)
+            || s.previous_mode > ELEVEN
+            || s.mode_age > SETTLED
+            || !nibbles(&[
+                s.trigger_lines,
+                s.trigger_latches,
+                s.console_latch,
+                s.console_lines,
+            ])
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
