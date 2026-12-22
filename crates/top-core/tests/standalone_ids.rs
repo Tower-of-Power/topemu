@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 5);
+    assert_eq!(BEHAVIOUR_EPOCH, 8);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -175,17 +175,20 @@ fn jaguar_core_state_identity() {
         (*b"JAGB", 0xd1cb_c3e3_8548_1429),
         (*b"JBUS", 0x7f2e_8aa9_7490_e732),
         (*b"JBLT", 0x7ccc_9feb_5db0_ff90),
+        (*b"JOPR", 0xf27e_33a8_d28f_775e),
         (*b"JG68", 0x686e_e6c0_6b07_9e5d),
         (*b"JTOM", 0x4315_4564_94f6_ace5),
         (*b"JRIS", 0x3fb5_7584_32a6_0a16),
         (*b"JPRT", 0x2d68_ac50_cbae_e2df),
         (*b"JJRY", 0x408a_cc79_17d9_7298),
         (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
+        (*b"JCRT", 0xe203_d0cd_ca61_0512),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
     assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
+    assert_eq!(locked_layout(*b"JBLT", 3), Some(0x0954_df23_f040_5f37));
 }
 
 #[test]
@@ -1632,7 +1635,7 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 3));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 4));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1640,12 +1643,14 @@ fn gba_standalone_board_identity() {
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
         [
-            (*b"GBAB", 3),
+            (*b"GBAB", 4),
             (*b"GBAD", 1),
             (*b"GBAT", 1),
             (*b"GBAV", 2),
             (*b"GBAS", 1),
-            (*b"AGBP", 1)
+            (*b"AGBP", 1),
+            (*b"GBAC", 1),
+            (*b"GBAF", 1)
         ]
     );
     for (tag, version, layout) in layouts {
@@ -1673,9 +1678,9 @@ fn atari_5200_baseline_registration() {
     use top_core::a5200;
 
     assert_eq!(a5200::MACHINE_TAG, *b"A520");
-    assert_eq!(a5200::BEHAVIOUR_EPOCH, 1);
+    assert_eq!(a5200::BEHAVIOUR_EPOCH, 3);
     assert_eq!(a5200::TIE_REVISION, 1);
-    assert_eq!(a5200::POSITIONAL_REVISION, 1);
+    assert_eq!(a5200::POSITIONAL_REVISION, 3);
     assert_eq!(a5200::DOMAIN, top_time::DomainId::Md);
     assert_eq!(a5200::TICKS_PER_SECOND, 161_079_525);
     assert_eq!(a5200::COLOUR_TICKS, 45);
@@ -1687,7 +1692,7 @@ fn atari_5200_baseline_registration() {
 }
 
 #[test]
-fn atari_5200_core1_file_layout() {
+fn atari_5200_file_layout() {
     use top_core::a5200::{Config, FirmwareRole};
     use top_core::cartridge::a5200::Scheme;
     use top_state::file;
@@ -1706,11 +1711,12 @@ fn atari_5200_core1_file_layout() {
     let len = system.a5200_save_file(&mut bytes, &mut tools).unwrap();
     let chunks = file_chunks(&bytes[..len]);
     for (tag, version, layout) in [
-        (*b"A5BD", 1, 0xdb86_76e6_a78d_abdf),
+        (*b"A5BD", 2, 0x9045_e9bb_b576_99a9),
         (*b"6502", 1, 0x0d08_9419_8535_c90f),
         (*b"ANTC", 1, 0xf112_b374_a108_93fc),
         (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
         (*b"GTIA", 1, 0x60f4_6ab2_0957_77cf),
+        (*b"A5AV", 1, 0x63df_7f76_d79e_5591),
     ] {
         assert!(chunks.contains(&(tag, version, layout)));
         file::assert_locked_layout(tag, version, layout);
@@ -1721,7 +1727,7 @@ fn atari_5200_core1_file_layout() {
 fn pce_core1_identity() {
     use top_core::pce::{Pce, PceProfile};
 
-    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
+    let sys = System::new_pce_core1(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
     assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
     let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
     assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
@@ -1754,6 +1760,34 @@ fn pce_core1_identity() {
 }
 
 #[test]
+fn pce_single_video_identity() {
+    use top_core::pce::PceProfile;
+
+    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0xda, 0x7d, 0x2f, 0xf6, 0xf4, 0x96, 0x07, 0xe0, 0x9d, 0x77, 0x67, 0xc1, 0x25, 0x29,
+            0x74, 0x15
+        ]
+    );
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut image = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut image, &mut tools).unwrap();
+    let chunks = file_chunks(&image[..len]);
+    for expected in [
+        (*b"6260", 1, 0xfa8b_b4d9_a03c_c310),
+        (*b"6270", 1, 0xcc12_951f_abd4_0b76),
+        (*b"PCVT", 2, 0x61c7_a434_9647_908f),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PCE instance {expected:?}"
+        );
+    }
+}
+
+#[test]
 fn pce_cd2_identity() {
     use top_core::pce::{
         PceProfile,
@@ -1772,7 +1806,7 @@ fn pce_cd2_identity() {
         discs: Box::default(),
         bram: None,
     };
-    let sys = System::new_pce_cd(PceProfile::default(), boot, INSTANCE).unwrap();
+    let sys = System::new_pce_cd_core1(PceProfile::default(), boot, INSTANCE).unwrap();
     assert_eq!(
         sys.pce_fingerprint(),
         [
@@ -1799,6 +1833,26 @@ fn pce_cd2_identity() {
     file::assert_locked_layout(*b"PCAD", 1, 0x7d51_0249_35ff_4a3a);
     assert!(!chunks.iter().any(|&(tag, _, _)| tag == *b"PCSR"));
 
+    let live_boot = CdBoot {
+        board: CdBoard {
+            unit: CdUnit::Ifu30,
+            firmware: FirmwareRole::HuCard,
+        },
+        firmware: &rom,
+        discs: Box::default(),
+        bram: None,
+    };
+    let live = System::new_pce_cd(PceProfile::default(), live_boot, INSTANCE).unwrap();
+    assert_ne!(sys.pce_fingerprint(), live.pce_fingerprint());
+    assert!(live.pce_video().is_some());
+    let mut live_tools = live.pce_file_tools().unwrap();
+    let mut image = vec![0; live_tools.bound];
+    let len = live.pce_save_file(&mut image, &mut live_tools).unwrap();
+    let chunks = file_chunks(&image[..len]);
+    assert!(chunks.contains(&(*b"PCAD", 1, 0x7d51_0249_35ff_4a3a)));
+    assert!(chunks.contains(&(*b"PCCD", 1, 0xa851_d7bc_9c32_5434)));
+    assert!(chunks.contains(&(*b"6270", 1, 0xcc12_951f_abd4_0b76)));
+
     let super_cd = System::new_pce_cd(
         PceProfile::default(),
         CdBoot {
@@ -1816,24 +1870,41 @@ fn pce_cd2_identity() {
     let mut tools = super_cd.pce_file_tools().unwrap();
     let mut file = vec![0; tools.bound];
     let len = super_cd.pce_save_file(&mut file, &mut tools).unwrap();
-    assert!(file_chunks(&file[..len]).contains(&(*b"PCSR", 1, 0xbb07_c319_29b2_9a55)));
+    let chunks = file_chunks(&file[..len]);
+    assert!(chunks.contains(&(*b"PCSR", 1, 0xbb07_c319_29b2_9a55)));
+    assert!(chunks.contains(&(*b"6270", 1, 0xcc12_951f_abd4_0b76)));
     file::assert_locked_layout(*b"PCSR", 1, 0xbb07_c319_29b2_9a55);
+}
 
-    let arcade = System::new_pce_cd(
-        PceProfile::default(),
-        CdBoot {
-            board: CdBoard {
-                unit: CdUnit::Duo,
-                firmware: FirmwareRole::ArcadeDuo,
+#[test]
+fn pce_arcade_identity() {
+    use top_core::pce::{
+        PceProfile,
+        cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+    };
+    use top_state::file;
+
+    let boot = |firmware| {
+        System::new_pce_cd(
+            PceProfile::default(),
+            CdBoot {
+                board: CdBoard {
+                    unit: CdUnit::Duo,
+                    firmware,
+                },
+                firmware: &vec![0; 0x4_0000],
+                discs: Box::default(),
+                bram: None,
             },
-            firmware: &vec![0; 0x4_0000],
-            discs: Box::default(),
-            bram: None,
-        },
-        INSTANCE,
-    )
-    .unwrap();
-    assert_ne!(arcade.pce_fingerprint(), super_cd.pce_fingerprint());
+            INSTANCE,
+        )
+        .unwrap()
+    };
+    let arcade = boot(FirmwareRole::ArcadeDuo);
+    assert_ne!(
+        arcade.pce_fingerprint(),
+        boot(FirmwareRole::IntegratedSystem3).pce_fingerprint()
+    );
     let mut tools = arcade.pce_file_tools().unwrap();
     let mut file = vec![0; tools.bound];
     let len = arcade.pce_save_file(&mut file, &mut tools).unwrap();
@@ -1872,7 +1943,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 2);
+    assert_eq!(base.behaviour_epoch(), 3);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -1886,6 +1957,8 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
         (*b"PCFB", 2, 0xae6d_1fd6_fa81_fd7c),
         (*b"KING", 2, 0x6539_f832_bd5b_8a43),
         (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe),
+        (*b"6261", 1, 0x6407_72e5_3ffe_bb57),
+        (*b"FXVC", 1, 0x42dc_7fb4_2604_75db),
         (*b"RBOW", 1, 0x729d_200d_5427_cb48),
         (*b"6230", 1, 0xf95b_c6a0_6a13_fdfc),
         (*b"FXMX", 2, 0xf01d_4570_7299_0907),
@@ -1896,6 +1969,10 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
         );
         file::assert_locked_layout(expected.0, expected.1, expected.2);
     }
+    let vdc = (*b"6270", 1, 0xcc12_951f_abd4_0b76);
+    assert_eq!(chunks.iter().filter(|&&chunk| chunk == vdc).count(), 2);
+    file::assert_locked_layout(vdc.0, vdc.1, vdc.2);
+    assert!(chunks.iter().all(|&(tag, _, _)| tag != *b"FXVT"));
     let mut other = boot(true);
     let mut other_tools = other.pcfx_file_tools().unwrap();
     assert!(
@@ -1932,13 +2009,13 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 1, 1, 1, 3)
+        (*b"A780", 1, 1, 2, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
         layouts.map(|(tag, version, _)| (tag, version)),
         [
-            (*b"A7BD", 1),
+            (*b"A7BD", 2),
             (*b"A7CP", 1),
             (*b"A7MA", 1),
             (*b"A7TI", 1),

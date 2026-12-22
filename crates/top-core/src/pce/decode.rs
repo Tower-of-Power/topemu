@@ -19,10 +19,14 @@ pub enum PceSpace {
     Input = 7,
     Interrupt = 8,
     Expansion = 9,
+    Vram = 10,
+    Satb = 11,
+    Palette = 12,
+    VdcRegisters = 13,
     /// Arcade Card DRAM by linear offset.
-    ArcadeRam = 10,
+    ArcadeRam = 14,
     /// Arcade Card registers, offset 0 at CPU page `FF` offset `$1A00`.
-    ArcadePorts = 11,
+    ArcadePorts = 15,
 }
 
 #[derive(Clone, Copy)]

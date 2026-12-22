@@ -10,7 +10,7 @@ use super::{
     machine::BLITTER,
 };
 
-pub(super) const VERSION: u16 = 2;
+pub(super) const VERSION: u16 = 3;
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JBLT", [3, 3, 0, 0]);
 
 #[derive(Default)]
@@ -90,7 +90,7 @@ impl Blitter {
 
     pub fn finish_bus(&mut self, bus: &mut Arbiter, signals: &mut Signals) {
         if self.posted_at.is_some() {
-            if let Some(data) = bus.take_blitter_result(self.seq) {
+            if let Some(data) = bus.take_dma_result(BLITTER, self.seq) {
                 self.posted_at = None;
                 self.seq = self.seq.wrapping_add(1);
                 self.complete(data, signals);
@@ -137,7 +137,9 @@ impl Blitter {
     pub fn from_state(state: &State) -> Option<Self> {
         let engine = Engine::from_image(&state.image)?;
         let valid = match engine.action() {
-            Action::Idle => state.next_local.is_none() && state.posted_at.is_none(),
+            Action::Idle | Action::Stopped => {
+                state.next_local.is_none() && state.posted_at.is_none()
+            }
             Action::Transfer(_) => state.next_local.is_none() && state.posted_at.is_some(),
             Action::Tick => state.next_local.is_some() && state.posted_at.is_none(),
         };
@@ -155,6 +157,6 @@ impl Blitter {
                 .next_local
                 .is_none_or(|t| t >= cut && t % period == 0 && t - cut < period)
             && self.posted_at.is_none_or(|t| t < cut && t % period == 0)
-            && bus.matches_blitter(self.posted_at.and_then(|t| self.request(t)))
+            && bus.matches_dma(BLITTER, self.posted_at.and_then(|t| self.request(t)))
     }
 }

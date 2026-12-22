@@ -31,12 +31,13 @@
 //!    writes take effect immediately, and fresh reference backing is `FFh`.
 //!    With no parallel backup or mapped peripheral the NanoBoyAdvance result
 //!    is `FFh`. GBATEK recommends byte accesses and reads issued from WRAM.
-//! 2. **Identification precedence (single-source NanoBoyAdvance, \[1]\[4]).**
+//! 2. **Identification precedence (TopEmu policy, ADR-0034 D6, \[1]\[4]).**
 //!    Apply explicit configuration (including no save), then matching board
 //!    catalog metadata, then scan ROM on four-byte boundaries from offset
-//!    zero. The first matching prefix selects the device. Read only bytes
-//!    present in the image. Nintendo SDK strings normally have a three-digit
-//!    version suffix and zero padding, but prefix matching needs neither.
+//!    zero, then settle on no save. The first matching prefix selects the
+//!    device. Read only bytes present in the image. Nintendo SDK strings
+//!    normally have a three-digit version suffix and zero padding, but prefix
+//!    matching needs neither.
 //!
 //!    | Prefix | Result |
 //!    |---|---|
@@ -50,12 +51,14 @@
 //!    guessing a sensor from save type. If the scan yields incompatible
 //!    types, report competing offsets/types and the first-match decision.
 //!    Multiple markers for the same type do not conflict. With no catalog
-//!    or marker, report detection failure and provision the NanoBoyAdvance
-//!    fallback SRAM. EEPROM without width metadata starts provisionally at
-//!    8 KiB until a compatible file or DMA command resolves it. Report
-//!    source, confidence and any conflict as loader metadata or a diagnostic,
-//!    with an explicit override available (TopEmu policy). Retain a diagnostic
-//!    for size evidence that contradicts explicit board metadata. \[4]\[5]
+//!    or marker the board has no save: there is no SRAM fallback. Only the
+//!    catalog or explicit configuration sets an EEPROM size. Without one the
+//!    EEPROM is unresolved, has no writable backing and is reported as such,
+//!    distinct from "no save". File geometry and DMA frame length can
+//!    corroborate or contradict but never resize. Report source and any
+//!    conflict as loader metadata, with an explicit override available.
+//!    NanoBoyAdvance instead provisions SRAM or a provisional 8 KiB EEPROM
+//!    \[4]\[5]. The resolver is `top_cart::gba`.
 //! 3. **Raw saves (consensus, \[3]\[5]\[6]\[7]).** SRAM/FRAM uses 8000h
 //!    bytes in ascending offsets. Flash uses 10000h or 20000h bytes, bank 0
 //!    first and bank 1 immediately following. EEPROM uses 200h or 2000h

@@ -42,6 +42,15 @@ pub enum TransferPhase {
     },
 }
 
+/// Circuit that requested a local VDC memory transfer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VideoOwner {
+    Display,
+    CpuPort,
+    VramDma,
+    SatbDma,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceFact {
     Transfer {
@@ -68,6 +77,19 @@ pub enum PceFact {
         field: u64,
         line: u16,
     },
+    /// Completed transfer on the single VDC word bus. Absent storage denotes
+    /// an unpopulated address. A populated write covers both byte lanes.
+    VideoBus {
+        owner: VideoOwner,
+        address: u16,
+        word: u16,
+        write: bool,
+        storage: Option<MemId>,
+    },
+    /// VDC status bits newly latched since the preceding master edge.
+    VideoStatus(u8),
+    /// Clock select and colorburst control after a VCE control strobe.
+    VceControl(u8),
     ControllerPins(u8),
     Host {
         ordinal: u64,

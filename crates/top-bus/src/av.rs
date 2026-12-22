@@ -183,6 +183,11 @@ pub trait FrameSink {
     }
     fn palette_span(&mut self, _codes: &[PixelCode]) {}
     fn span(&mut self, span: Span, codes: &[PixelCode]);
+    /// Deliver a span with the physical line origin, even when a capture
+    /// opens after its first pixel.
+    fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
+        self.span(span, codes);
+    }
     /// Canonical PCM from a board that mixes sound in the same pass as its
     /// picture. The default drops it, as a picture-only sink must.
     fn pcm(&mut self, _batch: PcmBatch<'_>) {}
@@ -219,6 +224,12 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         self.video.span(span, codes);
+    }
+    fn wants_pixels(&self) -> bool {
+        self.video.wants_pixels()
+    }
+    fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
+        self.video.raster_span(origin, span, codes);
     }
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.audio.push(batch);
@@ -476,7 +487,7 @@ impl<'a> FieldWriter<'a> {
         field
     }
 
-    fn append(&mut self, s: Span, c: &[PixelCode]) -> Option<()> {
+    fn append(&mut self, s: Span, c: &[PixelCode], line_origin: Option<u64>) -> Option<()> {
         let n = u16::try_from(c.len()).ok()?;
         let end = self.nc.checked_add(c.len())?;
         let dst = self.codes.get_mut(self.nc..end)?;
@@ -484,8 +495,11 @@ impl<'a> FieldWriter<'a> {
         let origin = if same_line {
             self.lines[self.nl - 1].origin
         } else {
-            s.start
+            line_origin.unwrap_or(s.start)
         };
+        if line_origin.is_some_and(|line_origin| line_origin != origin) {
+            return None;
+        }
         let start = s.start.checked_sub(origin)?;
         let merge = self.spans[..self.ns]
             .last()
@@ -529,7 +543,13 @@ impl<'a> FieldWriter<'a> {
 impl FrameSink for FieldWriter<'_> {
     fn span(&mut self, s: Span, c: &[PixelCode]) {
         if self.complete && !c.is_empty() {
-            self.complete = self.append(s, c).is_some();
+            self.complete = self.append(s, c, None).is_some();
+        }
+    }
+
+    fn raster_span(&mut self, origin: u64, s: Span, c: &[PixelCode]) {
+        if self.complete && !c.is_empty() {
+            self.complete = self.append(s, c, Some(origin)).is_some();
         }
     }
 }
