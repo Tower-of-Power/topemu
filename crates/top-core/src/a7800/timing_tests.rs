@@ -377,6 +377,8 @@ fn dli_held_on_brk_status_push_uses_the_sally_cycle_five_rule() {
             _ => None,
         })
         .collect();
+    extern crate std;
+    std::eprintln!("DBG {events:?}");
     assert_eq!(vectors, [0xfffe, 0xffff]);
 }
 
@@ -431,6 +433,8 @@ fn slow_phase_carries_through_a_charged_spill_and_wsync_release() {
             (425, Cutoff::None, next_line + 2 * DOT)
         );
         let grant = g + (next_line + 2 * DOT - g).div_ceil(88) * 88;
+        extern crate std;
+        std::eprintln!("DBG g={g} grant={grant} next={next_line} {:?}", events.iter().filter(|e| !matches!(e, BoardEvent::MariaDot{..}|BoardEvent::DmaRead{..})).collect::<Vec<_>>());
         assert!(
             events
                 .iter()
@@ -520,7 +524,7 @@ fn holey_direct_bytes_and_indirect_characters_keep_distinct_bus_costs() {
     assert!(
         m.bus
             .ram
-            .write(0x100, &[0xff, 0x3d, 0x8f, 0, 0, 0x20, 0x1a, 0x3e, 8, 0, 0])
+            .write(0x100, &[0xff, 0x3d, 0x8f, 0, 0, 0x60, 0x1a, 0x3e, 8, 0, 0])
     );
     assert!(m.bus.ram.write(0x200, &[0x01, 0x02]));
     let trace = collect(&mut system, REQUEST + 177);

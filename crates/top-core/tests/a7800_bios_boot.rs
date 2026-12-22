@@ -241,6 +241,8 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
     let mut fallback = None;
     let mut riot_writes = [None; 128];
     let mut logo_dma = false;
+    let mut last = vec![];
+    let mut inpt = vec![];
     let deadline = NTSC_LIMIT * system.a7800_timebase().ticks_per_second();
     struct HandOff;
     impl top_core::av::FrameSink for HandOff {
@@ -257,6 +259,12 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
             .a7800_run_observed(Time::a7800(deadline), Some(&mut HandOff), &mut |event| {
                 match event {
                     BoardEvent::CpuStrobe { at, proposal, .. } => {
+                        if let Direction::Write(b) = proposal.direction {
+                            if proposal.logical_address & 0x1280 == 0x80 && !matches!(proposal.logical_address, 0x0480..=0x04ff) {
+                                last.push((at, proposal.logical_address, b, inpt.last().copied()));
+                            }
+                            if proposal.logical_address == 8 || proposal.logical_address == 1 { inpt.push(b) }
+                        }
                         match (proposal.logical_address, proposal.direction) {
                             (0x0008, Direction::Write(0xfd)) => fallback = Some(at),
                             (
@@ -275,6 +283,7 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
             })
             .unwrap();
     }
+    eprintln!("DBG {:x?} {inpt:x?} at {edge:?}", &last[last.len().saturating_sub(12)..], edge = fallback);
     let edge =
         fallback.unwrap_or_else(|| panic!("missing BIOS fallback write; {}", status(&system)));
     assert!(
@@ -349,7 +358,7 @@ fn high_score_rom_uses_exact_firmware_and_reopens_a_profile_image() {
     let mut config = config(Region::Ntsc);
     config.cartridge.expansion = Expansion::HighScore;
     assert!(matches!(
-        System::a7800_power_on(config, &[0; 4096], &[&bios], INSTANCE),
+        System::a7800_power_on(config, &[0; 0x8000], &[&bios], INSTANCE),
         Err(PowerOnError::HscRomMissing)
     ));
     let mut wrong = rom.clone();
@@ -368,21 +377,21 @@ fn high_score_rom_uses_exact_firmware_and_reopens_a_profile_image() {
         )
     };
     assert!(matches!(
-        boot(&[0; 4096], &wrong, None),
+        boot(&[0; 0x8000], &wrong, None),
         Err(PowerOnError::HscRomWrong)
     ));
     assert!(matches!(
-        boot(&[0; 4096], &rom, Some(&[0; 4])),
+        boot(&[0; 0x8000], &rom, Some(&[0; 4])),
         Err(PowerOnError::HscSramSize(4))
     ));
-    let mut bytes = boot(&[0; 4096], &rom, None)
+    let mut bytes = boot(&[0; 0x8000], &rom, None)
         .unwrap()
         .a7800_hsc_sram()
         .unwrap()
         .to_vec();
     assert_eq!(bytes, [0xff; 2048]);
     bytes[10] = 0x42;
-    let next = boot(&[1; 4096], &rom, Some(&bytes)).unwrap();
+    let next = boot(&[1; 0x8000], &rom, Some(&bytes)).unwrap();
     assert_eq!(next.a7800_hsc_sram(), Some(bytes.as_slice()));
 }
 
