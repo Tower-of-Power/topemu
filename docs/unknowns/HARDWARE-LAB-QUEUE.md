@@ -141,6 +141,11 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0601 — XBAND offline register reads](U-0601-md-xband-asic-modem.md) — On the same board, identify the modem part and trace the low data strobe and IRQ while the OS polls $3BC1BD with the phone unplugged.
 - [U-0602 — VDP fill disable and retarget](U-0602-md-vdp-fill-disable-and-retarget.md) — Clear M1 during an active VRAM fill, select CRAM, and capture the CPU data-port acknowledge and DMA status on an NTSC console.
 
+## SG-1000 / SC-3000 (`sg1000`, `sc3000`)
+
+- [U-0521 — SC-3000 floating and overlapping I/O reads](U-0521-sc-bus-contention.md) (I/O read bus; impact low — software probe for the refresh residue at $E0 and for VDP data against the PPI port C latch at $9E, removes HACK-0017)
+- [U-0528 — Interrupt acknowledge byte and unused SG pad bits](U-0528-sg-sc-bus-levels.md) (undriven bus levels; impact low — IM 2 table probe on both machines and odd pad reads on a bare SG)
+
 ## Mega CD (`mcd`)
 
 - [U-0019 — CDD protocol: full command set, status codes, status-report timing](U-0019-mcd-cdd-protocol-status-timing.md) (CDD (MiCom) protocol; impact high — every Mega CD disc interaction uses it)
