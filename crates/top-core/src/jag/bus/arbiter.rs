@@ -299,6 +299,12 @@ impl Arbiter {
         self.state.pending[usize::from(OP)].take().is_some()
     }
 
+    pub fn can_grant(&self, at: u64) -> bool {
+        self.state.active.is_none()
+            && at >= self.state.release
+            && (self.state.refresh_batch != 0 || self.state.pending.iter().any(Option::is_some))
+    }
+
     pub fn winner(
         &self,
         at: u64,

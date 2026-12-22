@@ -320,7 +320,7 @@ impl JagMachine {
 
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug);
         board.tom.effects(at, &mut signals);
-        if board.state.next_system == at {
+        if board.state.next_system == at && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
             board.tick_pixels(at, debug);
         }
         board
@@ -503,20 +503,27 @@ impl JagMachine {
         self.board.state.sideloaded = true;
     }
 
-    fn post_and_grant<X: Exec>(
+    fn post_and_grant<X: Exec, D: Capture>(
         &mut self,
         at: u64,
         run: &mut Execution<'_, X>,
-        debug: &mut impl Capture,
+        debug: &mut D,
     ) {
         let board = &mut self.board;
         for channel in CHANNELS {
             match channel.key {
                 Dma::Refresh => self.bus.refresh(at, board.op.idle()),
-                Dma::Blitter => board.blitter.post(at, &mut self.bus),
-                Dma::Op => board.op.post(at, &mut self.bus),
+                Dma::Blitter if D::ENABLED || X::OBSERVED || board.blitter.active() => {
+                    board.blitter.post(at, &mut self.bus);
+                }
+                Dma::Op if D::ENABLED || X::OBSERVED || !board.op.idle() => {
+                    board.op.post(at, &mut self.bus);
+                }
                 _ => {}
             }
+        }
+        if !D::ENABLED && !X::OBSERVED && !self.bus.can_grant(at) {
+            return;
         }
         let gpu_dma = board.gpu.flags() & 0x8000 != 0;
         let hold = board
