@@ -230,7 +230,19 @@ impl Snapshot {
                 transfer.is_some_and(|t| matches!(t.use_, Use::Tail | Use::FillTail))
                     && self.clocks == 0
             }
-            Phase::Prepare => false,
+            // Only a debugger edit leaves this phase at a cut.
+            Phase::Prepare => {
+                transfer.is_none()
+                    && self.clocks == 0
+                    && self.frame
+                        == Frame {
+                            first: self.frame.first,
+                            tail: self.frame.tail,
+                            form: self.frame.form,
+                            graph: self.frame.graph,
+                            ..Frame::default()
+                        }
+            }
             Phase::Execute => {
                 let max = if matches!(form.path, Path::Branch | Path::Redirect) {
                     4

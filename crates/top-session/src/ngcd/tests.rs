@@ -464,6 +464,11 @@ fn integrity_claim_gates_refuse_speed_protection_universe_diagnostic_and_missing
     // 1) Product preset (Protection Off, Native, Stock) refuses all 3 claims with the exact notice.
     let mut off = mk(NgcdOptions::default(), NgcdFirmwareClass::Stock, false);
     assert_eq!(off.resolved_settings().protection, ProtectionMode::Off);
+    assert_eq!(off.replay_identity().protection, ProtectionMode::Off);
+    // The report shows the bypass before any substitution fires.
+    let report = off.integrity();
+    assert!(report.hacks.iter().any(|id| id == "HACK-0026"));
+    assert_eq!(report.enhancements, [EnhancementClass::MachineAltering]);
     for claim in claims {
         let err = off.enter_integrity_claim(claim).unwrap_err();
         assert_eq!(
@@ -535,6 +540,9 @@ fn integrity_claim_gates_refuse_speed_protection_universe_diagnostic_and_missing
             NgcdFirmwareClass::Stock,
             false,
         );
+        let report = eligible.integrity();
+        assert!(!report.hacks.iter().any(|id| id == "HACK-0026"));
+        assert!(report.enhancements.is_empty());
         eligible.enter_integrity_claim(claim).unwrap();
         assert_eq!(eligible.active_integrity_claim(), Some(claim));
         assert!(eligible.integrity_mode());

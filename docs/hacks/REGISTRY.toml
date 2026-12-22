@@ -58,10 +58,10 @@ default = false
 [[hacks]]
 id = "HACK-0006"
 title = "Odd sprite cache write"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
 issue = 155
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0007"
@@ -122,10 +122,10 @@ default = true
 [[hacks]]
 id = "HACK-0014"
 title = "Consuming GG RX data clears framing error"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
 issue = 524
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0015"
@@ -138,10 +138,10 @@ default = true
 [[hacks]]
 id = "HACK-0016"
 title = "Discrete TI VDP access and status phase"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
-issue = 542
-default = true
+issue = 253
+default = false
 
 [[hacks]]
 id = "HACK-0017"
@@ -220,7 +220,7 @@ id = "HACK-0026"
 title = "Neo Geo CD copy-protection compatibility bypass"
 status = "active"
 component = "top-core"
-issue = 742
+issue = 270
 default = false
 
 [[hacks]]

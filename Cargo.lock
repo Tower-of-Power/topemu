@@ -3125,6 +3125,7 @@ dependencies = [
  "top-cart",
  "top-cortexm",
  "top-state",
+ "top-tia",
 ]
 
 [[package]]
@@ -3171,7 +3172,7 @@ dependencies = [
 
 [[package]]
 name = "top-app"
-version = "0.0.33-dev"
+version = "0.0.35-dev"
 dependencies = [
  "crc32fast",
  "embed-resource",
@@ -3588,7 +3589,7 @@ dependencies = [
 
 [[package]]
 name = "top-libretro"
-version = "0.0.33-dev"
+version = "0.0.35-dev"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
@@ -4083,6 +4084,14 @@ name = "top-tia"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-state",
+]
+
+[[package]]
+name = "top-systems"
+version = "0.1.0"
+dependencies = [
+ "top-core",
  "top-state",
 ]
 

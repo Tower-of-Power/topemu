@@ -165,7 +165,7 @@
 //! | --- | --- | --- | --- |
 //! | `0/0` | empty | 0 | NOP |
 //! | `6/0` | constant Z, rect, n display words | n+6 (n ≤ 249) | Write display and common Z |
-//! | `6/1` | rect, n texel words | n+5 (n ≤ 250) | Write PE-selected texture bank |
+//! | `6/1` | rect, n color words | n+5 (n ≤ 250) | Write PE-selected texture bank, packed per quirk 15 |
 //! | `6/2` | rect, n pairs of display then Z | 2n+5 (n ≤ 125) | Write display and per-pixel Z |
 //! | `7/0` | X, Y | 3 | Read display back buffer or Z per RBSEL |
 //! | `7/1` | X, Y | 3 | Read PE-selected texture bank |
@@ -317,7 +317,12 @@
 //! product of the normal and the normalized light/view half-vector, raised
 //! to the eighth power, times the specular coefficient. The view direction
 //! is +Z. It applies a capture-fitted response with offset 0.34 and gain
-//! 0.86 bounded to [0.34, 1.16] on some paths. Untextured lit intensity
+//! 0.86 bounded to [0.34, 1.16] on some paths. Its notes attribute the fit
+//! to S-Video captures of Same Game FX, where the plain model drew the
+//! letters too dark. This model adopts the response for one path only: a
+//! texel modulated by a lit vertex is multiplied by the response, without the
+//! default color's I. TLM and untextured primitives keep the plain model
+//! (single source, U-1757). Untextured lit intensity
 //! is scaled at vertices, interpolated, truncated and clamped to 0–63
 //! before I-C mask selection. These formulas are reference evidence [4].
 //!
@@ -358,7 +363,11 @@
 //! `0xFFF` for twelve bits. Packing keeps the high I bits above the low
 //! C bits. Unpacking restores the selected bit positions. The indexed setup
 //! uses ICM=0 and C12M=1 with the color in bits 8:0. With C12M set, PE
-//! transfers bypass I-C packing and unpacking. The card's texture window
+//! transfers bypass I-C packing and unpacking. Put Image to texture takes
+//! 12-bit colors and packs them with the current mask, so a sprite table
+//! sent this way needs indexed mode or data prepared for the packing. The
+//! direct apertures never pack. The manual does not say whether Read Pixel
+//! unpacks a texel. This model returns it as stored. The card's texture window
 //! still has a physical texel width. A texture fetch uses the selected
 //! bank and the U/V coordinates after offsets, within an 8-bit address
 //! on each axis. Exact interpolation overflow and wrap timing are U-1757.
@@ -375,7 +384,9 @@
 //! distance and reverse fog subtracts it. The example uses a dither term
 //! plus a Z term but does not state the Z conversion, and its displayed
 //! formula and near/far prose disagree if raw unsigned Z is used. DZD
-//! removes the dither term. FWOZ can leave dither alone with fog enabled.
+//! removes the dither term, and so does FOG clear: the manual enables
+//! dither with `FOG = 1, DZD = 0`. FWOZ can leave dither alone with fog
+//! enabled.
 //! Dither data comes from preloaded destination bits 15:13 of both buffers.
 //! Flash can replace source I, C, or both with the corresponding fields of
 //! the flash register. Use both flash selects for indexed pixels. Priority,

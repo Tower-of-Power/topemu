@@ -344,22 +344,10 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
             BoardVideo::Ti(vdp) => {
                 let at = self.at - self.state.reset_at;
                 return vdp
-                    .advance_through(at, |event| match event {
-                        ti::Event::Video(sample) => {
-                            if let Some(output) = &mut output {
-                                output.push(sample);
-                            }
+                    .advance_through(at, |ti::Event::Video(sample)| {
+                        if let Some(output) = &mut output {
+                            output.push(sample);
                         }
-                        ti::Event::HackActivated { tick, id } if X::OBSERVED => {
-                            self.exec.event(
-                                MASTER,
-                                &Event::HardwareHypothesis {
-                                    id,
-                                    at: self.state.reset_at + tick,
-                                },
-                            );
-                        }
-                        ti::Event::HackActivated { .. } => {}
                     })
                     .map_err(|error| ti_stop(error, self.at));
             }
@@ -391,20 +379,8 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
             (true, false) => PortAccess::WriteData(byte),
             (true, true) => PortAccess::WriteControl(byte),
         };
-        vdp.access(self.at - self.state.reset_at, op, |event| {
-            if let ti::Event::HackActivated { tick, id } = event
-                && X::OBSERVED
-            {
-                self.exec.event(
-                    MASTER,
-                    &Event::HardwareHypothesis {
-                        id,
-                        at: self.state.reset_at + tick,
-                    },
-                );
-            }
-        })
-        .map_err(|error| ti_stop(error, self.at))
+        vdp.access(self.at - self.state.reset_at, op, |_| {})
+            .map_err(|error| ti_stop(error, self.at))
     }
 
     fn sc_access(&mut self, req: &CycleReq) -> Result<Option<u8>, (Time, &'static str)> {
@@ -595,14 +571,8 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
                     && (1..=5).contains(&port)
                 {
                     let data = link.endpoint.peek(port, link.delivered);
-                    if port == 4 && link.endpoint.consume_rx(link.error_clear) && X::OBSERVED {
-                        self.exec.event(
-                            MASTER,
-                            &Event::HardwareHypothesis {
-                                id: HackId::GgRxErrorClear,
-                                at: self.at,
-                            },
-                        );
+                    if port == 4 {
+                        link.endpoint.consume_rx(link.error_clear);
                     }
                     data
                 } else {
@@ -741,7 +711,6 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
 
 fn ti_stop(error: ti::Error, at: u64) -> (Time, &'static str) {
     let evidence = match error {
-        ti::Error::DisabledHack { .. } => "Discrete TI VDP requires HACK-0016 (U-0525)",
         ti::Error::DeadlineOverflow => "Discrete TI VDP deadline overflow",
         ti::Error::Past => unreachable!("board drove the TI VDP out of order"),
     };

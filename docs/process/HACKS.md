@@ -102,6 +102,16 @@ exercised by Mega Drive (`$3BC1BD` / `$3BC197`) and SNES (`$FB:C1BC` /
 A composed cartridge binds the policy into its machine and `File` state
 identities and can disable it per launch.
 
+## Neo Geo CD copy-protection preset
+
+[HACK-0026](../hacks/HACK-0026-ngcd-protection-bypass.md) registers the
+copy-protection compatibility paths for disc recognition, the data-track
+position index and the CDZ boot record. The registry default is off (Protection
+On). The ordinary-play preset turns it on by owner decision (ADR-0016 D5), and
+the user can select Protection On per launch. Protection Off is reported as
+Machine-altering, is bound to state and replay identity, and is refused for
+`Hardcore`, `Ranked` and `Verify` even when no substitution fires.
+
 ## Optional 32X cartridge ROM enhancement
 
 [HACK-0027](../hacks/HACK-0027-x32-fast-cartridge-rom.md) registers
