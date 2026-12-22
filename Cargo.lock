@@ -3327,6 +3327,7 @@ dependencies = [
  "top-gb-ppu",
  "top-gsu",
  "top-hg51b",
+ "top-huc6271",
  "top-huc6272",
  "top-huc6280",
  "top-io",
