@@ -850,6 +850,11 @@ fn a5200_stock_bios_pc_and_vcount_oracle() {
 #[test]
 fn a5200_open_bios_hands_off_to_the_hello_cartridge() {
     assert_eq!(format!("{:x}", Sha1::digest(OPEN_BIOS)), OPEN_BIOS_SHA1);
+    let pinned = include_str!("../../../../firmware/a5200-open/sha256");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(OPEN_BIOS)),
+        pinned.split_whitespace().next().unwrap()
+    );
     let mut system = System::a5200_power_on(
         Config::default(),
         Scheme::Linear4,
