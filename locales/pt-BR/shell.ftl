@@ -273,6 +273,8 @@ shell-menu-export-tennokoe-bank = Exportar Tennokoe Bank…
 shell-menu-import-memory-base = Importar Memory Base 128…
 # Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
 shell-menu-export-memory-base = Exportar Memory Base 128…
+# Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
+shell-menu-scan-ereader-card = Ler cartão do e-Reader…
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = Exportar FX-BMP…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -872,6 +874,22 @@ shell-cheats-kind-game-genie = Game Genie
 shell-cheats-kind-par = Pro Action Replay
 # Context: Cheat code format: a code that writes the console's RAM. Room: ~20 characters.
 shell-cheats-kind-ram = Código de RAM
+# Context: Cheats panel code format for Game Boy Advance: the device is detected from the code. Room: ~32 characters.
+shell-cheats-kind-gba-auto = GameShark / CodeBreaker (auto)
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-code-breaker = CodeBreaker
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1 = Action Replay v1/v2
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3 = Action Replay v3
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1-raw = Action Replay v1/v2 puro
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3-raw = Action Replay v3 puro
+# Context: Cheats panel code format: a raw cartridge patch. Room: ~24 characters.
+shell-cheats-kind-rom = Patch de ROM
+# Context: Placeholder of the multi-line code box for Game Boy Advance. Room: ~32 characters.
+shell-cheats-list-hint = Um código por linha
 # Context: Cheats panel button that adds the code typed above. Room: ~16 characters.
 shell-cheats-add = Adicionar código
 # Context: Cheats panel, quiet line at the bottom. SHA-1 is a checksum's name. Room: two lines.
@@ -1413,6 +1431,9 @@ debug-fxga-command = Comando Aurora { $code } · { $words } palavras de dados
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = Falhas do jogo
+shell-a5200-cdl-copy-mads = Copiar código MADS
+shell-a5200-cdl-copied = Código do cartucho copiado para a área de transferência.
+
 debug-a5200-fault-start = Ativar detectores
 debug-a5200-fault-stop = Parar detectores
 debug-a5200-fault-clear = Limpar resultados
@@ -1988,5 +2009,25 @@ debug-jag-bus-writer-dma = Última escrita: transferência DMA { $beat } no cicl
 debug-jag-bus-writer-unknown = A última escrita foi registrada, mas a instrução de origem é desconhecida.
 debug-jag-bus-writer-missing = Nenhuma escrita registrada para este byte desde o ciclo { $from }.
 
-shell-a5200-cdl-copy-mads = Copiar código MADS
-shell-a5200-cdl-copied = Código do cartucho copiado para a área de transferência.
+debug-a7800-ym-status = Estado
+debug-a7800-ym-key-on = Operadores com tecla ativa
+
+debug-jag-fault-start = Iniciar detectores
+debug-jag-fault-stop = Parar detectores
+debug-jag-fault-again = Relatar novamente
+debug-jag-fault-coverage = Até quatro avisos por regra. Parar os detectores limpa os resultados.
+debug-jag-fault-empty = Nenhuma ocorrência até agora.
+debug-jag-fault-at = { $cpu } em { $address }.
+debug-jag-fault-pc = Instrução em { $pc }.
+debug-jag-fault-jag-external-branch = Um salto a partir da memória externa pode corromper instruções pré-carregadas. Mova o salto para a SRAM local.
+debug-jag-fault-jag-slot-branch = Um salto ocupou o slot de atraso de um salto tomado. Mova o segundo salto para fora do slot.
+debug-jag-fault-jag-slot-move = MOVEI ou MOVE PC ocupou o slot de atraso de um salto tomado. Mova a instrução para fora do slot.
+debug-jag-fault-jag-step-movei = Executar um MOVEI externo passo a passo pode esvaziar a fila de pré-busca. Use uma cópia na SRAM local.
+debug-jag-fault-jag-operand-alignment = Um operando RISC estava desalinhado. Use o alinhamento natural.
+debug-jag-fault-jag-indexed-store = Uma gravação indexada leu um resultado pendente. Force antes uma dependência de leitura.
+debug-jag-fault-jag-load-overwrite = Uma leitura externa pendente tinha o mesmo destino. Insira uma dependência de leitura antes de sobrescrever o registrador.
+debug-jag-fault-jag-dsp-dma-store = O DSP gravou uma palavra longa na DRAM com DMAEN ativo. Desative DMAEN antes dos acessos externos.
+debug-jag-fault-jag-active-blitter-write = Registradores do blitter mudaram durante uma operação. Aguarde IDLE antes de programá-los.
+debug-jag-fault-jag-object-alignment = O cabeçalho de um bitmap ativo estava desalinhado. Alinhe cabeçalhos fixos a 16 bytes e escalados a 32 bytes.
+debug-jag-fault-jag-object-no-stop = A lista de objetos terminou sem STOP. Termine a lista percorrida com um objeto STOP do tipo 4.
+debug-jag-fault-jag-eeprom-protected = Um comando de programação chegou a uma EEPROM protegida. Envie EWEN antes de programá-la.

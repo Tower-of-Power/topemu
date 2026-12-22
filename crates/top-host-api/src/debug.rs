@@ -1691,14 +1691,20 @@ pub trait Probe {
         None
     }
 
+    /// # Errors
+    /// Returns `Unsupported` for other systems or an admission error if debugging is refused.
     fn set_a5200_video_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Returns `Unsupported` for other systems or an admission error if debugging is refused.
     fn a5200_display_list(&self) -> Result<A5200DisplayListView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Returns `Unsupported` for other systems or an admission error if debugging is refused.
     fn a5200_dma(&self) -> Result<A5200DmaView, DebugError> {
         Err(DebugError::Unsupported)
     }
@@ -1755,6 +1761,9 @@ pub trait Probe {
     }
 
     /// DASM source generated from the active Atari 7800 Memory capture.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` for other systems or `Unavailable` without a memory capture.
     fn a7800_disassembly_export(&self) -> Result<A7800DisassemblyExport, DebugError> {
         Err(DebugError::Unsupported)
     }
@@ -2698,6 +2707,29 @@ pub trait Probe {
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether Jaguar guest-fault diagnostics are enabled, if supported.
+    fn jag_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` for other systems or `Refused` during an integrity claim.
+    fn set_jag_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns `Unavailable` while diagnostics are disabled.
+    fn jag_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unavailable)
+    }
+
+    /// # Errors
+    /// Returns `Unavailable` while diagnostics are disabled.
+    fn clear_jag_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unavailable)
+    }
+
     /// `None` when the probe has no Jaguar video viewers; otherwise whether
     /// passes are being recorded.
     fn jag_video_tracking(&self) -> Option<bool> {

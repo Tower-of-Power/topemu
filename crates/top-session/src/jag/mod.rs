@@ -28,6 +28,7 @@ use crate::{PauseHandle, WriteAck, md::NoMemory};
 
 mod bus_debug;
 mod debug;
+mod faults;
 mod input;
 mod metrics;
 mod movie;
@@ -549,6 +550,7 @@ impl JagSession {
     }
 
     fn advance(&mut self, ctl: RunControl, audio: &mut dyn top_host_api::AudioSink) -> RunOutcome {
+        self.debug.retain_faults = ctl.phase == ExecutionPhase::Retained;
         self.advance_field(ctl, audio, false)
     }
 
@@ -902,6 +904,13 @@ impl CoreSession for JagSession {
         }
         report
     }
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debug
+            .faults
+            .as_deref_mut()
+            .map_or_else(Vec::new, faults::Faults::take)
+    }
+
     fn probe(&mut self) -> Option<&mut dyn Probe> {
         if self.integrity_mode() {
             None

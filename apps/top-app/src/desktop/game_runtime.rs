@@ -471,6 +471,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         };
                         self.report(message);
                     }
+                    (Some(Pending::GbaCheats), Err(error)) => {
+                        let reason = match error {
+                            CommandError::Debug(DebugError::RefusedBecause(reason)) => {
+                                reason.to_owned()
+                            }
+                            CommandError::Debug(DebugError::QueueFull) => {
+                                t!("cheats-gba-too-many")
+                            }
+                            _ => t!("cheats-gba-session"),
+                        };
+                        self.report(t!("cheats-gba-refused", reason = reason));
+                    }
+                    (Some(Pending::SwipeCard(count)), Ok(_)) => {
+                        self.notify(t!("ereader-card-queued", count = count), 4.);
+                    }
+                    (Some(Pending::SwipeCard(_)), Err(error)) => {
+                        let message = match error {
+                            CommandError::Debug(DebugError::QueueFull) => {
+                                t!("ereader-card-queue-full")
+                            }
+                            _ => t!("ereader-card-refused"),
+                        };
+                        self.report(message);
+                    }
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify("Exported backup RAM".into(), 2.),

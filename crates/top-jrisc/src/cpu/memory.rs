@@ -126,12 +126,23 @@ impl Cpu {
         }
     }
 
-    pub(super) fn read_indexed_store(&mut self) -> bool {
+    pub(super) fn read_indexed_store(&mut self, debug: Option<&mut super::DebugTick>) -> bool {
         for memory in [self.st.local, self.st.external[0], self.st.external[1]]
             .into_iter()
             .flatten()
         {
             if memory.late_read && memory.ready <= self.now() + 2 {
+                // Note 10. At this edge the unprotected data read actually
+                // sees an older value only if its producer is still pending.
+                if let Some(debug) = debug.filter(|debug| debug.faults_enabled)
+                    && (self
+                        .st
+                        .divider
+                        .is_some_and(|div| div.result.register == memory.register)
+                        || self.external_load_pending(memory.register, None))
+                {
+                    debug.faults.indexed_store = Some((memory.pc, memory.address));
+                }
                 let mut next = memory;
                 next.late_read = false;
                 next.data = u64::from(self.register(memory.register));

@@ -37,12 +37,28 @@ pub(crate) struct GbaStart {
     params: GbaLaunchParams,
     save_path: Option<PathBuf>,
     rtc_path: Option<PathBuf>,
+    ereader: bool,
+    game_id: Option<u32>,
+    /// Why this machine can never hold an integrity claim.
+    claim_refusal: Option<&'static str>,
     sensors: GbaSensors,
     pub(super) symbols: Arc<GbaSymbols>,
     pub(super) symbol_diagnostics: Vec<String>,
 }
 
 impl GbaStart {
+    pub(super) const fn claim_refusal(&self) -> Option<&'static str> {
+        self.claim_refusal
+    }
+
+    pub(super) const fn has_ereader(&self) -> bool {
+        self.ereader
+    }
+
+    pub(super) const fn game_id(&self) -> Option<u32> {
+        self.game_id
+    }
+
     /// The host side of the board's sensors, on a board that has any.
     pub(super) fn sensor_host(&self) -> Option<GbaSensorHost> {
         (self.sensors != GbaSensors::default()).then(|| GbaSensorHost::new(self.sensors))
@@ -249,7 +265,7 @@ pub(super) fn stage(
         .map_err(|error| file_error(&error, rtc_path.as_deref().unwrap_or(&source.path)))?;
 
     // Preflight power-on and the stored files before touching a running session.
-    GbaDesktop::open(
+    let preflight = GbaDesktop::open(
         params.clone(),
         bytes.clone(),
         save.as_deref(),
@@ -261,6 +277,7 @@ pub(super) fn stage(
             "Game Boy Advance preflight",
         ))
     })?;
+    let claim_refusal = preflight.session().claim_refusal();
 
     folders
         .game(config, &key, Some(&source.title()))
@@ -284,6 +301,10 @@ pub(super) fn stage(
         params,
         save_path,
         rtc_path,
+        ereader: cartridge.profile.ereader.is_some(),
+        game_id: top_content::gba::header(&bytes)
+            .map(|header| u32::from_le_bytes(header.game_code)),
+        claim_refusal,
         sensors: cartridge.profile.sensors,
         symbols: Arc::new(symbols),
         symbol_diagnostics,
@@ -318,13 +339,15 @@ fn stage_multiboot(
     resolution: top_content::FamilyResolution,
     params: GbaLaunchParams,
 ) -> Result<Staged, Refusal> {
-    GbaDesktop::open(params.clone(), bytes.clone(), None, None).map_err(|error| {
-        Refusal::new(
-            &source,
-            Some(key.clone()),
-            Problem::new(error.to_string(), "Game Boy Advance preflight"),
-        )
-    })?;
+    let preflight =
+        GbaDesktop::open(params.clone(), bytes.clone(), None, None).map_err(|error| {
+            Refusal::new(
+                &source,
+                Some(key.clone()),
+                Problem::new(error.to_string(), "Game Boy Advance preflight"),
+            )
+        })?;
+    let claim_refusal = preflight.session().claim_refusal();
     folders
         .game(config, &key, Some(&source.title()))
         .map_err(|error| {
@@ -368,6 +391,9 @@ fn stage_multiboot(
             params,
             save_path: None,
             rtc_path: None,
+            ereader: false,
+            game_id: None,
+            claim_refusal,
             sensors: GbaSensors::default(),
             symbols: Arc::new(GbaSymbols::default()),
             symbol_diagnostics: Vec::new(),
@@ -459,6 +485,10 @@ pub(crate) fn headless(
         params,
         save_path,
         rtc_path,
+        // The runner has no card dialog, cheats or achievements.
+        ereader: false,
+        game_id: None,
+        claim_refusal: None,
         sensors: cartridge.map_or_else(GbaSensors::default, |cartridge| cartridge.profile.sensors),
         symbols: Arc::default(),
         symbol_diagnostics: Vec::new(),

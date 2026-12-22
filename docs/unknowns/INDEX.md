@@ -1573,6 +1573,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2829](U-2829-jag-jrisc-dsp-grant-and-host-timing.md) | jaguar | External arbitration and Jerry host access | Which grant and strobe phases expose Jerry’s delayed write, DMAEN hang and IOSPEED slave-read restriction? | high — Simultaneous DSP, GPU and OP activity can lose sample writes, hang DSP service or corrupt a displayed scanline. |
 | [U-2830](U-2830-jag-jrisc-mmio-reset-and-stop-state.md) | jaguar | Reset, MMIO and stopped-core state | Which values survive or appear on reset, and which host writes and interrupt sources affect a stopped or single-stepping core? | medium — The debugger and host startup code can observe different IRQ latches, bank selection, PC and reserved readback. |
 | [U-2831](U-2831-jag-jrisc-reserved-decode-and-illegal-sequences.md) | jaguar | Reserved decode and illegal sequences | What does reserved DSP opcode 62 do, and how do unused fields and forbidden adjacent instructions affect retirement? | low — Opcode conformance, debuggers and machine-generated code should report consistent behavior. |
+| [U-2832](U-2832-jag-guest-fault-evidence.md) | jaguar | Guest-fault evidence | Which host GPU SRAM accesses fail, and what observation establishes unseeded USP at entry to user mode? | low — avoids ambiguous developer warnings. |
 
 ## Reading notes
 

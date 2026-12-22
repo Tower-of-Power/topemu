@@ -1780,6 +1780,68 @@ fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
 }
 
 #[test]
+fn debugger_faults_observe_only_the_retained_taken_slot() {
+    use top_bus::guest::GuestDiagnosticKind;
+
+    struct FaultCapture {
+        enabled: bool,
+        found: Vec<(GuestDiagnosticKind, u32)>,
+    }
+
+    impl super::debug::Debugger for FaultCapture {
+        fn faults_enabled(&self) -> bool {
+            self.enabled
+        }
+
+        fn check(&mut self, _: u64, _: &[DebugEvent]) -> Option<u64> {
+            None
+        }
+
+        fn retain(&mut self, _: u64, events: &[DebugEvent]) {
+            self.found
+                .extend(events.iter().filter_map(|&event| match event {
+                    DebugEvent::GuestFault(diagnostic) => {
+                        Some((diagnostic.kind, diagnostic.address))
+                    }
+                    _ => None,
+                }));
+        }
+    }
+
+    let execute = |condition: u32, faults| {
+        let mut sys = system(0);
+        let period = sys.jag_timebase().system_period().get();
+        run(&mut sys, &mut Play, 512 * period);
+        debug_gpu_program(&mut sys);
+        let board = &mut sys.machine.sys.board;
+        // JR +3, MOVEI R0 with its two literal words, then a local loop.
+        for (addr, first, second) in [
+            (0xf0_3000, (53_u32 << 10) | (3 << 5) | condition, 38 << 10),
+            (0xf0_3004, 0x1234, 0xabcd),
+        ] {
+            board.gpu.write_local(addr, first << 16 | second);
+            board.sync_gpu_word(addr);
+        }
+        let mut capture = FaultCapture {
+            enabled: faults,
+            found: Vec::new(),
+        };
+        let mut slot = sys.slot();
+        let end = Time::jag(640 * period);
+        sys.jag_run_debug_until_av(end, &mut slot, &mut capture, &mut (), &mut ())
+            .unwrap();
+        (position(&sys), capture.found)
+    };
+
+    let (observed, found) = execute(0, true);
+    assert_eq!(found, [(GuestDiagnosticKind::JagSlotMove, 0xf0_3002)]);
+    let (unobserved, found) = execute(0, false);
+    assert!(found.is_empty());
+    assert_eq!(observed, unobserved);
+    assert!(execute(3, true).1.is_empty());
+}
+
+#[test]
 fn pad_state_replays_identically_across_a_positional_restore() {
     let held = [
         super::Pad {

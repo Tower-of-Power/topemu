@@ -24,6 +24,22 @@ pub const MAX_INITIAL_MISSES: usize = 16;
 
 /// The largest supported cartridge (32 MiB), with room for copier headers.
 const MAX_MEMBER: u64 = 33 * 1024 * 1024;
+/// The largest member of this name. A GBA image reaches the 64 MiB of the
+/// Video Paks.
+fn member_limit(name: &str) -> u64 {
+    let gba = Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("gba") || extension.eq_ignore_ascii_case("agb")
+        });
+    if gba {
+        crate::gba::VIDEO_PAK_BYTES as u64
+    } else {
+        MAX_MEMBER
+    }
+}
+
 /// The legacy ZIP decoders buffer their packed stream before reading a prefix.
 const MAX_LEGACY_PACKED: u64 = 2 * MAX_MEMBER;
 /// Bound 7z header decoding and the LZMA and `PPMd` dictionary/model sizes.
@@ -188,8 +204,8 @@ struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
-    fn member_too_large(&self, size: u64) -> bool {
-        (self.mode != ScanMode::Families && size > MAX_MEMBER) || size > isize::MAX as u64
+    fn member_too_large(&self, name: &str, size: u64) -> bool {
+        (self.mode != ScanMode::Families && size > member_limit(name)) || size > isize::MAX as u64
     }
 
     fn record(&mut self, name: &str, result: io::Result<Inspection>) -> bool {
@@ -506,7 +522,8 @@ impl Source {
     /// # Errors
     /// Returns an I/O or archive error, or refuses an oversized cartridge.
     pub fn read_library_payload_bounded(&self) -> io::Result<(Vec<u8>, Self)> {
-        self.read_kind(ReadKind::Library, Some(MAX_MEMBER))
+        let limit = self.path.to_str().map_or(MAX_MEMBER, member_limit);
+        self.read_kind(ReadKind::Library, Some(limit))
     }
 
     pub(crate) fn read_gba(&self, choice: FamilyChoice) -> io::Result<(Vec<u8>, Self)> {
@@ -654,9 +671,10 @@ fn member_error(member: &str, error: impl fmt::Display) -> String {
     format!("{member}: {error}.")
 }
 
-fn oversized(size: u64) -> io::Error {
+fn oversized(name: &str, size: u64) -> io::Error {
+    let mib = member_limit(name) / (1024 * 1024);
     archive_error(format!(
-        "Uncompressed size of {size} bytes exceeds the 33 MiB archive member limit"
+        "Uncompressed size of {size} bytes exceeds the {mib} MiB archive member limit"
     ))
 }
 
@@ -708,8 +726,8 @@ fn visit_zip(
         }
         let result = if entry.encrypted() {
             Err(archive_error("Encrypted ZIP entries are not supported"))
-        } else if visitor.member_too_large(size) {
-            Err(oversized(size))
+        } else if visitor.member_too_large(&name, size) {
+            Err(oversized(&name, size))
         } else if matches!(
             entry.compression(),
             CompressionMethod::Shrink | CompressionMethod::Reduce(_) | CompressionMethod::Implode
@@ -879,9 +897,10 @@ fn last_decodable(
         .filter(|&i| i < entries.len())?;
     if let Some(index) = entries[..=target]
         .iter()
-        .position(|entry| visitor.member_too_large(entry.size()))
+        .position(|entry| visitor.member_too_large(entry.name(), entry.size()))
     {
-        visitor.record(entries[index].name(), Err(oversized(entries[index].size())));
+        let entry = &entries[index];
+        visitor.record(entry.name(), Err(oversized(entry.name(), entry.size())));
         if selected || visitor.finished {
             return None;
         }
@@ -1223,6 +1242,31 @@ mod tests {
         assert_eq!(last_decodable(&entries, 1, &[2], false, &mut visitor), None);
         assert_eq!(last_decodable(&entries, 1, &[0], false, &mut visitor), None);
         assert!(visitor.errors.is_empty());
+    }
+
+    #[test]
+    fn an_archived_video_pak_fits_where_other_cartridges_do_not() {
+        const PAK: u64 = 64 * 1024 * 1024;
+        assert_eq!(member_limit("dir/Video.GBA"), PAK);
+        assert_eq!(member_limit("video.agb"), PAK);
+        assert_eq!(member_limit("cart.md"), MAX_MEMBER);
+        assert_eq!(member_limit("gba"), MAX_MEMBER);
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("pak.zip");
+        let large = vec![0; usize::try_from(MAX_MEMBER).unwrap() + 1];
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file(
+            "video.gba",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zip.write_all(&large).unwrap();
+        zip.finish().unwrap();
+        let (bytes, _) = Source::file(&path).read_library_payload().unwrap();
+        assert_eq!(bytes.len(), large.len());
+        let (bounded, _) = Source::file(&path).read_library_payload_bounded().unwrap();
+        assert_eq!(bounded.len(), large.len());
     }
 
     #[test]

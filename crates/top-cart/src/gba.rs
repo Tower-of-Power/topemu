@@ -24,12 +24,27 @@
 //! | `FLASH1M_V` | 128 KiB Flash, Macronix ID |
 //! | `EEPROM_V` | EEPROM of unresolved size, not writable |
 //!
-//! Only an explicit choice or a catalog record sets an EEPROM size. The RTC
-//! and ROM mirroring also come from those two sources alone. The Video Pak
-//! mapper and the cartridge sensors come from the catalog alone:
-//! [`catalog_record`] lists the images that need them, so a header byte or a
-//! file size never selects them. The sensor records leave the save chip to the
-//! marker scan (U-2662).
+//! Only an explicit choice or a catalog record sets an EEPROM size. ROM
+//! mirroring also comes from those two sources alone. The Video Pak mapper
+//! and the cartridge sensors come from the catalog alone: [`catalog_record`]
+//! lists the images that need them, so a header byte or a file size never
+//! selects them. The sensor records leave the save chip to the marker scan
+//! (U-2662).
+//!
+//! # Cartridge clock precedence
+//!
+//! ```text
+//! 1. explicit choice (on or off)
+//! 2. catalog record matched on the effective payload hash
+//! 3. SDK library marker `SIIRTC_V` in the image (declared heuristic)
+//! 4. no clock
+//! ```
+//!
+//! The marker is searched like the save markers. It names the SDK library
+//! that drives the Game Pak clock, so it is evidence of the wiring and not
+//! proof of it: [`BoardProfile::rtc_detected`] reports a clock that rests on
+//! it alone. An e-Reader never has a clock, and neither does a catalogued
+//! Video Pak.
 
 use alloc::vec::Vec;
 
@@ -256,10 +271,13 @@ pub struct Overrides {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent board properties.
 pub struct BoardProfile {
     pub save: SaveResolution,
     pub mirroring: bool,
     pub rtc: bool,
+    /// `rtc` rests on the SDK marker alone, with no choice or record.
+    pub rtc_detected: bool,
     pub video_pak: bool,
     pub sensors: Sensors,
     pub ereader: Option<EReader>,
@@ -491,6 +509,17 @@ pub fn scan_markers(rom: &[u8]) -> Vec<SaveMarker> {
     found
 }
 
+/// Prefix of the version string of the SDK library that drives the clock.
+const CLOCK_MARKER: &[u8] = b"SIIRTC_V";
+
+/// Whether the clock library marker sits on a four-byte boundary.
+#[must_use]
+pub fn has_clock_marker(rom: &[u8]) -> bool {
+    (0..rom.len())
+        .step_by(4)
+        .any(|offset| rom[offset..].starts_with(CLOCK_MARKER))
+}
+
 /// Resolve the board once, before construction.
 ///
 /// An e-Reader revision fixes its Flash chip and geometry. Save overrides and
@@ -518,6 +547,12 @@ pub fn resolve(rom: &[u8], explicit: Overrides, catalog: Option<CatalogRecord>) 
     } else {
         (SaveHardware::None, SaveSource::Unidentified)
     };
+    let video_pak = ereader.is_none() && catalog.video_pak;
+    let rtc_detected = ereader.is_none()
+        && !video_pak
+        && explicit.rtc.is_none()
+        && !catalog.rtc
+        && has_clock_marker(rom);
     BoardProfile {
         save: SaveResolution {
             hardware,
@@ -525,8 +560,9 @@ pub fn resolve(rom: &[u8], explicit: Overrides, catalog: Option<CatalogRecord>) 
             markers,
         },
         mirroring: ereader.is_none() && explicit.mirroring.unwrap_or(catalog.mirroring),
-        rtc: ereader.is_none() && explicit.rtc.unwrap_or(catalog.rtc),
-        video_pak: ereader.is_none() && catalog.video_pak,
+        rtc: ereader.is_none() && explicit.rtc.unwrap_or(catalog.rtc || rtc_detected),
+        rtc_detected,
+        video_pak,
         sensors: if ereader.is_none() {
             catalog.sensors
         } else {
@@ -720,5 +756,51 @@ mod tests {
             SaveStatus::Unresolved
         );
         assert_eq!(SaveHardware::EepromUnresolved.payload_len(), None);
+    }
+
+    #[test]
+    fn clock_marker_is_an_aligned_heuristic_that_a_choice_overrides() {
+        let rom = marked(&[(0x100, b"SIIRTC_V001")]);
+        let found = resolve(&rom, Overrides::default(), None);
+        assert!(found.rtc && found.rtc_detected);
+        for on in [false, true] {
+            let explicit = Overrides {
+                rtc: Some(on),
+                ..Overrides::default()
+            };
+            let chosen = resolve(&rom, explicit, None);
+            assert_eq!((chosen.rtc, chosen.rtc_detected), (on, false));
+        }
+        let catalogued = CatalogRecord {
+            rtc: true,
+            ..CatalogRecord::default()
+        };
+        let profile = resolve(&rom, Overrides::default(), Some(catalogued));
+        assert!(profile.rtc && !profile.rtc_detected);
+        // Off a four-byte boundary the string is data, not the library.
+        let unaligned = resolve(
+            &marked(&[(0x102, b"SIIRTC_V001")]),
+            Overrides::default(),
+            None,
+        );
+        assert!(!unaligned.rtc && !unaligned.rtc_detected);
+    }
+
+    #[test]
+    fn readers_and_video_paks_never_detect_a_clock() {
+        let rom = marked(&[(0x100, b"SIIRTC_V001")]);
+        for record in [
+            CatalogRecord {
+                ereader: Some(EReader::NorthAmerica),
+                ..CatalogRecord::default()
+            },
+            CatalogRecord {
+                video_pak: true,
+                ..CatalogRecord::default()
+            },
+        ] {
+            let profile = resolve(&rom, Overrides::default(), Some(record));
+            assert!(!profile.rtc && !profile.rtc_detected);
+        }
     }
 }

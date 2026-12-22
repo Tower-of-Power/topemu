@@ -283,6 +283,20 @@ impl GbaSession {
         })
     }
 
+    /// The battery image a `RetroAchievements` set reads at `0E000000h`:
+    /// the first 64 KiB of an SRAM or Flash chip. An EEPROM is serial and
+    /// has no window.
+    pub(crate) fn save_window(&self) -> &[u8] {
+        use top_core::gba::cart::SaveHardware;
+        match self.identity().save_hardware {
+            SaveHardware::Sram32K | SaveHardware::Flash64K(_) | SaveHardware::Flash128K(_) => {
+                let bytes = self.system.gba_backup_bytes();
+                &bytes[..bytes.len().min(0x1_0000)]
+            }
+            _ => &[],
+        }
+    }
+
     #[must_use]
     pub const fn identity(&self) -> GbaIdentity {
         self.system.gba_identity()

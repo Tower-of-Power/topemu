@@ -524,6 +524,6 @@ mod device;
 mod program;
 
 pub use device::{
-    DeviceFormat, ListError, ListNote, decode_device, decode_raw_list, detect_device,
+    DeviceFormat, ListError, ListNote, decode_device, decode_list, decode_raw_list, detect_device,
 };
 pub use program::{Operation, Program, Test, Update, ram_address};

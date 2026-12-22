@@ -12,6 +12,7 @@ mod controls;
 mod data_folders;
 mod diagnostics;
 mod disc;
+mod ereader;
 mod events;
 mod fonts;
 mod game_runtime;
@@ -685,6 +686,10 @@ struct Running {
     /// The saves folder of a PC Engine game and the file of each memory its
     /// machine holds, in [`top_ui::shell::PceSave::ALL`] order.
     pce_saves: Option<(PathBuf, [Option<String>; 3])>,
+    /// The running GBA cartridge is an e-Reader.
+    ereader: bool,
+    /// The running GBA cartridge's game code.
+    gba_game_id: Option<u32>,
     /// The tag of the newest Pause, Resume or step still on its way to the
     /// core, and whether the game is paused once the core takes it. The
     /// published status only moves when the core admits the command, so a
@@ -788,9 +793,12 @@ enum Pending {
     ExportTdoNvram(PathBuf),
     ExportPceSave(PathBuf),
     ImportPceSave,
+    /// Card strips sent to the e-Reader.
+    SwipeCard(usize),
     Events,
     Palette(bool),
     Cheats,
+    GbaCheats,
     Save(SlotNumber),
     Load(SlotNumber),
     Debug(debugger::Command),
@@ -953,6 +961,7 @@ struct Desktop<I = SdlInput> {
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
     pce_save_choices: (Sender<pce_saves::Choice>, Receiver<pce_saves::Choice>),
+    card_choices: (Sender<ereader::Choice>, Receiver<ereader::Choice>),
     integer_scaling: bool,
     /// The interface's view (UX-A1). Stored with the presentation
     /// preferences; never read by emulation.
@@ -1175,6 +1184,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),
             pce_save_choices: mpsc::channel(),
+            card_choices: mpsc::channel(),
             integer_scaling: false,
             audience,
             motion,
@@ -1379,6 +1389,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Err(error) = choice.and_then(|path| {
                 path.map_or(Ok(()), |path| self.pce_save_choice(id, save, export, path))
             }) {
+                self.report(error);
+            }
+            changed = true;
+        }
+        while let Ok((id, choice)) = self.card_choices.1.try_recv() {
+            if let Err(error) = choice
+                .and_then(|path| path.map_or(Ok(()), |path| self.ereader_card_choice(id, &path)))
+            {
                 self.report(error);
             }
             changed = true;
@@ -1814,6 +1832,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
             ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
+            ShellCommand::ScanEreaderCard => self.choose_ereader_card(window)?,
             ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
