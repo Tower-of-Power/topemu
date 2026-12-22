@@ -4,7 +4,9 @@
 - Status: Accepted
 - Date: 2026-12-22
 - Deciders: owner, delegated to the architecture guardian, who approved the
-  design with amendments on 2026-12-22 (§6)
+  design with amendments on 2026-12-22 (§6). Amended the same day: lining
+  machines up (§2.9.1) and split sound (§2.11) are owner requirements; the
+  router and the origin leave the bench identity (§2.10, I4)
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0003](0003-state-model.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
   [ADR-0010](0010-island-threads.md), [ADR-0013](0013-debugger-stop-and-replay.md),
@@ -170,15 +172,17 @@ enforced by review.
 
 Each seat `i` has an exact tick rate `n_i / d_i` ticks per second, already
 exposed as `RuntimeSession::ticks_per_second_ratio`
-(`crates/top-runtime/src/session.rs:305`), and an origin edge `o_i`: its cut
-when the bench powered on. The bench instant of seat edge `e` is
-`(e - o_i) * d_i / n_i` seconds.
+(`crates/top-runtime/src/session.rs:305`), and an anchor: one of its edges
+`a_i` and the number `k_i` of its own ticks from bench power-on to that edge.
+At power-on the anchor is the seat's cut and its phase (T3). It moves only by
+the rules of §2.9.1. The bench instant of seat edge `e` is
+`(e - a_i + k_i) * d_i / n_i` seconds.
 
 - T1. Instants are compared exactly, by cross-multiplication. No floating
   point, no rounding, no shared "bench tick". Rates are reduced to lowest
   terms at power-on. `Ratio` is a pair of 64-bit numbers
   (`crates/top-host-api/src/av.rs:10`) and an edge is 64-bit, so the product
-  `(e - o_a) * d_a * n_b` needs 192 bits: the comparison uses three 64-bit
+  `(e - a_a + k_a) * d_a * n_b` needs 192 bits: the comparison uses three 64-bit
   limbs. A test covers edges at the scale of the kernel's horizon.
 - T2. Something due at instant `t` reaches seat `i` at the first edge of
   seat `i` at or after `t` (ceiling). This is ADR-0002's foreign-edge rule
@@ -188,9 +192,9 @@ when the bench powered on. The bench instant of seat edge `e` is
   offset in ticks is part of the bench identity; its default is zero. Crystal
   tolerance and drift are not modelled.
 - T4. Seats of one family joined by a cable have equal rates and aligned
-  origins, so T2 is the identity and the law reduces to today's shared
+  anchors, so T2 is the identity and the law reduces to today's shared
   domain. This is checked, not assumed: power-on asks each cable whether it
-  accepts its seats' rates, origins and phases and refuses the bench
+  accepts its seats' rates, anchors and phases and refuses the bench
   otherwise, as the fused pair refuses unequal reset origins today
   (`crates/top-core/src/sms/pair.rs:237`, `crates/top-sms/src/link.rs:596`).
 
@@ -275,6 +279,7 @@ Each seat still translates through its own system layout
 (`crates/top-runtime/src/input.rs:96`). The router emits ordinary
 `HostEvent`s (`crates/top-host-api/src/lib.rs:227`), which each seat stamps
 at its own cut. Changing a route is a bench event and is logged like input.
+The routes are state, not identity: the bench file stores and restores them.
 This replaces the gated providers of the compare view for a locked bench.
 
 ### 2.7 Cables
@@ -407,7 +412,8 @@ composition is written for a link partner stands.
   It is refused on a cabled seat at first.
 - Rewind is a bench operation: the ring holds bench cuts, each a tuple of
   per-seat captures (`crates/top-session/src/rewind.rs:20`). There is no
-  per-seat rewind inside a locked bench.
+  per-seat rewind inside a locked bench. One seat alone can wait, run or take
+  a saved state by the rules of §2.9.1.
 - Integrity. The first version refuses every claim of the integrity mode
   (`Hardcore`, `Ranked`, `Verify`; ADR-0005 §10,
   `docs/adr/0005-presentation-enhancement-integrity.md:813-849`) and
@@ -419,21 +425,83 @@ composition is written for a link partner stands.
   (`crates/top-host-api/src/lib.rs:131`). A linked console thereby gains a
   debugger, which the fused sessions cannot offer.
 
+#### 2.9.1 Lining machines up
+
+Owner requirement of 2026-12-22: two games side by side can be compared only
+once the user has brought them to the same scene, which means letting one run
+while the other waits. This happens inside the locked bench, without losing
+the timeline, the log, rewind or replay.
+
+- H1. A component can be **held**. A held component takes no turns; the
+  others keep taking theirs by §2.5. Hold and release are bench events,
+  logged with the turn counter like a change of route, so a replay holds and
+  releases at the same places.
+- H2. The unit is the component. Hold and release name it by the full list
+  of its seats; any other list, such as one end of a cable, is refused with a
+  typed error. An unlinked seat is a component of one. Holding the last
+  running component is refused too: with nobody running there is no "now",
+  and pausing the host does the same.
+- H3. A held seat accepts no host event. An event for it is dropped and not
+  logged. The bench reports which seats are held. The seat's picture stays
+  and its sound is silent. Bench events still reach a held machine: a reset,
+  a state loaded into it (H6), and the release of controls it loses to a
+  change of route, which would stay pressed otherwise.
+- H4. **"Now" is the least instant among the running components.** On release
+  the component's `k` becomes the first tick of its own grid at or after now
+  (T2), and never less than it was. A cabled component moves all its seats by
+  the same count, so T4 still holds. Nobody else moves.
+  - The wait is a whole number of the seat's own ticks. One counter per seat
+    is enough, no denominators accumulate, and it overflows only where a
+    bench without holds would.
+  - The release instant is a function of the cuts and the anchors, hence of
+    the log. The bench instant never goes back, which S3 and the pacer need.
+  - A hold with no turn inside changes nothing, and the raggedness between
+    running seats survives. Making all instants equal at a release was
+    rejected for this reason: each release would give the seats that are
+    ahead up to one field on the others. The held component may be the one
+    that was due, standing behind everyone who runs; it stays there too. The
+    bench therefore keeps the turn counter of each hold as state, beside the
+    anchor, and the rule above applies only once a turn has completed.
+  - The next turn goes to the seat that was due. If the released seat stands
+    at exactly the same instant, S1 breaks the tie.
+- H5. The anchor and the turn counter of a hold are state. They are in the
+  bench file and a load restores them.
+- H6. Everything else is made of these rules.
+  - *Swap the side that runs*: release the other, then hold this one, at the
+    same cut. One user action, two events.
+  - *Advance this side one field while paused*: hold the others, take one
+    turn, release the others, and stay paused. One user action. The release
+    moves only the sides that waited, forward to now. The machine of a side
+    that waited is still where it was, and it now stands beside the side that
+    advanced.
+  - *Fast-forward this side*: hold the others while it runs unpaced.
+  - *Load a single-machine state into an unlinked seat* (I3): a logged bench
+    event that carries the image. The seat's cut jumps, so its anchor becomes
+    the new cut with the same `k`: its place on the bench does not change. A
+    reset that moves the cut is treated the same way. If the seat refuses the
+    state and cannot be put back, the bench stops for good, as in I2.
+- H7. Removing the last running seat releases the held ones, with the removed
+  seat's instant as now. A bench with seats always has one that runs.
+
 ### 2.10 State, identity, replay
 
 - I1. **One bench file.** A versioned container holds the law revision, the
-  turn counter, per-seat rates, origins and phase, the router, cable records
-  and, per seat in order, that seat's ordinary user-state image, unmodified.
+  turn counter, per-seat rates and phase, the router, cable records and, per
+  seat in order, its anchor, whether it is held and that seat's ordinary
+  user-state image, unmodified.
 - I2. Loading is all or nothing: every seat is checkpointed first and
   restored on any failure. If a restore itself fails the bench stops and
   reports; it never runs on a mixture of old and new seats.
 - I3. A seat may be exported or imported as an ordinary single-machine state
   only while it is in a component of one.
-- I4. **Bench identity** is a hash over the law revision, the ordered seat
-  identities with each seat's rate, origin and phase, the cables with their
-  latencies, and the router. A bench file
-  or movie loads only on an equal identity, as the pair manifest does today
-  (`crates/top-core/src/sms/pair.rs:87`).
+- I4. **Bench identity** is what a file cannot restore: the law revision,
+  the ordered seat identities with each seat's rate, clock domain and
+  configured phase, and the cables with their latencies. A bench file or movie
+  loads only on an equal identity, as the pair manifest does today
+  (`crates/top-core/src/sms/pair.rs:87`). The router and the anchors are
+  state: the file stores and restores them, a movie carries them in its start,
+  and every change is logged. The guardian decided this on 2026-12-22, so
+  that changing a default route does not lock a user out of older saves.
 - I5. **The bench log** records `(turn, seat, HostEvent)` in acceptance order
   plus bench events. Replaying it from a bench cut reproduces every seat's
   state hash.
@@ -450,14 +518,27 @@ composition is written for a link partner stands.
   journal and save workers.
 - Pacing follows the bench instant. The first slice uses timer pacing and
   newest-frame-wins for every seat, as the compare view does.
-- Audio: each seat is resampled to the device rate. `Focus` (default) plays
-  one seat; `Mix` sums seats with a gain and a pan each. Synthesis is never
-  skipped, so the choice cannot change guest state.
+- Audio: each seat is resampled to the device rate and has a gain and a pan.
+  With two seats one **balance** control drives them (owner decision of
+  2026-12-22):
+  - Centre, the default, is *split*: the left seat on the left channel and
+    the right seat on the right, each downmixed to mono.
+  - Fully left is the left seat alone in its full stereo; fully right is the
+    right seat alone in its full stereo.
+  - In between it crossfades continuously: the favoured seat widens from its
+    side to full stereo while the other one fades out on its own side.
+  - Gains are ramped, never stepped, so no position and no move clicks.
+
+  Sound that follows the focused seat may be offered as an option. Synthesis
+  is never skipped, so the control cannot change guest state, the log or a
+  hash. Its position is part of the bench preset, not of the identity.
 - Settings: a seat's options stay that seat's. Bench-level settings (layout,
-  routes, audio mode, phase) form a bench preset.
+  routes, balance, phase) form a bench preset.
 - Interface: the split layout reuses the two-screen drawing of the compare
   view. The compare view remains as the unlocked mode: two independent
-  timelines. A locked bench is one timeline.
+  timelines. A locked bench is one timeline. Each side has a "hold" control
+  and, while the bench is paused, an "advance one field" control (§2.9.1). A
+  held side shows that it is held.
 - The bench is native only. The libretro ABI cannot express it (ADR-0006).
 
 ### 2.12 Threads
@@ -542,9 +623,10 @@ Ordering, set by the architecture guardian:
   (`docs/adr/0041-pluggable-connections-mega-drive.md:679-681`).
 
 1. This ADR. Check: `python3 tools/arch_lint.py`.
-2. `top-workbench`: instants, `Seat`, turn rule, router, log, with synthetic
-   seats of unequal rates. Checks: `cargo test -p top-workbench`,
-   `python3 tools/arch_lint.py`, clippy for the crate.
+2. `top-workbench`: instants, `Seat`, turn rule, router, log, and hold and
+   release (§2.9.1), with synthetic seats of unequal rates. Checks:
+   `cargo test -p top-workbench`, `python3 tools/arch_lint.py`, clippy for
+   the crate.
 3. Bench file and bench movie, golden bytes. Check:
    `cargo test -p top-workbench`.
 4. `FieldSeat` and `BenchDriver` in `top-runtime`, headless. The existing
@@ -553,8 +635,9 @@ Ordering, set by the architecture guardian:
    (`crates/top-test-pattern/src/lib.rs:28`); it gains a rate parameter so
    two seats can differ. A test injects host-clock jitter and requires equal
    state hashes. Check: `cargo test -p top-runtime bench`.
-5. Split layout in `top-ui` and wiring in `apps/top-app`; router and audio
-   focus controls. Checks: the interface gallery test and a frame dump.
+5. Split layout in `top-ui` and wiring in `apps/top-app`; router, balance,
+   hold and advance controls. Checks: the interface gallery test and a frame
+   dump.
 6. Bench rewind and bench save slots. Check: `cargo test -p top-runtime bench`.
 7. Bench mode in `tools/top-bench`; then parallel components behind the
    delay-injection test.
@@ -596,13 +679,17 @@ delegation.
 1. A stop on one machine freezes the bench.
 2. The compare view stays as the unlocked mode, behind one "lock time"
    switch on the same screen.
-3. Sound defaults to focus, with mix as an option.
+3. Sound is split by default, one machine on each side, with one balance
+   control that isolates either (§2.11). Decided by the owner on 2026-12-22;
+   it replaces the guardian's "focus by default, mix as an option".
 4. The cable pilot is Game Gear, because a fused oracle exists to compare
    against.
 5. The first interface shows two seats; the crate takes N.
 6. Each fused pair is deleted once the bench equals it, per family, with the
    savestate break announced.
 7. The cost gate is ten percent, with the procedure of §2.13.
+8. Machines are lined up inside the locked bench by holding one side
+   (§2.9.1). Required by the owner on 2026-12-22.
 
 ## 7. Unverified
 

@@ -66,7 +66,7 @@ pub enum BenchError {
     Route(RouteError),
     /// The seat refused its reset.
     Reset(EventError),
-    /// The seat is held and accepts nothing.
+    /// The seat is held and accepts no host event.
     Held(SeatIndex),
     /// The seat is not held.
     NotHeld(SeatIndex),
@@ -78,7 +78,8 @@ pub enum BenchError {
     /// The released seat's next edge does not fit in 64 bits.
     Horizon,
     /// The seat refused the state. It was put back, or, if `undone` is false,
-    /// could not be and the bench is [`BenchStatus::Broken`].
+    /// could not be and the bench is [`BenchStatus::Broken`]. The log then ends
+    /// before the import: a broken bench has no state that a replay could reach.
     Import {
         error: StateError,
         undone: bool,
@@ -172,13 +173,14 @@ struct Slot<S> {
     clock: SeatClock,
     /// Where the seat stands, on its own clock.
     at: Instant,
-    held: bool,
+    /// The turn counter when the seat was held, `None` while it runs.
+    held: Option<u64>,
 }
 
 impl<S> Slot<S> {
     /// Takes turns: on the bench and not held.
     const fn runs(&self) -> bool {
-        self.seat.is_some() && !self.held
+        self.seat.is_some() && self.held.is_none()
     }
 }
 
@@ -219,7 +221,7 @@ impl<S: Seat> Bench<S> {
                 at: clock.instant(cut).map_err(place)?,
                 clock,
                 seat: Some(seat),
-                held: false,
+                held: None,
             });
         }
         let bench = Self {
@@ -289,10 +291,11 @@ impl<S: Seat> Bench<S> {
     }
 
     /// Whether the seat waits. A held seat takes no turns and accepts no
-    /// events. Its machine and its last picture stay as they are.
+    /// host events. A reset, an import and the release of controls it lost to a
+    /// change of route still reach it.
     #[must_use]
     pub fn is_held(&self, index: SeatIndex) -> bool {
-        self.slot(index).is_some_and(|slot| slot.held)
+        self.slot(index).is_some_and(|slot| slot.held.is_some())
     }
 
     /// The seats that move together with `seat`, in order: itself and every
@@ -459,7 +462,7 @@ impl<S: Seat> Bench<S> {
         {
             for (index, waiting) in self.indexed() {
                 let component = self.component(index);
-                if waiting.held && component.first() == Some(&index) {
+                if waiting.held.is_some() && component.first() == Some(&index) {
                     moves.extend(self.release_at(&component, slot.at)?);
                 }
             }
@@ -467,7 +470,7 @@ impl<S: Seat> Bench<S> {
         self.release(moves);
         let slot = &mut self.slots[usize::from(seat.0)];
         slot.seat = None;
-        slot.held = false;
+        slot.held = None;
         self.clear_fault(seat);
         Ok(())
     }
@@ -503,14 +506,16 @@ impl<S: Seat> Bench<S> {
             return Err(BenchError::LastRunning);
         }
         for seat in seats {
-            self.slots[usize::from(seat.0)].held = true;
+            self.slots[usize::from(seat.0)].held = Some(self.turns);
         }
         Ok(())
     }
 
     /// Where the seats of a held component go on: moved forward, all by the
     /// same count, so that the least advanced one stands at the first edge of
-    /// its grid at or after `now`. A component that is already there stays.
+    /// its grid at or after `now`. A component that is already there stays, and
+    /// so does one that was held at this same cut: it may have been the one
+    /// that was due, behind everyone who runs.
     fn release_at(
         &self,
         seats: &[SeatIndex],
@@ -518,7 +523,8 @@ impl<S: Seat> Bench<S> {
     ) -> Result<Vec<(SeatIndex, SeatClock, Instant)>, BenchError> {
         let slots: Vec<_> = seats.iter().filter_map(|&seat| self.slot(seat)).collect();
         let mut waited = 0;
-        if let Some(least) = slots.iter().min_by_key(|slot| slot.at) {
+        let least = slots.iter().min_by_key(|slot| slot.at);
+        if let Some(least) = least.filter(|slot| slot.held != Some(self.turns)) {
             waited = least
                 .clock
                 .first_tick(now)
@@ -543,7 +549,7 @@ impl<S: Seat> Bench<S> {
             let slot = &mut self.slots[usize::from(seat.0)];
             slot.clock = clock;
             slot.at = at;
-            slot.held = false;
+            slot.held = None;
         }
     }
 

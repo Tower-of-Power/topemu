@@ -46,12 +46,15 @@
 //! Rule group H of ADR-0040 lets one side run while the other waits, without
 //! leaving the timeline.
 //!
-//! - A held *component* takes no turns and accepts no events. A component is a
-//!   seat with every seat it is cabled to, so one end of a cable is never held
-//!   alone. At least one component always runs.
+//! - A held *component* takes no turns and accepts no host events. A component
+//!   is a seat with every seat it is cabled to, so one end of a cable is never
+//!   held alone. At least one component always runs. Operations of the bench on
+//!   a held machine stay possible: a reset, an import, and the release of the
+//!   controls it loses to a change of route, which would stay pressed otherwise.
 //! - *Now* is the least instant among the running components. On release the
 //!   component goes on at the first edge of its own grid at or after now.
-//!   Nobody else moves, and a hold with no turn inside changes nothing.
+//!   Nobody else moves. A hold with no turn inside changes nothing, even for
+//!   the seat that was due, so each held seat remembers the turn counter.
 //! - The wait is a whole number of the seat's own ticks. It is exact, needs
 //!   one counter per seat, and overflows only where a bench without holds
 //!   would.
