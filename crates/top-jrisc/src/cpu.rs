@@ -306,29 +306,29 @@ impl Cpu {
         })
     }
 
-    fn pending_register(&self, reg: u8, except: Option<usize>) -> bool {
-        self.st
-            .results
-            .iter()
-            .enumerate()
-            .any(|(i, slot)| Some(i) != except && slot.is_some_and(|r| r.register == reg))
-            || self.st.divider.is_some_and(|d| d.result.register == reg)
-            || self.st.matrix.is_some_and(|m| m.result.register == reg)
-            || self
-                .st
-                .local
-                .is_some_and(|m| m.kind == Kind::Read && m.register == reg)
-            || self
-                .st
-                .external
-                .iter()
-                .flatten()
-                .any(|m| m.kind == Kind::Read && m.register == reg)
-            || self
-                .st
-                .gateway
-                .and_then(|g| g.operand)
-                .is_some_and(|m| m.kind == Kind::Read && m.register == reg)
+    fn register_bit(reg: u8) -> u64 {
+        if reg == NO_REG { 0 } else { 1 << reg }
+    }
+
+    fn pending_registers(&self) -> u64 {
+        let result = |latch: ResultLatch| Self::register_bit(latch.register);
+        let load = |memory: Memory| {
+            if memory.kind == Kind::Read {
+                Self::register_bit(memory.register)
+            } else {
+                0
+            }
+        };
+        let mut pending = 0;
+        for latch in self.st.results.iter().flatten() {
+            pending |= result(*latch);
+        }
+        pending |= self.st.divider.map_or(0, |d| result(d.result));
+        pending |= self.st.matrix.map_or(0, |m| result(m.result));
+        pending |= self.st.local.map_or(0, load);
+        pending |= self.st.external[0].map_or(0, load);
+        pending |= self.st.external[1].map_or(0, load);
+        pending | self.st.gateway.and_then(|g| g.operand).map_or(0, load)
     }
 
     fn can_issue(&self, inst: Decoded, bank: u8, retiring_reg: u8) -> bool {
@@ -341,17 +341,17 @@ impl Cpu {
             (R15, bank + 15),
             (ALT_A, (bank ^ 32) | inst.a),
         ];
-        let enabled = operands.into_iter().filter(|(bit, _)| reads & bit != 0);
-        if enabled
-            .clone()
-            .any(|(_, reg)| self.pending_register(reg, None))
-        {
-            return false;
+        let ports = operands
+            .into_iter()
+            .filter(|(bit, _)| reads & bit != 0)
+            .fold(0, |mask, (_, reg)| mask | Self::register_bit(reg));
+        let mut dependencies = ports;
+        if reads & MATRIX != 0 {
+            for offset in 0..((self.st.mtxc & 15) as u8).div_ceil(2) {
+                dependencies |= Self::register_bit(32 | (inst.a.wrapping_add(offset) & 31));
+            }
         }
-        if reads & MATRIX != 0
-            && (0..((self.st.mtxc & 15) as u8).div_ceil(2))
-                .any(|offset| self.pending_register(32 | (inst.a.wrapping_add(offset) & 31), None))
-        {
+        if dependencies != 0 && dependencies & self.pending_registers() != 0 {
             return false;
         }
         let flags = match inst.op {
@@ -373,13 +373,9 @@ impl Cpu {
         {
             return false;
         }
-        let mut ports = enabled.map(|(_, reg)| reg);
         if retiring_reg != NO_REG
-            && ports.next().is_some_and(|first| {
-                first != retiring_reg
-                    && ports.clone().any(|reg| reg != first)
-                    && !ports.any(|reg| reg == retiring_reg)
-            })
+            && ports.count_ones() > 1
+            && ports & Self::register_bit(retiring_reg) == 0
         {
             return false;
         }
@@ -752,10 +748,7 @@ impl Cpu {
             },
             false,
         );
-        if !self.can_enqueue(memory)
-            || self.pending_register(31, None)
-            || self.pending_register(30, None)
-        {
+        if !self.can_enqueue(memory) || self.pending_registers() & (3 << 30) != 0 {
             return true;
         }
         let source = 7 - (eligible.leading_zeros() & 7) as u8;
@@ -818,13 +811,11 @@ impl Cpu {
     /// Pending physical register destinations, one bit per register in each bank.
     #[must_use]
     pub fn debug_scoreboard(&self) -> [u32; 2] {
-        core::array::from_fn(|bank| {
-            (0_u8..32).fold(0, |mask, reg| {
-                mask | (u32::from(
-                    self.pending_register(if bank == 0 { reg } else { reg | 32 }, None),
-                ) << reg)
-            })
-        })
+        let [a, b, c, d, e, f, g, h] = self.pending_registers().to_le_bytes();
+        [
+            u32::from_le_bytes([a, b, c, d]),
+            u32::from_le_bytes([e, f, g, h]),
+        ]
     }
 
     /// Advance exactly one system clock. `host_local_busy` reserves this
