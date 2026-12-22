@@ -1201,3 +1201,32 @@ shell-debugger-jag-load-wait = Wait ticks
 shell-debugger-jag-load-waiting = Run through a complete video field to see bus load.
 shell-debugger-jag-object-processor = Object Processor
 shell-debugger-jag-blitter = Blitter
+
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = Guest faults
+debug-a5200-fault-start = Start detectors
+debug-a5200-fault-stop = Stop detectors
+debug-a5200-fault-clear = Clear findings
+debug-a5200-fault-cold = Start at power-on to check for RAM reads before the first write.
+debug-a5200-fault-empty = Nothing found yet.
+debug-a5200-observation = Observation
+debug-a5200-fault = Possible guest fault
+debug-a5200-copy-prompt = Copy prompt
+debug-a5200-fault-list = ANTIC reached the end of a 1 KiB display list page and read the next byte from the start of the same page. This can be deliberate.
+debug-a5200-fault-screen = ANTIC reached the end of a 4 KiB screen data page and read the next byte from the start of the same page. This can be deliberate.
+debug-a5200-fault-base = The value written to PMBASE or CHBASE sets bits that ANTIC ignores at this alignment.
+debug-a5200-fault-dli = A display list interrupt arrived while an earlier one was still running. Check that the handler returns before the next interrupt.
+debug-a5200-fault-vbi = The vertical blank handler was still running at the next vertical blank. Check how much work it does before returning.
+debug-a5200-fault-vector = The interrupt handler read a byte of its RAM vector before anything had written it. Set both bytes before enabling the interrupt.
+debug-a5200-fault-irq = The same POKEY interrupt source stayed pending across three entries. Check where the handler acknowledges that source.
+debug-a5200-fault-pot = The game read a POT register while its scan was still running. Wait for that channel’s bit in ALLPOT to clear if you need the final value.
+debug-a5200-fault-ram = The CPU read RAM before anything had written that byte. Check where the program initializes it.
+debug-a5200-fault-stack = More than 256 stack bytes were still in use, so a push overwrote a live byte. Check for unbalanced pushes or calls that never return.
+debug-a5200-fault-jam = SALLY fetched a JAM instruction and stopped executing. Check the instruction and how control reached it.
+debug-a5200-fault-hotspot = A write reached a cartridge bank selector during an indexed store from outside the selector range or a dummy write. Check the address and whether the bank switch was intended.
+debug-a5200-fault-facts = Address { $address } · Frame { $frame } · Line { $line } · Slot { $slot }
+debug-a5200-fault-value = Value { $value }
+debug-a5200-fault-pc = CPU instruction { $pc }
+debug-a5200-prompt-observation = Help me check whether this Atari 5200 behavior is intentional and explain what the hardware does.
+debug-a5200-prompt-fault = Help me trace the cause of this Atari 5200 finding and suggest a change if needed.
