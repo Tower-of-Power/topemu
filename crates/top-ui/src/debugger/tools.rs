@@ -232,6 +232,11 @@ pub(super) enum Data {
         view: Option<Box<LynxEventsView>>,
         selected: Option<Box<lynx_events::SelectedSource>>,
     },
+    A5200Faults {
+        on: bool,
+        rows: Vec<a5200::faults::Row>,
+        ram_armed: bool,
+    },
     A2600Faults {
         on: bool,
         view: Option<Box<A2600FaultsView>>,
@@ -372,7 +377,8 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.neogeo_system_supported() {
         panels.push(Panel::NeoSystem);
     }
-    if probe.a2600_faults_tracking().is_some()
+    if probe.a5200_faults_tracking().is_some()
+        || probe.a2600_faults_tracking().is_some()
         || probe.gb_faults_tracking().is_some()
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
@@ -638,7 +644,16 @@ impl Request {
                 Data::LynxEvents { on, view, selected }
             }
             Panel::Faults => {
-                if let Some(on) = probe.gb_faults_tracking() {
+                if let Some(on) = probe.a5200_faults_tracking() {
+                    let view = probe.a5200_faults_view().ok();
+                    let ram_armed = view.as_ref().is_some_and(|view| view.ram_armed);
+                    let rows = view.map_or_else(Vec::new, |view| a5200::faults::rows(probe, view));
+                    Data::A5200Faults {
+                        on,
+                        rows,
+                        ram_armed,
+                    }
+                } else if let Some(on) = probe.gb_faults_tracking() {
                     let view = probe.gb_faults_view().ok().map(Box::new);
                     Data::GuestFaults {
                         on,
@@ -873,7 +888,6 @@ impl Tools {
                 (Panel::Events, "Events"),
                 (Panel::GbEvents, "GB events"),
                 (Panel::LynxEvents, "Lynx events"),
-                (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, profiler.as_str()),
@@ -892,6 +906,7 @@ impl Tools {
                 }
             }
             for (panel, id) in [
+                (Panel::Faults, "debug-guest-faults"),
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
                 (Panel::A7800Audio, "debug-a7800-audio"),
@@ -1216,6 +1231,14 @@ impl Tools {
                 toggle.as_ref().clone(),
                 clear.as_ref().clone(),
             ),
+            (
+                Panel::Faults,
+                Data::A5200Faults {
+                    on,
+                    rows,
+                    ram_armed,
+                },
+            ) => a5200::faults::show(ui, *on, *ram_armed, rows),
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }

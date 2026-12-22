@@ -96,6 +96,12 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
     if d.kind == Kind::PcfxFatalException {
         return pcfx_notice(d);
     }
+    if d.kind.is_a5200() {
+        return GuestNotice {
+            title: d.kind.id(),
+            body: a5200_facts(d),
+        };
+    }
     let at = d.address;
     let (title, body) = match d.kind {
         Kind::X32RvWindowFetch => match writer_pc(d).filter(|&pc| in_high_window(pc)) {
@@ -175,6 +181,26 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         _ => return a2600_notice(d, &|address| format!("${address:04X}")),
     };
     GuestNotice { title, body }
+}
+
+// The debugger translates the rule and its evidence. Other consumers get a
+// stable rule ID and raw values from the shared, locale-independent API.
+fn a5200_facts(d: &GuestDiagnostic) -> String {
+    let mut facts = format!("Atari 5200 · ${:04X} · {}", d.address, d.at);
+    if let GuestDetail::A5200 {
+        pc,
+        value,
+        frame,
+        line,
+        slot,
+    } = d.detail
+    {
+        let _ = write!(facts, " · ${value:02X} · ({frame}, {line}, {slot})");
+        if let Some(pc) = pc {
+            let _ = write!(facts, " · SALLY ${pc:04X}");
+        }
+    }
+    facts
 }
 
 fn pcfx_notice(d: &GuestDiagnostic) -> GuestNotice {
@@ -862,6 +888,16 @@ fn tdo_notice(d: &GuestDiagnostic) -> GuestNotice {
 #[must_use]
 #[allow(clippy::too_many_lines)] // Single Copy-prompt formatter across all supported system families.
 pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
+    if d.kind.is_a5200() {
+        let mut text = format!("{}\n{}", d.kind.id(), a5200_facts(d));
+        if let GuestDetail::A5200 { pc: Some(pc), .. } = d.detail {
+            let _ = write!(text, "\n{}", context.at(d.cpu, u32::from(pc)));
+        }
+        if let Some(sha1) = context.rom_sha1 {
+            let _ = write!(text, "\nSHA-1 {sha1}");
+        }
+        return text;
+    }
     if d.kind == GuestDiagnosticKind::PcfxFatalException {
         let notice = pcfx_notice(d);
         return format!(

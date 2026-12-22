@@ -11,7 +11,9 @@ use top_core::{
     },
     av::{self, FrameSink, PixelCode},
 };
-use top_host_api::{A7800AudioMix, FieldInfo, FrameRef, PixelFormat, Ratio, StopDetail};
+use top_host_api::{
+    A7800AudioMix, FieldInfo, FrameRef, Line, PixelFormat, Ratio, SourceId, StopDetail,
+};
 use top_time::A7800Timebase;
 
 use crate::FrameDigests;
@@ -66,7 +68,10 @@ pub(super) fn ratio(numerator: u64, denominator: u64) -> Ratio {
 }
 
 pub(super) fn field_info(boundary: FrameBoundary, region: A7800TimingProfile) -> FieldInfo {
-    let info = boundary.field_info(region);
+    host_info(boundary.field_info(region))
+}
+
+fn host_info(info: av::FieldInfo) -> FieldInfo {
     FieldInfo {
         index: info.index,
         start: Time::a7800(info.start),
@@ -93,6 +98,8 @@ pub(super) struct Capture {
     lines: Vec<av::SourceLine>,
     spans: Vec<av::SourceSpan>,
     codes: Vec<PixelCode>,
+    /// The sealed lines in the host's time and source types.
+    projected: Vec<Line>,
     pub(super) prefix: Option<av::FieldPrefix>,
     pub(super) first: u64,
     pub(super) pcm: Vec<[i16; 2]>,
@@ -107,6 +114,7 @@ impl Capture {
             lines: vec![av::SourceLine::default(); MAX_HEIGHT],
             spans: vec![av::SourceSpan::default(); MAX_HEIGHT],
             codes: vec![PixelCode(0); WIDTH * MAX_HEIGHT],
+            projected: Vec::with_capacity(MAX_HEIGHT),
             prefix: None,
             first: 0,
             pcm: Vec::with_capacity(MAX_PCM),
@@ -119,6 +127,7 @@ impl Capture {
     pub(super) fn clear(&mut self) {
         self.prefix = None;
         self.sealed = None;
+        self.projected.clear();
         self.first = 0;
         self.pcm.clear();
         self.listening.pcm.clear();
@@ -231,6 +240,18 @@ impl Capture {
         })
     }
 
+    /// The sealed field as the debugger probe publishes it.
+    pub(super) fn host_field(&self) -> Option<top_host_api::Field<'_>> {
+        let sealed = self.sealed?;
+        Some(top_host_api::Field {
+            info: host_info(sealed.info),
+            lines: &self.projected,
+            spans: &self.spans[..sealed.spans],
+            codes: &self.codes[..sealed.codes],
+            select: &[],
+        })
+    }
+
     pub(super) fn finish(
         &mut self,
         boundary: FrameBoundary,
@@ -255,6 +276,13 @@ impl Capture {
             spans: field.spans.len(),
             codes: field.codes.len(),
         });
+        self.projected.clear();
+        self.projected.extend(field.lines.iter().map(|line| Line {
+            source: SourceId(av::SourceId::Maria as u32),
+            raster: line.raster,
+            origin: top_host_api::Time::a7800(line.origin),
+            spans: line.first_span..line.first_span + line.span_count,
+        }));
         let field = self.field()?;
         let vid2 = field.digest()?;
         let aud1 = av::audio_digest(self.first, &self.pcm)?;
