@@ -21,7 +21,8 @@ running its tests; one general test pass is still pending.
   Player. All of them currently show the same unfiltered colours. Frame
   blending is optional. Both apply live.
 - **Library.** `.gba` and `.agb` files, loose or archived. 64 MiB GBA Video
-  paks must be loose files and are recognised by catalogued hash only.
+  paks must be loose files (archive members are capped at 33 MiB) and are
+  recognised by catalogued hash only.
 
 ## Boot modes
 
@@ -29,7 +30,8 @@ No BIOS dump is required.
 
 - **BIOS.** `Auto` uses the stock BIOS from Settings → BIOS when installed, and
   the project's open BIOS ([`firmware/gba-openbios`](../../firmware/gba-openbios))
-  otherwise. `Stock BIOS` refuses to start without the approved dump.
+  otherwise. A chosen file that is not the approved dump is an error, not a
+  silent fallback. `Stock BIOS` refuses to start without the approved dump.
   `Open BIOS` always uses the project image.
 - **Boot path.** `Intro` runs the BIOS startup. `Direct` starts at the
   cartridge entry point, and still uses a BIOS image for exceptions and SWIs.
@@ -84,7 +86,7 @@ file is no longer updated for that session.
   [#653](https://github.com/Tower-of-Power/topemu/issues/653),
   [#657](https://github.com/Tower-of-Power/topemu/issues/657)).
 - Hardware behaviour that is still unknown is listed in the module headers
-  under `crates/top-core/src/gba/` (ids U-2600 to U-2679).
+  under `crates/top-core/src/gba/` (sparse ids in the U-2600 to U-2679 block).
 
 The debugger has ARM panels, hardware viewers and a GDB target. The reference
 emulator setup used during development is described in
