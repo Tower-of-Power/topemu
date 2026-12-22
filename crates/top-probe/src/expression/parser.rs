@@ -179,48 +179,7 @@ impl<'a> Parser<'a> {
         } {
             self.expect("(")?;
             let name = self.token();
-            let space = if matches!(self.selector, Selector::Snes(_)) {
-                let space = SnesSpace::parse(name)
-                    .ok_or_else(|| self.error(ParseError::Expected("SNES address space")))?;
-                PeekSpace::Snes(space)
-            } else if self.selector == Selector::Pcfx {
-                PeekSpace::Pcfx {
-                    io: match name {
-                        "v810" => false,
-                        "io" => true,
-                        _ => return Err(self.error(ParseError::Expected("v810 or io"))),
-                    },
-                }
-            } else if self.selector == Selector::A5200 {
-                if !name.eq_ignore_ascii_case("cpu") && !name.eq_ignore_ascii_case("a5200") {
-                    return Err(self.error(ParseError::Expected("cpu or a5200")));
-                }
-                PeekSpace::A5200
-            } else if self.selector == Selector::Pce {
-                PeekSpace::Pce {
-                    physical: match name {
-                        "cpu" | "logical" => false,
-                        "physical" => true,
-                        _ => return Err(self.error(ParseError::Expected("logical or physical"))),
-                    },
-                }
-            } else if self.selector == Selector::Nes {
-                PeekSpace::Nes(
-                    super::nes::space(name)
-                        .ok_or_else(|| self.error(ParseError::Expected("NES address space")))?,
-                )
-            } else if self.selector == Selector::A7800 {
-                PeekSpace::A7800(
-                    a7800_device(name)
-                        .ok_or_else(|| self.error(ParseError::Expected("Atari 7800 device")))?,
-                )
-            } else {
-                PeekSpace::Md(match name {
-                    "m68k" => Cpu::M68k,
-                    "z80" => Cpu::Z80,
-                    _ => return Err(self.error(ParseError::Expected("m68k or z80"))),
-                })
-            };
+            let space = self.peek_space(name)?;
             self.offset += name.len();
             self.expect(",")?;
             let outer_space = self.symbol_space;
@@ -263,6 +222,51 @@ impl<'a> Parser<'a> {
             );
         }
         self.atom(token, start)
+    }
+
+    fn peek_space(&self, name: &str) -> Result<PeekSpace, Error> {
+        Ok(if matches!(self.selector, Selector::Snes(_)) {
+            let space = SnesSpace::parse(name)
+                .ok_or_else(|| self.error(ParseError::Expected("SNES address space")))?;
+            PeekSpace::Snes(space)
+        } else if self.selector == Selector::Pcfx {
+            PeekSpace::Pcfx {
+                io: match name {
+                    "v810" => false,
+                    "io" => true,
+                    _ => return Err(self.error(ParseError::Expected("v810 or io"))),
+                },
+            }
+        } else if self.selector == Selector::A5200 {
+            if !name.eq_ignore_ascii_case("cpu") && !name.eq_ignore_ascii_case("a5200") {
+                return Err(self.error(ParseError::Expected("cpu or a5200")));
+            }
+            PeekSpace::A5200
+        } else if self.selector == Selector::Pce {
+            PeekSpace::Pce {
+                physical: match name {
+                    "cpu" | "logical" => false,
+                    "physical" => true,
+                    _ => return Err(self.error(ParseError::Expected("logical or physical"))),
+                },
+            }
+        } else if self.selector == Selector::Nes {
+            PeekSpace::Nes(
+                super::nes::space(name)
+                    .ok_or_else(|| self.error(ParseError::Expected("NES address space")))?,
+            )
+        } else if self.selector == Selector::A7800 {
+            PeekSpace::A7800(
+                a7800_device(name)
+                    .ok_or_else(|| self.error(ParseError::Expected("Atari 7800 device")))?,
+            )
+        } else {
+            PeekSpace::Md(match name {
+                "m68k" => Cpu::M68k,
+                "z80" => Cpu::Z80,
+                _ => return Err(self.error(ParseError::Expected("m68k or z80"))),
+            })
+        })
     }
 
     fn atom(&mut self, token: &str, start: usize) -> Result<Term, Error> {
