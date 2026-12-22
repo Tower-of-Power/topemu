@@ -178,10 +178,10 @@
 //!    (`crates/top-cart/src/megasd.rs`) and pack importer
 //!    (`crates/top-content/src/disc/mdplus.rs`) supply track metadata,
 //!    resident PCM and clocked playback, but `MegaSD` has BATE,
-//!    firmware-specific fades and CUE loop directives with provisional
-//!    timing in HACK-0020; it requires a linear MD board without the PRO
-//!    transport or save device, and desktop pairing skips 32X. Keep the
-//!    [`music`] semantics separate when reusing PCM facilities.
+//!    firmware-specific fades and CUE loop directives; it requires a
+//!    linear MD board without the PRO transport or save device, and desktop
+//!    pairing skips 32X. Keep the [`music`] semantics separate when reusing
+//!    PCM facilities.
 //! 9. **Tests.** Cross P, W, C, byte lanes, protection and RV; verify bank
 //!    31, remapping bank 0 elsewhere, direct window-0 suppression,
 //!    port write-through, invalid SH responses, the overlap interval and

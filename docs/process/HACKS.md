@@ -71,13 +71,13 @@ the reference 364 spec amendment are instead cited `single-source` behaviour, wh
 `CLEAN-ROOM.md` permits with tagged tests; no plane-size hypothesis is needed
 for that documented Mode-5 / 64 KiB subset.
 
-## MegaSD MD+ hypothesis boundary
+## MegaSD MD+ interim model (replaced)
 
-[HACK-0020](../hacks/HACK-0020-megasd-command-model.md) registers the explicit
-MD+ device's 384 master-cycle command latency and unresolved reset/error
-policies. Its saved diagnostic status reports activation; disabling the model
-refuses profile construction. P3 extends the same entry with explicit onset, loop, volume/fade, hold and 80%
-linear mixer policies; none are claimed as hardware measurements.
+[HACK-0020](../hacks/HACK-0020-megasd-command-model.md) once supplied invented
+MegaSD MD+ latency, reset, error, fade and mixing policies. The cited contract
+in `crates/top-cart/src/megasd.rs` replaced them, and the profile no longer has
+a gate. Its emulator-backed points still need hardware confirmation (U-0531,
+U-0532).
 
 ## Optional SVP enhancement
 

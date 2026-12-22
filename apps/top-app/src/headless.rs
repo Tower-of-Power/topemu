@@ -1009,11 +1009,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                     .map_err(|error| {
                         io::Error::other(crate::load_error::refused(error, Path::new("")).summary)
                     })?;
-                eprintln!(
-                    "topemu: MD+ · MegaSD {} · {}",
-                    firmware.label(),
-                    top_runtime::megasd::HACK
-                );
+                eprintln!("topemu: MD+ · MegaSD {}", firmware.label());
                 for warning in &media.pack.manifest().provenance.warnings {
                     eprintln!("topemu: {warning}");
                 }
@@ -2058,7 +2054,7 @@ mod mdplus_tests {
                 .unwrap();
             let state = session.megasd_state().unwrap();
             assert_eq!(state.firmware, firmware.identity());
-            assert!(state.hack_active && !state.tracks_not_installed && state.cursor.hz != 0);
+            assert!(!state.tracks_not_installed && state.cursor.hz != 0);
         }
     }
 

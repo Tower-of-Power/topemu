@@ -170,9 +170,9 @@ default = true
 [[hacks]]
 id = "HACK-0020"
 title = "MegaSD MD+ interim command/reset model"
-status = "active"
+status = "replaced-by-model"
 component = "top-cart"
-issue = 586
+issue = 260
 default = true
 
 [[hacks]]
