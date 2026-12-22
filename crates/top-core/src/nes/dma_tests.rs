@@ -564,9 +564,10 @@ fn repeated_read_strobes_on_2002_2007_4015_4016_4017() {
     tamper(&mut sys_2007, |m| m.ppu.state.flags = 0);
     tamper(&mut sys_2007, |m| m.ppu.state.v = 0x2000);
     tamper(&mut sys_2007, |m| m.ppu.state.read_buffer = 0x10);
-    assert!(
-        tamper(&mut sys_2007, |m| m.ppu.ciram.write(0, &[0x11, 0x22, 0x33, 0x44]))
-    );
+    assert!(tamper(&mut sys_2007, |m| m
+        .ppu
+        .ciram
+        .write(0, &[0x11, 0x22, 0x33, 0x44])));
     run_to(&mut sys_2007, 25 * NTSC_CPU);
     assert_eq!(sys_2007.peek_cpu(0x0000), 0x22);
     assert_eq!(sys_2007.machine().ppu.state.read_buffer, 0x33);

@@ -308,7 +308,9 @@ fn all_snapshot_forms_preserve_mapper_continuation_video_and_audio() {
     let video = |form| {
         let mut machine = boot();
         let mut ciram = CIRAM;
-        tamper(&mut machine, |m| m.cart.write_ppu(0x234, 0x97, &mut ciram, 0));
+        tamper(&mut machine, |m| {
+            m.cart.write_ppu(0x234, 0x97, &mut ciram, 0)
+        });
         tamper(&mut machine, |m| {
             let ppu = &mut m.ppu;
             ppu.state.flags = 0;

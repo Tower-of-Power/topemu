@@ -986,7 +986,9 @@ mod tests {
             (6, 0xff),
             (7, 0x0c),
         ] {
-            tamper(&mut system, |m| m.cart.write_cpu(0x8000 + slot * 0x0800, bank, 0));
+            tamper(&mut system, |m| {
+                m.cart.write_cpu(0x8000 + slot * 0x0800, bank, 0)
+            });
         }
         // $E800.6/.7 clear: $E0-$FF in both pattern halves map CIRAM pages 0/1.
         tamper(&mut system, |m| m.cart.write_cpu(0xe800, 0x00, 1));

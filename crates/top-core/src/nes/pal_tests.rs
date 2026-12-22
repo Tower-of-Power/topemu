@@ -724,9 +724,10 @@ fn pal_rp2a07_dmc_sync_gating_avoids_io_repeats() {
     tamper(&mut sys_2007, |m| m.ppu.state.flags = 0);
     tamper(&mut sys_2007, |m| m.ppu.state.v = 0x2000);
     tamper(&mut sys_2007, |m| m.ppu.state.read_buffer = 0x10);
-    assert!(
-        tamper(&mut sys_2007, |m| m.ppu.ciram.write(0, &[0x11, 0x22, 0x33, 0x44]))
-    );
+    assert!(tamper(&mut sys_2007, |m| m
+        .ppu
+        .ciram
+        .write(0, &[0x11, 0x22, 0x33, 0x44])));
     run_to(&mut sys_2007, 25 * PAL_CPU);
     assert_eq!(sys_2007.peek_cpu(0x0000), 0x10);
     assert_eq!(sys_2007.machine().ppu.state.read_buffer, 0x11);
@@ -1061,9 +1062,10 @@ fn boot_active_ppu(config: NesConfig, rom: &[u8]) -> System<Nes> {
     let mut sys = System::<Nes>::nes_power_on(config, rom, INSTANCE).unwrap();
     tamper(&mut sys, |m| m.ppu.state.flags = 0);
     tamper(&mut sys, |m| m.ppu.state.mask = 0x1e);
-    assert!(
-        tamper(&mut sys, |m| m.ppu.palette.write(0, &[0x0f, 0x16, 0x2a, 0x30]))
-    );
+    assert!(tamper(&mut sys, |m| m
+        .ppu
+        .palette
+        .write(0, &[0x0f, 0x16, 0x2a, 0x30])));
     sys
 }
 

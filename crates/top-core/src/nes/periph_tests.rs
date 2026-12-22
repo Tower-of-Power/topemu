@@ -646,7 +646,10 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
                 NesConsoleProfile::Nes001,
             )
         });
-        tamper(sys, |m| m.joy.set_power_pad(1, (1 << 1) | (1 << 0) | (1 << 3) | (1 << 2)));
+        tamper(sys, |m| {
+            m.joy
+                .set_power_pad(1, (1 << 1) | (1 << 0) | (1 << 3) | (1 << 2))
+        });
     }
     // Schedule a DMC reload to hit right on the first LDA $4017 read (m2_cycle 22).
     with_dmc.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
@@ -669,7 +672,10 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
     let mut m_base = System::<Nes>::nes_power_on(NesConfig::ntsc(), &mouse_rom, INSTANCE).unwrap();
     let mut m_dmc = System::<Nes>::nes_power_on(NesConfig::ntsc(), &mouse_rom, INSTANCE).unwrap();
     for sys in [&mut m_base, &mut m_dmc] {
-        tamper(sys, |m| m.joy.attach_port(0, NesPortDevice::SnesMouse, 0, NesConsoleProfile::Nes001));
+        tamper(sys, |m| {
+            m.joy
+                .attach_port(0, NesPortDevice::SnesMouse, 0, NesConsoleProfile::Nes001)
+        });
     }
     m_dmc.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
         ScriptedDmcEvent::reload(16, 0xc000),

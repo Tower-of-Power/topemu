@@ -269,9 +269,10 @@ fn split_restore_mid_scanline_produces_identical_nesv_v1_digest_and_state_hash()
             .map(|i| u8::try_from((i * 3 + 1) & 0x3f).unwrap_or(0))
             .collect();
         assert!(tamper(sys, |m| m.ppu.ciram.write(0, &nt)));
-        assert!(
-            tamper(sys, |m| m.ppu.palette.write(0, &[0x0f, 0x11, 0x22, 0x33]))
-        );
+        assert!(tamper(sys, |m| m
+            .ppu
+            .palette
+            .write(0, &[0x0f, 0x11, 0x22, 0x33])));
         assert!(tamper(sys, |m| m.ppu.oam.write(0, &[20, 5, 0x01, 40])));
     };
 
