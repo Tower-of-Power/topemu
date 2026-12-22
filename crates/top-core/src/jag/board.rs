@@ -23,7 +23,8 @@ use super::{
     tom::Tom,
 };
 
-pub(super) const DRAM_LEN: usize = 0x20_0000;
+pub(super) const DRAM_MASK: u32 = 0x1f_ffff;
+pub(super) const DRAM_LEN: usize = DRAM_MASK as usize + 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub(super) struct BoardState {

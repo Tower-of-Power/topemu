@@ -142,15 +142,42 @@ impl Writes {
 }
 
 #[derive(Default)]
+struct StopMatches {
+    resume: Vec<DebugStop>,
+    matches: Vec<DebugStop>,
+    at: u64,
+}
+
+impl StopMatches {
+    fn offer(&mut self, cut: u64, stop: DebugStop) {
+        if self.resume.iter().any(|key| {
+            key.rule_id == stop.rule_id
+                && key.at == stop.at
+                && key.source == stop.source
+                && key.occurrence == stop.occurrence
+                && key.detail == stop.detail
+                && stop.pending
+        }) {
+            return;
+        }
+        if cut < self.at {
+            self.matches.clear();
+            self.at = cut;
+        }
+        if cut == self.at && !self.matches.contains(&stop) {
+            self.matches.push(stop);
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Debug {
     pub rules: Vec<(RuleId, Rule)>,
     pub writes: Option<Writes>,
     next_id: RuleId,
     progress: Progress,
     trial: Progress,
-    resume: Vec<DebugStop>,
-    matches: Vec<DebugStop>,
-    stop_at: u64,
+    stops: StopMatches,
     host_boundary: Option<u64>,
 }
 
@@ -175,7 +202,7 @@ impl Debug {
         }
         let count = self.rules.len();
         self.rules.retain(|(rule_id, _)| *rule_id != id);
-        self.resume.retain(|key| key.rule_id != id);
+        self.stops.resume.retain(|key| key.rule_id != id);
         count != self.rules.len()
     }
 
@@ -185,11 +212,11 @@ impl Debug {
 
     pub fn idle(&mut self) {
         self.progress = Progress::default();
-        self.resume.clear();
+        self.stops.resume.clear();
     }
 
     pub fn invalidate_resume(&mut self) {
-        self.resume.clear();
+        self.stops.resume.clear();
     }
 
     pub fn restored(&mut self, cut: Time) {
@@ -201,16 +228,16 @@ impl Debug {
 
     pub fn begin(&mut self, target: Time, pending_input: bool) {
         self.host_boundary = pending_input.then_some(target.edge);
-        self.stop_at = target.edge;
-        self.matches.clear();
+        self.stops.at = target.edge;
+        self.stops.matches.clear();
     }
 
     pub fn finish(&mut self, cut: Time) -> Vec<DebugStop> {
-        self.resume.retain(|key| key.at == cut);
-        if cut.edge != self.stop_at {
+        self.stops.resume.retain(|key| key.at == cut);
+        if cut.edge != self.stops.at {
             return Vec::new();
         }
-        let mut matches = core::mem::take(&mut self.matches);
+        let mut matches = core::mem::take(&mut self.stops.matches);
         if let Some(step) = self.progress.step
             && matches.iter().any(|hit| hit.rule_id == step.id)
         {
@@ -221,29 +248,10 @@ impl Debug {
         }
         matches.sort_by_key(|hit| (hit.source.0, hit.at.edge, hit.occurrence, hit.rule_id));
         matches.dedup();
-        self.resume
+        self.stops
+            .resume
             .extend(matches.iter().filter(|hit| hit.pending).cloned());
         matches
-    }
-
-    fn offer(&mut self, cut: u64, stop: DebugStop) {
-        if self.resume.iter().any(|key| {
-            key.rule_id == stop.rule_id
-                && key.at == stop.at
-                && key.source == stop.source
-                && key.occurrence == stop.occurrence
-                && key.detail == stop.detail
-                && stop.pending
-        }) {
-            return;
-        }
-        if cut < self.stop_at {
-            self.matches.clear();
-            self.stop_at = cut;
-        }
-        if cut == self.stop_at && !self.matches.contains(&stop) {
-            self.matches.push(stop);
-        }
     }
 
     fn rules(
@@ -254,10 +262,9 @@ impl Debug {
         pending: bool,
         detail: StopDetail,
     ) {
-        for index in 0..self.rules.len() {
-            let (id, rule) = &self.rules[index];
+        for (id, rule) in &self.rules {
             if rule.source == source && matches_rule(&rule.selector, &detail) {
-                self.offer(
+                self.stops.offer(
                     at + u64::from(!pending),
                     stop(*id, source, at, occurrence, pending, detail.clone()),
                 );
@@ -276,8 +283,7 @@ impl Debug {
         };
         let pending = phase == AccessPhase::Pre;
         // Rule lanes are relative to the access, bit zero denoting its first byte.
-        for index in 0..self.rules.len() {
-            let (id, rule) = &self.rules[index];
+        for (id, rule) in &self.rules {
             if rule.source != source {
                 continue;
             }
@@ -319,7 +325,7 @@ impl Debug {
                         .then_some(access.data),
                     status: (!pending).then_some(access.status as u32),
                 };
-                self.offer(
+                self.stops.offer(
                     at + u64::from(!pending),
                     stop(*id, source, at, ordinal, pending, detail),
                 );
@@ -414,7 +420,7 @@ impl Debug {
             Boundary::Retirement => StopDetail::Step(step.unit),
             Boundary::Handler { pc, accepted_at } => StopDetail::HandlerEntry { pc, accepted_at },
         };
-        self.offer(
+        self.stops.offer(
             cut,
             stop(step.id, step.source(), at, u64::MAX, false, detail),
         );
@@ -465,11 +471,11 @@ impl Debugger for Debug {
             self.step_boundary(step);
         }
         self.trial = progress;
-        (!self.matches.is_empty()).then_some(self.stop_at)
+        (!self.stops.matches.is_empty()).then_some(self.stops.at)
     }
 
     fn retain(&mut self, at: u64, events: &[DebugEvent]) {
-        self.resume.retain(|key| key.at.edge > at);
+        self.stops.resume.retain(|key| key.at.edge > at);
         if let Some(writes) = &mut self.writes {
             for event in events {
                 if let DebugEvent::DramWrite { access, lanes } = *event {

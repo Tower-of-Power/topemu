@@ -11,7 +11,7 @@ pub use top_jrisc::Cpu as RiscCpu;
 pub use top_jrisc::{Decoded, Disassembly, Op, Variant, decode, disassemble};
 
 pub use super::machine::{BLITTER, CPU, DSP, GPU, OP};
-use super::{Jag, JagMachine, bus::Target};
+use super::{Jag, JagMachine, board::DRAM_MASK, bus::Target};
 use crate::{System, exec::Execution};
 
 /// A completed logical operand or one applied physical DRAM beat.
@@ -171,7 +171,7 @@ impl System<Jag> {
         let target = m
             .board
             .decode(address, owner, CycleKind::Read, 0, m.bus.state.memcon1);
-        matches!(target, Target::Dram0 | Target::Dram1).then_some(address & 0x1f_ffff)
+        matches!(target, Target::Dram0 | Target::Dram1).then_some(address & DRAM_MASK)
     }
 
     /// # Errors

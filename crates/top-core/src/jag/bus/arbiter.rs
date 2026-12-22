@@ -8,7 +8,7 @@ use top_time::Time;
 
 use crate::exec::{Exec, Execution, Resource};
 
-use super::super::board::{Board, DRAM_LEN};
+use super::super::board::{Board, DRAM_MASK};
 use super::super::debug::{Capture, DebugAccess, DebugEvent};
 use super::super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 
@@ -558,7 +558,7 @@ fn observe_dram_beat(board: &Board, grant: Grant, status: CycleStatus, debug: &m
         debug.push(DebugEvent::DramWrite {
             access: DebugAccess {
                 master: req.owner,
-                address: beat.addr & ((DRAM_LEN as u32) - 1),
+                address: beat.addr & DRAM_MASK,
                 width: beat.len,
                 lanes: beat.byte_enable & (u8::MAX << (8 - beat.len)),
                 kind: req.kind,
