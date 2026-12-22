@@ -1869,6 +1869,47 @@ debug-a7800-unfreeze = Descongelar
 
 ## Atari Jaguar video viewers
 
+debug-jag-audio = Audio de Jaguar
+debug-jag-cd = Jaguar CD
+debug-jag-saves = Dispositivos de guardado
+debug-jag-ports = Puertos de mando
+debug-jag-device-unavailable = Este dispositivo no está disponible en este punto.
+debug-jag-sclk = SCLK efectivo
+debug-jag-sclk-idle = Inactivo
+debug-jag-sclk-internal = Reloj de Jerry
+debug-jag-sclk-external = Reloj externo
+debug-jag-i2s-output = Salida I²S
+debug-jag-cdda-input = Entrada CD-DA
+debug-jag-no-audio = Esperando muestras de audio
+debug-jag-history-cut = Se descartaron { $count } entradas antiguas
+debug-jag-disc = Disco
+debug-jag-fifo = FIFO (palabras de 32 bits)
+debug-jag-fifo-low = Palabra baja retenida
+debug-jag-toc-session = TOC de la sesión { $session }
+debug-jag-dsa = Registro de comandos y respuestas DSA
+debug-jag-dsa-command = Comando
+debug-jag-dsa-response = Respuesta
+debug-jag-sector-disc = Disco { $disc }
+debug-jag-cart-eeprom = EEPROM del cartucho
+debug-jag-cd-eeprom = EEPROM del CD
+debug-jag-memory-track = Memory Track
+debug-jag-save-unfitted = Este dispositivo de guardado no está instalado.
+debug-jag-save-size = { $bytes } bytes · generación { $generation }
+debug-jag-save-offset = Desplazamiento hex.
+debug-jag-port-latch = Registro de fila
+debug-jag-port = Puerto { $port }
+debug-jag-port-empty = Vacío
+debug-jag-port-pad = Mando Jaguar
+debug-jag-port-tap = Team Tap
+debug-jag-port-rotary = Mando giratorio
+debug-jag-port-rotary-id = Mando giratorio con diodo de ID
+debug-jag-port-mouse-st = Ratón ST
+debug-jag-port-mouse-amiga = Ratón Amiga
+debug-jag-port-mouse-amiga-st = Ratón Amiga con adaptador ST
+debug-jag-port-encoder = Fase X/Y { $x }/{ $y } · pasos pendientes { $dx }/{ $dy } · botones { $buttons }
+debug-jag-port-matrix = Filas 0–3 de la matriz · botones Pro
+debug-jag-port-socket = Toma { $socket }
+
 debug-jag-video-objects = Objetos
 debug-jag-video-line-buffers = Búferes de línea
 debug-jag-video-clut = CLUT

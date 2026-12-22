@@ -28,6 +28,7 @@ use crate::{PauseHandle, WriteAck, md::NoMemory};
 
 mod bus_debug;
 mod debug;
+mod device_debug;
 mod faults;
 mod input;
 mod metrics;

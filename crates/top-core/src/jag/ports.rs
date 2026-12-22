@@ -466,6 +466,34 @@ pub(super) struct Ports {
     jacks: [Port; 2],
 }
 
+/// A controller jack observed without polling or advancing its encoders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortView {
+    pub device: Controller,
+    pub sockets: u8,
+    pub pads: [Pad; 4],
+    pub buttons: u8,
+    pub phase: [u8; 2],
+    pub queued: [i8; 2],
+}
+
+impl Ports {
+    pub(super) fn view(&self, region: JagStandard) -> (u16, [u16; 2], [PortView; 2]) {
+        let (joy, buttons) = self.words(region);
+        let ports = self.jacks.each_ref().map(|port| PortView {
+            device: port.controller(),
+            sockets: (0..4).fold(0, |mask, socket| {
+                mask | (u8::from(port.has_pad(socket)) << socket)
+            }),
+            pads: [0, 1, 2, 3].map(|socket| port.pad(socket)),
+            buttons: port.buttons,
+            phase: port.phase,
+            queued: port.queue,
+        });
+        (self.row, [joy, buttons], ports)
+    }
+}
+
 impl Device for Ports {
     /// Reset clears the console's latch and rests the encoders. Switches the
     /// player holds stay held.

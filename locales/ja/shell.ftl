@@ -1866,6 +1866,47 @@ debug-a7800-unfreeze = 固定を解除
 
 ## Atari Jaguar video viewers
 
+debug-jag-audio = Jaguar オーディオ
+debug-jag-cd = Jaguar CD
+debug-jag-saves = セーブデバイス
+debug-jag-ports = コントローラーポート
+debug-jag-device-unavailable = 現在の時点ではこのデバイスを利用できません。
+debug-jag-sclk = 実効 SCLK
+debug-jag-sclk-idle = 停止中
+debug-jag-sclk-internal = Jerry クロック
+debug-jag-sclk-external = 外部クロック
+debug-jag-i2s-output = I²S 出力
+debug-jag-cdda-input = CD-DA 入力
+debug-jag-no-audio = オーディオサンプルを待機中
+debug-jag-history-cut = 古い項目を { $count } 件破棄
+debug-jag-disc = ディスク
+debug-jag-fifo = FIFO（32 ビットワード）
+debug-jag-fifo-low = ラッチ済み下位ワード
+debug-jag-toc-session = セッション { $session } の TOC
+debug-jag-dsa = DSA コマンドと応答のログ
+debug-jag-dsa-command = コマンド
+debug-jag-dsa-response = 応答
+debug-jag-sector-disc = ディスク { $disc }
+debug-jag-cart-eeprom = カートリッジ EEPROM
+debug-jag-cd-eeprom = CD EEPROM
+debug-jag-memory-track = Memory Track
+debug-jag-save-unfitted = このセーブデバイスは装着されていません。
+debug-jag-save-size = { $bytes } バイト · 世代 { $generation }
+debug-jag-save-offset = 16 進オフセット
+debug-jag-port-latch = 行ラッチ
+debug-jag-port = ポート { $port }
+debug-jag-port-empty = 未接続
+debug-jag-port-pad = Jaguar パッド
+debug-jag-port-tap = Team Tap
+debug-jag-port-rotary = ロータリーコントローラー
+debug-jag-port-rotary-id = 識別ダイオード付きロータリーコントローラー
+debug-jag-port-mouse-st = ST マウス
+debug-jag-port-mouse-amiga = Amiga マウス
+debug-jag-port-mouse-amiga-st = ST アダプター接続の Amiga マウス
+debug-jag-port-encoder = X/Y 位相 { $x }/{ $y } · 保留 { $dx }/{ $dy } · ボタン { $buttons }
+debug-jag-port-matrix = スイッチマトリックスの行 0–3 · Pro ボタン
+debug-jag-port-socket = ソケット { $socket }
+
 debug-jag-video-objects = オブジェクト
 debug-jag-video-line-buffers = ラインバッファ
 debug-jag-video-clut = CLUT

@@ -181,6 +181,12 @@ impl Jerry {
         .min()
     }
 
+    /// Raw SCLK divider, SMODE and internal half-period in board ticks.
+    #[must_use]
+    pub fn serial_debug(&self, system: u64) -> (u8, u8, Option<u64>) {
+        self.serial.debug_config(system)
+    }
+
     #[must_use]
     pub fn serial_output(self) -> SerialOutput {
         self.serial.output()
