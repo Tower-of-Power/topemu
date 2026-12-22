@@ -140,6 +140,12 @@
 //!    Normal completion timer at these writes; mGBA can schedule a solo
 //!    completion and drives idle SC high, which published observations
 //!    suggest may float electrically. Present idle SC high to software.
+//!    Pending U-2678, a stopped parent pauses the schedule. A stopped
+//!    child ends the round with an error on the next cable dispatch. A
+//!    child whose busy latch was already set retains receive words and
+//!    busy until its first resumed oscillator edge, then reports error.
+//!    The ideal local token follows the topology. A start without all
+//!    seats ready to participate leaves the link idle and posts no IRQ.
 //!    U-2678 tracks intra-round timing, idle polarity and the error latch.
 //! 5. **General-purpose** (single-source, GBATEK \[1]). RCNT bits 4–7
 //!    control output enable per pin (0=input, 1=output); bits 0–3 write

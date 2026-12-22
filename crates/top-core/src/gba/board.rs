@@ -1277,6 +1277,11 @@ impl Machine {
         self.apply_inputs(edge, detached)
     }
 
+    pub(super) fn sio_running(&self, edge: u64) -> bool {
+        let power = self.firmware.power;
+        !power.waiting() || power.next(self.board.tick) == edge
+    }
+
     pub(super) fn stage_sio_clock(&mut self, edge: u64) -> bool {
         let tick = self.board.tick;
         edge == self.firmware.power.next(tick) && self.devices.sio.clock_edge(MasterCycle(tick))
@@ -1459,7 +1464,8 @@ impl Machine {
                 GbaInput::ExternalSio(pins) => {
                     self.devices.sio.external(pins);
                     if detached {
-                        let signal = self.devices.sio.resolve_detached(true);
+                        let shift = self.sio_running(edge);
+                        let signal = self.devices.sio.resolve_detached(shift);
                         serial.serial_irq |= signal.serial_irq;
                         serial.gpio_si_wake |= signal.gpio_si_wake;
                     }

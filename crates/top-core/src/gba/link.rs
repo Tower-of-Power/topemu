@@ -136,7 +136,7 @@ impl Round {
             return self.start.saturating_add(budget);
         }
         let cycles = |n| u64::from(n) * 16_777_216 / BAUD[usize::from(self.baud)];
-        let slack = budget - cycles(total);
+        let slack = budget.saturating_sub(cycles(total));
         let gaps = u64::from(bit / FRAME_BITS);
         self.start
             .saturating_add(cycles(bit) + slack * gaps / u64::from(seats))
@@ -297,28 +297,45 @@ impl GbaLinkMachine {
         })
     }
 
-    fn resolve<const REVERSE: bool>(&mut self, shift: bool) -> [SioSignals; MAX_SEATS] {
+    fn resolve<const REVERSE: bool>(&mut self, edge: u64, shift: bool) -> [SioSignals; MAX_SEATS] {
         if shift {
             let pins = self.levels();
             for i in indices::<REVERSE>(self.seats.len()) {
-                self.seats[i].devices.sio.present(!pins[i].sc);
+                let seat = &mut self.seats[i];
+                if seat.sio_running(edge) {
+                    seat.devices.sio.present(!pins[i].sc);
+                }
             }
         }
         let pins = self.levels();
         let mut signals = [SioSignals::default(); MAX_SEATS];
         for i in indices::<REVERSE>(self.seats.len()) {
-            signals[i] = self.seats[i].devices.sio.receive(pins[i], shift);
+            let seat = &mut self.seats[i];
+            let shift = shift && seat.sio_running(edge);
+            signals[i] = seat.devices.sio.receive(pins[i], shift);
         }
         signals
     }
 
     fn round_edge(&mut self, edge: u64) -> [SioSignals; MAX_SEATS] {
-        let signals = [SioSignals::default(); MAX_SEATS];
+        let mut signals = [SioSignals::default(); MAX_SEATS];
         let Some(mut round) = self.cable.round else {
+            // A child asleep at an abort reports its missed round on the
+            // first live oscillator edge, with the old receive words.
+            for (i, seat) in self.seats.iter_mut().enumerate() {
+                if seat.devices.sio.multi_busy()
+                    && seat.firmware.power.next(seat.board.tick) == edge
+                {
+                    signals[i] = seat.devices.sio.multi_finish(seat_id(i).0, true);
+                }
+            }
             return signals;
         };
-        if !self.ready() || !self.seats[0].devices.sio.multi_busy() {
-            return self.finish_round(true);
+        if !self.ready()
+            || !self.seats[0].devices.sio.multi_busy()
+            || self.seats[1..].iter().any(|seat| !seat.sio_running(edge))
+        {
+            return self.finish_round(edge, true);
         }
         if self.seats[0]
             .firmware
@@ -342,7 +359,7 @@ impl GbaLinkMachine {
                 seat.devices.sio.multi_word(round.slot(), round.recv);
             }
             if next == self.cable.count * FRAME_BITS {
-                return self.finish_round(round.error);
+                return self.finish_round(edge, round.error);
             }
             round.send = self.seats[usize::from(next / FRAME_BITS)]
                 .devices
@@ -363,11 +380,11 @@ impl GbaLinkMachine {
         }
     }
 
-    fn finish_round(&mut self, error: bool) -> [SioSignals; MAX_SEATS] {
+    fn finish_round(&mut self, edge: u64, error: bool) -> [SioSignals; MAX_SEATS] {
         self.cable.round = None;
         let mut signals = [SioSignals::default(); MAX_SEATS];
         for (i, seat) in self.seats.iter_mut().enumerate() {
-            if seat.devices.sio.multi_busy() {
+            if seat.devices.sio.multi_busy() && seat.sio_running(edge) {
                 signals[i] = seat.devices.sio.multi_finish(seat_id(i).0, error);
             }
         }
@@ -376,9 +393,15 @@ impl GbaLinkMachine {
 
     fn bus_wires(&mut self, edge: u64) -> [SioSignals; MAX_SEATS] {
         let ready = self.ready();
+        let can_start = ready
+            && self.cable.round.is_none()
+            && self
+                .seats
+                .iter()
+                .all(|seat| seat.sio_running(edge) && !seat.devices.sio.multi_busy());
         let parent = &mut self.seats[0];
         let start = parent.devices.sio.take_multi_start();
-        if let Some(baud) = start.filter(|_| ready && self.cable.round.is_none()) {
+        if let Some(baud) = start.filter(|_| can_start) {
             parent.devices.sio.multi_begin();
             // The beat may be a debugger effect off the oscillator grid.
             let local = parent.board.tick;
@@ -396,7 +419,7 @@ impl GbaLinkMachine {
             seat.devices.sio.take_multi_start();
         }
         if self.cable.round.is_some() && !ready {
-            self.finish_round(true)
+            self.finish_round(edge, true)
         } else {
             [SioSignals::default(); MAX_SEATS]
         }
@@ -415,13 +438,13 @@ impl GbaLinkMachine {
                 false,
             );
         }
-        let input = self.resolve::<REVERSE>(true);
+        let input = self.resolve::<REVERSE>(edge, true);
         let round = self.round_edge(edge);
         let mut clocked = false;
         for i in indices::<REVERSE>(count) {
             clocked |= self.seats[i].stage_sio_clock(edge);
         }
-        let scheduled = self.resolve::<REVERSE>(clocked);
+        let scheduled = self.resolve::<REVERSE>(edge, clocked);
         let mut phases = [const { None }; MAX_SEATS];
         for i in indices::<REVERSE>(count) {
             let seat = &mut self.seats[i];
@@ -441,7 +464,7 @@ impl GbaLinkMachine {
             }
         }
         let round = self.bus_wires(edge);
-        let writes = self.resolve::<REVERSE>(false);
+        let writes = self.resolve::<REVERSE>(edge, false);
         for i in indices::<REVERSE>(count) {
             if let Some(phase) = phases[i].as_ref() {
                 let seat = &mut self.seats[i];

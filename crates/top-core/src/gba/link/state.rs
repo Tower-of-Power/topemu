@@ -107,7 +107,10 @@ impl Stateful for GbaLinkMachine {
             {
                 return Err(StateError::InvalidScalar);
             }
-        } else if s.seats[..count].iter().any(|seat| seat.sio.multi_busy()) {
+        } else if s.seats[..count]
+            .iter()
+            .any(|seat| seat.sio.multi_busy() && !seat.serial_paused())
+        {
             return Err(StateError::InvalidScalar);
         }
         for (seat, id) in s.seats.iter().zip(&config.identities) {

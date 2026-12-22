@@ -119,7 +119,7 @@ fn start_multi(system: &mut System<GbaLink>, words: &[u16]) {
         );
     }
     run(system, after(1));
-    assert_eq!(read(system, 0, 0x128, Size::Byte) & 0x0c, 0x08);
+    assert_eq!(read(system, 0, 0x128, Size::Word) & 0x300c, 0x2008);
     assert_eq!(read(system, 1, 0x128, Size::Byte) & 0x0c, 0x0c);
     write(system, 0, 4, 0x128, Size::Byte, 0x83);
     run(system, after(4));
@@ -202,9 +202,10 @@ fn multiplayer_order_and_atomic_midround_restore() {
 #[test]
 fn gpio_falling_si_wakes_only_the_stopped_seat() {
     let mut system = link(2);
-    write(&mut system, 0, 1, 0x134, Size::Word, 0x8088);
+    write(&mut system, 0, 1, 0x134, Size::Word, 0xbe88);
     write(&mut system, 1, 1, 0x134, Size::Word, 0x8100);
     run(&mut system, after(1));
+    assert_eq!(read(&system, 0, 0x134, Size::Word) & 0x3e00, 0);
     write(&mut system, 1, 2, 0x200, Size::Word, 0x80);
     run(&mut system, after(2));
     write(&mut system, 1, 8, 0x301, Size::Byte, 0x80);
@@ -343,4 +344,79 @@ fn single_pak_boots_downloaded_code_through_guest_bios() {
         system.gba_link_peek(SeatId(1), ENTRY + 4, Size::Word),
         Some(0x0102)
     );
+}
+
+fn keypad_stop(system: &mut System<GbaLink>, start: u64) {
+    write(system, 1, start, 0x200, Size::Word, 1 << 12);
+    run(system, after(start));
+    write(system, 1, start + 1, 0x132, Size::Word, 0x4001);
+    run(system, after(start + 1));
+    write(system, 1, start + 2, 0x301, Size::Byte, 0x80);
+    run(system, after(start + 2));
+    assert!(system.machine.sys.seats[1].firmware.power.stopped);
+}
+
+fn wake_keypad(system: &mut System<GbaLink>, cycle: u64) {
+    system
+        .queue_gba_link_input(GbaInputEvent {
+            at: cut(cycle),
+            seat: SeatId(1),
+            seq: 0,
+            input: crate::gba::GbaInput::Keys(crate::gba::KeyMask::new(1).unwrap()),
+        })
+        .unwrap();
+    run(system, after(cycle + 2));
+    assert!(!system.machine.sys.seats[1].firmware.power.stopped);
+}
+
+#[test]
+fn stopped_normal_receiver_tracks_pins_without_shifting() {
+    let mut system = link(2);
+    write(&mut system, 1, 1, 0x12a, Size::Word, 0x56a5);
+    run(&mut system, after(1));
+    write_control(&mut system, 1, 2, 0x4082);
+    run(&mut system, after(2));
+    keypad_stop(&mut system, 3);
+
+    write(&mut system, 0, 10, 0x12a, Size::Word, 0x003c);
+    run(&mut system, after(10));
+    write_control(&mut system, 0, 11, 0x0083);
+    run(&mut system, after(15)); // first falling SC at 11 + 4
+    assert_eq!(read(&system, 1, 0x134, Size::Byte) & 1, 0);
+    run(&mut system, after(75)); // last rising SC at 11 + 64
+    assert_eq!(read(&system, 1, 0x134, Size::Byte) & 1, 1);
+    assert_eq!(read(&system, 1, 0x128, Size::Byte) & 0x80, 0x80);
+    assert_eq!(read(&system, 1, 0x12a, Size::Word), 0x56a5);
+
+    wake_keypad(&mut system, 100);
+    assert_eq!(read(&system, 1, 0x202, Size::Byte), 0);
+    write(&mut system, 0, 103, 0x12a, Size::Word, 0x003c);
+    run(&mut system, after(103));
+    write_control(&mut system, 0, 104, 0x0083);
+    run(&mut system, after(169));
+    assert_eq!(read(&system, 0, 0x12a, Size::Word), 0xa5);
+    assert_eq!(read(&system, 1, 0x12a, Size::Word), 0x563c);
+    assert_eq!(read(&system, 1, 0x202, Size::Byte), 0x80);
+}
+
+#[test]
+fn stopped_multiplayer_child_reports_the_abort_after_resume() {
+    let mut system = link(2);
+    start_multi(&mut system, &[0x1234, 0x5678]);
+    keypad_stop(&mut system, 58);
+
+    run(&mut system, after(62));
+    assert_eq!(read(&system, 0, 0x128, Size::Byte) & 0xc0, 0x40);
+    assert_eq!(read(&system, 0, 0x202, Size::Byte), 0x80);
+    assert_eq!(read(&system, 1, 0x128, Size::Byte) & 0xc0, 0x80);
+    assert_eq!(read(&system, 1, 0x120, Size::Word), 0xffff);
+    let mut slot = system.gba_link_slot();
+    system.save_gba_link_slot(&mut slot).unwrap();
+
+    for _ in 0..2 {
+        wake_keypad(&mut system, 100);
+        assert_eq!(read(&system, 1, 0x128, Size::Byte) & 0xf0, 0x50);
+        assert_eq!(read(&system, 1, 0x120, Size::Word), 0xffff);
+        system.load_gba_link_slot(&mut slot).unwrap();
+    }
 }

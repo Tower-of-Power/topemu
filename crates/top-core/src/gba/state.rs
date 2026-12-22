@@ -105,6 +105,10 @@ impl Scalars {
         self.firmware.power.next(tick)
     }
 
+    pub(super) const fn serial_paused(&self) -> bool {
+        self.firmware.power.waiting()
+    }
+
     pub(super) const fn tick(&self) -> u64 {
         self.board.board.tick
     }
