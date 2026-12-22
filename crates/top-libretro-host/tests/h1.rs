@@ -12,7 +12,7 @@ use std::{
 use top_host_api::{
     AudioSink, ControlError, CoreSession, Effect, EffectKind, EffectSink, ExecutionPhase,
     FrameOutputs, GunInput, HostEvent, HostEventKind, Level, Message, MessageLevel, MessageTarget,
-    MessageType, PcmBatch, RumbleMotor, RunControl, RunOutcome, StateContext, StateError,
+    MessageType, PcmBatch, PortSet, RumbleMotor, RunControl, RunOutcome, StateContext, StateError,
     StateSink, StateSource, StateToken, VideoOut,
 };
 use top_libretro_host::{
@@ -29,6 +29,10 @@ const INCOMPLETE: u8 = 6;
 const MUST_INITIALIZE: u8 = 7;
 const VFS: u8 = 8;
 const HARDWARE: u8 = 9;
+const SPARSE_PORTS: u8 = 10;
+const MEMORY_MAP: u8 = 11;
+#[cfg(unix)]
+const VFS_SYMLINK: u8 = 12;
 
 fn test_lock() -> MutexGuard<'static, ()> {
     static IMAGES: Mutex<()> = Mutex::new(());
@@ -356,10 +360,13 @@ fn rotation_messages_and_levels_follow_frame_boundaries() {
     assert_eq!(session.levels(), Some(active.as_slice()));
     assert_eq!(session.led_state(2), 7);
 
+    assert_eq!(session.messages().len(), 4);
     assert!(run(&mut session, ExecutionPhase::Speculative).is_empty());
+    assert_eq!(session.messages().len(), 4);
     assert_eq!(session.levels(), Some(active.as_slice()));
     assert_eq!(session.led_state(2), 7);
     assert_eq!(run(&mut session, ExecutionPhase::Retained)[0].time.edge, 1);
+    assert_eq!(session.messages().len(), 6);
     assert_eq!(session.rotation(), 3);
     assert_eq!(
         session.levels(),
@@ -523,6 +530,97 @@ fn probe_info_and_hardware_render_refusal_name_the_requested_api() {
     // The failed load deinitialized the image and released its lease.
     let session = frontend();
     assert_eq!(session.info().name, info.name);
+}
+
+#[test]
+#[ignore = "requires the C fixture built by tools/libretro-fixtures.py"]
+fn analog_port_allows_joypad_button_and_mask_queries() {
+    const RETRO_DEVICE_NONE: u32 = 0;
+    const RETRO_DEVICE_ANALOG: u32 = 5;
+    const BUTTON_START: u16 = 1 << 3;
+    const BUTTON_A: u16 = 1 << 8;
+    let _test = test_lock();
+    let mut session = frontend();
+    let buttons = BUTTON_A | BUTTON_START;
+
+    session.set_device(0, RETRO_DEVICE_ANALOG).unwrap();
+    push(&mut session, HostEventKind::Pad { port: 0, buttons });
+    let _ = run(&mut session, ExecutionPhase::Retained);
+    let status = session.save_ram().unwrap();
+    assert_eq!(status[11], 1, "RETRO_DEVICE_ID_JOYPAD_A under ANALOG");
+    assert_eq!(u16::from_le_bytes([status[12], status[13]]), buttons);
+
+    session.set_device(0, RETRO_DEVICE_NONE).unwrap();
+    let _ = run(&mut session, ExecutionPhase::Retained);
+    let status = session.save_ram().unwrap();
+    assert_eq!(status[11], 0, "JOYPAD_A must stay 0 under NONE");
+    assert_eq!(u16::from_le_bytes([status[12], status[13]]), 0);
+}
+
+#[test]
+#[ignore = "requires the C fixture built by tools/libretro-fixtures.py"]
+fn sparse_controller_info_bootstraps_through_highest_populated_port() {
+    let _test = test_lock();
+    let mut session = open(SPARSE_PORTS);
+    // h1_core.c asserts ports == 7 (ports 0, 1, and 2 initialized) during retro_run.
+    assert!(run(&mut session, ExecutionPhase::Retained).is_empty());
+}
+
+#[test]
+#[ignore = "requires the C fixture built by tools/libretro-fixtures.py"]
+fn hosted_memory_view_exposes_memory_map_and_raw_ram() {
+    let _test = test_lock();
+    let mut session = open(MEMORY_MAP);
+    let view = session.hosted_memory_view();
+    assert_eq!(view.regions.len(), 2);
+    assert_eq!(view.regions[0].start, 0x00ff_0000);
+    assert_eq!(view.regions[0].offset, 0);
+    assert_eq!(view.regions[0].len, 8);
+    assert_eq!(view.regions[0].addrspace, "wram");
+    assert_eq!(
+        view.regions[0].data,
+        &[0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b]
+    );
+    assert!(view.regions[1].data.is_empty());
+    assert_eq!(view.regions[1].len, 0);
+    assert_eq!(view.regions[1].addrspace, "null");
+    let expected_sys: Vec<u8> = (0x10u8..0x20u8).collect();
+    assert_eq!(view.system_ram, expected_sys.as_slice());
+    assert_eq!(view.save_ram.len(), 32);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the C fixture built by tools/libretro-fixtures.py"]
+fn vfs_dirent_is_dir_follows_symlinks() {
+    let _test = test_lock();
+    let save = tempfile::tempdir().unwrap();
+    let real_dir = save.path().join("real_dir");
+    let real_file = save.path().join("real_file");
+    fs::create_dir(&real_dir).unwrap();
+    fs::write(&real_file, b"ok").unwrap();
+    std::os::unix::fs::symlink(&real_dir, save.path().join("link_to_dir")).unwrap();
+    std::os::unix::fs::symlink(&real_file, save.path().join("link_to_file")).unwrap();
+    std::os::unix::fs::symlink(
+        save.path().join("missing_target"),
+        save.path().join("dangling_link"),
+    )
+    .unwrap();
+
+    let path = CString::new(save.path().as_os_str().as_encoded_bytes()).unwrap();
+    let mut session = load(
+        Some(VFS_SYMLINK),
+        HostConfig {
+            save_directory: Some(path),
+            ..HostConfig::default()
+        },
+    )
+    .unwrap();
+    assert!(run(&mut session, ExecutionPhase::Retained).is_empty());
+    let status = session.save_ram().unwrap();
+    assert_eq!((status[0], status[1]), (1, 1), "symlink to dir");
+    assert_eq!((status[2], status[3]), (1, 0), "symlink to file");
+    assert_eq!((status[4], status[5]), (1, 0), "dangling symlink");
 }
 
 fn placeholder_core(dir: &Path, id: &str) -> PathBuf {

@@ -1,3 +1,9 @@
+---
+system: gb
+component: "Cold and warm memory contents"
+question: "What are the per-region cold-power distributions, warm-reset retention rules and fresh SRAM states for each hardware profile?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2042 — Cold and warm memory contents
 

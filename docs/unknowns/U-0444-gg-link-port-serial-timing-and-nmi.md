@@ -1,3 +1,11 @@
+---
+system: gg
+component: "EXT port"
+question: "What are the exact serial clock dividers, flag-clear edges, one-instruction enable delay, and simultaneous parallel/serial NMI behaviour?"
+impact: medium
+impact_note: link transfers
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0444 — Game Gear EXT timing and NMI
 

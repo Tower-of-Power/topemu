@@ -1,3 +1,11 @@
+---
+system: nes
+component: "PPU scroll transfer collision phases"
+question: "Which bits of v and t retain, sample or combine their inputs when CPU writes coincide with either scroll increment or a staged reload?"
+impact: high
+impact_note: coincident transfers can alter a single line of scrolling or change downstream fetch addresses
+filed_from: "NES PPU research (#499)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1114 — PPU scroll transfer collision phases
 

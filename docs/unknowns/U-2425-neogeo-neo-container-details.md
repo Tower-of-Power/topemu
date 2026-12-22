@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "`.neo` container details"
+question: "Which writers append bytes after the last region, what encoding do the name and manufacturer fields use, and are any header bytes after offset 94 used?"
+impact: low
+impact_note: "Strict length, ASCII display, reserved bytes ignored on read and written as zero"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2425 — `.neo` container details
 

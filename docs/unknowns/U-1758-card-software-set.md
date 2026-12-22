@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "PC-FXGA software coverage"
+question: "Which register, packet and timing behaviors do in-scope programs use, and what role does the second N-nyuu disc have?"
+impact: low
+impact_note: "acceptance set only."
+filed_from: "[PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21"
+---
 # U-1758 — PC-FXGA software coverage
 
 ## Question

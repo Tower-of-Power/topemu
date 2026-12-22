@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING IRQ acknowledgement"
+question: "Which low and high status strobes clear subcode and raster, and which flags are visible when DMA END and phase mismatch coincide?"
+impact: medium
+impact_note: "The shared IRQ can retrigger indefinitely or lose the next transfer event."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1725 — KING IRQ acknowledgement
 
 **Question**

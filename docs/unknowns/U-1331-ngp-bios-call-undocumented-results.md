@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "BIOS vectors"
+question: "What ABI, if any, belongs to slots $03/$0A/$0C/$0F, and how are numeric status/error bits encoded across BIOS revisions?"
+impact: low
+impact_note: debugger annotation
+---
 # U-1331 — BIOS vectors
 
 ## Question

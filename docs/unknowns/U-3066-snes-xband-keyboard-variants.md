@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND keyboard variants"
+question: "Which alternate, unused or regional keys and layouts are confirmed on physical keyboards?"
+impact: medium
+impact_note: "complete layout and Japanese client input"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3066 — Which physical keys and regions use the documented XBAND scancodes?
 

@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "Reserved register 30 and misaligned port reads"
+question: "Is ID 30 readback 6 invariant over reset, writes and V810 revisions, and which misaligned I/O accesses produce all ones without a port strobe?"
+impact: medium
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1710 — Reserved register 30 and misaligned port reads
 

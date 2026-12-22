@@ -1,3 +1,10 @@
+---
+system: nes
+component: "NES CPU bus retention and decay"
+question: "How long do individual internal and external CPU data lines retain charge, and what drives their decay on each stock board with representative cartridge loads?"
+impact: low
+impact_note: "Long undriven stretches and partially driven reads may expose a bit history different from the digital last-byte model."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1104 — NES CPU bus retention and decay
 

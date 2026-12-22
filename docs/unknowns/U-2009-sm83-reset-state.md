@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CPU reset"
+question: "What is the CPU instruction register, `PC`, IME and EI-pending state in the first M-cycles after reset or power-on on each model, and does a reset during HALT or STOP..."
+impact: low
+impact_note: "Boot ROM hand-off (R-BOOT) and games that reset the console from software need a defined starting state"
+filed_from: "[SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2009 — CPU state after reset and power-on
 

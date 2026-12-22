@@ -1,3 +1,10 @@
+---
+system: md
+component: "TMSS boot ROM"
+question: "Is the 2 KiB TMSS mask boot ROM byte-identical across all standalone ASICs/regions (315-5433, FC1004/FF1004, Toshiba, FJ3002, FQ8007), and how does MAME's 16 KiB `tmss_usa.bin` relate to it?"
+impact: medium
+impact_note: "single open replacement vs per-ASIC variants"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0340 — Whether every standalone TMSS ASIC embeds the identical 2 KiB boot ROM, and MAME's 16 KiB dump provenance
 

@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Memory decode"
+question: "Which byte values and acknowledges appear on reads from unpopulated DRAM and undriven board addresses?"
+impact: medium
+impact_note: "consistent CPU and coprocessor results in empty apertures."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2800 — Board open bus and absent DRAM
 

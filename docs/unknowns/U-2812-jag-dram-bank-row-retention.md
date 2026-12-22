@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "DRAM timing"
+question: "When does Tom close a page across bank swaps, ROM or I/O traffic, initial row access and refresh?"
+impact: medium
+impact_note: "page-hit and page-miss latency across changes in bank, owner or target."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2812 — DRAM bank and row retention
 

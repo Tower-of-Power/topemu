@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "DSPP, DAC and CD-DA clock phase"
+question: "What exact DSPP execution and restart phases, serial divider settings and CD-DA input relationships occur on the supported revisions?"
+impact: high
+impact_note: "distinguishes per-instruction scheduling from the audio delivery deadline and preserves deterministic mix phase"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1007 — DSPP, DAC and CD-DA clock phase
 

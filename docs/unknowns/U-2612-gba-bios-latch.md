@@ -1,3 +1,10 @@
+---
+system: gba
+component: "BIOS protection"
+question: "Does a legal BIOS data read replace the protected BIOS opcode residue?"
+impact: medium
+impact_note: "Guest code can distinguish BIOS service exit paths or test a custom synthetic firmware."
+---
 # U-2612 — BIOS protection
 
 **Question.** Does a legal BIOS data read replace the protected BIOS opcode residue?

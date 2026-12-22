@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "DMA arbitration"
+question: "Which simultaneous requester wins a grant, and when does PBUS completion precede its last wire bit?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1038 — Grant ties and PBUS serial completion
 
 - **Question** — Which simultaneous requester wins a grant, and when does PBUS completion precede its last wire bit?

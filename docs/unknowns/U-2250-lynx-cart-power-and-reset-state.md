@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Cartridge bus / power"
+question: "How do `SYSCTL1` bit 1 and `IODAT` bit 1 gate cartridge power, and what do the 74HC164 shifter and 74HC4040 counter hold on reset or power cycling?"
+impact: low
+impact_note: "power-on and soft-power probes; Gearlynx ignores `SYSCTL1.1`, resets both to 0"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2250 — Cartridge soft-power gating and shift-register/counter reset state
 

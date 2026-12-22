@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CD-DA and Q"
+question: "What are the original direct playback controls, gain behavior, and Q framing and index transitions?"
+impact: medium
+impact_note: "CD player and music"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1063 — direct CD-DA controls and subcode Q
 

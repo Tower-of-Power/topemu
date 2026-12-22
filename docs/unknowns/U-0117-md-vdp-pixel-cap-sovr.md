@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP sprites / status"
+question: "Does the sprite pixel cap set SOVR, or only the count cap?"
+impact: low
+impact_note: the count cap is adopted
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0117 — Does the sprite pixel cap set SOVR?
 
 - System: `md`

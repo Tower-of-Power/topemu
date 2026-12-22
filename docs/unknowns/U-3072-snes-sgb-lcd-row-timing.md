@@ -1,3 +1,10 @@
+---
+system: snes
+component: "ICD2 LCD row timing"
+question: "When do row/bank status and same-bank data become visible at LCD edges?"
+impact: medium
+impact_note: "strip DMA and display transitions"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3072 — ICD2 row visibility and LCD edges
 

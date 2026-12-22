@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "C ROM address wrap"
+question: "What does the sprite fetch read for a tile code beyond the loaded C data, and what do sizes that are not powers of two (for example 6 MiB) address?"
+impact: low
+impact_note: "MAME's mask against the next power of two"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2422 — C ROM address wrap
 

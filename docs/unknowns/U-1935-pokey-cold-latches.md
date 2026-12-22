@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY Cold state"
+question: "Which latches bias to a repeatable value on cold power-up?"
+impact: medium
+impact_note: "reads before the first SKCTL write"
+---
 # U-1935 — POKEY cold latches
 
 **Question** — Which latches reliably bias to particular values on first

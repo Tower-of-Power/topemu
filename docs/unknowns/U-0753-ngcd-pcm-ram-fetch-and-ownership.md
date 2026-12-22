@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "PCM RAM fetch and ownership"
+question: "How do the CD boards resolve ADPCM-A addresses above 1 MiB, and what does a playing voice read when NEO-VOC/NEO-YSA switches PCM DRAM ownership to the CPU/DMA at a coincident fetch?"
+impact: medium
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0753 — PCM RAM address decode and simultaneous accesses
 
 - **Question** — How do the CD boards resolve ADPCM-A addresses above 1 MiB, and what does a playing voice read when NEO-VOC/NEO-YSA switches PCM DRAM ownership to the CPU/DMA at a coincident fetch?

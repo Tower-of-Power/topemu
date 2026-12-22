@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Bank select out of range and the initial window"
+question: "What does the window show after a bank-select write that names a bank beyond the ROM, a ROM that is not a multiple of 1 MiB, or a ROM of 1 MiB or less, and what does..."
+impact: low
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2409 — Bank select out of range and the initial window
 

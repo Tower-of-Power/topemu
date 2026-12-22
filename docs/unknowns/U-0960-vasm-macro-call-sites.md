@@ -1,3 +1,9 @@
+---
+system: md
+component: vasm old listing macro call sites
+question: "How can a consumer of a vasm `-Lfmt=old` listing recover the invoking file and line for every byte row produced by a macro expansion, including nested macros and invocations hidden by listing directives?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0960 — vasm old listing macro call sites
 

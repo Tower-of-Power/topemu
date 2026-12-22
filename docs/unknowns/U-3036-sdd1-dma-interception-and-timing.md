@@ -1,3 +1,11 @@
+---
+system: snes
+component: "S-DD1 DMA / timing"
+question: "How does S-DD1 silicon distinguish DMA from CPU reads at snooped `$43x2–$43x4`, handle non-fixed DMA or multi-channel overlap, and pace decompression cycles?"
+impact: medium
+impact_note: "bus-exact DMA/HDMA timing and non-standard interception probes"
+filed_from: "[SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3036 — S-DD1 DMA-vs-CPU interception, non-fixed addressing, multi-channel overlap, and timing
 

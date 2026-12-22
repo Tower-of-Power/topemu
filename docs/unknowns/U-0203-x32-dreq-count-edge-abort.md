@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X DREQ length"
+question: "Exact decrement edge, partial-block readback and recovery after a 68S abort"
+impact: medium
+impact_note: streaming and reset recovery
+---
 # U-0203 — DREQ length counter edge, partial-block readback and 68S abort recovery
 
 - System: `32x`

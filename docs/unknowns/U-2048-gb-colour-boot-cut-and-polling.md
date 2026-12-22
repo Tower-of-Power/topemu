@@ -1,3 +1,10 @@
+---
+system: gb
+component: "Colour boot"
+question: "What are the palette poll edges, exact cut and native AGB flags?"
+impact: medium
+impact_note: affects mode entry and phase matching
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2048 — Colour boot cut, palette input timing and AGB flags
 

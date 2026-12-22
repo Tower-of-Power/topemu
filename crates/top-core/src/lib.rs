@@ -18,6 +18,7 @@ mod topsound_expansion;
 pub mod a2600;
 pub mod a5200;
 pub mod a7800;
+pub mod a8;
 mod cd_layout;
 mod cdrom;
 mod diagnostics;
@@ -74,6 +75,7 @@ pub use exec::{
     Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, MasterSlot, Play,
     ProfiledPlay, RegisterChange, Resource, ResourceTable, ResumeSet, Rewind, RuleMatch, RunFault,
     RunOutcome, Silent, StopCause, StopRequest, StopSite, Storage, SubmitError, System, TableKind,
+    Tapped,
 };
 #[cfg(feature = "md-bench")]
 #[doc(hidden)]

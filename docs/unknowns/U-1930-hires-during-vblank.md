@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "High resolution in vertical blank"
+question: "Which colours and collisions result from playfield codes received in vertical blank, and how far does the picture sync move?"
+impact: low
+impact_note: "only display lists that run a high-resolution mode into line 248"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1930 — High-resolution data during vertical blank
 

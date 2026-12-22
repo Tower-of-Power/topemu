@@ -1,3 +1,9 @@
+---
+system: gba
+component: "GBA legacy-mode and GBP board handoff"
+question: "Which writes and pin timings complete the legacy switch on AGB and AGS, and which GBP host/board signals differ from handhelds?"
+impact: medium
+---
 # U-2672 — GBA legacy-mode and GBP board handoff
 
 ## Question

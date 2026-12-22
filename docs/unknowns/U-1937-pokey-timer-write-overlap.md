@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY Timer writes"
+question: "How do live clock and link changes interact with borrows and STIMER?"
+impact: high
+impact_note: "timer IRQ and audio phase"
+---
 # U-1937 — POKEY timer writes around an in-flight borrow
 
 **Question** — How does a live fast/slow or link-mux change interact with a

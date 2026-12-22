@@ -1,3 +1,9 @@
+---
+system: gba
+component: "GBA multiboot timing and failure edges"
+question: "What are stock receiver/sender timeouts, last-response ordering, retry limits and no-cart mode selection delays?"
+impact: medium
+---
 # U-2676 — GBA multiboot timing and failure edges
 
 ## Question

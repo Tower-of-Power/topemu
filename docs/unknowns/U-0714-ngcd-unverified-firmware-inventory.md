@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD uncataloged firmware variants"
+question: "Are original SMKDan 0.07 release images or hash-verified late top-loader ROMs in the owner corpus under other names or containers?"
+impact: low
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0714 — Neo Geo CD uncataloged firmware variants
 

@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "LCD colour calibration"
+question: "How do digital channel levels map to measured light on stock I and II panels?"
+impact: low
+impact_note: presentation colour only
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2268 — Stock LCD colour palette calibration
 

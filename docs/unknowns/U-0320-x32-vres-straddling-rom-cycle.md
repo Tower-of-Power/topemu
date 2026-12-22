@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Cartridge / VRES"
+question: "What happens to a granted SH-2 ROM beat spanning VRES?"
+impact: medium
+impact_note: hot restart during external access
+---
 # U-0320 — SH-2 ROM beat spanning VRES assertion
 
 - System: `32x`

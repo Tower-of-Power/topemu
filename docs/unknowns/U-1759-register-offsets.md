@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6273 register and unsupported access behavior"
+question: "What are the observable values for undocumented reset bits, unsupported access widths, reserved offsets and malformed command encodings?"
+impact: low
+impact_note: "unsupported accesses and diagnostics."
+filed_from: "[PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21"
+---
 # U-1759 — HuC6273 register and unsupported access behavior
 
 ## Question

@@ -1,3 +1,10 @@
+---
+system: gba
+component: "IRQ request race"
+question: "Which simultaneous set/acknowledge wins, and which short IRQ pulses reach the pipeline?"
+impact: medium
+impact_note: "Interrupt handlers can lose a source or take a late exception."
+---
 # U-2622 — IRQ request race
 
 **Question.** Which simultaneous set/acknowledge wins, and which short IRQ pulses reach the

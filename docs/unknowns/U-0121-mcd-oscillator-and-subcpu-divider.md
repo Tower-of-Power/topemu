@@ -1,3 +1,11 @@
+---
+system: mcd
+component: "Mega CD clock"
+question: "What is the Mega CD oscillator frequency, and what divider clocks the sub-CPU?"
+impact: high
+impact_note: "every sub-CPU and CD-domain ratio uses this number"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0121 — Mega CD oscillator frequency and the sub-CPU divider
 
 - System: `mcd`

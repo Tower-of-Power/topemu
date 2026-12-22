@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Stock disc boot"
+question: "Which documented boot builds and successful handoff observations correspond to retail BIOS hashes?"
+impact: high
+impact_note: stock boot compatibility
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1067 — observed boot stages by stock BIOS identity
 

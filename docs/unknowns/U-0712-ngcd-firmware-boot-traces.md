@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD ordered boot traces by firmware revision"
+question: "What are the exact conditional paths, transfer modes and register strobes through player entry and game handoff for each firmware row?"
+impact: medium
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0712 — Neo Geo CD ordered boot traces by firmware revision
 

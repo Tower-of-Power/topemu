@@ -1,3 +1,11 @@
+---
+system: nes
+component: "PPU bus sub-dot and dummy-fetch timing"
+question: "What is the complete cartridge-edge waveform across inactive ALE, PPUMASK transitions, odd-frame handoff and empty sprite slots on RP2C02G, RP2C07 and UA6538?"
+impact: high
+impact_note: mappers can react to an unstrobbed address edge or distinguish identical addresses by their separate read strobes
+filed_from: "NES PPU research (#499)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1115 — PPU bus sub-dot and dummy-fetch timing
 

@@ -1661,6 +1661,16 @@ type of every write:**
 > alias is resolved first. A field type the lint cannot resolve to a
 > declaration in the workspace fails it.
 
+*Amendment (2026-12-22, #248).* The rule protects against a power-on value
+that nobody wrote down. A written `impl Default` states every field, and
+an enum's `#[default]` attribute names its variant, so both are allowed on
+a bound type. `#[derive(Default)]` on a bound struct stays refused.
+Families added since carry 143 such derives. `DERIVED_POWER_ON` in
+`tools/arch_lint.py` lists them, #1919 tracks them, and the lint fails on
+an entry that no longer matches, so the list only shrinks. The lint binds
+the types a macro invocation supplies to a state struct, and resolves a
+name from the module that uses it.
+
 **ADR-0003 §3 — add a row to the table:**
 
 > | the mixer's filter and rate-conversion history, and the phase of the output sample grid | the mixer's scalars (`top-audio`) | ADR-0005 §4 |
@@ -2133,6 +2143,11 @@ with:**
 >   comparison of operand data is not one either: `reg == 7`, and
 >   `size == Size::Byte` where `Size` is marked `data` or is declared
 >   outside the chip crate, stay legal.
+
+*Amendment (2026-12-22, #248).* Rules 1 and 2 bind the arms of a match on
+the generated `Act`. A chip without generated selectors, such as
+`top-sm83`, has no `Act` match. Only the catch-all rule applies to its
+hand-written `match action`.
 
 **Code.** `crates/top-z80/src/execution.rs` and the helpers of
 `crates/top-m68000/src/execute/` (prior discussion): name the no-op cases; step

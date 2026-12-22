@@ -1,3 +1,10 @@
+---
+system: 3do
+component: "ARMv3 modes / ST018"
+question: "Does any 3DO BIOS or title ever switch to a 26-bit mode via `MSR`, and how does SNES ST018 strap `PROG32`/`DATA32`/`LATEABT`?"
+impact: low
+impact_note: "shared `top-arm::armv3` configuration boundary"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1022 — 26-bit mode usage on 3DO and SNES ST018 ARMv3 pin strapping
 

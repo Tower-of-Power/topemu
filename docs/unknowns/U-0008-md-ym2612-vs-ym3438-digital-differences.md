@@ -1,3 +1,10 @@
+---
+system: md
+component: "YM2612 / YM3438"
+question: "What are the documented digital-domain differences between the discrete YM2612 (NMOS) and the YM3438 (CMOS OPN2C): timers, busy flag, test register..."
+impact: medium
+impact_note: "chip-variant selection must be more than a filter"
+---
 # U-0008 — YM2612 vs YM3438 digital-domain differences as prose
 
 - System: `md`

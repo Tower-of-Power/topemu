@@ -1,3 +1,10 @@
+---
+system: jag
+component: "cartridge EEPROM"
+question: "Which cartridges fit a 93C56 or larger, and which fit no EEPROM?"
+impact: medium
+impact_note: save data
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2874 — Cartridges with a larger EEPROM or none
 

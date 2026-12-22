@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey audio / stereo"
+question: "What causes ultrasonic (`< 32` ticks) silence on hardware, what are the exact `ATTEN_A–D`/`MPAN`/`MSTEREO` gain curves and reset values, and what is the board analog LPF response?"
+impact: medium
+impact_note: "Ultrasonic silent clock channels and Lynx II stereo balance"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2217 — Audio ultrasonic cutoff, Lynx I/II stereo attenuation curves, and analog output filter
 

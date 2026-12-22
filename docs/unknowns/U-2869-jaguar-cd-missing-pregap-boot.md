@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Pregap and lead-in data"
+question: "Which regions omitted by the audited dumps are required for an unmodified BIOS boot?"
+impact: high
+impact_note: "LLE qualification and choice of input image"
+---
 # U-2869 — Missing pregap and lead-in bytes during Jaguar CD boot
 
 ## Question

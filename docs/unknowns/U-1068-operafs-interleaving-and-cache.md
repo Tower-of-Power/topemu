@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "OperaFS extents"
+question: "Which shipped layouts use interleaved bursts, avatar high bits or cache extents?"
+impact: medium
+impact_note: debugger sector ownership
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1068 — OperaFS interleaving, avatar high bits and cache extents
 
