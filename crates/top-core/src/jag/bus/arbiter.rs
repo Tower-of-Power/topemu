@@ -395,7 +395,12 @@ impl Arbiter {
                     [10, 8, 6, 5][usize::from((self.state.memcon1 >> 3) & 3)]
                 }
             }
-            Target::Butch => [18, 10, 4, 6][usize::from((self.state.memcon1 >> 11) & 3)],
+            Target::Butch => {
+                if req.owner == GPU {
+                    width = 4;
+                }
+                [18, 10, 4, 6][usize::from((self.state.memcon1 >> 11) & 3)]
+            }
             Target::Asic => {
                 width = Board::asic_width(addr, req.kind);
                 2

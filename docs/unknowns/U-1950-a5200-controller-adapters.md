@@ -26,3 +26,10 @@ setting, digital axis transition and Wico deflection.
 
 Use the same board signals as a CX52, with analog Wico input and three axis positions
 for digital input. Leave revision-specific transfer curves unspecified.
+
+Wico and Masterplay are separate jack profiles in the machine identity. The three
+digital positions are the CX52 guest values 0, 128 and 255 (1, 114 and 227 slow-scan
+counts), and the Masterplay profile refuses any other value. These endpoints are a
+TopEmu choice. The auxiliary fire button and the remote Start selection have no state in
+the machine: the host maps them onto the fire levels and the keypad Start key. The host
+helpers read two opposite digital directions held together as the centre.

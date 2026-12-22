@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 9);
+    assert_eq!(BEHAVIOUR_EPOCH, 10);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -183,6 +183,8 @@ fn jaguar_core_state_identity() {
         (*b"JJRY", 0x408a_cc79_17d9_7298),
         (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
         (*b"JCRT", 0xe203_d0cd_ca61_0512),
+        (*b"JBUT", 0xcdf4_8465_1ace_ed44),
+        (*b"JDRV", 0x454b_1395_c5ac_3be4),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
@@ -1636,7 +1638,7 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 4));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 5));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1644,19 +1646,27 @@ fn gba_standalone_board_identity() {
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
         [
-            (*b"GBAB", 4),
+            (*b"GBAB", 5),
             (*b"GBAD", 1),
             (*b"GBAT", 1),
             (*b"GBAV", 2),
             (*b"GBAS", 1),
             (*b"AGBP", 1),
             (*b"GBAC", 1),
-            (*b"GBAF", 1)
+            (*b"GBAF", 1),
+            (*b"GBAI", 1)
         ]
     );
     for (tag, version, layout) in layouts {
         file::assert_locked_layout(tag, version, layout);
     }
+}
+
+#[test]
+fn gba_link_identity() {
+    let (tag, version, digest) = top_core::gba::link::gba_link_layout();
+    assert_eq!((tag, version), (*b"GBLK", 1));
+    top_state::file::assert_locked_layout(tag, version, digest);
 }
 
 #[test]
