@@ -45,7 +45,7 @@
 //! * On a line select the first four vertically eligible records. Later records cannot draw or cause coincidence on that line. Transparent colour, blank pattern and horizontal clipping still consume a slot. If a fifth is encountered with frame flag clear, latch D6 and the first excluded index (zero-based) in D4:0. D6 alone never requests an interrupt. \[1] §§2.3.2–3, 2.4.5 (`official`), \[3] §4.3 (`single-source` for eligibility edge cases).
 //! * With D6 clear, D4:0 has no documented overflow meaning (\[1] §2.3.3, `official`). For deterministic reads follow the \[5] lines 195–203, 543–565, 640–646 and 771–772 (`single-source`). Its reset status byte is zero and its separate sprite index starts at 31. Evaluation records the last entry examined, including a $D0 terminator (31 after a full scan). While D6 is clear, the completed sprite scan publishes that index in D4:0. A status read returns the old byte and leaves the current index in D4:0 for the next read.
 //! * D5 latches when set pattern pixels of two active sprites coincide. TI includes transparent-colour sprites and sprites partially or wholly offscreen. Overlap with the background or an excluded fifth sprite does not qualify. Render priority cannot hide a valid coincidence from status. \[1] §§2.3.2, 2.4, 2.4.5 (`official`).
-//! * D7 latches at the end of the last active line independently of enable. /INT is low while D7 and R1.D5 are both set. Changing enable while a flag is pending changes the level. CPU interrupt acceptance leaves the flag pending. Reading status returns it then clears D7/D6/D5 and releases the interrupt. A later eligible event can set a flag again. Status read at the frame edge can miss F. Exact ordering is [U-0525]. \[1] §§2.1.6, 2.3 (`official`).
+//! * D7 latches at the end of the last active line independently of enable. /INT is low while D7 and R1.D5 are both set. Changing enable while a flag is pending changes the level. CPU interrupt acceptance leaves the flag pending. Reading status returns it then clears D7/D6/D5 and releases the interrupt. A later eligible event can set a flag again. A status read near the frame edge can miss F, see “Frame flag and status reads” below. \[1] §§2.1.6, 2.3 (`official`).
 //!
 //! ### Raster and access windows
 //!
@@ -61,9 +61,51 @@
 //! | Display disabled in R1 | Effectively zero | About 2 µs |
 //! | Vertical refresh | Effectively zero in TI's specified 4.3 ms interval following the frame interrupt | About 2 µs |
 //!
-//! Table authority is \[1] §2.1.5 (`official`). The 4.3 ms interval is a published fast-transfer budget. Horizontal blank still includes sprite/refresh work. The exact dot-by-dot opportunities, arbitration after a premature write and PAL fast-interval endpoints remain [U-0525]. \[7] “TMS9918”, \[8] (`single-source` for extrapolation to SG boards).
+//! Table authority is \[1] §2.1.5 (`official`). The 4.3 ms interval is a published fast-transfer budget. Horizontal blank still includes sprite/refresh work. The model below gives the dot-by-dot opportunities. \[7] “TMS9918”, \[8] (`single-source` for extrapolation to SG boards).
 //!
 //! External /RESET low for at least 3 µs synchronizes counters/clocks and clears R0/R1 and status flags. VRAM refresh stops while reset is asserted and resumes with the display blank after release. Software initializes table bases, palette indices and VRAM. A hardware all-zero image of VRAM, R2–R7, address or prefetch buffer has not been established. \[1] §§2.1.7, 2.3 (`official`), [U-0524].
+//!
+//! ### VRAM access slots
+//!
+//! One memory cycle takes two dots. The chip runs a fixed schedule of memory cycles per line, and a waiting CPU request is served in the first free cycle (slot) that is far enough after the request. The positions below come from a TI timing diagram of 1978, as reconstructed in \[7] and separately in \[10]. After conversion to the dot numbering of this module (dot 0 is the first dot of the left border, dot 13 the first graphics dot) both give the same Graphics and Multicolour positions. Nobody has published a /RAS trace of these parts, so the absolute position is `single-source`. The spacing agrees with the TI bounds in the table above.
+//!
+//! | Grid | CPU slots (dot at which the cycle starts) |
+//! |---|---|
+//! | Graphics I and II | 5 + 32n for n = 0…7, then 259, 261, 291, 293, 295, 297, 299, 321, 323, 325, 327 |
+//! | Multicolour | The Graphics slots plus 7 + 8n for n = 0…31 (the unused colour fetch) |
+//! | Text | 1, 3, 5, 7, then 11 + 6n for n = 0…39, then every odd dot 249…341 |
+//! | Refresh | 1, then 5 + 4n for n = 0…63, then every odd dot 259…341 |
+//!
+//! The Refresh grid applies while R1.D6 is clear and on lines without display fetches. The fetch line advances at dot 299, before the end of the raster line: dots 299…341 of line L already belong to the fetches of line L + 1. Display fetches run for fetch lines 0…191 and for the last line of the field, which prepares line 0. The fast interval therefore ends about 69 lines (4.4 ms) after the frame flag on a 262-line field, in agreement with TI's 4.3 ms. \[10] (`single-source`), \[1] §2.1.5 (`official` for 4.3 ms). In \[10] the text and refresh grids are sparser during horizontal blanking. The denser positions of \[7] are used because the gap of 22 dots in the sparser text grid contradicts both TI's bound of three memory cycles and the error-free 12-T-state spacing measured in \[9].
+//!
+//! For unsupported mixed modes the grid follows Text if R1.D4 is set, otherwise Multicolour if R1.D3 is set. This is a project convention ([U-0526]).
+//!
+//! ### CPU requests and overspeed accesses
+//!
+//! Times in this section count quarter dots (q) from the end of the four-T-state Z80 I/O cycle, the tick at which the board performs the port access. The published values count from the start of T2. The difference is three T-states, 4.5 dots or 18 q at the NTSC clock ratio. The same 18 q are used on the PAL SC-3000, whose separate CPU oscillator makes the real difference 0.8 % longer.
+//!
+//! * A data write loads the one-byte buffer at the access, so a data read right after it returns the written byte. \[4] §6 (`hw-measured` for the echo).
+//! * A write request can use a slot that starts at least 10 q after the access, a read request one that starts at least 19 q after it. The write value separates 26 T-states (errors) from 27 (none) between Graphics II writes. It agrees with \[9]: no error at 27 T-states in 1.6 million bytes on 17 MSX1 machines. The read value was fitted to a TMS9918A that fails at 25 T-states and not at 26. \[11], \[12] (`hw-measured` on the named MSX machines).
+//! * Each accepted request takes the current address and advances it by one.
+//! * A write that finds a write waiting replaces its data. The waiting write keeps its address and slot, and the address advances once more: one byte holds the next value, the following address is left unwritten and all later bytes are in place. The same happens if the waiting write was served less than 18 q before the access. \[11] (`hw-measured` on a TMS9928A).
+//! * A write 18 q or more but less than 26 q after the previous write was served also stores its data at that previous address. It is then done normally at its own address. \[11] (`hw-measured` pattern, fitted width).
+//! * A read that finds a read waiting returns the current buffer. If the slot of the waiting read starts 2 q or more after the access, the new request is lost: the waiting read is served as it was and the address does not advance again. If it starts less than 2 q after the access, the waiting read is done one address further and the address advances once more. If the previous read was served less than 9 q before the access, the CPU still gets the buffer from before that service, and the rest is as in the 2 q case. From 9 q on the read is normal. \[11] (`hw-measured` patterns on a TMS9918A, fitted widths).
+//! * A read that finds a write waiting, or a write that finds a read waiting, replaces the kind and data of the waiting request, which keeps its address and slot. A read-address setup replaces the waiting request, including its address, and keeps its slot. No measurement covers these cases (`single-source` for the kind, project convention for the address, [U-0525]).
+//! * Control writes change the address at once and do not change the address of a waiting request (project convention, [U-0525]). The grid and the DRAM organization bit are sampled when the slot starts.
+//!
+//! Software that respects the TI budgets sees none of the overspeed cases.
+//!
+//! ### Frame flag and status reads
+//!
+//! F is set at dot 0 of line 192. The CPU samples the status before the end of its I/O cycle, so a read that ends just after the edge does not see F. In a narrow window the read also loses F for that frame. The width of the window was measured with a polling program: about 6 q on a TMS9918A and 11 q on a TMS9928A. Its position was not measured. The split below scales the one measured on a V9938. The TMS9929A is assumed to equal the TMS9928A. \[13] (`hw-measured` width on MSX machines, `single-source` position).
+//!
+//! | Access after F was set | TMS9918A | TMS9928A, TMS9929A |
+//! |---|---|---|
+//! | Reads F = 0, F stays pending | 0…15 q | 0…13 q |
+//! | Reads F = 0, F is cleared | more than 15 q, less than 21 q | more than 13 q, less than 24 q |
+//! | Reads F = 1, F is cleared | from 21 q | from 24 q |
+//!
+//! The rule applies only to a flag that goes from clear to set. A flag still pending from an earlier frame reads as set. D6, D5 and D4:0 are sampled at the access and acknowledged in all three cases.
 //!
 //! ### Palette and signal levels
 //!
@@ -112,7 +154,7 @@
 //! | Public [TMS9918 Color Test Program](https://www.smspower.org/forums/8224-TMS9918ColorsForSMSVDP) | Compare legacy index ordering across implementations. SMS/GG results in that thread apply to the stated console. No discrete SG electrical-level golden found there. `single-source` for an SG expectation. |
 //! | Public VATT, MSX build | Transfer-spacing sweep on related silicon. Published MSX measurements include successful 27-T-state spacing on tested machines. This is cross-platform timing evidence, not an SG cartridge. \[8], \[9] (`single-source` for use on SG). |
 //! | Synthetic sprite/status probe | Place five records on one line, transparent first sprite overlapping a second set pixel, then terminate the list. With F cleared expect C=1, 5S=1, index 4. Read twice outside evaluation and verify D7:5 clear on the second read. Repeat with the fifth sprite alone overlapping another to test exclusion. \[1] §2.3 (`single-source` expectation). |
-//! | Synthetic port/raster probe | Read two known bytes straddling $3FFF with safe spacing, interrupt a control pair with a status read, compare fast writes during display-off and Graphics II. Count 342 dots and 262/313 lines per frame. Use [U-0525] for overspeed values. \[1] §§2.1, 3.6 and \[3] §2.3 (`single-source` expectation). |
+//! | Synthetic port/raster probe | Read two known bytes straddling $3FFF with safe spacing, interrupt a control pair with a status read, compare fast writes during display-off and Graphics II. Count 342 dots and 262/313 lines per frame. Overspeed values follow “CPU requests and overspeed accesses”. \[1] §§2.1, 3.6 and \[3] §2.3 (`single-source` expectation). |
 //!
 //! ### I-SG1b presentation and phase conventions
 //!
@@ -127,23 +169,22 @@
 //! Actual SG/SC output calibration remains unknown ([U-0527]). The selected DAC
 //! profile and the line source determine the table, independently of pixel tags.
 //!
-//! The HACK-0016 transfer model uses the 2 µs disabled-display budget for
-//! unsupported mixed modes, which display the backdrop in this model. It
-//! samples R1.D7 at service completion when the modeled DRAM access occurs.
-//! The pin mapping specifies the permutation. Evidence for which setting an
-//! in-flight transfer uses when R1.D7 changes between the CPU strobe and
-//! service is unknown ([U-0525]).
+//! Sprites are evaluated at the first graphics dot of their line. Coincidence is
+//! sampled at each sprite dot, with the positions left of the picture folded
+//! into the first graphics dot. The chip compares the vertical positions during
+//! the preceding line (\[10], `single-source`), so only software that rewrites the
+//! sprite tables or reads the status within a line can observe the
+//! difference ([U-0525]).
 //!
 //! TI §2.3.2 includes partially and wholly offscreen sprites in coincidence
-//! (`official`). Therefore the provisional per-dot model continues testing
-//! coincidence to the right of graphics x=255, including dots beyond the
-//! captured right border. The latch timing remains under HACK-0016 ([U-0525]).
+//! (`official`). The per-dot model therefore continues testing coincidence to
+//! the right of graphics x=255, including dots beyond the captured right border.
 //!
 //! # Known unknowns
 //!
 //! - [U-0406] — Status D4–0 versus sprite evaluation
 //! - [U-0524] — U-0524 · Which RAM bytes and PSG internal states are reproducible at power-on?
-//! - [U-0525] — U-0525 · At which dot is each VRAM transfer or simultaneous status read serviced?
+//! - [U-0525] — U-0525 · Do the published slot, overspeed and status-read timings hold on Sega's boards?
 //! - [U-0526] — U-0526 · How do nonstandard mode selections and Graphics II masks differ across Sega-fitted TI parts?
 //! - [U-0527] — U-0527 · What are the measured palette levels at each stock Sega video output?
 //!
@@ -158,6 +199,10 @@
 //! 7. Timing reconstruction: <https://map.grauw.nl/articles/vdp-vram-timing/vdp-timing-2.html>
 //! 8. VATT: <https://www.msx.org/forum/msx-talk/development/vatt-vram-access-timing-tester?page=12>
 //! 9. MSX results: <https://aoineko.org/msxgl/index.php?title=VRAM_access_timing>
+//! 10. Slot schedule in Cega: <https://gitlab.com/jgemu/cega/-/blob/6748abcc5b5692eb538bc2610536577f196d63ce/src/tms9918.c> lines 38–110, 190–270, 440–450
+//! 11. Overspeed measurements (Toshiba HX-21 with TMS9928A, Toshiba HX-10D with TMS9918A): <https://github.com/openMSX/openMSX/blob/eb9a806e65/doc/internal/tms99x8-too-fast-writes/README.md>
+//! 12. Request delay in openMSX: <https://github.com/openMSX/openMSX/blob/eb9a806e65/src/video/VDP.cc> `scheduleTMS99x8VramAccess`
+//! 13. Status-read window on MSX1: <https://github.com/openMSX/openMSX/blob/70d92a8155/doc/internal/vdp-status-race/msx1/README.md>
 //!
 //!
 //! [U-0406]: archived source

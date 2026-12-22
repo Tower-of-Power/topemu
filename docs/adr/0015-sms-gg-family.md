@@ -518,11 +518,9 @@ Construct a separate `TiVdp` in `top-vdp` for the discrete 9918A/9929A board sel
   `top-libretro/src/ffi/video.rs::Presenter` receive this same resolved frame.
   Libretro applies host pixel packing after resolution. The profile IDs
   belong to presentation and do not enter emulated identity.
-- The standalone device reports a timestamped first activation for logging
-  and retains enabled and fired hack bits for composition. The shared session
-  title lookup resolves HACK-0016 for UI/MCP. The I-SG1b board composition
-  publishes the device's report and includes the configured hypothesis in
-  the session's movie and netplay identity.
+- The device has no registered hypothesis since HACK-0016 was replaced by the
+  slot model (2026-12-22). The SC-3000 board still publishes HACK-0017 and
+  includes it in the session's movie and netplay identity.
 
 I-SG0 takes the Sega baseline from an identified `main` commit **before** extraction. Feed identical synthetic dot and port sequences to SMS1, SMS2 and GG for each of the four legacy modes and both directions across Mode 4. Keep expected emitted signal bytes, port reads, status/IRQ traces, capture hashes and serialized VDP chunk bytes. Replay against the extracted code and again after TI integration, including loading the original chunks. `Sega legacy contract` (`crates/top-vdp/src/sms/legacy.rs`)
 
@@ -570,7 +568,7 @@ Defer cassette media, transport, recording and encoding. Retain the C4 output la
 | Q-14 · Which contacts close? (U-0522) | Deliver directly held matrix contacts, including chords, and defer phantom contacts until rectangle measurements identify ghost paths. Test unplugged B7:B5 = 100 while changing rows and toggling the C4 output latch. |
 | Q-15 · Which cart owns RAM? (U-0523, U-0529, U-0530) | Remember overrides by full payload SHA-256 and apply the wiring precedence and linear-hole default above. Record reproducible default/selected-board results for a provisional compatibility exception. Trace enables on a pack identified with the payload before promoting it to a board-evidence exception. Equal BASIC ROM bytes can still require different overrides. |
 | Q-16 · What survives power-up? (U-0524) | Use the versioned cold preset and retain state across NMI. Bump `BEHAVIOUR_EPOCH` whenever the preset changes. Revise on cold/discharge captures of RAM, VDP and PSG on identified boards. |
-| Q-17 · When does TI service an access? (U-0525) | Use the documented mode-specific transfer budgets for conforming spacing. For provisional scheduling, complete at the end of the published mode budget, with the old buffer visible until completion; on a tie publish completion before CPU sampling and sample frame assertion before status clear. Label overspeed and exact-phase traces provisional pending strobe/VRAM/INT captures. Gate the provisional service phase and tie rules under a distinct registered timing hack in I-SG1a. Its named-ID test covers a simultaneous status clear and frame assertion. |
+| Q-17 · When does TI service an access? (U-0525) | Superseded on 2026-12-22: serve requests in the published slot schedule, with the measured request delays, overspeed outcomes and lost-flag window of S-SG-VDP (`crates/top-vdp/src/ti.rs`). This replaced the provisional end-of-budget schedule of HACK-0016. The remaining Sega-board questions are in U-0525. |
 | Q-18 · Which address masks and colours? (U-0526, U-0527) | Use the spec's 99xx mask model, blank unsupported mixed modes, and test standard modes by index only in core. Version RGB tables in presentation. Exclude that palette ID from emulated state and replay identity. Revise masks from identified-chip page probes and nominal display conversion from documented signal-chain measurements. |
 
 Each implementing cut registers its hypothesis before enabling it. Allocate a distinct HackId, registry entry, ledger and paired `tech-debt:hack` issue. Record the default, expose activation in logs/UI/MCP and movie/netplay metadata, and test disabling the hack and stopping in strict mode. [Hack registration policy](../process/HACKS.md)

@@ -247,6 +247,10 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 
 [U-0870](U-0870-mld-media.md) requires independent decodes of the same capture, so no console measurement is queued.
 
+## SG-1000 / SC-3000 (`sg`)
+
+- [U-0525 — TI VDP slots, overspeed accesses and lost frame flag on Sega boards](U-0525-sg-vdp-access-phase.md) (discrete TMS9918A / TMS9929A; impact medium — paired-access and F-polling ROM with an on-screen result, then a logic-analyser trace of the VRAM strobes against sync and /INT)
+
 ## Neo Geo CD (`ngcd`)
 
 Only the DMA timing item is triaged here so far. The other Neo Geo CD unknowns
