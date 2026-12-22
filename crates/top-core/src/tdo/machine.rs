@@ -4,7 +4,7 @@
 use top_arm::armv3::{Arm60, Arm60Config, Arm60Inputs};
 use top_bus::{
     Access, Apply, AsyncIn, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish,
-    Limit, Master, MasterId, ProbeEvent, Received, SampleAt, Size, SourceId, Timing,
+    Limit, Master, MasterId, Observer, ProbeEvent, Received, SampleAt, Size, SourceId, Timing,
     arbitration::{Deadline, DmaChannel, SharedBus},
     arm::{ArmCycleKind, ArmMeta},
     av::{FrameSink, PixelCode, Span},

@@ -18,7 +18,7 @@ use top_madam::{
     SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, VdlDmaSnapshot,
 };
 use top_state::{
-    MachineIdentity, Scratch, Slot, StateError, Synced,
+    Form, MachineIdentity, Scratch, Slot, StateError, Synced,
     file::{self, Directory, Error, LoadReport, MediaPolicy, Medium},
 };
 use top_time::{TdoStandard, TdoTimebase, Time};
