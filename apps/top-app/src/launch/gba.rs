@@ -284,10 +284,12 @@ pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameF
         .flatten()
         .filter_map(Result::ok)
         .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".sav"))
+            entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with(&prefix)
+                    && Path::new(name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("sav"))
+            })
         })
         .max_by_key(|entry| {
             entry
