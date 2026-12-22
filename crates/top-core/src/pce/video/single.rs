@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Single VDC/VCE board wiring, native video and state blocks (ADR-0033).
+//! Shared VDC/VCE board wiring, native video and state blocks (ADR-0033).
 
 use top_bus::{
     av::{FrameSink, PixelCode, SourceId, Span},
     pce_observe::StorageByte,
 };
 use top_huc6270::{
-    Access, Beam, BusTransfer, Vdc, VramGeometry,
+    Access, Pixel, RasterTick, Vdc, VramGeometry,
     vce::{PALETTE_ENTRIES, Vce},
+    vpc::Vpc,
 };
 use top_state::{Get, MemBlock, MemClass, MemId, Pod, Put, StateError};
 use top_time::PceTimebase as Grid;
 
-use super::Port;
+use super::{
+    Port,
+    supergrafx::{SavedSecondary, Secondary},
+};
 use crate::pce::decode::{PortRead, PortWrite};
 
 const LINE_CLOCKS: u64 = Grid::LINE / Grid::MASTER;
@@ -107,13 +111,22 @@ impl Default for Saved {
 }
 
 impl Saved {
-    pub fn validate(&self, next_master: u64, irq: u8) -> Result<(), StateError> {
+    pub fn validate(
+        &self,
+        next_master: u64,
+        irq: u8,
+        secondary: Option<&SavedSecondary>,
+    ) -> Result<(), StateError> {
         let invalid = |_| StateError::InvalidScalar;
         let (beam, level) = Vdc::inspect_scalar(VramGeometry::Pce, &self.vdc).map_err(invalid)?;
         let pos = Vce::inspect_scalar(&self.vce.0).map_err(invalid)?;
         let last = pos.next_master.saturating_sub(1);
         let external_line = last / LINE_CLOCKS;
         let preceding = external_line.checked_sub(u64::from(pos.line));
+        let second_irq = secondary
+            .map(|second| second.validate(beam))
+            .transpose()?
+            .unwrap_or(false);
         if last % LINE_CLOCKS != u64::from(pos.h)
             || preceding.is_none_or(|lines| {
                 !(pos.field.saturating_mul(262)..=pos.field.saturating_mul(263)).contains(&lines)
@@ -134,7 +147,7 @@ impl Saved {
             || pos.next_master.checked_sub(1) != beam.master
             || pos.h != beam.h
             || pos.line != beam.line
-            || level != (irq & 2 != 0)
+            || (level || second_irq) != (irq & 2 != 0)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -142,9 +155,10 @@ impl Saved {
     }
 }
 
-pub(in crate::pce) struct Single {
+pub(in crate::pce) struct Fitted {
     pub vdc: Vdc,
     pub vce: Vce,
+    pub secondary: Option<Secondary>,
     clock: Clock,
     // The chip owns the word memories. Mirror write effects into the
     // little-endian page-stamped blocks used by the board state service.
@@ -164,11 +178,12 @@ fn palette_byte(word: u16, port: u8) -> Option<StorageByte> {
     })
 }
 
-impl Single {
-    pub fn new() -> Self {
+impl Fitted {
+    pub fn new(supergrafx: bool) -> Self {
         Self {
             vdc: Vdc::new(VramGeometry::Pce),
             vce: Vce::new(),
+            secondary: supergrafx.then(Secondary::new),
             clock: Clock::default(),
             vram: MemBlock::new(VRAM, MemClass::Volatile, 2 * top_huc6270::PCE_VRAM_WORDS),
             satb: MemBlock::new(SATB, MemClass::Volatile, 2 * top_huc6270::SATB_WORDS),
@@ -182,6 +197,10 @@ impl Single {
         self.clock.epoch = at;
         self.vdc.reset();
         self.vce.reset();
+        if let Some(second) = &mut self.secondary {
+            second.vdc.reset();
+            second.vpc = Vpc::default();
+        }
     }
 
     pub const fn next_edge(&self) -> u64 {
@@ -199,16 +218,54 @@ impl Single {
     }
 
     pub fn peek(&self, port: Port) -> PortRead {
-        match port {
-            Port::Vdc(port) | Port::St(port) => {
-                PortRead::driven(self.vdc.peek_port(vdc_port(port)).to_le_bytes()[0])
-            }
-            Port::Vce(port) => Self::palette_read(
+        if let Port::Vce(port) = port {
+            return Self::palette_read(
                 port,
                 self.vce.palette_address(),
                 self.vce.peek(u16::from(port)),
-            ),
+            );
         }
+        if let Some((chip, lane)) = self.route(port) {
+            return PortRead::driven(
+                self.vdcs()[chip]
+                    .map_or(0xff, |vdc| vdc.peek_port(vdc_port(lane)).to_le_bytes()[0]),
+            );
+        }
+        if let (Some(second), Port::Vdc(offset @ 8..=15)) = (&self.secondary, port) {
+            return PortRead::driven(second.vpc.read(offset));
+        }
+        PortRead::driven(0xff)
+    }
+
+    fn route(&self, port: Port) -> Option<(usize, u8)> {
+        match (port, &self.secondary) {
+            (Port::St(lane), second) => Some((
+                usize::from(second.as_ref().is_some_and(|s| s.vpc.st_target())),
+                lane,
+            )),
+            (Port::Vdc(offset), None) | (Port::Vdc(offset @ 0..=7), Some(_)) => {
+                Some((0, offset & 3))
+            }
+            (Port::Vdc(offset @ 16..=23), Some(_)) => Some((1, offset & 3)),
+            _ => None,
+        }
+    }
+
+    pub fn vdcs(&self) -> [Option<&Vdc>; 2] {
+        [
+            Some(&self.vdc),
+            self.secondary.as_ref().map(|second| &second.vdc),
+        ]
+    }
+
+    fn routed_mut(&mut self, port: Port) -> Option<(&mut Vdc, u8)> {
+        let (chip, lane) = self.route(port)?;
+        let vdc = if chip == 0 {
+            &mut self.vdc
+        } else {
+            &mut self.secondary.as_mut()?.vdc
+        };
+        Some((vdc, lane))
     }
 
     fn palette_read(port: u8, address: u16, value: u8) -> PortRead {
@@ -220,47 +277,46 @@ impl Single {
     }
 
     pub fn read(&mut self, port: Port) -> PortRead {
-        match port {
-            Port::Vdc(port) | Port::St(port) => {
-                let word = self
-                    .vdc
-                    .read(vdc_port(port))
-                    .expect("board admitted VDC read");
-                PortRead::driven(word.to_le_bytes()[0])
-            }
-            Port::Vce(port) => Self::palette_read(
+        if let Port::Vce(port) = port {
+            return Self::palette_read(
                 port,
                 self.vce.palette_address(),
                 self.vce.read(u16::from(port)),
-            ),
+            );
         }
+        if let Some((vdc, lane)) = self.routed_mut(port) {
+            let word = vdc.read(vdc_port(lane)).expect("board admitted VDC read");
+            return PortRead::driven(word.to_le_bytes()[0]);
+        }
+        self.peek(port)
     }
 
     pub fn write(&mut self, port: Port, data: u8) -> PortWrite {
-        match port {
-            Port::Vdc(port) | Port::St(port) => {
-                self.vdc
-                    .write(vdc_port(port), u16::from(data))
-                    .expect("board admitted VDC write");
-                PortWrite::IGNORED
+        if let Port::Vce(port) = port {
+            let storage = palette_byte(self.vce.palette_address(), port);
+            self.vce.write(u16::from(port), data);
+            if let Some(byte) = storage {
+                let value = if byte.lane == 1 { data & 1 } else { data };
+                assert!(self.palette.set(byte.offset as usize, value));
             }
-            Port::Vce(port) => {
-                let storage = palette_byte(self.vce.palette_address(), port);
-                self.vce.write(u16::from(port), data);
-                if let Some(byte) = storage {
-                    let value = if byte.lane == 1 { data & 1 } else { data };
-                    assert!(self.palette.set(byte.offset as usize, value));
-                }
-                PortWrite {
-                    storage,
-                    ..PortWrite::IGNORED
-                }
-            }
+            return PortWrite {
+                storage,
+                ..PortWrite::IGNORED
+            };
         }
+        if let Some((vdc, lane)) = self.routed_mut(port) {
+            vdc.write(vdc_port(lane), u16::from(data))
+                .expect("board admitted VDC write");
+        } else if let (Some(second), Port::Vdc(offset @ 8..=15)) = (&mut self.secondary, port) {
+            second.vpc.write(offset, data);
+        }
+        PortWrite::IGNORED
     }
 
-    pub fn ready(&self, port: u8, access: Access) -> bool {
-        self.vdc.ready(vdc_port(port), access)
+    pub fn ready(&self, port: Port, access: Access) -> bool {
+        self.route(port).is_none_or(|(chip, lane)| {
+            self.vdcs()[chip].is_none_or(|vdc| vdc.ready(vdc_port(lane), access))
+        })
     }
 
     pub fn edge(
@@ -268,22 +324,31 @@ impl Single {
         at: u64,
         sink: &mut dyn FrameSink,
         observe: bool,
-    ) -> (Option<(u64, u16)>, u8) {
+    ) -> (Option<(u64, u16)>, [u8; 2]) {
         let edge = self.vce.advance();
-        let old_status = if observe { vdc_status(&self.vdc) } else { 0 };
-        let pixel = self.vdc.clock_bus(edge.raster, observe);
-        for &transfer in self.vdc.bus_transfers() {
-            if transfer.write && transfer.populated {
-                let block = if transfer.satb {
-                    &mut self.satb
-                } else {
-                    &mut self.vram
-                };
-                assert!(block.write(
-                    2 * usize::from(transfer.address),
-                    &transfer.word.to_le_bytes()
-                ));
+        let (mut pixel, primary_status) = clock_vdc(
+            &mut self.vdc,
+            &mut self.vram,
+            &mut self.satb,
+            edge.raster,
+            observe,
+        );
+        let mut secondary_status = 0;
+        if let Some(second) = &mut self.secondary {
+            let (other, status) = clock_vdc(
+                &mut second.vdc,
+                &mut second.vram,
+                &mut second.satb,
+                edge.raster,
+                observe,
+            );
+            if edge.raster.h == 0 {
+                second.vpc.start_line();
             }
+            pixel = pixel
+                .zip(other)
+                .map(|(first, second_pixel)| second.vpc.clock_dot(first, second_pixel));
+            secondary_status = status;
         }
         if let Some(dot) = pixel.and_then(|pixel| self.vce.latch_dot(pixel)) {
             if sink.wants_pixels() {
@@ -299,31 +364,26 @@ impl Single {
         }
         let line =
             (edge.raster.h == 0).then_some((self.clock.field_base + edge.field, edge.raster.line));
-        let status = if observe {
-            vdc_status(&self.vdc) & !old_status
-        } else {
-            0
-        };
-        (line, status)
-    }
-
-    pub fn transfers(&self) -> &[BusTransfer] {
-        self.vdc.bus_transfers()
-    }
-
-    pub fn beam(&self) -> Beam {
-        self.vdc.beam()
+        (line, [primary_status, secondary_status])
     }
 
     pub fn blocks(&self, mut f: impl FnMut(&MemBlock)) {
         for block in [&self.palette, &self.vram, &self.satb] {
             f(block);
         }
+        if let Some(second) = &self.secondary {
+            f(&second.vram);
+            f(&second.satb);
+        }
     }
 
     pub fn blocks_mut(&mut self, mut f: impl FnMut(&mut MemBlock)) {
         for block in [&mut self.palette, &mut self.vram, &mut self.satb] {
             f(block);
+        }
+        if let Some(second) = &mut self.secondary {
+            f(&mut second.vram);
+            f(&mut second.satb);
         }
     }
 
@@ -343,18 +403,10 @@ impl Single {
 
     pub fn load(&mut self, saved: &Saved) {
         self.clock = saved.clock;
-        self.vdc
-            .restore_scalar(&saved.vdc)
-            .expect("validated VDC scalar");
+        restore_vdc(&mut self.vdc, &saved.vdc, &self.vram, &self.satb);
         self.vce
             .restore_scalar(&saved.vce.0)
             .expect("validated VCE scalar");
-        self.vdc
-            .restore_le_block(Vdc::VRAM_BLOCK, self.vram.bytes())
-            .expect("fixed VRAM block");
-        self.vdc
-            .restore_le_block(Vdc::SATB_BLOCK, self.satb.bytes())
-            .expect("fixed SATB block");
         let palette = core::array::from_fn::<_, PALETTE_ENTRIES, _>(|i| {
             let offset = i * 2;
             u16::from_le_bytes([
@@ -374,4 +426,42 @@ const fn vdc_port(port: u8) -> top_huc6270::Port {
 
 fn vdc_status(vdc: &Vdc) -> u8 {
     vdc.peek_port(top_huc6270::Port::ControlLow).to_le_bytes()[0] & 0x3f
+}
+
+pub(super) fn restore_vdc(vdc: &mut Vdc, image: &VdcImage, vram: &MemBlock, satb: &MemBlock) {
+    vdc.restore_scalar(image).expect("validated VDC scalar");
+    vdc.restore_le_block(Vdc::VRAM_BLOCK, vram.bytes())
+        .expect("fixed VRAM block");
+    vdc.restore_le_block(Vdc::SATB_BLOCK, satb.bytes())
+        .expect("fixed SATB block");
+}
+
+fn clock_vdc(
+    vdc: &mut Vdc,
+    vram: &mut MemBlock,
+    satb: &mut MemBlock,
+    tick: RasterTick,
+    observe: bool,
+) -> (Option<Pixel>, u8) {
+    let old_status = if observe { vdc_status(vdc) } else { 0 };
+    let pixel = vdc.clock_bus(tick, observe);
+    for &transfer in vdc.bus_transfers() {
+        if transfer.write && transfer.populated {
+            let block = if transfer.satb {
+                &mut *satb
+            } else {
+                &mut *vram
+            };
+            assert!(block.write(
+                2 * usize::from(transfer.address),
+                &transfer.word.to_le_bytes()
+            ));
+        }
+    }
+    let status = if observe {
+        vdc_status(vdc) & !old_status
+    } else {
+        0
+    };
+    (pixel, status)
 }
