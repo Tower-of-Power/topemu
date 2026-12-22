@@ -733,7 +733,7 @@
 //! wins. Ordinary breakpoints and watches take precedence over a step
 //! completion at the same cut. An interrupt that intervenes before the
 //! requested retirement selects handler entry as the stepping boundary.
-//! ADR-0013 defines this policy for host-side debugging.
+//! These host-side stops use the exclusive cuts defined by ADR-0013.
 //!
 //!
 //! ### 17. Reset and MMIO readback comparison

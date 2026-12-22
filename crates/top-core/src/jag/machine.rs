@@ -242,11 +242,11 @@ impl JagMachine {
         if !system_edge {
             return;
         }
-        self.tick_cpu(at, &inputs);
+        self.tick_cpu(at, &inputs, debug);
         self.post_and_grant(at);
     }
 
-    fn tick_cpu(&mut self, at: u64, inputs: &Inputs) {
+    fn tick_cpu<D: Capture>(&mut self, at: u64, inputs: &Inputs, debug: &mut D) {
         let until = at.saturating_add(1);
         if self.cpu.now() <= at {
             let mut port = Port {

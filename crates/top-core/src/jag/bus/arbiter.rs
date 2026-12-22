@@ -463,28 +463,8 @@ impl Arbiter {
         } else {
             board.effect(grant.beat, req.owner, req.kind, at, self)
         };
-        if D::ENABLED
-            && status == CycleStatus::Ok
-            && req.kind.is_write()
-            && matches!(grant.beat.target, Target::Dram0 | Target::Dram1)
-        {
-            let beat = grant.beat;
-            debug.push(DebugEvent::DramWrite {
-                lanes: beat.lanes,
-                access: DebugAccess {
-                    master: req.owner,
-                    address: beat.addr & ((DRAM_LEN as u32) - 1),
-                    width: beat.len,
-                    lanes: beat.byte_enable & (u8::MAX << (8 - beat.len)),
-                    kind: req.kind,
-                    data: u64::from_be_bytes(beat.data) >> (8 * (8 - beat.len)),
-                    status,
-                    sequence: Some(req.seq),
-                    pc: (req.owner == GPU)
-                        .then(|| board.gpu.debug_bus_pc(req.seq))
-                        .flatten(),
-                },
-            });
+        if D::ENABLED {
+            observe_dram_beat(board, grant, status, debug);
         }
         grant.data = ((grant.data << (8 * u32::from(grant.beat.len - 1))) << 8) | data;
         grant.offset += grant.beat.len;
@@ -565,6 +545,32 @@ impl Arbiter {
 
     pub fn refresh_deadline(&self) -> Option<u64> {
         self.state.refresh_at
+    }
+}
+
+fn observe_dram_beat(board: &Board, grant: Grant, status: CycleStatus, debug: &mut impl Capture) {
+    let req = grant.req;
+    if status == CycleStatus::Ok
+        && req.kind.is_write()
+        && matches!(grant.beat.target, Target::Dram0 | Target::Dram1)
+    {
+        let beat = grant.beat;
+        debug.push(DebugEvent::DramWrite {
+            lanes: beat.lanes,
+            access: DebugAccess {
+                master: req.owner,
+                address: beat.addr & ((DRAM_LEN as u32) - 1),
+                width: beat.len,
+                lanes: beat.byte_enable & (u8::MAX << (8 - beat.len)),
+                kind: req.kind,
+                data: u64::from_be_bytes(beat.data) >> (8 * (8 - beat.len)),
+                status,
+                sequence: Some(req.seq),
+                pc: (req.owner == GPU)
+                    .then(|| board.gpu.debug_bus_pc(req.seq))
+                    .flatten(),
+            },
+        });
     }
 }
 

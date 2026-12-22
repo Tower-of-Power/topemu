@@ -327,6 +327,85 @@ impl Debug {
         }
     }
 
+    fn observe(&mut self, at: u64, ordinal: u64, event: DebugEvent, progress: &mut Progress) {
+        match event {
+            DebugEvent::Reset => {
+                progress.operands.clear();
+                progress.cpu_writer = None;
+                if let Some(step) = &mut progress.step {
+                    step.wait = Wait::Retirement;
+                }
+            }
+            DebugEvent::Cpu(ProbeEvent::Insn { pc, .. }) => {
+                self.rules(
+                    at,
+                    ordinal,
+                    M68K,
+                    true,
+                    StopDetail::Instruction {
+                        pc: pc & MAX_ADDRESS,
+                    },
+                );
+            }
+            DebugEvent::RiscStart {
+                variant: Variant::Gpu,
+                pc,
+                ..
+            } => {
+                self.rules(at, ordinal, GPU, true, StopDetail::Instruction { pc });
+            }
+            DebugEvent::CpuWriteIssue { sequence, pc } => {
+                progress.cpu_writer = Some((sequence, pc));
+            }
+            DebugEvent::RiscOperand {
+                variant: Variant::Gpu,
+                pc,
+                logical,
+                address,
+                kind,
+                width,
+            } => {
+                progress.operands.push_back(Operand {
+                    pc,
+                    logical,
+                    address,
+                    kind,
+                });
+                self.watch(
+                    at,
+                    ordinal,
+                    DebugAccess {
+                        master: debug::GPU,
+                        address: logical,
+                        width,
+                        lanes: u8::MAX << (8 - width),
+                        kind,
+                        status: CycleStatus::Ok,
+                        pc: Some(pc),
+                        data: 0,
+                        sequence: None,
+                    },
+                    AccessPhase::Pre,
+                );
+            }
+            DebugEvent::AccessStart(access) => self.watch(at, ordinal, access, AccessPhase::Pre),
+            DebugEvent::Access(mut access) => {
+                if access.master == debug::GPU
+                    && let Some(index) = progress.operands.iter().position(|op| {
+                        Some(op.pc) == access.pc
+                            && op.address == access.address
+                            && op.kind == access.kind
+                    })
+                    && let Some(operand) = progress.operands.remove(index)
+                {
+                    access.address = operand.logical;
+                }
+                self.watch(at, ordinal, access, AccessPhase::Post);
+            }
+            _ => {}
+        }
+    }
+
     fn step_boundary(&mut self, step: Step) {
         let Wait::Boundary { at, cut, detail } = step.wait else {
             return;
@@ -377,84 +456,7 @@ impl Debugger for Debug {
                 }
                 _ => 0,
             };
-            match event {
-                DebugEvent::Reset => {
-                    progress.operands.clear();
-                    progress.cpu_writer = None;
-                    if let Some(step) = &mut progress.step {
-                        step.wait = Wait::Retirement;
-                    }
-                }
-                DebugEvent::Cpu(ProbeEvent::Insn { pc, .. }) => {
-                    self.rules(
-                        at,
-                        ordinal,
-                        M68K,
-                        true,
-                        StopDetail::Instruction {
-                            pc: pc & MAX_ADDRESS,
-                        },
-                    );
-                }
-                DebugEvent::RiscStart {
-                    variant: Variant::Gpu,
-                    pc,
-                    ..
-                } => {
-                    self.rules(at, ordinal, GPU, true, StopDetail::Instruction { pc });
-                }
-                DebugEvent::CpuWriteIssue { sequence, pc } => {
-                    progress.cpu_writer = Some((sequence, pc))
-                }
-                DebugEvent::RiscOperand {
-                    variant: Variant::Gpu,
-                    pc,
-                    logical,
-                    address,
-                    kind,
-                    width,
-                } => {
-                    progress.operands.push_back(Operand {
-                        pc,
-                        logical,
-                        address,
-                        kind,
-                    });
-                    self.watch(
-                        at,
-                        ordinal,
-                        DebugAccess {
-                            master: debug::GPU,
-                            address: logical,
-                            width,
-                            lanes: u8::MAX << (8 - width),
-                            kind,
-                            status: CycleStatus::Ok,
-                            pc: Some(pc),
-                            data: 0,
-                            sequence: None,
-                        },
-                        AccessPhase::Pre,
-                    );
-                }
-                DebugEvent::AccessStart(access) => {
-                    self.watch(at, ordinal, access, AccessPhase::Pre)
-                }
-                DebugEvent::Access(mut access) => {
-                    if access.master == debug::GPU
-                        && let Some(index) = progress.operands.iter().position(|op| {
-                            Some(op.pc) == access.pc
-                                && op.address == access.address
-                                && op.kind == access.kind
-                        })
-                        && let Some(operand) = progress.operands.remove(index)
-                    {
-                        access.address = operand.logical;
-                    }
-                    self.watch(at, ordinal, access, AccessPhase::Post);
-                }
-                _ => {}
-            }
+            self.observe(at, ordinal, event, &mut progress);
             if let Some(step) = &mut progress.step {
                 advance_step(step, at, event);
             }
