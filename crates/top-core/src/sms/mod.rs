@@ -267,15 +267,17 @@ use crate::exec::{
 };
 
 use self::bus::{SmsBus, Target};
-use self::enhanced_psg::EnhancedPsg;
-pub use self::io::{Device as SmsDevice, ScContact, ShutterEye, SmsInput, SmsPort, SmsPortInput};
-use self::io::{HostChange, HostChangeState, InputKind, Io, ScIo, SgInputKind};
 use top_audio::sms::Fm;
 use top_sms::audio::{Audio, AudioScalars};
 use top_sms::board::CPU;
 #[cfg(test)]
 use top_sms::board::Z;
 pub use top_sms::board::{DOT_PERIOD, FIELD_TICKS, LINE_TICKS, PsgBoot, SmsBoard, VideoBoot};
+use top_sms::enhanced_psg::EnhancedPsg;
+pub use top_sms::io::{
+    Device as SmsDevice, ScContact, ShutterEye, SmsInput, SmsPort, SmsPortInput,
+};
+use top_sms::io::{HostChange, HostChangeState, InputKind, Io, ScIo, SgInputKind};
 
 const HOST_CAPACITY: u16 = 64;
 const HOST_SLOTS: usize = HOST_CAPACITY as usize;
