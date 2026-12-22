@@ -42,7 +42,7 @@ pub struct JagCheckpoint {
 
 struct Journal {
     events: InputQueue,
-    field: Option<(Time, u64)>,
+    field: Option<FieldRun>,
     save_policy: u8,
 }
 
@@ -52,8 +52,12 @@ impl Journal {
             .events
             .front()
             .is_some_and(|(at, _)| at.edge < cut.edge)
-            || self.field.is_some_and(|(start, cap)| {
-                start.edge > cut.edge || cut.edge >= cap || cap - start.edge > max_field
+            || self.field.is_some_and(|field| {
+                field.start.edge > cut.edge
+                    || cut.edge >= field.cap
+                    || field.cap == u64::MAX
+                    || field.cap - field.start.edge > max_field
+                    || field.count > field.start.edge
             })
         {
             return Err(top_state::StateError::InvalidScalar);
@@ -177,6 +181,7 @@ impl JagSession {
         if let Some(field) = self.field {
             bytes.push(1);
             bytes.extend_from_slice(&field.start.edge.to_le_bytes());
+            bytes.extend_from_slice(&field.count.to_le_bytes());
             bytes.extend_from_slice(&field.cap.to_le_bytes());
         } else {
             bytes.push(0);
@@ -215,7 +220,7 @@ impl JagSession {
                 (2, 0) => MAGIC,
                 _ => return Err(StateError::Incompatible),
             };
-            let (journal, tail) = self.read_journal(chunk.payload, magic)?;
+            let (journal, tail) = self.read_journal(chunk.payload, *magic)?;
             if !tail.is_empty() {
                 return Err(StateError::Invalid);
             }
@@ -225,7 +230,7 @@ impl JagSession {
             if top_state::xxh64(0, body) != u64::from_le_bytes(*checksum) {
                 return Err(StateError::Invalid);
             }
-            self.read_journal(body, MAGIC)?
+            self.read_journal(body, *MAGIC)?
         };
 
         let max_field = 2 * self.system.jag_nominal_field_ticks();
@@ -264,11 +269,7 @@ impl JagSession {
 
         self.restored(journal.save_policy, force_private);
         self.events = journal.events;
-        self.field = journal.field.map(|(start, cap)| FieldRun {
-            start,
-            cap,
-            count: self.system.jag_fields_completed(),
-        });
+        self.field = journal.field;
         self.video.invalidate_prefix();
         Ok(())
     }
@@ -311,9 +312,9 @@ impl JagSession {
     fn read_journal<'a>(
         &self,
         bytes: &'a [u8],
-        magic: &[u8; 4],
+        magic: [u8; 4],
     ) -> Result<(Journal, &'a [u8]), StateError> {
-        let mut bytes = bytes.strip_prefix(magic).ok_or(StateError::Incompatible)?;
+        let mut bytes = bytes.strip_prefix(&magic).ok_or(StateError::Incompatible)?;
         for expected in self.initial_save_digests() {
             let (digest, remaining) = bytes.split_first_chunk().ok_or(StateError::Invalid)?;
             if *digest != expected {
@@ -321,7 +322,7 @@ impl JagSession {
             }
             bytes = remaining;
         }
-        let (save_policy, field) = if magic == MAGIC {
+        let (save_policy, field) = if magic == *MAGIC {
             let (&policy, rest) = bytes.split_first().ok_or(StateError::Invalid)?;
             let (&has_field, rest) = rest.split_first().ok_or(StateError::Invalid)?;
             if policy & !0x0f != 0 {
@@ -331,9 +332,9 @@ impl JagSession {
             let field = match has_field {
                 0 => None,
                 1 => {
-                    let ([start, cap], rest) = take_field(bytes)?;
+                    let (field, rest) = take_field(bytes)?;
                     bytes = rest;
-                    Some((Time::jag(start), cap))
+                    Some(field)
                 }
                 _ => return Err(StateError::Invalid),
             };
@@ -429,11 +430,16 @@ impl JagSession {
     }
 }
 
-fn take_field(bytes: &[u8]) -> Result<([u64; 2], &[u8]), StateError> {
+fn take_field(bytes: &[u8]) -> Result<(FieldRun, &[u8]), StateError> {
     let (start, bytes) = bytes.split_first_chunk().ok_or(StateError::Invalid)?;
+    let (count, bytes) = bytes.split_first_chunk().ok_or(StateError::Invalid)?;
     let (cap, bytes) = bytes.split_first_chunk().ok_or(StateError::Invalid)?;
     Ok((
-        [u64::from_le_bytes(*start), u64::from_le_bytes(*cap)],
+        FieldRun {
+            start: Time::jag(u64::from_le_bytes(*start)),
+            count: u64::from_le_bytes(*count),
+            cap: u64::from_le_bytes(*cap),
+        },
         bytes,
     ))
 }

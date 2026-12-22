@@ -486,6 +486,19 @@ impl JagSession {
         })
     }
 
+    fn locate_stops(&self, stops: &mut [top_host_api::DebugStop]) {
+        for stop in stops {
+            stop.location = match stop.detail {
+                top_host_api::StopDetail::Instruction { pc }
+                | top_host_api::StopDetail::HandlerEntry { pc, .. } => self
+                    .instruction(stop.source, pc)
+                    .ok()
+                    .map(|(location, _)| location),
+                _ => self.location(stop.source).ok(),
+            };
+        }
+    }
+
     fn advance(&mut self, ctl: RunControl, audio: &mut dyn top_host_api::AudioSink) -> RunOutcome {
         self.advance_field(ctl, audio, false)
     }
@@ -498,7 +511,8 @@ impl JagSession {
     ) -> RunOutcome {
         let start = self.cut();
         let movie_end = self.playback.as_ref().map(|playback| playback.movie.end());
-        if movie_end == Some(start)
+        if start.edge == u64::MAX - 1
+            || movie_end == Some(start)
             || (self.recording.is_some() && ctl.phase != ExecutionPhase::Retained)
         {
             return self.stopped(start);
@@ -562,16 +576,7 @@ impl JagSession {
                 }
                 (end, Vec::new())
             };
-            for stop in &mut stops {
-                stop.location = match stop.detail {
-                    top_host_api::StopDetail::Instruction { pc }
-                    | top_host_api::StopDetail::HandlerEntry { pc, .. } => self
-                        .instruction(stop.source, pc)
-                        .ok()
-                        .map(|(location, _)| location),
-                    _ => self.location(stop.source).ok(),
-                };
-            }
+            self.locate_stops(&mut stops);
             let complete = self.system.jag_fields_completed() > field.count;
             if complete || end.edge == field.cap {
                 self.video
