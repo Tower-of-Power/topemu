@@ -6,7 +6,10 @@ use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{
     CdMedia, Play, Slot, System,
-    jag::{Board, Firmware, Jag, JagBootError, JagMachine, JagStandard, SaveImage, SaveKind},
+    jag::{
+        Board, Cartridge, CartridgeFormat, Firmware, Jag, JagBootError, JagMachine, JagStandard,
+        SaveImage, SaveKind,
+    },
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
@@ -78,6 +81,24 @@ impl JagSession {
         label: &str,
         pad_label: &str,
     ) -> Result<Self, JagBootError> {
+        let cartridge = cartridge
+            .map(|bytes| Cartridge::parse(bytes, CartridgeFormat::Raw))
+            .transpose()?;
+        Self::boot_cartridge(firmware, cartridge, seed, instance, label, pad_label)
+    }
+
+    /// Start with explicitly resolved retail cartridge media.
+    ///
+    /// # Errors
+    /// Core state allocation failed.
+    pub fn boot_cartridge(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        seed: u64,
+        instance: NonZeroU64,
+        label: &str,
+        pad_label: &str,
+    ) -> Result<Self, JagBootError> {
         Self::boot_with_discs(
             firmware,
             cartridge,
@@ -95,7 +116,7 @@ impl JagSession {
     /// The firmware profile, media set or core allocation was refused.
     pub fn boot_with_discs(
         firmware: Firmware,
-        cartridge: Option<&[u8]>,
+        cartridge: Option<Cartridge>,
         discs: Arc<[CdMedia]>,
         seed: u64,
         instance: NonZeroU64,
@@ -148,6 +169,12 @@ impl JagSession {
     #[must_use]
     pub fn pause_handle(&self) -> PauseHandle {
         self.pause.clone()
+    }
+
+    /// Explain a red screen observed after the retail firmware logo.
+    #[must_use]
+    pub fn red_boot_screen_diagnostic(&self) -> Option<&'static str> {
+        self.system.jag_red_boot_screen_diagnostic()
     }
 
     /// The fitted device's initial length, for the host's durable store.

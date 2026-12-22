@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 7);
+    assert_eq!(BEHAVIOUR_EPOCH, 9);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -182,13 +182,15 @@ fn jaguar_core_state_identity() {
         (*b"JPRT", 0x2d68_ac50_cbae_e2df),
         (*b"JJRY", 0x408a_cc79_17d9_7298),
         (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
+        (*b"JCRT", 0xe203_d0cd_ca61_0512),
         (*b"JBUT", 0xcdf4_8465_1ace_ed44),
-        (*b"JDRV", 0x0b54_a5dc_497a_3ad6),
+        (*b"JDRV", 0x454b_1395_c5ac_3be4),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
     assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
+    assert_eq!(locked_layout(*b"JBLT", 3), Some(0x0954_df23_f040_5f37));
 }
 
 #[test]
@@ -1923,13 +1925,13 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 1, 1, 1, 3)
+        (*b"A780", 1, 1, 2, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
         layouts.map(|(tag, version, _)| (tag, version)),
         [
-            (*b"A7BD", 1),
+            (*b"A7BD", 2),
             (*b"A7CP", 1),
             (*b"A7MA", 1),
             (*b"A7TI", 1),

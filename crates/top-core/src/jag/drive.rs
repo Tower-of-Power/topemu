@@ -23,6 +23,14 @@ const BAD_COMMAND: u16 = 0x0401;
 const OK: u16 = 0x0400;
 const SECTOR: usize = 2352;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[repr(u8)]
+enum SeekCompletion {
+    #[default]
+    Stopped = 0,
+    Playback = 1,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct DriveState {
     #[id(1)]
@@ -40,7 +48,7 @@ pub(super) struct DriveState {
     #[id(7)]
     seek_reply: u16,
     #[id(8)]
-    seek_play: bool,
+    seek_completion: SeekCompletion,
     #[id(9)]
     msf: [u8; 2],
     #[id(10)]
@@ -57,8 +65,6 @@ pub(super) struct DriveState {
     frame: u32,
     #[id(16)]
     end: u32,
-    #[id(17)]
-    staged: bool,
     #[id(18)]
     pair: u16,
     #[id(19)]
@@ -70,13 +76,9 @@ pub(super) struct DriveState {
     #[id(22)]
     q: [u8; 12],
     #[id(23)]
-    double: bool,
-    #[id(24)]
-    draining: bool,
+    sector_mode: u8,
     #[id(25)]
     seek_end: u32,
-    #[id(26)]
-    staged_data: bool,
 }
 
 impl Default for DriveState {
@@ -89,9 +91,8 @@ impl Default for DriveState {
             seek_at: None,
             seek_frame: 0,
             seek_end: 0,
-            staged_data: false,
             seek_reply: 0,
-            seek_play: false,
+            seek_completion: SeekCompletion::Stopped,
             msf: [0; 2],
             mode: 2,
             volume: 255,
@@ -100,14 +101,12 @@ impl Default for DriveState {
             paused: false,
             frame: 0,
             end: 0,
-            staged: false,
             pair: 0,
             phase: 0,
             words: [0; 2],
             tail: false,
             q: [0; 12],
-            double: false,
-            draining: false,
+            sector_mode: 2,
         }
     }
 }
@@ -123,7 +122,7 @@ impl DriveState {
         let period = grid.sector_period(false);
         let deadlines = [self.ready_at, self.seek_at, self.next];
         self.disc.is_none() == disc.is_none()
-            && (present || deadlines.iter().all(Option::is_none) && !self.paused && !self.staged)
+            && (present || deadlines.iter().all(Option::is_none) && !self.paused)
             && (self.ready_at.is_none() || self.seek_at.is_none() && self.next.is_none())
             && (self.seek_at.is_none()
                 || disc.is_some_and(|d| {
@@ -136,8 +135,10 @@ impl DriveState {
                 || disc.is_some_and(|d| self.frame <= self.end && self.end <= d.lead_out()))
             && self.pair < PAIRS
             && self.phase < HALF_EDGES
-            && (self.staged || self.pair == 0)
-            && (!self.draining || (self.phase == 1 && (self.next.is_some() || self.paused)))
+            && (self.next.is_some() || self.paused || self.pair == 0 && self.phase == 0)
+            && (self.frame != self.end || self.pair == 0 && self.phase <= 1)
+            && matches!(self.mode & 7, 1 | 2)
+            && matches!(self.sector_mode & 7, 1 | 2)
             && deadlines
                 .into_iter()
                 .flatten()
@@ -279,7 +280,7 @@ impl Drive {
             0x01 | 0x12 => self.seek(op, arg, at, chip),
             0x02 if arg == 0 => {
                 self.stop();
-                self.state.seek_play = false;
+                self.state.seek_completion = SeekCompletion::Stopped;
                 Some(0x0200)
             }
             0x03 | 0x14 => self
@@ -292,8 +293,12 @@ impl Drive {
             }
             0x05 if arg == 0 => {
                 if core::mem::take(&mut self.state.paused) {
-                    self.state.next =
-                        Some(at.saturating_add(self.grid.external_half_period(self.state.double)));
+                    self.state.next = Some(
+                        at.saturating_add(
+                            self.grid
+                                .external_half_period(self.state.sector_mode & 15 == 10),
+                        ),
+                    );
                 }
                 Some(OK)
             }
@@ -376,7 +381,7 @@ impl Drive {
         self.state.seek_frame = frame;
         self.state.seek_end = end;
         self.state.seek_reply = found;
-        self.state.seek_play = true;
+        self.state.seek_completion = SeekCompletion::Playback;
         chip.queue_seek(at, self.turn());
         None
     }
@@ -387,12 +392,10 @@ impl Drive {
         self.state.phase = 0;
         self.state.words = [0; 2];
         self.state.tail = false;
-        self.state.draining = false;
         self.clear_sector();
     }
 
     fn clear_sector(&mut self) {
-        self.state.staged = false;
         self.state.pair = 0;
         self.state.q = [0; 12];
         let written = self.sector.write(0, &[0; SECTOR]);
@@ -408,7 +411,7 @@ impl Drive {
             self.state.frame = self.state.seek_frame;
             self.state.end = self.state.seek_end;
             chip.complete_seek(self.state.seek_reply, at, self.turn());
-            if core::mem::take(&mut self.state.seek_play) {
+            if core::mem::take(&mut self.state.seek_completion) == SeekCompletion::Playback {
                 self.state.next = Some(at.saturating_add(self.turn()));
             }
         }
@@ -422,13 +425,16 @@ impl Drive {
         let phase = self.state.phase;
         if phase == 0 {
             self.state.tail = self.state.words[1] & 1 != 0;
-            self.state.double = self.state.mode & 15 == 10;
-            if self.state.frame == self.state.end {
-                self.state.draining = true;
-            } else if !self.publish_pair(chip) {
-                self.stop();
-                chip.media_error();
-                return None;
+            if self.state.frame < self.state.end {
+                if self.state.pair == 0 {
+                    self.state.sector_mode = self.state.mode;
+                    if !self.stage(chip) {
+                        self.stop();
+                        chip.media_error();
+                        return None;
+                    }
+                }
+                self.publish_pair(chip);
             }
         }
         let bit = phase / 2;
@@ -442,36 +448,35 @@ impl Drive {
             word_select: phase < 32,
             data,
         };
-        if self.state.draining && phase == 1 {
+        if self.state.frame == self.state.end && phase == 1 {
             self.stop();
         } else {
             self.state.phase = (phase + 1) % HALF_EDGES;
-            self.state.next =
-                Some(at.saturating_add(self.grid.external_half_period(self.state.double)));
+            self.state.next = Some(
+                at.saturating_add(
+                    self.grid
+                        .external_half_period(self.state.sector_mode & 15 == 10),
+                ),
+            );
             if self.state.phase == 0 {
                 self.state.pair += 1;
                 if self.state.pair == PAIRS {
                     self.state.frame += 1;
                     self.state.pair = 0;
-                    self.state.staged = false;
                 }
             }
         }
         Some(pins)
     }
 
-    fn publish_pair(&mut self, chip: &mut Butch) -> bool {
-        let data = self.state.mode & 8 != 0;
-        if (!self.state.staged || self.state.staged_data != data) && !self.stage(chip) {
-            return false;
-        }
+    fn publish_pair(&mut self, chip: &mut Butch) {
         let offset = usize::from(self.state.pair) * 4;
         let [a, b, c, d] = self.sector.bytes()[offset..offset + 4] else {
-            return false;
+            return;
         };
         let words = [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])];
         chip.publish_pair(words);
-        self.state.words = if self.state.mode & 8 == 0 && self.state.volume != 255 {
+        self.state.words = if self.state.sector_mode & 8 == 0 && self.state.volume != 255 {
             words.map(|word| {
                 let sample = i32::from(i16::from_ne_bytes(word.to_ne_bytes()));
                 let scaled = sample * i32::from(self.state.volume) / 255;
@@ -486,7 +491,6 @@ impl Drive {
             index,
             self.state.q.iter().any(|&byte| byte != 0),
         );
-        true
     }
 
     fn stage(&mut self, chip: &mut Butch) -> bool {
@@ -494,7 +498,7 @@ impl Drive {
             return false;
         };
         let mut frame = Frame::default();
-        if self.state.mode & 8 != 0 {
+        if self.state.sector_mode & 8 != 0 {
             if !matches!(
                 media.read_raw(self.state.frame, &mut frame),
                 Ok(CdRawStatus::Stored | CdRawStatus::Synthesized)
@@ -514,12 +518,8 @@ impl Drive {
                 .iter()
                 .fold(0, |byte, symbol| (byte << 1) | ((symbol >> 6) & 1));
         }
-        self.state.staged = true;
-        self.state.staged_data = self.state.mode & 8 != 0;
-        if self.state.pair == 0 {
-            let [m, s, f] = msf(self.state.frame).map(bcd);
-            chip.frame(u32::from_be_bytes([0, m, s, f]));
-        }
+        let [m, s, f] = msf(self.state.frame).map(bcd);
+        chip.frame(u32::from_be_bytes([0, m, s, f]));
         true
     }
 }

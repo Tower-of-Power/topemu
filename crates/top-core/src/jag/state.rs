@@ -3,9 +3,10 @@
 
 use alloc::{sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
+use top_cart::microwire::{Continuation as EepromState, Part, Timing};
 use top_m68000::M68000;
 use top_state::{
-    Form, Get, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
+    Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, CpuFile, Directory, Error, FileMachine, Identity, IdentityField, LoadReport,
         MediaPolicy, Medium, PowerOn, Schema, Visitor,
@@ -17,9 +18,10 @@ use super::{
     Jag, JagMachine, JagStandard, JagTimebase, Profile, blitter,
     board::BoardState,
     bus::BusState,
+    cart::{self, Cartridge},
     cdunit,
     drive::DriveState,
-    firmware::{Firmware, Image},
+    firmware::{Console, Firmware, Image},
     gpu, jerry,
     machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
     op,
@@ -57,8 +59,10 @@ pub const AUDIO_CHUNK: ([u8; 4], [u8; 4]) = super::jerry::AUDIO_CHUNK;
 pub struct Parameters {
     pub(super) profile: Profile,
     pub(super) grid: JagTimebase,
+    pub(super) console: Console,
+    eeprom: Option<Part>,
     seed: u64,
-    geometry: [u8; 32],
+    geometry: [u8; 40],
     media: Vec<Medium>,
     pub(super) discs: Arc<[CdMedia]>,
 }
@@ -66,7 +70,7 @@ pub struct Parameters {
 impl Parameters {
     pub(super) fn new(
         firmware: &Firmware,
-        cart: Option<&Image>,
+        cart: Option<&Cartridge>,
         discs: Arc<[CdMedia]>,
         seed: u64,
         tables: u64,
@@ -89,10 +93,12 @@ impl Parameters {
             medium(Some(&firmware.console)),
             medium(Some(&firmware.wave)),
             medium(firmware.expansion.as_ref()),
-            medium(cart),
+            medium(cart.map(|cart| &cart.image)),
         ]);
         media.extend(discs.iter().map(disc_medium));
-        let mut geometry = [0; 32];
+        let cart_profile = cart.map(Cartridge::profile);
+        let eeprom = cart_profile.and_then(|profile| profile.eeprom);
+        let mut geometry = [0; 40];
         geometry[0] = firmware.profile.board as u8;
         geometry[1] = u8::from(firmware.profile.region == JagStandard::Pal);
         geometry[2] = firmware.console_class as u8;
@@ -101,11 +107,17 @@ impl Parameters {
             .as_ref()
             .map_or(0, |_| firmware.expansion_class as u8 + 1);
         geometry[4] = if firmware.expansion.is_some() { 2 } else { 0 }; // Butch revision
+        geometry[5] = eeprom.map_or(0, |part| part as u8);
         geometry[8..16].copy_from_slice(&grid.ticks_per_second().to_be_bytes());
         geometry[16..24].copy_from_slice(&grid.system_period().get().to_be_bytes());
         geometry[24..32].copy_from_slice(&tables.to_be_bytes());
+        geometry[32..40].copy_from_slice(
+            &(cart_profile.map_or(0, |profile| profile.rom_bytes) as u64).to_be_bytes(),
+        );
         Self {
             profile: firmware.profile,
+            console: firmware.console_class,
+            eeprom,
             grid,
             seed,
             geometry,
@@ -241,6 +253,8 @@ struct BoardScalars {
     blitter: blitter::State,
     #[id(11)]
     op: op::ObjectProcessor,
+    #[id(12)]
+    cart: EepromState,
 }
 
 impl JagMachine {
@@ -264,6 +278,7 @@ impl JagMachine {
                 audio: self.board.jerry.audio,
                 blitter: self.board.blitter.state(),
                 op: self.board.op,
+                cart: self.board.cart.continuation(),
             },
         }
     }
@@ -302,6 +317,9 @@ impl Stateful for JagMachine {
         self.board.tom = s.tom;
         self.board.ports = s.ports;
         self.board.op = s.op;
+        if let Some(eeprom) = &mut self.board.cart.eeprom {
+            eeprom.restore(s.cart);
+        }
         self.board.blitter =
             blitter::Blitter::from_state(&s.blitter).expect("validated blitter continuation");
         self.board.gpu_host_busy = false;
@@ -325,6 +343,7 @@ impl Stateful for JagMachine {
         describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
         describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
         describe::<Ports>(w, super::ports::CHUNK, 1);
+        describe::<EepromState>(w, cart::CHUNK, cart::VERSION);
         describe::<top_audio::StereoBox>(w, AUDIO_CHUNK, 1);
     }
 
@@ -377,6 +396,7 @@ impl Stateful for JagMachine {
         hash!(jerry::CHUNK, s.jerry);
         hash!(jerry::DSP_CHUNK, s.dsp);
         hash!(super::ports::CHUNK, s.ports);
+        hash!(cart::CHUNK, s.cart);
         if let Some(cd) = cd {
             hash!(cdunit::CHUNK, cd.chip);
             hash!(cdunit::DRIVE_CHUNK, cd.drive);
@@ -430,6 +450,11 @@ impl Stateful for JagMachine {
             || s.board.ipl.since > cut.edge
             || s.gpu.now() > cut.edge.div_ceil(period)
             || s.dsp.now() > cut.edge.div_ceil(period)
+            || !s.cart.valid_at(
+                config.eeprom,
+                cut.edge,
+                Timing::from_ticks_per_second(config.grid.ticks_per_second()).bulk,
+            )
             || !s.bus.valid_at(cut)
             || !s.bus.matches_risc(GPU, s.gpu.pending())
             || !s.bus.matches_risc(DSP, s.dsp.pending())
@@ -451,6 +476,9 @@ impl Stateful for JagMachine {
         f(&self.board.dram);
         f(&self.board.gpu_ram);
         f(&self.board.jerry.ram);
+        if let Some(eeprom) = &self.board.cart.eeprom {
+            f(&eeprom.memory);
+        }
         if let Some(cd) = &self.board.cd {
             f(&cd.drive.sector);
         }
@@ -460,6 +488,9 @@ impl Stateful for JagMachine {
         f(&mut self.board.dram);
         f(&mut self.board.gpu_ram);
         f(&mut self.board.jerry.ram);
+        if let Some(eeprom) = &mut self.board.cart.eeprom {
+            f(&mut eeprom.memory);
+        }
         if let Some(cd) = &mut self.board.cd {
             f(&mut cd.drive.sector);
         }
@@ -504,6 +535,7 @@ impl FileMachine for JagMachine {
         visit(v, jerry::CHUNK, 1, &mut s.jerry)?;
         visit(v, jerry::DSP_CHUNK, 1, &mut s.dsp)?;
         visit(v, super::ports::CHUNK, 1, &mut s.ports)?;
+        visit(v, cart::CHUNK, cart::VERSION, &mut s.cart)?;
         visit(v, AUDIO_CHUNK, 1, &mut s.audio)
     }
 
@@ -609,6 +641,8 @@ impl System<Jag> {
         let params = Parameters {
             profile: src.profile,
             grid: src.grid,
+            console: src.console,
+            eeprom: src.eeprom,
             seed: src.seed,
             geometry: src.geometry,
             media: src
@@ -654,6 +688,7 @@ fn registered_file_layouts_match_descriptors() {
         assert_locked_layout(tag, 1, digest);
     }
     assert_locked_layout(op::CHUNK.0, op::VERSION, layout::<op::ObjectProcessor>());
+    assert_locked_layout(cart::CHUNK.0, cart::VERSION, layout::<EepromState>());
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
     assert_locked_layout(
         blitter::CHUNK.0,
