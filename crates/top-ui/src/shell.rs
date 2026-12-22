@@ -189,7 +189,10 @@ impl ShellModel<'_> {
             && self.status.cd.is_none_or(|disc| {
                 matches!(
                     disc.kind,
-                    DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd | DiscKind::Fds
+                    DiscKind::X32Cd { .. }
+                        | DiscKind::NeoGeoCd
+                        | DiscKind::PcFx { .. }
+                        | DiscKind::Fds
                 )
             })
             && self.status.linked_gg.is_none()
