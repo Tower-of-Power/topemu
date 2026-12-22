@@ -24,6 +24,7 @@ use super::{
     firmware::{Console, Firmware, Image},
     gpu, jerry,
     machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
+    nvm::{MemoryTrack, NvmState},
     op,
     ports::Ports,
     tom::Tom,
@@ -66,8 +67,9 @@ pub struct Parameters {
     pub(super) console: Console,
     pub(super) options: super::JagOptions,
     eeprom: Option<Part>,
+    memory_track: Option<MemoryTrack>,
     seed: u64,
-    geometry: [u8; 40],
+    geometry: [u8; 42],
     media: Vec<Medium>,
     pub(super) discs: Arc<[CdMedia]>,
 }
@@ -101,10 +103,19 @@ impl Parameters {
             medium(firmware.expansion.as_ref()),
             medium(cart.map(|cart| &cart.image)),
         ]);
+        if let Some(seed) = &firmware.cd_eeprom_seed {
+            media.push(Medium {
+                hash: Sha256::digest(seed).into(),
+                len: seed.len() as u64,
+            });
+        }
         media.extend(discs.iter().map(disc_medium));
         let cart_profile = cart.map(Cartridge::profile);
-        let eeprom = cart_profile.and_then(|profile| profile.eeprom);
-        let mut geometry = [0; 40];
+        let memory_track = firmware.memory_track;
+        let eeprom = cart_profile
+            .filter(|_| memory_track.is_none())
+            .and_then(|profile| profile.eeprom);
+        let mut geometry = [0; 42];
         geometry[0] = firmware.profile.board as u8;
         geometry[1] = u8::from(firmware.profile.region == JagStandard::Pal);
         geometry[2] = firmware.console_class as u8;
@@ -114,8 +125,7 @@ impl Parameters {
             .map_or(0, |_| firmware.expansion_class as u8 + 1);
         geometry[4] = if firmware.expansion.is_some() { 2 } else { 0 }; // Butch revision
         geometry[5] = eeprom.map_or(0, |part| part as u8);
-        // Bytes 6 and 7 were zero in stock identity. Off keeps those
-        // bytes and the File identity field layout exactly as before.
+        // Stock timing and idle-loop settings leave these option bytes zero.
         geometry[6] = options.cd_speed as u8;
         geometry[7] = if options.idle_loop_skip {
             super::JagOptions::IDLE_RULES
@@ -128,10 +138,13 @@ impl Parameters {
         geometry[32..40].copy_from_slice(
             &(cart_profile.map_or(0, |profile| profile.rom_bytes) as u64).to_be_bytes(),
         );
+        geometry[40] = memory_track.map_or(0, |part| part as u8);
+        geometry[41] = u8::from(firmware.cd_eeprom_seed.is_some());
         Self {
             profile: firmware.profile,
             console: firmware.console_class,
             eeprom,
+            memory_track,
             grid,
             options,
             seed,
@@ -242,6 +255,8 @@ struct CdScalars {
     chip: top_butch::Butch,
     #[id(2)]
     drive: DriveState,
+    #[id(3)]
+    nvm: NvmState,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -280,6 +295,7 @@ impl JagMachine {
             cd: self.board.cd.as_ref().map(|cd| CdScalars {
                 chip: cd.chip,
                 drive: cd.drive.state,
+                nvm: cd.nvm.state(),
             }),
             base: BoardScalars {
                 cpu,
@@ -324,6 +340,7 @@ impl Stateful for JagMachine {
         if let (Some(cd), Some(saved)) = (&mut self.board.cd, &s.cd) {
             cd.chip = saved.chip;
             cd.drive.state = saved.drive;
+            cd.nvm.restore(saved.nvm);
         }
         let s = &s.base;
         self.board.state = s.board;
@@ -367,6 +384,7 @@ impl Stateful for JagMachine {
         if self.params.has_cd() {
             describe::<top_butch::Butch>(w, cdunit::CHUNK, 1);
             describe::<DriveState>(w, cdunit::DRIVE_CHUNK, 1);
+            describe::<NvmState>(w, cdunit::NVM_CHUNK, cdunit::NVM_VERSION);
         }
     }
 
@@ -415,6 +433,7 @@ impl Stateful for JagMachine {
         if let Some(cd) = cd {
             hash!(cdunit::CHUNK, cd.chip);
             hash!(cdunit::DRIVE_CHUNK, cd.drive);
+            hash!(cdunit::NVM_CHUNK, cd.nvm);
         }
         hash!(AUDIO_CHUNK, s.audio);
     }
@@ -451,6 +470,11 @@ impl Stateful for JagMachine {
                 cut.edge,
                 cd.chip.mechanism_reset(),
             ) || !cd.chip.valid_at(cut.edge, turn, cd.drive.seeking())
+                || !cd.nvm.valid_at(
+                    config.memory_track,
+                    cut.edge,
+                    config.grid.ticks_per_second(),
+                )
             {
                 return Err(StateError::InvalidScalar);
             }
@@ -495,6 +519,10 @@ impl Stateful for JagMachine {
         }
         if let Some(cd) = &self.board.cd {
             f(&cd.drive.sector);
+            f(&cd.nvm.eeprom.memory);
+            if let Some(flash) = cd.nvm.flash_memory() {
+                f(flash);
+            }
         }
     }
 
@@ -507,6 +535,10 @@ impl Stateful for JagMachine {
         }
         if let Some(cd) = &mut self.board.cd {
             f(&mut cd.drive.sector);
+            f(&mut cd.nvm.eeprom.memory);
+            if let Some(flash) = cd.nvm.flash_memory_mut() {
+                f(flash);
+            }
         }
     }
 }
@@ -559,6 +591,7 @@ impl FileMachine for JagMachine {
             let cd = s.cd.get_or_insert_with(CdScalars::default);
             visit(v, cdunit::CHUNK, 1, &mut cd.chip)?;
             visit(v, cdunit::DRIVE_CHUNK, 1, &mut cd.drive)?;
+            visit(v, cdunit::NVM_CHUNK, cdunit::NVM_VERSION, &mut cd.nvm)?;
         } else {
             s.cd = None;
         }
@@ -658,6 +691,7 @@ impl System<Jag> {
             console: src.console,
             options: src.options,
             eeprom: src.eeprom,
+            memory_track: src.memory_track,
             seed: src.seed,
             geometry: src.geometry,
             media: src
@@ -697,6 +731,7 @@ fn registered_file_layouts_match_descriptors() {
         (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
         (cdunit::CHUNK.0, layout::<top_butch::Butch>()),
         (cdunit::DRIVE_CHUNK.0, layout::<DriveState>()),
+        (cdunit::NVM_CHUNK.0, layout::<NvmState>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }

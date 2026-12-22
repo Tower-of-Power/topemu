@@ -11,6 +11,8 @@
 
 use core::fmt;
 
+pub use crate::armv3::Arm7Instruction;
+
 /// One Thumb opcode and the address it sits at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thumb {
