@@ -10,7 +10,6 @@ use top_time::PcfxTimebase;
 use super::{
     Q,
     bus::BoardBus,
-    devices::Device,
     huc6261::{
         ACTIVE_CLOCKS, Huc6261, Huc6261State, KingBg, KingPixel, LINE_CLOCKS, LONG_FIELD_LINES,
         LineEvent, RASTER_STEP_CLOCK, RainbowPixel, SHORT_FIELD_LINES, VdcPixel, Yuv,
@@ -166,8 +165,12 @@ impl BoardBus {
         }
         self.video.last_encoder = at;
         let edges = self.encoder.step();
+        let aurora = self
+            .fxga
+            .as_mut()
+            .and_then(|fxga| fxga.video_edge(&self.encoder, edges.dot));
         if edges.dot {
-            let lower = self.part.lower_vdc_dot(at).unwrap_or(dots[0]);
+            let lower = aurora.unwrap_or(dots[0]);
             self.encoder.vdc_dot(lower, dots[1]);
         }
         match edges.line? {
