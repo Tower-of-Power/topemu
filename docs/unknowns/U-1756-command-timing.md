@@ -31,3 +31,5 @@ from Hsync follows HSY by three cycles. An immediate write-created comparator
 match asserts in the write cycle. Vertical software swaps use Vsync and
 automatic swaps use the Vblank-start divider. The TE diagnostics report the
 modeled queue and work state, pending hardware microcode and file-bank traces.
+
+The drawing engines return deterministic cycle estimates from the documented throughput. A sprite step advances one phase or one output sample. Scan-out presents the stored word before clearing enabled upper-plane bits. A back-buffer pixel with both validity bits clear compares against the clear Z value. The drawing engine accepts separate Hblank, Vsync, and automatic frame-sync triggers.

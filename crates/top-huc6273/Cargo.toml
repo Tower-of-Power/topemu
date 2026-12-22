@@ -12,3 +12,6 @@ top-state = { path = "../top-state" }
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

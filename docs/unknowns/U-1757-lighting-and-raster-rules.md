@@ -29,3 +29,5 @@ positive normal/light dots, the optional eighth-power half-vector specular
 term, and material intensity multiplied by the accumulated contributions.
 The view-directed model applies the same arithmetic to all commands.
 Matrix-to-light copies take the first three destination-vector words.
+
+The drawing engine uses Q8 window coordinates, inclusive pixel-center triangle coverage, affine screen-space UVs, and inclusive line endpoints. Effects use six-bit saturated I, unsigned destination dither, and the upper six bits of inverted depth for fog. Shadow preserves Z. Sprite clips use half-open intervals, sample coordinates wrap within a bank, and depth rejection suppresses collision. Per-line parameter offsets use packed words.
