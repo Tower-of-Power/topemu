@@ -777,9 +777,9 @@ mod tests {
         assert_eq!(stops.len(), 1);
         assert_eq!(stops[0].rule_id, 1);
         assert!(!debug.step_pending());
-        let writes = debug.writes.unwrap();
-        assert_eq!(writes.entries.len(), 1);
-        let (beat, writer) = writes.entries[0];
+        let history = debug.writes.unwrap();
+        assert_eq!(history.entries.len(), 1);
+        let (beat, writer) = history.entries[0];
         assert!(covers(beat, 0x1900));
         assert!(!covers(beat, 0x1901));
         assert_eq!(writer.source, GPU);

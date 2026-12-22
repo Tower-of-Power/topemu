@@ -93,7 +93,7 @@ impl Store {
         self.pending = false;
         match result {
             Ok(()) => session.acknowledge_save(self.kind, id, WriteAck::Complete),
-            Err(error) if card_conflict(&error) => {
+            Err(error) if card_conflict(&error).is_some() => {
                 session.acknowledge_save(self.kind, id, WriteAck::Incomplete);
                 session.detach_save(self.kind);
                 return Err(error);
@@ -206,7 +206,7 @@ mod tests {
         first.write((1, vec![1, 2])).unwrap();
         first.replies.recv().unwrap().1.unwrap();
         stale.write((1, vec![3, 4])).unwrap();
-        assert!(card_conflict(&stale.replies.recv().unwrap().1.unwrap_err()));
+        assert!(card_conflict(&stale.replies.recv().unwrap().1.unwrap_err()).is_some());
         assert_eq!(fs::read(path).unwrap(), [1, 2]);
 
         stale.close().unwrap();
