@@ -371,7 +371,10 @@ impl CdMedia {
             .map(|index| self.tracks[index].data)
     }
 
-    fn track(&self, pos: u32) -> usize {
+    /// One-based number of the last track starting at or before this frame.
+    /// Zero without tracks. The lead-out still reports the last track.
+    #[must_use]
+    pub fn track(&self, pos: u32) -> usize {
         self.tracks.partition_point(|t| t.start <= pos)
     }
 }
