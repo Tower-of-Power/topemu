@@ -420,6 +420,12 @@ impl GbaSaves {
         self.ram.offer()
     }
 
+    /// The next write with the image the host file holds now, for a store
+    /// that writes whole files.
+    pub fn offer_with_base(&mut self) -> Option<(&SaveWrite, &[u8])> {
+        self.ram.offer_with_base()
+    }
+
     pub fn acknowledge(&mut self, id: u64, ack: WriteAck) -> bool {
         let accepted = self.ram.acknowledge(id, ack);
         if accepted && ack == WriteAck::Complete {

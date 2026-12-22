@@ -34,6 +34,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod video;
+mod video_debug;
 
 pub use movie::{PceMovie, PceMovieEntry};
 pub use save::{PceSaveDetach, PceSaveDetachReason, pce_save_filename};

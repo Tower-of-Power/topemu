@@ -98,6 +98,8 @@ pub enum Layout {
     NeoGeo,
     /// Game Boy and Game Boy Color: D-pad, B, A, Select and Start.
     GameBoy,
+    /// Game Boy Advance: D-pad, B, A, L, R, Select and Start.
+    GameBoyAdvance,
     /// Atari Lynx: D-pad, B, A, Option 1, Option 2 and Pause.
     Lynx,
     /// Super Nintendo / Super Famicom: D-pad, B, Y, A, X, L, R, Start, Select.
@@ -117,7 +119,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -126,6 +128,7 @@ impl Layout {
         Self::NeoGeoPocket,
         Self::NeoGeo,
         Self::GameBoy,
+        Self::GameBoyAdvance,
         Self::Lynx,
         Self::Snes,
         Self::Libretro,
@@ -139,7 +142,12 @@ impl Layout {
     pub const fn ports(self) -> usize {
         match self {
             // The `TurboTap`'s other players come from its device profile.
-            Self::GameGear | Self::NeoGeoPocket | Self::GameBoy | Self::Lynx | Self::PcEngine => 1,
+            Self::GameGear
+            | Self::NeoGeoPocket
+            | Self::GameBoy
+            | Self::GameBoyAdvance
+            | Self::Lynx
+            | Self::PcEngine => 1,
             _ => 2,
         }
     }
@@ -154,6 +162,7 @@ impl Layout {
             Self::NeoGeoPocket => ("ngp_bindings", "game_ngp_bindings"),
             Self::NeoGeo => ("neogeo_bindings", "game_neogeo_bindings"),
             Self::GameBoy => ("gb_bindings", "game_gb_bindings"),
+            Self::GameBoyAdvance => ("gba_bindings", "game_gba_bindings"),
             Self::Lynx => ("lynx_bindings", "game_lynx_bindings"),
             Self::Snes => ("snes_bindings", "game_snes_bindings"),
             Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
@@ -197,6 +206,9 @@ impl Layout {
         }
         if self == Self::GameBoy {
             return default_gb_bindings();
+        }
+        if self == Self::GameBoyAdvance {
+            return default_gba_bindings();
         }
         if self == Self::Lynx {
             return default_lynx_bindings();
@@ -413,6 +425,17 @@ pub(crate) fn default_gb_bindings() -> Vec<Binding> {
     let keys = [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16, 0x15, 0x28];
     let mut bindings = Vec::new();
     for (button, key) in buttons.into_iter().zip(keys) {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+        bindings.push(Binding::new(Control::Key(key), Port::One, button));
+    }
+    bindings
+}
+
+/// Game Boy Advance rows: the Game Boy rows plus `L` and `R` on the pad's
+/// shoulder buttons (`Q` and `W` on the keyboard).
+pub(crate) fn default_gba_bindings() -> Vec<Binding> {
+    let mut bindings = default_gb_bindings();
+    for (button, key) in [(Button::L, 0x14), (Button::R, 0x1a)] {
         bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
         bindings.push(Binding::new(Control::Key(key), Port::One, button));
     }
