@@ -151,6 +151,25 @@ impl Cpu {
         true
     }
 
+    /// Edit a writable system register at an instruction boundary.
+    /// CHCW accepts its retained ICE bit only. Cache maintenance belongs to LDSR.
+    pub fn set_system_register(&mut self, id: u8, value: u32) -> bool {
+        if self.s.phase != Phase::Boundary {
+            return false;
+        }
+        match id {
+            0 => self.s.eipc = value & !1,
+            1 => self.s.eipsw = value & crate::psw::MASK,
+            2 => self.s.fepc = value & !1,
+            3 => self.s.fepsw = value & crate::psw::MASK,
+            5 => self.s.psw = value & crate::psw::MASK,
+            24 if value & !2 == 0 => self.s.ice = value & 2 != 0,
+            25 => self.s.adtre = value & !1,
+            _ => return false,
+        }
+        true
+    }
+
     /// Currently applied interrupt input levels.
     #[must_use]
     pub const fn interrupts(&self) -> InterruptLines {

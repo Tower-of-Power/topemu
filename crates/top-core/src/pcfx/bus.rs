@@ -4,6 +4,7 @@
 
 use alloc::boxed::Box;
 
+use top_bus::PcfxStorage;
 use top_state::{MemBlock, Pod};
 use top_time::PcfxTimebase;
 use top_v810::{Beat, Bus, BusResult, BusState, Grant, Space, Width, WordBus};
@@ -367,6 +368,32 @@ impl BoardBus {
         let target = self.decode(space, address, width, false);
         self.peek_target(target, space, address, width, at)
             .unwrap_or(mask(width))
+    }
+
+    pub(super) fn debug_byte(&self, space: Space, address: u32, at: u64) -> Option<u8> {
+        let target = self.decode(space, address, Width::Byte, false);
+        Some(self.peek_target(target, space, address, Width::Byte, at)?.to_le_bytes()[0])
+    }
+
+    /// The physical cell(s) this beat addresses. Honor the backup gate on writes.
+    pub(super) fn debug_backing(
+        &self,
+        space: Space,
+        address: u32,
+        width: Width,
+        write: bool,
+    ) -> Option<(PcfxStorage, u32, Width)> {
+        let (storage, backup, bit) = match self.decode(space, address, width, write) {
+            Target::Dram => return Some((PcfxStorage::Dram, address, width)),
+            Target::Internal => (PcfxStorage::InternalBackup, &self.internal, 1),
+            Target::Card => (PcfxStorage::FxBmp, self.card.as_ref()?, 2),
+            _ => return None,
+        };
+        if write && self.gates.backup & bit == 0 {
+            return None;
+        }
+        let cell = u32::try_from(backup.cell(address, width)?).ok()?;
+        Some((storage, cell, Width::Byte))
     }
 
     const fn king_word(beat: Beat, target: Target) -> bool {

@@ -74,6 +74,7 @@ pub enum Context<'a> {
         cpu: Cpu,
     },
     Nes(NesExpressionContext<'a>),
+    Pcfx(super::pcfx::PcfxExpressionContext<'a>),
     A7800(&'a dyn top_bus::a7800::A7800Probe),
     SnesStop {
         system: &'a System<Snes>,
@@ -179,7 +180,7 @@ impl Context<'_> {
 
     pub(super) fn byte(&self, space: Cpu, addr: u32) -> Result<u8, Unavailable> {
         match self {
-            Self::SnesStop { .. } | Self::Nes(_) | Self::A7800(_) => Err(Unavailable::WrongCpu),
+            Self::SnesStop { .. } | Self::Nes(_) | Self::A7800(_) | Self::Pcfx(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, .. } => system
                 .debug_storage_byte(master(space).ok_or(Unavailable::WrongCpu)?, addr)
                 .map_err(Unavailable::Storage),
@@ -230,7 +231,7 @@ impl Context<'_> {
                 }
                 reg.read(operands.registers.ok_or(Unavailable::NotCaptured)?)
             }
-            Self::SnesStop { .. } | Self::Nes(_) | Self::A7800(_) => Err(Unavailable::WrongCpu),
+            Self::SnesStop { .. } | Self::Nes(_) | Self::A7800(_) | Self::Pcfx(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, cpu } => {
                 if let Register::Vdp(n) = reg {
                     return Ok(system.debug_vdp().registers[usize::from(n)].into());
@@ -305,6 +306,15 @@ impl Context<'_> {
                 operands,
             } => (*fact, *field, operands),
             Self::Nes(_) | Self::A7800(_) => return None,
+            Self::Pcfx(ctx) => return match key {
+                Field::Pc => Some(i64::from(ctx.cpu.pc)),
+                Field::Tick => Some(signed(ctx.tick)),
+                Field::Address => ctx.address.map(i64::from),
+                Field::Value => ctx.cpu.value.map(i64::from),
+                Field::Status => ctx.status.map(i64::from),
+                Field::Lanes => ctx.lanes.map(i64::from),
+                _ => None,
+            },
             Self::SnesStop { system, cpu } => {
                 return match key {
                     Field::Cpu | Field::Source => Some(match cpu {

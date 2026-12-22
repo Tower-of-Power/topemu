@@ -91,7 +91,7 @@ pub use top_bus::{
     AdapterObservation, Apply, AudioStem, BusIrqEvent, BusWaitCategory, Class as ApplyClass,
     CycleBacking, CycleFact, CycleKind, CycleRole, CycleStatus, DreqChannel, Event, Flow,
     IrqSource, MdRam, MdRamWrite, NeoBusEvent, NeoDmaMode, NeoDmaOutcome, NeoDmaSource,
-    NeoDmaTarget, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, SourceId,
+    NeoDmaTarget, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, Size, SourceId,
     VdpDmaKind, VdpFifoEvent, VdpSpace,
 };
 pub use top_m68000::DebugRegister as M68kDebugRegister;

@@ -8,7 +8,7 @@ use core::convert::Infallible;
 
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, InputKind, Observer, ProbeEvent, Reservation, Size,
-    SourceId,
+    SourceId, PcfxProbeContext, PcfxRetirement, PcfxStorage, PcfxStorageWrite,
 };
 use top_state::Slot;
 use top_time::Time;
@@ -86,13 +86,79 @@ const fn kind(beat: Beat) -> CycleKind {
     }
 }
 
-pub(super) fn issue<X: Exec>(run: &mut Execution<'_, X>, beat: Beat, at: u64) {
-    run.probe(&ProbeEvent::Before {
-        master: CPU,
-        addr: beat.address,
-        kind: kind(beat),
+fn probe_context<X: Exec>(
+    run: &mut Execution<'_, X>,
+    machine: &PcfxMachine,
+    event: &ProbeEvent,
+    at: u64,
+    beat: Option<Beat>,
+    value: Option<u32>,
+) {
+    if let Some(obs) = run.exec.observer().filter(|obs| obs.wants_pcfx_probe_context()) {
+        let cpu = &machine.cpu;
+        obs.pcfx_probe_context(
+            event,
+            PcfxProbeContext {
+                pc: beat.map_or_else(|| cpu.pc(), |beat| beat.instruction_pc),
+                registers: cpu.registers(),
+                system_register: &|id| cpu.system_register(id),
+                peek: &|io, addr| {
+                    let space = if io { Space::Io } else { Space::Memory };
+                    machine.bus.debug_byte(space, addr, at)
+                },
+                size: beat.map(|beat| size(beat.width)),
+                value,
+            },
+        );
+    }
+    run.probe(event);
+}
+
+const fn size(width: Width) -> Size {
+    match width {
+        Width::Byte => Size::Byte,
+        Width::Half => Size::Word,
+        Width::Word => Size::Long,
+    }
+}
+
+pub(super) fn issue<X: Exec>(run: &mut Execution<'_, X>, machine: &PcfxMachine, beat: Beat, at: u64) {
+    probe_context(
+        run,
+        machine,
+        &ProbeEvent::Before { master: CPU, addr: beat.address, kind: kind(beat), at },
         at,
-    });
+        Some(beat),
+        beat.write,
+    );
+}
+
+pub(super) fn storage_write<X: Exec>(
+    run: &mut Execution<'_, X>,
+    machine: &PcfxMachine,
+    beat: Beat,
+    pc: Option<u32>,
+    at: u64,
+) {
+    if let Some(obs) = run.exec.observer().filter(|obs| obs.wants_pcfx_storage_writes())
+        && let Some(value) = beat.write
+        && let Some((storage, offset, width)) = machine.bus.debug_backing(
+            beat.space, beat.address, beat.width, true,
+        )
+    {
+        obs.pcfx_storage_write(PcfxStorageWrite {
+            storage,
+            offset,
+            size: size(width),
+            value: match width {
+                Width::Byte => value & 0xff,
+                Width::Half => value & 0xffff,
+                Width::Word => value,
+            },
+            pc,
+            at: Time::pcfx(at),
+        });
+    }
 }
 
 pub(super) fn granted<X: Exec>(run: &mut Execution<'_, X>, receipt: Receipt) {
@@ -111,7 +177,7 @@ pub(super) fn granted<X: Exec>(run: &mut Execution<'_, X>, receipt: Receipt) {
     );
 }
 
-pub(super) fn applied<X: Exec>(run: &mut Execution<'_, X>, receipt: Receipt, open: bool) {
+pub(super) fn applied<X: Exec>(run: &mut Execution<'_, X>, machine: &PcfxMachine, receipt: Receipt, open: bool) {
     let beat = receipt.grant().beat;
     let status = if open {
         CycleStatus::OpenBus
@@ -137,44 +203,51 @@ pub(super) fn applied<X: Exec>(run: &mut Execution<'_, X>, receipt: Receipt, ope
             status,
         },
     );
-    let size = match beat.width {
-        Width::Byte => Size::Byte,
-        Width::Half => Size::Word,
-        Width::Word => Size::Long,
-    };
-    run.probe(&ProbeEvent::AfterWithStatus {
+    if !open && beat.write.is_some() {
+        storage_write(run, machine, beat, Some(beat.instruction_pc), receipt.effect);
+    }
+    let value = beat.write.unwrap_or(sampled);
+    probe_context(run, machine, &ProbeEvent::AfterWithStatus {
         master: CPU,
         addr: beat.address,
-        size,
+        size: size(beat.width),
         pc: Some(beat.instruction_pc),
-        data: beat.write.unwrap_or(sampled),
+        data: value,
         kind: kind(beat),
         status,
         at: receipt.effect,
-    });
+    }, receipt.effect, Some(beat), Some(value));
 }
 
 pub(super) fn instruction<X: Exec>(
     run: &mut Execution<'_, X>,
+    machine: &PcfxMachine,
     pc: u32,
     at: u64,
     handler: Option<u32>,
 ) {
     if handler == Some(pc) {
-        run.probe(&ProbeEvent::HandlerEntry {
-            master: CPU,
-            pc,
-            at,
-        });
+        run.probe(&ProbeEvent::HandlerEntry { master: CPU, pc, at });
     }
-    run.probe(&ProbeEvent::Insn {
-        master: CPU,
-        pc,
-        at,
-    });
+    probe_context(run, machine, &ProbeEvent::Insn { master: CPU, pc, at }, at, None, None);
 }
 
-pub(super) fn retired<X: Exec>(run: &mut Execution<'_, X>, _retirement: Retirement, at: u64) {
+pub(super) fn retired<X: Exec>(
+    run: &mut Execution<'_, X>,
+    retirement: Retirement,
+    sp: u32,
+    at: u64,
+) {
+    if let Some(obs) = run.exec.observer() {
+        obs.pcfx_retired(PcfxRetirement {
+            pc: retirement.pc,
+            next_pc: retirement.next_pc,
+            first: retirement.first,
+            extension: retirement.extension,
+            sp,
+            at: Time::pcfx(at),
+        });
+    }
     run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
 }
 
@@ -243,6 +316,14 @@ pub(super) fn signal<X: Exec>(
     );
 }
 
+/// Register targets accepted by a debugger transaction at an instruction boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PcfxRegisterEdit {
+    Pc(u32),
+    General(u8, u32),
+    System(u8, u32),
+}
+
 impl System<Pcfx> {
     /// Side-effect-free KING layer, affine and KRAM inspection.
     #[must_use]
@@ -305,6 +386,80 @@ impl System<Pcfx> {
         &self.machine.sys.cpu
     }
 
+    /// One mapped byte from the selected bus, with no side effects.
+    #[must_use]
+    pub fn pcfx_debug_byte(&self, space: Space, address: u32) -> Option<u8> {
+        self.machine.sys.bus.debug_byte(space, address, self.cut().edge)
+    }
+
+    /// Physical byte offset behind a CPU memory address.
+    #[must_use]
+    pub fn pcfx_storage_at(&self, address: u32) -> Option<(PcfxStorage, u32)> {
+        self.machine.sys.bus
+            .debug_backing(Space::Memory, address, Width::Byte, false)
+            .map(|(storage, offset, _)| (storage, offset))
+    }
+
+    /// Edit physical bytes at the current cut. Bus effects and page/port
+    /// latches are available separately through timed host bus writes.
+    pub fn pcfx_edit_storage(&mut self, storage: PcfxStorage, start: usize, bytes: &[u8]) -> bool {
+        if self.machine.canonical().is_err() {
+            return false;
+        }
+        let bus = &mut self.machine.sys.bus;
+        let (cells, generation) = match storage {
+            PcfxStorage::Dram => (&mut bus.dram, None),
+            PcfxStorage::InternalBackup => (
+                &mut bus.internal.cells,
+                Some(&mut bus.internal.generation),
+            ),
+            PcfxStorage::FxBmp => {
+                let Some(card) = &mut bus.card else { return false };
+                (&mut card.cells, Some(&mut card.generation))
+            }
+        };
+        let Some(old) = start.checked_add(bytes.len()).and_then(|end| cells.bytes().get(start..end))
+        else { return false };
+        if old == bytes {
+            return true;
+        }
+        if let Some(generation) = generation {
+            let Some(next) = generation.checked_add(1) else { return false };
+            if !cells.write(start, bytes) {
+                return false;
+            }
+            *generation = next;
+        } else if !cells.write(start, bytes) {
+            return false;
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// Apply a batch at a CPU instruction boundary. A refused batch leaves
+    /// all registers unchanged. Valid writes keep the effective bit masks.
+    pub fn pcfx_edit_registers(&mut self, edits: &[PcfxRegisterEdit]) -> bool {
+        if self.machine.canonical().is_err() {
+            return false;
+        }
+        let mut cpu = self.machine.sys.cpu.clone();
+        for edit in edits {
+            let accepted = match *edit {
+                PcfxRegisterEdit::Pc(value) => cpu.set_pc(value),
+                PcfxRegisterEdit::General(id, value) => cpu.set_register(id, value),
+                PcfxRegisterEdit::System(id, value) => cpu.set_system_register(id, value),
+            };
+            if !accepted {
+                return false;
+            }
+        }
+        if self.machine.sys.cpu != cpu {
+            self.machine.sys.cpu = cpu;
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        true
+    }
+
     /// The CPU receipt and its grant/effect stamps for trace and debugger views.
     #[must_use]
     pub fn pcfx_bus_state(&self) -> Option<(BusState, Time, Time)> {
@@ -342,7 +497,6 @@ impl System<Pcfx> {
 
     /// Discover a cut, retain only effects strictly before it, and report the
     /// rules tied there. The sink retains only that canonical A/V prefix.
-    #[allow(clippy::too_many_lines)] // The provisional run, replay and tie probe form one transaction.
     pub fn run_pcfx_stoppable_with_output<O, R>(
         &mut self,
         inspect: &mut Inspect<O>,
@@ -350,6 +504,40 @@ impl System<Pcfx> {
         recovery: &mut Slot<PcfxMachine>,
         endpoint: &mut Slot<PcfxMachine>,
         sink: &mut impl PcfxOutput,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.run_pcfx_observed(inspect, target, recovery, endpoint, sink, false)
+    }
+
+    /// Stoppable field execution follows the same reset-adjusted field bound as Play.
+    pub fn run_pcfx_field_stoppable<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        field: super::PcfxField,
+        recovery: &mut Slot<PcfxMachine>,
+        endpoint: &mut Slot<PcfxMachine>,
+        sink: &mut impl PcfxOutput,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        if Pcfx::reference_bounds(&self.machine.sys, field.start, self.cut()).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        self.run_pcfx_observed(inspect, field.target, recovery, endpoint, sink, true)
+    }
+
+    #[allow(clippy::too_many_lines)] // Discovery, retained replay and tie probing are one transaction.
+    fn run_pcfx_observed<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<PcfxMachine>,
+        endpoint: &mut Slot<PcfxMachine>,
+        sink: &mut impl PcfxOutput,
+        field: bool,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -392,7 +580,7 @@ impl System<Pcfx> {
         run.pass = Pass::Armed;
         run.from = from.edge;
         run.with_exact_matches();
-        let fault = self.machine.sys.run_av(&mut run, sink, false).err();
+        let fault = self.machine.sys.run_av(&mut run, sink, field).err();
         let cut = Time::pcfx(
             fault
                 .as_ref()
