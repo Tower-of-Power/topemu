@@ -9,3 +9,7 @@
 50434252 1 8f70439517c291a3
 50434344 1 a851d7bc9c325434
 50434d58 2 7d595a3fdbfa26f4
+# Mixer v3 holds the real sources and filter for every board (#536); PSG0 PCPS is in shared.lock.
+50434d58 3 1572590b359f6fea
+50434144 1 7d51024935ff4a3a
+50435352 1 bb07c31929b29a55

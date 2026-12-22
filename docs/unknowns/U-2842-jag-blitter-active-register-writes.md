@@ -16,3 +16,8 @@ Trace byte, word and long writes to each register group in an active blit. Recor
 ## Current implementation choice
 
 Use the idle-start rule and pinned VJ register staging in notes 1–3.
+
+Intensity and depth working registers persist between spans of the active
+command. Programmed data and alias reads use the MMIO register file, which
+keeps guest writes when the active command completes. Capture those reads
+before and after a computed blit to check accumulator writeback.

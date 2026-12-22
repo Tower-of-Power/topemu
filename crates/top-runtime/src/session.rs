@@ -2026,3 +2026,79 @@ impl RuntimeSession for LinkedLynxSession {
         let _ = self.link.acknowledge_save(seat, store, id, ack);
     }
 }
+
+impl RuntimeRewind for top_session::PceSession {
+    fn integrity_mode(&self) -> bool {
+        false
+    }
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        self.configure_rewind(bytes, fields)
+    }
+    fn disable_rewind(&mut self) {
+        self.disable_rewind();
+    }
+    fn rewind_available(&self) -> usize {
+        self.rewind_available()
+    }
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        self.rewind_storage()
+    }
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        self.capture_rewind()
+    }
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        self.accept_rewind(result)
+    }
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        self.rewind(fields)
+    }
+}
+
+impl RuntimeSession for top_session::PceSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+    fn cut(&self) -> Time {
+        top_session::PceSession::cut(self)
+    }
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::PceSession::ticks_per_second()
+    }
+    fn slot_ready(&self) -> bool {
+        top_session::PceSession::slot_ready(self)
+    }
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(top_session::PceSession::pause_handle(self))
+    }
+    fn port_one_device(&self) -> Option<u32> {
+        Some(top_session::pce::PCE_JOYPAD)
+    }
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+    fn native_capture(&mut self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        Some(FixedVsyncField {
+            ticks: self.field_ticks(),
+            tolerance: 1,
+        })
+    }
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        let (ticks, aligned) = top_session::PceSession::take_field_cadence(self)?;
+        Some(FieldCadence { ticks, aligned })
+    }
+    fn performance_root(&self) -> crate::performance::Stage {
+        crate::performance::Stage::PceBoard
+    }
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        top_session::PceSession::set_profiling(self, hooks);
+    }
+}

@@ -284,7 +284,12 @@ impl BoardConfig {
             && bytes / 2 >= 48 * 1024
     }
 
-    fn validate(self, bytes: usize) -> Result<(), Malformed> {
+    /// Validate the resolved hardware against the stripped payload length.
+    ///
+    /// # Errors
+    /// Refuses incompatible ROM geometry, conflicting decodes or IRQ without
+    /// its corresponding device.
+    pub fn validate(self, bytes: usize) -> Result<(), Malformed> {
         let half = if self.bankset { bytes / 2 } else { bytes };
         let kib = 1024_usize;
         let linear_start = (64 * kib).saturating_sub(half);
