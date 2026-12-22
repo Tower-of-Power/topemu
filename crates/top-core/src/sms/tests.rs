@@ -10,7 +10,7 @@ use top_io::buttons;
 
 use super::{
     CPU, Registers, ShutterEye, Sms, SmsBoard, SmsInput, SmsMachine, SmsPort, SmsPortInput, System,
-    TableKind, Time, Z, Z80_CONFIG,
+    TableKind, Time, Z,
     bus::{Target, VDP_IRQ_RESOURCE},
     video::{DOT_TICKS, DOTS_PER_LINE, LINES_PER_FIELD},
 };
@@ -196,7 +196,7 @@ fn direct_boot_rows_and_exclusive_first_fetch() {
             m.sms_cpu().sampled_inputs(),
             ([top_bus::Received::default(); 3], 0)
         );
-        assert!(!core::hint::black_box(Z80_CONFIG.private_ram_halt));
+        assert!(!core::hint::black_box(board.cpu_config().private_ram_halt));
 
         let video = board.video_boot();
         assert_eq!(video.registers, vdp_registers);
