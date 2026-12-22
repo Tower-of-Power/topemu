@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
 use top_audio::pce::{OutputPath, PceMixer};
-use top_huc6270::{Vdc, vce::Vce};
+use top_huc6270::{Vdc, vce::Vce, vpc::Vpc};
 use top_huc6280::{Cpu, Phase, Snapshot};
 use top_hucpsg::{Psg, PsgScalars};
 use top_state::{
@@ -32,7 +32,7 @@ use super::{
     mapper::{self, CardState},
     profile::PceProfile,
     sound::{self, SoundState},
-    video::{self, Clock, Raster, Saved, VceImage, VdcImage, Video},
+    video::{self, Clock, Raster, Saved, SavedSecondary, VceImage, VdcImage, Video},
 };
 use crate::System;
 
@@ -43,6 +43,7 @@ const EPOCH: u32 = 1;
 const CD_EPOCH: u32 = 2;
 const CD_POLICY: &[u8] = b"PCE CD data and audio v2";
 const SINGLE_POLICY: &[u8] = b"PCE single VDC/VCE v1; master lattice; tie order 1; VCE tap 1";
+const SGX_POLICY: &[u8] = b"PCE SuperGrafx v1; master lattice; VDC0 then VDC1; VPC then VCE";
 const LIVE_VIDEO_VERSION: u16 = 2;
 // HuC6280 action lock and XXH64 of current continuation digests in form order.
 const CPU_BEHAVIOUR: u64 = 0x426c_f053_f184_8316;
@@ -78,7 +79,9 @@ impl Parameters {
     }
 
     const fn policy(&self) -> &'static [u8] {
-        if self.single_video {
+        if self.profile.dual_video() {
+            SGX_POLICY
+        } else if self.single_video {
             SINGLE_POLICY
         } else {
             board::POLICY
@@ -158,7 +161,9 @@ impl Parameters {
         let epoch = if self.cd.is_some() { CD_EPOCH } else { EPOCH };
         MachineIdentity {
             fingerprint: self.fingerprint(),
-            behaviour_epoch: epoch + u32::from(self.single_video),
+            behaviour_epoch: epoch
+                + u32::from(self.single_video)
+                + u32::from(self.profile.dual_video()),
             tables: u64::from_be_bytes(self.table),
             continuations: &[CPU_CONTRACT],
             host_event_capacity: QUEUE,
@@ -442,6 +447,8 @@ pub struct PceScalars {
     core: CoreScalars,
     #[id(2)]
     single: Option<Saved>,
+    #[id(3)]
+    secondary: Option<SavedSecondary>,
 }
 
 macro_rules! instances {
@@ -472,11 +479,17 @@ macro_rules! instances {
 }
 
 macro_rules! append_video {
-    ($visit:ident, $single:expr) => {
+    ($visit:ident, $single:expr, $dual:expr) => {
         if $single {
-            $visit!(live vce, VceImage, video::VCE_PATH, Vce::CHUNK_ID, Vce::CHUNK_VERSION);
-            $visit!(live vdc, VdcImage, video::VDC_PATH, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION);
-            $visit!(live clock, Clock, video::PATH, video::CHUNK, LIVE_VIDEO_VERSION);
+            $visit!(single vce, VceImage, video::VCE_PATH, Vce::CHUNK_ID, Vce::CHUNK_VERSION);
+            $visit!(single vdc, VdcImage, video::VDC_PATH, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION);
+            if $dual {
+                $visit!(secondary vdc1, VdcImage, video::VDC1_PATH, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION);
+            }
+            $visit!(single clock, Clock, video::PATH, video::CHUNK, LIVE_VIDEO_VERSION);
+            if $dual {
+                $visit!(secondary vpc, Vpc, video::VPC_PATH, Vpc::CHUNK_ID, Vpc::CHUNK_VERSION);
+            }
         } else {
             $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
         }
@@ -504,7 +517,13 @@ impl Machine {
         };
         PceScalars {
             core,
-            single: self.devices.video.chips().map(video::Single::save),
+            single: self.devices.video.chips().map(video::Fitted::save),
+            secondary: self.devices.video.chips().and_then(|chips| {
+                chips
+                    .secondary
+                    .as_ref()
+                    .map(video::supergrafx::Secondary::save)
+            }),
         }
     }
 }
@@ -546,6 +565,9 @@ impl Stateful for Machine {
         }
         if let (Some(chips), Some(saved)) = (self.devices.video.chips_mut(), &s.single) {
             chips.load(saved);
+            if let (Some(second), Some(saved)) = (&mut chips.secondary, &s.secondary) {
+                second.load(saved);
+            }
         } else {
             self.devices.video = Video::Blank(core.video);
         }
@@ -560,6 +582,7 @@ impl Stateful for Machine {
         if !core.card.fits(config.profile.mapper)
             || core.input.pins > 3
             || s.single.is_some() != config.single_video
+            || s.secondary.is_some() != config.profile.dual_video()
             || core.cd.is_some() != config.cd.is_some()
             || !core.super_ram.valid(config.cd)
             || core.bram.is_some() != config.layout().expansion.has_bram()
@@ -578,7 +601,7 @@ impl Stateful for Machine {
             if core.video != Raster::default() {
                 return Err(StateError::InvalidScalar);
             }
-            live.validate(core.board.next_master, core.board.irq)?;
+            live.validate(core.board.next_master, core.board.irq, s.secondary.as_ref())?;
         }
         Ok(())
     }
@@ -622,6 +645,8 @@ impl Stateful for Machine {
                 video::PALETTE,
                 video::VRAM,
                 video::SATB,
+                video::VRAM1,
+                video::SATB1,
             ]),
             "unordered memory block IDs"
         );
@@ -705,12 +730,17 @@ impl Stateful for Machine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe_instances(w, Layout::BASE, false);
+        describe_instances(w, Layout::BASE, false, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(b"PCEP");
-        describe_instances(w, self.params.layout(), self.params.single_video);
+        describe_instances(
+            w,
+            self.params.layout(),
+            self.params.single_video,
+            self.params.profile.dual_video(),
+        );
     }
 
     fn positional_scalar_len(&self) -> usize {
@@ -721,7 +751,11 @@ impl Stateful for Machine {
             };
         }
         instances!(count, self.params.layout());
-        append_video!(count, self.params.single_video);
+        append_video!(
+            count,
+            self.params.single_video,
+            self.params.profile.dual_video()
+        );
         len
     }
 
@@ -734,8 +768,8 @@ impl Stateful for Machine {
                     .expect("installed device state")
                     .put(w);
             };
-            (live $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                s.single
+            ($group:ident $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                s.$group
                     .as_ref()
                     .expect("installed video state")
                     .$field
@@ -746,7 +780,11 @@ impl Stateful for Machine {
             };
         }
         instances!(put, self.params.layout());
-        append_video!(put, self.params.single_video);
+        append_video!(
+            put,
+            self.params.single_video,
+            self.params.profile.dual_video()
+        );
     }
 
     fn get_positional<R: Get>(&self, s: &mut PceScalars, r: &mut R) -> Result<(), StateError> {
@@ -755,6 +793,11 @@ impl Stateful for Machine {
         s.core.bram = layout.expansion.has_bram().then(BramState::default);
         s.core.memory_base = layout.memory_base.then(MemoryBaseState::default);
         s.single = self.params.single_video.then(Saved::default);
+        s.secondary = self
+            .params
+            .profile
+            .dual_video()
+            .then(SavedSecondary::default);
         s.core.video = Raster::default();
         macro_rules! get {
             (optional $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
@@ -764,8 +807,8 @@ impl Stateful for Machine {
                     .expect("installed device state")
                     .get(r)?;
             };
-            (live $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                s.single
+            ($group:ident $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                s.$group
                     .as_mut()
                     .expect("installed video state")
                     .$field
@@ -776,7 +819,11 @@ impl Stateful for Machine {
             };
         }
         instances!(get, self.params.layout());
-        append_video!(get, self.params.single_video);
+        append_video!(
+            get,
+            self.params.single_video,
+            self.params.profile.dual_video()
+        );
         Ok(())
     }
 
@@ -800,14 +847,14 @@ impl Stateful for Machine {
                     top_state::scalar_hash($path, $tag, &s.core.$field),
                 );
             };
-            (live $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            ($group:ident $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
                 f(
                     $path,
                     $tag,
                     top_state::scalar_hash(
                         $path,
                         $tag,
-                        &s.single.as_ref().expect("installed video state").$field,
+                        &s.$group.as_ref().expect("installed video state").$field,
                     ),
                 );
             };
@@ -824,11 +871,11 @@ impl Stateful for Machine {
                 card_version: mapper::VERSION,
             }
         );
-        append_video!(hash, s.single.is_some());
+        append_video!(hash, s.single.is_some(), s.secondary.is_some());
     }
 }
 
-fn describe_instances<W: Put>(w: &mut W, layout: Layout, single_video: bool) {
+fn describe_instances<W: Put>(w: &mut W, layout: Layout, single_video: bool, dual_video: bool) {
     macro_rules! describe {
         ($($prefix:ident)+, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
             w.put(&$path);
@@ -838,7 +885,7 @@ fn describe_instances<W: Put>(w: &mut W, layout: Layout, single_video: bool) {
         };
     }
     instances!(describe, layout);
-    append_video!(describe, single_video);
+    append_video!(describe, single_video, dual_video);
 }
 
 impl PceScalars {
@@ -942,7 +989,7 @@ impl PceScalars {
 
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut PceScalars, visitor: &mut V) -> Result<(), Error> {
-        visit_instances(s, visitor, Layout::BASE, false)
+        visit_instances(s, visitor, Layout::BASE, false, false)
     }
 
     fn visit_configured<V: Visitor>(
@@ -950,7 +997,13 @@ impl FileMachine for Machine {
         s: &mut PceScalars,
         visitor: &mut V,
     ) -> Result<(), Error> {
-        visit_instances(s, visitor, self.params.layout(), self.params.single_video)
+        visit_instances(
+            s,
+            visitor,
+            self.params.layout(),
+            self.params.single_video,
+            self.params.profile.dual_video(),
+        )
     }
 
     fn needs_block_wire(&self, id: MemId) -> bool {
@@ -963,6 +1016,7 @@ fn visit_instances<V: Visitor>(
     visitor: &mut V,
     layout: Layout,
     single_video: bool,
+    dual_video: bool,
 ) -> Result<(), Error> {
     macro_rules! visit {
         (card, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
@@ -982,7 +1036,7 @@ fn visit_instances<V: Visitor>(
                     .ok_or(Error::Scalar(StateError::InvalidScalar))?,
             )?;
         };
-        (live $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+        ($group:ident $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
             visitor.instance(
                 $path,
                 &Schema::<$ty> {
@@ -991,7 +1045,7 @@ fn visit_instances<V: Visitor>(
                     previous: None,
                 },
                 &mut s
-                    .single
+                    .$group
                     .as_mut()
                     .ok_or(Error::Scalar(StateError::InvalidScalar))?
                     .$field,
@@ -1010,7 +1064,7 @@ fn visit_instances<V: Visitor>(
         };
     }
     instances!(visit, layout);
-    append_video!(visit, single_video);
+    append_video!(visit, single_video, dual_video);
     Ok(())
 }
 

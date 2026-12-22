@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Board raster lattice and CPU port dispatch (ADR-0033 §§1–4).
 //!
-//! CORE1 retains the cold VCE geometry. The single-chip topology clocks
-//! the fitted VDC and VCE together on the board master lattice.
+//! CORE1 retains the cold VCE geometry. Fitted video clocks the VCE and
+//! each installed VDC together on the board master lattice.
 
 mod single;
+pub(super) mod supergrafx;
 
 use alloc::boxed::Box;
 use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
-use top_huc6270::BusTransfer;
 use top_huc6280::{Access, Direction, Target};
 use top_state::Pod;
 use top_time::PceTimebase as Grid;
 
 use super::decode::{PortRead, PortWrite};
 pub(super) use single::{
-    Clock, PALETTE, SATB, Saved, Single, VCE_PATH, VDC_PATH, VRAM, VceImage, VdcImage,
+    Clock, Fitted, PALETTE, SATB, Saved, VCE_PATH, VDC_PATH, VRAM, VceImage, VdcImage,
 };
+
+pub(super) use supergrafx::{SATB1, SavedSecondary, VDC1_PATH, VPC_PATH, VRAM1};
 
 pub(super) const PATH: [u8; 4] = *b"VIDT";
 pub(super) const CHUNK: [u8; 4] = *b"PCVT";
@@ -83,54 +85,54 @@ impl Raster {
 
 pub(super) enum Video {
     Blank(Raster),
-    Single(Box<Single>),
+    Fitted(Box<Fitted>),
 }
 
 impl Video {
-    pub fn single() -> Self {
-        Self::Single(Box::new(Single::new()))
+    pub fn fitted(supergrafx: bool) -> Self {
+        Self::Fitted(Box::new(Fitted::new(supergrafx)))
     }
 
     pub fn next_edge(&self) -> u64 {
         match self {
             Self::Blank(raster) => raster.next_dot,
-            Self::Single(chips) => chips.next_edge(),
+            Self::Fitted(chips) => chips.next_edge(),
         }
     }
 
-    pub fn chips(&self) -> Option<&Single> {
+    pub fn chips(&self) -> Option<&Fitted> {
         match self {
             Self::Blank(_) => None,
-            Self::Single(chips) => Some(chips),
+            Self::Fitted(chips) => Some(chips),
         }
     }
 
-    pub fn chips_mut(&mut self) -> Option<&mut Single> {
+    pub fn chips_mut(&mut self) -> Option<&mut Fitted> {
         match self {
             Self::Blank(_) => None,
-            Self::Single(chips) => Some(chips),
+            Self::Fitted(chips) => Some(chips),
         }
     }
 
     pub fn save(&self) -> Raster {
         match self {
             Self::Blank(raster) => *raster,
-            Self::Single(_) => Raster::default(),
+            Self::Fitted(_) => Raster::default(),
         }
     }
 
     pub fn reset(&mut self, at: u64) {
         match self {
             Self::Blank(_) => {}
-            Self::Single(chips) => chips.reset(at),
+            Self::Fitted(chips) => chips.reset(at),
         }
     }
 
     pub fn peek(&self, port: Port) -> PortRead {
         match self {
-            Self::Single(chips) => chips.peek(port),
+            Self::Fitted(chips) => chips.peek(port),
             Self::Blank(_) => match port {
-                Port::Vdc(0..=3) | Port::St(0 | 2 | 3) | Port::Vce(4) => PortRead::driven(0),
+                Port::Vdc(_) | Port::St(0 | 2 | 3) | Port::Vce(4) => PortRead::driven(0),
                 Port::Vce(5) => PortRead::driven(0xfe),
                 _ => PortRead::OPEN,
             },
@@ -138,7 +140,7 @@ impl Video {
     }
 
     pub fn read(&mut self, port: Port, _at: u64) -> PortRead {
-        if let Self::Single(chips) = self {
+        if let Self::Fitted(chips) = self {
             chips.read(port)
         } else {
             self.peek(port)
@@ -148,27 +150,31 @@ impl Video {
     pub fn write(&mut self, port: Port, data: u8, _at: u64) -> PortWrite {
         match self {
             Self::Blank(_) => PortWrite::IGNORED,
-            Self::Single(chips) => chips.write(port, data),
+            Self::Fitted(chips) => chips.write(port, data),
         }
     }
 
     pub fn irq_level(&self) -> bool {
         match self {
             Self::Blank(_) => false,
-            Self::Single(chips) => chips.vdc.irq(),
+            Self::Fitted(chips) => chips
+                .vdcs()
+                .into_iter()
+                .flatten()
+                .any(top_huc6270::Vdc::irq),
         }
     }
 
     pub fn contends(&self, access: Access) -> bool {
-        let Self::Single(chips) = self else {
+        let Self::Fitted(chips) = self else {
             return false;
         };
         let port = match access.target {
             Target::Mapped {
                 physical: physical @ 0x1f_e000..=0x1f_e3ff,
                 ..
-            } => physical.to_le_bytes()[0] & 3,
-            Target::VdcPort(port) => port,
+            } => Port::Vdc(physical.to_le_bytes()[0] & 31),
+            Target::VdcPort(lane) => Port::St(lane),
             Target::Mapped { .. } => return false,
         };
         let direction = match access.direction {
@@ -178,22 +184,18 @@ impl Video {
         !chips.ready(port, direction)
     }
 
-    pub fn transfers(&self) -> &[BusTransfer] {
-        self.chips().map_or(&[], Single::transfers)
-    }
-
     pub fn service_raster(
         &mut self,
         at: u64,
         sink: &mut dyn FrameSink,
         observe: bool,
-    ) -> (Option<(u64, u16)>, u8) {
+    ) -> (Option<(u64, u16)>, [u8; 2]) {
         if self.next_edge() != at {
-            return (None, 0);
+            return (None, [0; 2]);
         }
         let raster = match self {
             Self::Blank(raster) => raster,
-            Self::Single(chips) => return chips.edge(at, sink, observe),
+            Self::Fitted(chips) => return chips.edge(at, sink, observe),
         };
         let line = (raster.dot == 0).then_some((raster.field, raster.line));
         if sink.wants_pixels() {
@@ -207,7 +209,7 @@ impl Video {
             );
         }
         *raster = Raster::at_cut(at + 1);
-        (line, 0)
+        (line, [0; 2])
     }
 }
 

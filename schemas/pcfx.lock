@@ -19,3 +19,4 @@
 # PC-FX encoder and board video deadlines (VIDEO1).
 36323631 1 640772e53ffebb57
 46585643 1 42dc7fb4260475db
+# Epoch 5 corrects CD target selection. Existing PC-FX chunk layouts are reused.

@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 10);
+    assert_eq!(BEHAVIOUR_EPOCH, 11);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -189,6 +189,7 @@ fn jaguar_core_state_identity() {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
+    assert_eq!(locked_layout(*b"JPRT", 2), Some(0x2d2b_896e_b842_51aa));
     assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
     assert_eq!(locked_layout(*b"JBLT", 3), Some(0x0954_df23_f040_5f37));
     assert_eq!(locked_layout(*b"JOPR", 2), Some(0xa96f_913a_66f8_e7d5));
@@ -1799,6 +1800,32 @@ fn pce_single_video_identity() {
 }
 
 #[test]
+fn pce_supergrafx_identity() {
+    use top_core::pce::PceProfile;
+
+    let rom = [0; 8192];
+    let mut base = System::new_pce(PceProfile::default(), &rom, INSTANCE).unwrap();
+    let sgx = System::new_pce(PceProfile::supergrafx(), &rom, INSTANCE).unwrap();
+    assert_ne!(sgx.pce_fingerprint(), base.pce_fingerprint());
+    assert_ne!(sgx.pce_schema_digest(), base.pce_schema_digest());
+    let mut tools = sgx.pce_file_tools().unwrap();
+    let mut image = vec![0; tools.bound];
+    let len = sgx.pce_save_file(&mut image, &mut tools).unwrap();
+    let chunks = file_chunks(&image[..len]);
+    assert_eq!(
+        chunks
+            .iter()
+            .filter(|&&chunk| chunk == (*b"6270", 1, 0xcc12_951f_abd4_0b76))
+            .count(),
+        2
+    );
+    assert!(chunks.contains(&(*b"6202", 1, 0x0302_bd85_ce6a_fd2a)));
+    let mut base_tools = base.pce_file_tools().unwrap();
+    assert!(base.pce_load_file(&image[..len], &mut base_tools).is_err());
+    assert!(base.pce_vdc(1).is_none());
+}
+
+#[test]
 fn pce_cd2_identity() {
     use top_core::pce::{
         PceProfile,
@@ -1918,7 +1945,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 4);
+    assert_eq!(base.behaviour_epoch(), 5);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
