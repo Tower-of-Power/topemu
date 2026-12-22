@@ -199,6 +199,7 @@ impl PcfxSession {
     pub fn begin_movie(&mut self) -> Result<(), StateError> {
         if self.integrity_mode()
             || self.private
+            || self.debugger_has_freezes()
             || !self.slot_ready()
             || self.recording.is_some()
             || self.playback.is_some()

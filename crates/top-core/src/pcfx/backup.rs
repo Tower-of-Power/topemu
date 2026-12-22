@@ -96,7 +96,7 @@ impl Backup {
         self.generation = previous.generation;
     }
 
-    fn cell(&self, address: u32, width: Width) -> Option<usize> {
+    pub(super) fn cell(&self, address: u32, width: Width) -> Option<usize> {
         if self.store == PcfxSaveStore::Internal && width == Width::Byte && address & 1 != 0 {
             return None;
         }

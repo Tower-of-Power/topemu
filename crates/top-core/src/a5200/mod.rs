@@ -196,7 +196,12 @@
 //!     fire button and selectable remote Start. At the board boundary,
 //!     present the same POT, trigger and keypad signals, with three axis
 //!     positions for digital input. Calibrated adapter endpoints remain
-//!     unknown. (Manufacturer Wico manual / period Masterplay review
+//!     unknown. Each adapter is a jack profile of its own in the machine
+//!     identity. The Masterplay profile accepts only the guest positions 0,
+//!     128 and 255, and its auxiliary button and Start switch are host
+//!     mappings onto the fire and Start levels. The two-controller holder
+//!     used with dual-stick titles is two CX52s in jacks 1 and 2 and adds no
+//!     board signal. (Manufacturer Wico manual / period Masterplay review
 //!     \[12\]\[13\], U-1950.)
 //! 11. **Cold start.** Power-on asserts reset. Begin in the CPU/ANTIC/GTIA/
 //!     POKEY reset state defined by their respective chip contracts. In

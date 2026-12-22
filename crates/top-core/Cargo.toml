@@ -60,6 +60,7 @@ top-audio = { path = "../top-audio" }
 top-ay = { path = "../top-ay" }
 top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
+top-butch = { path = "../top-butch" }
 top-jerry = { path = "../top-jerry" }
 top-jrisc = { path = "../top-jrisc" }
 top-tom = { path = "../top-tom" }
@@ -94,6 +95,7 @@ top-a7800 = { path = "../top-a7800" }
 top-sms = { path = "../top-sms" }
 
 [dev-dependencies]
+top-huc6273 = { path = "../top-huc6273" }
 top-cart = { path = "../top-cart", features = ["identify"] }
 tempfile = "3"
 top-music = { path = "../top-music" }

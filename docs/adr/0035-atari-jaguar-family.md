@@ -40,7 +40,7 @@ integration and durable saves.
 
 | Owner | Contract |
 | --- | --- |
-| `top-core::jag::{mod,board}` | Composition, fitted memory, physical address selects, reset overlay and GPU bootstrap interlock, console ROM, board straps, host-event routing and cross-chip IRQ wiring. |
+| `top-core::jag::{mod,board}` | Composition, fitted memory, physical address selects, reset overlay, console ROM, board straps, host-event routing and cross-chip IRQ wiring. |
 | `top-core::jag::bus` | Tom's board-facing MEMCON1/2, 24-bit decode and physical beats, DRAM/refresh, phrase arbiter, and timed `top-m68000` adapter. Reuse the unchanged CPU as in [ADR-0016]. |
 | `top-jrisc` | One resumable RISC implementation with GPU and DSP variants. Own each core's ISA, pipeline, scoreboard, delay slots, local SRAM, control, and acknowledged bus continuation. |
 | `top-tom::{video,op,blitter}` | `video` owns the raster, CLUT, both line buffers and scanout. `op` owns list traversal and draws into the selected buffer. `blitter` owns command/MMIO and resumable slots. Tom owns PIT, INT1 and CPU interrupt request. INT2's write effect clears the boost in the arbiter. Tom hosts the GPU instance. |

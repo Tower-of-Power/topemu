@@ -290,7 +290,8 @@ impl System<A5200> {
     ///
     /// # Errors
     /// Rejects past or foreign ticks, a jack without a device for the input,
-    /// reserved bits and a full queue.
+    /// an axis position its device cannot produce, reserved bits and a full
+    /// queue.
     pub fn a5200_input(&mut self, at: Option<Time>, input: Input) -> Result<(), Error> {
         let cut = self.cut();
         let time = at.unwrap_or(cut);
@@ -301,7 +302,9 @@ impl System<A5200> {
         let config = machine.params.config;
         let accepted = match input {
             Input::Controller(pad) => {
-                config.device(usize::from(pad.port)) != Device::Disconnected
+                let device = config.device(usize::from(pad.port));
+                device != Device::Disconnected
+                    && device.produces(pad.axes)
                     && pad.keys & 0x8000 == 0
             }
             Input::Trackball { port, .. } => config.device(usize::from(port)) == Device::Trackball,
@@ -315,6 +318,68 @@ impl System<A5200> {
             .push_input(StampedInput::new(time.edge, input))?;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
+    }
+
+    /// Admit a host CX53 report with fire levels atomically. The returned
+    /// controller record carries the keypad levels already scheduled at that
+    /// tick. A zero delta releases held motion.
+    ///
+    /// # Errors
+    /// Rejects an invalid timestamp, a non-CX53 jack or a full queue.
+    pub fn a5200_trackball_report(
+        &mut self,
+        at: Time,
+        port: u8,
+        delta: [i16; 2],
+        fire: [bool; 2],
+    ) -> Result<Controller, Error> {
+        let cut = self.cut();
+        if at.domain != DOMAIN || at.edge < cut.edge || at.edge > u64::MAX - SLOT_TICKS {
+            return Err(Error::InputTime);
+        }
+        let machine = &mut self.machine.sys;
+        if machine.params.config.device(usize::from(port)) != Device::Trackball {
+            return Err(Error::ControllerPort);
+        }
+        let board = &mut machine.board;
+        if board.queue.len() - usize::from(board.queue_len) < 2 {
+            return Err(Error::QueueFull);
+        }
+        let prior = board.controller_at(at.edge, port);
+        let pad = Controller {
+            port,
+            axes: prior.axes,
+            keys: prior.keys,
+            lower_fire: fire[0],
+            upper_fire: fire[1],
+        };
+        board.push_input(StampedInput::new(at.edge, Input::Controller(pad)))?;
+        board.push_input(StampedInput::new(at.edge, Input::Trackball { port, delta }))?;
+        self.debug_admissions = self.debug_admissions.wrapping_add(2);
+        Ok(pad)
+    }
+
+    /// Replace the session's bank-aware cartridge overlays.
+    pub fn a5200_replace_rom_patches(
+        &mut self,
+        writes: impl IntoIterator<Item = (u16, u8, u8)>,
+    ) -> bool {
+        self.machine.sys.cart.replace_patches(writes)
+    }
+
+    /// Write a byte to physical DRAM using the snapshot page barrier.
+    pub fn a5200_write_dram(&mut self, address: u16, value: u8) -> bool {
+        self.machine.sys.dram.set(usize::from(address), value)
+    }
+
+    #[must_use]
+    pub fn a5200_dram(&self) -> &[u8] {
+        self.machine.sys.dram.bytes()
+    }
+
+    #[must_use]
+    pub fn a5200_device(&self, port: u8) -> Device {
+        self.machine.sys.params.config.device(usize::from(port))
     }
 
     /// A side-effect-free inspect read using the CPU bus retain latch.

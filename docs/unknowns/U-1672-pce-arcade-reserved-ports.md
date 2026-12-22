@@ -18,4 +18,4 @@ Run one register-matrix witness on each card. Include positive offsets with D3 s
 
 ## Current implementation choice
 
-Use the common offset arithmetic, fixed ID/version bytes, and the primary ALU readback with a defined zero shift.
+Use the common offset arithmetic on both cards, including manual add, and the primary ALU readback with a defined zero shift. `$1AFE/$1AFF` read `10 51`; `$1AFC/$1AFD` are left undecoded as in Mesen2.

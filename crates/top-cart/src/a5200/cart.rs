@@ -82,6 +82,7 @@ impl core::error::Error for CartridgeError {}
 pub struct Cartridge {
     scheme: Scheme,
     rom: Arc<[u8]>,
+    patches: Arc<[(usize, u8)]>,
     /// Live bank registers, laid out as in [`CartState`].
     banks: [u8; 2],
 }
@@ -101,6 +102,7 @@ impl Cartridge {
         Ok(Self {
             scheme,
             rom,
+            patches: Arc::default(),
             banks: [0; 2],
         })
     }
@@ -133,7 +135,28 @@ impl Cartridge {
     /// The byte a read would return, leaving the mapper alone.
     #[must_use]
     pub fn peek(&self, address: u16) -> Option<u8> {
-        self.window(address).map(|window| self.rom[window.offset])
+        let offset = self.window(address)?.offset;
+        let byte = self
+            .patches
+            .binary_search_by_key(&offset, |&(key, _)| key)
+            .map_or_else(|_| self.rom[offset], |index| self.patches[index].1);
+        Some(byte)
+    }
+
+    /// Atomically replace byte overlays, validating each logical window and bank.
+    /// The immutable payload and live bank registers retain their original values.
+    pub fn replace_patches(&mut self, writes: impl IntoIterator<Item = (u16, u8, u8)>) -> bool {
+        let mut probe = self.clone();
+        let mut patches = alloc::collections::BTreeMap::new();
+        for (address, bank, value) in writes {
+            probe.banks = [bank; 2];
+            let Some(window) = probe.window(address).filter(|window| bank < window.banks) else {
+                return false;
+            };
+            patches.insert(window.offset, value);
+        }
+        self.patches = patches.into_iter().collect::<alloc::vec::Vec<_>>().into();
+        true
     }
 
     /// A real bus write. Only the address matters. Fixed schemes ignore it.

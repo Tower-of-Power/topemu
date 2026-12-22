@@ -99,10 +99,12 @@ impl Capture {
         let start = span.start.checked_sub(origin)?;
         let count = u16::try_from(codes.len()).ok()?;
         let first = u32::try_from(self.codes.len()).ok()?;
+        let clipped_last_dot =
+            span.period == Grid::MASTER && count == 1 && start == Grid::LINE - Grid::MASTER;
         if span.raster >= MAX_LINES
             || self.codes.len() + codes.len() > MAX_CODES
             || start >= Grid::LINE
-            || !Grid::DOT.contains(&span.period)
+            || !(Grid::DOT.contains(&span.period) || clipped_last_dot)
             || start % Grid::MASTER != 0
         {
             return None;
@@ -170,6 +172,7 @@ impl FrameSink for Capture {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Picture {
     pixels: Vec<u8>,
     info: FieldInfo,
@@ -226,6 +229,21 @@ impl Picture {
                 aperture: f.aperture,
             },
         }
+    }
+
+    /// This picture as the slow LCD of the GT and `TurboExpress` shows it:
+    /// three parts of it over one part of the field before. A picture that does
+    /// not follow `previous` is shown as it is. The blend is a product choice,
+    /// not a panel measurement.
+    pub fn ghosted(&self, previous: &Self) -> Self {
+        let mut shown = self.clone();
+        if self.lines == previous.lines && previous.info.index + 1 == self.info.index {
+            for (new, old) in shown.pixels.iter_mut().zip(&previous.pixels) {
+                let blend = (u16::from(*new) * 3 + u16::from(*old)) / 4;
+                *new = u8::try_from(blend).expect("a weighted mean of two bytes");
+            }
+        }
+        shown
     }
 
     pub fn frame(&self, viewport: PceViewport) -> FrameRef<'_> {

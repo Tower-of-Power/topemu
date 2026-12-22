@@ -196,6 +196,39 @@ impl Capture {
     }
 }
 
+/// One output mark covers the native video prefix and PCM from the same cut.
+pub(super) struct DebugOutput<'a> {
+    pub(super) video: FieldWriter<'a>,
+    pub(super) pcm: &'a mut Pcm,
+}
+
+impl av::FrameSink for DebugOutput<'_> {
+    fn span(&mut self, span: av::Span, codes: &[PixelCode]) {
+        av::FrameSink::span(&mut self.video, span, codes);
+    }
+
+    fn raster_span(&mut self, origin: u64, span: av::Span, codes: &[PixelCode]) {
+        av::FrameSink::raster_span(&mut self.video, origin, span, codes);
+    }
+
+    fn pcm(&mut self, batch: av::PcmBatch<'_>) {
+        av::AudioSink::push(self.pcm, batch);
+    }
+}
+
+impl top_core::pcfx::PcfxOutput for DebugOutput<'_> {
+    type Mark = (FieldPrefix, usize);
+
+    fn mark(&self) -> Self::Mark {
+        (self.video.prefix(), self.pcm.frames.len())
+    }
+
+    fn rewind(&mut self, (prefix, len): Self::Mark) {
+        self.video.resume(prefix);
+        self.pcm.frames.truncate(len);
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Pcm {
     pub(super) first: u64,

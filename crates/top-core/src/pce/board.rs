@@ -46,14 +46,16 @@
 //!    | External Super CD-ROM² | Empty or Arcade Card Duo | Unit firmware | Unit | 2 MiB only with Duo card |
 //!    | Internal Super CD (Duo family) | Empty or Arcade Card Duo | Internal firmware | Unit | 2 MiB only with Duo card |
 //!    | Super CD-class unit | Arcade Card Pro | Slot, Super System firmware | Resolve one provider, the slot | 2 MiB on card |
-//!    | Compatible CD unit | Games Express blue or green card | Slot | Installed unit only | None |
+//!    | Japanese IFU-30, Super CD-ROM² add-on or Duo | Games Express blue or green card | Slot | Super CD or Duo unit only | None |
 //!    | Any CD unit | Game or Tennokoe Bank | Slot | Installed unit only | None |
 //!
 //!    A Japanese original unit has no built-in boot ROM. A ROM-bearing `HuCard`
 //!    replaces the internal boot ROM where one exists. Arcade Card Duo adds
 //!    ports and DRAM and uses the Super CD unit's firmware and 192 KiB. Arcade
 //!    Card Pro provides the missing 192 KiB on an original unit. Games Express
-//!    is its own boot firmware, with no RAM supplied by that card. Super CD's
+//!    is its own boot firmware, with no RAM supplied by that card. The
+//!    Games Express profile requires a Japanese PC Engine base and region
+//!    strap and a linear slot mapper (CD board note 12). Super CD's
 //!    192 KiB and the original CD unit's 64 KiB occupy separate ranges even
 //!    when they share a physical chip. Never add duplicate capacity by
 //!    summing providers for the same aperture. `LaserActive` PACs select their
@@ -195,7 +197,7 @@
 //!    hardware comes from the chosen parts, so a stock v3 image can also
 //!    serve as the compatibility firmware for an internal Super CD or an
 //!    Arcade profile. That policy supplies no dump identity for the actual
-//!    soldered ROM or the Arcade Card Pro ROM.
+//!    soldered ROM or the Arcade Card Pro ROM (U-1676).
 //!
 //!    | Boot firmware | Length (bytes) | SHA-1 |
 //!    | --- | ---: | --- |
@@ -209,8 +211,10 @@
 //!    | Games Express green | 16384 | 2deab749901d41072fb8bd7380c61a161aaf8ec0 |
 //!
 //!    The pool's short-name v2 JP file is v2.1 by hash. Both short-name
-//!    Games Express files are blue by hash. Separate internal Duo, external
-//!    Super CD, Arcade Pro and `LaserActive` boot dumps have no independently
+//!    Games Express files are blue by hash. Both revisions are identified
+//!    by normalized size and SHA-1 after header and bit-order resolution.
+//!    Separate internal Duo, external Super CD, Arcade Pro and `LaserActive`
+//!    boot dumps have no independently
 //!    identified rows in this pool. An Arcade Duo card has no standalone
 //!    boot image in this composition. For firmware below 256 KiB use the
 //!    linear power-of-two mirror. The 192 KiB provider overlays only 68–7F.
@@ -359,7 +363,7 @@
 //!     | Each VDC | Zero VRAM and sprite attribute RAM, IRQ/request flags and address latches clear. Geometry defaults in Mesen2 are 32×32 tile map, increment 1, horizontal display width field 31, vertical display width field 239. Latch copies of those geometry fields match. |
 //!     | VPC | Priority bytes both 11, windows zero, ST target VDC1. |
 //!     | PSG | Channel select, master and channel balances, channel enables, waveform RAM, waveform indices and LFO controls start zero. Noise shift register starts at 1 per channel. |
-//!     | CD / BRAM | CD work RAM zero. SCSI bus idle, IRQ/mask and reset bytes zero, CD audio stopped, ADPCM stopped and volatile sample RAM zero. Mesen2 CD BRAM gate opens at board power. Stand-alone backup gate starts closed. Fresh 2 KiB system BRAM has bytes `48 55 42 4D 00 A0 10 80` at offset zero, remainder zero. Existing persistent bytes take precedence. |
+//!     | CD / BRAM | CD work RAM zero. SCSI bus idle, IRQ/mask and reset bytes zero, CD audio stopped, ADPCM stopped and volatile sample RAM zero. Mesen2 CD BRAM gate opens at board power. Stand-alone backup gate starts closed. Fresh 2 KiB backup-only BRAM has bytes `48 55 42 4D 00 A0 10 80` at offset zero, remainder zero. The CD model uses `88` at offset 5 (CD board note 10, U-1671). Existing persistent bytes take precedence. |
 //!     | Pads / tap / mouse | SEL/CLR low, normal six-button phase, turbo counter zero, tap unselected, mouse relative accumulators and packet zero, no packet latched. Guest starts seeing the present physical button levels. |
 //!     | Memory Base 128 | Passthrough, prior SEL/CLR low, detector FF, command/counters/address/response clear. Zero-filled fresh RAM or existing persistent data. Reset aborts command without rolling back bits written before reset. |
 //!
@@ -473,9 +477,12 @@ use top_time::{PceTimeError, PceTimebase as Grid, Time};
 use super::{
     cd::{self, CdBoot, CdView, CommandRecord, TrayEvent},
     expansion::Expansion,
-    input::{Input, PadState, PceButtons},
-    mapper::{self, SlotCard},
-    profile::PceProfile,
+    input::{
+        Input, PadState, PceButtons,
+        memory_base::{MemoryBase, MemoryBaseState},
+    },
+    mapper::{self, SlotCard, arcade::PceArcadeView},
+    profile::{PceMapper, PceProfile},
     sound::Sound,
     state::{BoardState, Parameters, StampedInput},
     video::{Raster, Video},
@@ -491,16 +498,6 @@ register_masters!(PceMaster { Cpu, Video, Cd });
 pub(super) const CPU: u8 = PceMaster::Cpu as u8;
 pub(super) const VIDEO: u8 = PceMaster::Video as u8;
 pub(super) const CD: u8 = PceMaster::Cd as u8;
-pub(super) const VIDEO_DMA: [DmaChannel<super::video::Channel>; 2] = [
-    DmaChannel {
-        key: super::video::Channel::Satb,
-        master: VIDEO,
-    },
-    DmaChannel {
-        key: super::video::Channel::Vram,
-        master: VIDEO,
-    },
-];
 pub(super) const CD_DMA: DmaChannel<super::cd::Channel> = DmaChannel {
     key: super::cd::Channel::Adpcm,
     master: CD,
@@ -523,8 +520,8 @@ pub struct Pce;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceError {
     RomSize,
-    /// The card needs hardware this board does not provide yet.
-    UnsupportedMapper,
+    SaveImage,
+    ExpansionConflict,
     State(StateError),
     Time(PceTimeError),
     Past,
@@ -532,12 +529,47 @@ pub enum PceError {
     OrdinalExhausted,
     CdMedia,
     CdUnavailable,
+    /// The Arcade Card Duo adds no 192 KiB, so it needs Super CD-ROM² or
+    /// Duo hardware. Original units take the Arcade Card Pro.
+    ArcadeDuoNeedsSuperCd,
+    /// The Arcade Card is the slot occupant: no banked `HuCard` mapper can
+    /// share it.
+    ArcadeSlotOccupied,
+    GamesExpressHardware(cd::GamesExpressHardwareError),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceHostInput {
     Pad(PceButtons),
     Reset,
+}
+
+/// Cold-plugged save devices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PceAccessories {
+    pub tennokoe2: bool,
+    pub memory_base: bool,
+}
+
+/// Independent physical save stores. These IDs do not identify a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PceSaveStore {
+    Bram,
+    TennokoeBank,
+    MemoryBase,
+}
+
+impl PceSaveStore {
+    pub const ALL: [Self; 3] = [Self::Bram, Self::TennokoeBank, Self::MemoryBase];
+
+    #[must_use]
+    pub const fn byte_len(self) -> usize {
+        match self {
+            Self::Bram => cd::board::BRAM_LEN,
+            Self::TennokoeBank => mapper::PAGE,
+            Self::MemoryBase => super::input::memory_base::LEN,
+        }
+    }
 }
 
 pub struct Machine {
@@ -552,6 +584,7 @@ pub(super) struct Devices {
     pub wram: MemBlock,
     pub card: SlotCard,
     pub input: Input,
+    pub memory_base: Option<MemoryBase>,
     pub expansion: Expansion,
     pub video: Video,
     pub sound: Sound,
@@ -568,42 +601,119 @@ impl Devices {
 
     pub fn reset(&mut self, at: u64) -> Option<u8> {
         assert!(
-            self.wram.fill(0, mapper::PAGE, 0),
+            self.wram.fill(0, self.wram.bytes().len(), 0),
             "reset covers the fixed WRAM block"
         );
         self.card.reset();
         self.expansion.reset(at);
         self.video.reset(at);
+        if let Some(base) = &mut self.memory_base {
+            base.state = MemoryBaseState::default();
+        }
         self.input.reset()
     }
 }
 
 impl System<Pce> {
-    /// Build a CORE1 fixture from a normalized HuCard image and the mapper
-    /// named by the profile.
+    /// Build a PC Engine family board from a normalized HuCard image using the selected mapper.
     /// CPU bootstrap and vector observations are due at the initial cut.
     ///
     /// # Errors
-    /// Rejects an image the mapper cannot hold, a mapper without board
-    /// support or an invalid machine state layout.
+    /// Rejects an image the mapper cannot hold or an invalid state layout.
     pub fn new_pce(
         profile: PceProfile,
         rom: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, rom, instance, None)
+        Self::new_pce_with_accessories(profile, rom, PceAccessories::default(), instance)
+    }
+
+    /// Build a `HuCard` console with optional backup and controller-port storage.
+    ///
+    /// # Errors
+    /// Rejects incompatible ROMs and invalid state layouts.
+    pub fn new_pce_with_accessories(
+        profile: PceProfile,
+        rom: &[u8],
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(profile, rom, instance, None, accessories, true)
     }
 
     /// Build a CD-capable board with normalized firmware and a fixed disc manifest.
     ///
     /// # Errors
-    /// Rejects incompatible firmware sizes, invalid disc descriptors or state layout.
+    /// Rejects incompatible firmware sizes or Games Express hardware, invalid
+    /// disc descriptors or invalid state layout.
     pub fn new_pce_cd(
         profile: PceProfile,
         boot: CdBoot<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, boot.firmware, instance, Some(boot))
+        Self::new_pce_cd_with_accessories(profile, boot, PceAccessories::default(), instance)
+    }
+
+    /// Build a CD console with optional controller-port storage.
+    ///
+    /// # Errors
+    /// Rejects incompatible media, a competing rear expansion or invalid state layout.
+    pub fn new_pce_cd_with_accessories(
+        profile: PceProfile,
+        boot: CdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        if accessories.tennokoe2 {
+            return Err(PceError::ExpansionConflict);
+        }
+        Self::new_pce_board(
+            profile,
+            boot.firmware,
+            instance,
+            Some(boot),
+            accessories,
+            true,
+        )
+    }
+
+    /// Build the CORE1 fixture with a blank raster and the board mixer.
+    ///
+    /// # Errors
+    /// Rejects an image the mapper cannot hold or an invalid machine state layout.
+    pub fn new_pce_core1(
+        profile: PceProfile,
+        rom: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(
+            profile,
+            rom,
+            instance,
+            None,
+            PceAccessories::default(),
+            false,
+        )
+    }
+
+    /// Build the original CD1 fixture with a blank raster.
+    ///
+    /// # Errors
+    /// Rejects incompatible firmware sizes or Games Express hardware, invalid
+    /// disc descriptors or invalid state layout.
+    pub fn new_pce_cd_core1(
+        profile: PceProfile,
+        boot: CdBoot<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(
+            profile,
+            boot.firmware,
+            instance,
+            Some(boot),
+            PceAccessories::default(),
+            false,
+        )
     }
 
     fn new_pce_board(
@@ -611,15 +721,35 @@ impl System<Pce> {
         rom: &[u8],
         instance: NonZeroU64,
         boot: Option<CdBoot<'_>>,
+        accessories: PceAccessories,
+        single_video: bool,
     ) -> Result<Self, PceError> {
+        if let Some(boot) = &boot {
+            boot.board.admit(profile.mapper)?;
+        }
+        let dual_video = profile.dual_video();
+        if dual_video && !single_video {
+            return Err(PceError::State(top_state::StateError::InvalidScalar));
+        }
+        if let Some(boot) = boot
+            .as_ref()
+            .filter(|boot| boot.board.firmware.is_games_express())
+        {
+            boot.board
+                .unit
+                .validate_games_express(profile)
+                .map_err(PceError::GamesExpressHardware)?;
+        }
         let card = SlotCard::new(rom, profile.mapper)?;
-        let mut params = Parameters::new(profile, card.bytes());
+        let mut params = Parameters::new(profile, card.bytes(), accessories, single_video);
         let expansion = if let Some(boot) = boot {
             if !boot.board.accepts_firmware(rom.len()) {
                 return Err(PceError::RomSize);
             }
             params.install_cd(boot.board, &boot.discs)?;
             Expansion::cd(boot)
+        } else if accessories.tennokoe2 {
+            Expansion::tennokoe2()
         } else {
             Expansion::Absent
         };
@@ -631,11 +761,20 @@ impl System<Pce> {
             board: BoardState::default(),
             devices: Devices {
                 japanese: profile.japanese(),
-                wram: MemBlock::new(WRAM, MemClass::Volatile, mapper::PAGE),
+                wram: MemBlock::new(
+                    WRAM,
+                    MemClass::Volatile,
+                    mapper::PAGE * if dual_video { 4 } else { 1 },
+                ),
                 card,
                 input: Input::Pad(PadState::default()),
+                memory_base: accessories.memory_base.then(MemoryBase::new),
                 expansion,
-                video: Video::Blank(Raster::default()),
+                video: if single_video {
+                    Video::fitted(dual_video)
+                } else {
+                    Video::Blank(Raster::default())
+                },
                 sound,
             },
         };
@@ -767,12 +906,45 @@ impl System<Pce> {
     /// Working backup image, independent of the guest's BRAM gate.
     #[must_use]
     pub fn pce_bram(&self) -> Option<&[u8]> {
-        self.machine
-            .sys
-            .devices
-            .expansion
-            .installed_cd()
-            .map(|cd| cd.bram.bytes())
+        self.pce_save_image(PceSaveStore::Bram)
+    }
+
+    /// Raw working image, independent of the guest's access gate.
+    #[must_use]
+    pub fn pce_save_image(&self, store: PceSaveStore) -> Option<&[u8]> {
+        let devices = &self.machine.sys.devices;
+        let ram = match store {
+            PceSaveStore::Bram => devices.expansion.bram()?.0,
+            PceSaveStore::TennokoeBank if self.pce_profile().mapper == PceMapper::TennokoeBank => {
+                devices.card.ram()?
+            }
+            PceSaveStore::MemoryBase => &devices.memory_base.as_ref()?.ram,
+            PceSaveStore::TennokoeBank => return None,
+        };
+        Some(ram.bytes())
+    }
+
+    /// Replace the raw working image, leaving serial progress and gates intact.
+    ///
+    /// # Errors
+    /// Rejects absent devices and incorrect lengths before changing any bytes.
+    pub fn pce_import_save(&mut self, store: PceSaveStore, bytes: &[u8]) -> Result<(), PceError> {
+        if bytes.len() != store.byte_len() || self.pce_save_image(store).is_none() {
+            return Err(PceError::SaveImage);
+        }
+        let devices = &mut self.machine.sys.devices;
+        let ram = match store {
+            PceSaveStore::Bram => devices.expansion.bram_mut().map(|(ram, _)| ram),
+            PceSaveStore::TennokoeBank => devices.card.ram_mut(),
+            PceSaveStore::MemoryBase => devices.memory_base.as_mut().map(|base| &mut base.ram),
+        }
+        .ok_or(PceError::SaveImage)?;
+        ram.write(0, bytes).then_some(()).ok_or(PceError::SaveImage)
+    }
+
+    #[must_use]
+    pub const fn pce_accessories(&self) -> PceAccessories {
+        self.machine.sys.params.accessories
     }
 
     /// Inspect the installed CD work RAM by linear offset.
@@ -806,6 +978,32 @@ impl System<Pce> {
             .expansion
             .installed_cd()
             .map(|cd| cd.adpcm.ram.bytes())
+    }
+
+    /// Port and arithmetic registers of an installed Arcade Card.
+    #[must_use]
+    pub fn pce_arcade(&self) -> Option<PceArcadeView> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .arcade
+            .as_ref()
+            .map(|card| card.state)
+    }
+
+    /// Inspect the Arcade Card DRAM by linear offset, without a port access.
+    #[must_use]
+    pub fn pce_arcade_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .arcade
+            .as_ref()
+            .map(|card| card.ram.bytes())
     }
 
     /// Inspect the installed Super RAM even when its CPU window is disabled.

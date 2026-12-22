@@ -24,7 +24,7 @@ use super::{
     input::KPort,
     king::King,
     rainbow::Rainbow,
-    soundbox::{AdpcmGrant, SoundBox, mixer::Mixer},
+    soundbox::{self, AdpcmGrant, AudioMix, SoundBox, mixer::Mixer},
     state::{Parameters, PcfxScalars, RAM_PATH},
     vdc,
     video::VideoClock,
@@ -35,12 +35,15 @@ use crate::{
     profile::{Hooks, Stage},
 };
 
+/// Grid ticks per PSG tick (master/3).
+const PSG_TICK: u64 = soundbox::PSG_CLOCK_DIVIDER * Q;
+
 register_masters!(PcfxMaster { Cpu, Video, King });
 pub(super) const CPU: u8 = PcfxMaster::Cpu as u8;
 pub(super) const KING: u8 = PcfxMaster::King as u8;
 const VIDEO: u8 = PcfxMaster::Video as u8;
 
-pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video/epoch-3/tie-2/video-2/mixer-1";
+pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video-psg/epoch-5/tie-3/video-2/mixer-1";
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PcfxMaster::COUNT },
     { Resource::Global as usize + 1 },
@@ -67,7 +70,8 @@ pub enum PcfxBiosError {
     Size(usize),
     Unknown,
     FxgaBoard,
-    FixtureOnly,
+    Unqualified(PcfxBiosRevision),
+    ProfileMismatch,
     DiscSet,
     State(StateError),
 }
@@ -79,11 +83,31 @@ impl core::fmt::Display for PcfxBiosError {
             Self::Size(size) => write!(out, "expected a 1 MiB PC-FX BIOS, received {size} bytes"),
             Self::Unknown => out.write_str("unrecognized PC-FX BIOS SHA-1"),
             Self::FxgaBoard => out.write_str("PC-FXGA board is unsupported"),
-            Self::FixtureOnly => {
-                out.write_str("this PC-FX composition only admits synthetic fixtures")
+            Self::Unqualified(revision) => {
+                write!(out, "PC-FX BIOS {revision:?} is pending boot qualification")
             }
+            Self::ProfileMismatch => out.write_str("PC-FX BIOS does not match the console profile"),
             Self::DiscSet => out.write_str("invalid PC-FX disc set"),
             Self::State(error) => write!(out, "PC-FX state initialization failed ({error:?})"),
+        }
+    }
+}
+
+/// Retail firmware admission status, independent of integrity claim eligibility.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PcfxBiosQualification {
+    Admitted,
+    Pending,
+}
+
+impl PcfxBiosRevision {
+    /// Synthetic firmware has no retail qualification row.
+    #[must_use]
+    pub const fn qualification(self) -> Option<PcfxBiosQualification> {
+        match self {
+            Self::Synthetic => None,
+            Self::V100 => Some(PcfxBiosQualification::Admitted),
+            Self::V101 => Some(PcfxBiosQualification::Pending),
         }
     }
 }
@@ -98,22 +122,29 @@ impl PcfxBios {
     /// Resolve a retail console BIOS from the pinned SHA-1 table.
     ///
     /// # Errors
-    /// Refuses missing, wrong-sized, unrecognized or PC-FXGA firmware.
+    /// Refuses absent, wrong-sized, unrecognized, unqualified or PC-FXGA firmware.
     pub fn resolve(bytes: Option<Box<[u8]>>) -> Result<Self, PcfxBiosError> {
         let bytes = bytes.ok_or(PcfxBiosError::Missing)?;
-        let digest = Self::digest(&bytes)?;
-        let hex = alloc::format!("{:x}", Sha1::digest(&bytes));
-        let revision = match hex.as_str() {
+        let hash = Self::digest(&bytes)?;
+        let revision = Self::resolve_digest(&alloc::format!("{hash:x}"))?;
+        Ok(Self {
+            bytes,
+            digest: hash.into(),
+            revision,
+        })
+    }
+
+    fn resolve_digest(hex: &str) -> Result<PcfxBiosRevision, PcfxBiosError> {
+        let revision = match hex {
             hash if hash == PCFX_BIOS_SHA1[0] => PcfxBiosRevision::V100,
             hash if hash == PCFX_BIOS_SHA1[1] => PcfxBiosRevision::V101,
             "a9372202a5db302064c994fcda9b24d29bb1b41c" => return Err(PcfxBiosError::FxgaBoard),
             _ => return Err(PcfxBiosError::Unknown),
         };
-        Ok(Self {
-            bytes,
-            digest,
-            revision,
-        })
+        if revision.qualification() == Some(PcfxBiosQualification::Pending) {
+            return Err(PcfxBiosError::Unqualified(revision));
+        }
+        Ok(revision)
     }
 
     /// Use a project-authored fixture as boot firmware.
@@ -121,7 +152,7 @@ impl PcfxBios {
     /// # Errors
     /// Requires exactly 1 MiB.
     pub fn synthetic(bytes: Box<[u8]>) -> Result<Self, PcfxBiosError> {
-        let digest = Self::digest(&bytes)?;
+        let digest = Self::digest(&bytes)?.into();
         Ok(Self {
             bytes,
             digest,
@@ -129,9 +160,9 @@ impl PcfxBios {
         })
     }
 
-    fn digest(bytes: &[u8]) -> Result<[u8; 20], PcfxBiosError> {
+    fn digest(bytes: &[u8]) -> Result<sha1::digest::Output<Sha1>, PcfxBiosError> {
         if bytes.len() == PCFX_BIOS_SIZE {
-            Ok(Sha1::digest(bytes).into())
+            Ok(Sha1::digest(bytes))
         } else {
             Err(PcfxBiosError::Size(bytes.len()))
         }
@@ -193,13 +224,16 @@ pub struct PcfxMachine {
     pub(super) cpu: Cpu,
     pub(super) bus: BoardBus,
     pub(super) mixer: Mixer,
+    /// Mute or solo presentation: the mix and its own integrator, which feeds
+    /// the sink instead of `mixer`. Never saved.
+    pub(super) monitor: Option<(AudioMix, Mixer)>,
 }
 
 impl System<Pcfx> {
-    /// Boot with the resolver's console geometry and an explicit fixture BIOS.
+    /// Boot a console with resolved firmware and an empty tray.
     ///
     /// # Errors
-    /// CORE1 accepts fixture firmware and matching geometry only.
+    /// Refuses a profile mismatch or a state initialization failure.
     pub fn pcfx_power_on(
         profile: PcfxProfile,
         bios: PcfxBios,
@@ -208,19 +242,19 @@ impl System<Pcfx> {
         Self::pcfx_power_on_with_discs(profile, bios, instance, Box::default())
     }
 
-    /// Boot the fixture board with an ordered set of normalized discs.
+    /// Boot a console with an ordered set of normalized discs.
     /// The first disc starts mounted. Later swaps use a timed host event.
     ///
     /// # Errors
-    /// Refuses mismatched fixture firmware or malformed disc geometry.
+    /// Refuses a profile mismatch, malformed disc geometry or state initialization failure.
     pub fn pcfx_power_on_with_discs(
         profile: PcfxProfile,
         bios: PcfxBios,
         instance: NonZeroU64,
         discs: Box<[CdMedia]>,
     ) -> Result<Self, PcfxBiosError> {
-        if profile.bios != bios.revision || profile.bios != PcfxBiosRevision::Synthetic {
-            return Err(PcfxBiosError::FixtureOnly);
+        if profile.bios != bios.revision {
+            return Err(PcfxBiosError::ProfileMismatch);
         }
         if discs.len() > 256
             || discs.iter().any(|disc| {
@@ -257,17 +291,19 @@ impl System<Pcfx> {
                 king: King::power_on(),
                 rainbow: Rainbow::default(),
                 sound: SoundBox::new(),
+                psg: soundbox::psg(),
                 drive: Drive::new(discs),
                 part: ConsolePart,
             },
             mixer: Mixer::default(),
+            monitor: None,
         };
         let mut synced = Synced::new(
             machine,
             instance,
             &top_state::MachineIdentity {
                 fingerprint: id,
-                behaviour_epoch: 3,
+                behaviour_epoch: 5,
                 tables: TABLE.fingerprint(),
                 continuations: &[top_state::file::layout::<top_v810::Snapshot>()],
                 host_event_capacity: 32,
@@ -352,6 +388,7 @@ impl PcfxMachine {
             self.clock.cpu_at,
             self.clock.host[0].map_or(u64::MAX, |event| event.at),
             self.mixer.next_due(),
+            self.psg_edge(),
             bus.video.next_encoder(&bus.encoder),
             bus.video.dot[0],
             bus.video.dot[1],
@@ -364,6 +401,37 @@ impl PcfxMachine {
         .into_iter()
         .min()
         .unwrap_or(u64::MAX)
+    }
+
+    /// PSG ticks run so far. Every processed edge brings the PSG and the
+    /// mixer to the same time, one tick per three clocks from power-on.
+    fn psg_ticks(&self) -> u64 {
+        self.mixer.at() / PSG_TICK
+    }
+
+    /// The next edge at which the PSG level can change.
+    fn psg_edge(&self) -> u64 {
+        (self.psg_ticks() + u64::from(self.bus.psg.ticks_to_event())) * PSG_TICK
+    }
+
+    fn set_levels(&mut self) {
+        let level = soundbox::psg_level(&self.bus.psg, AudioMix::ALL.psg);
+        self.mixer.set_level(self.bus.sound.levels(level));
+        if let Some((mix, monitor)) = &mut self.monitor {
+            let level = soundbox::psg_level(&self.bus.psg, mix.psg);
+            monitor.set_level(self.bus.sound.levels_masked(level, *mix));
+        }
+    }
+
+    /// Select the presented sources from the current cut on.
+    pub(super) fn set_audio_mix(&mut self, mix: AudioMix) {
+        if mix == AudioMix::ALL {
+            self.monitor = None;
+            return;
+        }
+        let mixer = self.monitor.map_or(self.mixer, |(_, monitor)| monitor);
+        self.monitor = Some((mix, mixer));
+        self.set_levels();
     }
 
     pub(super) fn run_av<X: Exec>(
@@ -417,13 +485,13 @@ impl PcfxMachine {
             self.devices(run, at, drive, sink);
             self.interrupts(run, at, 7);
             if self.clock.host[0].is_some_and(|event| event.at == at) {
-                self.host_effects(at);
+                self.host_effects(run, at);
                 self.interrupts(run, at, 8);
             }
             if self.clock.cpu_at == at {
                 self.cpu_edge(run, at);
             }
-            self.mixer.set_level(self.bus.sound.levels([0; 2]));
+            self.set_levels();
             run.through = Some(at);
         }
     }
@@ -436,16 +504,27 @@ impl PcfxMachine {
         sink: &mut impl FrameSink,
     ) {
         let hooks = run.exec.hooks();
+        // Read before the mixer moves: it is the PSG's cursor too.
+        let psg_ticks = at / PSG_TICK - self.psg_ticks();
         {
             let _scope = hooks.scope(Stage::PcfxAudio);
-            self.mixer.advance(at, |first, pair| {
+            let monitored = self.monitor.is_some();
+            let mut emit = |first, pair| {
                 sink.pcm(PcmBatch {
                     first,
                     rate: 48_000,
                     frames: &[pair],
                 });
                 hooks.work(Stage::PcfxAudio, 1);
+            };
+            self.mixer.advance(at, |first, pair| {
+                if !monitored {
+                    emit(first, pair);
+                }
             });
+            if let Some((_, monitor)) = &mut self.monitor {
+                monitor.advance(at, emit);
+            }
         }
         if at % Q == 0 {
             let _scope = hooks.scope(Stage::PcfxVideo);
@@ -473,20 +552,31 @@ impl PcfxMachine {
             let _scope = hooks.scope(Stage::PcfxAudio);
             let king = &mut self.bus.king;
             let r50 = king.register_latch(0x50).to_le_bytes()[0];
+            let mut words = 0;
             self.bus.sound.tick(r50, |channel| {
                 let channel = [SoundChannel::Zero, SoundChannel::One][channel];
                 let (word, flags) = king.board_sound_word(channel)?;
+                if X::OBSERVED {
+                    words += 1;
+                }
                 Some(AdpcmGrant {
                     word,
                     end: flags & 1 != 0,
                     intermediate: flags & 2 != 0,
                 })
             });
+            if X::OBSERVED && words != 0 {
+                debug::signal(run, at, KING, debug::ADPCM_WORDS, 4, words);
+            }
         }
         if let Some(output) = drive {
             let _scope = hooks.scope(Stage::PcfxKing);
             self.king_clock(run, at, output);
             hooks.work(Stage::PcfxKing, 1);
+        }
+        if psg_ticks != 0 {
+            let _scope = hooks.scope(Stage::PcfxAudio);
+            self.bus.psg.advance(psg_ticks, |_, _| {});
         }
         service(&mut self.bus.part, at, hooks, Stage::Scheduler);
         self.bus.gates.timer.service(at);
@@ -500,6 +590,16 @@ impl PcfxMachine {
         bus.king.settle_scsi(&mut target);
         if let Some(pair) = output.pcm {
             bus.sound.set_line(pair);
+            if X::OBSERVED {
+                debug::signal(
+                    run,
+                    at,
+                    KING,
+                    debug::CDDA_PAIR,
+                    5,
+                    u32::from(pair != [0; 2]),
+                );
+            }
         }
         if let Some(symbol) = output.subcode {
             bus.king.capture_subcode(symbol);
@@ -593,7 +693,7 @@ impl PcfxMachine {
         self.clock.host[HOST_SLOTS - 1] = None;
     }
 
-    fn host_effects(&mut self, at: u64) {
+    fn host_effects<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
         use super::PcfxHostEvent;
         while let Some(mut event) = self.clock.host[0].filter(|event| event.at == at) {
             match event.decode() {
@@ -622,6 +722,9 @@ impl PcfxMachine {
                             self.defer_host_effects(at);
                             return;
                         }
+                        if X::OBSERVED {
+                            debug::storage_write(run, self, beat, None, at);
+                        }
                         event.high_half(space);
                         self.clock.host[0] = Some(event);
                         beat.address = address.wrapping_add(2);
@@ -630,6 +733,9 @@ impl PcfxMachine {
                     if self.bus.access(beat, at).is_none() {
                         self.defer_host_effects(at);
                         return;
+                    }
+                    if X::OBSERVED {
+                        debug::storage_write(run, self, beat, None, at);
                     }
                 }
                 _ => unreachable!(),
@@ -681,7 +787,7 @@ impl PcfxMachine {
                 self.clock.locked = false;
             }
             if X::OBSERVED {
-                debug::applied(run, receipt, open);
+                debug::applied(run, self, receipt, open);
             }
             self.interrupts(run, at, 8);
         }
@@ -728,7 +834,7 @@ impl PcfxMachine {
                 }
                 Event::Request(beat) => {
                     if X::OBSERVED {
-                        debug::issue(run, beat, at);
+                        debug::issue(run, self, beat, at);
                     }
                     let receipt = {
                         let hooks = run.exec.hooks();
@@ -745,14 +851,14 @@ impl PcfxMachine {
                 }
                 Event::Instruction(pc) => {
                     if X::OBSERVED {
-                        debug::instruction(run, pc, at, self.clock.handler);
+                        debug::instruction(run, self, pc, at, self.clock.handler);
                     }
                     self.clock.handler = None;
                 }
                 Event::Retired(retirement) => {
                     run.exec.hooks().work(Stage::PcfxCpu, 1);
                     if X::OBSERVED {
-                        debug::retired(run, retirement, at);
+                        debug::retired(run, retirement, self.cpu.registers()[3], at);
                     }
                 }
                 Event::Exception(exception) => {
@@ -775,5 +881,34 @@ impl PcfxMachine {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retail_bios_rows_are_qualified_independently() {
+        assert_eq!(
+            PcfxBios::resolve_digest(PCFX_BIOS_SHA1[0]),
+            Ok(PcfxBiosRevision::V100)
+        );
+        assert_eq!(
+            PcfxBios::resolve_digest(PCFX_BIOS_SHA1[1]),
+            Err(PcfxBiosError::Unqualified(PcfxBiosRevision::V101))
+        );
+        assert!(matches!(
+            PcfxBios::resolve(None),
+            Err(PcfxBiosError::Missing)
+        ));
+        assert!(matches!(
+            PcfxBios::resolve(Some(Box::default())),
+            Err(PcfxBiosError::Size(0))
+        ));
+        assert!(matches!(
+            PcfxBios::resolve(Some(alloc::vec![0; PCFX_BIOS_SIZE].into_boxed_slice())),
+            Err(PcfxBiosError::Unknown)
+        ));
     }
 }

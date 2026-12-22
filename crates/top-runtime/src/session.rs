@@ -451,6 +451,10 @@ pub trait RuntimeSession {
 
     fn detach_save_card(&mut self) {}
 
+    fn pce_session(&mut self) -> Option<&mut top_session::PceSession> {
+        None
+    }
+
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
         None
     }
@@ -2072,6 +2076,12 @@ impl RuntimeRewind for top_session::PceSession {
 }
 
 impl RuntimeSession for top_session::PceSession {
+    fn pce_session(&mut self) -> Option<&mut top_session::PceSession> {
+        Some(self)
+    }
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.take_save_notice()
+    }
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }
@@ -2114,6 +2124,20 @@ impl RuntimeSession for top_session::PceSession {
     }
     fn performance_root(&self) -> crate::performance::Stage {
         crate::performance::Stage::PceBoard
+    }
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        // HuCards are ROM: only work RAM codes apply.
+        let mut patches = patches;
+        let support = top_cheats::Support {
+            rom: false,
+            ram: true,
+        };
+        patches.retain_supported(support);
+        if top_session::PceSession::set_cheats(self, patches).is_ok() {
+            support
+        } else {
+            top_cheats::Support::NONE
+        }
     }
     fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
         top_session::PceSession::set_profiling(self, hooks);

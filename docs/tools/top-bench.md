@@ -138,3 +138,66 @@ layout with a single `3do-field` row for the full Play interval. With PMU
 collection enabled, `--compare` checks the compatible final state and the
 instruction budget for that row. For repeated wall-only runs, compare the
 `state` and `ticks` values before comparing timings.
+
+## Atari Jaguar
+
+The Jaguar workloads boot project-authored console ROM bytes through the real
+reset path of a bare NTSC cartridge board. No console, CD or wave ROM is read.
+The GPU starts reset-locked from the ROM, copies its loop into its own SRAM and
+runs it there. The 68000 copies the DSP loop into Jerry's SRAM.
+
+| Workload | Guest work | Status |
+|---|---|---|
+| `jag-arbiter` | 68000 DRAM loop against a GPU SRAM loop that stores to and loads from DRAM every iteration, with refresh on | Runs |
+| `jag-gpu-sram` | GPU ALU and local SRAM loop with one DRAM store per 256 iterations, 68000 stopped | Runs |
+| `jag-fifo` | Jerry audio: DSP loop that reads DRAM and writes both serial transmit registers on the internal serial clock, 68000 stopped | Runs |
+| `jag-op` | Object Processor list | Not available: the reset lock is never released (U-2806) |
+| `jag-blitter` | Blitter | Not available: the reset lock is never released (U-2806) |
+
+A workload that is not available fails with a message that names what blocks it.
+
+```sh
+cargo build --locked --release -p top-bench --bin top-bench
+target/release/top-bench jag-arbiter --json arbiter.json
+target/release/top-bench jag-arbiter --compare arbiter.json --threshold 3
+target/release/top-bench jag-gpu-sram --json gpu.json
+```
+
+A field here is a fixed 1001/60000 s of emulated time, not a video field. The
+default protocol is 120 warm-up fields and 6 measured fields.
+
+Each report names what was measured:
+
+- `release_build` and `target`: the build. Only release reports are baselines.
+- `reference_host_class`: the host class that owns the thresholds.
+- `ticks`, `hz` and `emulated_seconds`: the emulated duration.
+- `max_instructions_per_second`: the throughput threshold.
+- `state`: the final state hash compared by `--compare`; `pinned_state` is the
+  value checked into the source.
+- `stages.jag-play`: ordinary Play only.
+- `stop_save_ms`: mean host time of one state `save`, state `load` and
+  state-`file` save.
+- `bus`: per-master transfers, busy ticks and wait ticks, from a second run of
+  the same interval with the `BusOccupancy` observer. That run must end in the
+  same state as Play. Plain Play uses a disabled observer and counts nothing.
+
+`reference_host_class`, `pinned_state` and `max_instructions_per_second` read
+`to pin` until a release run on the chosen host supplies them. They are set in
+`tools/top-bench/src/jag.rs` and are checked only under the default protocol.
+
+### Adding a workload
+
+Replace the workload's `Err` arm in `Workload::program` with a `Program`: the
+console image, the DRAM longwords the guest must keep changing, and unpinned
+`Pins`. Nothing else needs to change. The OP and the blitter stay disabled while
+the board is reset-locked (U-2806), so their workloads also need that lock
+released through the boot path.
+
+### Pinned gameplay and CD scenes
+
+These are not wired yet. A gameplay or CD scene needs user-supplied firmware and
+media, so it is named by hash and read from a private directory, never
+committed. It adds a `Workload` variant that loads them with `Firmware::resolve`,
+reaches the scene from a fixed input recording, and pins the final state, video
+and audio digests, the duration and the threshold in the same way as the
+synthetic set. A CD scene also names the disc hash and the drive speed.

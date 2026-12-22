@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Jaguar grid scheduler. Each deadline runs the ADR-0035 phases once.
 
+use alloc::sync::Arc;
 use core::num::NonZeroU64;
 
 use top_bus::{
-    Limit, Master,
+    CycleKind, CycleStatus, Event, Limit, Master,
     arbitration::{Deadline, DmaChannel},
 };
 use top_m68000::{Config, DebugRegister, Inputs, M68000};
@@ -17,6 +18,7 @@ use super::{
     board::Board,
     bus::{Arbiter, Port, ReadyPort, RiscPort, deadline},
     cart::{Cartridge, CartridgeFormat},
+    debug::{Capture, DebugAccess, DebugEvent},
     device::{Device, Signals},
     firmware::Firmware,
     ports::Pad,
@@ -24,12 +26,12 @@ use super::{
     state::{JagScalars, Parameters},
 };
 use crate::{
-    System,
+    CdMedia, System,
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-9/tie-1";
-pub const EPOCH: u32 = 9;
+pub(super) const POLICY: &[u8] = b"jag/epoch-13/tie-1";
+pub const EPOCH: u32 = 13;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -39,11 +41,11 @@ crate::exec::register_masters!(Slot {
     Blitter,
     Refresh
 });
-pub(super) const CPU: u8 = Slot::Cpu as u8;
-pub(super) const GPU: u8 = Slot::Gpu as u8;
-pub(super) const DSP: u8 = Slot::Dsp as u8;
-pub(super) const OP: u8 = Slot::Op as u8;
-pub(super) const BLITTER: u8 = Slot::Blitter as u8;
+pub const CPU: u8 = Slot::Cpu as u8;
+pub const GPU: u8 = Slot::Gpu as u8;
+pub const DSP: u8 = Slot::Dsp as u8;
+pub const OP: u8 = Slot::Op as u8;
+pub const BLITTER: u8 = Slot::Blitter as u8;
 pub(super) const REFRESH: u8 = Slot::Refresh as u8;
 
 #[derive(Clone, Copy)]
@@ -102,6 +104,7 @@ pub struct JagMachine {
 #[derive(Debug)]
 pub enum JagBootError {
     CartridgeLength(usize),
+    CdMedia,
     Sideload(SideloadError),
     State(StateError),
 }
@@ -110,6 +113,7 @@ impl core::fmt::Display for JagBootError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::CartridgeLength(len) => write!(f, "unsupported Jaguar cartridge size {len}"),
+            Self::CdMedia => f.write_str("unsupported Jaguar CD media set"),
             Self::Sideload(err) => err.fmt(f),
             Self::State(err) => write!(f, "Jaguar state allocation: {err:?}"),
         }
@@ -131,7 +135,7 @@ pub(super) fn cpu_config(grid: JagTimebase) -> Config {
 }
 
 impl JagMachine {
-    fn next(&self, from: u64, target: u64) -> Option<u64> {
+    pub(super) fn next(&self, from: u64, target: u64) -> Option<u64> {
         let board = &self.board;
         let mut d = Deadline::new(target);
         d.include(Some(board.state.next_system));
@@ -149,11 +153,19 @@ impl JagMachine {
         d.next_at(from)
     }
 
-    fn step<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
+    pub(super) fn step<X: Exec, D: Capture>(
+        &mut self,
+        at: u64,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+    ) {
         self.board
             .jerry
             .close_audio(at, self.params.grid.audio_48k_period(), &mut self.av.audio);
         if self.board.state.reset == Some(at) {
+            if D::ENABLED {
+                debug.push(DebugEvent::Reset);
+            }
             let period = self.params.grid.m68000_period();
             let next_cpu = at.div_ceil(period).saturating_mul(period);
             self.board.reset(at, self.board.state.next_system);
@@ -191,7 +203,7 @@ impl JagMachine {
         board.ports.sample(at, &mut signals);
 
         board.blitter.effects(at, &mut signals);
-        self.bus.effect(at, board, run);
+        self.bus.effect_observed(at, board, run, debug);
         board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
         if board.state.next_system == at {
@@ -213,9 +225,14 @@ impl JagMachine {
                 bus: &mut self.bus,
                 at,
             };
-            let tick = board
-                .gpu
-                .tick(&mut port, core::mem::take(&mut board.gpu_host_busy));
+            let busy = core::mem::take(&mut board.gpu_host_busy);
+            let tick = if D::ENABLED {
+                let (tick, trace) = board.gpu.tick_debug(&mut port, busy);
+                Self::observe_gpu(debug, tick, trace);
+                tick
+            } else {
+                board.gpu.tick(&mut port, busy)
+            };
             if let Some(transfer) = tick.transfer {
                 if transfer.seq.is_none() && transfer.kind == top_jrisc::Kind::Write {
                     board.sync_gpu_word(transfer.address);
@@ -233,11 +250,11 @@ impl JagMachine {
         if !system_edge {
             return;
         }
-        self.tick_cpu(at, &inputs);
-        self.post_and_grant(at);
+        self.tick_cpu(at, &inputs, debug);
+        self.post_and_grant(at, run);
     }
 
-    fn tick_cpu(&mut self, at: u64, inputs: &Inputs) {
+    fn tick_cpu<D: Capture>(&mut self, at: u64, inputs: &Inputs, debug: &mut D) {
         if self.cpu.now() > at {
             return;
         }
@@ -245,39 +262,42 @@ impl JagMachine {
             until: at.saturating_add(1),
             steps: u32::MAX,
         };
-        let stop = match self.pending_ready_pc() {
-            Some(ready_pc) => {
-                let mut port = ReadyPort::new(
-                    Port {
-                        bus: &mut self.bus,
-                        at,
-                    },
-                    ready_pc,
-                );
-                let stop = self.cpu.run(&mut port, inputs, limit);
-                if port.reached() {
-                    self.apply_sideload();
-                    self.cpu.run(
-                        &mut Port {
-                            bus: &mut self.bus,
-                            at,
-                        },
-                        inputs,
-                        limit,
-                    )
-                } else {
-                    stop
-                }
-            }
-            None => self.cpu.run(
-                &mut Port {
+        if let Some(ready_pc) = self.pending_ready_pc() {
+            let mut port = ReadyPort::new(
+                Port {
                     bus: &mut self.bus,
                     at,
+                    debug: &mut *debug,
+                    pc: if D::ENABLED {
+                        self.cpu.debug_instruction_pc()
+                    } else {
+                        None
+                    },
                 },
-                inputs,
-                limit,
-            ),
+                ready_pc,
+            );
+            let stop = self.cpu.run(&mut port, inputs, limit);
+            if !port.reached() {
+                self.skip_dormant(at, stop);
+                return;
+            }
+            self.apply_sideload();
+        }
+        let mut port = Port {
+            bus: &mut self.bus,
+            at,
+            debug,
+            pc: if D::ENABLED {
+                self.cpu.debug_instruction_pc()
+            } else {
+                None
+            },
         };
+        let stop = self.cpu.run(&mut port, inputs, limit);
+        self.skip_dormant(at, stop);
+    }
+
+    fn skip_dormant(&mut self, at: u64, stop: top_bus::Stop) {
         if stop == top_bus::Stop::Dormant {
             let next = deadline(
                 at - at % self.params.grid.m68000_period(),
@@ -338,7 +358,87 @@ impl JagMachine {
         self.board.state.sideloaded = true;
     }
 
-    fn post_and_grant(&mut self, at: u64) {
+    fn observe_gpu(debug: &mut impl Capture, tick: top_jrisc::Tick, trace: top_jrisc::DebugTick) {
+        let variant = top_jrisc::Variant::Gpu;
+        if let Some(pc) = trace.handler {
+            debug.push(DebugEvent::RiscHandler { variant, pc });
+        }
+        if let Some((pc, address, data)) = trace.matrix_read {
+            let access = DebugAccess {
+                master: GPU,
+                address,
+                width: 4,
+                lanes: 0xf0,
+                kind: top_bus::CycleKind::Read,
+                data: u64::from(data),
+                status: top_bus::CycleStatus::Ok,
+                sequence: None,
+                pc: Some(pc),
+            };
+            debug.push(DebugEvent::AccessStart(access));
+            debug.push(DebugEvent::Access(access));
+        }
+        if let Some(transfer) = tick
+            .transfer
+            .filter(|transfer| transfer.kind != top_jrisc::Kind::Fetch)
+        {
+            if transfer.seq.is_none() {
+                let width = transfer.width as u8;
+                debug.push(DebugEvent::RiscAccess(DebugAccess {
+                    master: GPU,
+                    address: transfer.address,
+                    width,
+                    lanes: u8::MAX << (8 - width),
+                    kind: super::bus::risc_kind(transfer.kind),
+                    data: transfer.data,
+                    status: top_bus::CycleStatus::Ok,
+                    sequence: None,
+                    pc: trace.transfer_pc,
+                }));
+            }
+            if transfer.kind == top_jrisc::Kind::Write
+                && let Some(pc) = trace.transfer_pc
+            {
+                debug.push(DebugEvent::RiscRetire {
+                    variant,
+                    pc,
+                    branch: false,
+                });
+            }
+        }
+        if let Some(commit) = tick.commit {
+            debug.push(DebugEvent::RiscRetire {
+                variant,
+                pc: commit.pc,
+                branch: false,
+            });
+        }
+        if let Some(source) = tick.interrupt {
+            debug.push(DebugEvent::RiscIrq { variant, source });
+        }
+        if let Some((pc, word)) = trace.start {
+            debug.push(DebugEvent::RiscStart { variant, pc, word });
+            if let Some((logical, address, kind, width)) = trace.operand {
+                debug.push(DebugEvent::RiscOperand {
+                    variant,
+                    pc,
+                    logical,
+                    address,
+                    kind: super::bus::risc_kind(kind),
+                    width: width as u8,
+                });
+            }
+            if trace.immediate_retirement {
+                debug.push(DebugEvent::RiscRetire {
+                    variant,
+                    pc,
+                    branch: trace.branch_with_slot,
+                });
+            }
+        }
+    }
+
+    fn post_and_grant<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
         let board = &mut self.board;
         for channel in CHANNELS {
             match channel.key {
@@ -363,6 +463,26 @@ impl JagMachine {
             hold,
         ) {
             self.bus.grant(at, owner, board);
+            if owner == REFRESH {
+                // Refresh has no data effect. Report its hold to observers,
+                // identified by the master.
+                let end = self.bus.release();
+                run.event(
+                    REFRESH,
+                    &Event::Cycle {
+                        seq: 0,
+                        target: Resource::Global as u16,
+                        kind: CycleKind::Read,
+                        addr: 0,
+                        data: 0,
+                        status: CycleStatus::Ok,
+                        request: at,
+                        grant: at,
+                        effect: at,
+                        end,
+                    },
+                );
+            }
         }
     }
 }
@@ -387,7 +507,7 @@ impl Composition for Jag {
         machine.av.begin_pass();
         let mut cursor = from;
         while let Some(at) = machine.next(cursor, run.target) {
-            machine.step(at, run);
+            machine.step(at, run, &mut ());
             cursor = at + 1;
         }
         machine.board.jerry.audio.advance(run.target);
@@ -412,6 +532,19 @@ impl System<Jag> {
         Self::jag_power_on_cartridge(firmware, cartridge, seed, instance)
     }
 
+    /// Start with explicitly resolved retail cartridge media.
+    ///
+    /// # Errors
+    /// Internal state allocation failed.
+    pub fn jag_power_on_cartridge(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        seed: u64,
+        instance: NonZeroU64,
+    ) -> Result<Self, JagBootError> {
+        Self::jag_power_on_with_discs(firmware, cartridge, Arc::from([]), seed, instance)
+    }
+
     /// Start a development ROM that will receive an executable upload.
     ///
     /// # Errors
@@ -425,25 +558,42 @@ impl System<Jag> {
         if !development(firmware.console_class) {
             return Err(JagBootError::Sideload(SideloadError::Firmware));
         }
-        Self::jag_assemble(firmware, None, Some(sideload), seed, instance)
+        Self::jag_assemble(
+            firmware,
+            None,
+            Arc::from([]),
+            Some(sideload),
+            seed,
+            instance,
+        )
     }
 
-    /// Start with explicitly resolved retail cartridge media.
+    /// Start with an ordered set of admitted discs. The first disc is in the
+    /// closed tray. An empty set starts the expansion with a closed empty tray.
     ///
     /// # Errors
-    /// Internal state allocation failed.
-    pub fn jag_power_on_cartridge(
+    /// Refuses discs on the cartridge profile, invalid media geometry or
+    /// a failed state allocation.
+    pub fn jag_power_on_with_discs(
         firmware: Firmware,
         cartridge: Option<Cartridge>,
+        discs: Arc<[CdMedia]>,
         seed: u64,
         instance: NonZeroU64,
     ) -> Result<Self, JagBootError> {
-        Self::jag_assemble(firmware, cartridge, None, seed, instance)
+        if discs.len() > usize::from(u16::MAX) - 4
+            || (firmware.expansion.is_none() && !discs.is_empty())
+            || discs.iter().any(|disc| disc.tracks().is_empty())
+        {
+            return Err(JagBootError::CdMedia);
+        }
+        Self::jag_assemble(firmware, cartridge, discs, None, seed, instance)
     }
 
     fn jag_assemble(
         firmware: Firmware,
         cartridge: Option<Cartridge>,
+        discs: Arc<[CdMedia]>,
         sideload: Option<Sideload>,
         seed: u64,
         instance: NonZeroU64,
@@ -451,6 +601,7 @@ impl System<Jag> {
         let params = Parameters::new(
             &firmware,
             cartridge.as_ref(),
+            discs.clone(),
             sideload.as_ref(),
             seed,
             TABLE.fingerprint(),
@@ -460,7 +611,7 @@ impl System<Jag> {
         let mut synced = Synced::new(
             JagMachine {
                 params,
-                board: Board::new(firmware, cartridge),
+                board: Board::new(firmware, cartridge, discs),
                 bus: Arbiter::new(grid.system_period().get()),
                 av: AvCapture::default(),
                 sideload,
@@ -548,6 +699,12 @@ impl System<Jag> {
         )
     }
 
+    /// The held switches of port 0 or 1. Other ports read released.
+    #[must_use]
+    pub fn jag_pad(&self, port: u8) -> Pad {
+        self.machine.sys.board.ports.pad(port)
+    }
+
     /// Apply a standard pad sample at the current exclusive cut. During
     /// reset the port adapter is responsible for preserving held switches.
     pub fn jag_set_pad(&mut self, port: u8, pad: Pad) {
@@ -564,6 +721,31 @@ impl System<Jag> {
             return false;
         }
         self.machine.sys.board.state.reset = Some(at.edge);
+        true
+    }
+
+    /// Return the lid state and any selected disc in the admitted set.
+    #[must_use]
+    pub fn jag_cd_tray(&self) -> Option<(bool, Option<u16>)> {
+        let state = &self.machine.sys.board.cd.as_ref()?.drive.state;
+        Some((state.open, state.disc))
+    }
+
+    /// Apply a lid or media change at the current exclusive cut. An open
+    /// tray may retain a selected disc for subsequent insertion.
+    pub fn jag_set_cd_tray(&mut self, open: bool, disc: Option<u16>) -> bool {
+        let at = self.cut().edge;
+        let board = &mut self.machine.sys.board;
+        let Some(cd) = &mut board.cd else {
+            return false;
+        };
+        let reset = open && !cd.drive.state.open && cd.chip.lid_reset();
+        if !cd.set_tray(open, disc, at) {
+            return false;
+        }
+        if reset && board.state.reset.is_none_or(|pending| at < pending) {
+            board.state.reset = Some(at);
+        }
         true
     }
 

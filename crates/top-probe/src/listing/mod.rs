@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Decode a snapshot of instruction bytes, without touching a live bus.
 use crate::symbols::Symbols;
+pub use crate::v810;
 use alloc::{format, string::String};
 use core::fmt;
 

@@ -37,7 +37,7 @@ pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
 pub(crate) mod memory_search;
-mod mutation;
+pub(crate) mod mutation;
 pub(crate) mod neo;
 pub(crate) mod neo_analysis;
 mod neo_bus;
@@ -57,6 +57,7 @@ mod ngp_cdl;
 mod ngp_condition;
 mod ngp_profiler;
 mod ngp_views;
+pub(crate) mod pcfx;
 mod profiler;
 pub(crate) mod snes;
 mod snes_capture;
@@ -2073,7 +2074,9 @@ impl DebugSession {
                 id
             }
             RuleSelector::Field { .. } if rule.source == VDP => state.allocate()?,
-            RuleSelector::Field { .. } => return Err(DebugError::Unsupported),
+            RuleSelector::Field { .. } | RuleSelector::ConditionalAccess { .. } => {
+                return Err(DebugError::Unsupported);
+            }
         };
         if let Some(old) = old {
             state.remove_rule(old);
@@ -2433,7 +2436,8 @@ impl Probe for DebugSession {
             | StepUnit::Beam(_)
             | StepUnit::Source { .. }
             | StepUnit::MariaZone
-            | StepUnit::MariaDli => {
+            | StepUnit::MariaDli
+            | StepUnit::BranchAndDelaySlot { .. } => {
                 return Err(DebugError::Unsupported);
             }
             _ if self.is_pbc() => return Err(DebugError::Unsupported),

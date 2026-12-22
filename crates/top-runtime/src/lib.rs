@@ -52,7 +52,7 @@ pub use audio::{
     AudioStatus, AudioTargetFallback, MasterVolume, NullAudioDevice, StereoFrame,
 };
 pub use clock::{Clock, MonotonicClock};
-pub use content::{PceLaunchOptions, PreparedPce};
+pub use content::{PceLaunchOptions, PceLiveOptions, PreparedPce};
 pub use events::EventReceiver;
 pub use io_worker::{
     atomic_replace, ngcd_card_is_blank, save_error_path, save_prepared_ngcd_card_if_blank,
@@ -67,7 +67,11 @@ pub use pacing::vsync_interval;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
-pub use top_session::pce::{PceSession, PceViewport, pce_option_schema};
+pub use top_core::pce::{PceAccessories, PceBase, PceRegion};
+pub use top_session::pce::{
+    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceSaveDetach, PceSaveDetachReason,
+    PceSaveStore, PceSession, PceViewport, pce_option_schema,
+};
 pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
@@ -577,6 +581,26 @@ impl Runtime {
                 .boot(std::num::NonZeroU64::MIN)
                 .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))
         })
+    }
+
+    /// Start a resolved PC Engine session with locked, shared physical save files.
+    /// Use the same directory for `HuCard` and CD launches on the same hardware.
+    ///
+    /// # Errors
+    /// Reports session construction, invalid save images and host I/O errors.
+    pub fn spawn_pce_with_saves(
+        clock: impl Clock + Send + 'static,
+        save_dir: PathBuf,
+        options: RuntimeOptions,
+        create: impl FnOnce() -> io::Result<PceSession> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_with_auxiliary(
+            clock,
+            Some(driver::SavePath::PceDirectory(save_dir)),
+            None,
+            options,
+            move |_, _| create(),
+        )
     }
 
     /// Load a trusted libretro core on the core thread and start paused.

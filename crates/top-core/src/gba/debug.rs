@@ -62,6 +62,7 @@ pub enum GbaWriter {
     Dma(u8),
     Prefetch,
     Debugger,
+    Cheat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

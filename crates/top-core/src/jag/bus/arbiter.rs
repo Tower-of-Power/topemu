@@ -8,7 +8,8 @@ use top_time::Time;
 
 use crate::exec::{Exec, Execution, Resource};
 
-use super::super::board::Board;
+use super::super::board::{Board, DRAM_MASK};
+use super::super::debug::{Capture, DebugAccess, DebugEvent};
 use super::super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 
 pub(in crate::jag) fn deadline(at: u64, ticks: u64, period: u64) -> u64 {
@@ -394,7 +395,12 @@ impl Arbiter {
                     [10, 8, 6, 5][usize::from((self.state.memcon1 >> 3) & 3)]
                 }
             }
-            Target::Butch => [18, 10, 4, 6][usize::from((self.state.memcon1 >> 11) & 3)],
+            Target::Butch => {
+                if req.owner == GPU {
+                    width = 4;
+                }
+                [18, 10, 4, 6][usize::from((self.state.memcon1 >> 11) & 3)]
+            }
             Target::Asic => {
                 width = Board::asic_width(addr, req.kind);
                 2
@@ -440,7 +446,18 @@ impl Arbiter {
         )
     }
 
+    #[cfg(test)]
     pub fn effect<X: Exec>(&mut self, at: u64, board: &mut Board, run: &mut Execution<'_, X>) {
+        self.effect_observed(at, board, run, &mut ());
+    }
+
+    pub(in crate::jag) fn effect_observed<X: Exec, D: Capture>(
+        &mut self,
+        at: u64,
+        board: &mut Board,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+    ) {
         let Some(mut grant) = self.state.active.filter(|g| g.effect == at) else {
             return;
         };
@@ -451,6 +468,9 @@ impl Arbiter {
         } else {
             board.effect(grant.beat, req.owner, req.kind, at, self)
         };
+        if D::ENABLED {
+            observe_dram_beat(board, grant, status, debug);
+        }
         grant.data = ((grant.data << (8 * u32::from(grant.beat.len - 1))) << 8) | data;
         grant.offset += grant.beat.len;
         if grant.offset < req.width && status != CycleStatus::BusError && !expired {
@@ -484,6 +504,30 @@ impl Arbiter {
             data: grant.data,
             status,
         });
+        if D::ENABLED && matches!(req.owner, CPU | GPU) {
+            let access = DebugAccess {
+                master: req.owner,
+                address: req.addr,
+                width: req.width,
+                lanes: req.byte_enable & (u8::MAX << (8 - req.width)),
+                kind: req.kind,
+                data: if req.kind.is_write() {
+                    req.data
+                } else {
+                    grant.data
+                },
+                status,
+                sequence: Some(req.seq),
+                pc: (req.owner == GPU)
+                    .then(|| board.gpu.debug_bus_pc(req.seq))
+                    .flatten(),
+            };
+            debug.push(if req.owner == GPU {
+                DebugEvent::RiscAccess(access)
+            } else {
+                DebugEvent::Access(access)
+            });
+        }
         run.event(
             req.owner,
             &Event::Cycle {
@@ -505,6 +549,11 @@ impl Arbiter {
         );
     }
 
+    /// The first tick at which a new grant may start.
+    pub fn release(&self) -> u64 {
+        self.state.release
+    }
+
     pub fn effect_deadline(&self) -> Option<u64> {
         self.state.active.map(|g| g.effect)
     }
@@ -514,12 +563,71 @@ impl Arbiter {
     }
 }
 
-pub(in crate::jag) struct Port<'a> {
-    pub bus: &'a mut Arbiter,
-    pub at: u64,
+fn observe_dram_beat(board: &Board, grant: Grant, status: CycleStatus, debug: &mut impl Capture) {
+    let req = grant.req;
+    if status == CycleStatus::Ok
+        && req.kind.is_write()
+        && matches!(grant.beat.target, Target::Dram0 | Target::Dram1)
+    {
+        let beat = grant.beat;
+        debug.push(DebugEvent::DramWrite {
+            access: DebugAccess {
+                master: req.owner,
+                address: beat.addr & DRAM_MASK,
+                width: beat.len,
+                lanes: beat.byte_enable & (u8::MAX << (8 - beat.len)),
+                kind: req.kind,
+                data: u64::from_be_bytes(beat.data) >> (8 * (8 - beat.len)),
+                status,
+                sequence: Some(req.seq),
+                pc: (req.owner == GPU)
+                    .then(|| board.gpu.debug_bus_pc(req.seq))
+                    .flatten(),
+            },
+            lanes: beat.lanes,
+        });
+    }
 }
 
-impl Bus for Port<'_> {
+pub(in crate::jag) struct Port<'a, D> {
+    pub bus: &'a mut Arbiter,
+    pub at: u64,
+    pub debug: &'a mut D,
+    pub pc: Option<u32>,
+}
+
+impl<D: Capture> Bus for Port<'_, D> {
+    const OBSERVED: bool = D::ENABLED;
+
+    fn fold_start(&self) -> bool {
+        true
+    }
+
+    fn probe(&mut self, event: &ProbeEvent) {
+        if D::ENABLED {
+            if let ProbeEvent::Insn { pc, .. } = *event {
+                self.pc = Some(pc & 0x00ff_ffff);
+            } else if matches!(event, ProbeEvent::Accept { .. }) {
+                self.pc = None;
+            }
+            self.debug.push(DebugEvent::Cpu(*event));
+        }
+    }
+
+    fn probe_boundary(&mut self, event: &ProbeEvent, commit: u64) {
+        let (at, handler) = match *event {
+            ProbeEvent::InsnEnd { at, .. } => (at, None),
+            ProbeEvent::HandlerEntry { pc, at, .. } => (at, Some(pc & 0x00ff_ffff)),
+            _ => return,
+        };
+        self.pc = None;
+        self.debug.push(DebugEvent::CpuBoundary {
+            at,
+            commit,
+            handler,
+        });
+    }
+
     fn cycle(&mut self, req: &CycleReq) -> Access {
         if let Some(grant) = self.bus.state.active.filter(|g| g.req.cpu == Some(*req)) {
             return Access::Granted(Timing {
@@ -538,6 +646,26 @@ impl Bus for Port<'_> {
                 effect: Some(r.effect),
                 end: Some(r.end),
             });
+        }
+        if D::ENABLED && self.bus.state.pending[usize::from(CPU)].is_none() {
+            if req.kind.is_write() {
+                self.debug.push(DebugEvent::CpuWriteIssue {
+                    sequence: req.seq,
+                    pc: self.pc,
+                });
+            }
+            let width = req.size as u8;
+            self.debug.push(DebugEvent::AccessStart(DebugAccess {
+                master: CPU,
+                address: req.addr & 0x00ff_ffff,
+                width,
+                lanes: u8::MAX << (8 - width),
+                kind: req.kind,
+                data: u64::from(req.data),
+                status: CycleStatus::Ok,
+                sequence: Some(req.seq),
+                pc: self.pc,
+            }));
         }
         self.bus.post(Request::cpu(*req));
         Access::Posted
@@ -591,14 +719,14 @@ impl Bus for Port<'_> {
 
 /// [`Port`] that stops the 68000 before the instruction at `ready_pc`.
 /// An interrupt or trace taken at that boundary is served first.
-pub(in crate::jag) struct ReadyPort<'a> {
-    port: Port<'a>,
+pub(in crate::jag) struct ReadyPort<'a, D> {
+    port: Port<'a, D>,
     ready_pc: u32,
     reached: bool,
 }
 
-impl<'a> ReadyPort<'a> {
-    pub fn new(port: Port<'a>, ready_pc: u32) -> Self {
+impl<'a, D> ReadyPort<'a, D> {
+    pub fn new(port: Port<'a, D>, ready_pc: u32) -> Self {
         Self {
             port,
             ready_pc,
@@ -611,13 +739,24 @@ impl<'a> ReadyPort<'a> {
     }
 }
 
-impl Bus for ReadyPort<'_> {
+impl<D: Capture> Bus for ReadyPort<'_, D> {
     const OBSERVED: bool = true;
-    const ACCESS_PROBES: bool = false;
+    const ACCESS_PROBES: bool = D::ENABLED;
+
+    fn fold_start(&self) -> bool {
+        self.port.fold_start()
+    }
 
     fn probe(&mut self, event: &ProbeEvent) {
         if let ProbeEvent::Insn { master, pc, .. } = *event {
             self.reached |= master == CPU && pc & 0x00ff_ffff == self.ready_pc;
+        }
+        self.port.probe(event);
+    }
+
+    fn probe_boundary(&mut self, event: &ProbeEvent, commit: u64) {
+        if D::ENABLED {
+            self.port.probe_boundary(event, commit);
         }
     }
 
@@ -800,7 +939,7 @@ impl BusState {
     }
 }
 
-fn risc_kind(kind: top_jrisc::Kind) -> CycleKind {
+pub(in crate::jag) fn risc_kind(kind: top_jrisc::Kind) -> CycleKind {
     match kind {
         top_jrisc::Kind::Fetch => CycleKind::Fetch,
         top_jrisc::Kind::Read => CycleKind::Read,

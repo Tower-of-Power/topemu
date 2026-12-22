@@ -14,7 +14,7 @@ use crate::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_bindings,
         default_gb_bindings, default_gg_bindings, default_libretro_bindings, default_lynx_bindings,
         default_neogeo_bindings, default_nes_bindings, default_ngcd_bindings, default_ngp_bindings,
-        default_sms_bindings, default_snes_bindings,
+        default_pce_bindings, default_sms_bindings, default_snes_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
 };
@@ -211,6 +211,8 @@ pub struct Config {
     pub libretro_bindings: Vec<Binding>,
     #[serde(default = "default_nes_bindings")]
     pub nes_bindings: Vec<Binding>,
+    #[serde(default = "default_pce_bindings")]
+    pub pce_bindings: Vec<Binding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sc_key_bindings: Vec<ScKeyBinding>,
     #[serde(default)]
@@ -251,6 +253,8 @@ pub struct Config {
     pub game_libretro_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_nes_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_pce_bindings: BTreeMap<String, Vec<RowOverride>>,
     /// Hotkeys that differ from the shell's defaults, or that must be
     /// stored for a reload to give the session's table: action id to a
     /// shortcut such as "Space" or "Ctrl+F5", or "" for none (Q96).
@@ -293,6 +297,7 @@ impl Default for Config {
             snes_bindings: default_snes_bindings(),
             libretro_bindings: default_libretro_bindings(),
             nes_bindings: default_nes_bindings(),
+            pce_bindings: default_pce_bindings(),
             gg_bindings: default_gg_bindings(),
             sc_key_bindings: Vec::new(),
             content_paths: Vec::new(),
@@ -311,6 +316,7 @@ impl Default for Config {
             game_snes_bindings: BTreeMap::new(),
             game_libretro_bindings: BTreeMap::new(),
             game_nes_bindings: BTreeMap::new(),
+            game_pce_bindings: BTreeMap::new(),
             game_gg_bindings: BTreeMap::new(),
             hotkeys: BTreeMap::new(),
             library_view: toml::Table::new(),
@@ -337,6 +343,7 @@ impl Config {
             Layout::Snes => &self.snes_bindings,
             Layout::Libretro => &self.libretro_bindings,
             Layout::Nes => &self.nes_bindings,
+            Layout::PcEngine => &self.pce_bindings,
         }
     }
 
@@ -354,6 +361,7 @@ impl Config {
             Layout::Snes => &mut self.snes_bindings,
             Layout::Libretro => &mut self.libretro_bindings,
             Layout::Nes => &mut self.nes_bindings,
+            Layout::PcEngine => &mut self.pce_bindings,
         }
     }
 
@@ -372,6 +380,7 @@ impl Config {
             Layout::Snes => &self.game_snes_bindings,
             Layout::Libretro => &self.game_libretro_bindings,
             Layout::Nes => &self.game_nes_bindings,
+            Layout::PcEngine => &self.game_pce_bindings,
         }
     }
 
@@ -389,6 +398,7 @@ impl Config {
             Layout::Snes => &mut self.game_snes_bindings,
             Layout::Libretro => &mut self.game_libretro_bindings,
             Layout::Nes => &mut self.game_nes_bindings,
+            Layout::PcEngine => &mut self.game_pce_bindings,
         }
     }
 
@@ -782,6 +792,7 @@ impl ConfigFile {
             Layout::Snes,
             Layout::Libretro,
             Layout::Nes,
+            Layout::PcEngine,
         ] {
             let (key, _) = layout.config_keys();
             if !self.document.contains_key(key)

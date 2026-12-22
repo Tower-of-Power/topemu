@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Resolved, synthetic CORE1 compositions (ADR-0033 §1).
+//! Resolved HuCard compositions (ADR-0033 §1).
 //!
-//! The region strap is its own input. Dump bit order is settled by the image
-//! loader and never reaches the profile.
+//! The region strap is independent of cartridge dump bit order, which the
+//! image loader resolves before construction.
 
 use super::mapper;
 
-/// Base parts admitted to the synthetic profile.
+/// Base parts admitted to the HuCard profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PceBase {
     #[default]
     PcEngine = 0,
     TurboGrafx16 = 1,
+    SuperGrafx = 2,
 }
 
 /// Fitted controller-port region strap.
@@ -36,7 +37,7 @@ pub enum PceRevision {
 /// (`top_cart::pce::Prepared::mapper`).
 pub use top_cart::pce::Mapper as PceMapper;
 
-/// Base settings for a board with one VDC/VCE and one digital pad. A CD
+/// Base settings for a HuCard board with a VCE and one digital pad. A CD
 /// composition supplies its expansion and normalized firmware separately.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PceProfile {
@@ -48,6 +49,22 @@ pub struct PceProfile {
 }
 
 impl PceProfile {
+    /// Japanese SuperGrafx with its factory CPU revision and linear HuCard mapper.
+    #[must_use]
+    pub const fn supergrafx() -> Self {
+        Self {
+            base: PceBase::SuperGrafx,
+            region: PceRegion::Japan,
+            revision: PceRevision::Huc6280A,
+            mapper: PceMapper::Linear,
+            boot_seed: 0,
+        }
+    }
+
+    pub(super) const fn dual_video(self) -> bool {
+        matches!(self.base, PceBase::SuperGrafx)
+    }
+
     pub(super) const fn japanese(self) -> bool {
         matches!(self.region, PceRegion::Japan)
     }

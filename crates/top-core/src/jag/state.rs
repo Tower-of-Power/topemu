@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0035 state paths, immutable identity and atomic restore.
 
+use alloc::{sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 use top_cart::microwire::{Continuation as EepromState, Part, Timing};
 use top_m68000::M68000;
 use top_state::{
-    Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
+    Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, CpuFile, Directory, Error, FileMachine, Identity, IdentityField, LoadReport,
         MediaPolicy, Medium, PowerOn, Schema, Visitor,
@@ -18,6 +19,8 @@ use super::{
     board::BoardState,
     bus::BusState,
     cart::{self, Cartridge},
+    cdunit,
+    drive::DriveState,
     firmware::{Console, Firmware, Image},
     gpu, jerry,
     machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
@@ -26,7 +29,7 @@ use super::{
     sideload::Sideload,
     tom::Tom,
 };
-use crate::System;
+use crate::{CdMedia, System};
 
 const BOARD: ([u8; 4], [u8; 4]) = (*b"JAGB", [0; 4]);
 const BUS: ([u8; 4], [u8; 4]) = (*b"JBUS", [1, 0, 0, 0]);
@@ -61,15 +64,16 @@ pub struct Parameters {
     eeprom: Option<Part>,
     seed: u64,
     geometry: [u8; 40],
-    /// The fifth entry exists only for a development sideload.
-    media: [Medium; 5],
-    media_len: usize,
+    media: Vec<Medium>,
+    sideload: bool,
+    pub(super) discs: Arc<[CdMedia]>,
 }
 
 impl Parameters {
     pub(super) fn new(
         firmware: &Firmware,
         cart: Option<&Cartridge>,
+        discs: Arc<[CdMedia]>,
         sideload: Option<&Sideload>,
         seed: u64,
         tables: u64,
@@ -88,13 +92,14 @@ impl Parameters {
                 },
             )
         };
-        let media = [
+        let mut media = Vec::from([
             medium(Some(&firmware.console)),
             medium(Some(&firmware.wave)),
             medium(firmware.expansion.as_ref()),
             medium(cart.map(|cart| &cart.image)),
-            sideload.map_or_else(|| medium(None), Sideload::medium),
-        ];
+        ]);
+        media.extend(discs.iter().map(disc_medium));
+        media.extend(sideload.map(Sideload::medium));
         let cart_profile = cart.map(Cartridge::profile);
         let eeprom = cart_profile.and_then(|profile| profile.eeprom);
         let mut geometry = [0; 40];
@@ -121,8 +126,13 @@ impl Parameters {
             seed,
             geometry,
             media,
-            media_len: 4 + usize::from(sideload.is_some()),
+            sideload: sideload.is_some(),
+            discs,
         }
+    }
+
+    fn has_cd(&self) -> bool {
+        self.profile.board == super::Board::Cd
     }
 
     pub(super) fn fingerprint(&self) -> [u8; 16] {
@@ -130,7 +140,7 @@ impl Parameters {
         hash.update(POLICY);
         hash.update(self.seed.to_be_bytes());
         hash.update(self.geometry);
-        for medium in &self.media[..self.media_len] {
+        for medium in &self.media {
             hash.update(medium.hash);
             hash.update(medium.len.to_be_bytes());
         }
@@ -157,13 +167,75 @@ impl Parameters {
                     bytes: &self.geometry,
                 },
             ],
-            manifest: &self.media[..self.media_len],
+            manifest: &self.media,
         })
+    }
+}
+
+fn disc_medium(disc: &CdMedia) -> Medium {
+    let mut hash = Sha256::new();
+    hash.update(b"jag-disc");
+    hash.update(disc.media_digest());
+    hash.update([u8::from(disc.fingerprint().is_some())]);
+    if let Some(fingerprint) = disc.fingerprint() {
+        hash.update(fingerprint);
+    }
+    hash.update([u8::try_from(disc.tracks().len()).unwrap_or_default()]);
+    for track in disc.tracks() {
+        hash.update(track.start.to_be_bytes());
+        hash.update(track.index_one.to_be_bytes());
+        hash.update([u8::from(track.data)]);
+    }
+    if let Some(layout) = disc.layout() {
+        hash.update([u8::try_from(layout.sessions().len()).unwrap_or_default()]);
+        for session in layout.sessions() {
+            hash.update([session.first_track, session.last_track]);
+            hash.update(session.start.to_be_bytes());
+            hash.update(session.lead_out.to_be_bytes());
+        }
+        for track in layout.tracks() {
+            for frame in [
+                track.stored_start,
+                track.program_end,
+                track.raw_program_end,
+                track.end,
+            ] {
+                hash.update(frame.to_be_bytes());
+            }
+            hash.update([track.stored_pregap as u8, track.virtual_pregap as u8]);
+            hash.update((track.indices.len() as u64).to_be_bytes());
+            for index in &track.indices {
+                hash.update([index.number]);
+                hash.update(index.absolute.to_be_bytes());
+            }
+        }
+    } else {
+        hash.update([0]);
+    }
+    Medium {
+        hash: hash.finalize().into(),
+        len: u64::from(disc.lead_out()),
     }
 }
 
 #[derive(Clone, Copy, Pod)]
 pub struct JagScalars {
+    #[id(1)]
+    base: BoardScalars,
+    #[id(2)]
+    cd: Option<CdScalars>,
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct CdScalars {
+    #[id(1)]
+    chip: top_butch::Butch,
+    #[id(2)]
+    drive: DriveState,
+}
+
+#[derive(Clone, Copy, Pod)]
+struct BoardScalars {
     #[id(1)]
     board: BoardState,
     #[id(2)]
@@ -195,18 +267,24 @@ impl JagMachine {
         let mut cpu = M68000::scalar_seed(crate::md::initial_main(), 0);
         self.cpu.save_scalars(&mut cpu);
         JagScalars {
-            cpu,
-            board: self.board.state,
-            bus: self.bus.state,
-            tom: self.board.tom,
-            gpu: self.board.gpu.state().continuation(),
-            ports: self.board.ports,
-            jerry: self.board.jerry.chip,
-            dsp: self.board.jerry.dsp.state().continuation(),
-            audio: self.board.jerry.audio,
-            blitter: self.board.blitter.state(),
-            op: self.board.op,
-            cart: self.board.cart.continuation(),
+            cd: self.board.cd.as_ref().map(|cd| CdScalars {
+                chip: cd.chip,
+                drive: cd.drive.state,
+            }),
+            base: BoardScalars {
+                cpu,
+                board: self.board.state,
+                bus: self.bus.state,
+                tom: self.board.tom,
+                gpu: self.board.gpu.state().continuation(),
+                ports: self.board.ports,
+                jerry: self.board.jerry.chip,
+                dsp: self.board.jerry.dsp.state().continuation(),
+                audio: self.board.jerry.audio,
+                blitter: self.board.blitter.state(),
+                op: self.board.op,
+                cart: self.board.cart.continuation(),
+            },
         }
     }
 }
@@ -233,6 +311,11 @@ impl Stateful for JagMachine {
     }
 
     fn load_scalars(&mut self, s: &JagScalars) {
+        if let (Some(cd), Some(saved)) = (&mut self.board.cd, &s.cd) {
+            cd.chip = saved.chip;
+            cd.drive.state = saved.drive;
+        }
+        let s = &s.base;
         self.board.state = s.board;
         self.bus.state = s.bus;
         self.cpu.load_scalars(&s.cpu);
@@ -264,9 +347,39 @@ impl Stateful for JagMachine {
         describe::<blitter::State>(w, blitter::CHUNK, blitter::VERSION);
         describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
         describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
-        describe::<Ports>(w, super::ports::CHUNK, 1);
+        describe::<Ports>(w, super::ports::CHUNK, super::ports::VERSION);
         describe::<EepromState>(w, cart::CHUNK, cart::VERSION);
         describe::<top_audio::StereoBox>(w, AUDIO_CHUNK, 1);
+    }
+
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        Self::describe_instances(w);
+        if self.params.has_cd() {
+            describe::<top_butch::Butch>(w, cdunit::CHUNK, 1);
+            describe::<DriveState>(w, cdunit::DRIVE_CHUNK, 1);
+        }
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        BoardScalars::WIRE_LEN + usize::from(self.params.has_cd()) * CdScalars::WIRE_LEN
+    }
+
+    fn put_positional<W: Put>(&self, s: &JagScalars, w: &mut W) {
+        s.base.put(w);
+        if let Some(cd) = &s.cd {
+            cd.put(w);
+        }
+    }
+
+    fn get_positional<R: Get>(&self, s: &mut JagScalars, r: &mut R) -> Result<(), StateError> {
+        s.base.get(r)?;
+        s.cd = None;
+        if self.params.has_cd() {
+            let mut cd = CdScalars::default();
+            cd.get(r)?;
+            s.cd = Some(cd);
+        }
+        Ok(())
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &JagScalars, mut f: F) {
@@ -276,6 +389,8 @@ impl Stateful for JagMachine {
                 f(path, tag, top_state::scalar_hash(path, tag, &$value));
             }};
         }
+        let cd = s.cd.as_ref();
+        let s = &s.base;
         hash!(BOARD, s.board);
         hash!(BUS, s.bus);
         hash!(CPU, s.cpu);
@@ -287,21 +402,30 @@ impl Stateful for JagMachine {
         hash!(jerry::DSP_CHUNK, s.dsp);
         hash!(super::ports::CHUNK, s.ports);
         hash!(cart::CHUNK, s.cart);
+        if let Some(cd) = cd {
+            hash!(cdunit::CHUNK, cd.chip);
+            hash!(cdunit::DRIVE_CHUNK, cd.drive);
+        }
         hash!(AUDIO_CHUNK, s.audio);
     }
 
     fn validate(s: &JagScalars, config: &Parameters) -> Result<(), StateError> {
+        if s.cd.is_some() != config.has_cd() {
+            return Err(StateError::InvalidScalar);
+        }
+        let s = &s.base;
         M68000::validate(&s.cpu, &cpu_config(config.grid))?;
         s.gpu.validate()?;
         s.dsp.validate()?;
         if s.gpu.variant() != top_jrisc::Variant::Gpu
             || s.dsp.variant() != top_jrisc::Variant::Dsp
+            || !s.ports.valid()
             || !s.tom.valid(config.profile.region, config.grid)
             || !s.op.engine.valid()
             || blitter::Blitter::from_state(&s.blitter).is_none()
             || !matches!(s.board.ipl.level, 0 | 2)
             || s.board.dint != s.jerry.dint()
-            || (s.board.sideloaded && (config.media_len != 5 || !s.board.overlay_done))
+            || (s.board.sideloaded && (!config.sideload || !s.board.overlay_done))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -310,6 +434,19 @@ impl Stateful for JagMachine {
 
     fn validate_cut(s: &JagScalars, config: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, config)?;
+        if let Some(cd) = &s.cd {
+            let turn = config.grid.ticks_per_second() / 1000;
+            if !cd.drive.valid_at(
+                &config.discs,
+                config.grid,
+                cut.edge,
+                cd.chip.mechanism_reset(),
+            ) || !cd.chip.valid_at(cut.edge, turn, cd.drive.seeking())
+            {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        let s = &s.base;
         let period = config.grid.system_period().get();
         let next = cut.edge.div_ceil(period).saturating_mul(period);
         if !config.grid.is_live(cut)
@@ -349,6 +486,9 @@ impl Stateful for JagMachine {
         if let Some(eeprom) = &self.board.cart.eeprom {
             f(&eeprom.memory);
         }
+        if let Some(cd) = &self.board.cd {
+            f(&cd.drive.sector);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -357,6 +497,9 @@ impl Stateful for JagMachine {
         f(&mut self.board.jerry.ram);
         if let Some(eeprom) = &mut self.board.cart.eeprom {
             f(&mut eeprom.memory);
+        }
+        if let Some(cd) = &mut self.board.cd {
+            f(&mut cd.drive.sector);
         }
     }
 }
@@ -380,6 +523,7 @@ fn visit<T: Pod>(
 
 impl FileMachine for JagMachine {
     fn visit<V: Visitor>(s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
+        let s = &mut s.base;
         visit(v, BOARD, 2, &mut s.board)?;
         visit(v, BUS, 1, &mut s.bus)?;
         s.cpu.visit_cpu(
@@ -397,9 +541,21 @@ impl FileMachine for JagMachine {
         visit(v, blitter::CHUNK, blitter::VERSION, &mut s.blitter)?;
         visit(v, jerry::CHUNK, 1, &mut s.jerry)?;
         visit(v, jerry::DSP_CHUNK, 1, &mut s.dsp)?;
-        visit(v, super::ports::CHUNK, 1, &mut s.ports)?;
+        visit(v, super::ports::CHUNK, super::ports::VERSION, &mut s.ports)?;
         visit(v, cart::CHUNK, cart::VERSION, &mut s.cart)?;
         visit(v, AUDIO_CHUNK, 1, &mut s.audio)
+    }
+
+    fn visit_configured<V: Visitor>(&self, s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
+        Self::visit(s, v)?;
+        if self.params.has_cd() {
+            let cd = s.cd.get_or_insert_with(CdScalars::default);
+            visit(v, cdunit::CHUNK, 1, &mut cd.chip)?;
+            visit(v, cdunit::DRIVE_CHUNK, 1, &mut cd.drive)?;
+        } else {
+            s.cd = None;
+        }
+        Ok(())
     }
 }
 
@@ -496,11 +652,16 @@ impl System<Jag> {
             eeprom: src.eeprom,
             seed: src.seed,
             geometry: src.geometry,
-            media: src.media.each_ref().map(|m| Medium {
-                hash: m.hash,
-                len: m.len,
-            }),
-            media_len: src.media_len,
+            media: src
+                .media
+                .iter()
+                .map(|m| Medium {
+                    hash: m.hash,
+                    len: m.len,
+                })
+                .collect(),
+            sideload: src.sideload,
+            discs: src.discs.clone(),
         };
         let report = params.with_identity(|id| {
             file::decode(
@@ -527,10 +688,16 @@ fn registered_file_layouts_match_descriptors() {
         (gpu::CHUNK.0, layout::<top_jrisc::Continuation>()),
         (jerry::CHUNK.0, layout::<top_jerry::Jerry>()),
         (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
-        (super::ports::CHUNK.0, layout::<Ports>()),
+        (cdunit::CHUNK.0, layout::<top_butch::Butch>()),
+        (cdunit::DRIVE_CHUNK.0, layout::<DriveState>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(
+        super::ports::CHUNK.0,
+        super::ports::VERSION,
+        layout::<Ports>(),
+    );
     assert_locked_layout(BOARD.0, 2, layout::<BoardState>());
     assert_locked_layout(op::CHUNK.0, op::VERSION, layout::<op::ObjectProcessor>());
     assert_locked_layout(cart::CHUNK.0, cart::VERSION, layout::<EepromState>());

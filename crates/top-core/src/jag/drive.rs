@@ -1,0 +1,568 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Philips mechanism boundary for the Jaguar CD (ADR-0035 and the Butch
+//! header, notes 2–4 and 6–8). Drive addresses are absolute 75 Hz frames.
+//! One sector interval bounds the provisional spin-up and seek, and one
+//! emulated millisecond separates DSA transactions (U-2861). Media changes
+//! fence pending drive, DSA and FIFO work at the host cut (U-2863).
+//!
+//! Data mode delivers the complete BIN stream, preserving sync words, headers,
+//! payload and the last serial bit across sector boundaries. The guest BIOS
+//! locates the sync and boot header and owns every subsequent boot decision
+//! (Butch notes 7 and 9). Stored INDEX 00 data is read at its absolute address.
+//! Declared virtual gaps use the media provider's normalized bytes. An
+//! unavailable physical pregap fails the read in either mode, even when the
+//! normalized view has placeholder bytes (ADR-0035, U-2869). A failed read
+//! ends the stream after clocking out the preceding pair's last bit if needed
+//! (provisional error handling, U-2862/U-2867).
+
+use alloc::sync::Arc;
+use top_butch::Butch;
+use top_jerry::SerialInput;
+use top_state::{MemBlock, MemClass, MemId, Pod};
+use top_time::JagTimebase;
+
+use crate::{CdMedia, CdRawStatus, CdSession, Frame, SectorKind};
+
+use super::cdunit::DRIVE_CHUNK;
+
+const PAIRS: u16 = 588;
+const HALF_EDGES: u8 = 64;
+const NO_DISC: u16 = 0x0402;
+const NO_TOC: u16 = 0x0408;
+const BAD_COMMAND: u16 = 0x0401;
+const OK: u16 = 0x0400;
+const SECTOR: usize = 2352;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[repr(u8)]
+enum SeekCompletion {
+    #[default]
+    Stopped = 0,
+    Playback = 1,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub(super) struct DriveState {
+    #[id(1)]
+    pub disc: Option<u16>,
+    #[id(2)]
+    pub open: bool,
+    #[id(3)]
+    generation: u64,
+    #[id(4)]
+    ready_at: Option<u64>,
+    #[id(5)]
+    seek_at: Option<u64>,
+    #[id(6)]
+    seek_frame: u32,
+    #[id(7)]
+    seek_reply: u16,
+    #[id(8)]
+    seek_completion: SeekCompletion,
+    #[id(9)]
+    msf: [u8; 2],
+    #[id(10)]
+    mode: u8,
+    #[id(11)]
+    volume: u8,
+    #[id(12)]
+    format: u8,
+    #[id(13)]
+    next: Option<u64>,
+    #[id(14)]
+    paused: bool,
+    #[id(15)]
+    frame: u32,
+    #[id(16)]
+    end: u32,
+    #[id(18)]
+    pair: u16,
+    #[id(19)]
+    phase: u8,
+    #[id(20)]
+    words: [u16; 2],
+    #[id(21)]
+    tail: bool,
+    #[id(22)]
+    q: [u8; 12],
+    #[id(23)]
+    sector_mode: u8,
+    #[id(25)]
+    seek_end: u32,
+}
+
+impl Default for DriveState {
+    fn default() -> Self {
+        Self {
+            disc: None,
+            open: false,
+            generation: 0,
+            ready_at: None,
+            seek_at: None,
+            seek_frame: 0,
+            seek_end: 0,
+            seek_reply: 0,
+            seek_completion: SeekCompletion::Stopped,
+            msf: [0; 2],
+            mode: 2,
+            volume: 255,
+            format: 0,
+            next: None,
+            paused: false,
+            frame: 0,
+            end: 0,
+            pair: 0,
+            phase: 0,
+            words: [0; 2],
+            tail: false,
+            q: [0; 12],
+            sector_mode: 2,
+        }
+    }
+}
+
+impl DriveState {
+    pub fn seeking(&self) -> bool {
+        self.seek_at.is_some()
+    }
+
+    pub fn valid_at(&self, media: &[CdMedia], grid: JagTimebase, cut: u64, held: bool) -> bool {
+        let disc = self.disc.and_then(|index| media.get(usize::from(index)));
+        let present = disc.is_some() && !self.open && !held;
+        let period = grid.sector_period(false);
+        let deadlines = [self.ready_at, self.seek_at, self.next];
+        self.disc.is_none() == disc.is_none()
+            && (present || deadlines.iter().all(Option::is_none) && !self.paused)
+            && (self.ready_at.is_none() || self.seek_at.is_none() && self.next.is_none())
+            && (self.seek_at.is_none()
+                || disc.is_some_and(|d| {
+                    self.seek_frame < self.seek_end && self.seek_end <= d.lead_out()
+                }) && self.next.is_none()
+                    && !self.paused
+                    && matches!(self.seek_reply, 0x0100..=0x0163))
+            && (!self.paused || self.next.is_none())
+            && (self.next.is_none() && !self.paused
+                || disc.is_some_and(|d| self.frame <= self.end && self.end <= d.lead_out()))
+            && self.pair < PAIRS
+            && self.phase < HALF_EDGES
+            && (self.next.is_some() || self.paused || self.pair == 0 && self.phase == 0)
+            && (self.frame != self.end || self.pair == 0 && self.phase <= 1)
+            && matches!(self.mode & 7, 1 | 2)
+            && matches!(self.sector_mode & 7, 1 | 2)
+            && deadlines
+                .into_iter()
+                .flatten()
+                .all(|at| at >= cut && at - cut <= period)
+    }
+}
+
+pub(super) struct Drive {
+    pub state: DriveState,
+    pub sector: MemBlock,
+    media: Arc<[CdMedia]>,
+    grid: JagTimebase,
+}
+
+impl Drive {
+    pub fn new(media: Arc<[CdMedia]>, grid: JagTimebase) -> Self {
+        let mut drive = Self {
+            state: DriveState {
+                disc: (!media.is_empty()).then_some(0),
+                ..DriveState::default()
+            },
+            sector: MemBlock::new(
+                MemId {
+                    path: DRIVE_CHUNK.1,
+                    key: 16,
+                },
+                MemClass::Volatile,
+                SECTOR,
+            ),
+            media,
+            grid,
+        };
+        drive.reset(0, false);
+        drive
+    }
+
+    pub fn reset(&mut self, at: u64, held: bool) {
+        self.state = DriveState {
+            disc: self.state.disc,
+            open: self.state.open,
+            generation: self.state.generation.wrapping_add(1),
+            ..DriveState::default()
+        };
+        self.clear_sector();
+        if !held && !self.state.open && self.state.disc.is_some() {
+            self.state.ready_at = Some(at.saturating_add(self.grid.sector_period(false)));
+        }
+    }
+
+    pub fn set_tray(&mut self, open: bool, disc: Option<u16>, at: u64, held: bool) -> bool {
+        if disc.is_some_and(|index| usize::from(index) >= self.media.len()) {
+            return false;
+        }
+        self.state.open = open;
+        self.state.disc = disc;
+        self.reset(at, held);
+        true
+    }
+
+    pub fn turn(&self) -> u64 {
+        self.grid.ticks_per_second() / 1000
+    }
+
+    pub fn deadline(&self) -> Option<u64> {
+        [self.state.ready_at, self.state.seek_at, self.state.next]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn media(&self) -> Option<&CdMedia> {
+        if self.state.open || self.state.ready_at.is_some() {
+            return None;
+        }
+        self.media.get(usize::from(self.state.disc?))
+    }
+
+    fn session(media: &CdMedia, index: u8) -> Option<CdSession> {
+        if let Some(layout) = media.layout() {
+            return layout.sessions().get(usize::from(index)).copied();
+        }
+        if index != 0 {
+            return None;
+        }
+        Some(CdSession {
+            first_track: 1,
+            last_track: u8::try_from(media.tracks().len()).ok()?,
+            start: media.tracks().first()?.start,
+            lead_out: media.lead_out(),
+        })
+    }
+
+    fn session_count(&self) -> u8 {
+        self.media().map_or(0, |disc| {
+            disc.layout()
+                .map_or(u8::from(!disc.tracks().is_empty()), |layout| {
+                    u8::try_from(layout.sessions().len()).unwrap_or_default()
+                })
+        })
+    }
+
+    fn toc(&self, long: bool, index: u8, chip: &mut Butch, at: u64) -> Option<()> {
+        let media = self.media()?;
+        let session = Self::session(media, index)?;
+        let turn = self.turn();
+        let count = u16::from(session.last_track.checked_sub(session.first_track)? + 1);
+        if chip.reply_space() < if long { 5 * count + 1 } else { 6 } {
+            return None;
+        }
+        if long {
+            for number in session.first_track..=session.last_track {
+                let info = media.tracks().get(usize::from(number - 1))?;
+                chip.queue_reply(tag(0x60, number), at, turn);
+                // The baseline BIOS-facing dialect repeats the track number.
+                chip.queue_reply(tag(0x61, number), at, turn);
+                Self::queue_msf(chip, 0x62, info.index_one, at, turn);
+            }
+            chip.end_long_toc(at, turn);
+        } else {
+            chip.queue_reply(tag(0x20, session.first_track), at, turn);
+            chip.queue_reply(tag(0x21, session.last_track), at, turn);
+            Self::queue_msf(chip, 0x22, session.lead_out, at, turn);
+            chip.queue_reply(OK, at, turn);
+        }
+        Some(())
+    }
+
+    fn queue_msf(chip: &mut Butch, base: u8, absolute: u32, at: u64, turn: u64) {
+        let [m, s, f] = msf(absolute);
+        for (code, value) in [(base, m), (base + 1, s), (base + 2, f)] {
+            chip.queue_reply(tag(code, value), at, turn);
+        }
+    }
+
+    pub fn command(&mut self, command: u16, at: u64, chip: &mut Butch) {
+        let [op, arg] = command.to_be_bytes();
+        let turn = self.turn();
+        let reply = match op {
+            0x01 | 0x12 => self.seek(op, arg, at, chip),
+            0x02 if arg == 0 => {
+                self.stop();
+                self.state.seek_completion = SeekCompletion::Stopped;
+                Some(0x0200)
+            }
+            0x03 | 0x14 => self
+                .toc(op == 0x14, arg, chip, at)
+                .is_none()
+                .then_some(NO_TOC),
+            0x04 if arg == 0 => {
+                self.state.paused |= self.state.next.take().is_some();
+                Some(OK)
+            }
+            0x05 if arg == 0 => {
+                if core::mem::take(&mut self.state.paused) {
+                    self.state.next = Some(
+                        at.saturating_add(
+                            self.grid
+                                .external_half_period(self.state.sector_mode & 15 == 10),
+                        ),
+                    );
+                }
+                Some(OK)
+            }
+            0x10 | 0x11 => {
+                self.state.msf[usize::from(op - 0x10)] = arg;
+                None
+            }
+            0x15 => {
+                if matches!(arg & 7, 1 | 2) {
+                    self.state.mode = arg;
+                }
+                Some(tag(0x17, arg))
+            }
+            0x18 => Some(
+                if self.media().and_then(|d| Self::session(d, arg)).is_some() {
+                    0x0143
+                } else {
+                    NO_DISC
+                },
+            ),
+            0x50 if arg == 0 => Some(tag(0x03, self.session_count())),
+            0x51 => {
+                self.state.volume = arg;
+                Some(command)
+            }
+            0x54 if arg == 0 => Some(tag(0x54, self.session_count())),
+            0x70 => {
+                self.state.format = arg;
+                Some(command)
+            }
+            _ => Some(BAD_COMMAND),
+        };
+        if let Some(word) = reply {
+            chip.queue_reply(word, at, turn);
+        }
+    }
+
+    fn target(&self, media: &CdMedia, op: u8, arg: u8) -> Option<(u32, u32)> {
+        let absolute = if op == 0x01 {
+            media
+                .tracks()
+                .get(usize::from(arg.checked_sub(1)?))?
+                .index_one
+        } else {
+            let [minutes, seconds] = self.state.msf;
+            if minutes >= 100 || seconds >= 60 || arg >= 75 {
+                return None;
+            }
+            (u32::from(minutes) * 60 + u32::from(seconds)) * 75 + u32::from(arg)
+        };
+        let session = if let Some(layout) = media.layout() {
+            layout
+                .sessions()
+                .iter()
+                .find(|s| (s.start..s.lead_out).contains(&absolute))
+                .copied()
+        } else {
+            Self::session(media, 0).filter(|s| (s.start..s.lead_out).contains(&absolute))
+        }?;
+        Some((absolute, session.lead_out))
+    }
+
+    fn seek(&mut self, op: u8, arg: u8, at: u64, chip: &mut Butch) -> Option<u16> {
+        let Some(media) = self.media() else {
+            return Some(NO_DISC);
+        };
+        let Some((frame, end)) = self.target(media, op, arg) else {
+            return Some(BAD_COMMAND);
+        };
+        let found = tag(0x01, if op == 0x01 { arg } else { 0 });
+        if self.state.next.is_some() && self.state.frame == frame {
+            return Some(found);
+        }
+        if self.state.seeking() || chip.reply_space() == 0 {
+            return Some(BAD_COMMAND);
+        }
+        self.stop();
+        chip.flush_fifo();
+        self.state.seek_at = Some(at.saturating_add(self.grid.sector_period(false)));
+        self.state.seek_frame = frame;
+        self.state.seek_end = end;
+        self.state.seek_reply = found;
+        self.state.seek_completion = SeekCompletion::Playback;
+        chip.queue_seek(at, self.turn());
+        None
+    }
+
+    fn stop(&mut self) {
+        self.state.next = None;
+        self.state.paused = false;
+        self.state.phase = 0;
+        self.state.words = [0; 2];
+        self.state.tail = false;
+        self.clear_sector();
+    }
+
+    fn clear_sector(&mut self) {
+        self.state.pair = 0;
+        self.state.q = [0; 12];
+        let written = self.sector.write(0, &[0; SECTOR]);
+        debug_assert!(written);
+    }
+
+    pub fn sample(&mut self, at: u64, chip: &mut Butch) -> Option<SerialInput> {
+        if self.state.ready_at == Some(at) {
+            self.state.ready_at = None;
+        }
+        if self.state.seek_at == Some(at) {
+            self.state.seek_at = None;
+            self.state.frame = self.state.seek_frame;
+            self.state.end = self.state.seek_end;
+            chip.complete_seek(self.state.seek_reply, at, self.turn());
+            if core::mem::take(&mut self.state.seek_completion) == SeekCompletion::Playback {
+                self.state.next = Some(at.saturating_add(self.turn()));
+            }
+        }
+        if self.state.next == Some(at) {
+            return self.serial_edge(at, chip).filter(|_| chip.route_serial());
+        }
+        None
+    }
+
+    fn serial_edge(&mut self, at: u64, chip: &mut Butch) -> Option<SerialInput> {
+        let phase = self.state.phase;
+        if phase == 0 {
+            self.state.tail = self.state.words[1] & 1 != 0;
+            if self.state.frame < self.state.end {
+                if self.state.pair == 0 {
+                    if self.stage(chip) {
+                        self.state.sector_mode = self.state.mode;
+                    } else {
+                        chip.media_error();
+                        if self.state.frame == self.state.seek_frame {
+                            self.stop();
+                            return None;
+                        }
+                        // Keep the terminal edge used at normal lead-out so
+                        // Jerry can finish the last word of the good sector.
+                        self.state.end = self.state.frame;
+                    }
+                }
+                if self.state.frame < self.state.end {
+                    self.publish_pair(chip);
+                }
+            }
+        }
+        let bit = phase / 2;
+        let data = match bit {
+            0 => self.state.tail,
+            1..=16 => self.state.words[0] & (1 << (16 - bit)) != 0,
+            _ => self.state.words[1] & (1 << (32 - bit)) != 0,
+        };
+        let pins = SerialInput {
+            clock: phase & 1 != 0,
+            word_select: phase < 32,
+            data,
+        };
+        if self.state.frame == self.state.end && phase == 1 {
+            self.stop();
+        } else {
+            self.state.phase = (phase + 1) % HALF_EDGES;
+            self.state.next = Some(
+                at.saturating_add(
+                    self.grid
+                        .external_half_period(self.state.sector_mode & 15 == 10),
+                ),
+            );
+            if self.state.phase == 0 {
+                self.state.pair += 1;
+                if self.state.pair == PAIRS {
+                    self.state.frame += 1;
+                    self.state.pair = 0;
+                }
+            }
+        }
+        Some(pins)
+    }
+
+    fn publish_pair(&mut self, chip: &mut Butch) {
+        let offset = usize::from(self.state.pair) * 4;
+        let [a, b, c, d] = self.sector.bytes()[offset..offset + 4] else {
+            return;
+        };
+        let words = [u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])];
+        chip.publish_pair(words);
+        self.state.words = if self.state.sector_mode & 8 == 0 && self.state.volume != 255 {
+            words.map(|word| {
+                let sample = i32::from(i16::from_ne_bytes(word.to_ne_bytes()));
+                let scaled = sample * i32::from(self.state.volume) / 255;
+                u16::from_ne_bytes(i16::try_from(scaled).unwrap_or_default().to_ne_bytes())
+            })
+        } else {
+            words
+        };
+        let index = u8::try_from(self.state.pair / 49).unwrap_or_default();
+        chip.publish_q(
+            self.state.q[usize::from(index)],
+            index,
+            self.state.q.iter().any(|&byte| byte != 0),
+        );
+    }
+
+    fn stage(&mut self, chip: &mut Butch) -> bool {
+        let Some(media) = self.media() else {
+            return false;
+        };
+        let mut frame = Frame::default();
+        if self.state.mode & 8 != 0 {
+            if !matches!(
+                media.read_raw(self.state.frame, &mut frame),
+                Ok(CdRawStatus::Stored | CdRawStatus::Synthesized)
+            ) {
+                return false;
+            }
+        } else {
+            let at = self.state.frame;
+            let missing_pregap = media
+                .layout()
+                .and_then(|layout| layout.track_at(at))
+                .is_some_and(|(_, track)| {
+                    // A missing physical pregap is represented by virtual
+                    // time. Stored PCM can play even without exact BIN bytes.
+                    at < track.stored_start && track.virtual_pregap == CdRawStatus::Unavailable
+                });
+            if missing_pregap
+                || media.read_normalized(at, &mut frame).is_err()
+                || frame.kind != SectorKind::Audio
+            {
+                return false;
+            }
+        }
+
+        let written = self.sector.write(0, &frame.raw);
+        debug_assert!(written);
+        for (byte, symbols) in self.state.q.iter_mut().zip(frame.subcode.chunks_exact(8)) {
+            *byte = symbols
+                .iter()
+                .fold(0, |byte, symbol| (byte << 1) | ((symbol >> 6) & 1));
+        }
+        let [m, s, f] = msf(self.state.frame).map(bcd);
+        chip.frame(u32::from_be_bytes([0, m, s, f]));
+        true
+    }
+}
+
+const fn tag(op: u8, payload: u8) -> u16 {
+    u16::from_be_bytes([op, payload])
+}
+
+fn msf(absolute: u32) -> [u8; 3] {
+    [absolute / 4500, absolute / 75 % 60, absolute % 75]
+        .map(|part| u8::try_from(part).unwrap_or_default())
+}
+
+const fn bcd(byte: u8) -> u8 {
+    ((byte / 10) << 4) | (byte % 10)
+}

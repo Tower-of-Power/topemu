@@ -6,6 +6,11 @@
 extern crate alloc;
 mod a2600;
 mod a2600_input;
+mod a5200;
+pub use a5200::{
+    A5200_FRAME_CUT, A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity,
+    A5200Movie, A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
+};
 mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
@@ -77,6 +82,7 @@ pub mod gb_pair;
 pub mod gb_quad;
 pub mod gba;
 pub use gb::GbSession;
+pub use gba::GbaSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod hosted_rewind;
@@ -146,7 +152,8 @@ pub use nes::{
     nes_option_schema, nes_port_device_from_option, nes_port_device_key,
 };
 pub use pcfx::{
-    PCFX_FXBMP_KEY, PCFX_RGB_REVISION, PcfxBackupBootError, PcfxBoot, PcfxCheckpoint, PcfxMovie,
+    PCFX_BIOS, PCFX_DRAM, PCFX_FXBMP, PCFX_FXBMP_KEY, PCFX_INTERNAL_BACKUP, PCFX_IO, PCFX_MEMORY,
+    PCFX_RGB_REVISION, PCFX_V810, PcfxBackupBootError, PcfxBoot, PcfxCheckpoint, PcfxMovie,
     PcfxMovieEntry, PcfxPresentation, PcfxSession,
 };
 pub use top_core::pcfx::{
@@ -234,7 +241,10 @@ mod memory;
 mod observe;
 pub mod pce;
 mod persistence;
-pub use pce::{PceCheckpoint, PceMovie, PceMovieEntry, PceSession, PceViewport, pce_option_schema};
+pub use pce::{
+    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PceMovie, PceMovieEntry,
+    PceSession, PceViewport, pce_option_schema,
+};
 mod rewind;
 mod sms;
 mod snes;
@@ -424,7 +434,9 @@ where
                 ram: false,
             };
         }
-        let supported = self.system.install_cheats(&patches);
+        let Some(supported) = self.system.try_install_cheats(&self.staging, &patches) else {
+            return top_cheats::Support::NONE;
+        };
         patches.retain_supported(supported);
         // Any patch that will actually apply, ROM-only included,
         // alters the run: record it in the integrity gate at
@@ -466,6 +478,7 @@ where
     }
 }
 
+#[derive(Clone)]
 struct Capture {
     view: Option<(FieldInfo, usize, usize)>,
     lines: Vec<SourceLine>,
@@ -529,6 +542,7 @@ impl Capture {
     }
 }
 
+#[derive(Clone)]
 struct Pcm {
     first: u64,
     frames: Vec<[i16; 2]>,

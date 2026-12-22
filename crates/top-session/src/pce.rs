@@ -3,9 +3,12 @@
 
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
+use top_cheats::{DecodeError, Memory, Patches, apply_ram, pce_wram_offset};
 use top_core::{
     Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System,
-    pce::{Machine, Pce, PceButtons, PceError, PceHostInput, PceProfile},
+    pce::{
+        Machine, Pce, PceAccessories, PceButtons, PceError, PceHostInput, PceProfile, cd::CdBoot,
+    },
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
@@ -23,23 +26,29 @@ use crate::{
 };
 use video::{Capture, Picture};
 
+mod debug;
 mod movie;
+mod save;
 mod state;
 #[cfg(test)]
 mod tests;
 mod video;
 
+pub use debug::{PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_PHYSICAL_SPACE, PCE_WRAM_SPACE};
 pub use movie::{PceMovie, PceMovieEntry};
+pub use save::{PceSaveDetach, PceSaveDetachReason};
 pub use state::PceCheckpoint;
+pub use top_core::pce::PceSaveStore;
 pub use video::{PCE_CROP_REVISION, PCE_PIXEL_ASPECT, PCE_RASTER_WIDTH, PceViewport};
 
 pub const PCE_VIEWPORT_KEY: &str = "pce.viewport";
 pub const PCE_RUN_AHEAD_KEY: &str = "pce.run_ahead";
+pub const PCE_LCD_KEY: &str = "pce.lcd";
 pub const PCE_JOYPAD: u32 = 1;
 const TICK_RATE: NonZeroU64 = NonZeroU64::new(Grid::TICKS_PER_SECOND).unwrap();
 const PCM_RATE: Ratio = ratio(48_000, 1);
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: false,
@@ -51,6 +60,8 @@ pub struct PceSession {
     system: System<Pce>,
     lineage: Arc<()>,
     states: state::States,
+    saves: [Option<save::Store>; 3],
+    save_confirmable: Option<Time>,
     capture: Option<Capture>,
     inspection_slots: Option<Box<[Slot<Machine>; 2]>>,
     picture: Option<Arc<Picture>>,
@@ -62,7 +73,13 @@ pub struct PceSession {
     pause: PauseHandle,
     profiling: Option<Callbacks>,
     viewport: PceViewport,
-    options: [OptionDef; 2],
+    lcd: bool,
+    /// The last unblended picture the GT screen showed, and the blend of it.
+    lcd_previous: Option<Arc<Picture>>,
+    lcd_shown: Option<Picture>,
+    options: [OptionDef; 3],
+    debugger: Box<debug::Debugger>,
+    cheats: Patches,
     devices: [PortDevice; 1],
     info: CoreInfo,
 }
@@ -73,10 +90,44 @@ impl PceSession {
     /// # Errors
     /// Refuses an image that cannot populate the selected hardware profile.
     pub fn boot(profile: PceProfile, rom: &[u8], instance: NonZeroU64) -> Result<Self, PceError> {
-        let system = System::new_pce(profile, rom, instance)?;
+        Self::boot_with_accessories(profile, rom, PceAccessories::default(), instance)
+    }
+
+    /// Boot a `HuCard` with the supplied physical accessories.
+    ///
+    /// # Errors
+    /// Rejects incompatible media or an invalid machine layout.
+    pub fn boot_with_accessories(
+        profile: PceProfile,
+        rom: &[u8],
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        System::new_pce_with_accessories(profile, rom, accessories, instance).map(Self::from_system)
+    }
+
+    /// Boot a CD-capable machine with its resolved firmware and disc manifest.
+    ///
+    /// # Errors
+    /// Rejects incompatible media or fitted hardware.
+    pub fn boot_cd(
+        profile: PceProfile,
+        boot: CdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        System::new_pce_cd_with_accessories(profile, boot, accessories, instance)
+            .map(Self::from_system)
+    }
+
+    fn from_system(system: System<Pce>) -> Self {
+        let saves =
+            PceSaveStore::ALL.map(|store| system.pce_save_image(store).map(save::Store::new));
         let states = state::States::new(&system);
-        Ok(Self {
+        Self {
             system,
+            saves,
+            save_confirmable: None,
             lineage: Arc::new(()),
             states,
             capture: None,
@@ -90,7 +141,12 @@ impl PceSession {
             pause: PauseHandle::default(),
             profiling: None,
             viewport: PceViewport::default(),
+            lcd: false,
+            lcd_previous: None,
+            lcd_shown: None,
             options: pce_option_schema(),
+            debugger: debug::Debugger::new(),
+            cheats: Patches::default(),
             devices: [PortDevice {
                 id: PCE_JOYPAD,
                 label: "PC Engine Controller".into(),
@@ -99,10 +155,14 @@ impl PceSession {
                 name: "TopEmu PC Engine".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
-                systems: vec!["PC Engine".into(), "TurboGrafx-16".into()],
+                systems: vec![
+                    "PC Engine".into(),
+                    "TurboGrafx-16".into(),
+                    "SuperGrafx".into(),
+                ],
                 content_types: vec!["pce".into()],
             },
-        })
+        }
     }
 
     #[must_use]
@@ -157,6 +217,46 @@ impl PceSession {
 
     pub const fn set_viewport(&mut self, viewport: PceViewport) {
         self.viewport = viewport;
+    }
+
+    /// Replace the enabled cheats. They write work RAM at the start of each
+    /// field.
+    ///
+    /// # Errors
+    /// Refuses a ROM patch or an address outside work RAM; the old set stays.
+    pub fn set_cheats(&mut self, cheats: Patches) -> Result<(), DecodeError> {
+        cheats.validate_for(top_cheats::System::PcEngine)?;
+        self.cheats = cheats;
+        Ok(())
+    }
+
+    fn apply_cheats(&mut self) {
+        if !self.cheats.ram_is_empty() {
+            apply_ram(
+                top_cheats::System::PcEngine,
+                &self.cheats,
+                &mut WorkRam(&mut self.system),
+            );
+        }
+    }
+
+    /// Show the picture with the GT screen's blur. Presentation only.
+    pub fn set_lcd(&mut self, on: bool) {
+        self.lcd = on;
+        self.lcd_previous = None;
+        self.lcd_shown = None;
+    }
+
+    /// Blend `raw` over the picture shown before it. A speculative field is not
+    /// remembered: the player does not keep it.
+    fn ghost(&mut self, raw: Arc<Picture>, remember: bool) {
+        self.lcd_shown = Some(match &self.lcd_previous {
+            Some(previous) => raw.ghosted(previous),
+            None => (*raw).clone(),
+        });
+        if remember {
+            self.lcd_previous = Some(raw);
+        }
     }
 
     /// Borrow the core's side-effect-free inspection views for this cut.
@@ -236,13 +336,18 @@ impl PceSession {
     }
 
     fn run_to(&mut self, target: Time, profiling: Option<Callbacks>) -> Option<()> {
+        (self.run_capture(Some(target), profiling)? == target).then_some(())
+    }
+
+    fn run_capture(&mut self, target: Option<Time>, profiling: Option<Callbacks>) -> Option<Time> {
         let mut capture = self.take_capture()?;
         let outcome = match profiling {
             Some(hooks) => {
                 let _scope = hooks.scope(Stage::Scheduler);
                 if let Some(callbacks) = hooks.sampling {
                     let sampled = SampleState::new(callbacks);
-                    let outcome = self.system.run_pce(
+                    let outcome = run_capture_step(
+                        &mut self.system,
                         &mut ProfiledPlay(sampled.hooks()),
                         target,
                         &mut capture,
@@ -250,14 +355,18 @@ impl PceSession {
                     sampled.finish();
                     outcome
                 } else {
-                    self.system
-                        .run_pce(&mut ProfiledPlay(hooks), target, &mut capture)
+                    run_capture_step(
+                        &mut self.system,
+                        &mut ProfiledPlay(hooks),
+                        target,
+                        &mut capture,
+                    )
                 }
             }
-            None => self.system.run_pce(&mut Play, target, &mut capture),
+            None => run_capture_step(&mut self.system, &mut Play, target, &mut capture),
         };
         self.capture = Some(capture);
-        matches!(outcome, top_core::RunOutcome::Reached(cut) if cut == target).then_some(())
+        outcome
     }
 
     fn predict(&mut self) -> Option<Picture> {
@@ -265,35 +374,52 @@ impl PceSession {
         let depth = depth.get();
         crate::run_ahead::with_private_slot(&mut self.system, slot, |system| {
             for _ in 1..depth {
-                let target = system.pce_field_end()?;
-                if system.run_pce(&mut Play, target, &mut ())
-                    != top_core::RunOutcome::Reached(target)
-                {
-                    return None;
-                }
+                run_capture_step(system, &mut Play, None, &mut ())?;
             }
             let start = system.cut();
-            let target = system.pce_field_end()?;
             let mut capture = Capture::new(start, system.pce_field_info(start)?.start);
-            if system.run_pce(&mut Play, target, &mut capture)
-                != top_core::RunOutcome::Reached(target)
-            {
-                return None;
-            }
+            run_capture_step(system, &mut Play, None, &mut capture)?;
             let field = capture.field(system.pce_field_info(start)?);
             field.info.complete.then(|| Picture::render(&field))
         })?
     }
 }
 
+struct WorkRam<'a>(&'a mut System<Pce>);
+
+impl Memory for WorkRam<'_> {
+    fn write_byte(&mut self, address: u32, value: u8) {
+        if let Some(offset) = pce_wram_offset(address).and_then(|at| u16::try_from(at).ok()) {
+            self.0.pce_poke_wram(offset, value);
+        }
+    }
+}
+
+fn run_capture_step<X: top_core::Exec>(
+    system: &mut System<Pce>,
+    exec: &mut X,
+    target: Option<Time>,
+    capture: &mut dyn top_core::av::FrameSink,
+) -> Option<Time> {
+    let outcome = match target {
+        Some(at) => system.run_pce(exec, at, capture),
+        None => system.run_pce_field(exec, capture),
+    };
+    if let top_core::RunOutcome::Reached(at) = outcome {
+        Some(at)
+    } else {
+        None
+    }
+}
+
 #[must_use]
-pub fn pce_option_schema() -> [OptionDef; 2] {
+pub fn pce_option_schema() -> [OptionDef; 3] {
     [
         OptionDef {
             key: PCE_VIEWPORT_KEY.into(),
             label: "Display Area".into(),
             description: "Show the standard crop or the entire PC Engine raster.".into(),
-            category: None,
+            category: Some("video".into()),
             values: [("active", "Standard Crop"), ("full", "Full Raster")]
                 .into_iter()
                 .map(|(key, label)| OptionValue {
@@ -310,8 +436,25 @@ pub fn pce_option_schema() -> [OptionDef; 2] {
             label: "Run-Ahead".into(),
             description: "Predict future video while keeping the current input and audio timeline."
                 .into(),
-            category: None,
+            category: Some("general".into()),
             values: [("off", "Off"), ("1", "1 Field"), ("2", "2 Fields")]
+                .into_iter()
+                .map(|(key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: "off".into(),
+            takes_effect_on_load: false,
+            enhancement: Some(top_host_api::EnhancementClass::FinalPresentation),
+        },
+        OptionDef {
+            key: PCE_LCD_KEY.into(),
+            label: "GT LCD Screen".into(),
+            description: "Blur each picture into the one before it, like the screen of the PC Engine GT and TurboExpress."
+                .into(),
+            category: Some("video".into()),
+            values: [("off", "Off"), ("on", "On")]
                 .into_iter()
                 .map(|(key, label)| OptionValue {
                     key: key.into(),
@@ -420,6 +563,15 @@ impl CoreSession for PceSession {
                 };
                 return Ok(());
             }
+            HostEventKind::Option { key, value } if key == PCE_LCD_KEY && at == self.cut() => {
+                let on = match value.as_str() {
+                    "off" => false,
+                    "on" => true,
+                    _ => return Err(EventError::Unsupported),
+                };
+                self.set_lcd(on);
+                return Ok(());
+            }
             HostEventKind::Option { key, value }
                 if key == PCE_RUN_AHEAD_KEY && at == self.cut() =>
             {
@@ -445,6 +597,7 @@ impl CoreSession for PceSession {
         out.video = VideoOut::None;
         self.digests = None;
         self.cadence = None;
+        self.save_confirmable = None;
         self.states.predicted_picture = None;
         let from = self.cut();
         let Some(target) = self.system.pce_field_end() else {
@@ -454,18 +607,38 @@ impl CoreSession for PceSession {
             return RunOutcome::Stopped(stopped(from, target));
         }
         let resumed = self.capture.is_some();
+        if !resumed {
+            self.apply_cheats();
+        }
         let profiling = self
             .profiling
             .filter(|_| ctl.phase == ExecutionPhase::Retained);
-        if self.run_to(target, profiling).is_none() {
-            return RunOutcome::Stopped(stopped(self.cut(), target));
-        }
+        // A stop that lands on the rollover itself: the field is delivered first.
+        let mut boundary_stop = None;
+        let end = if ctl.phase == ExecutionPhase::Retained && self.debugger.armed() {
+            match self.run_armed(target) {
+                Ok(stop) => boundary_stop = stop,
+                Err(reason) => return RunOutcome::Stopped(reason),
+            }
+            self.cut()
+        } else {
+            let Some(end) = self.run_capture(None, profiling) else {
+                return RunOutcome::Stopped(stopped(self.cut(), target));
+            };
+            end
+        };
         let capture = self.capture.take().expect("field prefix just recorded");
         let Some(info) = self.system.pce_field_info(capture.prefix) else {
             return RunOutcome::Stopped(stopped(self.cut(), target));
         };
         let field = capture.field(info);
         let complete = field.info.complete;
+        if complete && ctl.phase != ExecutionPhase::Speculative {
+            self.save_confirmable = Some(end);
+            if ctl.phase == ExecutionPhase::Retained {
+                self.confirm_saves();
+            }
+        }
         let period = info.end - info.start;
         if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
             self.field_ticks = period;
@@ -494,19 +667,35 @@ impl CoreSession for PceSession {
             && !resumed
             && ctl.phase == ExecutionPhase::Retained
             && !paused
+            && !self.debugger.armed()
+            && boundary_stop.is_none()
             && let Some(picture) = self.predict()
         {
-            let picture = self.states.predicted_picture.insert(picture);
+            let picture = if self.lcd {
+                self.ghost(Arc::new(picture), true);
+                self.lcd_shown.as_ref().expect("just blended")
+            } else {
+                self.states.predicted_picture.insert(picture)
+            };
             out.video = VideoOut::Software(picture.frame(self.viewport));
             return RunOutcome::FrameDone;
         }
-        if ctl.video {
+        if ctl.video && self.lcd {
+            let raw = Arc::clone(self.picture.as_ref().expect("video was rendered above"));
+            self.ghost(raw, ctl.phase == ExecutionPhase::Retained);
+            out.video = self.lcd_shown.as_ref().map_or(VideoOut::None, |shown| {
+                VideoOut::Software(shown.frame(self.viewport))
+            });
+        } else if ctl.video {
             out.video = self
                 .retained_picture()
                 .map_or(VideoOut::None, VideoOut::Software);
         }
-        if paused {
-            let mut reason = stopped(target, target);
+        if let Some(mut reason) = boundary_stop {
+            reason.field_finalized = true;
+            RunOutcome::Stopped(reason)
+        } else if paused {
+            let mut reason = stopped(end, end);
             reason.field_finalized = true;
             RunOutcome::Stopped(reason)
         } else {
@@ -541,7 +730,7 @@ impl CoreSession for PceSession {
         IntegrityReport::default()
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
@@ -561,6 +750,7 @@ impl OptionSet for PceSession {
                 PceViewport::Active => "active",
                 PceViewport::FullRaster => "full",
             }),
+            PCE_LCD_KEY => Some(if self.lcd { "on" } else { "off" }),
             PCE_RUN_AHEAD_KEY => self.prediction.as_ref().map_or(Some("off"), |(depth, _)| {
                 ["1", "2"].get(usize::from(depth.get() - 1)).copied()
             }),

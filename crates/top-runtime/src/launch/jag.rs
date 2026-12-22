@@ -105,7 +105,7 @@ impl Store {
         self.pending = false;
         match result {
             Ok(()) => session.acknowledge_save(self.kind, id, WriteAck::Complete),
-            Err(error) if card_conflict(&error) => {
+            Err(error) if card_conflict(&error).is_some() => {
                 session.acknowledge_save(self.kind, id, WriteAck::Incomplete);
                 session.detach_save(self.kind);
                 return Err(error);
@@ -151,6 +151,10 @@ impl RuntimeSession for JagRuntime {
 
     fn pause_handle(&mut self) -> Option<PauseHandle> {
         Some(self.session.pause_handle())
+    }
+
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(&mut self.session)
     }
 
     fn slot_ready(&self) -> bool {
@@ -218,7 +222,8 @@ mod tests {
         first.write((1, vec![1, 2])).unwrap();
         first.replies.recv().unwrap().1.unwrap();
         stale.write((1, vec![3, 4])).unwrap();
-        assert!(card_conflict(&stale.replies.recv().unwrap().1.unwrap_err()));
+        let conflict = stale.replies.recv().unwrap().1.unwrap_err();
+        assert!(card_conflict(&conflict).is_some());
         assert_eq!(fs::read(path).unwrap(), [1, 2]);
 
         stale.close().unwrap();
