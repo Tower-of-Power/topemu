@@ -429,14 +429,14 @@ fn gpu_registers(cpu: &top_core::jag::debug::RiscCpu) -> Vec<Register> {
             bits: 32
         },
         Register {
-            name: "REGPAGE",
+            name: "BANK",
             value: u64::from(cpu.active_bank()),
             bits: 1
         },
         Register {
             name: "ACC",
-            value: u64::from_ne_bytes(cpu.accumulator().to_ne_bytes()) & u64::from(u32::MAX),
-            bits: 32
+            value: u64::from_ne_bytes(cpu.accumulator().to_ne_bytes()) & ((1 << acc_bits) - 1),
+            bits: acc_bits
         },
         Register {
             name: "REMAIN",

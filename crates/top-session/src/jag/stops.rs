@@ -726,8 +726,18 @@ mod tests {
             false,
         ));
         debug.begin(Time::jag(50), false);
+        debug.rules.push((
+            3,
+            Rule {
+                source: GPU,
+                selector: RuleSelector::Instruction { pc: SLOT },
+            },
+        ));
+        let branch = [retirement(BRANCH, true)];
+        assert_eq!(debug.check(10, &branch), None);
+        debug.retain(10, &branch);
         let operand = [
-            retirement(BRANCH, true),
+            start(SLOT),
             DebugEvent::RiscOperand {
                 variant: Variant::Gpu,
                 pc: SLOT,
@@ -737,8 +747,13 @@ mod tests {
                 kind: CycleKind::Write,
             },
         ];
-        assert_eq!(debug.check(10, &operand), None);
-        debug.retain(10, &operand);
+        assert_eq!(debug.check(12, &operand), Some(12));
+        assert_eq!(debug.finish(Time::jag(12))[0].rule_id, 3);
+        assert!(debug.progress.operands.is_empty());
+
+        debug.begin(Time::jag(50), false);
+        assert_eq!(debug.check(12, &operand), None);
+        debug.retain(12, &operand);
 
         let access = DebugAccess {
             master: debug::GPU,

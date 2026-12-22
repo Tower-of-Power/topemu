@@ -122,6 +122,8 @@ impl JagMachine {
                 cut = cut.min(stop.max(at));
             }
             if at >= cut {
+                // Equality is speculative. Resume observes these events again
+                // when this phase actually becomes part of the retained prefix.
                 replay = true;
                 break;
             }

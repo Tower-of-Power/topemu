@@ -980,6 +980,7 @@ fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
 struct DebugCapture {
     start: bool,
     slot: bool,
+    stop_on_gpu_write: bool,
     retained: Vec<(u64, DebugEvent)>,
 }
 impl super::debug::Debugger for DebugCapture {
@@ -1011,6 +1012,11 @@ impl super::debug::Debugger for DebugCapture {
             })
         {
             return Some(at + 1);
+        }
+        if self.stop_on_gpu_write && events.iter().any(|event| matches!(event,
+            DebugEvent::DramWrite { access, .. } if access.master == GPU && access.address == 0x1008
+        )) {
+            return Some(at);
         }
         None
     }
@@ -1094,6 +1100,16 @@ fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
         }
     )));
     capture.slot = false;
+    capture.stop_on_gpu_write = true;
+    let before_write = observed
+        .jag_run_debug_until_av(end, &mut recovery, &mut capture, &mut (), &mut ())
+        .unwrap();
+    assert!(before_write.edge < end.edge);
+    assert_eq!(&observed.jag_dram()[0x1008..0x100c], &[0; 4]);
+    assert!(!capture.retained.iter().any(|&(_, event)| matches!(event,
+        DebugEvent::DramWrite { access, .. } if access.master == GPU
+    )));
+    capture.stop_on_gpu_write = false;
     observed
         .jag_run_debug_until_av(end, &mut recovery, &mut capture, &mut (), &mut ())
         .unwrap();
