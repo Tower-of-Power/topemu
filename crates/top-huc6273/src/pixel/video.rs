@@ -105,29 +105,26 @@ impl PixelEngine {
             let _ = self.z.write(at, &depth_row);
         }
 
-        if mode == 1 && display & DISPLAY_TO_TEXTURE == 0 {
+        if mode == 1 {
+            if display & DISPLAY_TO_TEXTURE != 0 {
+                self.copy_display_to_texture(texture, geometry);
+            }
             self.clear_constant(color, mask);
         } else {
-            if mode == 1 {
-                self.copy_display_to_texture(texture, geometry);
-                self.clear_constant(color, mask);
-            } else {
-                // In wide mode some physical words cannot be reached by
-                // the logical copy rectangle. Clear those with the constant.
-                for word in 0..WORDS {
-                    let stored = memory_word(self.back(), word);
-                    let Some((x, y)) = geometry.coords(word) else {
-                        let _ = self.back_mut().set16w(word, masked(stored, color, mask));
-                        continue;
-                    };
-                    let replacement = geometry.texel(x, y).map_or(color, |texel| {
-                        (color & !COLOR)
-                            | shift_color(self.texture_color(texture.read(texel)), geometry.shift)
-                    });
-                    let _ = self
-                        .back_mut()
-                        .set16w(word, masked(stored, replacement, mask));
-                }
+            // In wide mode some physical words cannot be reached by
+            // the logical copy rectangle. Clear those with the constant.
+            for word in 0..WORDS {
+                let stored = memory_word(self.back(), word);
+                let replacement = geometry
+                    .coords(word)
+                    .and_then(|(x, y)| geometry.texel(x, y));
+                let replacement = replacement.map_or(color, |texel| {
+                    (color & !COLOR)
+                        | shift_color(self.texture_color(texture.read(texel)), geometry.shift)
+                });
+                let _ = self
+                    .back_mut()
+                    .set16w(word, masked(stored, replacement, mask));
             }
         }
         Work {
