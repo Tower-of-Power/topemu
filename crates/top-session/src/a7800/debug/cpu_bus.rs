@@ -243,13 +243,14 @@ impl Probe for A7800Session {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[
+        const SPACES: &[(AddressSpace, &str)] = &[
             (BUS, "CPU bus"),
             mutation::SPACES[0],
             mutation::SPACES[1],
             mutation::SPACES[2],
             mutation::SPACES[3],
-        ]
+        ];
+        SPACES
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
@@ -560,6 +561,62 @@ impl Probe for A7800Session {
         self.admit_debug().ok()?;
         (master == SALLY).then_some(())?;
         self.source_excerpt(pc, interleaved)
+    }
+
+    fn a7800_physical_writer(
+        &self,
+        address: top_host_api::A7800MemoryAddress,
+    ) -> Option<LastWriter> {
+        let trace = super::memory::capture(self.a7800()?)?;
+        super::memory::physical_writer(
+            trace,
+            self.cut(),
+            top_core::a7800::MemoryLocation {
+                region: address.region,
+                offset: address.offset,
+            },
+        )
+    }
+
+    fn a7800_memory_trace(
+        &self,
+    ) -> Option<top_host_api::A7800MemoryEvidence<top_host_api::A7800MemoryTransfer>> {
+        super::memory::trace(self.a7800()?)
+    }
+
+    fn a7800_memory_cdl(&self) -> Option<(top_host_api::A7800Cdl, usize)> {
+        super::memory::cdl(self.a7800()?)
+    }
+
+    fn a7800_memory_profile(
+        &self,
+    ) -> Option<
+        top_host_api::A7800MemoryEvidence<(
+            top_host_api::A7800ProfilePc,
+            top_host_api::A7800ProfileRow,
+        )>,
+    > {
+        let trace = super::memory::capture(self.a7800()?)?;
+        let mut rows: Vec<_> = super::memory::profile(trace).into_iter().collect();
+        rows.sort_by_key(|(pc, row)| (core::cmp::Reverse(row.ticks), *pc));
+        Some(top_host_api::A7800MemoryEvidence {
+            rows,
+            dropped: trace.dropped(),
+        })
+    }
+
+    fn a7800_opcode_fetches(&self) -> Vec<(u16, Option<usize>)> {
+        self.a7800()
+            .and_then(symbols::capture)
+            .map_or_else(Vec::new, |capture| {
+                capture
+                    .events()
+                    .iter()
+                    .rev()
+                    .take(32)
+                    .filter_map(|event| event.place())
+                    .collect()
+            })
     }
 
     fn last_writer(&self, space: AddressSpace, address: u64) -> Result<LastWriter, DebugError> {

@@ -718,7 +718,7 @@ impl Request {
             Panel::A7800DisplayList => {
                 Data::A7800DisplayList(probe.a7800_display_list().map(Box::new))
             }
-            Panel::A7800Symbols => Data::A7800Symbols(super::a7800_source::capture(probe)),
+            Panel::A7800Symbols => Data::A7800Symbols(probe.a7800_opcode_fetches()),
             Panel::A5200DisplayList => {
                 Data::A5200DisplayList(Box::new(probe.a5200_display_list().ok()?))
             }
@@ -1269,7 +1269,7 @@ impl Tools {
                 None
             }
             (Panel::A7800Symbols, Data::A7800Symbols(fetches)) => {
-                super::a7800_source::show(&mut self.a7800_source, ui, probe, cpu, fetches)
+                return super::a7800_source::show(&mut self.a7800_source, ui, probe, cpu, fetches);
             }
             (Panel::A7800Memory, Data::A7800Memory(view)) => {
                 self.a7800_memory.show(ui, view);

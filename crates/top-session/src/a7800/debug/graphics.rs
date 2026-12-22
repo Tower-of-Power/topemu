@@ -109,6 +109,7 @@ impl Replay<'_> {
         };
         let Some(line) = self.line else { return };
         object.cells = written;
+        let can_append = self.view.objects.len() < MAX_OBJECTS;
         match self
             .view
             .objects
@@ -116,7 +117,7 @@ impl Replay<'_> {
             .find(|seen| seen.header == object.header)
         {
             Some(seen) => seen.cells = seen.cells.max(written),
-            None if self.view.objects.len() < MAX_OBJECTS => self.view.objects.push(object),
+            None if can_append => self.view.objects.push(object),
             None => {}
         }
         if self.walk.hidden {

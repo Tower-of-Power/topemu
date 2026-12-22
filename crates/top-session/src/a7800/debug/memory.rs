@@ -25,28 +25,11 @@ use super::collect::{Capture, Collect, Collector as _, Mark};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Event(pub BoardEvent);
 
-/// Independent bits, ORed when the same physical byte has multiple uses.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct CdlFlags(u8);
-
-impl CdlFlags {
-    pub const CPU_OPCODE: Self = Self(1);
-    pub const CPU_OPERAND: Self = Self(2);
-    pub const CPU_DATA: Self = Self(4);
-    pub const MARIA_DLL: Self = Self(8);
-    pub const MARIA_DL: Self = Self(16);
-    pub const MARIA_MAP: Self = Self(32);
-    pub const MARIA_GRAPHICS: Self = Self(64);
-
-    #[must_use]
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
-}
-
-/// A sparse map keyed by payload offset. For display, the 16 KiB physical
-/// page is `offset / 0x4000` and the byte within that page is `offset % 0x4000`.
-pub type Cdl = BTreeMap<usize, CdlFlags>;
+pub use top_host_api::{A7800Cdl as Cdl, A7800CdlFlags as CdlFlags};
+use top_host_api::{
+    A7800FetchKind, A7800MemoryAccess, A7800MemoryAddress, A7800MemoryEvidence,
+    A7800MemoryTransfer, A7800ProfilePc as Pc, A7800ProfileRow as ProfileRow,
+};
 
 #[derive(Default)]
 pub(super) struct Collector {
@@ -116,7 +99,7 @@ fn record_cdl(cdl: &mut Cdl, events: &[Event]) {
             }
             _ => continue,
         };
-        cdl.entry(offset).or_default().0 |= use_flag.0;
+        cdl.entry(offset).or_default().insert(use_flag);
     }
 }
 
@@ -183,19 +166,6 @@ impl Collector {
     }
 }
 
-/// Logical PC paired with the physical backing at the completed opcode fetch.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Pc {
-    pub address: u16,
-    pub memory: Option<MemoryLocation>,
-}
-
-#[derive(Default)]
-pub struct ProfileRow {
-    pub instructions: u64,
-    pub ticks: u64,
-}
-
 /// Elapsed board time between completed opcode fetches is charged to the
 /// preceding instruction's active function. The final partial interval is
 /// omitted. JSR and RTS delimit calls. Interrupt/reset vectors abandon the
@@ -227,7 +197,7 @@ pub fn profile(trace: &Capture<Event>) -> BTreeMap<Pc, ProfileRow> {
         }
         let pc = Pc {
             address: proposal.logical_address,
-            memory,
+            memory: memory.map(host_address),
         };
         if let Some((tick, function, address, opcode)) = previous {
             rows.entry(function).or_default().ticks += at - tick;
@@ -247,6 +217,65 @@ pub fn profile(trace: &Capture<Event>) -> BTreeMap<Pc, ProfileRow> {
         previous = Some((at, function, pc.address, data));
     }
     rows
+}
+
+fn host_address(location: MemoryLocation) -> A7800MemoryAddress {
+    A7800MemoryAddress {
+        region: location.region,
+        offset: location.offset,
+    }
+}
+
+pub(super) fn trace(probe: &dyn A7800Probe) -> Option<A7800MemoryEvidence<A7800MemoryTransfer>> {
+    let capture = capture(probe)?;
+    let rows = capture
+        .events()
+        .iter()
+        .filter_map(|Event(event)| match *event {
+            BoardEvent::CpuStrobe {
+                at,
+                proposal,
+                data,
+                memory,
+                ..
+            } => Some(A7800MemoryTransfer {
+                at,
+                address: proposal.logical_address,
+                value: data,
+                memory: memory.map(host_address),
+                access: match proposal.direction {
+                    SallyDirection::Read => A7800MemoryAccess::CpuRead,
+                    SallyDirection::Write(_) => A7800MemoryAccess::CpuWrite,
+                },
+            }),
+            BoardEvent::DmaRead {
+                at,
+                access,
+                data,
+                target,
+                ..
+            } => Some(A7800MemoryTransfer {
+                at,
+                address: access.address,
+                value: data,
+                memory: target.and_then(|target| target.memory).map(host_address),
+                access: A7800MemoryAccess::MariaRead {
+                    ordinal: access.ordinal,
+                    fetch: match access.kind {
+                        MariaFetchKind::Dll => A7800FetchKind::Dll,
+                        MariaFetchKind::Header => A7800FetchKind::Header,
+                        MariaFetchKind::Map => A7800FetchKind::Map,
+                        MariaFetchKind::Graphics => A7800FetchKind::Graphics,
+                    },
+                },
+            }),
+            _ => None,
+        })
+        .collect();
+    Some(A7800MemoryEvidence {
+        rows,
+        dropped: capture.dropped(),
+    })
 }
 
 /// Last captured SALLY write to a physical byte.

@@ -18,21 +18,6 @@ pub(super) fn step(ui: &mut Ui, stopped: bool, master: SourceId) -> Option<Comma
         .then_some(Command::Step(StepUnit::Source { master }))
 }
 
-pub(super) fn capture(probe: &dyn top_host_api::Probe) -> Vec<(u16, Option<usize>)> {
-    probe
-        .a7800()
-        .and_then(top_session::a7800::debug::symbols::capture)
-        .map_or_else(Vec::new, |capture| {
-            capture
-                .events()
-                .iter()
-                .rev()
-                .take(32)
-                .filter_map(|event| event.place())
-                .collect()
-        })
-}
-
 pub(super) fn show(
     pane: &mut super::source::Pane,
     ui: &mut Ui,

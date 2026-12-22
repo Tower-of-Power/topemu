@@ -15,6 +15,7 @@ mod a5200;
 mod a7800_display_list;
 mod a7800_dma;
 mod a7800_graphics;
+mod a7800_memory;
 mod audio;
 mod gb_apu;
 mod gb_events;
@@ -58,6 +59,7 @@ pub use a5200::*;
 pub use a7800_display_list::*;
 pub use a7800_dma::*;
 pub use a7800_graphics::*;
+pub use a7800_memory::*;
 pub use audio::*;
 pub use gb_apu::*;
 pub use gb_events::*;
@@ -1616,6 +1618,30 @@ pub trait Probe {
     /// Refuses unsupported sessions and capture under an integrity claim.
     fn set_a7800_capture(&mut self, _page: A7800Page, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+
+    /// Last covered writer to a physical Atari 7800 byte.
+    fn a7800_physical_writer(&self, _address: A7800MemoryAddress) -> Option<LastWriter> {
+        None
+    }
+
+    fn a7800_memory_trace(&self) -> Option<A7800MemoryEvidence<A7800MemoryTransfer>> {
+        None
+    }
+
+    fn a7800_memory_cdl(&self) -> Option<(A7800Cdl, usize)> {
+        None
+    }
+
+    fn a7800_memory_profile(
+        &self,
+    ) -> Option<A7800MemoryEvidence<(A7800ProfilePc, A7800ProfileRow)>> {
+        None
+    }
+
+    /// Recent SALLY opcode addresses with their physical cartridge offsets.
+    fn a7800_opcode_fetches(&self) -> Vec<(u16, Option<usize>)> {
+        Vec::new()
     }
 
     /// The retained MARIA frame and display lists, when the page is subscribed.

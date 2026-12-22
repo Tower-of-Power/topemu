@@ -2260,7 +2260,7 @@ impl RuntimeSession for LinkedLynxSession {
 
 impl RuntimeRewind for top_session::PceSession {
     fn integrity_mode(&self) -> bool {
-        false
+        top_session::PceSession::integrity_mode(self)
     }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         self.configure_rewind(bytes, fields)
@@ -2286,6 +2286,19 @@ impl RuntimeRewind for top_session::PceSession {
 }
 
 impl RuntimeSession for top_session::PceSession {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        self.set_pce_integrity_mode(enabled);
+        Ok(())
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (top_session::PceSession::integrity_mode(self), false)
+    }
+
     fn pce_session(&mut self) -> Option<&mut top_session::PceSession> {
         Some(self)
     }

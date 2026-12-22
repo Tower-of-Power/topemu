@@ -319,7 +319,7 @@ impl A7800Session {
     pub(super) fn debug_active(&self) -> bool {
         self.capture.audio_mix().is_some()
             || self.has_debug_freezes()
-            || self.debugger.as_ref().is_some_and(Debugger::active)
+            || self.debugger.as_deref().is_some_and(Debugger::active)
     }
 
     pub(super) fn debugger(&mut self) -> &mut Debugger {

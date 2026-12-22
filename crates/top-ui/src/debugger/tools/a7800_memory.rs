@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use egui::{ComboBox, DragValue, Ui};
-use top_core::a7800::{BoardEvent, MemoryLocation, SallyDirection};
-use top_host_api::{A7800MemoryRegion as Region, LastWriter, Probe};
-use top_session::a7800::debug::memory;
+use top_host_api::{
+    A7800Cdl, A7800MemoryAccess, A7800MemoryAddress, A7800MemoryRegion as Region,
+    A7800MemoryTransfer, A7800ProfilePc, A7800ProfileRow, LastWriter, Probe,
+};
 
 const PAGE: usize = 0x4000;
 const REGIONS: &[Region] = &[
@@ -73,16 +74,15 @@ pub(super) struct Snapshot {
 
 enum Data {
     Memory(Vec<Option<u8>>, Option<LastWriter>),
-    Trace(Vec<BoardEvent>, usize),
-    Cdl(memory::Cdl, usize),
-    Profile(Vec<(memory::Pc, memory::ProfileRow)>, usize),
+    Trace(Vec<A7800MemoryTransfer>, usize),
+    Cdl(A7800Cdl, usize),
+    Profile(Vec<(A7800ProfilePc, A7800ProfileRow)>, usize),
     Pending,
 }
 
 impl Request {
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Snapshot> {
         let board = probe.a7800()?;
-        let trace = memory::capture(board);
         let regions: Vec<_> = REGIONS
             .iter()
             .filter_map(|&region| {
@@ -100,41 +100,25 @@ impl Request {
                 let bytes = (start..end)
                     .map(|offset| board.region_byte(self.region, offset))
                     .collect();
-                let writer = trace.and_then(|trace| {
-                    memory::physical_writer(
-                        trace,
-                        board.memory_cut()?,
-                        MemoryLocation {
-                            region: self.region,
-                            offset: self.selected?,
-                        },
-                    )
+                let writer = self.selected.and_then(|offset| {
+                    probe.a7800_physical_writer(A7800MemoryAddress {
+                        region: self.region,
+                        offset,
+                    })
                 });
                 Data::Memory(bytes, writer)
             }
-            Tab::Trace => trace.map_or(Data::Pending, |trace| {
-                Data::Trace(
-                    trace
-                        .events()
-                        .iter()
-                        .filter_map(|event| match event.0 {
-                            BoardEvent::CpuStrobe { .. } | BoardEvent::DmaRead { .. } => {
-                                Some(event.0)
-                            }
-                            _ => None,
-                        })
-                        .collect(),
-                    trace.dropped(),
-                )
+            Tab::Trace => probe.a7800_memory_trace().map_or(Data::Pending, |trace| {
+                Data::Trace(trace.rows, trace.dropped)
             }),
-            Tab::Cdl => {
-                memory::cdl(board).map_or(Data::Pending, |(cdl, lost)| Data::Cdl(cdl, lost))
-            }
-            Tab::Profile => trace.map_or(Data::Pending, |trace| {
-                let mut rows: Vec<_> = memory::profile(trace).into_iter().collect();
-                rows.sort_by_key(|(pc, row)| (std::cmp::Reverse(row.ticks), *pc));
-                Data::Profile(rows, trace.dropped())
-            }),
+            Tab::Cdl => probe
+                .a7800_memory_cdl()
+                .map_or(Data::Pending, |(cdl, lost)| Data::Cdl(cdl, lost)),
+            Tab::Profile => probe
+                .a7800_memory_profile()
+                .map_or(Data::Pending, |profile| {
+                    Data::Profile(profile.rows, profile.dropped)
+                }),
         };
         Some(Snapshot {
             request: self,
@@ -337,7 +321,7 @@ fn loss(ui: &mut Ui, lost: usize) {
     }
 }
 
-fn location(memory: Option<MemoryLocation>) -> String {
+fn location(memory: Option<A7800MemoryAddress>) -> String {
     memory.map_or_else(
         || "—".into(),
         |loc| {
@@ -350,41 +334,26 @@ fn location(memory: Option<MemoryLocation>) -> String {
     )
 }
 
-fn trace_line(event: BoardEvent) -> String {
-    match event {
-        BoardEvent::CpuStrobe {
-            at,
-            proposal,
-            data,
-            memory,
-            ..
-        } => {
-            let access = match proposal.direction {
-                SallyDirection::Read => 'R',
-                SallyDirection::Write(_) => 'W',
+fn trace_line(event: A7800MemoryTransfer) -> String {
+    let A7800MemoryTransfer {
+        at,
+        address,
+        value,
+        memory,
+        access,
+    } = event;
+    let backing = location(memory);
+    match access {
+        A7800MemoryAccess::CpuRead | A7800MemoryAccess::CpuWrite => {
+            let access = if access == A7800MemoryAccess::CpuRead {
+                'R'
+            } else {
+                'W'
             };
-            format!(
-                "{at:>12}        SALLY {access} {:04X} {data:02X}  {}",
-                proposal.logical_address,
-                location(memory)
-            )
+            format!("{at:>12}        SALLY {access} {address:04X} {value:02X}  {backing}")
         }
-        BoardEvent::DmaRead {
-            at,
-            access,
-            data,
-            target,
-            ..
-        } => {
-            let ordinal = access.ordinal;
-            let source = target.and_then(|target| target.memory);
-            format!(
-                "{at:>12} {ordinal:>6} MARIA R {:04X} {data:02X}  {}  {:?}",
-                access.address,
-                location(source),
-                access.kind
-            )
+        A7800MemoryAccess::MariaRead { ordinal, fetch } => {
+            format!("{at:>12} {ordinal:>6} MARIA R {address:04X} {value:02X}  {backing}  {fetch:?}")
         }
-        _ => String::new(),
     }
 }

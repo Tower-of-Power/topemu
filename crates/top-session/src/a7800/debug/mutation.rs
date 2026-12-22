@@ -87,7 +87,7 @@ impl Journal {
 }
 
 impl A7800Session {
-    pub(super) fn has_debug_freezes(&self) -> bool {
+    pub(in crate::a7800) fn has_debug_freezes(&self) -> bool {
         self.debugger
             .as_ref()
             .is_some_and(|debugger| !debugger.mutation.freezes.is_empty())
@@ -398,7 +398,7 @@ impl A7800Session {
         Ok(())
     }
 
-    pub(super) fn apply_debug_freezes(&mut self) {
+    pub(in crate::a7800) fn apply_debug_freezes(&mut self) {
         if self.speculative || self.integrity_gate.forced || !self.has_debug_freezes() {
             return;
         }
