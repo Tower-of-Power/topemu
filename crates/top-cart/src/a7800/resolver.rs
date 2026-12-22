@@ -655,6 +655,24 @@ mod tests {
     }
 
     #[test]
+    fn a_board_standard_against_the_title_evidence_is_forced() {
+        let bytes = image(4, 32_768);
+        let title = |region, choice| {
+            let facts = Facts {
+                region,
+                ..Facts::default()
+            };
+            let image = Image::parse(&bytes).unwrap();
+            resolve_with_evidence(image, MediaRole::Game, facts, choice, None)
+                .unwrap()
+                .forced_region()
+        };
+        assert!(!title(None, BoardChoice::Auto));
+        assert!(!title(Some(Region::Ntsc), BoardChoice::Auto));
+        assert!(title(Some(Region::Pal), BoardChoice::Header));
+    }
+
+    #[test]
     fn v4_overrides_legacy_and_payload_identity_excludes_trailers() {
         let mut bytes = image(4, 32_768);
         bytes[0x35..=0x36].fill(0xff);

@@ -162,6 +162,8 @@ impl A7800Session {
         self.enter_claim_approved_by(claim, peer, HARDCORE_APPROVALS)
     }
 
+    /// The approval table is a parameter so tests can exercise a granted one;
+    /// hosts reach only [`Self::enter_integrity_claim`].
     pub(super) fn enter_claim_approved_by(
         &mut self,
         claim: IntegrityClaim,

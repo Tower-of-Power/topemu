@@ -1107,10 +1107,26 @@ mod claims {
             session.active_integrity_claim(),
             Some(IntegrityClaim::Ranked)
         );
-        // A changing debugger edit ends the claim.
-        session
-            .edit_memory(crate::a7800::debug::mutation::BASE_RAM, 0, &[0x5a])
-            .unwrap();
+        // Probe writes are refused and the claim stands.
+        assert_eq!(
+            session.edit_memory(crate::a7800::debug::mutation::BASE_RAM, 0, &[0x5a]),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(
+            session.poke_registers(&[top_host_api::RegisterPoke {
+                master: crate::a7800::debug::cpu_bus::SALLY,
+                name: "A",
+                value: 1,
+            }]),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(session.outside_writes(), 0);
+        assert_eq!(
+            session.active_integrity_claim(),
+            Some(IntegrityClaim::Ranked)
+        );
+        // Entering the debugger is what ends it.
+        session.open_debugger().unwrap();
         assert_eq!(session.active_integrity_claim(), None);
     }
 
