@@ -372,6 +372,9 @@ pub struct Cartridge {
     eeprom_hint: Option<SaveHardware>,
 }
 
+/// Lowest window offset that any EEPROM wiring decodes.
+const EEPROM_FIRST: u32 = 0x0100_0000;
+
 /// Byte offset in a wait-state window of a latched halfword address.
 const fn bus_offset(halfword_addr: u32) -> u32 {
     (halfword_addr << 1) & WINDOW_MASK
@@ -619,7 +622,7 @@ impl Cartridge {
         let first = if self.rom.len() > EEPROM_SMALL_ROM_MAX {
             0x01ff_ff00
         } else {
-            0x0100_0000
+            EEPROM_FIRST
         };
         matches!(
             self.wiring.save,
@@ -670,6 +673,24 @@ impl Cartridge {
         }
         self.rom_overlay = overlay;
         true
+    }
+
+    /// A halfword read that only the ROM chip answers and that changes
+    /// nothing. Other addresses and cartridges need [`Self::rom_beat`].
+    pub(in crate::gba) fn plain_read(&self, halfword_addr: u32) -> Option<u16> {
+        let offset = bus_offset(halfword_addr);
+        if self.reader.is_some()
+            || self.video_pak.is_some()
+            || !self.rom_overlay.is_empty()
+            || self.scalars.deadline().is_some()
+            || self.gpio_register(offset).is_some()
+            || offset >= EEPROM_FIRST && self.eeprom_selected(offset)
+        {
+            return None;
+        }
+        let index = (offset & self.mask) as usize;
+        let pair = self.rom.get(index..index + 2)?;
+        Some(u16::from_le_bytes([pair[0], pair[1]]))
     }
 
     /// ROM data, or the address pattern where no chip drives the bus.

@@ -2,7 +2,7 @@
 system: gba
 component: "How do window edge flags persist when an edge is missed, lies outside visible pixels, or is rewritten on its sample cycle"
 question: "How do window edge flags persist when an edge is missed, lies outside visible pixels, or is rewritten on its sample cycle?"
-impact: unrated
+impact: medium
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2637 — How do window edge flags persist when an edge is missed, lies outside visible pixels, or is rewritten on its sample cycle

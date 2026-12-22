@@ -2,7 +2,7 @@
 system: gba
 component: "Flash command recovery and ID aliases"
 question: "How do each vendor’s chips handle interrupted unlock sequences and how far do ID addresses alias?"
-impact: unrated
+impact: low
 filed_from: "S-GBA-CART (#471)"
 ---
 # U-2656 — GBA Flash command recovery and ID aliases

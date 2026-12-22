@@ -10,7 +10,7 @@
 //! 3. Paddle rotation uses the ADR's calibrated 1–228 slow-tick range.
 //!
 //! References: ADR-0039 §3 and the PORTB inputs and controllers note in
-//! `top-core/src/a8/mod.rs`.
+//! `top-machine-a8/src/lib.rs`.
 
 use crate::controller_peripherals::{
     amiga_mouse::AmigaMouse, cx85::Cx85, koalapad::KoalaPad, st_mouse::StMouse,

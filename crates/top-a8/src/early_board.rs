@@ -11,7 +11,7 @@
 //! 4. Jacks 1–4 feed POT0–7 in pairs. Boards with two jacks ground POT4–7.
 //!
 //! The 800 main and I/O bytes are both held in [`crate::board::BoardState`].
-//! See the board notes in `top-core/src/a8/mod.rs`. Physical sampling of
+//! See the board notes in `top-machine-a8/src/lib.rs`. Physical sampling of
 //! the reset button is unresolved (U-3302).
 
 use top_cart::a8::{CartEdge, Claims, Driven, Select, Slot, SlotConstraint};

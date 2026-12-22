@@ -26,7 +26,9 @@ use super::{
 };
 
 mod boot;
+mod dma;
 mod log_ports;
+pub(super) mod quiet;
 
 pub(super) fn fixture_config(rom: Box<[u8]>, boot: GbaBoot, bios: Box<[u8]>) -> GbaConfig {
     let rom_hash = Sha256::digest(&rom).into();

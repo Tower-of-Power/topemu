@@ -188,7 +188,7 @@ fn fallback_cuts_once_after_the_granted_effect() {
 fn compatibility_mapper_snoops_tia_writes_and_masks_cartridge_addresses() {
     // 3F's bank command is an A12-low transfer directed to the TIA as well.
     let mut cart = [0; 8192];
-    for (value, bank) in (0_u8..).zip(cart.chunks_exact_mut(2048)) {
+    for (value, bank) in (0..).zip(cart.chunks_exact_mut(2048)) {
         bank.fill(value);
     }
     let mut system = System::<A7800>::assemble(
@@ -288,13 +288,15 @@ fn state_round_trips_on_both_sides_of_a_cpu_effect() {
 }
 
 #[test]
-#[ignore = "M-A78 general check: fill golden"]
 fn flat_identity_golden() {
     let system = fixture(A7800TimingProfile::Ntsc, &[0x4c, 0, 0xf0]);
-    panic!(
-        "replace with identity assertions for schema {:016x} and fingerprint {:02x?}",
-        system.a7800_schema_digest(),
-        system.a7800_fingerprint()
+    assert_eq!(system.a7800_schema_digest(), 0xae4b_a118_dcb5_f165);
+    assert_eq!(
+        system.a7800_fingerprint(),
+        [
+            0x29, 0x95, 0x64, 0xc9, 0x2a, 0x50, 0x45, 0x24, 0x05, 0xee, 0x2c, 0x12, 0x53, 0x1c,
+            0xdb, 0x92
+        ]
     );
 }
 
@@ -699,6 +701,15 @@ mod cartridge_sound {
         pcm.0
     }
 
+    fn pcm_digest(region: A7800TimingProfile) -> u64 {
+        let bytes: Vec<u8> = pcm_stream(region)
+            .iter()
+            .flatten()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        top_state::xxh64(0, &bytes)
+    }
+
     #[test]
     fn pokey_pcm_phase_and_restore_ntsc() {
         pcm_stream(A7800TimingProfile::Ntsc);
@@ -710,21 +721,13 @@ mod cartridge_sound {
     }
 
     #[test]
-    #[ignore = "M-A78 general check: fill golden"]
     fn pokey_pcm_golden_ntsc() {
-        panic!(
-            "replace with NTSC PCM assertion: {:?}",
-            pcm_stream(A7800TimingProfile::Ntsc)
-        );
+        assert_eq!(pcm_digest(A7800TimingProfile::Ntsc), 0x0ef1_1f19_261d_4feb);
     }
 
     #[test]
-    #[ignore = "M-A78 general check: fill golden"]
     fn pokey_pcm_golden_pal() {
-        panic!(
-            "replace with PAL PCM assertion: {:?}",
-            pcm_stream(A7800TimingProfile::Pal)
-        );
+        assert_eq!(pcm_digest(A7800TimingProfile::Pal), 0xfa33_f87b_ff1d_33c0);
     }
 }
 

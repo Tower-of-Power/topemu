@@ -12,6 +12,12 @@ pub const ACTIVE_DOT: u16 = 134;
 /// save them separately from the scalar [`Maria`] state.
 pub type LineRam = [[u8; LINE_CELLS]; 2];
 
+/// Same physical banks as [`LineRam`], addressed as a contiguous block.
+pub type PackedLineRam = [u8; 2 * LINE_CELLS];
+
+const SYNC_START: u16 = 27;
+const SYNC_END: u16 = 109;
+
 /// Chip-level digital output for a native MARIA dot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ColourCode {
@@ -49,20 +55,104 @@ pub struct RasterSpan {
 }
 
 impl Maria {
-    pub(crate) fn scan_out(&self, ram: &LineRam, dot: u16) -> ColourCode {
+    /// Render a quiet run from `beam` in the caller's pixel encoding.
+    /// This does not consume any clocks. The caller advances with
+    /// [`Self::skip_quiet`] and splits at line and chip event boundaries.
+    ///
+    /// # Panics
+    /// Panics if the output extends past the end of the line.
+    pub fn render_quiet<T: Copy>(
+        &self,
+        cells: &[u8; LINE_CELLS],
+        beam: Beam,
+        mut out: &mut [T],
+        encode: impl Fn(ColourCode) -> T,
+    ) {
+        assert!(usize::from(beam.dot) + out.len() <= usize::from(crate::LINE_DOTS));
+        if self.vblank(beam.line) {
+            out.fill(encode(ColourCode::BLANK));
+            return;
+        }
+        let mut x = beam.dot;
+        if x < ACTIVE_DOT {
+            let border = encode(self.driven(
+                if self.ctrl & 8 == 0 {
+                    0
+                } else {
+                    self.colours[0]
+                },
+                true,
+            ));
+            for (end, code) in [
+                (SYNC_START, border),
+                (SYNC_END, encode(ColourCode::BLANK)),
+                (ACTIVE_DOT, border),
+            ] {
+                let count = usize::from(end.saturating_sub(x)).min(out.len());
+                out[..count].fill(code);
+                out = &mut out[count..];
+                x += u16::try_from(count).unwrap_or_default();
+            }
+        }
+        if out.is_empty() {
+            return;
+        }
+        let x = usize::from(x - ACTIVE_DOT);
+        let code = |cell, right| encode(self.driven(self.cell_dac(cell, right), false));
+        // A register strobe can end the run after either half of a cell.
+        let first = x / 2;
+        let tail = if x & 1 == 0 {
+            &cells[first..]
+        } else {
+            out[0] = code(cells[first] & 31, true);
+            out = &mut out[1..];
+            &cells[first + 1..]
+        };
+        let pair_count = out.len() / 2;
+        let mut pairs = out.chunks_exact_mut(2);
+        if pairs.len() >= 32 {
+            let palette: [[T; 2]; 32] = core::array::from_fn(|i| {
+                let cell = u8::try_from(i).unwrap_or_default();
+                [code(cell, false), code(cell, true)]
+            });
+            for (pair, &cell) in pairs.by_ref().zip(tail) {
+                pair.copy_from_slice(&palette[usize::from(cell & 31)]);
+            }
+        } else {
+            for (pair, &cell) in pairs.by_ref().zip(tail) {
+                pair.copy_from_slice(&[code(cell & 31, false), code(cell & 31, true)]);
+            }
+        }
+        if let [last] = pairs.into_remainder() {
+            *last = code(tail[pair_count] & 31, false);
+        }
+    }
+
+    pub(crate) fn scan_out(&self, ram: &PackedLineRam, dot: u16) -> ColourCode {
         let border = dot < ACTIVE_DOT;
         let dac = match dot {
-            27..109 => return ColourCode::BLANK,
+            SYNC_START..SYNC_END => return ColourCode::BLANK,
             _ if border && self.ctrl & 8 == 0 => 0,
             _ if border => self.colours[0],
             _ => {
                 let x = usize::from(dot - ACTIVE_DOT);
-                let cell = ram[usize::from(self.raster.display_bank)][x / 2] & 31;
-                let index = palette_index(cell, self.ctrl & 3, x & 1 != 0);
-                let colour = index & 0b11;
-                self.colours[usize::from(if colour == 0 { 0 } else { index })]
+                let cell = ram[usize::from(self.raster.display_bank) * LINE_CELLS + x / 2] & 31;
+                self.cell_dac(cell, x & 1 != 0)
             }
         };
+        self.driven(dac, border)
+    }
+
+    fn cell_dac(&self, cell: u8, right: bool) -> u8 {
+        let index = palette_index(cell, self.ctrl & 3, right);
+        self.colours[usize::from(if index.trailing_zeros() >= 2 {
+            0
+        } else {
+            index
+        })]
+    }
+
+    fn driven(&self, dac: u8, border: bool) -> ColourCode {
         let colour_kill = self.ctrl & 0x80 != 0;
         ColourCode {
             dac: if colour_kill { dac & 15 } else { dac },
@@ -72,18 +162,18 @@ impl Maria {
         }
     }
 
-    pub(crate) fn draw_byte(&mut self, ram: &mut LineRam, value: u8) {
+    pub(crate) fn draw_byte(&mut self, ram: &mut PackedLineRam, value: u8) {
         let (cells, count) = byte_cells(self.dma.object.palette, self.wide_cells, value);
         for &cell in &cells[..count] {
             self.write_cell(ram, cell);
         }
     }
 
-    fn write_cell(&mut self, ram: &mut LineRam, cell: u8) {
+    fn write_cell(&mut self, ram: &mut PackedLineRam, cell: u8) {
         if cell & 3 != 0 || self.ctrl & 4 != 0 {
-            let build = &mut ram[usize::from(!self.raster.display_bank)];
-            if let Some(slot) = build.get_mut(usize::from(self.dma.object.hpos)) {
-                *slot = cell;
+            let x = usize::from(self.dma.object.hpos);
+            if x < LINE_CELLS {
+                ram[usize::from(!self.raster.display_bank) * LINE_CELLS + x] = cell;
             }
         }
         self.dma.object.hpos = self.dma.object.hpos.wrapping_add(1);

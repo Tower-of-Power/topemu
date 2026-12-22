@@ -2,7 +2,7 @@
 system: gba
 component: "Foreign save padding and byte order"
 question: "Which oversized raw files are padded payloads, and what identifies their EEPROM order?"
-impact: unrated
+impact: medium
 filed_from: "S-GBA-CART (#471)"
 ---
 # U-2663 — GBA Foreign save padding and byte order

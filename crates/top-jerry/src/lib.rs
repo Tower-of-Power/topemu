@@ -198,8 +198,13 @@
 //!     carry zeros; missing clocks read as zero bits (official \[1]
 //!     pp.90-91). `LTXD`/`RTXD` are holding registers copied to the shifter
 //!     once per half frame: `RTXD` after the rising strobe edge, `LTXD`
-//!     after the falling edge; `LRXD`/`RRXD` update on the rising and
-//!     falling edge respectively (official \[1] p.92). The shifter publishes
+//!     after the falling edge. `LRXD` takes the word of the high half, which
+//!     the CD unit sends first and `SSTAT` calls "left", and `RRXD` the word
+//!     of the low half. Atari's table lists the update edges the other way
+//!     round (\[1] p.92), but the retail CD boot code interrupts on the
+//!     falling edge and matches the disc's `ATRI` marker as `RRXD:LRXD`,
+//!     with `RRXD` one word older, and its player copies `LRXD` to the left
+//!     DAC of note 17 (black-box observation). The shifter publishes
 //!     the completed receive word after sampling its trailing bit on the
 //!     following rising bit clock (phase choice, U-2851). A second write before
 //!     the copy replaces the first; with no write the last value is sent

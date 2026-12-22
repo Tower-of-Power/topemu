@@ -54,6 +54,9 @@
 //!    sets VCOUNT=7E and schedules a video event 117 cycles later.
 //!    NanoBoyAdvance keeps reset phase and also leaves POSTFLG at reset;
 //!    adopt its event phase and seed POSTFLG as an open-image choice.
+//!    A cartridge entry also seeds the BIOS latch with `E129F000`, the word
+//!    a full stock boot leaves there (consensus: GBATEK, the `bios` test of
+//!    jsmolka's gba-tests, execution trace) \[1\]\[4\]\[6\].
 //!    Disable BG/OBJ and force blank for the open handoff. Remaining CPU
 //!    scratch values and video phase are U-2670. For a preloaded multiboot
 //!    image use the agreed EWRAM entry and initialize its header metadata;
@@ -116,6 +119,8 @@
 //!    BIOS latch, and `src/nba/src/bus/serialization.cc:11,53` for state.
 //! 5. NanoBoyAdvance 55b5cf0ae3d9, `src/nba/src/bus/io.cc:546-560`;
 //!    POSTFLG/HALTCNT write gating.
+//! 6. [gba-tests](https://github.com/jsmolka/gba-tests)
+//!    `a7113b67e63f83a9b321696ddd7042ccfad6c881`, `bios/bios.asm:14-30`.
 
 use alloc::boxed::Box;
 use sha2::{Digest, Sha256 as Hasher};
@@ -134,7 +139,11 @@ pub const STOCK_BIOS_SHA256: Sha256 = [
     0xfd, 0x25, 0x47, 0x72, 0x4b, 0x50, 0x5f, 0x48, 0x7e, 0x6d, 0xcb, 0x29, 0xec, 0x2e, 0xcf, 0xf3,
     0xaf, 0x35, 0xa8, 0x41, 0xa7, 0x7a, 0xb2, 0xe8, 0x5f, 0xd8, 0x73, 0x50, 0xab, 0xd3, 0x65, 0x70,
 ];
-pub const DIRECT_PRESET_REV: u16 = 1;
+/// 2: the BIOS latch holds [`STOCK_HANDOFF_WORD`] at a cartridge entry.
+pub const DIRECT_PRESET_REV: u16 = 2;
+/// The BIOS word a completed stock boot leaves in the latch: the prefetch at
+/// `000000E4`, behind the jump to the cartridge.
+const STOCK_HANDOFF_WORD: u32 = 0xe129_f000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GbaFirmwareSource {
@@ -256,6 +265,10 @@ impl Firmware {
         ];
         (
             Self {
+                protected_word: match boot {
+                    GbaBoot::DirectCart { .. } => STOCK_HANDOFF_WORD,
+                    _ => 0,
+                },
                 post: true,
                 ..Self::default()
             },

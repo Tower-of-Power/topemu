@@ -4,7 +4,7 @@
 //! Address offsets 0–3 select PA, PB, CA and CB. The board crosses A0/A1
 //! at the native RS pins. Mapping pins sample DDR/output and have their
 //! own pull-ups. Only unused PB inputs participate in decay (U-3303).
-//! See the PIA specification and `top-core/src/a8/mod.rs` notes 3–4.
+//! See the PIA specification and `top-machine-a8/src/lib.rs` notes 3–4.
 
 use top_pia::{Config, Float, PortDrive, Samples};
 use top_state::file::PowerOn;

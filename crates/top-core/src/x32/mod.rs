@@ -999,6 +999,7 @@ fn valid_cart_hold(md: &MdScalars, pair: &pair::PairState, sound_cart_end: Optio
 }
 
 #[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)] // Independent power-on choices.
 pub struct S32xConfig {
     file: alloc::sync::Arc<file::Configuration>,
     initial_raster: video::IrqRaster,
@@ -1007,7 +1008,7 @@ pub struct S32xConfig {
     main_service: cooperative::MainService,
     fast_cartridge_rom: bool,
     corrected_wdt: bool,
-    boot_policy: map::BootPolicy,
+    strict: bool,
     md: <MdMachine as Stateful>::Config,
     boot_len: [u32; 2],
     pro: Option<pro::Config>,
@@ -1109,7 +1110,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
             .flatten()
             .any(|&at| at < s.pair.edge() || at == u64::MAX || PEER && at % input::QUANTUM != 0)
             || s.map.vres_at.is_some_and(|at| at >= s.pair.edge())
-            || s.map.boot_fired & !config.boot_policy.enabled(crate::VideoHacks::STRICT).bits() != 0
+            || s.map.boot_fired & !map::RETIRED_BOOT_BITS != 0
             || !s.map.valid()
             || !s.video.valid(s.pair.edge())
             || s.video.half.is_some()
@@ -1122,9 +1123,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
             || !s.fifo.valid(s.pair.edge())
             || !direct
                 && (!s.valid_cart()
-                    || !s
-                        .md
-                        .matches_comm(&s.comm_cycle, s.map.aden, config.boot_policy)
+                    || !s.md.matches_comm(&s.comm_cycle, s.map.aden)
                     || !s.pair.matches_comm(&s.pair_comm_cycle))
         {
             return Err(StateError::InvalidScalar);
@@ -1561,27 +1560,21 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
     #[must_use]
     pub fn video_hacks(&self) -> crate::VideoHacks {
         let sys = &self.machine.sys;
-        sys.config
-            .boot_policy
-            .enabled(sys.m.board.video_hacks_at())
+        sys.m
+            .board
+            .video_hacks_at()
             .with(HackId::X32FastCartridgeRom, sys.config.fast_cartridge_rom)
     }
 
-    #[must_use]
-    pub fn fired_boot_hacks(&self) -> u32 {
-        self.machine.sys.map.boot_fired
-    }
-
-    /// Active timing enhancements and adapter boot hypotheses observed so far.
+    /// Active timing enhancements of the adapter.
     #[must_use]
     pub fn reported_adapter_hacks(&self) -> u32 {
-        self.fired_boot_hacks()
-            | VideoHacks::STRICT
-                .with(
-                    HackId::X32FastCartridgeRom,
-                    self.machine.sys.config.fast_cartridge_rom,
-                )
-                .bits()
+        VideoHacks::STRICT
+            .with(
+                HackId::X32FastCartridgeRom,
+                self.machine.sys.config.fast_cartridge_rom,
+            )
+            .bits()
     }
 
     #[must_use]
@@ -1966,11 +1959,11 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             return Err(MdLoadError::State(StateError::InvalidScalar));
         }
         let mut video = video::Video::new(board.pal);
-        let boot_policy = map::BootPolicy::from_options(options);
+        let strict = options.strict_video;
         let fast_cartridge_rom = options
             .video_hacks
             .is_some_and(|bits| bits.used(HackId::X32FastCartridgeRom));
-        // Adapter-only policy gets its own identity field. Keep the MD VDP profile intact.
+        // Adapter-only bits, two of them retired, stay out of the MD VDP profile.
         let mut options = options;
         options.video_hacks = options.video_hacks.map(|bits| {
             bits.with(crate::HackId::X32PreEnableComm, false)
@@ -2011,7 +2004,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 (map, overlay as Box<[u8]>, 2)
             }
         };
-        let cooperative = GRID && !SCI_LINK && !PEER && boot_profile == 2 && !boot_policy.strict;
+        let cooperative = GRID && !SCI_LINK && !PEER && boot_profile == 2 && !strict;
         let fast_cartridge_rom =
             cooperative && fast_cartridge_rom && slot != map::CartridgeSlot::Pro;
         pair.fast_cartridge_rom = fast_cartridge_rom;
@@ -2020,7 +2013,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             &overlay,
             boot_profile,
             corrected_wdt,
-            boot_policy,
+            strict,
         );
         let machine = S32xMachine {
             fixture_endpoints: false,
@@ -2032,7 +2025,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 main_service: cooperative::MainService::CARTRIDGE,
                 fast_cartridge_rom,
                 corrected_wdt,
-                boot_policy,
+                strict,
                 md: board.config().clone(),
                 boot_len: pair.boot_len(),
                 pro: board.pro().map(|p| p.config.clone()),

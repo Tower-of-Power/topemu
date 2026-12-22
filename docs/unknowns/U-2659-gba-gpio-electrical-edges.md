@@ -2,7 +2,7 @@
 system: gba
 component: "GPIO overlay and readback edges"
 question: "How do GPIO boards read their input/output pins and handle byte writes and window aliases?"
-impact: unrated
+impact: low
 filed_from: "S-GBA-CART (#471)"
 ---
 # U-2659 — GBA GPIO overlay and readback edges

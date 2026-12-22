@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "CPU and Jerry adapter"
 question: "What are the 68000 and Jerry synchronization delays, and can another master run between the beats of a split request?"
 impact: high

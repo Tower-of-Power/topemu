@@ -2,7 +2,7 @@
 system: gba
 component: "At what boundaries are GREENSWAP, window permissions and effects registers sampled relative to the output pair"
 question: "At what boundaries are GREENSWAP, window permissions and effects registers sampled relative to the output pair?"
-impact: unrated
+impact: medium
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2639 — At what boundaries are GREENSWAP, window permissions and effects registers sampled relative to the output pair

@@ -11,7 +11,7 @@
 //!    reports the empty socket, and RAM shows where the game would be.
 //!
 //! References: ADR-0039 §§3 and 5, and board notes 4, 7 and 8 in
-//! `top-core/src/a8/mod.rs`.
+//! `top-machine-a8/src/lib.rs`.
 
 use core::fmt;
 

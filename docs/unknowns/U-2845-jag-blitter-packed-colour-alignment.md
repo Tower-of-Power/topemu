@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Packed alignment and comparator modes"
 question: "Which packed shifts misalign colour and how do expansion and comparison work outside their documented phrase formats?"
 impact: medium

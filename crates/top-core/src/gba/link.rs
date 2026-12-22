@@ -18,7 +18,7 @@ use top_time::{DomainId, Time};
 use super::{
     GBA_BEHAVIOR_EPOCH, GbaConfig, GbaConfigError, GbaCut, GbaIdentity, GbaInputEvent, InputError,
     RunError, SeatId, SioPins, SioSignals, System,
-    board::{self, Machine},
+    board::{self, Lead, Machine, Overwritten},
     queue_seat_input,
     sio::Mode,
     state::Scalars,
@@ -208,6 +208,8 @@ pub struct GbaLinkMachine {
     config: MountedLink,
     cable: Cable,
     fingerprint: [u8; 16],
+    /// RAM overwritten by each seat's current lead. Empty between runs.
+    undo: [Vec<Overwritten>; MAX_SEATS],
 }
 
 pub struct GbaLink;
@@ -230,6 +232,7 @@ impl Composition for GbaLink {
 
     fn run<X: Exec>(m: &mut Self::Machine, exec: &mut Execution<'_, X>, _: u64) {
         loop {
+            m.run_quiet(exec.target, &mut ());
             let at = m.next();
             exec.check_frontier(at.min(exec.target));
             if at >= exec.target {
@@ -433,6 +436,124 @@ impl GbaLinkMachine {
         }
     }
 
+    /// Run the edges before `limit` on which no seat's devices and no wire
+    /// act. See `gba/quiet.rs`.
+    ///
+    /// Until a seat stores to an I/O register the others cannot notice it, so
+    /// each seat runs ahead on its own memory. The seats with the least
+    /// progress act next. When one of them is about to store, the seats ahead
+    /// fall back to that edge, which all of them then take together.
+    fn run_quiet(&mut self, limit: u64, out: &mut dyn GbaLinkOutput) {
+        let edge = |seat: &Machine| seat.firmware.power.next(seat.board.tick);
+        let first = edge(&self.seats[0]);
+        if self.seats.iter().any(|seat| edge(seat) != first)
+            || self.cable.round.is_none()
+                && self.seats.iter().any(|seat| seat.devices.sio.multi_busy())
+        {
+            return;
+        }
+        let wire = self
+            .cable
+            .round
+            .map_or(u64::MAX, |round| round.next(self.cable.count))
+            .saturating_sub(self.seats[0].board.tick);
+        let mut left = self.seats.iter().fold(wire, |left, seat| {
+            left.min(seat.quiet_end(limit).saturating_sub(seat.board.tick))
+        });
+        if left == 0 {
+            return;
+        }
+        let count = self.seats.len();
+        let mut starts = [0; MAX_SEATS];
+        let mut deadlines = [None; MAX_SEATS];
+        for (i, seat) in self.seats.iter().enumerate() {
+            starts[i] = seat.board.tick;
+            deadlines[i] = seat.devices.cart.next_deadline();
+        }
+        let mut leads = [const { None }; MAX_SEATS];
+        loop {
+            let at = self
+                .seats
+                .iter()
+                .zip(starts)
+                .map(|(seat, start)| seat.board.tick - start)
+                .min()
+                .unwrap_or(left);
+            if at >= left {
+                break;
+            }
+            let behind = |seat: &Machine, i: usize| seat.board.tick == starts[i] + at;
+            if (0..count).any(|i| behind(&self.seats[i], i) && self.seats[i].stores_io()) {
+                self.fall_back(&starts, &leads, at);
+                self.quiet_edge(out);
+                break;
+            }
+            for i in 0..count {
+                let seat = &mut self.seats[i];
+                if !behind(seat, i) {
+                    continue;
+                }
+                let end = starts[i] + left;
+                self.undo[i].clear();
+                let lead = seat.lead();
+                if seat.advance_alone(end, &mut self.undo[i]) {
+                    leads[i] = Some(lead);
+                } else {
+                    let (phase, _) = seat.quiet_bus(&mut SeatOutput {
+                        seat: seat_id(i),
+                        out,
+                    });
+                    seat.finish_edge(&phase, &mut None);
+                }
+                if !seat.stays_quiet(deadlines[i]) {
+                    // The next edge needs every seat.
+                    left = seat.board.tick - starts[i];
+                }
+            }
+        }
+        self.fall_back(&starts, &leads, left);
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            seat.settle(&mut SeatOutput {
+                seat: seat_id(i),
+                out,
+            });
+        }
+    }
+
+    /// Take the seats that ran past `at` back to it.
+    fn fall_back(&mut self, starts: &[u64; MAX_SEATS], leads: &[Option<Lead>; MAX_SEATS], at: u64) {
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            let end = starts[i] + at;
+            if seat.board.tick > end {
+                if let Some(lead) = &leads[i] {
+                    seat.fall_back(lead, &mut self.undo[i], end);
+                }
+            }
+        }
+    }
+
+    /// One bus edge of every seat, with the wires but no other device.
+    fn quiet_edge(&mut self, out: &mut dyn GbaLinkOutput) {
+        let mut phases = [const { None }; MAX_SEATS];
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            let mut out = SeatOutput {
+                seat: seat_id(i),
+                out,
+            };
+            phases[i] = Some(seat.quiet_bus(&mut out).0);
+        }
+        let seat = &self.seats[0];
+        let edge = seat.firmware.power.next(seat.board.tick);
+        let round = self.bus_wires(edge);
+        let writes = self.resolve::<false>(edge, false);
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            if let Some(phase) = &phases[i] {
+                seat.post_sio(edge, combine(round[i], writes[i]), phase.oscillator);
+                seat.finish_edge(phase, &mut None);
+            }
+        }
+    }
+
     fn step<const REVERSE: bool>(&mut self, edge: u64, out: &mut dyn GbaLinkOutput) {
         let count = self.seats.len();
         let mut cart_irqs = [0; MAX_SEATS];
@@ -560,6 +681,7 @@ impl System<GbaLink> {
             cable,
             fingerprint,
             seats,
+            undo: Default::default(),
         };
         let mut synced = Synced::new(
             machine,
@@ -727,7 +849,6 @@ impl System<GbaLink> {
         let machine = &mut self.machine.sys;
         loop {
             let anchor = &machine.seats[0];
-            let edge = machine.next();
             let boundary = anchor
                 .firmware
                 .power
@@ -739,6 +860,8 @@ impl System<GbaLink> {
                 ceiling.edge()
             };
             let end = limit.edge().min(target);
+            machine.run_quiet(end, out);
+            let edge = machine.next();
             if edge >= end {
                 let cut = GbaCut::new(end);
                 self.machine.set_cut(cut.into());

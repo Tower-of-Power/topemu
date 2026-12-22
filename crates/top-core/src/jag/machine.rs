@@ -16,8 +16,9 @@ use alloc::sync::Arc;
 use core::num::NonZeroU64;
 
 use top_bus::{
-    CycleKind, CycleStatus, Event, HackId, Limit, Master,
+    CycleKind, CycleStatus, Event, HackId, Limit, Master, Stop,
     arbitration::{Deadline, DmaChannel},
+    guest::{GuestAccess, GuestCpu, GuestDiagnosticKind},
 };
 use top_m68000::{Config, DebugRegister, Inputs, M68000};
 use top_state::{MachineIdentity, StateError, Synced};
@@ -27,7 +28,7 @@ use super::{
     CdSpeed, JagOptions, JagTimebase, Profile,
     av::AvCapture,
     board::Board,
-    bus::{Arbiter, Port, ReadyPort, RiscPort, deadline},
+    bus::{Arbiter, Beat, Port, ReadyPort, RiscPort, deadline},
     cart::{Cartridge, CartridgeFormat},
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
@@ -41,8 +42,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-16/tie-1";
-pub const EPOCH: u32 = 16;
+pub(super) const POLICY: &[u8] = b"jag/epoch-18/tie-1";
+pub const EPOCH: u32 = 18;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -110,6 +111,13 @@ pub struct JagMachine {
     pub(super) cpu: M68000,
     pub(super) av: AvCapture,
     sideload: Option<Sideload>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CpuWait {
+    Clock,
+    Bus,
+    Dormant,
 }
 
 #[derive(Debug)]
@@ -183,7 +191,9 @@ impl Board {
     ) {
         if !D::ENABLED {
             self.blitter.effects(at, signals);
-            bus.effect_observed(at, self, run, debug);
+            if X::OBSERVED || bus.effect_deadline() == Some(at) {
+                bus.effect_observed(at, self, run, debug);
+            }
             self.blitter.finish_bus(bus, signals);
             return;
         }
@@ -203,6 +213,61 @@ impl Board {
             .observe_edge(was, false, &self.tom.raster, debug);
     }
 
+    fn tick_risc<D: Capture>(
+        &mut self,
+        at: u64,
+        bus: &mut Arbiter,
+        signals: &mut Signals,
+        debug: &mut D,
+    ) -> bool {
+        let was = self.blitter.active();
+        let mut active_write = None;
+        let blitter = &mut self.blitter;
+        let mut port = RiscPort {
+            bus,
+            at,
+            device: |beat: Beat, write: bool| {
+                if D::ENABLED && write && blitter.debug_active_write(beat) {
+                    active_write.get_or_insert(beat.addr);
+                }
+                blitter.access(beat, write)
+            },
+        };
+        let busy = core::mem::take(&mut self.gpu_host_busy);
+        let tick = if D::ENABLED {
+            let (tick, trace) = self
+                .gpu
+                .tick_debug_faults(&mut port, busy, debug.faults_enabled());
+            if let Some(address) = active_write.filter(|_| debug.faults_enabled()) {
+                debug.push(DebugEvent::GuestFault(super::faults::diagnostic(
+                    GuestDiagnosticKind::JagActiveBlitterWrite,
+                    GuestCpu::JagGpu,
+                    GuestAccess::Write,
+                    address,
+                    trace.transfer_pc,
+                )));
+            }
+            observe_risc(debug, Variant::Gpu, tick, trace);
+            self.blitter
+                .observe_edge(was, true, &self.tom.raster, debug);
+            tick
+        } else {
+            self.gpu.tick(&mut port, busy)
+        };
+        if let Some(transfer) = tick.transfer {
+            if transfer.seq.is_none() && transfer.kind == top_jrisc::Kind::Write {
+                self.sync_gpu_word(transfer.address);
+                if transfer.width == top_jrisc::Width::Phrase {
+                    self.sync_gpu_word(transfer.address + 4);
+                }
+            }
+        }
+        if self.gpu.take_cpu_irq() {
+            signals.tom |= 1 << 1;
+        }
+        self.jerry.tick(at, bus, &self.wave, debug)
+    }
+
     fn observe_irqs<D: Capture>(&self, signals: &Signals, debug: &mut D) {
         if D::ENABLED && signals.tom != 0 {
             debug.push(DebugEvent::TomIrq {
@@ -215,6 +280,28 @@ impl Board {
 }
 
 impl JagMachine {
+    fn peripheral_deadline(&self, from: u64) -> u64 {
+        let board = &self.board;
+        [
+            board.state.reset,
+            Some(board.jerry.deadline(self.params.grid.audio_48k_period())),
+            board.ports.deadline(),
+            board.cart.deadline(),
+            self.cd_deadline(from),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(u64::MAX)
+    }
+
+    fn cd_deadline(&self, from: u64) -> Option<u64> {
+        self.board
+            .cd
+            .as_ref()
+            .and_then(|cd| cd.deadline(from, !self.board.jerry.chip.serial_clock_internal()))
+    }
+
     pub(super) fn next(&self, from: u64, target: u64) -> Option<u64> {
         let board = &self.board;
         let mut d = Deadline::new(target);
@@ -229,7 +316,7 @@ impl JagMachine {
         ));
         d.include(board.ports.deadline());
         d.include(board.cart.deadline());
-        d.include(board.cd.as_ref().and_then(Device::deadline));
+        d.include(self.cd_deadline(from));
         d.next_at(from)
     }
 
@@ -239,9 +326,29 @@ impl JagMachine {
         run: &mut Execution<'_, X>,
         debug: &mut D,
     ) {
-        self.board
-            .jerry
-            .close_audio(at, self.params.grid.audio_48k_period(), &mut self.av.audio);
+        self.step_with_peripherals(at, run, debug, true, CpuWait::Clock);
+    }
+
+    fn step_with_peripherals<X: Exec, D: Capture>(
+        &mut self,
+        at: u64,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+        peripherals_due: bool,
+        mut cpu_wait: CpuWait,
+    ) -> (CpuWait, bool) {
+        if cpu_wait != CpuWait::Clock
+            && (self.board.state.reset == Some(at) || self.bus.effect_deadline() == Some(at))
+        {
+            cpu_wait = CpuWait::Clock;
+        }
+        if peripherals_due {
+            self.board.jerry.close_audio(
+                at,
+                self.params.grid.audio_48k_period(),
+                &mut self.av.audio,
+            );
+        }
         if self.board.state.reset == Some(at) {
             if D::ENABLED {
                 debug.push(DebugEvent::Reset);
@@ -257,11 +364,13 @@ impl JagMachine {
             );
         }
         let board = &mut self.board;
-        if let Some(cd) = &mut board.cd {
-            cd.host_cut(at);
+        if peripherals_due {
+            if let Some(cd) = &mut board.cd {
+                cd.host_cut(at);
+            }
+            board.ports.host_cut(at);
+            board.cart.host_cut(at);
         }
-        board.ports.host_cut(at);
-        board.cart.host_cut(at);
         let inputs = Inputs {
             ipl: board.state.ipl,
             ..Inputs::default()
@@ -274,18 +383,29 @@ impl JagMachine {
                 .op
                 .sample_video(at, &board.tom.raster, &mut self.bus, debug);
         }
-        if let Some(cd) = &mut board.cd {
-            cd.sample_observed(at, &mut signals, debug);
+        if peripherals_due {
+            if let Some(cd) = &mut board.cd {
+                cd.sample_observed(
+                    at,
+                    !board.jerry.chip.serial_clock_internal(),
+                    &mut signals,
+                    debug,
+                );
+                board
+                    .jerry
+                    .chip
+                    .sample_internal_serial_data(at, || cd.serial_data(at));
+            }
+            signals.jerry |= board
+                .jerry
+                .sample(at, self.bus.period, signals.jerry_serial, debug);
+            board.cart.sample(at, &mut signals);
+            board.ports.sample(at, &mut signals);
         }
-        signals.jerry |= board
-            .jerry
-            .sample(at, self.bus.period, signals.jerry_serial, debug);
-        board.cart.sample(at, &mut signals);
-        board.ports.sample(at, &mut signals);
 
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug);
         board.tom.effects(at, &mut signals);
-        if board.state.next_system == at {
+        if board.state.next_system == at && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
             board.tick_pixels(at, debug);
         }
         board
@@ -298,43 +418,29 @@ impl JagMachine {
         }
 
         let system_edge = board.state.next_system == at;
-        if system_edge {
+        let jerry_write = system_edge && {
             board.state.next_system = deadline(at, 1, self.bus.period);
-            let mut port = RiscPort {
-                bus: &mut self.bus,
-                at,
-            };
-            let busy = core::mem::take(&mut board.gpu_host_busy);
-            let tick = if D::ENABLED {
-                let (tick, trace) =
-                    board
-                        .gpu
-                        .tick_debug_faults(&mut port, busy, debug.faults_enabled());
-                observe_risc(debug, Variant::Gpu, tick, trace);
-                tick
-            } else {
-                board.gpu.tick(&mut port, busy)
-            };
-            if let Some(transfer) = tick.transfer {
-                if transfer.seq.is_none() && transfer.kind == top_jrisc::Kind::Write {
-                    board.sync_gpu_word(transfer.address);
-                    if transfer.width == top_jrisc::Width::Phrase {
-                        board.sync_gpu_word(transfer.address + 4);
-                    }
-                }
-            }
-            if board.gpu.take_cpu_irq() {
-                signals.tom |= 1 << 1;
-            }
-            board.jerry.tick(at, &mut self.bus, debug);
-        }
+            board.tick_risc(at, &mut self.bus, &mut signals, debug)
+        };
         board.observe_irqs(&signals, debug);
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
-            return;
+            return (CpuWait::Clock, false);
         }
-        self.tick_cpu(at, &inputs, run, debug);
-        self.post_and_grant(at, run, debug);
+        let same_ipl = inputs.ipl == board.state.ipl;
+        // A blocked run posted the same request or tried the same active
+        // transfer. Neither result can change until a grant or an effect.
+        let wait = if cpu_wait == CpuWait::Bus && same_ipl {
+            CpuWait::Bus
+        } else {
+            self.tick_cpu(at, &inputs, run, debug)
+        };
+        let wait = if self.post_and_grant(at, run, debug) || !same_ipl {
+            CpuWait::Clock
+        } else {
+            wait
+        };
+        (wait, jerry_write)
     }
 
     fn tick_cpu<X: Exec, D: Capture>(
@@ -343,7 +449,10 @@ impl JagMachine {
         inputs: &Inputs,
         run: &mut Execution<'_, X>,
         debug: &mut D,
-    ) {
+    ) -> CpuWait {
+        if self.cpu.now() > at {
+            return CpuWait::Clock;
+        }
         let ready_pc = self.pending_ready_pc();
         // The ready boundary can be a console self-branch, which the skip
         // would step over without a fetch.
@@ -363,10 +472,7 @@ impl JagMachine {
                     },
                 );
             }
-            return;
-        }
-        if self.cpu.now() > at {
-            return;
+            return CpuWait::Clock;
         }
         let limit = Limit {
             until: at.saturating_add(1),
@@ -388,8 +494,7 @@ impl JagMachine {
             );
             let stop = self.cpu.run(&mut port, inputs, limit);
             if !port.reached() {
-                self.skip_dormant(at, stop);
-                return;
+                return self.cpu_wait(at, stop);
             }
             self.apply_sideload();
         }
@@ -404,11 +509,11 @@ impl JagMachine {
             },
         };
         let stop = self.cpu.run(&mut port, inputs, limit);
-        self.skip_dormant(at, stop);
+        self.cpu_wait(at, stop)
     }
 
-    fn skip_dormant(&mut self, at: u64, stop: top_bus::Stop) {
-        if stop == top_bus::Stop::Dormant {
+    fn cpu_wait(&mut self, at: u64, stop: Stop) -> CpuWait {
+        if stop == Stop::Dormant {
             let next = deadline(
                 at - at % self.params.grid.m68000_period(),
                 1,
@@ -417,6 +522,11 @@ impl JagMachine {
             if next != u64::MAX {
                 self.cpu.skip_to(next);
             }
+            CpuWait::Dormant
+        } else if stop == Stop::Blocked {
+            CpuWait::Bus
+        } else {
+            CpuWait::Clock
         }
     }
 
@@ -468,33 +578,45 @@ impl JagMachine {
         self.board.state.sideloaded = true;
     }
 
-    fn post_and_grant<X: Exec>(
+    fn post_and_grant<X: Exec, D: Capture>(
         &mut self,
         at: u64,
         run: &mut Execution<'_, X>,
-        debug: &mut impl Capture,
-    ) {
+        debug: &mut D,
+    ) -> bool {
         let board = &mut self.board;
         for channel in CHANNELS {
             match channel.key {
                 Dma::Refresh => self.bus.refresh(at, board.op.idle()),
-                Dma::Blitter => board.blitter.post(at, &mut self.bus),
-                Dma::Op => board.op.post(at, &mut self.bus),
+                Dma::Blitter if D::ENABLED || X::OBSERVED || board.blitter.active() => {
+                    board.blitter.post(at, &mut self.bus);
+                }
+                Dma::Op if D::ENABLED || X::OBSERVED || !board.op.idle() => {
+                    board.op.post(at, &mut self.bus);
+                }
                 _ => {}
             }
         }
+        if !D::ENABLED && !X::OBSERVED && !self.bus.can_grant(at) {
+            return false;
+        }
         let gpu_dma = board.gpu.flags() & 0x8000 != 0;
-        let hold = board
-            .op
-            .held_rank()
-            .or_else(|| board.jerry.held_rank())
-            .or_else(|| super::gpu::held_rank(&board.gpu));
-        if let Some(owner) = self.bus.winner(
+        let hold = [
+            board.op.held_rank(),
+            board.jerry.held_rank(),
+            super::gpu::held_rank(&board.gpu),
+            board.blitter.held_rank(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        let owner = self.bus.winner(
             at,
             board.blitter.bushi(),
             [gpu_dma, board.jerry.dma_enabled()],
             hold,
-        ) {
+        );
+        if let Some(owner) = owner {
             self.bus.grant_observed(at, owner, board, debug);
             if debug.load_enabled() {
                 debug.push(DebugEvent::BusGrant {
@@ -529,6 +651,44 @@ impl JagMachine {
         if debug.bus_timeline_enabled() {
             debug.bus_waiting(self.bus.debug_waiting(at));
         }
+        owner == Some(CPU)
+    }
+
+    /// Return the cursor immediately after the last clock consumed. Leave
+    /// every event edge to the ordinary sample/effect/settle/grant path.
+    fn skip_idle_clocks(&mut self, at: u64, boundary: u64, wait: CpuWait) -> Option<u64> {
+        let cpu_period = self.params.grid.m68000_period();
+        // The last clocks use the single-edge path's saturation rules.
+        let boundary = boundary.min(u64::MAX - cpu_period);
+        let limit = if wait == CpuWait::Clock {
+            boundary.min(self.cpu.now())
+        } else {
+            boundary
+        };
+        let period = self.bus.period;
+        let span = self.bus.idle_limit(at, limit).saturating_sub(at);
+        if span <= period || !self.board.can_skip_clocks(at) {
+            return None;
+        }
+        let clocks = self
+            .board
+            .tom
+            .raster
+            .advance_quiet_clocks(span.div_ceil(period));
+        if clocks == 0 {
+            return None;
+        }
+        self.board.gpu.advance_idle_clocks(clocks);
+        self.board.jerry.dsp.advance_idle_clocks(clocks);
+        self.board.jerry.dsp.take_irq_clears();
+        let next = deadline(at, clocks, period);
+        let last = next - period;
+        self.board.state.next_system = next;
+        if wait == CpuWait::Dormant {
+            self.cpu
+                .skip_to(deadline(last - last % cpu_period, 1, cpu_period));
+        }
+        Some(last + 1)
     }
 }
 
@@ -551,9 +711,45 @@ impl Composition for Jag {
     fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
         machine.av.begin_pass();
         let mut cursor = from;
-        while let Some(at) = machine.next(cursor, run.target) {
-            machine.step(at, run, &mut ());
-            cursor = at + 1;
+        if X::OBSERVED || X::STEPPED {
+            while let Some(at) = machine.next(cursor, run.target) {
+                machine.step(at, run, &mut ());
+                cursor = at + 1;
+            }
+        } else {
+            // Scoped to this pass so restore, host writes and topology
+            // changes between calls always start from the device state.
+            let mut peripherals = machine.peripheral_deadline(from);
+            let mut cpu_wait = CpuWait::Clock;
+            loop {
+                let mut next = Deadline::new(run.target);
+                next.include(Some(peripherals));
+                next.include(machine.bus.effect_deadline());
+                next.include(machine.bus.refresh_deadline());
+                next.include(machine.board.blitter.deadline());
+                let boundary = next.next_at(cursor).unwrap_or(run.target);
+                let system = machine.board.state.next_system;
+                let at = cursor.max(system.min(boundary));
+                if at >= run.target {
+                    break;
+                }
+                if at == system
+                    && let Some(after) = machine.skip_idle_clocks(at, boundary, cpu_wait)
+                {
+                    cursor = after;
+                    continue;
+                }
+                let due = at >= peripherals;
+                let reschedule = due || machine.bus.peripheral_effect_at(at);
+                let (wait, jerry_write) =
+                    machine.step_with_peripherals(at, run, &mut (), due, cpu_wait);
+                cpu_wait = wait;
+                // DSP register writes bypass the main-bus effect phase.
+                if reschedule || jerry_write {
+                    peripherals = machine.peripheral_deadline(at + 1);
+                }
+                cursor = at + 1;
+            }
         }
         machine.board.jerry.audio.advance(run.target);
     }

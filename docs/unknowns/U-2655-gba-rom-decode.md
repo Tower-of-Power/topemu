@@ -2,7 +2,7 @@
 system: gba
 component: "ROM decode and untouched memory"
 question: "Which ROM boards mirror or partially drive their final bus beat, and which startup probes depend on untouched RAM?"
-impact: unrated
+impact: medium
 filed_from: "S-GBA-CART (#471)"
 ---
 # U-2655 — GBA ROM decode and untouched memory

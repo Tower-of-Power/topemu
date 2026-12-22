@@ -56,6 +56,8 @@ fn pcm_system(control: u32) -> System<Gba> {
     machine.dma.write(0, 0xc0, Size::Long, FIFO_A);
     machine.dma.write(0, 0xc4, Size::Long, (control << 16) | 1);
     machine.timers.write(0, 0x100, Size::Long, 0x0080_ff00);
+    // These writes belong to cycle 0, so the first cut is after it.
+    system.run_to(cut(1), &mut ()).unwrap();
     system
 }
 

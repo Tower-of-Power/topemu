@@ -700,6 +700,11 @@
 //! holds. VCS and NES return constant costs per board, Lynx can vary them,
 //! and 7800 can select master/8 fast or master/12 for TIA/RIOT \[19].
 //! The board places the write strobe even within a stretched cycle.
+//! A board that has already arbitrated, strobed and sampled a complete
+//! cycle inside its current observation boundary can use
+//! [`Cpu::complete_uninterrupted`]. This checks the pending request and
+//! arbitration pins and produces the same continuation without storing
+//! an intermediate receipt. Cuts through a cycle use the staged protocol.
 //!
 //! At e the board commits a write once or captures the read byte before
 //! applying any read-to-clear effect once. Keep the captured result in the
@@ -1373,7 +1378,7 @@ mod bus;
 mod cpu;
 mod decode;
 
-pub use bus::{AccessKind, BusError, Direction, Lines, Proposal, Timing, Transfer};
+pub use bus::{AccessKind, BusError, Direction, GrantPins, Lines, Proposal, Timing, Transfer};
 pub use cpu::{
     Cpu, DebugPokeError, DebugRegister, M65sc02, M65sc02BitOps, M6502, M6507, Profile, Registers,
     Rp2a03, Rp2a07, Sally, Snapshot,

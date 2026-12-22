@@ -6,8 +6,9 @@
 use top_state::pod_struct;
 
 use crate::{
-    King,
+    King, KramClient,
     bus::{ScsiBus, ScsiInitiator, ScsiPhase, ScsiTarget},
+    king::CLOCKS_PER_DOT,
 };
 
 /// V810 clocks between pseudo-DMA pump edges, measured from KING reset.
@@ -89,22 +90,35 @@ impl King {
         self.state.pio.mismatch = mismatch;
     }
 
-    /// Whether clocks alone change nothing here: no KRAM request, handshake or
-    /// DMA byte is in progress, and the pump would leave its latches as they
-    /// are. The caller has settled the bus since the last register access.
+    /// How many clocks, from the one at line position `position`, only count
+    /// here. A KRAM request waits for its dot, and pump work for the pump
+    /// clock `pump` clocks later. The caller has settled the bus since the
+    /// last register access.
     #[must_use]
-    pub fn board_quiet(&self, target: ScsiTarget) -> bool {
-        let regs = &self.state.regs;
+    pub fn board_quiet_clocks(&self, target: ScsiTarget, position: u16, pump: u16) -> u32 {
+        let (regs, dma) = (&self.state.regs, &self.state.dma);
+        let requests = self.state.requests.iter().any(Option::is_some);
         let dma_byte = self.scsi_dma_active()
             && target.req
             && target.phase == ScsiPhase::DataIn
             && self.scsi_phase_matches(target)
             && regs[1] & RST == 0
             && !self.scsi_ack();
-        self.state.requests.iter().all(Option::is_none)
-            && !self.state.dma.busy()
-            && !dma_byte
-            && self.pump_quiet(target)
+        let dma_word = dma.waiting() && self.state.requests[KramClient::Scsi as usize].is_none();
+        if dma.ack() || dma_word || (dma_byte && !dma.waiting()) {
+            return 0;
+        }
+        let dot = if requests {
+            u32::from(position.wrapping_neg() % CLOCKS_PER_DOT)
+        } else {
+            u32::MAX
+        };
+        let pump = if self.pump_quiet(target) {
+            u32::MAX
+        } else {
+            u32::from(pump)
+        };
+        dot.min(pump)
     }
 
     /// Whether [`King::pump_scsi_pseudo_dma`] would change nothing.

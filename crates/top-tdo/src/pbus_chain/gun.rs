@@ -24,11 +24,11 @@ const COUNTER_HZ: u64 = 20_000_000;
 const COUNTER_MAX: u32 = 0xF_FFFF;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-pub(super) struct GunLatch {
+pub struct GunLatch {
     #[id(1)]
-    pub(super) armed: Option<u32>,
+    pub armed: Option<u32>,
     #[id(2)]
-    pub(super) hit: Option<u32>,
+    pub hit: Option<u32>,
 }
 
 impl GunLatch {

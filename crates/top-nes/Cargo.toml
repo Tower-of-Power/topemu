@@ -11,13 +11,17 @@ description = "NES and Famicom family hardware modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-6502 = { path = "../top-6502" }
 top-apu = { path = "../top-apu" }
+top-ay = { path = "../top-ay" }
 top-bus = { path = "../top-bus" }
 top-cart = { path = "../top-cart", default-features = false }
+top-cheats = { path = "../top-cheats" }
 top-io = { path = "../top-io" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-ym2413 = { path = "../top-ym2413" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-apu", "top-cart", "top-io"]
+deps = ["top-6502", "top-apu", "top-ay", "top-cart", "top-io", "top-ym2413"]

@@ -23,7 +23,9 @@ use top_state::{Pod, StateError};
 use top_time::TdoTimebase;
 
 use devices::{Device, HostSlot, MAX_OUT_BITS, PACKET_BYTES};
-use gun::{Beam, GunLatch, GunTiming};
+#[doc(hidden)]
+pub use gun::GunLatch;
+use gun::{Beam, GunTiming};
 
 pub use devices::TdoController;
 
@@ -40,27 +42,34 @@ pub const PBUS_SLOTS: usize = 8;
 const WORD_BITS: u8 = 32;
 const MAX_IN_BITS: u16 = 576; // Eight 72-bit flightsticks.
 const OUT_WORDS: usize = PBUS_SLOTS * MAX_OUT_BITS / 32;
-const LOAD_CLOCKS: u64 = 12_500;
-const BIT_CLOCKS: u64 = 200;
+#[doc(hidden)]
+pub const LOAD_CLOCKS: u64 = 12_500;
+#[doc(hidden)]
+pub const BIT_CLOCKS: u64 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[repr(u8)]
-enum Phase {
+#[doc(hidden)]
+pub enum Phase {
     Idle = 0,
     Load = 1,
     Shift = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-struct LatchedSlot {
+#[doc(hidden)]
+pub struct LatchedSlot {
     #[id(1)]
     device: Device,
     #[id(2)]
-    packet: [u8; PACKET_BYTES],
+    #[doc(hidden)]
+    pub packet: [u8; PACKET_BYTES],
     #[id(3)]
-    command: u32,
+    #[doc(hidden)]
+    pub command: u32,
     #[id(4)]
-    gun: GunLatch,
+    #[doc(hidden)]
+    pub gun: GunLatch,
 }
 
 impl LatchedSlot {
@@ -89,25 +98,31 @@ pub struct TdoPbusState {
     #[id(8)]
     shift_word: u32,
     #[id(9)]
-    shifted: u8,
+    #[doc(hidden)]
+    pub shifted: u8,
     #[id(10)]
-    phase: Phase,
+    #[doc(hidden)]
+    pub phase: Phase,
     #[id(11)]
-    next_edge: Option<u64>,
+    #[doc(hidden)]
+    pub next_edge: Option<u64>,
     #[id(12)]
     frame_open: bool,
     #[id(13)]
     host: [HostSlot; PBUS_SLOTS],
     #[id(14)]
-    latched: [LatchedSlot; PBUS_SLOTS],
+    #[doc(hidden)]
+    pub latched: [LatchedSlot; PBUS_SLOTS],
     #[id(15)]
-    incoming_bit: u16,
+    #[doc(hidden)]
+    pub incoming_bit: u16,
     #[id(16)]
     outgoing: [u32; OUT_WORDS],
 }
 
 impl TdoPbusState {
-    pub(super) const fn power_on() -> Self {
+    #[must_use]
+    pub const fn power_on() -> Self {
         let mut host = [HostSlot::EMPTY; PBUS_SLOTS];
         host[0] = HostSlot::PAD;
         Self {
@@ -123,7 +138,7 @@ impl TdoPbusState {
         }
     }
 
-    pub(super) fn set_controller(
+    pub fn set_controller(
         &mut self,
         slot: u8,
         host: Option<TdoController>,
@@ -202,25 +217,28 @@ impl TdoPbusState {
         Some([host.gun_target, latched.gun.armed, latched.gun.hit])
     }
 
-    pub(super) const fn frame_open(&self) -> bool {
+    #[must_use]
+    pub const fn frame_open(&self) -> bool {
         self.frame_open
     }
 
-    pub(super) fn close_frame(&mut self) {
+    pub fn close_frame(&mut self) {
         self.frame_open = false;
     }
 
-    pub(super) fn reset_link(&mut self) {
+    pub fn reset_link(&mut self) {
         let host = self.host;
         *self = Self::power_on();
         self.host = host;
     }
 
-    pub(super) fn armed_guns(&self) -> bool {
+    #[must_use]
+    pub fn armed_guns(&self) -> bool {
         self.latched.iter().any(|slot| slot.gun.armed.is_some())
     }
 
-    pub(super) fn next_beam_edge(
+    #[must_use]
+    pub fn next_beam_edge(
         &self,
         clio: &Clio,
         dot_epoch: u64,
@@ -238,7 +256,7 @@ impl TdoPbusState {
             .min()
     }
 
-    pub(super) fn capture_beam(&mut self, clio: &Clio, timebase: TdoTimebase) {
+    pub fn capture_beam(&mut self, clio: &Clio, timebase: TdoTimebase) {
         if !self.armed_guns() {
             return;
         }
@@ -256,7 +274,7 @@ impl TdoPbusState {
     }
 
     /// Unload the previous wire word and start `Load` or the next fast shift.
-    pub(super) fn exchange_word(&mut self, at: u64, clock: u64, send: u32, complete: bool) -> u32 {
+    pub fn exchange_word(&mut self, at: u64, clock: u64, send: u32, complete: bool) -> u32 {
         let first = !self.frame_open;
         let receive = if first { u32::MAX } else { self.shift_word };
         self.shift_word = send;
@@ -267,7 +285,7 @@ impl TdoPbusState {
         receive
     }
 
-    pub(super) fn advance(&mut self, at: u64, clock: u64) {
+    pub fn advance(&mut self, at: u64, clock: u64) {
         if self.next_edge != Some(at) {
             return;
         }
@@ -372,7 +390,11 @@ impl TdoPbusState {
         Ok(())
     }
 
-    pub(super) fn validate_cut(&self, cut: u64, clock: u64) -> Result<(), StateError> {
+    /// Checks the next wire deadline against the restored scheduler cut.
+    ///
+    /// # Errors
+    /// Returns `InvalidScalar` if the deadline falls outside the current phase window.
+    pub fn validate_cut(&self, cut: u64, clock: u64) -> Result<(), StateError> {
         let window = if self.phase == Phase::Load {
             LOAD_CLOCKS
         } else {

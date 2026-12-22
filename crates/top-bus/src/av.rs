@@ -217,6 +217,14 @@ pub trait FrameSink {
         }
     }
 
+    /// Whether the sink accepts longer raster spans. Each raster source and
+    /// each PCM stream keeps its own timestamp order, but calls from
+    /// different streams may interleave differently between source
+    /// selections. The Atari 7800 is the first user.
+    fn relaxed_stream_order(&self) -> bool {
+        false
+    }
+
     /// The video source selected from this board tick onward.
     fn a7800_select(&mut self, _at: u64, _source: SourceId) {}
 
@@ -309,6 +317,9 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     fn a7800_raster(&mut self, origin: u64, span: Span, codes: &[PixelCode], selected: bool) {
         self.video.a7800_raster(origin, span, codes, selected);
     }
+    fn relaxed_stream_order(&self) -> bool {
+        self.video.relaxed_stream_order()
+    }
     fn a7800_select(&mut self, at: u64, source: SourceId) {
         self.video.a7800_select(at, source);
     }
@@ -377,9 +388,11 @@ pub enum SourceId {
     PcfxMixer = 21,
     /// Atari 7800 MARIA paletted raster (ADR-0038).
     Maria = 22,
+    /// Atari 8-bit computer `GTIA` packed colour-clock pairs (ADR-0039 §6).
+    A8Gtia = 23,
 }
 
-const _: () = assert!(SourceId::Maria as u8 <= 0x7f);
+const _: () = assert!(SourceId::A8Gtia as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for RGB blanking.
@@ -415,7 +428,8 @@ impl SourceId {
             | Self::GbaSound
             | Self::A5200Gtia
             | Self::PcfxMixer
-            | Self::Maria => false,
+            | Self::Maria
+            | Self::A8Gtia => false,
         }
     }
 }
@@ -1048,7 +1062,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 23] = [
+        const SOURCES: [SourceId; 24] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1072,6 +1086,7 @@ mod tests {
             SourceId::A5200Gtia,
             SourceId::PcfxMixer,
             SourceId::Maria,
+            SourceId::A8Gtia,
         ];
         const {
             let mut i = 0;
@@ -1083,7 +1098,8 @@ mod tests {
         assert_eq!(
             SOURCES.map(|source| source as u8),
             [
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                23
             ]
         );
     }

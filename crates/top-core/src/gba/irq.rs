@@ -63,7 +63,12 @@
 //! 4. **HALT (consensus for wake mask, single-source for clocks).** HALTCNT
 //!    writes require the CPU's visible R15 to lie in BIOS; authorization and
 //!    byte lanes are shared with POSTFLG at `04000300`. Bit 7 clear consumes
-//!    one cycle after the write before halting. Continue scheduling PPU, APU,
+//!    one cycle after the write before halting. DMA can issue the write for a
+//!    CPU that is in BIOS. The CPU then sleeps before the access it is waiting
+//!    to make, even inside a branch, and makes it after the wake (single-source,
+//!    Mesen2 and the `haltcnt` test; NanoBoyAdvance finishes the branch first) \[6\]. The
+//!    test's `CPUSET DMA` row still reads one clock short here, 4153 against 4154
+//!    (U-2622). Continue scheduling PPU, APU,
 //!    timer and DMA events. With the wake gate true, spend one further cycle
 //!    before resuming the CPU. IME and CPSR.I only govern vectoring. An
 //!    already-pending enabled source therefore permits immediate wake after
@@ -128,7 +133,10 @@
 //!    `src/nba/src/arm/arm7tdmi.hh:34–79,188–219,228–244`.
 //! 6. [Mesen2](https://github.com/SourMesen/Mesen2)
 //!    `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
-//!    `Core/GBA/GbaMemoryManager.cpp:91–98,630–645,706–713`.
+//!    `Core/GBA/GbaMemoryManager.cpp:91–98,118–157,630–645,706–713`,
+//!    `Core/GBA/GbaCpu.h:117–126,199–243`. The `haltcnt` test is
+//!    [hw-test](https://github.com/nba-emu/hw-test)
+//!    `haltcnt/source/main.c:73–98,147–160`.
 //!
 //! \[NBA\] [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance)
 //! revision `55b5cf0ae3d929582ac5bfd486558173502b8354`.
@@ -192,6 +200,15 @@ impl Irq {
     pub(super) fn request(&mut self, bits: u16) {
         self.pending.flags |= bits;
         self.publish |= bits != 0;
+    }
+
+    /// Whether [`Self::step`] and the keypad compare have nothing to do.
+    pub(super) const fn settled(&self) -> bool {
+        !self.publish
+            && !self.key_request
+            && self.wake_due.is_none()
+            && self.pin_due[0].is_none()
+            && self.pin_due[1].is_none()
     }
 
     pub(super) fn step(&mut self, at: u64) {

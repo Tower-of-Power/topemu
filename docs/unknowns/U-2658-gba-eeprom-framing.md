@@ -2,7 +2,7 @@
 system: gba
 component: "EEPROM bus framing and partial writes"
 question: "Which WS aliases really select EEPROM, what drives the other lanes, and how does aborting a packet affect storage?"
-impact: unrated
+impact: medium
 filed_from: "S-GBA-CART (#471)"
 ---
 # U-2658 — GBA EEPROM bus framing and partial writes

@@ -9,6 +9,11 @@
 
 extern crate alloc;
 
+pub mod cpu;
 pub mod family_basic;
+pub mod game_genie;
 pub mod joy;
+pub mod nsf;
 pub mod profile;
+pub mod sunsoft5b;
+pub mod vrc7_audio;

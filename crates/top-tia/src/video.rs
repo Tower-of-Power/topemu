@@ -440,6 +440,12 @@ impl Tia {
     /// as a bit mask. The cell latches once per four clocks, so a run of
     /// clocks sharing a cell is filled at once.
     fn playfield_run(&mut self, h0: u16, n: u16) -> u64 {
+        if self.pf == [0; 3] && !self.cell {
+            if h0 == HBLANK_CLOCKS || (h0..h0 + n).contains(&(HBLANK_CLOCKS + 79)) {
+                self.reflect = self.control & 1 != 0;
+            }
+            return 0;
+        }
         let mut mask = 0;
         let mut k = 0;
         while k < n {
@@ -832,14 +838,87 @@ impl Tia {
             let n = (limit - done).min(self.quiet_clocks()).min(64);
             self.render(self.timing.h, n, rev, &mut out[usize::from(done)..]);
             // The registers hold, so the queue only counts down.
-            for _ in 1..n {
-                self.effects(None, rev);
+            if self.queue[0].is_some() {
+                for _ in 1..n {
+                    self.effects(None, rev);
+                }
             }
             done += n;
             self.timing
                 .skip_clocks(n - u16::from(partial && done == starts));
         }
         done
+    }
+
+    /// Run colour-clock starts without a new bus write. The state initially
+    /// holds the preceding start (except at power-on tick zero), and ends
+    /// at the last start, before its trailing edge. The callback receives
+    /// each part of a scanline with its physical horizontal position.
+    pub fn run_clock_starts(
+        &mut self,
+        mut at: u64,
+        period: u64,
+        mut clocks: u64,
+        rev: Revision,
+        mut emit: impl FnMut(u64, u16, u16, &[PixelCode]),
+    ) {
+        let mut pixels = [PixelCode(0); LINE_CLOCKS as usize];
+        let mut lean = Lean::OFF;
+        while clocks != 0 {
+            if at != 0 {
+                self.timing.end_clock(at, None);
+            }
+            let h = self.timing.h;
+            let x = self.timing.position();
+            let raster = self.timing.raster();
+            let n = u16::try_from(clocks.min(u64::from(LINE_CLOCKS - h))).unwrap_or_default();
+            let out = &mut pixels[..usize::from(n)];
+            let mut done = 0;
+            while done < n {
+                let h = self.timing.h;
+                let rest = &mut out[usize::from(done)..];
+                let mut count = 0;
+                if self.queue[0].is_none() && self.timing.blank_next_clock.is_none() {
+                    if h < 67 && !rev.short_late_motion && self.still() {
+                        if h == 0 {
+                            self.extend = false;
+                            self.timing.bar = false;
+                        }
+                        count = (n - done).min(67 - h);
+                        let blank = self.timing.video_blank;
+                        if !blank {
+                            self.collisions |= HITS[usize::from(self.object_sources())];
+                        }
+                        rest[..usize::from(count)].fill(PixelCode(
+                            SourceId::Tia.pixel_tag()
+                                | PixelCode::SOURCE_BLANK
+                                | HBLANK
+                                | (u32::from(blank) * VBLANK),
+                        ));
+                        self.timing.skip_clocks(count - 1);
+                    } else if self.segment_ready(None) {
+                        self.settle(&mut lean);
+                        // Keep the final clock held at its start. The next
+                        // iteration supplies its trailing edge.
+                        let starts = (n - done).min(LINE_CLOCKS - 1 - h);
+                        count = self.segments(starts, true, &mut None, rev, rest);
+                        lean.known = false;
+                    }
+                }
+                if count == 0 {
+                    rest[0] = self.clock(None, rev, &mut lean);
+                    count = 1;
+                }
+                done += count;
+                if done != n {
+                    self.timing.end_clock(at + u64::from(done) * period, None);
+                }
+            }
+            emit(at, raster, x, out);
+            clocks -= u64::from(n);
+            at += u64::from(n) * period;
+        }
+        self.settle(&mut lean);
     }
 
     /// Catch up a half-open interval of Md ticks through at most one line.

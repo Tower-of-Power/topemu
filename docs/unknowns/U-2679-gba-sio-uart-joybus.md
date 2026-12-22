@@ -26,4 +26,6 @@ Capture UART frames with each parity and FIFO option and test error IRQs. Reprod
 
 Apply the register and byte-level contracts from the SIO header.
 
+In JOY Bus mode (RCNT bits 15-14 = 3) the unit drives SC and SD low. The evidence is indirect: with no cable the mGBA suite reads both lines as 0 there, where a floating line would read 1. No capture shows the level a second unit would see.
+
 See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.

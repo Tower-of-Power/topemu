@@ -1646,8 +1646,13 @@ impl<H: Hooks> LineSink for Hl<'_, H> {
 
 impl MdExt for Chips {}
 
-fn data_detail(word: u16, command: obs::Command) -> Detail {
-    let destination = match command.code & 15 {
+/// Port write code as Mode 5 names it. With M5 clear only CD1 selects.
+const fn write_code(code: u8, mode5: bool) -> u8 {
+    if mode5 { code & 15 } else { (code & 2) | 1 }
+}
+
+fn data_detail(word: u16, command: obs::Command, mode5: bool) -> Detail {
+    let destination = match write_code(command.code, mode5) {
         1 => obs::Destination::Vram,
         3 => obs::Destination::Cram,
         5 => obs::Destination::Vsram,
@@ -1660,8 +1665,8 @@ fn data_detail(word: u16, command: obs::Command) -> Detail {
     }
 }
 
-const fn dest_space(code: u8) -> Option<VdpSpace> {
-    match code & 15 {
+const fn dest_space(view: &FifoView) -> Option<VdpSpace> {
+    match write_code(view.code, view.registers[1] & 4 != 0) {
         1 => Some(VdpSpace::Vram),
         3 => Some(VdpSpace::Cram),
         5 => Some(VdpSpace::Vsram),
@@ -1839,7 +1844,7 @@ fn fifo_control_diff(
             emit(VdpFifoEvent::DmaStart {
                 kind,
                 source: after.source_address,
-                dest_space: dest_space(after.code),
+                dest_space: dest_space(after),
                 dest_address: after.address,
                 length_beats: match after.dma_length {
                     0 => 65_536,
@@ -2442,7 +2447,16 @@ impl Devices<3> for Chips {
             Target::VdpStatus => {
                 let half = self.timing.next_dot.saturating_sub(at) * 2
                     <= self.timing.next_dot - self.timing.last_dot;
-                Some((self.vdp.read_status(0, half), 0x03ff))
+                // With M5 clear the read itself clears the requests.
+                let before = self.vdp.raster().observed_irq();
+                let status = self.vdp.read_status(0, half);
+                pending(
+                    hooks,
+                    Time::md(at),
+                    before,
+                    self.vdp.raster().observed_irq(),
+                );
+                Some((status, 0x03ff))
             }
             _ => None,
         }
@@ -2562,7 +2576,7 @@ impl Devices<3> for Chips {
                     hooks.vdp_fifo(VdpFifoEvent::Enqueue {
                         master: req.master,
                         source: None,
-                        dest_space: dest_space(before.code),
+                        dest_space: dest_space(&before),
                         dest_address: before.address,
                         code: before.code,
                         value: word,
@@ -2581,7 +2595,7 @@ impl Devices<3> for Chips {
                         obs::CLAIM_VDP_DATA,
                         obs::KIND_VDP_DATA,
                         obs::SOURCE_VDP,
-                        data_detail(word, command),
+                        data_detail(word, command, self.vdp.fifo_view().registers[1] & 4 != 0),
                     );
                 }
                 debug_assert!(accepted);

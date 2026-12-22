@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "DRAM refresh"
 question: "How do the eight-cycle threshold, OP STOP and a REFRATE write interact when they occur close together?"
 impact: high
