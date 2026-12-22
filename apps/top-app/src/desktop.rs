@@ -1764,12 +1764,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     game.refresh = true;
                 }
             }
-            ShellCommand::OpenDebugger => self.toggle_debugger(),
+            ShellCommand::OpenDebugger => self.toggle_debugger()?,
             // A layout preset from the command palette (UX-A6): the
             // workspace opens first when it is closed.
             ShellCommand::DebuggerPreset(preset) => {
                 if !self.show_debugger {
-                    self.toggle_debugger();
+                    self.toggle_debugger()?;
                 }
                 self.debugger.apply_preset(preset);
                 if let Some(game) = &mut self.game {
@@ -1798,7 +1798,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
-    fn toggle_debugger(&mut self) {
+    fn stop_jag_capture(&mut self) -> io::Result<()> {
+        if let Some(game) = &mut self.game
+            && game.view.jag_capture_supported()
+        {
+            game.core.send(top_runtime::Command::Workspace(
+                top_host_api::WorkspaceCommand::StopJagCapture,
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn toggle_debugger(&mut self) -> io::Result<()> {
         if self
             .game
             .as_ref()
@@ -1809,17 +1820,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 "The 32X CD debugger requires Exact. Choose Exact under Machine in Game settings, then reopen the disc.".into(),
                 8.0,
             );
-            return;
+            return Ok(());
         }
         if self.game.as_ref().is_some_and(|game| game.linked) {
-            return;
+            return Ok(());
         }
-        self.show_debugger = !self.show_debugger;
+        if self.show_debugger {
+            self.stop_jag_capture()?;
+        }
         if let Some(game) = &mut self.game {
             self.debugger
                 .set_running(!game.core.runtime.status().paused);
             game.refresh = true;
         }
+        self.show_debugger = !self.show_debugger;
+        Ok(())
     }
 }
 

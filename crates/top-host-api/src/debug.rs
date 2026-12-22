@@ -18,6 +18,7 @@ mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
 mod huc6270;
+mod jag_load;
 mod lspc;
 mod lynx_audio;
 mod lynx_buffers;
@@ -52,6 +53,7 @@ pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
 pub use huc6270::*;
+pub use jag_load::*;
 pub use lspc::*;
 pub use lynx_audio::*;
 pub use lynx_buffers::*;
@@ -2550,6 +2552,23 @@ pub trait Probe {
     /// # Errors
     /// Returns the same errors as [`Self::pcfx_faults_view`].
     fn clear_pcfx_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the Jaguar bus load capture is running, when supported.
+    fn jag_load_enabled(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// The session does not support Jaguar bus load capture.
+    fn set_jag_load(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Capture is disabled or has yet to cover a complete field.
+    fn jag_load_view(&self) -> Result<JagLoadView, DebugError> {
         Err(DebugError::Unsupported)
     }
 

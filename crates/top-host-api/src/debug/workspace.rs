@@ -12,6 +12,8 @@ pub enum WorkspaceCommand {
     Raster(bool),
     ClearRaster,
     NeoBus(bool),
+    JagLoad(bool),
+    StopJagCapture,
     ClearNeoBus,
     NeoFaults(bool),
     ClearNeoFaults,
@@ -160,6 +162,11 @@ impl WorkspaceCommand {
             Self::GbConsole(config) => probe.set_gb_console(config),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
+            Self::JagLoad(on) => probe.set_jag_load(on),
+            Self::StopJagCapture => {
+                probe.set_profiler(false)?;
+                probe.set_jag_load(false)
+            }
             Self::ClearNeoBus => probe.clear_neo_bus(),
             Self::NeoFaults(on) => probe.set_neo_faults(on),
             Self::ClearNeoFaults => probe.clear_neo_faults(),
