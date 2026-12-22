@@ -60,6 +60,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Lynx => "shader.atari.lynx",
         System::PcEngine => "shader.nec.pce",
         System::PcEngineCd => "shader.nec.pcecd",
+        System::PcEngineLd => "shader.nec.pceld",
         System::SuperGrafx => "shader.nec.sgx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
@@ -709,20 +710,20 @@ impl DesktopOptions {
         ) = match system {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
-            System::S32x => (
-                &self.mars,
-                Layout::MegaDrive,
-                Some(MD_SHARED),
-                Some(MD_SHARED),
-                false,
-            ),
-            System::X32Cd => (
-                &self.x32cd,
-                Layout::MegaDrive,
-                Some(MD_SHARED),
-                Some(MD_SHARED),
-                false,
-            ),
+            System::S32x | System::X32Cd | System::MegaCd | System::MegaDrive | System::MegaLd => {
+                let options = match system {
+                    System::S32x => &self.mars,
+                    System::X32Cd => &self.x32cd,
+                    _ => &self.md,
+                };
+                (
+                    options,
+                    Layout::MegaDrive,
+                    Some(MD_SHARED),
+                    Some(MD_SHARED),
+                    false,
+                )
+            }
             System::GameGear => (&self.gg, Layout::GameGear, None, None, true),
             System::MasterSystem => (
                 &self.sms,
@@ -730,13 +731,6 @@ impl DesktopOptions {
                 None,
                 Some(SMS_SHARED_CONTROLS),
                 true,
-            ),
-            System::MegaCd | System::MegaDrive | System::MegaLd => (
-                &self.md,
-                Layout::MegaDrive,
-                Some(MD_SHARED),
-                Some(MD_SHARED),
-                false,
             ),
             System::Sc3000 => (
                 &self.sc3000,
@@ -783,7 +777,9 @@ impl DesktopOptions {
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
-            System::PcEngineCd => (&self.pce_cd, Layout::PcEngine, None, None, false),
+            System::PcEngineCd | System::PcEngineLd => {
+                (&self.pce_cd, Layout::PcEngine, None, None, false)
+            }
             System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (

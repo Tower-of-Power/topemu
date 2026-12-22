@@ -469,6 +469,7 @@ pub const MASTER_TICKS_PER_LINE: u32 = 1_365;
 /// VCE field lengths with control bit 2 clear and set, respectively.
 pub const FIELD_LINES: [u16; 2] = [262, 263];
 
+use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
 use top_huc6280::{Cpu, Lines};
@@ -533,6 +534,10 @@ pub enum PceError {
     Device,
     CdMedia,
     CdUnavailable,
+    LdFirmwareMissing,
+    LdFirmwareInvalid,
+    LdMediaMissing,
+    LdMediaInvalid,
     /// The Arcade Card Duo adds no 192 KiB, so it needs Super CD-ROM² or
     /// Duo hardware. Original units take the Arcade Card Pro.
     ArcadeDuoNeedsSuperCd,
@@ -648,7 +653,7 @@ impl System<Pce> {
         accessories: PceAccessories,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, rom, instance, None, accessories, true)
+        Self::new_pce_board(profile, rom, instance, None, accessories, true, None)
     }
 
     /// Build a CD-capable board with normalized firmware and a fixed disc manifest.
@@ -677,6 +682,9 @@ impl System<Pce> {
         if accessories.tennokoe2 {
             return Err(PceError::ExpansionConflict);
         }
+        if boot.board.firmware == cd::FirmwareRole::NecPac {
+            return Err(PceError::LdFirmwareInvalid);
+        }
         Self::new_pce_board(
             profile,
             boot.firmware,
@@ -684,7 +692,96 @@ impl System<Pce> {
             Some(boot),
             accessories,
             true,
+            None,
         )
+    }
+
+    /// Boot a `LaserActive` NEC PAC with LD-ROM² or CD media.
+    ///
+    /// # Errors
+    /// Refuses missing or unidentified firmware, absent or invalid media,
+    /// or an incompatible controller/rear-port attachment.
+    pub fn new_pce_ld(
+        boot: super::ld::LdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        let firmware = boot
+            .firmware
+            .filter(|rom| !rom.is_empty())
+            .ok_or(PceError::LdFirmwareMissing)?;
+        let pac = super::ld::identify_nec_pac(firmware).ok_or(PceError::LdFirmwareInvalid)?;
+        Self::new_pce_ld_checked(
+            firmware,
+            pac.region,
+            boot.media,
+            boot.hucard,
+            accessories,
+            instance,
+        )
+    }
+
+    pub(super) fn new_pce_ld_checked(
+        firmware: &[u8],
+        region: crate::CdRegion,
+        media: super::ld::LdBootMedia,
+        hucard: Option<&[u8]>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        use super::ld::{LdBootMedia, Pac};
+        if accessories.tennokoe2 {
+            return Err(PceError::ExpansionConflict);
+        }
+        let profile = super::ld::nec_pac_profile(region);
+        let (discs, sides) = match media {
+            LdBootMedia::LaserDisc(sides) => {
+                if sides.iter().any(|side| !side.valid())
+                    || !sides
+                        .windows(2)
+                        .all(|pair| pair[0].sequence < pair[1].sequence)
+                {
+                    return Err(PceError::LdMediaInvalid);
+                }
+                (
+                    sides.iter().map(|side| (*side.digital).clone()).collect(),
+                    sides,
+                )
+            }
+            LdBootMedia::Cd(discs) => (discs, Box::<[crate::LdSide]>::default()),
+        };
+        if discs.is_empty() {
+            return Err(PceError::LdMediaMissing);
+        }
+        let boot = CdBoot {
+            board: cd::CdBoard {
+                unit: cd::CdUnit::Duo,
+                firmware: cd::FirmwareRole::NecPac,
+            },
+            firmware,
+            discs,
+            bram: None,
+        };
+        let mut pac = Pac::new(sides);
+        pac.card = hucard
+            .map(|rom| SlotCard::new(rom, PceMapper::Linear))
+            .transpose()?;
+        Self::new_pce_board(
+            profile,
+            firmware,
+            instance,
+            Some(boot),
+            accessories,
+            true,
+            Some(pac),
+        )
+        .map_err(|error| {
+            if error == PceError::CdMedia {
+                PceError::LdMediaInvalid
+            } else {
+                error
+            }
+        })
     }
 
     /// Build the CORE1 fixture with a blank raster and the board mixer.
@@ -703,6 +800,7 @@ impl System<Pce> {
             None,
             PceAccessories::default(),
             false,
+            None,
         )
     }
 
@@ -716,6 +814,9 @@ impl System<Pce> {
         boot: CdBoot<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
+        if boot.board.firmware == cd::FirmwareRole::NecPac {
+            return Err(PceError::LdFirmwareInvalid);
+        }
         Self::new_pce_board(
             profile,
             boot.firmware,
@@ -723,6 +824,7 @@ impl System<Pce> {
             Some(boot),
             PceAccessories::default(),
             false,
+            None,
         )
     }
 
@@ -733,6 +835,7 @@ impl System<Pce> {
         boot: Option<CdBoot<'_>>,
         accessories: PceAccessories,
         single_video: bool,
+        pac: Option<super::ld::Pac>,
     ) -> Result<Self, PceError> {
         if let Some(boot) = &boot {
             boot.board.admit(profile.mapper)?;
@@ -757,7 +860,14 @@ impl System<Pce> {
                 return Err(PceError::RomSize);
             }
             params.install_cd(boot.board, &boot.discs)?;
-            Expansion::cd(boot)
+            let mut expansion = Expansion::cd(boot);
+            if let Some(pac) = pac {
+                params.install_ld(&pac.sides, pac.card.as_ref().map(SlotCard::bytes));
+                if let Expansion::Cd(cd) = &mut expansion {
+                    cd.drive.pac = Some(Box::new(pac));
+                }
+            }
+            expansion
         } else if accessories.tennokoe2 {
             Expansion::tennokoe2()
         } else {
