@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Direct Jaguar launch and generation-checked durable stores.
 
-use std::{io, num::NonZeroU64, path::PathBuf};
+use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
-    Board, BootError, Cartridge, CartridgeFormat, Console, Executable, Expansion, Firmware,
-    JagStandard, MAX_EXECUTABLE_LEN, Profile, Role, Sideload, SideloadError,
+    Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Executable,
+    Expansion, Firmware, JagOptions, JagStandard, MAX_EXECUTABLE_LEN, Profile, Role, Sideload,
+    SideloadError,
 };
-use top_host_api::{CoreSession, DebugError, PortSet, StateError, Time};
+use top_host_api::{CoreSession, PortSet, StateError, Time};
 use top_session::{PauseHandle, WriteAck, jag::JagSession};
 
 use crate::{
@@ -18,6 +19,7 @@ use crate::{
 #[derive(Clone)]
 pub struct JagLaunch {
     pub firmware: Firmware,
+    pub machine_options: JagOptions,
     pub cartridge: Option<Cartridge>,
     /// An explicit development upload, which never has a cartridge beside it.
     pub sideload: Option<Sideload>,
@@ -43,16 +45,17 @@ impl JagLaunch {
                     sideload,
                     0,
                     NonZeroU64::MIN,
-                    &self.label,
-                    &self.pad_label,
+                    (&self.label, &self.pad_label),
+                    self.machine_options,
                 ),
-                None => JagSession::boot_cartridge(
+                None => JagSession::boot_with_options(
                     self.firmware,
                     self.cartridge,
+                    Arc::from([]),
                     0,
                     NonZeroU64::MIN,
-                    &self.label,
-                    &self.pad_label,
+                    (&self.label, &self.pad_label),
+                    self.machine_options,
                 ),
             }
             .map_err(io::Error::other)?;
@@ -145,6 +148,15 @@ impl RuntimeSession for JagRuntime {
         self.session.ticks_per_second()
     }
 
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            self.session
+                .enter_integrity_claim(top_session::IntegrityClaim::Hardcore)
+        } else {
+            Ok(())
+        }
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.session.behaviour_epoch())
     }
@@ -159,10 +171,6 @@ impl RuntimeSession for JagRuntime {
 
     fn slot_ready(&self) -> bool {
         self.session.slot_ready()
-    }
-
-    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.session.set_integrity_mode(enabled)
     }
 
     fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {

@@ -209,7 +209,7 @@ error-libretro-core-incompatible = This libretro core is not compatible with { -
 jaguar-console = Jaguar
 jaguar-cd-console = Jaguar CD
 jaguar-standard-pad = Jaguar Control Pad
-jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-boot retail|developer] [--region ntsc|pal] [--sideload FILE --sideload-ready 0xPC]
+jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--sideload FILE --sideload-ready 0xPC]
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
 jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.
 jaguar-firmware-expected = { $profile } requires { $role } ({ $image }, { $length } bytes)
@@ -236,3 +236,10 @@ jaguar-sideload-entry = The program's start address is odd or outside the loaded
 jaguar-sideload-firmware = A development sideload needs a development boot ROM: --boot stub93, stub94 or open.
 # Context: Launch-failure reason. --sideload-ready is a command-line flag, never translated. Room: a paragraph.
 jaguar-sideload-ready-pc = The --sideload-ready address must be an even 24-bit address.
+
+jaguar-cd-speed-unqualified = Fixed CD speeds require a qualified Jaguar CD firmware row. Select native CD speed to continue.
+jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar firmware, board and machine options.
+jaguar-claim-cd-speed = Integrity claims require guest-controlled Jaguar CD data speed.
+jaguar-claim-clock-scale = Integrity claims require the stock Jaguar console clock.
+jaguar-claim-idle-loop = Integrity claims require Jaguar idle-loop skipping to be off.
+jaguar-claim-unqualified = This Jaguar firmware and media combination is still awaiting qualification for integrity claims.

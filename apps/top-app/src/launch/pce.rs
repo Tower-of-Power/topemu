@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Starting a PC Engine or TurboGrafx-16 `HuCard` (ADR-0033, #542).
+//! Starting a PC Engine, TurboGrafx-16 or `SuperGrafx` `HuCard` (ADR-0033,
+//! #542, #547).
 //!
 //! The console model with its region strap (`pce.model`), the bit order of the
 //! file (`pce.encoding`) and the save devices (`pce.tennokoe2`,
 //! `pce.memory_base`) are power-on identity: they apply when the game starts.
 //! The display area, the GT screen and run-ahead apply at once.
 //!
-//! With the console on Auto, a known card's region decides, and otherwise a
-//! `(USA)` or `(U)` tag in the file name picks the TurboGrafx-16 and anything
-//! else the PC Engine. The name tag is a product choice: a US card usually
+//! With the console on Auto, a `SuperGrafx` card (a `.sgx` file, or one the
+//! player filed under that system) runs on the `SuperGrafx`. For any other card a
+//! known card's region decides, and otherwise a `(USA)` or `(U)` tag in the
+//! file name picks the TurboGrafx-16 and anything else the PC Engine. The name tag is a product choice: a US card usually
 //! refuses to run on the Japanese console.
 //!
 //! The media identity for the library, cheats and patches is the SHA-1 of the
@@ -22,7 +24,7 @@
 use std::{io, num::NonZeroU64, path::PathBuf};
 
 use top_content::{
-    FamilyResolution, Source,
+    Family, FamilyResolution, Source,
     pce::{Encoding, HuCardError, Mapper, Options as HuCardOptions},
 };
 use top_host_api::{OptionCategory, OptionDef, OptionValue};
@@ -111,10 +113,11 @@ pub(crate) fn card_options(config: &Config, key: &str) -> HuCardOptions {
 }
 
 /// The console the player chose, or `None` for Auto.
-fn chosen_region(config: &Config, key: &str) -> Option<PceRegion> {
+fn chosen_console(config: &Config, key: &str) -> Option<PceBase> {
     match option(config, key, PCE_MODEL_KEY) {
-        Some("japan") => Some(PceRegion::Japan),
-        Some("us") => Some(PceRegion::UnitedStates),
+        Some("japan") => Some(PceBase::PcEngine),
+        Some("us") => Some(PceBase::TurboGrafx16),
+        Some("sgx") => Some(PceBase::SuperGrafx),
         _ => None,
     }
 }
@@ -186,6 +189,7 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
                 ("auto", "Auto"),
                 ("japan", "PC Engine (Japan)"),
                 ("us", "TurboGrafx-16 (US)"),
+                ("sgx", "SuperGrafx"),
             ],
         ),
         choice(
@@ -240,11 +244,24 @@ pub(crate) fn describe_board_short(config: &Config, key: &str, bytes: &[u8]) -> 
 }
 
 /// The launch choices a start of `source` uses, on the desktop and headless.
-pub(crate) fn launch_options(config: &Config, key: &str, source: &Source) -> PceLaunchOptions {
+/// `family` is the library system the card resolved to.
+pub(crate) fn launch_options(
+    config: &Config,
+    key: &str,
+    source: &Source,
+    family: Family,
+) -> PceLaunchOptions {
+    let console = chosen_console(config, key);
     PceLaunchOptions {
         card: card_options(config, key),
-        region: chosen_region(config, key),
+        region: console.map(|base| match base {
+            PceBase::TurboGrafx16 => PceRegion::UnitedStates,
+            PceBase::PcEngine | PceBase::SuperGrafx => PceRegion::Japan,
+        }),
         region_hint: us_name(source),
+        supergrafx: console.map_or(family == Family::SuperGrafx, |base| {
+            base == PceBase::SuperGrafx
+        }),
         live: live_options(config, key),
     }
 }
@@ -284,7 +301,7 @@ pub(crate) fn stage(
     resolution: FamilyResolution,
     card: Option<HuCardOptions>,
 ) -> Result<Staged, Refusal> {
-    let mut options = launch_options(config, &key, &source);
+    let mut options = launch_options(config, &key, &source, resolution.family);
     if let Some(card) = card {
         options.card = card;
     }
@@ -325,7 +342,7 @@ pub(crate) fn stage(
         files,
         board,
         svp_cartridge_boot: false,
-        family: top_content::Family::PcEngine,
+        family: resolution.family,
         disc_targets: Vec::new(),
         launch: Launch::Pce(Box::new(PceStart {
             prepared,
@@ -348,7 +365,10 @@ mod tests {
         let usa = Source::file("Game (USA).pce");
         assert_eq!(us_name(&japan), None);
         assert_eq!(us_name(&usa), Some(PceRegion::UnitedStates));
-        assert_eq!(chosen_region(&config, "game"), None);
+        assert_eq!(chosen_console(&config, "game"), None);
+        let auto = launch_options(&config, "game", &japan, Family::SuperGrafx);
+        assert!(auto.supergrafx);
+        assert!(!launch_options(&config, "game", &japan, Family::PcEngine).supergrafx);
         assert_eq!(card_options(&config, "game").encoding, None);
         config.options.insert(PCE_MODEL_KEY.into(), "japan".into());
         config
@@ -356,7 +376,8 @@ mod tests {
             .entry("game".into())
             .or_default()
             .insert(PCE_ENCODING_KEY.into(), "reversed".into());
-        assert_eq!(chosen_region(&config, "game"), Some(PceRegion::Japan));
+        assert_eq!(chosen_console(&config, "game"), Some(PceBase::PcEngine));
+        assert!(!launch_options(&config, "game", &japan, Family::SuperGrafx).supergrafx);
         assert_eq!(
             card_options(&config, "game").encoding,
             Some(Encoding::BitReversed)

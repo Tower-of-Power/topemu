@@ -507,6 +507,51 @@ impl<P: Profile> Cpu<P> {
             && self.state.entry == Entry::None
     }
 
+    /// Whether a completion is part of an instruction rather than reset or
+    /// hardware interrupt entry. BRK, including its vector, is an instruction.
+    #[must_use]
+    pub fn debug_completing_instruction(&self) -> bool {
+        matches!(self.state.entry, Entry::None | Entry::Brk)
+    }
+
+    /// Whether the next cycle completion is the return of an RTS or RTI.
+    #[must_use]
+    pub fn debug_completing_return(&self) -> bool {
+        matches!(
+            (self.state.phase, self.instruction().0),
+            (Phase::RtsDummy, Op::Rts) | (Phase::PullHigh, Op::Rti)
+        )
+    }
+
+    /// Whether the microsequence is at the next opcode or interrupt dispatch.
+    #[must_use]
+    pub fn debug_at_dispatch(&self) -> bool {
+        self.state.phase == Phase::Fetch
+    }
+
+    /// Whether an NMI edge is already waiting for a poll or vector decision.
+    #[must_use]
+    pub const fn debug_nmi_pending(&self) -> bool {
+        self.state.nmi_pending
+    }
+
+    /// Whether this continuation has selected the NMI entry or vector.
+    #[must_use]
+    pub fn debug_nmi_selected(&self) -> bool {
+        self.state.entry == Entry::Nmi
+            || matches!(self.state.phase, Phase::VectorLow | Phase::VectorHigh)
+                && self.state.vector == 0xfffa
+    }
+
+    /// The hardware interrupt vector due to finish at the next completion.
+    /// This includes an NMI that redirected an IRQ or BRK.
+    #[must_use]
+    pub fn debug_interrupt_vector(&self) -> Option<u16> {
+        (self.state.phase == Phase::VectorHigh
+            && (self.state.vector == 0xfffa || self.state.entry == Entry::Irq))
+            .then_some(self.state.vector)
+    }
+
     /// Whether the CPU stands between two instructions: the next opcode fetch is
     /// proposed, or granted and not yet strobed. A debugger may poke the registers
     /// here. An instruction in flight, an interrupt or reset sequence and a jam are

@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Jaguar launch options and shared state, movie and peer admission.
+
+use alloc::{vec, vec::Vec};
+use top_core::jag::{CdSpeed, ClockScale, JagOptions};
+use top_host_api::{
+    DebugError, EnhancementClass, OptionCategory, OptionDef, OptionValue, StateError,
+};
+
+use super::JagSession;
+use crate::IntegrityClaim;
+
+pub const CD_SPEED_KEY: &str = "jag_cd_speed";
+pub const CLOCK_SCALE_KEY: &str = "jag_clock_scale";
+pub const IDLE_LOOP_KEY: &str = "jag_idle_loop_skip";
+
+pub const CD_SPEED_CLAIM_REFUSAL: &str = "Jaguar CD speed override changes the machine.";
+pub const CLOCK_SCALE_CLAIM_REFUSAL: &str = "Jaguar 5/4 clock scaling changes the machine.";
+pub const IDLE_LOOP_CLAIM_REFUSAL: &str = "Jaguar idle-loop skipping changes the machine.";
+pub const UNQUALIFIED_CLAIM_REFUSAL: &str =
+    "This Jaguar firmware and media row is not qualified for integrity claims.";
+
+pub const SIDELOAD_CLAIM_REFUSAL: &str =
+    "A Jaguar development sideload cannot be used in integrity mode.";
+
+pub(super) const MACHINES_CATEGORY: &str = "jag_machine";
+
+/// Compatibility key for a Jaguar movie or a private netplay handshake.
+/// The fingerprint also covers firmware, media, power-on seed and clocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JagReplayIdentity {
+    pub machine: [u8; 16],
+    pub behaviour_epoch: u32,
+    pub schema: u64,
+    pub options: JagOptions,
+}
+
+impl JagSession {
+    #[must_use]
+    pub fn replay_identity(&self) -> JagReplayIdentity {
+        let (machine, behaviour_epoch, schema) = self.system.jag_state_identity();
+        JagReplayIdentity {
+            machine,
+            behaviour_epoch,
+            schema,
+            options: self.system.jag_options(),
+        }
+    }
+
+    /// Check a remote Jaguar identity before accepting events or a checkpoint.
+    ///
+    /// # Errors
+    /// The peer resolved different machine settings or other identity data.
+    pub fn check_peer(&self, peer: JagReplayIdentity) -> Result<(), StateError> {
+        let own = self.replay_identity();
+        if peer.options != own.options {
+            return Err(StateError::IncompatibleOption(super::STATE_SETTINGS));
+        }
+        if peer != own {
+            return Err(StateError::Incompatible);
+        }
+        Ok(())
+    }
+
+    /// Apply ADR-0005 admission. ADR-0035 starts with no qualified rows.
+    ///
+    /// # Errors
+    /// Returns the development sideload, the active machine-altering option,
+    /// or the missing qualification.
+    pub fn enter_integrity_claim(&self, _claim: IntegrityClaim) -> Result<(), DebugError> {
+        Err(DebugError::IntegrityOption(
+            if self.system.jag_is_sideload() {
+                SIDELOAD_CLAIM_REFUSAL
+            } else {
+                option_claim_refusal(self.system.jag_options()).unwrap_or(UNQUALIFIED_CLAIM_REFUSAL)
+            },
+        ))
+    }
+}
+
+pub(super) const fn option_claim_refusal(options: JagOptions) -> Option<&'static str> {
+    if !matches!(options.cd_speed, CdSpeed::Native) {
+        Some(CD_SPEED_CLAIM_REFUSAL)
+    } else if matches!(options.clock_scale, ClockScale::FiveFour) {
+        Some(CLOCK_SCALE_CLAIM_REFUSAL)
+    } else if options.idle_loop_skip {
+        Some(IDLE_LOOP_CLAIM_REFUSAL)
+    } else {
+        None
+    }
+}
+
+pub(super) fn values(options: JagOptions) -> [(&'static str, &'static str); 3] {
+    [
+        (CD_SPEED_KEY, options.cd_speed.key()),
+        (CLOCK_SCALE_KEY, options.clock_scale.key()),
+        (
+            IDLE_LOOP_KEY,
+            if options.idle_loop_skip { "on" } else { "off" },
+        ),
+    ]
+}
+
+pub(super) fn schema(
+    options: JagOptions,
+    cd_board: bool,
+    cd_override_available: bool,
+) -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let categories = vec![OptionCategory {
+        key: MACHINES_CATEGORY.into(),
+        label: "Jaguar machine".into(),
+        description: "Jaguar launch settings".into(),
+    }];
+    let mut defs = Vec::new();
+    if cd_board {
+        let mut choices = vec![("native", "Guest-controlled")];
+        if cd_override_available {
+            choices.extend([("1x", "Fixed 1×"), ("2x", "Fixed 2×")]);
+        }
+        defs.push(definition(
+            CD_SPEED_KEY,
+            "CD data speed",
+            "A fixed override needs a qualified CD row and applies only to data. CD audio stays at 44.1 kHz.",
+            &choices,
+            options.cd_speed != CdSpeed::Native,
+        ));
+    }
+    defs.push(definition(
+        CLOCK_SCALE_KEY,
+        "Console clock",
+        "Scales the CPU, system bus, video and internal audio clocks together.",
+        &[("1/1", "Stock (1/1)"), ("5/4", "5/4")],
+        options.clock_scale != ClockScale::Stock,
+    ));
+    defs.push(definition(
+        IDLE_LOOP_KEY,
+        "Idle-loop skip",
+        "Skips bus fetches for a 68000 self-branch in console ROM. This can change contention.",
+        &[("off", "Off"), ("on", "On")],
+        options.idle_loop_skip,
+    ));
+    (categories, defs)
+}
+
+fn definition(
+    key: &str,
+    label: &str,
+    description: &str,
+    choices: &[(&str, &str)],
+    enhanced: bool,
+) -> OptionDef {
+    OptionDef {
+        key: key.into(),
+        label: label.into(),
+        description: description.into(),
+        category: Some(MACHINES_CATEGORY.into()),
+        values: choices
+            .iter()
+            .map(|&(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: choices[0].0.into(),
+        takes_effect_on_load: true,
+        enhancement: Some(if enhanced {
+            EnhancementClass::MachineAltering
+        } else {
+            EnhancementClass::Configuration
+        }),
+    }
+}

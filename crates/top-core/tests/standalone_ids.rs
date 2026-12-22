@@ -2147,3 +2147,54 @@ fn aurora_chunk_identity() {
     });
     assert_eq!(memories, [(CHUNK, 1), (CHUNK, 2), (CHUNK, 3), (CHUNK, 4)]);
 }
+
+#[test]
+fn pcfxga_standalone_identity_requires_aurora_and_parallel_state() {
+    use top_core::pcfx::{Pcfx, PcfxBios, PcfxProfile};
+    use top_state::file;
+
+    let boot = |fxga| {
+        let bios = PcfxBios::synthetic(pcfx_fixture::mailbox_image().into_boxed_slice()).unwrap();
+        let profile = if fxga {
+            PcfxProfile::fxga(&bios, false)
+        } else {
+            PcfxProfile::console(&bios, false)
+        };
+        System::<Pcfx>::pcfx_power_on(profile, bios, INSTANCE).unwrap()
+    };
+    let card = boot(true);
+    let mut console = boot(false);
+    assert_eq!(console.behaviour_epoch(), 5);
+    assert_eq!(card.behaviour_epoch(), 1);
+    assert_ne!(
+        console.pcfx_replay_fingerprint(),
+        card.pcfx_replay_fingerprint()
+    );
+    assert!(card.pcfx_positional_len() > console.pcfx_positional_len());
+    let mut tools = card.pcfx_file_tools().unwrap();
+    let mut wire = vec![0; tools.bound];
+    let len = card.pcfx_save_file(&mut wire, &mut tools).unwrap();
+    let chunks = file_chunks(&wire[..len]);
+    for (tag, version, layout) in [
+        (*b"FXGA", 1, 0xda85_2927_3d44_8dbc),
+        (*b"AURA", 1, 0xff8a_7126_1c4f_0e15),
+    ] {
+        assert!(chunks.contains(&(tag, version, layout)));
+        file::assert_locked_layout(tag, version, layout);
+    }
+    let mut console_tools = console.pcfx_file_tools().unwrap();
+    assert!(
+        console
+            .pcfx_load_file(&wire[..len], &mut console_tools)
+            .is_err()
+    );
+    let len = console
+        .pcfx_save_file(&mut wire, &mut console_tools)
+        .unwrap();
+    let chunks = file_chunks(&wire[..len]);
+    assert!(
+        chunks
+            .iter()
+            .all(|(tag, _, _)| tag != b"AURA" && tag != b"FXGA")
+    );
+}

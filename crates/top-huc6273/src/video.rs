@@ -67,6 +67,17 @@ impl HuC6273 {
         }
     }
 
+    /// Scan one input pixel clock. A dot coincident with falling Hsync has
+    /// index zero. Subsequent pulses count from that edge across divider changes.
+    pub fn clock_dot(&mut self, falling_hsync: bool) -> u16 {
+        let dot = if falling_hsync {
+            0
+        } else {
+            self.front.timing.dot.saturating_add(1)
+        };
+        self.scan_out(dot)
+    }
+
     /// Clock one video dot and return its 12-bit value for the `HuC6261`.
     /// Pass the pixel-clock index since falling Hsync. Call for blank dots too,
     /// even when the board currently selects the lower `HuC6270`.

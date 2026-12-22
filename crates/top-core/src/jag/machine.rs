@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Jaguar grid scheduler. Each deadline runs the ADR-0035 phases once.
+//!
+//! The launch grid supplies every console period. Transport, save devices
+//! and 48 kHz audio use elapsed reference time. See ADR-0035, lines 99–147.
+//!
+//! HACK-0030 v1 suppresses only a quiescent 68000 BRA.S -2 in immutable
+//! console ROM. It skips one CPU clock at a time after the other devices
+//! settle. Reset, IRQ, trace, a changed ROM decode, and any in-flight CPU
+//! instruction use ordinary execution. Bus grants to the other masters
+//! still run on every system edge. Removing branch fetches changes
+//! contention, so this is a machine-altering option (ADR-0035, line 341).
+//! See `docs/hacks/HACK-0030-jag-idle-loop-skip.md`.
 
 use alloc::sync::Arc;
 use core::num::NonZeroU64;
 
 use top_bus::{
-    CycleKind, CycleStatus, Event, Limit, Master,
+    CycleKind, CycleStatus, Event, HackId, Limit, Master,
     arbitration::{Deadline, DmaChannel},
 };
 use top_m68000::{Config, DebugRegister, Inputs, M68000};
@@ -13,7 +24,7 @@ use top_state::{MachineIdentity, StateError, Synced};
 use top_time::{ClockDef, DomainId, Ratio, Time};
 
 use super::{
-    JagTimebase, Profile,
+    CdSpeed, JagOptions, JagTimebase, Profile,
     av::AvCapture,
     board::Board,
     bus::{Arbiter, Port, ReadyPort, RiscPort, deadline},
@@ -106,6 +117,7 @@ pub enum JagBootError {
     CartridgeLength(usize),
     CdMedia,
     Sideload(SideloadError),
+    CdSpeedUnavailable,
     State(StateError),
 }
 
@@ -115,6 +127,9 @@ impl core::fmt::Display for JagBootError {
             Self::CartridgeLength(len) => write!(f, "unsupported Jaguar cartridge size {len}"),
             Self::CdMedia => f.write_str("unsupported Jaguar CD media set"),
             Self::Sideload(err) => err.fmt(f),
+            Self::CdSpeedUnavailable => {
+                f.write_str("CD speed override requires a qualified Jaguar CD row")
+            }
             Self::State(err) => write!(f, "Jaguar state allocation: {err:?}"),
         }
     }
@@ -250,11 +265,38 @@ impl JagMachine {
         if !system_edge {
             return;
         }
-        self.tick_cpu(at, &inputs, debug);
+        self.tick_cpu(at, &inputs, run, debug);
         self.post_and_grant(at, run);
     }
 
-    fn tick_cpu<D: Capture>(&mut self, at: u64, inputs: &Inputs, debug: &mut D) {
+    fn tick_cpu<X: Exec, D: Capture>(
+        &mut self,
+        at: u64,
+        inputs: &Inputs,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+    ) {
+        let ready_pc = self.pending_ready_pc();
+        // The ready boundary can be a console self-branch, which the skip
+        // would step over without a fetch.
+        if ready_pc.is_none()
+            && self.params.options.idle_loop_skip
+            && self.board.state.ipl.level == 0
+            && self.cpu.skip_idle_branch_clock(at, inputs, |pc| {
+                self.board.console_self_branch(pc, self.bus.state.memcon1)
+            })
+        {
+            if X::OBSERVED {
+                run.event(
+                    CPU,
+                    &Event::HardwareHypothesis {
+                        id: HackId::JagIdleLoopSkip,
+                        at,
+                    },
+                );
+            }
+            return;
+        }
         if self.cpu.now() > at {
             return;
         }
@@ -262,7 +304,7 @@ impl JagMachine {
             until: at.saturating_add(1),
             steps: u32::MAX,
         };
-        if let Some(ready_pc) = self.pending_ready_pc() {
+        if let Some(ready_pc) = ready_pc {
             let mut port = ReadyPort::new(
                 Port {
                     bus: &mut self.bus,
@@ -554,7 +596,11 @@ impl System<Jag> {
         sideload: Sideload,
         seed: u64,
         instance: NonZeroU64,
+        options: JagOptions,
     ) -> Result<Self, JagBootError> {
+        if options.cd_speed != CdSpeed::Native && !JagOptions::cd_override_available(&firmware) {
+            return Err(JagBootError::CdSpeedUnavailable);
+        }
         if !development(firmware.console_class) {
             return Err(JagBootError::Sideload(SideloadError::Firmware));
         }
@@ -565,6 +611,7 @@ impl System<Jag> {
             Some(sideload),
             seed,
             instance,
+            options,
         )
     }
 
@@ -581,13 +628,38 @@ impl System<Jag> {
         seed: u64,
         instance: NonZeroU64,
     ) -> Result<Self, JagBootError> {
+        Self::jag_power_on_with_options(
+            firmware,
+            cartridge,
+            discs,
+            seed,
+            instance,
+            JagOptions::default(),
+        )
+    }
+
+    /// Start with explicitly resolved Jaguar machine options and ordered media.
+    ///
+    /// # Errors
+    /// Refuses unqualified speed overrides, invalid media and failed allocation.
+    pub fn jag_power_on_with_options(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        discs: Arc<[CdMedia]>,
+        seed: u64,
+        instance: NonZeroU64,
+        options: JagOptions,
+    ) -> Result<Self, JagBootError> {
+        if options.cd_speed != CdSpeed::Native && !JagOptions::cd_override_available(&firmware) {
+            return Err(JagBootError::CdSpeedUnavailable);
+        }
         if discs.len() > usize::from(u16::MAX) - 4
             || (firmware.expansion.is_none() && !discs.is_empty())
             || discs.iter().any(|disc| disc.tracks().is_empty())
         {
             return Err(JagBootError::CdMedia);
         }
-        Self::jag_assemble(firmware, cartridge, discs, None, seed, instance)
+        Self::jag_assemble(firmware, cartridge, discs, None, seed, instance, options)
     }
 
     fn jag_assemble(
@@ -597,6 +669,7 @@ impl System<Jag> {
         sideload: Option<Sideload>,
         seed: u64,
         instance: NonZeroU64,
+        options: JagOptions,
     ) -> Result<Self, JagBootError> {
         let params = Parameters::new(
             &firmware,
@@ -605,13 +678,14 @@ impl System<Jag> {
             sideload.as_ref(),
             seed,
             TABLE.fingerprint(),
+            options,
         );
         let fingerprint = params.fingerprint();
         let grid = params.grid;
         let mut synced = Synced::new(
             JagMachine {
                 params,
-                board: Board::new(firmware, cartridge, discs),
+                board: Board::new(firmware, cartridge, discs, grid, options.cd_speed),
                 bus: Arbiter::new(grid.system_period().get()),
                 av: AvCapture::default(),
                 sideload,
@@ -643,18 +717,6 @@ impl System<Jag> {
         self.machine.sys.board.state.sideloaded
     }
 
-    /// Why this machine cannot back hardcore, ranked or verified evidence.
-    /// The qualification allow-list is empty (ADR-0035), so there is
-    /// always a reason.
-    #[must_use]
-    pub fn jag_integrity_refusal(&self) -> &'static str {
-        if self.jag_is_sideload() {
-            "A Jaguar development sideload cannot be used in integrity mode."
-        } else {
-            "No Jaguar configuration is qualified for integrity mode yet."
-        }
-    }
-
     #[must_use]
     pub fn jag_profile(&self) -> Profile {
         self.machine.sys.params.profile
@@ -665,14 +727,22 @@ impl System<Jag> {
         self.machine.sys.params.grid
     }
 
+    /// The launch-time option values bound into this machine's identity.
+    #[must_use]
+    pub const fn jag_options(&self) -> JagOptions {
+        self.machine.sys.params.options
+    }
+
     /// Nominal host pacing before Tom can report a programmed field.
     #[must_use]
     pub fn jag_nominal_field_ticks(&self) -> u64 {
         let grid = self.jag_timebase();
-        match self.jag_profile().region {
-            super::JagStandard::Ntsc => grid.ticks_per_second() / 60,
-            super::JagStandard::Pal => grid.ticks_per_second() / 50,
-        }
+        let fps = match self.jag_profile().region {
+            super::JagStandard::Ntsc => 60,
+            super::JagStandard::Pal => 50,
+        };
+        let (p, q) = self.jag_options().clock_scale.ratio().parts();
+        grid.ticks_per_second() * u64::from(q) / (fps * u64::from(p))
     }
 
     /// The next candidate exclusive field cut under the current Tom timing.
