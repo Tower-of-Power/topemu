@@ -230,6 +230,7 @@ impl Registers {
         phase: 0,
     };
 
+    #[must_use]
     pub fn valid(&self, mapper: MapperKind) -> bool {
         if mapper == MapperKind::Huc1 {
             return self.rom_bank < 64
@@ -280,6 +281,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub fn read_port(&self, mapper: MapperKind) -> Option<u8> {
         match self.mode {
             0xc => Some(0x80 | self.response),

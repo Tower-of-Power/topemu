@@ -757,6 +757,7 @@ impl GbQuadSeat {
         ["Seat A", "Seat B", "Seat C", "Seat D"][self as usize]
     }
 
+    #[must_use]
     pub const fn mask(self) -> u8 {
         1 << (self as u8)
     }
@@ -882,6 +883,7 @@ pub struct Dmg07Hub {
 }
 
 impl Dmg07Hub {
+    #[must_use]
     pub const fn new(attached: u8, at: u64) -> Self {
         let powered = attached & GbQuadSeat::A.mask() != 0;
         Self {
@@ -960,6 +962,7 @@ impl Dmg07Hub {
         }
     }
 
+    #[must_use]
     pub const fn deadline(&self) -> u64 {
         let at = if self.next_edge_at < self.wire_at {
             self.next_edge_at
@@ -1209,6 +1212,7 @@ impl Dmg07Hub {
         self.next_edge_at = at.saturating_add(gap);
     }
 
+    #[must_use]
     pub fn valid(&self, occupied: u8) -> bool {
         let powered = self.port_attached & 1 != 0;
         self.powered == powered

@@ -218,6 +218,7 @@ impl RtcSnapshot {
         phase: 0,
     };
 
+    #[must_use]
     pub fn valid(self) -> bool {
         u64::from(self.phase) < GbTimebase::TICKS_PER_SECOND
             && self
@@ -340,14 +341,17 @@ impl Registers {
         false
     }
 
+    #[must_use]
     pub fn bank(self) -> u16 {
         u16::from(self.bank.max(1))
     }
 
+    #[must_use]
     pub fn rtc_register(self) -> Option<usize> {
         (self.ram_enable && (8..=12).contains(&self.select)).then(|| usize::from(self.select - 8))
     }
 
+    #[must_use]
     pub const fn ram_bank(self, wide: bool) -> Option<u8> {
         if self.select <= ram_mask(wide) {
             Some(self.select)
@@ -356,6 +360,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub const fn valid(self, wide: bool, clock: bool) -> bool {
         (wide || self.bank < 128)
             && if clock {

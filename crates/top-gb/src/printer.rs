@@ -84,6 +84,7 @@ pub struct Printer {
 }
 
 impl Printer {
+    #[must_use]
     pub fn deadline(&self) -> u64 {
         self.idle_until
             .unwrap_or(u64::MAX)
@@ -111,6 +112,7 @@ impl Printer {
         }
     }
 
+    #[must_use]
     pub fn reply(&self) -> bool {
         let byte = if self.bits == 0 {
             self.reply_byte()
@@ -288,6 +290,7 @@ impl Printer {
         }
     }
 
+    #[must_use]
     pub fn valid(&self, at: u64) -> bool {
         self.bits < 8
             && self.status & !0x1f == 0

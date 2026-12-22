@@ -180,6 +180,7 @@ pub struct Clock {
 }
 
 impl Clock {
+    #[must_use]
     pub const fn cold() -> Self {
         let mut pages = [0; 64];
         pages[7] = 1;
@@ -190,6 +191,7 @@ impl Clock {
 }
 
 impl Registers {
+    #[must_use]
     pub const fn cold() -> Self {
         Self {
             index: 0,
@@ -202,6 +204,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub fn valid(&self) -> bool {
         self.index < 16
             && self.rom_bank < 32
@@ -215,6 +218,7 @@ impl Registers {
                 .all(|(index, &value)| value & !page_mask(index) == 0)
     }
 
+    #[must_use]
     pub const fn read(self, addr: u16) -> u8 {
         if addr & 1 != 0 {
             return 0xff;

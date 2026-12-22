@@ -67,6 +67,7 @@ impl IrReceiver {
         self.fade = move_counter(self.fade, dt, lit, 96_096);
     }
 
+    #[must_use]
     pub fn senses(self, lit: bool, noise: u32) -> bool {
         lit && self.warm >= 64_000
             && self.fade < 50_096
@@ -74,6 +75,7 @@ impl IrReceiver {
             && noise < (50_096 - self.fade)
     }
 
+    #[must_use]
     pub const fn valid(self) -> bool {
         self.warm <= 68_096 && self.fade <= 96_096
     }

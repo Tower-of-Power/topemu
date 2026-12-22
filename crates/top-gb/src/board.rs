@@ -1219,6 +1219,7 @@ pub const fn owner(strobe: &ArbitrationStrobe, bus: Bus) -> BusOwner {
 }
 
 // These gates are shared by the CPU decoder and the fault observer.
+#[must_use]
 pub const fn ppu_blocks_vram(strobe: &ArbitrationStrobe, kind: Kind) -> bool {
     if matches!(kind, Kind::Write) {
         !strobe.ppu_vram_write_open
@@ -1227,6 +1228,7 @@ pub const fn ppu_blocks_vram(strobe: &ArbitrationStrobe, kind: Kind) -> bool {
     }
 }
 
+#[must_use]
 pub const fn dma_blocks_oam(strobe: &ArbitrationStrobe, kind: Kind) -> bool {
     strobe.oam_dma_transferring
         || (matches!(kind, Kind::Write) && strobe.oam_dma_warmup_oam_write_blocked)

@@ -204,6 +204,7 @@ impl Registers {
         timeout: false,
     };
 
+    #[must_use]
     pub fn valid(&self) -> bool {
         let programming = matches!(self.mode, FlashMode::Program | FlashMode::ProgramHidden);
         self.rom_banks.iter().all(|&bank| bank < 128)
@@ -256,6 +257,7 @@ impl Registers {
         false
     }
 
+    #[must_use]
     pub fn window(self, addr: u16) -> (usize, usize) {
         let window = usize::from(addr >= 0x6000);
         let offset = usize::from(self.rom_banks[window]) * 0x2000 + usize::from(addr & 0x1fff);
@@ -266,6 +268,7 @@ impl Registers {
         self.gates & (4 << window) != 0
     }
 
+    #[must_use]
     pub fn flash_read(&self, mem: &MemBlock, window: usize, offset: usize) -> Option<u8> {
         if !self.flash_selected(window) {
             return None;

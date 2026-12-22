@@ -130,10 +130,12 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub fn bank(self) -> u16 {
         u16::from(self.bank.max(1))
     }
 
+    #[must_use]
     pub const fn valid(self) -> bool {
         self.bank < 16
     }

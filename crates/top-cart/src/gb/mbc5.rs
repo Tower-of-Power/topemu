@@ -170,6 +170,7 @@ impl Registers {
         self.total_ticks = 0;
     }
 
+    #[must_use]
     pub const fn field_level(self, port: u32) -> Level {
         Level::Rumble {
             port,
@@ -178,6 +179,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub const fn valid(self, rumble: bool) -> bool {
         self.rom_bank < 512
             && self.ram_bank < if rumble { 8 } else { 16 }
@@ -185,6 +187,7 @@ impl Registers {
             && (rumble || (!self.rumble_on && self.total_ticks == 0 && self.field_strength == 0))
     }
 
+    #[must_use]
     pub const fn level(self, port: u32) -> Level {
         Level::Rumble {
             port,

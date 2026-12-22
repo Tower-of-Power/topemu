@@ -206,6 +206,7 @@ impl Registers {
         serial: Serial::COLD,
     };
 
+    #[must_use]
     pub const fn enabled(&self) -> bool {
         self.gates == (GATE_1 | GATE_2)
     }
@@ -221,6 +222,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub fn read(&self, addr: u16) -> u8 {
         if addr >= 0xb000 || !self.enabled() {
             return 0xff;
@@ -253,6 +255,7 @@ impl Registers {
         false
     }
 
+    #[must_use]
     pub fn valid(&self, bytes: usize) -> bool {
         self.rom_bank <= 0x7f
             && self.gates <= (GATE_1 | GATE_2)
