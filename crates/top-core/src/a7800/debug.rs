@@ -294,7 +294,7 @@ impl System<A7800> {
             A7800Device::Pokey => bus.sound.inspect_register(address),
             A7800Device::Cartridge => bus.cart.read(super::BusMaster::Sally, address),
             A7800Device::Expansion => match &bus.xm {
-                Some(xm) => xm.read(bus.hsc.as_ref()?, super::BusMaster::Sally, address),
+                Some(xm) => xm.read(bus.hsc.as_ref()?, address, super::BusMaster::Sally),
                 None => bus.hsc.as_ref()?.read(address),
             },
             A7800Device::Tia | A7800Device::Riot => None,
