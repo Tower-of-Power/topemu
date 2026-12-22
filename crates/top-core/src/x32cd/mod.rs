@@ -128,8 +128,9 @@
 //!    on ADEN but applies no blanket ADEN check to I/O; preserve
 //!    device-specific FM and busy checks. R pp. 15–16, 21–27, 36–45
 //!    (official \[7]) for locations; A `m32x/bus-external.cpp:1–15,44–63`,
-//!    `m32x/io-external.cpp:1–170,271–383` \[1]. Pre-enable response unknown,
-//!    U-0201.
+//!    `m32x/io-external.cpp:1–170,271–383` \[1]. Before ADEN the ID,
+//!    adapter control and COMM respond as in `crates/top-core/src/x32/map.rs`;
+//!    the other offsets are unknown, U-0201.
 //! 4. **Other MD initiators — Z80.** The bank selects a 32 KiB Main page for
 //!    `$8000–$FFFF`; preserve the low 15 bits, byte parity and originating
 //!    master. Thus bank `$40` reaches Word RAM on pure disc and native
@@ -220,8 +221,9 @@
 //!    when the adapter FIFO survives; a subsequent push/pop updates the two
 //!    DREQ0 inputs (§10). Restart through RES preserves the SH scheduling
 //!    clock \[1] (`m32x/bus-internal.cpp:1–9`, `m32x/sh7604.cpp:117–137`,
-//!    `sh2.cpp:32–64`, `exceptions.cpp:1–15`, `thread.cpp:60–64`). A's
-//!    initial REN is a model value; the physical edge remains U-0201. Keep
+//!    `sh2.cpp:32–64`, `exceptions.cpp:1–15`, `thread.cpp:60–64`). REN
+//!    reads 1 throughout (`crates/top-core/src/x32/map.rs`, consensus); its
+//!    physical rise time remains U-0201. Keep
 //!    `crates/top-core/src/mcd/mod.rs` §4 for reset *inside* the CD: Main's forced
 //!    gate initialization (word `$FF00` at `$A12002`, then bytes 3, 2, 0 at
 //!    `$A12001`) targets Sub functions including refresh, interrupts and
@@ -652,7 +654,7 @@
 //! - [U-0806] — Combined backup-cartridge select/CART result.
 //! - [U-0807] — Other disc designations and hybrid fallback.
 //! - [U-0808] — Relative audio levels and overload.
-//! - [U-0201] — x32 pre-enable decode; SH initial REN edge.
+//! - [U-0201] — x32 pre-enable decode outside ID, control and COMM; REN rise time.
 //! - [U-0203], [U-0056] — DREQ count edge, abort and multiple consumers.
 //! - [U-0021] — Word RAM DMA first word/end state; U-0205, U-0550,
 //!   U-0220 — reset retention; U-0222 — CD H-INT high word/byte writes;

@@ -24,7 +24,7 @@
 //! | `$900000–$9FFFFF` | ADEN=1, RV=0. Cartridge address is $100000 × BK plus the offset from $900000. The four BK values expose four successive 1 MiB banks. | \[1] pp. 22, 75 `official` |
 //! | `$A130EC–$A130EF` | Adapter ID, bytes `MARS` ($4D415253), independent of ADEN. This is distinct from the padded cartridge header ID `SEGA 32X` at $100–$10F and the module name in the user header. \[7] #28 assigns the application a jurisdiction/region enable code at $1F0. | \[1] p. 15 and [\[7] #28](<https://drive.google.com/file/d/1ynsCctMCU-IT8fy9ugPEL4E_QTyKzTzQ/view>) `official` |
 //! | `$A130F1–$A130FF` odd | Cartridge's own mapper (if implemented by that board). Sega directs software to set RV=1 for these accesses. This is separate from BK. FRAM requires RV=1, while Sega gives no such requirement for SRAM. | \[1] p. 16, \[5] items 7–8 `official` |
-//! | `$A15100–$A1517F` | System register aperture, fields below. \[1] draws the whole aperture before ADEN, but does not establish which offsets besides adapter control respond on each interface revision before enabling. | \[1] pp. 15, 21–27 `official`; pre-enable holes U-0201 `unknown` |
+//! | `$A15100–$A1517F` | System register aperture, fields below. \[1] draws the whole aperture before ADEN, but does not establish which offsets besides adapter control respond on each interface revision before enabling. | \[1] pp. 15, 21–27 `official`; ID, adapter control and COMM before enabling as below; other pre-enable offsets U-0201 `unknown` |
 //! | `$A15180–$A1518B` / `$A15200–$A153FF` | VDP registers / 256-word CRAM, enabled adapter and FM=0. Intervening offsets and $A1518C onward have no documented VDP fields. | \[1] pp. 15–16, 36–41 `official` |
 //! | Z80 bank window onto the above | The Z80 may read the 32X registers through its 68000 bank window (\[1] Table 4.1 marks them Z80-accessible). On retail-class boards (target 2.0B and later) a Z80 **write** to `$840000–$9FFFFF` or `$A15100–$A153FF` locks up the 68000. Separately, after a Z80 PSG access the MD bank output can briefly present the current bank value to the 68000 side; with the bank inside `$000000–$3FFFFF` or `$840000–$9FFFFF` the adapter can treat it as a real access, return its data to the 68000 and corrupt 32X registers. Model these as hazards, not as ordinary cycles. The exact lock-up mechanism and phantom-access window are U-0206. | \[1] pp. 73, 76; \[5] items 15 and 22 `official`; mechanism `unknown` |
 //!
@@ -85,6 +85,32 @@
 //! transaction. Responses to unsupported register widths and holes remain
 //! U-0201. (\[1] pp. 19–34 and \[3] §1, `official` for
 //! the registers and access widths.)
+//!
+//! **Before ADEN.** Three parts of the adapter answer the 68000 while the
+//! host map is still selected, with ordinary register timing.
+//!
+//! 1. The ID at `$A130EC` and adapter control at `$A15100` (\[1] pp. 15, 21,
+//!    `official`).
+//! 2. REN reads 1 from the first access after power-on. It does not depend
+//!    on ADEN, RES or a front-panel reset, and writes to adapter control
+//!    leave it unchanged. Sega's initial program polls it before setting ADEN
+//!    (\[1] p. 96, `official` for eventual readiness). The constant level is
+//!    `consensus`: \[10] m32x.hpp:221 with io-external.cpp:10–17,150–165,
+//!    \[9] registers.rs:347–353 and \[11] 32x.c:218–225. \[11] annotates its
+//!    power-on value as verified, without a board or method, so no
+//!    measurement is claimed here. The physical rise time is U-0201.
+//! 3. All eight COMM words are readable and writable, by byte lane or word.
+//!    A write lands in the shared register, survives the ADEN change and SH-2
+//!    reset release, and is then visible to both SH-2s. The longword clear of
+//!    `$A15128` in the initial program needs both cycles to complete (\[1]
+//!    p. 96, `official`). Storage, lanes and readback are `consensus`: \[10]
+//!    io-external.cpp:81–84,271–275, \[9] registers.rs:254–266,274–301 and
+//!    \[11] memory.c:1189–1230,1238–1328. The initial program writes zero and
+//!    cannot confirm retention, so the hardware check stays in U-0201.
+//!
+//! These rules replace HACK-0018 and HACK-0019. \[9] and \[10] also decode the
+//! rest of the register aperture before ADEN; this module still passes it to
+//! the host (U-0201).
 //!
 //! **SH-2 longword accesses.** Both SH-2s connect to the interface ASIC on
 //! D0–D15. System registers, VDP registers and CRAM are in physical area 0.
