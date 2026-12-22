@@ -3135,7 +3135,8 @@ impl Probe for SnesDebugSession {
             | StepUnit::Beam(_)
             | StepUnit::Source { .. }
             | StepUnit::MariaZone
-            | StepUnit::MariaDli => {
+            | StepUnit::MariaDli
+            | StepUnit::BranchAndDelaySlot { .. } => {
                 return Err(DebugError::Unsupported);
             }
         };
