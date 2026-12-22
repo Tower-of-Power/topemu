@@ -7,7 +7,8 @@ nickname for a Mega Drive, Mega CD and 32X stacked together.
 TopEmu is a pre-release emulator focused on hardware accuracy. It covers the Sega Mega Drive / Genesis, Mega CD / Sega CD, 32X and 32X
 CD, Master System, Game Gear, SG-1000, SC-3000, Neo Geo CD, and 3DO Interactive
 Multiplayer. Support for Pioneer LaserActive with the Sega PAC (Mega LD) and
-Super Nintendo / Super Famicom is in development.
+Super Nintendo / Super Famicom is in development. Atari Jaguar and Atari Jaguar CD
+are implemented and have yet to be verified with real software.
 
 ## Build from source
 
@@ -23,6 +24,10 @@ images and console BIOS files are user-supplied. If a system requires a BIOS,
 configure your own file in the app. 3DO requires a user-supplied system BIOS
 for the selected console model. The project includes source for its open TMSS
 replacement.
+
+Atari Jaguar requires the console boot firmware and Jerry waveform ROM. Atari
+Jaguar CD also requires the CD expansion boot firmware. Supply the optional
+Memory Track cartridge firmware to enable Memory Track saves.
 
 ## Downloads
 

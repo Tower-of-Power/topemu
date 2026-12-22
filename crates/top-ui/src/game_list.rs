@@ -276,6 +276,7 @@ impl Sort {
 
 struct Entry {
     header_name: Option<String>,
+    source_title: String,
     game: Game,
     title: String,
     system: Option<String>,
@@ -293,6 +294,7 @@ impl From<Game> for Entry {
         );
         Self {
             title: game.title.to_lowercase(),
+            source_title: game.title.clone(),
             header_name: game.details.header_name.as_ref().map(|s| s.to_lowercase()),
             system: game.system.as_ref().map(|s| s.to_lowercase()),
             region: game.region.as_ref().map(|s| s.to_lowercase()),
@@ -306,10 +308,30 @@ impl From<Game> for Entry {
 impl Entry {
     fn database<'a>(&self, database: &'a Database) -> Option<&'a DatabaseGame> {
         let hash = self.game.sha1?;
-        if self.game.catalogue_system == System::Tdo {
-            return database.get("tdo")?.get(&hash);
+        match self.game.catalogue_system {
+            System::Tdo | System::Jaguar | System::JaguarCd => {
+                let key = MediaGame::from_game(&self.game)?;
+                database.get(key.system)?.get(&hash)
+            }
+            _ => database.values().rev().find_map(|system| system.get(&hash)),
         }
-        database.values().rev().find_map(|system| system.get(&hash))
+    }
+
+    fn update_jaguar_title(&mut self, database: &Database) {
+        if matches!(
+            self.game.catalogue_system,
+            System::Jaguar | System::JaguarCd
+        ) {
+            let title = self
+                .database(database)
+                .and_then(|record| record.title.as_deref())
+                .unwrap_or(&self.source_title);
+            if self.game.title != title {
+                let title = title.to_owned();
+                self.title = title.to_lowercase();
+                self.game.title = title;
+            }
+        }
     }
 
     fn compatibility(&self, database: &Database) -> Option<Compat> {
@@ -2199,6 +2221,12 @@ impl GameList {
     /// Rebuild the visible rows after the catalog, the filter, the view or the sort changed.
     #[allow(clippy::too_many_lines)] // Keep row filtering, sorting and selection in one rebuild.
     fn refresh(&mut self) {
+        let filters_changed = std::mem::take(&mut self.changed);
+        if filters_changed {
+            for entry in self.entries.values_mut() {
+                entry.update_jaguar_title(&self.database);
+            }
+        }
         let recently_played = self.filter.recently_played;
         let in_view = |entry: &Entry| {
             if recently_played {
@@ -2217,7 +2245,6 @@ impl GameList {
                     entry.has_saves,
                 )
         };
-        let filters_changed = std::mem::take(&mut self.changed);
         if filters_changed {
             self.tv_revision = self.tv_revision.wrapping_add(1);
             self.continue_playing =
@@ -3043,6 +3070,41 @@ mod tests {
                 label: String::new(),
             }),
         }
+    }
+
+    #[test]
+    fn jaguar_titles_and_covers_require_the_matching_system_and_hash() {
+        let mut game = played(1, System::JaguarCd, None);
+        game.sha1 = Some([7; 20]);
+        let id = game.id;
+        let mut list = GameList::default();
+        list.set_games([game]);
+        let record = DatabaseGame {
+            title: Some("Catalogued title".into()),
+            media: vec![GameMedia {
+                front: Some(MediaFile {
+                    url: "https://example.invalid/cover.png".into(),
+                    sha256: None,
+                }),
+                ..GameMedia::default()
+            }],
+            ..DatabaseGame::default()
+        };
+        list.set_database_system("jag", [([7; 20], record.clone())].into());
+        list.refresh();
+        assert_eq!(list.entries[&id].game.title, "Game 1");
+        assert!(list.entries[&id].cover(&list.database, 100).is_none());
+        list.set_database_system("jagcd", [([7; 20], record)].into());
+        list.refresh();
+        let entry = &list.entries[&id];
+        assert_eq!(entry.game.title, "Catalogued title");
+        assert_eq!(
+            entry.cover(&list.database, 100).unwrap().game.system,
+            "jagcd"
+        );
+        list.set_database_system("jagcd", HashMap::new());
+        list.refresh();
+        assert_eq!(list.entries[&id].game.title, "Game 1");
     }
 
     fn grid_list(games: impl IntoIterator<Item = Game>) -> GameList {

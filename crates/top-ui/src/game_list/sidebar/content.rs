@@ -527,7 +527,10 @@ impl Panel<'_> {
     /// the id, so switching it applies that default (UX-A5).
     fn technical(&mut self, ui: &mut Ui, model: &Model<'_>) {
         let game = model.game;
-        let crc = model.hashes.map(|hashes| format!("{:08X}", hashes.crc32));
+        let crc = model
+            .hashes
+            .filter(|_| game.catalogue_system != System::JaguarCd)
+            .map(|hashes| format!("{:08X}", hashes.crc32));
         let sha = game.sha1.map(|hash| hex(&hash));
         let board = model.facts.and_then(|facts| facts.board.as_deref());
         let names = [
@@ -565,7 +568,7 @@ impl Panel<'_> {
                         )
                         .clicked()
                 {
-                    ui.ctx().copy_text(hash_text(hashes));
+                    ui.ctx().copy_text(hash_text(game.catalogue_system, hashes));
                 }
             });
         // Up and Down reach the fold before what it holds.
@@ -757,7 +760,7 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 if let Some(hashes) = model.hashes
                     && ui.button(t!("library-copy-hashes")).clicked()
                 {
-                    ui.ctx().copy_text(hash_text(hashes));
+                    ui.ctx().copy_text(hash_text(game.catalogue_system, hashes));
                     trigger.request_focus();
                     ui.close();
                 }
@@ -909,7 +912,10 @@ pub(super) fn hex(bytes: &[u8]) -> String {
     formatted
 }
 
-fn hash_text(hashes: CartridgeHashes) -> String {
+fn hash_text(system: System, hashes: CartridgeHashes) -> String {
+    if system == System::JaguarCd {
+        return format!("SHA-1: {}", hex(&hashes.sha1));
+    }
     format!(
         "CRC32: {:08X}\nMD5: {}\nSHA-1: {}",
         hashes.crc32,
@@ -958,9 +964,8 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::SuperGrafx => ("SGX", "sys:sgx"),
         System::NeoGeo => ("NEO", "sys:neogeo"),
         System::Tdo => ("3DO", "sys:tdo"),
-        // The games repository does not publish Jaguar labels yet.
-        System::Jaguar => ("JAG", ""),
-        System::JaguarCd => ("JAGCD", ""),
+        System::Jaguar => ("JAG", "sys:jag"),
+        System::JaguarCd => ("JAGCD", "sys:jagcd"),
         System::PcFx => ("PCFX", "sys:pcfx"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),
@@ -999,10 +1004,15 @@ fn diagnostic_log_line(name: &str) -> String {
 
 fn report_form(game: &Game, hashes: CartridgeHashes, log: Option<&str>) -> String {
     let (_, system) = report_system(game.catalogue_system);
-    let size = game
-        .size_bytes
-        .map_or_else(|| "Unknown".into(), |size| size.to_string());
-    let mut identity = format!("{}\nFile size in bytes: {size}", hash_text(hashes));
+    let mut identity = hash_text(game.catalogue_system, hashes);
+    if game.catalogue_system == System::JaguarCd {
+        identity.push_str("\nCRC32, MD5, size: pending (Redump track-set identity)");
+    } else {
+        let size = game
+            .size_bytes
+            .map_or_else(|| "Unknown".into(), |size| size.to_string());
+        let _ = write!(identity, "\nFile size in bytes: {size}");
+    }
     if let Some(name) = log {
         let _ = write!(identity, "\n\n{}", diagnostic_log_line(name));
     }
@@ -1021,6 +1031,21 @@ fn report_form(game: &Game, hashes: CartridgeHashes, log: Option<&str>) -> Strin
 mod tests {
     use super::*;
     use crate::game_list::{CartridgeDetails, GameId};
+
+    #[test]
+    fn jaguar_reports_use_the_catalogue_system_labels() {
+        assert_eq!(report_system(System::Jaguar), ("JAG", "sys:jag"));
+        assert_eq!(report_system(System::JaguarCd), ("JAGCD", "sys:jagcd"));
+        let hashes = CartridgeHashes {
+            crc32: 0,
+            md5: [0; 16],
+            sha1: [1; 20],
+        };
+        assert_eq!(
+            hash_text(System::JaguarCd, hashes),
+            format!("SHA-1: {}", "01".repeat(20))
+        );
+    }
 
     #[test]
     fn sega_32x_cd_reports_use_the_disc_system_label() {
