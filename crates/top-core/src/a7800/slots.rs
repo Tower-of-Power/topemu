@@ -4,14 +4,13 @@
 use core::ops::ControlFlow;
 
 use top_6502::{AccessKind, Cpu, Direction, Lines, Proposal, Registers, Sally, Timing};
-use top_bus::av::{FrameSink, PcmBatch};
+use top_bus::av::FrameSink;
 use top_maria::{DmaAccess, DmaBus, DmaPass, DmaStep, LINE_CELLS, LineRam, RasterSpan, Zone};
 use top_state::{Pod, Stateful};
 use top_time::A7800Timebase as Clock;
 
 use super::{
     BusMaster, CartridgeInspect, Machine, Stop,
-    audio::RATE,
     decode::{Control, Decode, Target},
     guest::GuestBoardEvent,
     ports::{HOST_SLOTS, InputEdge},
@@ -294,6 +293,7 @@ impl Machine {
         }
         let mut tia = cursor
             .saturating_add((Clock::TIA_COLOUR - cursor % Clock::TIA_COLOUR) % Clock::TIA_COLOUR);
+        let mut xm_edge = self.bus.xm.as_ref().map_or(u64::MAX, |xm| xm.next_edge(hz));
         while cursor < trace.target {
             if self.bus.control.fallback() {
                 self.integrate_audio(cursor, listening, &mut output);
@@ -308,7 +308,7 @@ impl Machine {
             let audio = self.mixer.next(hz);
             let cpu = self.board.slot.map_or(0, |slot| slot.next(cursor));
             let input = self.board.inputs[0].map_or(u64::MAX, |edge| edge.at);
-            let at = dot.min(tia).min(audio).min(cpu).min(input);
+            let at = dot.min(tia).min(audio).min(cpu).min(input).min(xm_edge);
             if at >= trace.target {
                 break;
             }
@@ -319,22 +319,7 @@ impl Machine {
             }
 
             self.normal_boundary(at);
-            self.integrate_audio(at, listening, &mut output);
-            if at == audio {
-                if listening.is_some()
-                    && let Some(sink) = output.as_deref_mut()
-                {
-                    sink.a7800_listening_sample(self.mixer.width(hz));
-                }
-                let (first, sample) = self.mixer.close(hz);
-                if let Some(sink) = output.as_deref_mut() {
-                    sink.pcm(PcmBatch {
-                        first,
-                        rate: RATE,
-                        frames: &[sample],
-                    });
-                }
-            }
+            self.audio_edge(at, audio, hz, &mut xm_edge, listening, &mut output);
             self.apply_inputs(at, &mut trace);
             // The sensor reaches the TIA before a VBLANK write or a read on
             // this edge.

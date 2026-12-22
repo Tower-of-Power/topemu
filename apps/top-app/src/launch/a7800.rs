@@ -280,8 +280,10 @@ fn describe(board: &BoardConfig) -> String {
     if board.ym2151 {
         parts.push("YM2151".into());
     }
-    if board.expansion == Expansion::HighScore {
-        parts.push("High Score Cartridge".into());
+    match board.expansion {
+        Expansion::None => {}
+        Expansion::HighScore => parts.push("High Score Cartridge".into()),
+        Expansion::Xm => parts.push("XM".into()),
     }
     parts.push(region_label(board.region).into());
     parts.join(" · ")
