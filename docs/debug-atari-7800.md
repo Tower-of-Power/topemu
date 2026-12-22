@@ -15,7 +15,7 @@ recording first: the debugger refuses while either is on.
 | --- | --- |
 | CPU | Read the listing and registers, set breakpoints and step. |
 | Edit & freeze | Change RAM and CPU registers, hold bytes, undo. |
-| Search | Offered, but it does not work on the 7800 (see [Limits](#limits-at-a-glance)). |
+| Search | Find values in RAM and narrow the results by comparing samples. |
 | CPU and bus | See each bus grant, strobe, hold, MARIA read and interrupt. |
 | MARIA display list | Walk the zones, lines and objects MARIA read. |
 | DMA budget / events | See what each line's DMA cost and where register writes landed. |
@@ -39,10 +39,11 @@ The **CPU** page shows the listing and the registers `PC`, `A`, `X`, `Y`, `S` an
 
 ### Breakpoints
 
-Type `$C000` or `file:line` in **Break at** and select **Add**, or choose a row of the
-listing or a line of the source. Labels are not accepted on the 7800, although the
-hint text mentions them. There are no read or write watchpoint controls on this
-page; use a [GDB](#gdb-target) watchpoint.
+Type `$C000`, a label from the loaded symbols, or `file:line` in **Break at** and
+select **Add**. You can also choose a row of the listing or a line of the source.
+Labels must identify a single location. If the symbol records a cartridge offset,
+the breakpoint stops only on the matching bank. Use [GDB](#gdb-target) to set read
+and write watchpoints.
 
 ### Step
 
@@ -227,6 +228,15 @@ can be 256 freezes holding 64 KiB in all, and freezes cannot overlap. Undo and r
 work only while the machine has not moved since the edit. The history keeps the last
 1024 entries. The general rules are in [debugger mutation](debug-mutation.md).
 
+## Search
+
+Pause and choose a storage region and range. **Start exact** finds a known
+value, and **Start unknown** starts with every candidate in the range. Let the
+game run, pause again, and use **Changed**, **Unchanged**, **Increased**,
+**Decreased**, or a value filter to compare with the last sample. Select
+**New search** to discard the results. To freeze an address from the results,
+enter it on **Edit & freeze**.
+
 ## High-score editor
 
 With a High Score Cartridge fitted, choose **HSC SRAM** on the memory page. The
@@ -297,10 +307,11 @@ Select **Stop GDB server** when done. Turning integrity mode on also stops it.
 
 ## Conditions
 
-The **Conditional rule** form on the CPU page is currently refused on the 7800,
-with or without a condition: use **Break at**. The 7800 session does accept an
-instruction or access rule with a condition and the action Stop, without Every or
-Once, in the [debugger expression language](debug-expressions.md). The names are:
+On the CPU page, use **Conditional rule** to stop at an instruction address.
+Choose **Stop**, keep **Every Nth match** at 1 and leave **Once** unchecked. The
+condition is optional. The session also accepts conditions on access rules
+with the same stop policy. The [debugger expression language](debug-expressions.md)
+provides these names:
 
 | Name | Value |
 | --- | --- |
@@ -487,9 +498,8 @@ late DLI would have put the colour on line L+3: an overrun moves your interrupts
 
 ## Limits at a glance
 
-- **Search** is listed but the 7800 does not implement it. Use **Find hex byte**.
-- **Conditional rule** is refused on the 7800, and labels are not accepted in **Break
-  at**.
+- Freeze search results by address on **Edit & freeze**.
+- Conditional rules support **Stop** on every match.
 - Read and write watchpoints are available through GDB only.
 - A 2600 cartridge on 7800 hardware loads no symbol sidecars.
 - Captures are per field and bounded, except the code / data log, and leaving a page
