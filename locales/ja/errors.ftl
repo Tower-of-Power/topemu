@@ -328,7 +328,7 @@ cheats-gba-session = 現在のセッションはチートを受け付けませ�
 # Context: Launch-failure reason: no Jaguar boot ROM. Room: a paragraph.
 jaguar-need-boot = Jaguar のブートROMが見つかりません。設定 → BIOS で選んでください。
 # Context: Launch-failure reason: the chosen boot ROM file does not match the Boot ROM setting. Room: a paragraph.
-jaguar-wrong-boot = Jaguar のブートROMファイルが「ブートROM」の設定と一致しません。設定 → BIOS で検証済みのイメージを選ぶか、「ブートROM」を「自動」にしてください。
+jaguar-wrong-boot = 設定 → BIOS で Jaguar のブートROMに選んだファイルが「ブートROM」の設定と一致しません。一致する検証済みのイメージを選ぶか、「フォルダーを使う」を押して自動で探してください。
 # Context: Launch-failure reason: no Jaguar DSP wave table ROM. Room: a paragraph.
 jaguar-need-wave = Jaguar の DSP 波形ROMが見つかりません。設定 → BIOS で選んでください。
 # Context: Launch-failure reason: the chosen DSP wave ROM file is another image. Room: a paragraph.

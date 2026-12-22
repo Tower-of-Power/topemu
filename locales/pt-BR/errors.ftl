@@ -330,7 +330,7 @@ cheats-gba-session = a sessão atual não aceita trapaças (modo Hardcore ou fil
 # Context: Launch-failure reason: no Jaguar boot ROM. Room: a paragraph.
 jaguar-need-boot = A boot ROM do Jaguar não foi encontrada. Escolha-a em Configurações → BIOS.
 # Context: Launch-failure reason: the chosen boot ROM file does not match the Boot ROM setting. Room: a paragraph.
-jaguar-wrong-boot = O arquivo da boot ROM do Jaguar não corresponde à opção ROM de boot. Escolha uma imagem verificada em Configurações → BIOS ou defina ROM de boot como Automática.
+jaguar-wrong-boot = O arquivo escolhido para a boot ROM do Jaguar em Configurações → BIOS não corresponde à opção ROM de boot. Escolha ali uma imagem verificada correspondente ou pressione Usar pasta para que ela seja encontrada automaticamente.
 # Context: Launch-failure reason: no Jaguar DSP wave table ROM. Room: a paragraph.
 jaguar-need-wave = A ROM de ondas do DSP do Jaguar não foi encontrada. Escolha-a em Configurações → BIOS.
 # Context: Launch-failure reason: the chosen DSP wave ROM file is another image. Room: a paragraph.

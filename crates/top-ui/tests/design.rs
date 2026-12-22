@@ -6410,13 +6410,13 @@ fn jaguar_save_manager_states() {
     let cd = [
         store(
             "CD unit EEPROM (all discs)",
-            "/home/player/TopEmu/Saves/jag-cd-butch2-ntsc-eeprom.srm",
+            "/home/player/TopEmu/Saves/jag-cd-butch2-eeprom.srm",
             Some(128),
             true,
         ),
         store(
             "Memory Track (all discs)",
-            "/home/player/TopEmu/Saves/jag-cd-butch2-ntsc-memory-track-at29c010.srm",
+            "/home/player/TopEmu/Saves/jag-cd-butch2-memory-track-at29c010.srm",
             None,
             true,
         ),

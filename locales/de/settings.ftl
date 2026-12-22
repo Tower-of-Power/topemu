@@ -1044,6 +1044,7 @@ jag-saves-memory-track = Memory Track (alle Discs)
 jag-saves-cartridge = Modul-EEPROM
 # Context: Jaguar save manager: the cartridge has no save memory. Room: one line.
 jag-saves-none = Dieses Modul kann keine Spielstände speichern.
+jag-saves-no-memory-track = Kein Memory Track eingesetzt. Wähle sein Modulabbild unter Einstellungen → BIOS und prüfe die Einstellung Memory Track.
 # Context: Jaguar save manager opened without a game. Room: two lines.
 jag-saves-choose-game = Öffne die Spieleinstellungen, um den Modul-Spielstand zu verwalten.
 # Context: Import error: the chosen file has the wrong size; $expected and $found are byte counts. Room: two lines.

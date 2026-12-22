@@ -224,20 +224,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 &self.folders,
                 key.as_deref().unwrap_or_default(),
             );
-            manager.images = vec![
-                Image {
-                    name: t!("jag-saves-cd-eeprom"),
-                    path: unit,
-                    lengths: vec![128],
-                    cd_unit: true,
-                },
-                Image {
+            manager.images = vec![Image {
+                name: t!("jag-saves-cd-eeprom"),
+                path: unit,
+                lengths: vec![128],
+                cd_unit: true,
+            }];
+            // A store the session would not open is not offered: an import
+            // would go unread.
+            if jag::memory_track_fitted(&self.config.settings, key.as_deref().unwrap_or_default()) {
+                manager.images.push(Image {
                     name: t!("jag-saves-memory-track"),
                     path: track,
                     lengths: vec![usize::try_from(LARGEST).unwrap_or(usize::MAX)],
                     cd_unit: true,
-                },
-            ];
+                });
+            } else {
+                manager.empty = Some(t!("jag-saves-no-memory-track"));
+            }
         } else if let Some(key) = key {
             match self.jag_cartridge_save(&key) {
                 Ok(Some(image)) => manager.images = vec![image],

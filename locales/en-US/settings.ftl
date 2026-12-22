@@ -1041,6 +1041,8 @@ jag-saves-memory-track = Memory Track (all discs)
 jag-saves-cartridge = Cartridge EEPROM
 # Context: Jaguar save manager: the cartridge has no save memory. Room: one line.
 jag-saves-none = This cartridge has no save memory.
+# Context: Jaguar save manager for a disc game without the Memory Track save cartridge. Room: two lines.
+jag-saves-no-memory-track = No Memory Track is fitted. Choose its cartridge image in Settings → BIOS, and check the Memory Track setting.
 # Context: Jaguar save manager opened without a game. Room: two lines.
 jag-saves-choose-game = Open a game's settings to manage its cartridge save.
 # Context: Import error: the chosen file has the wrong size; $expected and $found are byte counts. Room: two lines.

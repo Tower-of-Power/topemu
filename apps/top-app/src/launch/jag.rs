@@ -141,19 +141,27 @@ pub(crate) fn eeprom_len(bytes: &[u8], source: &Source) -> Option<usize> {
 }
 
 /// The Jaguar CD stores, in slot order: the Memory Track cartridge's EEPROM,
-/// the CD unit's EEPROM and the Memory Track flash.
+/// the CD unit's EEPROM and the Memory Track flash. They belong to the CD
+/// hardware, so the video standard does not name them: a player who changes
+/// it keeps the saves.
 pub(crate) fn cd_save_paths(config: &Config, folders: &Folders, game: &str) -> [PathBuf; 3] {
-    let standard = region_key(region(config, game));
     let part = memory_track_part(config, game).unwrap_or(MemoryTrack::At29c010);
     let saves = folders.path(DataFolder::Saves, config);
     [
-        saves.join(format!("jag-memory-track-cart-{standard}-eeprom.srm")),
-        saves.join(format!("jag-cd-butch2-{standard}-eeprom.srm")),
+        saves.join("jag-memory-track-cart-eeprom.srm"),
+        saves.join("jag-cd-butch2-eeprom.srm"),
         saves.join(format!(
-            "jag-cd-butch2-{standard}-memory-track-{}.srm",
+            "jag-cd-butch2-memory-track-{}.srm",
             part.save_suffix()
         )),
     ]
+}
+
+/// Whether a disc game would start with the Memory Track fitted: the setting
+/// allows it and its cartridge image is chosen.
+pub(crate) fn memory_track_fitted(config: &Config, game: &str) -> bool {
+    memory_track_part(config, game).is_some()
+        && bios::path(config, Slot::MemoryTrack.key()).is_some()
 }
 
 /// The devices of both ports, as controller codes.
@@ -201,13 +209,6 @@ const fn region_name(region: JagStandard) -> &'static str {
     match region {
         JagStandard::Ntsc => "NTSC",
         JagStandard::Pal => "PAL",
-    }
-}
-
-const fn region_key(region: JagStandard) -> &'static str {
-    match region {
-        JagStandard::Ntsc => "ntsc",
-        JagStandard::Pal => "pal",
     }
 }
 
@@ -774,13 +775,12 @@ pub(super) fn stage_cartridge(
                 source.game_path(),
             )))
         })?;
-    let standard = region_key(region(config, &key));
     let saves = folders.path(DataFolder::Saves, config);
     // The CD slots stay unused on a cartridge board.
     let save_paths = [
         files.save.clone(),
-        saves.join(format!("jag-cd-butch2-{standard}-eeprom.srm")),
-        saves.join(format!("jag-cd-butch2-{standard}-memory-track-absent.srm")),
+        saves.join("jag-cd-butch2-eeprom.srm"),
+        saves.join("jag-cd-butch2-memory-track-absent.srm"),
     ];
     debug_assert_eq!(resolution.family, top_content::Family::Jaguar);
     Ok(staged(
@@ -1279,6 +1279,20 @@ mod tests {
             assert_eq!(problem.firmware_system, Some(system));
             assert_eq!(problem.summary, t!("jaguar-need-boot"));
         }
+    }
+
+    #[test]
+    fn cd_saves_stay_put_when_the_video_standard_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().into());
+        let ntsc = Config::default();
+        let mut pal = Config::default();
+        pal.options.insert("jag_region".into(), "pal".into());
+        assert_eq!(
+            cd_save_paths(&ntsc, &folders, "game"),
+            cd_save_paths(&pal, &folders, "game")
+        );
+        assert!(!memory_track_fitted(&ntsc, "game"));
     }
 
     #[test]
