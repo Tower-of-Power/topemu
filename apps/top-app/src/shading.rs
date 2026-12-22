@@ -55,6 +55,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Nes => "shader.nintendo.nes",
         System::Fds => "shader.nintendo.fds",
         System::Snes => "shader.nintendo.snes",
+        System::Gba => "shader.nintendo.gba",
         System::Lynx => "shader.atari.lynx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
@@ -262,7 +263,8 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Fds => System::Fds,
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
-        Family::GameBoyAdvance | Family::Atari5200 | Family::Atari7800 => System::Unidentified,
+        Family::GameBoyAdvance => System::Gba,
+        Family::Atari5200 | Family::Atari7800 => System::Unidentified,
     }
 }
 
@@ -281,6 +283,7 @@ pub(crate) struct DesktopOptions {
     sc3000: VideoOptions,
     a2600: VideoOptions,
     gb: VideoOptions,
+    gba: VideoOptions,
     lynx: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
@@ -365,6 +368,7 @@ impl Default for DesktopOptions {
         let sc_computer = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
         let a2600 = a2600_options(&shader);
         let gb = gb_options(&shader);
+        let gba = gba_options(&shader);
         let lynx = lynx_options(&shader);
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
@@ -416,6 +420,7 @@ impl Default for DesktopOptions {
             tdo,
             a2600,
             gb,
+            gba,
             lynx,
             ngp,
             neogeo,
@@ -459,6 +464,23 @@ fn gb_options(shader: &OptionDef) -> VideoOptions {
         rows,
         categories,
         shader_context: Some(GB_SHADER_CONTEXT),
+    }
+}
+
+/// Game Boy Advance settings: BIOS, boot path, save type, cartridge clock,
+/// screen model, frame blending and LCD presentation shader.
+fn gba_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_runtime::launch::gba::gba_option_schema();
+    let mut shader = shader.clone();
+    shader.category = Some("video".into());
+    "LCD presentation".clone_into(&mut shader.label);
+    "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. Screen model and frame blending are separate options on this page."
+        .clone_into(&mut shader.description);
+    rows.push(shader);
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: Some(GBA_SHADER_CONTEXT),
     }
 }
 
@@ -692,6 +714,7 @@ impl DesktopOptions {
                 Some(GB_SHARED),
                 false,
             ),
+            System::Gba => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
             System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
@@ -722,6 +745,8 @@ pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";
 /// The label context of the Game Boy's `shader` row, "LCD presentation".
 pub(crate) const GB_SHADER_CONTEXT: &str = "gb";
 const LYNX_SHADER_CONTEXT: &str = "lynx";
+/// The label context of the GBA's `shader` row, "LCD presentation".
+const GBA_SHADER_CONTEXT: &str = "gba";
 
 impl OptionSet for VideoOptions {
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
@@ -1372,6 +1397,30 @@ mod tests {
         assert!(find_tv(System::GameGear).is_none());
         assert!(find_tv(System::Sg1000).is_none());
         assert!(find_tv(System::Sc3000).is_none());
+    }
+
+    #[test]
+    fn gba_desktop_options_have_their_own_page_layout_and_shader() {
+        let options = DesktopOptions::default();
+        let (set, meta) = options.resolve(System::Gba);
+        assert_eq!(meta.id, System::Gba);
+        assert_eq!(meta.layout, top_runtime::input::Layout::GameBoyAdvance);
+        assert_eq!(meta.shader_key, "shader.nintendo.gba");
+        let keys: Vec<_> = set.schema().iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                top_runtime::launch::gba::GBA_BIOS_KEY,
+                top_runtime::launch::gba::GBA_BOOT_KEY,
+                top_runtime::launch::gba::GBA_SAVE_TYPE_KEY,
+                top_runtime::launch::gba::GBA_CLOCK_KEY,
+                top_runtime::launch::gba::GBA_RTC_KEY,
+                top_runtime::launch::gba::GBA_SCREEN_KEY,
+                top_runtime::launch::gba::GBA_BLEND_KEY,
+                SHADER_KEY,
+            ]
+        );
+        assert_eq!(set.label_context(SHADER_KEY, None), Some("gba"));
     }
 
     #[test]

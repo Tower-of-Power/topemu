@@ -3,5 +3,6 @@
 
 pub mod a5200;
 pub mod gb;
+pub mod gba;
 pub mod jag;
 pub mod lynx;

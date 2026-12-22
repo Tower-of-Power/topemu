@@ -12,7 +12,7 @@ use crate::{
     AudioBufferTarget,
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_bindings,
-        default_gb_bindings, default_gg_bindings, default_libretro_bindings, default_lynx_bindings,
+        default_gb_bindings, default_gba_bindings, default_gg_bindings, default_libretro_bindings, default_lynx_bindings,
         default_neogeo_bindings, default_nes_bindings, default_ngcd_bindings, default_ngp_bindings,
         default_sms_bindings, default_snes_bindings,
     },
@@ -203,6 +203,8 @@ pub struct Config {
     pub neogeo_bindings: Vec<Binding>,
     #[serde(default = "default_gb_bindings")]
     pub gb_bindings: Vec<Binding>,
+    #[serde(default = "default_gba_bindings")]
+    pub gba_bindings: Vec<Binding>,
     #[serde(default = "default_lynx_bindings")]
     pub lynx_bindings: Vec<Binding>,
     #[serde(default = "default_snes_bindings")]
@@ -243,6 +245,8 @@ pub struct Config {
     pub game_neogeo_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_gb_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_gba_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_lynx_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -289,6 +293,7 @@ impl Default for Config {
             ngp_bindings: default_ngp_bindings(),
             neogeo_bindings: default_neogeo_bindings(),
             gb_bindings: default_gb_bindings(),
+            gba_bindings: default_gba_bindings(),
             lynx_bindings: default_lynx_bindings(),
             snes_bindings: default_snes_bindings(),
             libretro_bindings: default_libretro_bindings(),
@@ -307,6 +312,7 @@ impl Default for Config {
             game_ngp_bindings: BTreeMap::new(),
             game_neogeo_bindings: BTreeMap::new(),
             game_gb_bindings: BTreeMap::new(),
+            game_gba_bindings: BTreeMap::new(),
             game_lynx_bindings: BTreeMap::new(),
             game_snes_bindings: BTreeMap::new(),
             game_libretro_bindings: BTreeMap::new(),
@@ -333,6 +339,7 @@ impl Config {
             Layout::NeoGeoPocket => &self.ngp_bindings,
             Layout::NeoGeo => &self.neogeo_bindings,
             Layout::GameBoy => &self.gb_bindings,
+            Layout::GameBoyAdvance => &self.gba_bindings,
             Layout::Lynx => &self.lynx_bindings,
             Layout::Snes => &self.snes_bindings,
             Layout::Libretro => &self.libretro_bindings,
@@ -350,6 +357,7 @@ impl Config {
             Layout::NeoGeoPocket => &mut self.ngp_bindings,
             Layout::NeoGeo => &mut self.neogeo_bindings,
             Layout::GameBoy => &mut self.gb_bindings,
+            Layout::GameBoyAdvance => &mut self.gba_bindings,
             Layout::Lynx => &mut self.lynx_bindings,
             Layout::Snes => &mut self.snes_bindings,
             Layout::Libretro => &mut self.libretro_bindings,
@@ -368,6 +376,7 @@ impl Config {
             Layout::NeoGeoPocket => &self.game_ngp_bindings,
             Layout::NeoGeo => &self.game_neogeo_bindings,
             Layout::GameBoy => &self.game_gb_bindings,
+            Layout::GameBoyAdvance => &self.game_gba_bindings,
             Layout::Lynx => &self.game_lynx_bindings,
             Layout::Snes => &self.game_snes_bindings,
             Layout::Libretro => &self.game_libretro_bindings,
@@ -385,6 +394,7 @@ impl Config {
             Layout::NeoGeoPocket => &mut self.game_ngp_bindings,
             Layout::NeoGeo => &mut self.game_neogeo_bindings,
             Layout::GameBoy => &mut self.game_gb_bindings,
+            Layout::GameBoyAdvance => &mut self.game_gba_bindings,
             Layout::Lynx => &mut self.game_lynx_bindings,
             Layout::Snes => &mut self.game_snes_bindings,
             Layout::Libretro => &mut self.game_libretro_bindings,
@@ -778,6 +788,7 @@ impl ConfigFile {
             Layout::NeoGeoPocket,
             Layout::NeoGeo,
             Layout::GameBoy,
+            Layout::GameBoyAdvance,
             Layout::Lynx,
             Layout::Snes,
             Layout::Libretro,

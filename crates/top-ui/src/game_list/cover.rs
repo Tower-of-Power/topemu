@@ -64,6 +64,7 @@ impl BoxAspect {
             | System::Atari2600
             | System::GameBoy
             | System::GameBoyColor
+            | System::Gba
             | System::Nes
             | System::Fds
             | System::Snes
@@ -97,6 +98,7 @@ fn system_of(system: &str) -> System {
         "Atari 2600" => System::Atari2600,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
+        "Game Boy Advance" | "GBA" => System::Gba,
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
         "Famicom Disk System" | "Nintendo - Famicom Disk System" | "FDS" => System::Fds,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
@@ -416,6 +418,8 @@ mod tests {
             ("GB", (System::GameBoy.info().color, "GB")),
             ("Game Boy Color", (System::GameBoyColor.info().color, "GBC")),
             ("GBC", (System::GameBoyColor.info().color, "GBC")),
+            ("Game Boy Advance", (System::Gba.info().color, "GBA")),
+            ("GBA", (System::Gba.info().color, "GBA")),
             ("NES / Famicom", (System::Nes.info().color, "NES")),
             ("Famicom Disk System", (System::Fds.info().color, "FDS")),
             ("Super Nintendo", (System::Snes.info().color, "SNES")),
@@ -451,6 +455,7 @@ mod tests {
             System::Atari2600,
             System::GameBoy,
             System::GameBoyColor,
+            System::Gba,
             System::Nes,
             System::Fds,
             System::Snes,

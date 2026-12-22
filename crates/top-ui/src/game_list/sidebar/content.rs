@@ -945,6 +945,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Atari2600 => ("2600", ""),
         System::GameBoy => ("GB", "sys:gb"),
         System::GameBoyColor => ("GBC", "sys:gbc"),
+        System::Gba => ("GBA", "sys:gba"),
         System::Nes => ("NES", "sys:nes"),
         System::Fds => ("FDS", "sys:fds"),
         System::Snes => ("SNES", "sys:snes"),

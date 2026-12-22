@@ -37,6 +37,7 @@ pub enum System {
     NeoGeoPocketColor,
     GameBoy,
     GameBoyColor,
+    Gba,
     Lynx,
     Nes,
     Fds,
@@ -69,13 +70,14 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 23] = [
+    pub const ROWS: [Self; 24] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
         Self::Fds,
         Self::GameBoy,
+        Self::Gba,
         Self::GameBoyColor,
         Self::Nes,
         Self::Snes,
@@ -128,6 +130,13 @@ impl System {
                 "Game Boy",
                 Color32::from_rgb(134, 168, 114),
                 "GB",
+            ),
+            Self::Gba => info(
+                "nintendo.gba",
+                "Nintendo - Game Boy Advance",
+                "Game Boy Advance",
+                Color32::from_rgb(98, 170, 180),
+                "GBA",
             ),
             Self::GameBoyColor => info(
                 "nintendo.gbc",
@@ -222,12 +231,13 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 21] = [
+    pub const CATALOG: [Self; 22] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
         Self::Fds,
         Self::GameBoy,
+        Self::Gba,
         Self::GameBoyColor,
         Self::Nes,
         Self::Snes,
