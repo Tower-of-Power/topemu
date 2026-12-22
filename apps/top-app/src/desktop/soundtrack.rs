@@ -904,7 +904,7 @@ impl Player {
     ) -> io::Result<()> {
         let resume_spc = self.paused_spc.take();
         let resume_nsf = self.paused_nsf.take();
-        let resume_gsf = self.paused_gsf.take();
+        let held_gba_player = self.paused_gsf.take();
         self.stop();
         self.view.paused = false;
         let Some(album) = &self.album else {
@@ -1099,7 +1099,7 @@ impl Player {
                     return Ok(());
                 };
                 let volume = effective_volume(master, self.view.volume);
-                let player = if let Some((paused_idx, player)) = resume_gsf
+                let player = if let Some((paused_idx, player)) = held_gba_player
                     && paused_idx == index
                 {
                     player
@@ -1761,7 +1761,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let is_nsf = crate::library::is_nsf_path(&source.path);
         let is_nes_family =
             matches!(family, Some(Family::Nes | Family::Fds)) && source.member.is_none();
-        let is_gsf = crate::library::is_gsf_path(&source.path);
+        let gsf_source = crate::library::is_gsf_path(&source.path);
         let is_gba = family == Some(Family::GameBoyAdvance) && source.member.is_none();
         let config = &self.config.settings;
         let local = self.library_data.local(id);
@@ -1792,15 +1792,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 } else {
                     Vec::new()
                 };
-                let gsf_paths = if is_gsf || is_gba {
+                let gsf_paths = if gsf_source || is_gba {
                     discover_gsf_paths(&source.path)
                 } else {
                     Vec::new()
                 };
                 let album = if !gsf_paths.is_empty() {
-                    build_gsf_album(gsf_paths, is_gsf.then_some(source.path.as_path()))
+                    build_gsf_album(gsf_paths, gsf_source.then_some(source.path.as_path()))
                         .map(Album::Gsf)
-                } else if is_gsf {
+                } else if gsf_source {
                     Err(t!("library-soundtrack-gsf-unreadable"))
                 } else if let Some(path) = nsf_path {
                     build_nsf_album(path).map(Album::Nsf)

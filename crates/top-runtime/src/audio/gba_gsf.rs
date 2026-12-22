@@ -461,8 +461,7 @@ impl GsfAudio {
     /// # Errors
     /// Returns an error if the machine fails to mount or the thread cannot spawn.
     pub fn spawn(
-        file: NsfFile,
-        playlist_index: usize,
+        file: GsfFile,
         repeat: bool,
         volume: MasterVolume,
     ) -> io::Result<(Self, AudioOutput)> {
