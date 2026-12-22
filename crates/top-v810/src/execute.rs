@@ -350,7 +350,7 @@ impl Cpu {
     }
 
     // True when the instruction has more work after the LDSR clock.
-    fn load_system(&mut self, id: u8, value: u32) -> bool {
+    pub(crate) fn load_system(&mut self, id: u8, value: u32) -> bool {
         match id {
             0 => self.s.eipc = value & !1,
             1 => self.s.eipsw = value & psw::MASK,

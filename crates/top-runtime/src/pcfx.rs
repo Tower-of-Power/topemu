@@ -251,7 +251,10 @@ impl RuntimeSession for PcfxRuntimeSession {
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
-        (self.session.integrity_mode(), false)
+        (
+            self.session.integrity_mode(),
+            self.session.outside_writes() != 0,
+        )
     }
 }
 

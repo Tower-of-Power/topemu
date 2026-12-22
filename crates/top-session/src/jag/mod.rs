@@ -38,10 +38,18 @@ const CAPS: SessionCaps = SessionCaps {
     preserves_state_on_load_failure: true,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Input {
     Reset,
-    Pad { port: u8, buttons: u16 },
+    Pad {
+        port: u8,
+        buttons: u16,
+    },
+    /// Twelve keypad levels, packed as [`input::with_keypad`] reads them.
+    Keypad {
+        port: u8,
+        keys: u16,
+    },
     Tray(bool),
     Disc(Option<u16>),
 }
@@ -240,7 +248,12 @@ impl JagSession {
             self.events.pop_front();
             match input {
                 Input::Pad { port, buttons } => {
-                    self.system.jag_set_pad(port, input::standard_pad(buttons));
+                    let pad = input::with_buttons(self.system.jag_pad(port), buttons);
+                    self.system.jag_set_pad(port, pad);
+                }
+                Input::Keypad { port, keys } => {
+                    let pad = input::with_keypad(self.system.jag_pad(port), keys);
+                    self.system.jag_set_pad(port, pad);
                 }
                 Input::Reset => {
                     let _ = self.system.jag_schedule_reset(at);
@@ -403,6 +416,10 @@ impl CoreSession for JagSession {
             HostEventKind::Pad { port, buttons } if port < 2 => Input::Pad {
                 port: u8::try_from(port).map_err(|_| EventError::Unsupported)?,
                 buttons,
+            },
+            HostEventKind::AtariKeypad { port, rows } if port < 2 => Input::Keypad {
+                port: u8::try_from(port).map_err(|_| EventError::Unsupported)?,
+                keys: input::keypad_keys(rows).ok_or(EventError::Unsupported)?,
             },
             HostEventKind::Reset(ResetKind::Soft) => Input::Reset,
             HostEventKind::DiscEjected(open) if self.system.jag_cd_tray().is_some() => {

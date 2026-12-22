@@ -34,6 +34,7 @@ use crate::{
 };
 
 mod backup;
+mod debug;
 mod input;
 mod movie;
 mod present;
@@ -41,6 +42,9 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use debug::{
+    PCFX_BIOS, PCFX_DRAM, PCFX_FXBMP, PCFX_INTERNAL_BACKUP, PCFX_IO, PCFX_MEMORY, PCFX_V810,
+};
 pub use movie::{PcfxMovie, PcfxMovieEntry};
 pub use present::{PCFX_RGB_REVISION, PcfxPresentation};
 pub use state::PcfxCheckpoint;
@@ -59,7 +63,7 @@ const NOMINAL_TICKS: u64 = 263 * PcfxTimebase::LINE;
 const TICKS_PER_SECOND: NonZeroU64 = NonZeroU64::new(PcfxTimebase::RATE).unwrap();
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: true,
@@ -99,6 +103,7 @@ impl core::error::Error for PcfxBackupBootError {}
 #[allow(clippy::struct_excessive_bools)] // Independent timeline flags.
 pub struct PcfxSession {
     system: System<Pcfx>,
+    debug: Option<Box<debug::PcfxDebug>>,
     backups: PcfxBackups,
     instance: NonZeroU64,
     discs: Box<[CdMedia]>,
@@ -207,6 +212,7 @@ impl PcfxSession {
         let selected = system.pcfx_disc(system.cut()).0.unwrap_or(0);
         Self {
             backups: PcfxBackups::new(&system),
+            debug: None,
             capture: Capture::new(system.pcfx_field(), system.pcfx_pcm_index()),
             states: Box::new(state::Tools::new(&system)),
             options: vec![fxbmp_option()],
@@ -269,6 +275,7 @@ impl PcfxSession {
                 .map_err(|_| EventError::Refused)?;
         }
         self.system = system;
+        self.debugger_discontinuity();
         self.backups.rebase(&self.system);
         self.instance = instance;
         *self.states = state::Tools::new(&self.system);
@@ -373,6 +380,12 @@ impl PcfxSession {
         self.gate.forced
     }
 
+    /// Number of changing debugger transactions and admitted timed debugger writes.
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.gate.outside_writes
+    }
+
     #[must_use]
     pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
         self.gate.active_claim()
@@ -390,6 +403,7 @@ impl PcfxSession {
         }
         self.gate.check_entry(self.cut().edge)?;
         self.disable_rewind();
+        self.debug = None;
         self.gate.enter(claim);
         Ok(())
     }
@@ -441,8 +455,13 @@ impl PcfxSession {
             return Err(StateError::Invalid);
         }
         if target != self.cut() {
+            let from = self.cut();
             self.open_capture();
-            self.advance(target)?;
+            let result = self.advance(target);
+            if self.cut() != from {
+                self.debugger_discontinuity();
+            }
+            result?;
         }
         Ok(())
     }
@@ -695,8 +714,37 @@ impl CoreSession for PcfxSession {
         // Advancement on a caller's private timeline stays private until a
         // checkpoint is restored. Prediction below rolls back its own branch.
         self.private |= !retained;
-        if self.finish_field(ctl.video).is_err() {
+        let from = self.cut();
+        let debug_live = retained && !self.integrity_mode() && self.playback.is_none();
+        let mut debug_stop = None;
+        if debug_live && self.debug.is_some() {
+            if (!self.capture_open || self.capture.field.start == from)
+                && self.debugger_apply_freezes().is_err()
+            {
+                return self.stop(target);
+            }
+            match self.debugger_run(target) {
+                Ok(stop) => debug_stop = stop,
+                Err(reason) => return RunOutcome::Stopped(reason),
+            }
+            if self.system.pcfx_field_info(self.capture.field).is_none()
+                && let Some(reason) = debug_stop
+            {
+                return RunOutcome::Stopped(reason);
+            }
+        }
+        let finalized = self.finish_field(ctl.video);
+        if !retained && self.cut() != from {
+            self.debugger_discontinuity();
+        }
+        if finalized.is_err() {
             return self.stop(target);
+        }
+        if debug_live {
+            self.debugger_field_end(target, &mut debug_stop);
+            if self.debugger_apply_freezes().is_err() {
+                return self.stop(target);
+            }
         }
         if retained && !self.private && self.cadence.is_some_and(|(_, complete)| complete) {
             self.backups.confirm(&self.system);
@@ -705,7 +753,9 @@ impl CoreSession for PcfxSession {
             out.audio.push(self.capture.pcm.batch());
         }
         let mut predicted = false;
-        if let Some(depth) = self.run_ahead.filter(|_| ctl.video && !self.private) {
+        let predict =
+            ctl.video && !self.private && debug_stop.is_none() && !self.debugger_has_freezes();
+        if let Some(depth) = self.run_ahead.filter(|_| predict) {
             // The batch above borrows the retained capture, which prediction
             // swaps out and back untouched.
             let Ok(rendered) = self.predict(depth) else {
@@ -721,7 +771,12 @@ impl CoreSession for PcfxSession {
             };
             out.video = VideoOut::Software(picture.frame());
         }
-        RunOutcome::FrameDone
+        if let Some(mut reason) = debug_stop {
+            reason.field_finalized = true;
+            RunOutcome::Stopped(reason)
+        } else {
+            RunOutcome::FrameDone
+        }
     }
 
     fn save_state(
@@ -776,6 +831,13 @@ impl CoreSession for PcfxSession {
                 .push(("pcfx_run_ahead".into(), "enabled".into()));
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
+        if (self.gate.outside_writes != 0 || self.debugger_has_freezes())
+            && !report
+                .enhancements
+                .contains(&EnhancementClass::MachineAltering)
+        {
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
         report
     }
 
@@ -784,7 +846,11 @@ impl CoreSession for PcfxSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        if self.integrity_mode() {
+            None
+        } else {
+            Some(self)
+        }
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
