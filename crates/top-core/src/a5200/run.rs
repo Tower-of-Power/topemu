@@ -311,6 +311,29 @@ impl Machine {
         }
     }
 
+    /// Clocks POKEY at phi2, before new pot drives and the CPU effect.
+    fn clock_transfer_audio(
+        &mut self,
+        at: u64,
+        grant: Option<Proposal>,
+        pot_inputs_changed: bool,
+        output: &mut Output<'_>,
+    ) {
+        if self.antic.beam().cycle == 0 && output.wants_pixels() {
+            // Odd AN can publish the previous raster before this edge's mix.
+            self.settle_audio(output);
+        }
+        let eager = pot_inputs_changed
+            || grant.is_some_and(|request| {
+                super::lazy_audio::needs_eager_audio(
+                    select(request.pin_address),
+                    request.pin_address,
+                    request.direction,
+                )
+            });
+        self.clock_lazy_audio(at, eager, output);
+    }
+
     /// Applies a pending warm reset or releases RES one slot later. Returns
     /// whether the reset starts in this slot.
     fn step_reset<X: Exec>(
@@ -472,19 +495,7 @@ impl Machine {
         if X::OBSERVED {
             self.clock_pokey();
         } else {
-            if beam.cycle == 0 && output.wants_pixels() {
-                // Odd AN can publish the previous raster before this edge's mix.
-                self.settle_audio(output);
-            }
-            let eager = pot_inputs_changed
-                || grant.is_some_and(|request| {
-                    super::lazy_audio::needs_eager_audio(
-                        selected,
-                        request.pin_address,
-                        request.direction,
-                    )
-                });
-            self.clock_lazy_audio(at, eager, output);
+            self.clock_transfer_audio(at, grant, pot_inputs_changed, output);
         }
         if pot_inputs_changed {
             self.drive_pots(since_input_clock(at));

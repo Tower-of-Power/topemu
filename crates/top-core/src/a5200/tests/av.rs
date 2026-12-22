@@ -672,35 +672,33 @@ fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
     assert_eq!(split.pcm, whole.pcm);
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AvCapture {
+    pcm: Pcm,
+    pixels: Vec<(u16, u64, u64, PixelCode)>,
+}
+
+impl top_bus::av::FrameSink for AvCapture {
+    fn span(&mut self, span: top_bus::av::Span, codes: &[PixelCode]) {
+        self.raster_span(span.start, span, codes);
+    }
+
+    fn raster_span(&mut self, origin: u64, span: top_bus::av::Span, codes: &[PixelCode]) {
+        let ticks = (span.start..).step_by(usize::try_from(span.period).unwrap());
+        self.pixels.extend(
+            ticks
+                .zip(codes.iter().copied())
+                .map(|(at, code)| (span.raster, origin, at, code)),
+        );
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.pcm.push(batch);
+    }
+}
+
 #[test]
 fn a5200_granted_slots_and_deferred_audio_match_inspection_at_odd_cuts() {
-    use top_bus::av::{FrameSink, Span};
-
-    #[derive(Debug, Default, PartialEq, Eq)]
-    struct Capture {
-        pcm: Pcm,
-        pixels: Vec<(u16, u64, u64, PixelCode)>,
-    }
-
-    impl FrameSink for Capture {
-        fn span(&mut self, span: Span, codes: &[PixelCode]) {
-            self.raster_span(span.start, span, codes);
-        }
-
-        fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
-            let ticks = (span.start..).step_by(usize::try_from(span.period).unwrap());
-            self.pixels.extend(
-                ticks
-                    .zip(codes.iter().copied())
-                    .map(|(at, code)| (span.raster, origin, at, code)),
-            );
-        }
-
-        fn pcm(&mut self, batch: PcmBatch<'_>) {
-            self.pcm.push(batch);
-        }
-    }
-
     let setup = || {
         let mut sys = boot(Config::default());
         wide_scroll(&mut sys);
@@ -754,12 +752,15 @@ fn a5200_granted_slots_and_deferred_audio_match_inspection_at_odd_cuts() {
     let end = g(64, 19) + 13;
     let (mut long, mut split, mut observed, mut observed_split) =
         (setup(), setup(), setup(), setup());
-    let (mut expected, mut short_output, mut observed_output) =
-        (Capture::default(), Capture::default(), Capture::default());
+    let (mut expected, mut short_output, mut observed_output) = (
+        AvCapture::default(),
+        AvCapture::default(),
+        AvCapture::default(),
+    );
     capture(&mut long, &mut Play, end, &mut expected);
     let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
     capture(&mut observed, &mut trace, end, &mut observed_output);
-    let mut inspected_prefix = Capture::default();
+    let mut inspected_prefix = AvCapture::default();
     let opening = g(1, 10);
     for edge in [
         opening + 1,
