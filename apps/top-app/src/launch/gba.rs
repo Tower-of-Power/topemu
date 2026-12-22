@@ -433,6 +433,30 @@ mod tests {
     }
 
     #[test]
+    fn loose_cartridge_stages_sidecar_names_and_import_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("cart.elf"), b"broken file").unwrap();
+        fs::write(
+            dir.path().join("cart.gba.sym"),
+            b"08000100 g 00000008 synthetic_label\n",
+        )
+        .unwrap();
+        let mut config = Config::default();
+        config.options.insert(GBA_RTC_KEY.into(), "fixed".into());
+        let Ok(staged) = staged(&config, dir.path()) else {
+            panic!("symbol diagnostics must not refuse launch");
+        };
+        let (symbols, diagnostics) = staged.gba_symbols().unwrap();
+        assert_eq!(symbols.lookup("synthetic_label"), Some(0x0800_0100));
+        assert_eq!(
+            symbols.entries().next(),
+            Some(("synthetic_label", 0x0800_0100, "cart.gba.sym")),
+        );
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].starts_with("cart.elf:"));
+    }
+
+    #[test]
     fn requiring_the_stock_bios_refuses_and_points_to_the_bios_page() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::default();
