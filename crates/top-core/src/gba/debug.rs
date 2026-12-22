@@ -32,7 +32,8 @@ impl GbaIoView<'_> {
     /// CPU-effective I/O at the frozen cut, including open lanes.
     #[must_use]
     pub fn read(&self, offset: u16, size: Size) -> u32 {
-        self.0.peek(0x0400_0000 | u32::from(offset), size)
+        let at = GbaCut::new(reference(self.0.board.tick));
+        self.0.peek(at, 0x0400_0000 | u32::from(offset), size)
     }
 }
 
@@ -302,7 +303,7 @@ impl System<Gba> {
         if at != self.gba_cut() {
             return Err(PeekError::WrongCut);
         }
-        Ok(self.machine.sys.peek(addr, width))
+        Ok(self.machine.sys.peek(at, addr, width))
     }
 
     /// Admit debugger mutations after a stopped run resumes to a canonical cut.

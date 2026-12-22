@@ -75,6 +75,7 @@ mod effects;
 pub mod gb;
 pub mod gb_pair;
 pub mod gb_quad;
+pub mod gba;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};

@@ -48,7 +48,7 @@ use crate::{
     exec::{Composition, Exec, Execution, ResourceTable, TableKind, static_table},
 };
 
-pub use board::{GbaConfig, GbaConfigError};
+pub use board::{GbaCartConfig, GbaConfig, GbaConfigError};
 pub use debug::{
     GbaBeat, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaIoView, GbaProbeSink, GbaRegion,
     GbaStop, GbaWait, GbaWriter, MutationError, PeekError,
@@ -153,7 +153,7 @@ struct Resume {
 pub fn new_gba(config: GbaConfig) -> Result<System<Gba>, GbaConfigError> {
     let fingerprint = config.validate()?;
     let instance = config.instance;
-    let machine = board::Machine::mount(config, fingerprint);
+    let machine = board::Machine::mount(config, fingerprint)?;
     let mut synced = Synced::new(
         machine,
         instance,
@@ -185,6 +185,26 @@ impl System<Gba> {
     #[must_use]
     pub const fn gba_identity(&self) -> GbaIdentity {
         self.machine.sys.identity
+    }
+
+    /// Canonical backup payload of the Game Pak, for persistence. Empty
+    /// without writable backing.
+    #[must_use]
+    pub fn gba_backup_bytes(&self) -> &[u8] {
+        self.machine
+            .sys
+            .devices
+            .cart
+            .0
+            .as_ref()
+            .map_or(&[], cart::Cartridge::backup_bytes)
+    }
+
+    /// The running calendar, on boards with an RTC.
+    #[must_use]
+    pub fn gba_rtc(&self) -> Option<cart::RtcSeed> {
+        let pak = self.machine.sys.devices.cart.0.as_ref()?;
+        pak.rtc_at(self.gba_cut())
     }
 
     #[must_use]
