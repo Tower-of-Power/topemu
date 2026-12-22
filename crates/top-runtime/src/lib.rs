@@ -4,6 +4,7 @@
 pub mod achievements;
 mod audio;
 pub use audio::editor as editor_audio;
+pub use audio::gba_gsf;
 pub use audio::neogeo_soundtrack;
 pub use audio::nes_nsf;
 pub use audio::snes_spc;
@@ -162,6 +163,12 @@ pub enum Command {
         port: u8,
         keys: u16,
     },
+    /// The keys the Jaguar on-screen keypad holds on one port, one bit per
+    /// key in [`input::JAG_KEYPAD_LEGENDS`] order.
+    JagKeypad {
+        port: u8,
+        keys: u16,
+    },
     /// How the host drives the Atari 5200 jacks, from the next field.
     A5200Sticks([input::A5200Stick; input::A5200_JACKS]),
     /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
@@ -179,6 +186,10 @@ pub enum Command {
     ExportPceSave(top_session::pce::PceSaveStore),
     /// Copy the fitted PC-FX external backup card (FX-BMP).
     ExportPcfxCard,
+    /// Replace the GBA cheat list, device codes included.
+    SetGbaCheats(Box<top_cheats::gba::Program>),
+    /// Present card strips to the GBA e-Reader, one per scan, in order.
+    SwipeGbaCards(Vec<top_session::gba::cards::Swipe>),
     Rewind {
         fields: usize,
     },
@@ -382,6 +393,9 @@ pub struct Status {
     pub slot_ready: bool,
     pub digests: Option<top_session::FrameDigests>,
     pub mld: Option<mld::Status>,
+    /// The Jaguar bus count of the last completed field, while a monitor
+    /// panel asks for it.
+    pub jag_load: Option<top_host_api::JagLoadView>,
     pub gg_audio_focus: Option<top_session::GgSeat>,
     pub lynx_audio_focus: Option<top_session::LynxSeat>,
     pub integrity: bool,

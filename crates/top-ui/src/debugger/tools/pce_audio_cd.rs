@@ -171,16 +171,12 @@ pub(super) fn cd(ui: &mut Ui, view: &PceCdView) -> Option<WorkspaceCommand> {
             ui.collapsing(t!("shell-pce-sectors"), |ui| {
                 ui.weak(t!("shell-pce-sector-columns"));
                 for sector in view.sectors.iter().rev() {
-                    let status = t!(if sector.readable {
-                        "shell-pce-sector-read"
-                    } else {
-                        "shell-pce-sector-unreadable"
-                    });
-                    let position = lba_msf(sector.lba);
-                    ui.monospace(format!(
-                        "{:>14}  {:>6}  {position}  {status}",
-                        sector.at, sector.lba
-                    ));
+                    sector_row(
+                        ui,
+                        sector.at,
+                        sector.lba.saturating_add(150),
+                        sector.readable,
+                    );
                 }
             });
         }
@@ -274,6 +270,10 @@ pub(super) fn toc(ui: &mut Ui, lead_out: Option<u32>, tracks: &[PceCdTrack]) {
         ui.label(t!("shell-pce-no-disc"));
         return;
     };
+    toc_from(ui, 1, lead_out, tracks);
+}
+
+pub(super) fn toc_from(ui: &mut Ui, first_track: u8, lead_out: u32, tracks: &[PceCdTrack]) {
     Grid::new("pce-toc").show(ui, |ui| {
         for label in [
             t!("shell-pce-track"),
@@ -285,7 +285,7 @@ pub(super) fn toc(ui: &mut Ui, lead_out: Option<u32>, tracks: &[PceCdTrack]) {
         }
         ui.end_row();
         for (index, track) in tracks.iter().enumerate() {
-            ui.label((index + 1).to_string());
+            ui.label((index + usize::from(first_track)).to_string());
             ui.label(t!(if track.data {
                 "shell-pce-data"
             } else {
@@ -307,6 +307,17 @@ fn position(ui: &mut Ui, absolute: u32) {
 
 pub(super) fn lba_msf(lba: u32) -> String {
     msf(lba.saturating_add(150))
+}
+
+pub(super) fn sector_row(ui: &mut Ui, at: u64, absolute: u32, readable: bool) {
+    let status = t!(if readable {
+        "shell-pce-sector-read"
+    } else {
+        "shell-pce-sector-unreadable"
+    });
+    let lba = i64::from(absolute) - 150;
+    let position = msf(absolute);
+    ui.monospace(format!("{at:>14}  {lba:>6}  {position}  {status}"));
 }
 
 fn msf(absolute: u32) -> String {

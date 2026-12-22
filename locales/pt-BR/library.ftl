@@ -95,6 +95,7 @@ library-soundtrack-source-cd = Áudio de CD
 library-soundtrack-missing = O arquivo do jogo está faltando.
 # Context: Soundtrack tab, shown before the host answers with the game's tracks. Room: one line.
 library-soundtrack-looking = Procurando faixas de áudio…
+library-soundtrack-no-cd-audio = Este disco não contém faixas de áudio de CD.
 # Context: Soundtrack tab: accessible name of the seek line under the current track. Read by screen readers only.
 library-soundtrack-position = Posição na faixa
 # Context: Soundtrack tab: what a screen reader says for the seek line's value. $elapsed and $total are times such as 0:18 and 2:30. Read by screen readers only.
@@ -123,6 +124,10 @@ library-soundtrack-row-current = { $number }. { $title }, tocando agora, faltam 
 library-soundtrack-blocked-game = O jogo está usando o som. Pause-o e volte à biblioteca para ouvir aqui.
 # Context: Soundtrack tab, when Play is refused because the music editor is open. Room: two lines.
 library-soundtrack-blocked-music = Feche o editor de música para ouvir aqui.
+# Context: Soundtrack tab, when a GBA soundtrack file (GSF) cannot be read. Room: two lines.
+library-soundtrack-gsf-unreadable = Nenhuma faixa GSF legível foi encontrada.
+# Context: Soundtrack tab, when a GBA soundtrack track fails to start. $detail is the technical reason, in English. Room: two lines.
+library-soundtrack-gsf-failed = Não é possível tocar esta faixa GSF: { $detail }
 # Context: Accessible name of the Now playing bar at the bottom of the library, which keeps playing a game's soundtrack while the player browses. $title is that game's title. Read by screen readers only.
 library-now-playing-region = Trilha sonora: { $title }
 # Context: Now playing bar: accessible name of the album area (cover and titles), which shows the game and its Soundtrack tab. $track is the track's title, $title the game's. Read by screen readers only.

@@ -195,8 +195,24 @@ fn a26_rows(device: A26Device) -> ([&'static str; 7], [bool; 7]) {
     }
 }
 
+/// Whether a 7800 controller is moved by the mouse, one jack at a time.
+fn uses_the_mouse(device: u32) -> bool {
+    matches!(
+        device,
+        input::A7800_PADDLES
+            | input::A7800_DRIVING
+            | input::A7800_TRACKBALL
+            | input::A7800_ST_MOUSE
+            | input::A7800_AMIGA_MOUSE
+    )
+}
+
 /// Name a 7800 jack's rows for its controller and drop the rows it has not.
-fn describe_a7800_jack(device: u32, section: &mut top_ui::settings::PortBindings) {
+fn describe_a7800_jack(
+    device: u32,
+    mouse_taken: bool,
+    section: &mut top_ui::settings::PortBindings,
+) {
     if device == input::A7800_SNES2ATARI {
         // The pad's two face buttons read by their SNES names here.
         for (row, name) in section.rows.iter_mut().skip(4).zip(["B", "A"]) {
@@ -206,7 +222,24 @@ fn describe_a7800_jack(device: u32, section: &mut top_ui::settings::PortBindings
         return;
     }
     section.rows.truncate(6);
+    // The mouse follows the first jack that can use it.
     let (kind, note) = match device {
+        input::A7800_PADDLES if mouse_taken => (
+            Some(A26Device::Paddles),
+            " · direction keys turn the paddles; the mouse is on the left jack",
+        ),
+        input::A7800_DRIVING if mouse_taken => (
+            Some(A26Device::Driving),
+            " · direction keys turn the wheel; the mouse is on the left jack",
+        ),
+        input::A7800_TRACKBALL | input::A7800_ST_MOUSE | input::A7800_AMIGA_MOUSE
+            if mouse_taken =>
+        {
+            (
+                Some(A26Device::Pointer),
+                " · direction keys move it; the mouse is on the left jack",
+            )
+        }
         input::A7800_PADDLES => (
             Some(A26Device::Paddles),
             " · mouse turns paddle 1, buttons fire",
@@ -254,6 +287,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
     match family {
         top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
         top_content::Family::Lynx => Layout::Lynx,
+        top_content::Family::Jaguar => Layout::Jaguar,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem
@@ -333,6 +367,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::PCFX_MOUSE));
             }
+            if game.family == top_content::Family::Jaguar {
+                // The ST and Amiga mice, controller codes 5 to 7.
+                return [status.port_one_device, status.port_two_device]
+                    .into_iter()
+                    .flatten()
+                    .any(|device| (5..=7).contains(&device));
+            }
             if game.family == top_content::Family::Snes {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::SNES_MOUSE));
@@ -344,7 +385,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::NES_SNES_MOUSE));
             }
-            if game.family == top_content::Family::Atari7800 {
+            if game.hardware_family == top_content::Family::Atari7800 {
                 return [status.port_one_device, status.port_two_device]
                     .into_iter()
                     .flatten()
@@ -916,6 +957,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::tdo::game_key(key) {
             return Some(System::Tdo);
         }
+        if crate::launch::jag::cd_game_key(key) {
+            return Some(System::JaguarCd);
+        }
         if crate::launch::pcfx::game_key(key) {
             return Some(System::PcFx);
         }
@@ -1005,6 +1049,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.binding_layer(input_layout_or_default(self.game_family(game)), Some(game))
     }
 
+    /// The devices on both Jaguar ports, for this game or globally.
+    pub(super) fn jag_devices(&self, game: Option<&str>) -> [u32; 2] {
+        crate::launch::jag::ports(&self.config.settings, game.unwrap_or_default())
+    }
+
     pub(super) fn port_setting(&self, game: Option<&str>, option: &str) -> Option<&str> {
         let config = &self.config.settings;
         game.and_then(|game| config.game_options.get(game))
@@ -1076,6 +1125,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 top_i18n::with_locale(self.bridge.locale(), crate::launch::tdo::options)
                     .into_iter()
                     .filter(|option| crate::launch::tdo::PORTS.contains(&option.key.as_str()))
+                    .collect()
+            } else if layout == Layout::Jaguar {
+                crate::launch::jag::options(false)
+                    .1
+                    .into_iter()
+                    .filter(|option| crate::launch::jag::PORTS.contains(&option.key.as_str()))
                     .collect()
             } else if layout == Layout::PcFx {
                 crate::launch::pcfx::options()
@@ -1162,6 +1217,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return page;
         }
+        if layout == Layout::Jaguar {
+            // An empty port and the mice have no pad rows: the mouse moves
+            // the guest pointer and its two buttons.
+            let devices = self.jag_devices(game);
+            for (section, device) in page.ports.iter_mut().zip(devices) {
+                if device == 0 || device >= 5 {
+                    section.rows.clear();
+                }
+            }
+            self.player_cards(&mut page, layout, game);
+            return page;
+        }
         if layout == Layout::PcFx {
             // Only a pad has rows here; port 2 starts empty.
             let devices =
@@ -1209,7 +1276,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     // hold; only an empty jack and a save device have nothing
                     // to bind.
                     if layout == Layout::Atari7800 {
-                        matches!(device, "none" | "atarivox")
+                        device == "none" || (port == 1 && device == "atarivox")
                     } else {
                         !matches!(device, "3" | "pad")
                     }
@@ -1327,22 +1394,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// What each 7800 jack's rows do for the controller in it, as on the
-    /// 2600 page. A SNES2Atari adapter in the left jack also takes Start and
-    /// Select away from the console.
+    /// 2600 page. A SNES2Atari adapter also keeps its Start, Select and X
+    /// away from the console.
     fn describe_a7800_jacks(&self, game: Option<&str>, page: &mut ControlsPage) {
-        let [left, _] = [0, 1].map(|port| {
-            let device = self.a7800_device(game, port);
+        let [left, right] = [0, 1].map(|port| self.a7800_device(game, port));
+        for (port, (device, mouse_taken)) in [(left, false), (right, uses_the_mouse(left))]
+            .into_iter()
+            .enumerate()
+        {
             if let Some(section) = page.ports.get_mut(port) {
-                describe_a7800_jack(device, section);
+                describe_a7800_jack(device, mouse_taken, section);
             }
-            device
-        });
+        }
+        // The console rows are the left pad's.
         if left == input::A7800_SNES2ATARI
             && let Some(console) = page.ports.get_mut(2)
         {
-            console
-                .title
-                .push_str(" · the SNES2Atari pad does not press these; use the hotkeys");
+            console.title.push_str(if right == input::A7800_SNES2ATARI {
+                " · the SNES2Atari pads do not press these; use the hotkeys"
+            } else {
+                " · the left SNES2Atari pad does not press these; use the right pad or the hotkeys"
+            });
             for row in &mut console.rows {
                 row.inactive = true;
             }
@@ -1355,7 +1427,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.game
             .as_ref()
             .filter(|running| game.is_none_or(|key| key == running.key))
-            .filter(|running| running.family == top_content::Family::Atari7800)
+            .filter(|running| running.hardware_family == top_content::Family::Atari7800)
             .and_then(|running| {
                 let status = running.core.runtime.status();
                 [status.port_one_device, status.port_two_device][port]
@@ -1365,6 +1437,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .get(port)
                     .and_then(|key| self.port_setting(game, key))
                     .and_then(top_runtime::launch::a7800::device_id)
+                    // The save device only works in the right jack.
+                    .filter(|&device| port == 1 || device != input::A7800_ATARIVOX)
             })
             .unwrap_or(input::A7800_PROLINE)
     }
@@ -1781,6 +1855,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     | Layout::Snes
                     | Layout::Nes
                     | Layout::PcFx
+                    | Layout::Jaguar
             ) && let Some(options) = config.game_options.get_mut(game)
             {
                 let keys: &[&str] = match layout {
@@ -1790,6 +1865,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Layout::Snes => &top_session::SNES_PORT_KEYS,
                     Layout::Nes => &top_session::NES_PORT_KEYS,
                     Layout::PcFx => &crate::launch::pcfx::PORTS,
+                    Layout::Jaguar => &crate::launch::jag::PORTS,
                     _ => &[],
                 };
                 for key in keys {
@@ -1805,6 +1881,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.bindings_changed();
             if layout == Layout::PcFx {
                 let devices = crate::launch::pcfx::ports(&self.config.settings, game);
+                if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
+                    for (port, device) in [0, 1].into_iter().zip(devices) {
+                        if let Err(error) = running
+                            .core
+                            .send(top_runtime::Command::SetPortDevice { port, device })
+                        {
+                            self.report(error);
+                            break;
+                        }
+                    }
+                }
+            }
+            if layout == Layout::Jaguar {
+                let devices = self.jag_devices(Some(game));
                 if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
                     for (port, device) in [0, 1].into_iter().zip(devices) {
                         if let Err(error) = running

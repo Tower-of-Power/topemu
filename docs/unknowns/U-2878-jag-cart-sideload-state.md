@@ -23,4 +23,4 @@ Dump the registers from a program uploaded to a real console through a flash car
 
 ## Current implementation choice
 
-Stack `$200000`, supervisor mode, entry address; other state is what the board has when the sideload is applied.
+Stack `$200000`, `SR` `$2700` (supervisor, interrupts masked), entry address; other state is what the board has when the sideload is applied.

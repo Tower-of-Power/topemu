@@ -5614,12 +5614,13 @@ fn the_keypad_is_in_the_game_menu_of_an_atari_5200_game_only() {
 #[test]
 fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
     use top_host_api::a5200::Key as PadKey;
-    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadKind, KeypadModel};
 
     let mut gallery = gallery();
     let mut keypad = Keypad::default();
     keypad.open(false);
     let model = KeypadModel {
+        kind: KeypadKind::Atari5200,
         ports: &[0, 1],
         labels: Some("*=Level|0=Joystick/Keypad|#=1-2 Players"),
         picture: None,
@@ -5656,12 +5657,13 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
 fn a_controller_presses_one_key_and_closes_the_keypad() {
     use top_host_api::a5200::Key as PadKey;
     use top_ui::PadAction;
-    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadKind, KeypadModel};
 
     let mut gallery = gallery();
     let mut keypad = Keypad::default();
     keypad.open(true);
     let model = KeypadModel {
+        kind: KeypadKind::Atari5200,
         ports: &[0],
         labels: None,
         picture: None,
@@ -5731,6 +5733,29 @@ fn joystick_calibration_saves_only_a_full_circle() {
     );
 }
 
+/// A shaded copy into the sample bitmap's rows.
+fn jag_blit() -> top_host_api::JagBlit {
+    use top_host_api::{JagBlit, JagBlitEnd};
+
+    let mut registers = [0; top_host_api::JAG_BLIT_REGISTERS];
+    registers[0] = 0x3000;
+    registers[1] = 4 << 3 | 1 << 9 | 8 << 11;
+    registers[9] = 0x4000;
+    registers[10] = registers[1];
+    registers[14] = 1 | 1 << 12;
+    registers[15] = 8 << 16 | 32;
+    JagBlit {
+        vc: 500,
+        registers,
+        end: JagBlitEnd::Finished,
+        ticks: 120,
+        reads: 64,
+        writes: 64,
+        spans: vec![(0x3000, 64)],
+        ..JagBlit::default()
+    }
+}
+
 /// Two passes: a bitmap and a taken branch, one of them cut off.
 fn jag_sample() -> top_host_api::JagVideoView {
     use std::sync::Arc;
@@ -5794,6 +5819,11 @@ fn jag_sample() -> top_host_api::JagVideoView {
             hc: 0,
             vc: 507,
         }],
+        blits: top_host_api::JagBlitFrame {
+            blits: vec![Arc::new(jag_blit())],
+            omitted: 3,
+            whole: true,
+        },
         bitmap: Some(JagBitmap {
             width: 32,
             height: 8,
@@ -5844,12 +5874,144 @@ fn jag_clut_page_decodes_the_selected_entry() {
 }
 
 #[test]
+fn jag_blit_page_lists_commands_and_says_when_the_log_was_cut() {
+    // GOLDEN: `design-jag-blits.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = jag_page(top_ui::debugger::JagPage::Blits);
+    state.node(Role::Label, "Commands: 1 · 120 ticks");
+    state.node(Role::Label, "Log cut: 3 more commands not kept.");
+    state.node(Role::Label, "Gouraud: on · Z: off");
+    state.dump("jag-blits");
+}
+
+#[test]
 fn jag_timing_page_names_beam_and_interrupts() {
     // GOLDEN: `design-jag-timing.png` via TOP_UI_DUMP. Not stored in the repo.
     let state = jag_page(top_ui::debugger::JagPage::Timing);
     state.node(Role::Label, "Beam: HC 256 (half 2) · VC 41 (field 1)");
     state.node(Role::Label, "INT1 pending: Video, PIT");
     state.dump("jag-timing");
+}
+
+fn jag_device_page(mut show: impl FnMut(&mut egui::Ui)) -> State {
+    let mut gallery = gallery();
+    gallery.page([], &mut show);
+    gallery.see().page([], show)
+}
+
+#[test]
+fn jag_audio_page_shows_clock_and_both_streams() {
+    use top_host_api::{JagAudioView, JagHistory};
+    let view = JagAudioView {
+        divider: 8,
+        mode: 5,
+        sclk_millihz: Some(1_477_550_000),
+        output: JagHistory {
+            entries: vec![[5000, -6000]; 256],
+            omitted: 42,
+        },
+        cd_input: JagHistory {
+            entries: vec![[0, 1000]; 256],
+            omitted: 0,
+        },
+        ..JagAudioView::default()
+    };
+    let state = jag_device_page(|ui| top_ui::debugger::JagViewers::show_audio(ui, &view));
+    state.node(Role::Label, "Effective SCLK");
+    state.node(Role::Label, "I²S output");
+    state.node(Role::Label, "CD-DA input");
+    state.node(Role::Label, "42 older entries dropped");
+    state.dump("jag-audio");
+}
+
+#[test]
+fn jag_cd_page_shows_fifo_and_dsa() {
+    use top_host_api::{JagCdSession, JagCdView, JagDsaWord, JagHistory, JagSector, PceCdTrack};
+    let view = JagCdView {
+        disc: Some(0),
+        fifo: vec![0x0102_0304],
+        latched_low: Some(0x0304),
+        sessions: vec![
+            JagCdSession {
+                first_track: 1,
+                lead_out: 450,
+                tracks: vec![PceCdTrack {
+                    data: false,
+                    index_one: 150,
+                }],
+            },
+            JagCdSession {
+                first_track: 2,
+                lead_out: 850,
+                tracks: vec![PceCdTrack {
+                    data: true,
+                    index_one: 550,
+                }],
+            },
+        ],
+        dsa: JagHistory {
+            entries: vec![
+                (90, JagDsaWord::Command(0x0301)),
+                (180, JagDsaWord::Response(0x2002)),
+            ],
+            omitted: 0,
+        },
+        sectors: JagHistory {
+            entries: vec![JagSector {
+                at: 200,
+                disc: Some(0),
+                frame: 550,
+                readable: true,
+            }],
+            omitted: 0,
+        },
+        ..JagCdView::default()
+    };
+    let state = jag_device_page(|ui| top_ui::debugger::JagViewers::show_cd(ui, &view));
+    state.node(Role::Label, "FIFO (32-bit words)");
+    state.node(Role::Label, "01020304");
+    state.node(Role::DisclosureTriangle, "DSA command and response log");
+    state.node(Role::DisclosureTriangle, "Session 2 TOC");
+    state.dump("jag-cd");
+}
+
+#[test]
+fn jag_save_page_browses_the_private_image() {
+    use top_host_api::{JagSaveDevice, JagSaveView};
+    let view = JagSaveView {
+        generation: 1,
+        bytes: vec![0xab; 128],
+    };
+    let mut viewers = top_ui::debugger::JagViewers::default();
+    let state = jag_device_page(|ui| viewers.show_save(ui, JagSaveDevice::Cartridge, Some(&view)));
+    state.node(Role::Label, "Save devices");
+    state.node(Role::Label, "128 bytes · generation 1");
+    state.dump("jag-saves");
+}
+
+#[test]
+fn jag_ports_page_shows_live_registers_and_ports() {
+    use top_host_api::{JagController, JagControllerPort, JagPortsView};
+    let view = JagPortsView {
+        latch: 0x800e,
+        words: [0xfffe, 0xff7f],
+        ports: [
+            JagControllerPort {
+                device: JagController::TeamTap,
+                sockets: 3,
+                ..JagControllerPort::default()
+            },
+            JagControllerPort {
+                device: JagController::MouseAmiga,
+                phase: [2, 1],
+                ..JagControllerPort::default()
+            },
+        ],
+    };
+    let state = jag_device_page(|ui| top_ui::debugger::JagViewers::show_ports(ui, &view));
+    state.node(Role::Label, "Controller ports");
+    state.node(Role::Label, "Team Tap");
+    state.node(Role::Label, "Amiga mouse");
+    state.dump("jag-ports");
 }
 
 #[test]
@@ -5927,4 +6089,464 @@ fn jag_bus_timeline_lists_waiters_refresh_and_page_changes() {
         "Timeline cut at the recording limit. Occupancy covers the entire field.",
     );
     state.dump("jag-bus-timeline");
+}
+
+/// The rows the desktop offers for a Jaguar: the session's own, and the
+/// console and port rows of the host.
+fn jaguar_rows(cd: bool) -> A2600Rows {
+    use top_host_api::{EnhancementClass, OptionDef, OptionValue};
+    let (categories, session) = top_session::jag::option_schema(cd);
+    let row = |key: &str, label: &str, values: &[(&str, &str)], default: &str| OptionDef {
+        key: key.into(),
+        label: label.into(),
+        description: label.into(),
+        category: Some("jag_machine".into()),
+        values: values
+            .iter()
+            .map(|&(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: default.into(),
+        takes_effect_on_load: !key.starts_with("jag_port_"),
+        enhancement: Some(EnhancementClass::Configuration),
+    };
+    let mut rows = vec![
+        row(
+            "jag_region",
+            "Video standard",
+            &[("ntsc", "NTSC (60 Hz)"), ("pal", "PAL (50 Hz)")],
+            "ntsc",
+        ),
+        row(
+            "jag_boot_rom",
+            "Boot ROM",
+            &[("auto", "Automatic"), ("k", "Series K"), ("m", "Model M")],
+            "auto",
+        ),
+    ];
+    if cd {
+        rows.push(row(
+            "jag_cd_unit",
+            "CD BIOS",
+            &[("retail", "Retail"), ("developer", "Developer")],
+            "retail",
+        ));
+        rows.push(row(
+            "jag_memory_track_chip",
+            "Memory Track",
+            &[("atmel", "Atmel flash"), ("off", "Not fitted")],
+            "atmel",
+        ));
+    }
+    rows.extend(session);
+    for (key, label) in [
+        ("jag_port_1", "Controller port 1"),
+        ("jag_port_2", "Controller port 2"),
+    ] {
+        rows.push(row(
+            key,
+            label,
+            &[
+                ("none", "Nothing connected"),
+                ("pad", "Jaguar Control Pad"),
+                ("tap", "Team Tap"),
+                ("rotary", "Rotary controller"),
+            ],
+            "pad",
+        ));
+    }
+    A2600Rows(categories, rows)
+}
+
+/// The library sidebar lists Jaguar and Jaguar CD as two systems.
+#[test]
+fn jaguar_and_jaguar_cd_are_two_library_systems() {
+    use top_ui::game_list::{CartridgeDetails, Game, GameId, GameList, System};
+
+    let mut list = GameList::default();
+    list.set_games(
+        [
+            (1, "Synthetic Cartridge Game", "Jaguar", System::Jaguar),
+            (2, "Synthetic Disc Game", "Jaguar CD", System::JaguarCd),
+        ]
+        .map(|(id, title, system, catalogue_system)| Game {
+            id: GameId(id),
+            title: title.into(),
+            details: CartridgeDetails::default(),
+            sha1: None,
+            system: Some(system.into()),
+            catalogue_system,
+            region: None,
+            size_bytes: Some(2_097_152),
+            date_added: None,
+            favourite: false,
+            last_played: None,
+        }),
+    );
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        list.show(ui);
+    });
+    // GOLDEN: `design-jaguar-library.png` via TOP_UI_DUMP. Not stored in the repo.
+    let shown = gallery.see().page([], |ui| {
+        list.show(ui);
+    });
+    for name in ["Jaguar, 1 game", "Jaguar CD, 1 game"] {
+        shown.node(Role::Button, name);
+    }
+    shown.dump("jaguar-library");
+}
+
+/// The Jaguar BIOS, settings and controls pages.
+#[test]
+#[allow(clippy::too_many_lines)] // One fixture per screen.
+fn jaguar_bios_settings_and_controls_screens() {
+    use top_ui::game_list::System;
+    use top_ui::settings::{
+        BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, PortBindings,
+    };
+
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let row = |key, label, status: &str, warning| BiosRow {
+        key,
+        label,
+        status: status.into(),
+        detail: label.to_string(),
+        overridden: false,
+        warning,
+        alternative_boot: None,
+        candidates: Vec::new(),
+    };
+    // A first start: nothing is in the BIOS folder yet.
+    let bios = BiosPage {
+        folder: "/home/player/TopEmu/BIOS".into(),
+        folder_overridden: false,
+        note: None,
+        rows: vec![
+            row("jag_boot", "Jaguar boot ROM", "Not found", true),
+            row("jag_wave", "Jaguar DSP wave ROM", "Not found", true),
+            row("jag_cd_bios", "Jaguar CD BIOS · Retail", "Not found", true),
+            row(
+                "jag_cd_bios_developer",
+                "Jaguar CD BIOS · Developer",
+                "Not found",
+                true,
+            ),
+            row(
+                "jag_memory_track",
+                "Jaguar Memory Track cartridge",
+                "Optional · none chosen",
+                false,
+            ),
+        ],
+    };
+    let action = |name: &str, key: &str, controller: Option<&str>| BindingRow {
+        action: name.into(),
+        keyboard: Some(key.into()),
+        controller: controller.map(Into::into),
+        ..BindingRow::default()
+    };
+    let options = jaguar_rows(true);
+    let controls = ControlsPage {
+        catalog: DeviceCatalog::default(),
+        options: options
+            .1
+            .iter()
+            .filter(|row| row.key.starts_with("jag_port_"))
+            .cloned()
+            .collect(),
+        players: vec![],
+        conflict: None,
+        ports: vec![PortBindings {
+            title: "Port 1".into(),
+            device: None,
+            rows: vec![
+                action("Up", "Up", Some("Controller 1 D-pad up")),
+                action("C", "A", Some("Controller 1 West")),
+                action("B", "S", Some("Controller 1 South")),
+                action("A", "D", Some("Controller 1 East")),
+                action("Pause", "Return", Some("Controller 1 Start")),
+                action("Option", "Backspace", Some("Controller 1 Back")),
+                action("Keypad 4", "Numpad 4", Some("Controller 1 L1")),
+                action("Keypad #", "Numpad .", None),
+            ],
+        }],
+    };
+    let mut gallery = gallery();
+    // GOLDEN: `design-jaguar-bios.png`, `design-jaguar-controls.png`,
+    // `design-jaguar-game.png` and `design-jaguar-cd-game.png` via
+    // TOP_UI_DUMP. Not stored in the repo.
+    for (scene, page, cd) in [
+        ("jaguar-bios", 0, true),
+        ("jaguar-controls", 1, false),
+        ("jaguar-game", 2, false),
+        ("jaguar-cd-game", 2, true),
+    ] {
+        let options = jaguar_rows(cd);
+        let system = if cd { System::JaguarCd } else { System::Jaguar };
+        let model = SettingsModel {
+            options: &options,
+            running_options: None,
+            systems: &[System::Jaguar, System::JaguarCd],
+            game_system: Some(system),
+            video: None,
+            audio_output: None,
+            guest_diagnostics: None,
+            audience: top_ui::shell::Audience::Player,
+            show_enhanced_psg: false,
+            shared_console_note: None,
+            shared_controls_note: None,
+            system_note: None,
+            global: &global,
+            per_game: &per_game,
+            running_game: None,
+            integrity_mode: false,
+            cartridge: None,
+            folders: None,
+            library: None,
+            bios: Some(&bios),
+            controls: Some(&controls),
+            hotkeys: None,
+            playback: None,
+            solar_light: None,
+            master_volume: None,
+            audio_latency: None,
+            save_diagnostic_logs: None,
+            enhanced_psg_running: None,
+            ngcd_card_prep: None,
+            achievements: None,
+            libretro: None,
+        };
+        let mut window = SettingsWindow::default();
+        let mut draw = |gallery: &mut Gallery| {
+            gallery.see().page([], |ui| {
+                let opener = ui.button("Open");
+                if !window.is_open() {
+                    match page {
+                        0 => window.open_bios_for(&opener, system),
+                        1 => window.open_controls_for(&opener, system),
+                        _ => window.open_game(&opener, "jag".into(), "Synthetic Game".into()),
+                    }
+                }
+                window.show(ui, &model);
+            })
+        };
+        draw(&mut gallery);
+        draw(&mut gallery).dump(scene);
+    }
+}
+
+/// The Jaguar keypad: neutral, with a player's overlay picture, and with a
+/// picture that cannot be read.
+#[test]
+fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
+    use top_ui::keypad::{Keypad, KeypadKind, KeypadModel};
+
+    // GOLDEN: `design-jaguar-keypad.png`, `design-jaguar-keypad-overlay.png`
+    // and `design-jaguar-keypad-problem.png` via TOP_UI_DUMP. Not stored in
+    // the repo.
+    for (scene, overlay, problem) in [
+        ("jaguar-keypad", false, None),
+        ("jaguar-keypad-overlay", true, None),
+        (
+            "jaguar-keypad-problem",
+            false,
+            Some("The picture could not be read."),
+        ),
+    ] {
+        let mut gallery = gallery();
+        let mut keypad = Keypad::default();
+        keypad.open(false);
+        let mut picture = None;
+        let mut actions = Vec::new();
+        let mut draw = |ui: &mut egui::Ui| {
+            if overlay && picture.is_none() {
+                picture = Some(ui.ctx().load_texture(
+                    "synthetic overlay",
+                    egui::ColorImage::filled([200, 320], egui::Color32::from_rgb(40, 60, 90)),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            actions.extend(keypad.show(
+                ui.ctx(),
+                &KeypadModel {
+                    kind: KeypadKind::Jaguar,
+                    ports: &[0],
+                    labels: None,
+                    picture: picture.as_ref(),
+                    picture_problem: problem,
+                },
+            ));
+        };
+        gallery.page([], &mut draw);
+        let shown = gallery.see().page([], &mut draw);
+        for name in ["1", "0", "#"] {
+            shown.node(Role::Button, name);
+        }
+        shown.dump(scene);
+    }
+}
+
+/// The save manager with no game, a cartridge save, the CD unit's saves held
+/// by a running game, and a refused import.
+#[test]
+fn jaguar_save_manager_states() {
+    use top_ui::jag_saves::{self, Model, Store};
+
+    let store = |name: &str, path: &str, bytes, in_use| Store {
+        name: name.into(),
+        path: path.into(),
+        bytes,
+        in_use,
+    };
+    let cartridge = [store(
+        "Cartridge EEPROM",
+        "/home/player/TopEmu/Saves/synthetic.srm",
+        Some(128),
+        false,
+    )];
+    let cd = [
+        store(
+            "CD unit EEPROM (all discs)",
+            "/home/player/TopEmu/Saves/jag-cd-butch2-eeprom.srm",
+            Some(128),
+            true,
+        ),
+        store(
+            "Memory Track (all discs)",
+            "/home/player/TopEmu/Saves/jag-cd-butch2-memory-track-at29c010.srm",
+            None,
+            true,
+        ),
+    ];
+    let choose = "Open a game's settings to manage its cartridge save.";
+    let refused = "The file has 100 bytes, but this save needs 128.";
+    // GOLDEN: `design-jaguar-saves-{empty,cartridge,cd-in-use,confirm,error}.png`
+    // via TOP_UI_DUMP. Not stored in the repo.
+    for (scene, stores, empty, message, confirming) in [
+        ("jaguar-saves-empty", &[][..], Some(choose), None, None),
+        ("jaguar-saves-cartridge", &cartridge[..], None, None, None),
+        ("jaguar-saves-cd-in-use", &cd[..], None, None, None),
+        ("jaguar-saves-confirm", &cartridge[..], None, None, Some(0)),
+        (
+            "jaguar-saves-error",
+            &cartridge[..],
+            None,
+            Some(refused),
+            None,
+        ),
+    ] {
+        let mut gallery = gallery();
+        let mut open = true;
+        let mut confirm = confirming;
+        let model = Model {
+            stores,
+            empty,
+            message,
+            failed: message.is_some(),
+        };
+        let mut draw = |ui: &mut egui::Ui| {
+            let _ = jag_saves::draw(ui, &model, &mut open, &mut confirm);
+        };
+        gallery.page([], &mut draw);
+        let shown = gallery.see().page([], &mut draw);
+        if !stores.is_empty() {
+            shown.node(Role::Button, "Refresh saves");
+        }
+        shown.dump(scene);
+    }
+}
+
+/// The performance panel's Jaguar bus, before the first field and after.
+#[test]
+fn jaguar_performance_panel_shows_the_bus_by_processor() {
+    use top_ui::shell::performance::{JagMaster, PanelData};
+
+    let master = |name, held, waiting, transfers| JagMaster {
+        name,
+        held,
+        waiting,
+        transfers,
+    };
+    // GOLDEN: `design-jaguar-performance-waiting.png` and
+    // `design-jaguar-performance.png` via TOP_UI_DUMP. Not stored in the repo.
+    for (scene, masters) in [
+        ("jaguar-performance-waiting", Vec::new()),
+        (
+            "jaguar-performance",
+            vec![
+                master("68000", 0.12, 0.08, 14_200),
+                master("GPU", 0.21, 0.04, 31_000),
+                master("DSP", 0.06, 0.02, 4_100),
+                master("Object Processor", 0.34, 0.01, 52_400),
+                master("Blitter", 0.18, 0.05, 40_300),
+            ],
+        ),
+    ] {
+        let data = PanelData {
+            frame_ms: vec![16.6, 16.7, 16.8],
+            budget_ms: 16.7,
+            measured_ms: 16.7,
+            speed: 1.,
+            fields: 60,
+            jaguar: Some(masters),
+            ..PanelData::default()
+        };
+        let mut gallery = gallery();
+        let mut draw = |ui: &mut egui::Ui| {
+            let _ = data.show(ui);
+        };
+        gallery.page([], &mut draw);
+        let shown = gallery.see().page([], &mut draw);
+        shown.node(Role::Label, "Memory bus by processor");
+        shown.dump(scene);
+    }
+}
+
+/// The refusals a Jaguar game can meet: missing firmware and a flattened
+/// disc image.
+#[test]
+fn jaguar_launch_refusals() {
+    // GOLDEN: `design-jaguar-missing-firmware.png` and
+    // `design-jaguar-flattened-disc.png` via TOP_UI_DUMP. Not stored in the
+    // repo.
+    for (scene, title, line, action) in [
+        (
+            "jaguar-missing-firmware",
+            "\u{201c}Synthetic Cartridge Game\u{201d} did not start",
+            "The Jaguar boot ROM was not found. Choose it in Settings \u{2192} BIOS.",
+            Some("Open BIOS settings\u{2026}"),
+        ),
+        (
+            "jaguar-flattened-disc",
+            "\u{201c}Synthetic Disc Game\u{201d} did not start",
+            "This disc image does not keep the two sessions of a Jaguar CD, so the console cannot \
+             boot it. A flattened CHD does this; use the CUE/BIN dump it was made from.",
+            None,
+        ),
+    ] {
+        let lines = vec![line.to_owned()];
+        let message = Message {
+            title,
+            lines: &lines,
+            detail: None,
+            action,
+            secondary: None,
+            dismiss: None,
+        };
+        let mut gallery = gallery();
+        let model = running(&EMPTY);
+        for _ in 0..2 {
+            gallery.frame(model, [], |ui, _| {
+                let _ = ask(ui, &message);
+            });
+        }
+        let shown = gallery.see().frame(model, [], |ui, _| {
+            let _ = ask(ui, &message);
+        });
+        shown.node(Role::Dialog, title);
+        shown.dump(scene);
+    }
 }

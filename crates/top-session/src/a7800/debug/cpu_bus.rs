@@ -228,12 +228,14 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
-    DebugError, FreezeEntry, LastWriter, ListingLine, Location, MutationOrigin, Probe, Register,
-    RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, SourceView, StepUnit,
+    DebugError, FreezeEntry, LastWriter, ListingLine, Location, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchSummary, MutationOrigin, Probe,
+    Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, SourceView, StepUnit,
     StopDetail, TranscriptView,
 };
 
 use super::{A7800Session, RuleCapture, Step, mutation, symbols};
+use crate::debug::memory_search::Search;
 
 pub(super) const SALLY: SourceId = SourceId(0);
 pub(super) const BUS: AddressSpace = AddressSpace(0);
@@ -265,11 +267,11 @@ pub(super) fn activity(event: BoardEvent, pending: bool) -> Option<CpuActivity> 
     })
 }
 
-fn opcode_break(pc: u32) -> Result<Box<super::Predicate>, DebugError> {
+fn opcode_break(pc: u32, image: Option<u32>) -> Result<Box<super::Predicate>, DebugError> {
     let pc = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
     Ok(Box::new(move |event| {
-        let (address, _) = symbols::opcode(event)?;
-        (address == pc).then_some((
+        let (address, mapped) = symbols::opcode(event)?;
+        (address == pc && image.is_none_or(|offset| mapped == Some(offset))).then_some((
             DebugPhase::Before,
             StopDetail::Instruction { pc: pc.into() },
         ))
@@ -362,7 +364,10 @@ fn compile_condition(
     options: &top_host_api::RuleOptions,
 ) -> Result<Option<top_probe::expression::Expression>, DebugError> {
     use top_probe::expression::{Expression, Selector};
-    if options.action != RuleAction::Stop || options.once || options.every.is_some() {
+    if options.action != RuleAction::Stop
+        || options.once
+        || options.every.is_some_and(|n| n.get() > 1)
+    {
         return Err(DebugError::Unsupported);
     }
     options
@@ -385,7 +390,7 @@ fn rule_capture(session: &A7800Session, mut rule: Rule) -> Result<RuleCapture, D
     }
     let mut condition = None;
     let matches = match &mut rule.selector {
-        RuleSelector::Instruction { pc } => opcode_break(*pc)?,
+        RuleSelector::Instruction { pc } => opcode_break(*pc, None)?,
         RuleSelector::SourceLine {
             file,
             line,
@@ -396,7 +401,7 @@ fn rule_capture(session: &A7800Session, mut rule: Rule) -> Result<RuleCapture, D
             options,
         } => {
             condition = compile_condition(options)?;
-            opcode_break(*pc)?
+            opcode_break(*pc, None)?
         }
         RuleSelector::ConditionalAccess { access, options } => {
             condition = compile_condition(options)?;
@@ -427,6 +432,15 @@ fn rule_capture(session: &A7800Session, mut rule: Rule) -> Result<RuleCapture, D
         matches,
         condition,
     })
+}
+
+impl A7800Session {
+    fn install_rule(&mut self, capture: RuleCapture) -> Result<RuleId, DebugError> {
+        let debugger = self.debugger();
+        let id = debugger.new_id()?;
+        debugger.observer.rules.insert(id, capture);
+        Ok(id)
+    }
 }
 
 impl Probe for A7800Session {
@@ -546,10 +560,7 @@ impl Probe for A7800Session {
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
         let capture = rule_capture(self, rule)?;
-        let debugger = self.debugger();
-        let id = debugger.new_id()?;
-        debugger.observer.rules.insert(id, capture);
-        Ok(id)
+        self.install_rule(capture)
     }
 
     fn replace_rule(&mut self, old: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
@@ -722,6 +733,54 @@ impl Probe for A7800Session {
             .iter()
             .filter_map(|&(space, _)| self.memory_len(space).map(|_| space))
             .collect()
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let storage = mutation::peek_storage(&self.system, request.space)?;
+        let search = Search::start(request, self.cut(), storage)?;
+        let summary = search.summary();
+        self.debugger().mutation.search = Some(search);
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        let search = self
+            .debugger
+            .as_mut()
+            .and_then(|debugger| debugger.mutation.search.as_mut())
+            .ok_or(DebugError::Unavailable)?;
+        let storage = mutation::peek_storage(&self.system, search.space())?;
+        search.refine(refinement, cut, storage)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_debug()?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.mutation.search.as_ref())
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if let Some(debugger) = &mut self.debugger {
+            debugger.mutation.search = None;
+        }
+        Ok(())
     }
 
     fn edit_memory(
@@ -915,6 +974,30 @@ impl Probe for A7800Session {
         self.admit_debug().ok()?;
         (master == SALLY).then_some(())?;
         self.source_excerpt(pc, interleaved)
+    }
+
+    fn supports_labels(&self, master: SourceId) -> bool {
+        master == SALLY
+            && self
+                .debug_symbols()
+                .is_some_and(|symbols| !symbols.is_empty())
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        let place = self
+            .debug_symbols()
+            .and_then(|symbols| symbols.lookup(name))
+            .ok_or(DebugError::InvalidTarget)?;
+        let pc = u32::from(place.address);
+        self.install_rule(RuleCapture {
+            original: Rule {
+                source: SALLY,
+                selector: RuleSelector::Instruction { pc },
+            },
+            matches: opcode_break(pc, place.image)?,
+            condition: None,
+        })
     }
 
     fn a7800_memory_edit_space(

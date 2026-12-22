@@ -408,10 +408,14 @@ option-shader-for-gb = LCD presentation
 
 ## Atari 5200 BIOS settings.
 
+# Context: Atari 5200 game settings, General tab: which BIOS starts the console; .help explains it under the row. Room: ~24 characters.
 option-a5200-bios = Boot BIOS
     .help = Automatic uses the stock BIOS when available. The open BIOS is for casual play.
+# Context: Choice of the Atari 5200 Boot BIOS option: use the stock BIOS when there is one, else the open one. Room: ~28 characters.
 option-a5200-bios-auto = Automatic
+# Context: Choice of the Atari 5200 Boot BIOS option: the original Atari BIOS. Room: ~28 characters.
 option-a5200-bios-stock = Stock BIOS
+# Context: Choice of the Atari 5200 Boot BIOS option: the built-in open-source replacement. Room: ~28 characters.
 option-a5200-bios-open = Open BIOS
 
 ## Atari Lynx settings.
@@ -817,7 +821,7 @@ option-pce-avenue6-mode-two = 2 buttons
 
 option-category-jag-machine = Jaguar machine
 option-jag-cd-speed = CD data speed
-    .help = A fixed override requires a qualified CD row and applies only to data. CD audio stays at 44.1 kHz.
+    .help = A fixed speed needs a verified CD firmware and applies only to data. CD audio stays at 44.1 kHz.
 option-jag-cd-speed-native = Guest-controlled
 option-jag-cd-speed-1x = Fixed 1×
 option-jag-cd-speed-2x = Fixed 2×
@@ -876,7 +880,7 @@ option-a7800-port-1-none = Nothing
 
 # Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
 option-a7800-port-2 = Right jack
-    .help = What is plugged into this jack.
+    .help = What is plugged into this jack. A SaveKey or AtariVox chosen for a game that started without one applies at the next start.
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-auto = From the game
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
@@ -958,15 +962,17 @@ option-a7800-sound-pokey-0800 = POKEY at $0800
 # Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
 option-a7800-sound-pokey-4000 = POKEY at $4000
 
-# Context: Atari 7800 General tab, the High Score Cartridge, a product name: an add-on that keeps games' scores. Room: ~24 characters.
-option-a7800-hsc = High Score Cartridge
-    .help = Plug the High Score Cartridge under the game, so that games that support it keep their scores. From the game follows its header or the cartridge database. It needs the cartridge's ROM.
-# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+# Context: Atari 7800 General tab, the expansion under the game cartridge. Room: ~24 characters.
+option-a7800-hsc = Cartridge expansion
+    .help = Choose the expansion plugged in under the game. From the game follows its header or the cartridge database.
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
 option-a7800-hsc-auto = From the game
-# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
-option-a7800-hsc-on = On
-# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
+option-a7800-hsc-on = High Score Cartridge
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
 option-a7800-hsc-off = Off
+# Context: Choice of the Atari 7800 cartridge expansion option. XM is a product name. Room: ~28 characters.
+option-a7800-hsc-xm = XM
 
 # Context: Atari 7800 Video tab, the color table. Room: ~24 characters.
 option-a7800-palette = Palette
@@ -977,6 +983,15 @@ option-a7800-palette-auto = Console standard
 option-a7800-palette-ntsc = NTSC
 # Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
 option-a7800-palette-pal = PAL
+# Context: Atari 7800 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a7800-artifact = Artifact colors
+    .help = Adds the extra colors some games relied on with an old TV. NTSC consoles only.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-off = Off
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-normal = On
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a7800-artifact-reversed = On, colors swapped
 
 ## PC-FX settings and Controls tab.
 
@@ -1239,3 +1254,74 @@ option-gba-blend-three-quarters = 75%
 # Context: Game Boy Advance Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-gba = LCD presentation
     .help = A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. Screen model and frame blending are separate options on this page.
+
+## Atari Jaguar and Jaguar CD rows (issue #718).
+
+# Context: Jaguar settings, the TV standard the console is built for. Room: ~24 characters.
+option-jag-region = Video standard
+    .help = The television standard of the console.
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-ntsc = NTSC (60 Hz)
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-pal = PAL (50 Hz)
+# Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
+option-jag-boot-rom = Boot ROM
+    .help = Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M.
+# Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
+option-jag-boot-rom-auto = Automatic
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-k = Series K
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-m = Model M
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub93 = Stubulator '93
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub94 = Stubulator '94
+# Context: Jaguar settings, which Jaguar CD unit BIOS is used. Room: ~24 characters.
+option-jag-cd-unit = CD BIOS
+    .help = The developer BIOS is needed by the Stubulator boot ROMs.
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-retail = Retail
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-developer = Developer
+# Context: Jaguar settings, the flash chip of the Memory Track save cartridge. Room: ~24 characters.
+option-jag-memory-track-chip = Memory Track
+    .help = Fitted when its cartridge image is chosen in Settings → BIOS.
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-atmel = Atmel flash
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-amd = AMD flash
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-off = Not fitted
+# Context: Jaguar settings, what is plugged into controller port 1. Room: ~24 characters.
+option-jag-port-1 = Controller port 1
+    .help = The controller plugged into this port.
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-none = Nothing connected
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-pad = Jaguar Control Pad
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary = Rotary controller
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary-id = Rotary controller (detectable)
+# Context: Jaguar settings, what is plugged into controller port 2. Room: ~24 characters.
+option-jag-port-2 = Controller port 2
+    .help = The controller plugged into this port.
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-none = Nothing connected
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-pad = Jaguar Control Pad
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary = Rotary controller
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary-id = Rotary controller (detectable)
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-st = Atari ST mouse
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga = Amiga mouse
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga-st = Amiga mouse on ST adapter

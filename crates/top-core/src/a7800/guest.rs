@@ -212,7 +212,7 @@ mod tests {
     use top_time::Time;
 
     use super::*;
-    use crate::a7800::{BoardEvent, RunError, Stop, tests::fixture};
+    use crate::a7800::{BoardEvent, FrameEnd, tests::fixture};
 
     #[test]
     fn guest_subscription_observes_committed_fallback_without_changing_the_cut() {
@@ -226,17 +226,13 @@ mod tests {
             }
             ControlFlow::Continue(())
         });
-        let Err(RunError::Stopped {
-            cut,
-            reason: Stop::Atari2600Mode,
-        }) = result
-        else {
-            panic!("synthetic BIOS must fall back: {result:?}");
-        };
+        assert_eq!(result, Ok(target));
+        let boundary = debug.a7800_boundary().unwrap();
+        assert_eq!(boundary.reason, FrameEnd::Atari2600HandOff);
         assert_eq!(play.a7800_run_until(target), result);
         assert!(facts.iter().any(|&(at, event)| matches!(
             event, GuestBoardEvent::Cpu(strobe)
-                if strobe.ntsc_fallback && strobe.value == 0xfd && at + 1 == cut.edge
+                if strobe.ntsc_fallback && strobe.value == 0xfd && at + 1 == boundary.end
         )));
         assert_eq!(debug.a7800_registers(), play.a7800_registers());
         assert_eq!(debug.a7800_boundary(), play.a7800_boundary());

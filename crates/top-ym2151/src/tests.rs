@@ -202,3 +202,22 @@ fn reject_invalid_snapshot_without_replacing_live_state() {
     assert!(chip.restore(&mut &wire.0[..]).is_err());
     assert_eq!(chip, previous);
 }
+
+#[test]
+fn masked_listening_preserves_canonical_stereo_and_chip_state() {
+    let mut plain = Ym2151::default();
+    for (channel, pan) in [(0, 0x40), (1, 0x80)] {
+        write(&mut plain, 0x20 + channel, pan | 7);
+        write(&mut plain, 0x80 + channel, 31);
+        write(&mut plain, 0x08, 8 | channel);
+    }
+    let mut monitored = plain;
+    let canonical = frames(&mut plain, 128);
+    let mut listening = Vec::new();
+    monitored.advance_with_listening(128, 1, |sample, masked| {
+        listening.push((sample, masked));
+    });
+    assert_eq!(listening, [(canonical[0], [0, 0]), (canonical[1], [25, 0])]);
+    assert_eq!(canonical[1], [25, 25]);
+    assert_eq!(plain, monitored);
+}

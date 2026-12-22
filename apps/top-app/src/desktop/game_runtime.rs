@@ -162,7 +162,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_display_list = game.family == top_content::Family::Atari7800
+        let a7800_display_list = game.hardware_family == top_content::Family::Atari7800
             && request
                 .as_ref()
                 .is_some_and(ViewRequest::a7800_display_list);
@@ -176,7 +176,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_cpu_bus = game.family == top_content::Family::Atari7800
+        let a7800_cpu_bus = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_cpu_bus);
         if !status.rewinding && a7800_cpu_bus != game.a7800_cpu_bus_capture {
             let action = top_host_api::WorkspaceCommand::A7800Capture(
@@ -188,7 +188,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_memory = game.family == top_content::Family::Atari7800
+        let a7800_memory = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_memory);
         if !status.rewinding && a7800_memory != game.a7800_memory_capture {
             let action = top_host_api::WorkspaceCommand::A7800Capture(
@@ -200,7 +200,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_dma_budget = game.family == top_content::Family::Atari7800
+        let a7800_dma_budget = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_dma_budget);
         if !status.rewinding && a7800_dma_budget != game.a7800_dma_budget_capture {
             let action = top_host_api::WorkspaceCommand::A7800Capture(
@@ -212,7 +212,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_guest = game.family == top_content::Family::Atari7800
+        let a7800_guest = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_guest);
         if !status.rewinding && a7800_guest != game.a7800_guest_capture {
             let action = top_host_api::WorkspaceCommand::A7800Capture(
@@ -224,12 +224,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_audio = game.family == top_content::Family::Atari7800
+        let a7800_symbols = game.hardware_family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_symbols);
+        if !status.rewinding && a7800_symbols != game.a7800_symbols_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::Symbols,
+                a7800_symbols,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_symbols_capture = a7800_symbols,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_audio = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_audio);
         if !status.rewinding && a7800_audio != game.a7800_audio_panel {
             let action = top_host_api::WorkspaceCommand::A7800AudioPanel(a7800_audio);
             match game.core.send(Command::Workspace(action)) {
                 Ok(_) => game.a7800_audio_panel = a7800_audio,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let jag = request.as_ref().and_then(ViewRequest::jag_device_capture);
+        if !status.rewinding && jag != game.jag_device_capture {
+            let action = top_host_api::WorkspaceCommand::JagDeviceCapture(jag);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.jag_device_capture = jag,
                 Err(error) => super::say(&error.to_string()),
             }
         }
@@ -350,7 +370,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         }
                     }
                     (Some(Pending::EnableIntegrity), Err(CommandError::Debug(DebugError::IntegrityOption(reason))))
-                        if crate::launch::jag::game_key(&game.key) =>
+                        if game.family == top_content::Family::Jaguar =>
                     {
                         let message = match reason {
                             top_session::jag::CD_SPEED_CLAIM_REFUSAL => t!("jaguar-claim-cd-speed"),
@@ -459,6 +479,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         };
                         self.report(message);
                     }
+                    (Some(Pending::GbaCheats), Err(error)) => {
+                        let reason = match error {
+                            CommandError::Debug(DebugError::RefusedBecause(reason)) => {
+                                reason.to_owned()
+                            }
+                            CommandError::Debug(DebugError::QueueFull) => {
+                                t!("cheats-gba-too-many")
+                            }
+                            _ => t!("cheats-gba-session"),
+                        };
+                        self.report(t!("cheats-gba-refused", reason = reason));
+                    }
+                    (Some(Pending::SwipeCard(count)), Ok(_)) => {
+                        self.notify(t!("ereader-card-queued", count = count), 4.);
+                    }
+                    (Some(Pending::SwipeCard(_)), Err(error)) => {
+                        let message = match error {
+                            CommandError::Debug(DebugError::QueueFull) => {
+                                t!("ereader-card-queue-full")
+                            }
+                            _ => t!("ereader-card-refused"),
+                        };
+                        self.report(message);
+                    }
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify("Exported backup RAM".into(), 2.),
@@ -529,7 +573,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         ))),
                     ) if game.cd.as_ref().is_some_and(|cd| {
                         cd.reading.kind != top_ui::shell::DiscKind::Fds
-                    }) && game.hosted.is_none() && !crate::launch::jag::game_key(&game.key) => {
+                    }) && game.hosted.is_none() && game.family != top_content::Family::Jaguar => {
                         let set = game.cd.as_ref().expect("CD session").reading.detail.clone();
                         self.report(format!("Slot {} needs the same ordered disc set, console region, BIOS and machine settings. This session: {set}", slot.get()));
                     }
@@ -557,7 +601,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(error))),
-                    ) if crate::launch::jag::game_key(&game.key) => {
+                    ) if game.family == top_content::Family::Jaguar => {
                         self.report(match error {
                             top_host_api::StateError::Incompatible => t!("jaguar-state-machine-mismatch", slot = slot.get()),
                             _ => t!("jaguar-state-invalid", slot = slot.get()),
@@ -609,7 +653,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 // The 7800 board stops itself when the BIOS refuses the
                 // cartridge (code 1) or selects the 2600's video (code 2).
-                let a7800_refusal = (game.family == top_content::Family::Atari7800)
+                let a7800_refusal = (game.hardware_family == top_content::Family::Atari7800)
                     .then(|| stop.device_errors.first().map(|fault| fault.code))
                     .flatten();
                 game.reader = None;
@@ -762,6 +806,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::Fds
                             | top_content::Family::PcEngine
                             | top_content::Family::SuperGrafx
+                            | top_content::Family::Jaguar
                     ) =>
             {
                 (Command::RunField, None)
@@ -772,7 +817,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::StepInstruction => {
                 let default = match game.family {
                     top_content::Family::S32x => top_session::SH_MASTER,
-                    top_content::Family::MegaDrive => M68K,
+                    top_content::Family::MegaDrive | top_content::Family::Jaguar => M68K,
                     top_content::Family::PcEngine | top_content::Family::SuperGrafx => {
                         top_session::pce::PCE_CPU_SOURCE
                     }
@@ -919,7 +964,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ToggleKeypad
             | ShellCommand::OpenKeypadForPad
             | ShellCommand::CalibrateStick => {
-                if game.a5200.is_none() {
+                let a5200 = game.a5200.is_some();
+                if !a5200 && game.family != top_content::Family::Jaguar {
                     return Ok(());
                 }
                 let Some(top_ui::keypad::KeypadAction::Keys { port, keys }) =
@@ -927,7 +973,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 else {
                     return Ok(());
                 };
-                (Command::A5200Keypad { port, keys }, None)
+                let command = if a5200 {
+                    Command::A5200Keypad { port, keys }
+                } else {
+                    Command::JagKeypad { port, keys }
+                };
+                (command, None)
             }
             ShellCommand::OpenNeoGeoManager => {
                 self.neogeo_manager.open();

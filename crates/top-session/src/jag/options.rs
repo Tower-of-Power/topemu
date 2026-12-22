@@ -20,6 +20,9 @@ pub const IDLE_LOOP_CLAIM_REFUSAL: &str = "Jaguar idle-loop skipping changes the
 pub const UNQUALIFIED_CLAIM_REFUSAL: &str =
     "This Jaguar firmware and media row is not qualified for integrity claims.";
 
+pub const SIDELOAD_CLAIM_REFUSAL: &str =
+    "A Jaguar development sideload cannot be used in integrity mode.";
+
 pub(super) const MACHINES_CATEGORY: &str = "jag_machine";
 
 /// Compatibility key for a Jaguar movie or a private netplay handshake.
@@ -80,10 +83,15 @@ impl JagSession {
     /// Apply ADR-0005 admission. ADR-0035 starts with no qualified rows.
     ///
     /// # Errors
-    /// Returns the active machine-altering option, or the missing qualification.
+    /// Returns the development sideload, the active machine-altering option,
+    /// or the missing qualification.
     pub fn enter_integrity_claim(&self, _claim: IntegrityClaim) -> Result<(), DebugError> {
         Err(DebugError::IntegrityOption(
-            option_claim_refusal(self.system.jag_options()).unwrap_or(UNQUALIFIED_CLAIM_REFUSAL),
+            if self.system.jag_is_sideload() {
+                SIDELOAD_CLAIM_REFUSAL
+            } else {
+                option_claim_refusal(self.system.jag_options()).unwrap_or(UNQUALIFIED_CLAIM_REFUSAL)
+            },
         ))
     }
 }
@@ -98,6 +106,14 @@ pub(super) const fn option_claim_refusal(options: JagOptions) -> Option<&'static
     } else {
         None
     }
+}
+
+/// The stock launch rows a settings window draws before a session exists. The
+/// CD speed row offers only guest control: no CD firmware row is qualified for
+/// a fixed override (ADR-0035).
+#[must_use]
+pub fn option_schema(cd_board: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    schema(JagOptions::default(), cd_board, false)
 }
 
 pub(super) fn values(options: JagOptions) -> [(&'static str, &'static str); 3] {

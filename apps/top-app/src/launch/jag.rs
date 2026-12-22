@@ -1,20 +1,846 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Explicit desktop launch for Jaguar board bring-up.
+//! Desktop admission of Jaguar cartridges and Jaguar CD discs: settings rows,
+//! firmware slots, save paths, and the explicit `--jaguar` command line.
+//!
+//! Library launches find firmware by SHA-1 in the BIOS folder (or the files
+//! chosen in Settings → BIOS). The hashes are the rows
+//! `top_core::jag::Firmware::resolve` accepts.
 
-use std::{collections::BTreeSet, ffi::OsString, fs, io, path::PathBuf};
-use top_content::Source;
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    fs,
+    io::{self, Read as _},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use sha1::{Digest as _, Sha1};
+use sha2::Sha256;
+use top_content::{FamilyResolution, ResidentDisc, Source};
+use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_i18n::t;
 use top_runtime::{
+    Clock, RuntimeOptions,
     config::Config,
     launch::jag::{
-        Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Expansion,
-        Firmware, JagLaunch, JagOptions, JagStandard, MemoryTrack, Profile, Role,
+        Board, BootError, Cartridge, CartridgeFormat, CdMedia, CdSpeed, ClockScale, Console,
+        Executable, Expansion, Firmware, JagLaunch, JagOptions, JagStandard, MAX_EXECUTABLE_LEN,
+        MemoryTrack, Profile, Role, Sideload, SideloadError,
     },
 };
-use top_ui::settings::DataFolder;
+use top_ui::{
+    game_list::System,
+    settings::{BiosRow, DataFolder},
+};
 
-use super::{BoardSource, BoardStatus, Launch, Staged};
-use crate::folders::{Folders, GameFiles};
+use super::{
+    BoardSource, BoardStatus, GameRuntime, Launch, Problem, Refusal, Staged, ngcd::option,
+};
+use crate::{
+    bios,
+    folders::{Folders, GameFiles},
+    load_trace::Trace,
+};
+
+/// The device row of each controller port; a change applies to the running
+/// game.
+pub(crate) const PORTS: [&str; 2] = ["jag_port_1", "jag_port_2"];
+const REGION: &str = "jag_region";
+const BOOT: &str = "jag_boot_rom";
+const CD_UNIT: &str = "jag_cd_unit";
+const MEMORY_TRACK: &str = "jag_memory_track_chip";
+const CATEGORY: &str = "jag_machine";
+
+/// Port choices with their controller codes. The mice are read on port 2 only.
+const DEVICES: [(&str, &str, u32); 8] = [
+    ("none", "Nothing connected", 0),
+    ("pad", "Jaguar Control Pad", 1),
+    ("tap", "Team Tap", 2),
+    ("rotary", "Rotary controller", 3),
+    ("rotary_id", "Rotary controller (detectable)", 4),
+    ("mouse_st", "Atari ST mouse", 5),
+    ("mouse_amiga", "Amiga mouse", 6),
+    ("mouse_amiga_st", "Amiga mouse on ST adapter", 7),
+];
+const FIRST_MOUSE: u32 = 5;
+
+/// Console boot ROMs: option value, name, image and SHA-1.
+const BOOT_ROMS: [(&str, &str, Console, &str); 4] = [
+    (
+        "k",
+        "Series K",
+        Console::SeriesK,
+        "f8991b0c385f4e5002fa2a7e2f5e61e8c5213356",
+    ),
+    (
+        "m",
+        "Model M",
+        Console::ModelM,
+        "af643900fea84234e08b616a6d27f03f0a61db96",
+    ),
+    (
+        "stub93",
+        "Stubulator '93",
+        Console::Stubulator93,
+        "8377ff6c6527721e2e7f8458314d782925ce4590",
+    ),
+    (
+        "stub94",
+        "Stubulator '94",
+        Console::Stubulator94,
+        "4f87982b6e16072e58a5653a3f763c8b4b3bffcc",
+    ),
+];
+const WAVE_SHA1: &str = "58117e11fd6478c521fbd3fdbe157f39567552f0";
+const CD_RETAIL_SHA1: &str = "73883e7a6e9b132452436f7ab1aeaeb0776428e5";
+const CD_DEVELOPER_SHA1: &str = "d61b7b5912118f114ef00cf44966a5ef62e455a5";
+const BOOT_LEN: u64 = 0x2_0000;
+const WAVE_LEN: u64 = 0x1000;
+const CD_LEN: u64 = 0x4_0000;
+/// The largest cartridge plus a copier header.
+const MAX_CARTRIDGE: u64 = 6 * 1024 * 1024 + 512;
+
+/// A Jaguar CD session's key, from the library or the command line.
+pub(crate) fn cd_game_key(key: &str) -> bool {
+    key.starts_with("jag-disc-") || key.starts_with("jag-direct-cd-")
+}
+
+/// What a cartridge's settings page says about the image, and whether it is a
+/// problem.
+pub(crate) fn cartridge_status(bytes: &[u8], source: &Source) -> (String, bool) {
+    match Cartridge::parse(bytes, format_of(source.game_path())) {
+        Ok(cartridge) => {
+            #[allow(clippy::cast_precision_loss)] // At most 6 MiB.
+            let size = cartridge.bytes().len() as f64 / (1024. * 1024.);
+            (
+                t!("jaguar-cartridge-size", size = format!("{size:.0}")),
+                false,
+            )
+        }
+        Err(_) => (t!("jaguar-cartridge-invalid"), true),
+    }
+}
+
+pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
+    format!(
+        "jag-disc-{:x}",
+        sha2::digest::Output::<Sha256>::from(disc.fingerprint())
+    )
+}
+
+/// The bytes a cartridge's EEPROM keeps; `None` for one without, or for a
+/// file that is no cartridge.
+#[allow(clippy::redundant_closure_for_method_calls)]
+pub(crate) fn eeprom_len(bytes: &[u8], source: &Source) -> Option<usize> {
+    Cartridge::parse(bytes, format_of(source.game_path()))
+        .ok()?
+        .profile()
+        .eeprom
+        .map(|part| part.bytes())
+}
+
+/// The Jaguar CD stores, in slot order: the Memory Track cartridge's EEPROM,
+/// the CD unit's EEPROM and the Memory Track flash. They belong to the CD
+/// hardware, so the video standard does not name them: a player who changes
+/// it keeps the saves.
+pub(crate) fn cd_save_paths(config: &Config, folders: &Folders, game: &str) -> [PathBuf; 3] {
+    let part = memory_track_part(config, game).unwrap_or(MemoryTrack::At29c010);
+    let saves = folders.path(DataFolder::Saves, config);
+    [
+        saves.join("jag-memory-track-cart-eeprom.srm"),
+        saves.join("jag-cd-butch2-eeprom.srm"),
+        saves.join(format!(
+            "jag-cd-butch2-memory-track-{}.srm",
+            part.save_suffix()
+        )),
+    ]
+}
+
+/// Whether a disc game would start with the Memory Track fitted: the setting
+/// allows it and its cartridge image is chosen.
+pub(crate) fn memory_track_fitted(config: &Config, game: &str) -> bool {
+    memory_track_part(config, game).is_some()
+        && bios::path(config, Slot::MemoryTrack.key()).is_some()
+}
+
+/// The devices of both ports, as controller codes.
+pub(crate) fn ports(config: &Config, game: &str) -> [u32; 2] {
+    [0, 1].map(|port| device(option(config, game, PORTS[port]), port))
+}
+
+/// The controller code a port row's value selects on `port`.
+pub(crate) fn device(value: Option<&str>, port: usize) -> u32 {
+    value
+        .and_then(|value| DEVICES.iter().find(|&&(id, _, _)| id == value))
+        .filter(|&&(_, _, code)| port == 1 || code < FIRST_MOUSE)
+        .map_or(1, |&(_, _, code)| code)
+}
+
+pub(crate) fn run_ahead(config: &Config, game: &str) -> u8 {
+    option(config, game, "jag_run_ahead")
+        .and_then(|value| value.parse().ok())
+        .filter(|&fields| fields <= 2)
+        .unwrap_or(0)
+}
+
+fn machine_options(config: &Config, game: &str) -> JagOptions {
+    JagOptions {
+        // No CD firmware row is qualified for a fixed speed (ADR-0035).
+        cd_speed: CdSpeed::Native,
+        clock_scale: if option(config, game, "jag_clock_scale") == Some("5/4") {
+            ClockScale::FiveFour
+        } else {
+            ClockScale::Stock
+        },
+        idle_loop_skip: option(config, game, "jag_idle_loop_skip") == Some("on"),
+    }
+}
+
+fn region(config: &Config, game: &str) -> JagStandard {
+    if option(config, game, REGION) == Some("pal") {
+        JagStandard::Pal
+    } else {
+        JagStandard::Ntsc
+    }
+}
+
+const fn region_name(region: JagStandard) -> &'static str {
+    match region {
+        JagStandard::Ntsc => "NTSC",
+        JagStandard::Pal => "PAL",
+    }
+}
+
+fn expansion(config: &Config, game: &str) -> Expansion {
+    if option(config, game, CD_UNIT) == Some("developer") {
+        Expansion::Developer
+    } else {
+        Expansion::Retail
+    }
+}
+
+fn memory_track_part(config: &Config, game: &str) -> Option<MemoryTrack> {
+    match option(config, game, MEMORY_TRACK) {
+        Some("off") => None,
+        Some("amd") => Some(MemoryTrack::Am29f010),
+        _ => Some(MemoryTrack::At29c010),
+    }
+}
+
+/// The names the session shows for the port devices, by controller code.
+fn device_labels() -> [String; 8] {
+    [
+        t!("jaguar-port-empty"),
+        t!("jaguar-standard-pad"),
+        t!("jaguar-team-tap"),
+        t!("jaguar-rotary"),
+        t!("jaguar-rotary-identified"),
+        t!("jaguar-mouse-st"),
+        t!("jaguar-mouse-amiga"),
+        t!("jaguar-mouse-amiga-st-adapter"),
+    ]
+}
+
+/// The rows of the Jaguar settings pages. `cd` adds the Jaguar CD rows.
+pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let (categories, rows) = top_session::jag::option_schema(cd);
+    let row =
+        |key: &str, label: &str, description: &str, values: &[(&str, &str)], default: &str| {
+            OptionDef {
+                key: key.into(),
+                label: label.into(),
+                description: description.into(),
+                category: Some(CATEGORY.into()),
+                values: values
+                    .iter()
+                    .map(|&(key, label)| OptionValue {
+                        key: key.into(),
+                        label: label.into(),
+                    })
+                    .collect(),
+                default: default.into(),
+                takes_effect_on_load: !PORTS.contains(&key),
+                enhancement: Some(EnhancementClass::Configuration),
+            }
+        };
+    let boot: Vec<_> = core::iter::once(("auto", "Automatic"))
+        .chain(BOOT_ROMS.iter().map(|&(key, name, ..)| (key, name)))
+        .collect();
+    let mut all = vec![
+        row(
+            REGION,
+            "Video standard",
+            "The television standard the console is built for.",
+            &[("ntsc", "NTSC (60 Hz)"), ("pal", "PAL (50 Hz)")],
+            "ntsc",
+        ),
+        row(
+            BOOT,
+            "Boot ROM",
+            "Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M.",
+            &boot,
+            "auto",
+        ),
+    ];
+    if cd {
+        all.push(row(
+            CD_UNIT,
+            "CD BIOS",
+            "The developer BIOS is needed by the Stubulator boot ROMs.",
+            &[("retail", "Retail"), ("developer", "Developer")],
+            "retail",
+        ));
+        all.push(row(
+            MEMORY_TRACK,
+            "Memory Track",
+            "Fitted when its cartridge image is chosen in Settings → BIOS.",
+            &[
+                ("atmel", "Atmel flash"),
+                ("amd", "AMD flash"),
+                ("off", "Not fitted"),
+            ],
+            "atmel",
+        ));
+    }
+    all.extend(rows);
+    for (port, key) in PORTS.into_iter().enumerate() {
+        let values: Vec<_> = DEVICES
+            .iter()
+            .filter(|&&(_, _, code)| port == 1 || code < FIRST_MOUSE)
+            .map(|&(key, label, _)| (key, label))
+            .collect();
+        all.push(row(
+            key,
+            ["Controller port 1", "Controller port 2"][port],
+            "The controller plugged into this port.",
+            &values,
+            "pad",
+        ));
+    }
+    (categories, all)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Slot {
+    Boot,
+    Wave,
+    CdRetail,
+    CdDeveloper,
+    MemoryTrack,
+}
+
+impl Slot {
+    const ALL: [Self; 5] = [
+        Self::Boot,
+        Self::Wave,
+        Self::CdRetail,
+        Self::CdDeveloper,
+        Self::MemoryTrack,
+    ];
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|slot| slot.key() == key)
+    }
+
+    /// Whether the slot belongs on the cartridge system's BIOS page too.
+    pub(crate) const fn cartridge(self) -> bool {
+        matches!(self, Self::Boot | Self::Wave)
+    }
+
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Boot => "jag_boot",
+            Self::Wave => "jag_wave",
+            Self::CdRetail => "jag_cd_bios",
+            Self::CdDeveloper => "jag_cd_bios_developer",
+            Self::MemoryTrack => "jag_memory_track",
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Boot => "Jaguar boot ROM",
+            Self::Wave => "Jaguar DSP wave ROM",
+            Self::CdRetail => "Jaguar CD BIOS · Retail",
+            Self::CdDeveloper => "Jaguar CD BIOS · Developer",
+            Self::MemoryTrack => "Jaguar Memory Track cartridge",
+        }
+    }
+
+    /// The slot's name in the interface language, as the BIOS page shows it.
+    fn title(self) -> String {
+        match self {
+            Self::Boot => t!("settings-bios-slot-jag-boot"),
+            Self::Wave => t!("settings-bios-slot-jag-wave"),
+            Self::CdRetail => t!("settings-bios-slot-jag-cd-bios"),
+            Self::CdDeveloper => t!("settings-bios-slot-jag-cd-bios-developer"),
+            Self::MemoryTrack => t!("settings-bios-slot-jag-memory-track"),
+        }
+    }
+
+    fn detail(self) -> String {
+        match self {
+            Self::Boot => t!("jaguar-bios-boot-detail"),
+            Self::Wave => t!("jaguar-bios-wave-detail"),
+            Self::CdRetail => t!("jaguar-bios-cd-detail"),
+            Self::CdDeveloper => t!("jaguar-bios-cd-developer-detail"),
+            Self::MemoryTrack => t!("jaguar-bios-memory-track-detail"),
+        }
+    }
+
+    /// The image length and accepted SHA-1 values; `None` for the Memory
+    /// Track cartridge, which has no listed dump.
+    fn accepted(self) -> Option<(u64, Vec<&'static str>)> {
+        match self {
+            Self::Boot => Some((BOOT_LEN, BOOT_ROMS.iter().map(|rom| rom.3).collect())),
+            Self::Wave => Some((WAVE_LEN, vec![WAVE_SHA1])),
+            Self::CdRetail => Some((CD_LEN, vec![CD_RETAIL_SHA1])),
+            Self::CdDeveloper => Some((CD_LEN, vec![CD_DEVELOPER_SHA1])),
+            Self::MemoryTrack => None,
+        }
+    }
+
+    /// # Errors
+    /// Rejects an unreadable file and an image this slot does not take.
+    pub(crate) fn inspect(self, path: &Path) -> io::Result<()> {
+        let fits = match self.accepted() {
+            Some((len, hashes)) => hashes.contains(&sha1_hex(&read_bounded(path, len)?).as_str()),
+            None => Cartridge::parse(&read_bounded(path, MAX_CARTRIDGE)?, format_of(path)).is_ok(),
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(io::Error::other(t!(
+                "jaguar-bios-invalid",
+                role = self.title()
+            )))
+        }
+    }
+
+    fn row(self, config: &Config, dumps: &[Dump]) -> BiosRow {
+        let chosen = bios::path(config, self.key());
+        let found = chosen.map(Path::to_owned).or_else(|| {
+            let (_, hashes) = self.accepted()?;
+            hashes.into_iter().find_map(|hash| find(dumps, hash))
+        });
+        // The Memory Track is optional; every other empty slot stops a game.
+        let warning = match &found {
+            Some(path) => chosen.is_some() && self.inspect(path).is_err(),
+            None => self != Self::MemoryTrack,
+        };
+        let status = found.map_or_else(
+            || {
+                if self == Self::MemoryTrack {
+                    t!("jaguar-bios-optional")
+                } else {
+                    t!("jaguar-bios-not-found")
+                }
+            },
+            |path| path.display().to_string(),
+        );
+        BiosRow {
+            key: self.key(),
+            label: self.label(),
+            status,
+            detail: self.detail(),
+            overridden: chosen.is_some(),
+            warning,
+            alternative_boot: None,
+            candidates: Vec::new(),
+        }
+    }
+}
+
+/// A file of the BIOS folder with a Jaguar firmware length.
+struct Dump {
+    path: PathBuf,
+    sha1: String,
+}
+
+fn scan(folder: &Path) -> Vec<Dump> {
+    let mut paths: Vec<_> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            fs::metadata(path).is_ok_and(|meta| {
+                meta.is_file() && [BOOT_LEN, WAVE_LEN, CD_LEN].contains(&meta.len())
+            })
+        })
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let sha1 = sha1_hex(&fs::read(&path).ok()?);
+            Some(Dump { path, sha1 })
+        })
+        .collect()
+}
+
+fn find(dumps: &[Dump], sha1: &str) -> Option<PathBuf> {
+    dumps
+        .iter()
+        .find(|dump| dump.sha1 == sha1)
+        .map(|dump| dump.path.clone())
+}
+
+fn sha1_hex(bytes: &[u8]) -> String {
+    format!(
+        "{:x}",
+        sha1::digest::Output::<Sha1>::from(Sha1::digest(bytes))
+    )
+}
+
+fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(t!("jaguar-bios-not-a-file")));
+    }
+    let mut bytes = Vec::new();
+    // One byte past the limit keeps an oversized file from matching.
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn format_of(path: &Path) -> CartridgeFormat {
+    match path.extension() {
+        Some(extension) if extension.eq_ignore_ascii_case("j64") => CartridgeFormat::J64,
+        _ => CartridgeFormat::Raw,
+    }
+}
+
+pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 5] {
+    let dumps = scan(folder);
+    Slot::ALL.map(|slot| slot.row(config, &dumps))
+}
+
+/// What a library launch builds the console from.
+struct Machine {
+    firmware: Firmware,
+    boot: &'static str,
+    /// The Memory Track's program cartridge, when it is fitted.
+    memory_track: Option<Cartridge>,
+}
+
+fn firmware_problem(system: System, summary: String, detail: String) -> Box<Problem> {
+    let mut problem = Problem::new(summary, detail);
+    problem.firmware = true;
+    problem.firmware_system = Some(system);
+    Box::new(problem)
+}
+
+fn machine(
+    config: &Config,
+    folder: &Path,
+    game: &str,
+    board: Board,
+) -> Result<Machine, Box<Problem>> {
+    let cd = board == Board::Cd;
+    let system = if cd { System::JaguarCd } else { System::Jaguar };
+    let dumps = scan(folder);
+    let image = |slot: Slot, path: Option<PathBuf>, len: u64| {
+        path.map(|path| {
+            read_bounded(&path, len).map_err(|error| {
+                firmware_problem(
+                    system,
+                    t!("jaguar-bios-unreadable", role = slot.title()),
+                    format!("{}: {error}", path.display()),
+                )
+            })
+        })
+        .transpose()
+    };
+    let chosen = |slot: Slot| bios::path(config, slot.key()).map(Path::to_owned);
+
+    let chosen_boot = image(Slot::Boot, chosen(Slot::Boot), BOOT_LEN)?;
+    let wanted = option(config, game, BOOT);
+    let (_, boot_name, console, boot_sha1) = BOOT_ROMS
+        .into_iter()
+        .find(|&(key, ..)| Some(key) == wanted)
+        .unwrap_or_else(|| {
+            // Automatic: the chosen file says which ROM it is.
+            let chosen = chosen_boot.as_deref().map(sha1_hex);
+            BOOT_ROMS
+                .into_iter()
+                .find(|&(.., sha1)| match &chosen {
+                    Some(chosen) => chosen == sha1,
+                    None => find(&dumps, sha1).is_some(),
+                })
+                .unwrap_or(BOOT_ROMS[0])
+        });
+    let boot_bytes = match chosen_boot {
+        Some(bytes) => Some(bytes),
+        None => image(Slot::Boot, find(&dumps, boot_sha1), BOOT_LEN)?,
+    };
+    let wave_bytes = image(
+        Slot::Wave,
+        chosen(Slot::Wave).or_else(|| find(&dumps, WAVE_SHA1)),
+        WAVE_LEN,
+    )?;
+    let unit = if cd {
+        expansion(config, game)
+    } else {
+        Expansion::Retail
+    };
+    let cd_bytes = if cd {
+        let (slot, sha1) = match unit {
+            Expansion::Retail => (Slot::CdRetail, CD_RETAIL_SHA1),
+            Expansion::Developer => (Slot::CdDeveloper, CD_DEVELOPER_SHA1),
+        };
+        image(slot, chosen(slot).or_else(|| find(&dumps, sha1)), CD_LEN)?
+    } else {
+        None
+    };
+    let profile = Profile {
+        board,
+        region: region(config, game),
+    };
+    let mut firmware = Firmware::resolve(
+        profile,
+        console,
+        unit,
+        boot_bytes.as_deref(),
+        wave_bytes.as_deref(),
+        cd_bytes.as_deref(),
+    )
+    .map_err(|error| {
+        let detail = format!("{error}\n{}", folder.display());
+        firmware_problem(system, firmware_summary(&error), detail)
+    })?;
+
+    let mut memory_track = None;
+    if cd
+        && let Some(part) = memory_track_part(config, game)
+        && let Some(path) = chosen(Slot::MemoryTrack)
+    {
+        let cartridge = read_bounded(&path, MAX_CARTRIDGE)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                Cartridge::parse(&bytes, format_of(&path)).map_err(|error| error.to_string())
+            })
+            .map_err(|error| {
+                firmware_problem(
+                    system,
+                    t!("jaguar-bios-unreadable", role = Slot::MemoryTrack.title()),
+                    format!("{}: {error}", path.display()),
+                )
+            })?;
+        firmware = firmware.with_memory_track(part);
+        memory_track = Some(cartridge);
+    }
+    Ok(Machine {
+        firmware,
+        boot: boot_name,
+        memory_track,
+    })
+}
+
+/// The player's sentence for a firmware refusal of a library launch.
+fn firmware_summary(error: &BootError) -> String {
+    match error {
+        BootError::Pairing { .. } => t!("jaguar-need-developer-bios"),
+        BootError::Image { role, found, .. } => {
+            let supplied = found.is_some();
+            match (role, supplied) {
+                (Role::Console, false) => t!("jaguar-need-boot"),
+                (Role::Console, true) => t!("jaguar-wrong-boot"),
+                (Role::Wave, false) => t!("jaguar-need-wave"),
+                (Role::Wave, true) => t!("jaguar-wrong-wave"),
+                (Role::Expansion, false) => t!("jaguar-need-cd-bios"),
+                (Role::Expansion, true) => t!("jaguar-wrong-cd-bios"),
+            }
+        }
+    }
+}
+
+/// A checked Jaguar session ready to start.
+#[derive(Clone)]
+pub(crate) struct Start {
+    pub(super) launch: JagLaunch,
+    discs: Arc<[CdMedia]>,
+}
+
+impl Start {
+    /// # Errors
+    /// The core, a save store or the runtime refused startup.
+    pub(super) fn spawn(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+    ) -> io::Result<GameRuntime> {
+        let (runtime, frames) =
+            self.launch
+                .clone()
+                .spawn_with_discs(Arc::clone(&self.discs), clock, options)?;
+        Ok(GameRuntime::new((runtime, frames)))
+    }
+}
+
+struct Staging {
+    source: Source,
+    key: String,
+    files: GameFiles,
+    board: Board,
+    machine: Machine,
+    cartridge: Option<Cartridge>,
+    save_paths: [PathBuf; 3],
+    discs: Arc<[CdMedia]>,
+}
+
+fn staged(config: &Config, staging: Staging) -> Staged {
+    let Staging {
+        source,
+        key,
+        files,
+        board,
+        machine,
+        cartridge,
+        save_paths,
+        discs,
+    } = staging;
+    let standard = region(config, &key);
+    let name = label(board);
+    let full = t!(
+        "jaguar-board-full",
+        console = name.clone(),
+        region = region_name(standard),
+        boot = machine.boot
+    );
+    let launch = JagLaunch {
+        firmware: machine.firmware,
+        machine_options: machine_options(config, &key),
+        cartridge,
+        sideload: None,
+        save_paths,
+        label: name.clone(),
+        device_labels: device_labels(),
+        ports: ports(config, &key),
+        run_ahead: run_ahead(config, &key),
+    };
+    Staged {
+        trace: Trace::start(),
+        discovery: None,
+        mdplus_off: None,
+        mdplus: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board: BoardStatus {
+            short: name,
+            full,
+            source: BoardSource::Explicit,
+            sms_profile: None,
+        },
+        svp_cartridge_boot: false,
+        family: top_content::Family::Jaguar,
+        disc_targets: Vec::new(),
+        launch: Launch::Jag(Box::new(Start { launch, discs })),
+        save_enabled: false,
+        bytes: Vec::new(),
+    }
+}
+
+pub(super) fn stage_cartridge(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: &[u8],
+    resolution: FamilyResolution,
+) -> Result<Staged, Refusal> {
+    let refuse = |problem: Box<Problem>| Refusal::new(&source, Some(key.clone()), *problem);
+    let format = format_of(source.game_path());
+    let cartridge = Cartridge::parse(bytes, format).map_err(|error| {
+        refuse(Box::new(Problem::new(
+            t!("jaguar-cartridge-invalid"),
+            error.to_string(),
+        )))
+    })?;
+    let machine = machine(
+        config,
+        &folders.path(DataFolder::Bios, config),
+        &key,
+        Board::Cart,
+    )
+    .map_err(refuse)?;
+    let files = folders
+        .game(config, &key, Some(&source.title()))
+        .map_err(|error| {
+            refuse(Box::new(crate::load_error::from_start(
+                &error,
+                source.game_path(),
+            )))
+        })?;
+    let saves = folders.path(DataFolder::Saves, config);
+    // The CD slots stay unused on a cartridge board.
+    let save_paths = [
+        files.save.clone(),
+        saves.join("jag-cd-butch2-eeprom.srm"),
+        saves.join("jag-cd-butch2-memory-track-absent.srm"),
+    ];
+    debug_assert_eq!(resolution.family, top_content::Family::Jaguar);
+    Ok(staged(
+        config,
+        Staging {
+            source,
+            key,
+            files,
+            board: Board::Cart,
+            machine,
+            cartridge: Some(cartridge),
+            save_paths,
+            discs: Arc::from([]),
+        },
+    ))
+}
+
+pub(super) fn stage_disc(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    disc: ResidentDisc,
+) -> Result<Staged, Refusal> {
+    let key = disc_key(&disc);
+    let refuse = |problem: Box<Problem>| Refusal::new(source, Some(key.clone()), *problem);
+    let mut machine = machine(
+        config,
+        &folders.path(DataFolder::Bios, config),
+        &key,
+        Board::Cd,
+    )
+    .map_err(refuse)?;
+    let mut files = folders
+        .game(config, &key, Some(&source.title()))
+        .map_err(|error| {
+            refuse(Box::new(crate::load_error::from_start(
+                &error,
+                source.game_path(),
+            )))
+        })?;
+    // Without its cartridge no Memory Track store is opened.
+    let cartridge = machine.memory_track.take();
+    let save_paths = cd_save_paths(config, folders, &key);
+    // One CD unit keeps its saves for every disc.
+    files.save.clone_from(&save_paths[1]);
+    let discs = Arc::from([disc.into_parts().0]);
+    Ok(staged(
+        config,
+        Staging {
+            source: source.clone(),
+            key,
+            files,
+            board: Board::Cd,
+            machine,
+            cartridge,
+            save_paths,
+            discs,
+        },
+    ))
+}
 
 #[derive(Default)]
 pub(crate) struct Args {
@@ -23,6 +849,9 @@ pub(crate) struct Args {
     cd: Option<PathBuf>,
     cd_eeprom: Option<PathBuf>,
     cart: Option<PathBuf>,
+    /// The only route to the development upload; no extension selects it.
+    sideload: Option<PathBuf>,
+    ready_pc: Option<u32>,
     memory_track: Option<MemoryTrack>,
     console_kind: Console,
     expansion: Expansion,
@@ -48,6 +877,16 @@ impl Args {
                 "--cd" => launch.cd = Some(value.into()),
                 "--cd-eeprom" => launch.cd_eeprom = Some(value.into()),
                 "--cart" => launch.cart = Some(value.into()),
+                "--sideload" => launch.sideload = Some(value.into()),
+                "--sideload-ready" => {
+                    launch.ready_pc = Some(
+                        value
+                            .to_str()
+                            .and_then(|text| text.strip_prefix("0x"))
+                            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                            .ok_or_else(usage_error)?,
+                    );
+                }
                 "--memory-track" => {
                     launch.memory_track = Some(match value.to_str() {
                         Some("atmel") => MemoryTrack::At29c010,
@@ -104,7 +943,10 @@ impl Args {
                 _ => return Err(usage_error()),
             }
         }
-        if (launch.cd.is_none() && (launch.cd_eeprom.is_some() || launch.memory_track.is_some()))
+        if launch.sideload.is_some() != launch.ready_pc.is_some()
+            || (launch.sideload.is_some() && launch.cart.is_some())
+            || (launch.cd.is_none()
+                && (launch.cd_eeprom.is_some() || launch.memory_track.is_some()))
             || launch.memory_track.is_some() && launch.cart.is_none()
         {
             return Err(usage_error());
@@ -138,7 +980,7 @@ impl Args {
                 JagStandard::Ntsc
             },
         };
-        let name = label(profile.board);
+        let name = session_name(profile.board, self.sideload.is_some(), config)?;
         let console = read(self.console.as_ref(), Role::Console.name())?;
         let wave = read(self.wave.as_ref(), Role::Wave.name())?;
         let expansion = read(self.cd.as_ref(), Role::Expansion.name())?;
@@ -160,18 +1002,9 @@ impl Args {
             ));
         }
         let firmware = self.configure_storage(firmware)?;
-        let format = match self.cart.as_ref().and_then(|path| path.extension()) {
-            Some(extension) if extension.eq_ignore_ascii_case("j64") => CartridgeFormat::J64,
-            _ => CartridgeFormat::Raw,
-        };
-        let cartridge = read(self.cart.as_ref(), "jag-cartridge")?
-            .map(|bytes| Cartridge::parse(&bytes, format))
-            .transpose()
-            .map_err(io::Error::other)?;
-        let cart_id = cartridge
-            .as_ref()
-            .map(Cartridge::bytes)
-            .map_or_else(|| "empty".into(), crate::game_key);
+        let cartridge = load_cartridge(self.cart.as_ref())?;
+        let sideload = load_sideload(self.sideload.as_deref(), self.ready_pc, &firmware)?;
+        let cart_id = media_id(cartridge.as_ref(), sideload.as_ref());
         let region = if self.pal { "pal" } else { "ntsc" };
         let board_id = if profile.board == Board::Cd {
             "cd"
@@ -194,7 +1027,11 @@ impl Args {
             slots: std::array::from_fn(|i| states.join(format!("{key}.slot{}.state", i + 1))),
             notice: None,
         };
-        let source = Source::file(self.cart.unwrap_or_else(|| PathBuf::from(&name)));
+        let source = Source::file(
+            self.cart
+                .or(self.sideload)
+                .unwrap_or_else(|| PathBuf::from(&name)),
+        );
         Ok(Staged {
             trace: crate::load_trace::Trace::start(),
             discovery: None,
@@ -211,25 +1048,21 @@ impl Args {
                 sms_profile: None,
             },
             svp_cartridge_boot: false,
-            // Like the direct 3DO stage, this has its own Launch dispatch.
-            family: top_content::Family::NeoGeoCd,
+            family: top_content::Family::Jaguar,
             disc_targets: Vec::new(),
-            launch: Launch::Jag(Box::new(JagLaunch {
-                firmware,
-                machine_options: self.machine_options,
-                cartridge,
-                save_paths,
-                label: name,
-                device_labels: [
-                    t!("jaguar-port-empty"),
-                    t!("jaguar-standard-pad"),
-                    t!("jaguar-team-tap"),
-                    t!("jaguar-rotary"),
-                    t!("jaguar-rotary-identified"),
-                    t!("jaguar-mouse-st"),
-                    t!("jaguar-mouse-amiga"),
-                    t!("jaguar-mouse-amiga-st-adapter"),
-                ],
+            launch: Launch::Jag(Box::new(Start {
+                launch: JagLaunch {
+                    firmware,
+                    machine_options: self.machine_options,
+                    cartridge,
+                    sideload,
+                    save_paths,
+                    label: name,
+                    device_labels: device_labels(),
+                    ports: [1, 1],
+                    run_ahead: 0,
+                },
+                discs: Arc::from([]),
             })),
             save_enabled: false,
             bytes: Vec::new(),
@@ -237,6 +1070,30 @@ impl Args {
     }
 }
 
+fn load_cartridge(path: Option<&PathBuf>) -> io::Result<Option<Cartridge>> {
+    let format = match path.and_then(|path| path.extension()) {
+        Some(extension) if extension.eq_ignore_ascii_case("j64") => CartridgeFormat::J64,
+        _ => CartridgeFormat::Raw,
+    };
+    read(path, "jag-cartridge")?
+        .map(|bytes| Cartridge::parse(&bytes, format))
+        .transpose()
+        .map_err(io::Error::other)
+}
+
+/// Name saves and slots after the program the session runs.
+fn media_id(cartridge: Option<&Cartridge>, sideload: Option<&Sideload>) -> String {
+    match (cartridge, sideload) {
+        (Some(cartridge), _) => crate::game_key(cartridge.bytes()),
+        (None, Some(sideload)) => format!(
+            "sideload-{}",
+            crate::game_key(&sideload.executable().file_hash())
+        ),
+        (None, None) => "empty".into(),
+    }
+}
+
+/// A session started from the command line, which the library leaves out.
 pub(crate) fn game_key(key: &str) -> bool {
     key.starts_with("jag-direct-")
 }
@@ -263,6 +1120,71 @@ fn read(path: Option<&PathBuf>, role: &str) -> io::Result<Option<Vec<u8>>> {
         })
     })
     .transpose()
+}
+
+/// The console label, refusing an upload while Hardcore mode is on.
+fn session_name(board: Board, sideload: bool, config: &Config) -> io::Result<String> {
+    let name = label(board);
+    if !sideload {
+        return Ok(name);
+    }
+    let achievements = &config.retroachievements;
+    if achievements.enabled && achievements.hardcore {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            t!("jaguar-sideload-integrity"),
+        ));
+    }
+    Ok(t!("jaguar-sideload-session", console = name))
+}
+
+fn load_sideload(
+    path: Option<&Path>,
+    ready_pc: Option<u32>,
+    firmware: &Firmware,
+) -> io::Result<Option<Sideload>> {
+    path.zip(ready_pc)
+        .map(|(path, ready_pc)| {
+            let executable = Executable::parse(&read_executable(path)?).map_err(sideload_error)?;
+            Sideload::new(firmware, executable, ready_pc).map_err(sideload_error)
+        })
+        .transpose()
+}
+
+/// Read an untrusted executable without allocating past the accepted size.
+fn read_executable(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_EXECUTABLE_LEN as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                t!(
+                    "jaguar-launch-read",
+                    role = "jag-executable",
+                    path = path.display().to_string(),
+                    error = error.to_string()
+                ),
+            )
+        })?;
+    Ok(bytes)
+}
+
+fn sideload_error(error: SideloadError) -> io::Error {
+    let message = match error {
+        SideloadError::TooLarge => t!("jaguar-sideload-too-large"),
+        SideloadError::Unrecognized => t!("jaguar-sideload-unrecognized"),
+        SideloadError::Truncated => t!("jaguar-sideload-truncated"),
+        SideloadError::Layout => t!("jaguar-sideload-layout"),
+        SideloadError::Range => t!("jaguar-sideload-range"),
+        SideloadError::Entry => t!("jaguar-sideload-entry"),
+        SideloadError::Firmware => t!("jaguar-sideload-firmware"),
+        SideloadError::ReadyPc => t!("jaguar-sideload-ready-pc"),
+    };
+    io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 fn usage_error() -> io::Error {
@@ -322,6 +1244,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn port_rows_offer_mice_on_port_two_only_and_default_to_pads() {
+        let (_, rows) = options(false);
+        let values = |key: &str| {
+            rows.iter()
+                .find(|row| row.key == key)
+                .unwrap()
+                .values
+                .iter()
+                .map(|value| value.key.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            !values(PORTS[0])
+                .iter()
+                .any(|value| value.starts_with("mouse"))
+        );
+        assert!(values(PORTS[1]).iter().any(|value| value == "mouse_st"));
+        assert_eq!(ports(&Config::default(), "game"), [1, 1]);
+        assert_eq!(device(Some("mouse_st"), 0), 1);
+        assert_eq!(device(Some("mouse_st"), 1), 5);
+        assert!(!rows.iter().any(|row| row.key == CD_UNIT));
+        assert!(options(true).1.iter().any(|row| row.key == MEMORY_TRACK));
+    }
+
+    #[test]
+    fn library_launch_names_the_missing_boot_rom_and_its_system() {
+        let dir = tempfile::tempdir().unwrap();
+        for (board, system) in [(Board::Cart, System::Jaguar), (Board::Cd, System::JaguarCd)] {
+            let Err(problem) = machine(&Config::default(), dir.path(), "game", board) else {
+                panic!("an empty BIOS folder cannot start a Jaguar");
+            };
+            assert!(problem.firmware);
+            assert_eq!(problem.firmware_system, Some(system));
+            assert_eq!(problem.summary, t!("jaguar-need-boot"));
+        }
+    }
+
+    #[test]
+    fn cd_saves_stay_put_when_the_video_standard_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().into());
+        let ntsc = Config::default();
+        let mut pal = Config::default();
+        pal.options.insert("jag_region".into(), "pal".into());
+        assert_eq!(
+            cd_save_paths(&ntsc, &folders, "game"),
+            cd_save_paths(&pal, &folders, "game")
+        );
+        assert!(!memory_track_fitted(&ntsc, "game"));
+    }
+
+    #[test]
+    fn bios_rows_warn_for_required_slots_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = bios_rows(&Config::default(), dir.path());
+        let warnings = rows.map(|row| row.warning);
+        assert_eq!(warnings, [true, true, true, true, false]);
+    }
+
+    #[test]
     fn jaguar_cli_resolves_stock_and_machine_options() {
         assert_eq!(
             Args::parse(&[]).unwrap().machine_options,
@@ -372,5 +1354,28 @@ mod tests {
         assert!(args.cd.is_none());
         assert!(!args.pal);
         assert!(Args::parse(&["--cart", "a", "--cart", "b"].map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn jaguar_sideload_needs_its_own_flags() {
+        let parse =
+            |args: &[&str]| Args::parse(&args.iter().map(OsString::from).collect::<Vec<_>>());
+        let args = parse(&["--sideload", "demo.abs", "--sideload-ready", "0xE00100"]).unwrap();
+        assert_eq!(args.sideload, Some(PathBuf::from("demo.abs")));
+        assert_eq!(args.ready_pc, Some(0x00e0_0100));
+        assert!(parse(&["--cart", "demo.abs"]).unwrap().sideload.is_none());
+        assert!(parse(&["--sideload", "demo.abs"]).is_err());
+        assert!(parse(&["--sideload-ready", "0xE00100"]).is_err());
+        assert!(
+            parse(&[
+                "--sideload",
+                "demo.abs",
+                "--sideload-ready",
+                "0xE00100",
+                "--cart",
+                "a.j64"
+            ])
+            .is_err()
+        );
     }
 }

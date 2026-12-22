@@ -80,7 +80,7 @@ impl System<A7800> {
         match space {
             A7800Memory::BaseRam => Some(bus.ram.bytes()),
             A7800Memory::RiotRam => Some(bus.riot.ram.bytes()),
-            A7800Memory::CartRam => bus.cart.memory().map(top_state::MemBlock::bytes),
+            A7800Memory::CartRam => bus.cart_memory().map(top_state::MemBlock::bytes),
             A7800Memory::HscSram => self.a7800_hsc_sram(),
         }
     }
@@ -150,7 +150,7 @@ impl System<A7800> {
             let stored = match change.space {
                 A7800Memory::BaseRam => &mut bus.ram,
                 A7800Memory::RiotRam => &mut bus.riot.ram,
-                A7800Memory::CartRam => bus.cart.memory_mut().expect("validated cartridge RAM"),
+                A7800Memory::CartRam => bus.cart_memory_mut().expect("validated cartridge RAM"),
                 A7800Memory::HscSram => &mut bus.hsc.as_mut().expect("validated HSC").sram,
             };
             assert!(

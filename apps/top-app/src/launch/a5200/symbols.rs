@@ -22,7 +22,7 @@ const EXTENSIONS: [&str; 4] = ["lab", "sym", "lst", "dbg"];
 /// loaded.
 #[derive(Clone, Default)]
 pub(crate) struct Sidecars {
-    symbols: A5200Symbols,
+    pub(super) symbols: A5200Symbols,
     pub diagnostics: Vec<String>,
 }
 

@@ -17,6 +17,56 @@ impl System<A7800> {
 
 #[cfg(feature = "native-bench")]
 impl System<A7800> {
+    /// Authored BIOS and cartridge for the compatibility hand-off, WSYNC,
+    /// qualified VSYNC falls and RIOT input reads.
+    ///
+    /// # Errors
+    /// Refuses invalid fixture state setup.
+    pub fn a7800_compatibility_fixture(
+        instance: core::num::NonZeroU64,
+    ) -> Result<Self, super::PowerOnError> {
+        use top_cart::{A2600Scheme, a7800::Controller};
+
+        let mut bios = [0xea; 4096];
+        // Write the hand-off routine into RIOT RAM and execute it there, so
+        // losing the BIOS overlay leaves the rest of the instruction stream.
+        let mut offset = 0;
+        for (i, code) in [0xa9, 0xfd, 0x85, 8, 0x6c, 0xfc, 0xff]
+            .into_iter()
+            .enumerate()
+        {
+            bios[offset..offset + 4].copy_from_slice(&[0xa9, code, 0x85, 0x80 + i as u8]);
+            offset += 4;
+        }
+        bios[offset..offset + 3].copy_from_slice(&[0x4c, 0x80, 0]);
+        bios[4092..4094].copy_from_slice(&[0, 0xf0]);
+
+        let mut cart = [0xea; 4096];
+        let program = [
+            0xa9, 0x34, 0x85, 9, // COLUBK.
+            0xa9, 2, 0x85, 0, // Raise VSYNC.
+            0xa2, 3, 0x85, 2, 0xca, 0xd0, 0xfb, // Three WSYNCs.
+            0xa9, 0, 0x85, 0, // Qualified fall.
+            0xad, 0x82, 2, 0x85, 0x8f, // Save SWCHB in RIOT RAM.
+            0x4c, 4, 0xf1,
+        ];
+        cart[0x100..0x100 + program.len()].copy_from_slice(&program);
+        cart[4092..4094].copy_from_slice(&[0, 0xf1]);
+
+        let mut config = super::Config::default();
+        config.cartridge.controllers = [Controller::Joystick, Controller::LightGun];
+        Self::assemble(
+            config,
+            &cart,
+            super::board::Bios::synthetic(&bios),
+            instance,
+            None,
+            None,
+            None,
+            Some(A2600Scheme::Rom4K),
+        )
+    }
+
     /// A closed, project-authored fixture for the benchmark and session tests.
     /// Both the cartridge and boot program use project-authored data.
     ///
@@ -49,7 +99,9 @@ impl System<A7800> {
             0xa9, 4, 0x85, 0x15, 0xa9, 2, 0x85, 0x17, 0xa9, 8, 0x85, 0x19, 0x4c, 0x29,
             0xf0, // Idle loop over the next raster.
         ];
-        let hsc = if config.cartridge.expansion == Expansion::HighScore {
+        let hsc = if config.cartridge.expansion == Expansion::None {
+            None
+        } else {
             program.truncate(0x29);
             // Write one score byte, then stay in the relocated idle loop.
             program.extend_from_slice(&[0xa9, 0x42, 0x8d, 0, 0x10, 0x4c, 0x2e, 0xf0]);
@@ -57,8 +109,6 @@ impl System<A7800> {
                 rom: Some(&[0xea; 4096]),
                 sram: None,
             })?)
-        } else {
-            None
         };
         // Boot from the synthetic overlay, then drop its decode via the
         // second latch write. The same fixture code continues from the fixed
@@ -81,6 +131,7 @@ impl System<A7800> {
             instance,
             None,
             hsc,
+            None,
             None,
         )
     }

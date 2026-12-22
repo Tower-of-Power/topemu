@@ -8,7 +8,11 @@
 //! already withholds keys from the game.
 
 use egui::{Layout, RichText, Ui};
-use top_cheats::{Kind, Support, System, decode, validate};
+use top_cheats::{
+    Kind, Support, System, decode,
+    gba::{DeviceFormat, decode_list},
+    validate,
+};
 use top_i18n::t;
 
 use crate::design::{self, space, text};
@@ -59,6 +63,43 @@ const KINDS: [(Kind, &str); 3] = [
     (Kind::Par, "shell-cheats-kind-par"),
     (Kind::Ram, "shell-cheats-kind-ram"),
 ];
+
+/// A Game Boy Advance code is a list of lines; the first format detects
+/// which device wrote it.
+const GBA_KINDS: [(Kind, &str); 8] = [
+    (Kind::Par, "shell-cheats-kind-gba-auto"),
+    (
+        Kind::Device(DeviceFormat::CodeBreaker),
+        "shell-cheats-kind-code-breaker",
+    ),
+    (
+        Kind::Device(DeviceFormat::ActionReplayV1),
+        "shell-cheats-kind-action-replay-v1",
+    ),
+    (
+        Kind::Device(DeviceFormat::ActionReplayV3),
+        "shell-cheats-kind-action-replay-v3",
+    ),
+    (
+        Kind::Device(DeviceFormat::RawV1),
+        "shell-cheats-kind-action-replay-v1-raw",
+    ),
+    (
+        Kind::Device(DeviceFormat::RawV3),
+        "shell-cheats-kind-action-replay-v3-raw",
+    ),
+    (Kind::Ram, "shell-cheats-kind-ram"),
+    (Kind::Rom, "shell-cheats-kind-rom"),
+];
+
+/// The formats the add form offers for `system`.
+fn kinds(system: System) -> &'static [(Kind, &'static str)] {
+    if system == System::GameBoyAdvance {
+        &GBA_KINDS
+    } else {
+        &KINDS
+    }
+}
 
 /// Panel state kept by the host between frames. `entries` and
 /// `support` are refreshed by the host; the add-code fields belong
@@ -118,17 +159,26 @@ impl Panel {
                     .hint_text(t!("shell-cheats-name-hint"))
                     .desired_width(f32::INFINITY),
             );
+            let editor = if self.system == System::GameBoyAdvance {
+                egui::TextEdit::multiline(&mut self.code)
+                    .desired_rows(4)
+                    .hint_text(t!("shell-cheats-list-hint"))
+            } else {
+                egui::TextEdit::singleline(&mut self.code).hint_text(t!("shell-cheats-code-hint"))
+            };
             ui.add_enabled(
                 !self.support.is_none(),
-                egui::TextEdit::singleline(&mut self.code)
-                    .hint_text(t!("shell-cheats-code-hint"))
+                editor
                     .desired_width(f32::INFINITY)
                     .font(egui::TextStyle::Monospace),
             );
+            let kinds = kinds(self.system);
+            // The host may have swapped systems since the last frame.
+            self.kind = self.kind.min(kinds.len() - 1);
             egui::ComboBox::from_id_salt("cheat kind")
-                .selected_text(t!(KINDS[self.kind].1))
+                .selected_text(t!(kinds[self.kind].1))
                 .show_ui(ui, |ui| {
-                    for (index, (_, label)) in KINDS.iter().enumerate() {
+                    for (index, (_, label)) in kinds.iter().enumerate() {
                         ui.selectable_value(&mut self.kind, index, t!(*label));
                     }
                 });
@@ -215,9 +265,14 @@ impl Panel {
         if name.is_empty() {
             return Err(t!("shell-cheats-error-no-name"));
         }
-        let kind = KINDS[self.kind].0;
-        let patch = decode(self.system, kind, &self.code).map_err(|error| error.to_string())?;
-        validate(self.system, patch).map_err(|error| error.to_string())?;
+        let kinds = kinds(self.system);
+        let kind = kinds[self.kind.min(kinds.len() - 1)].0;
+        if self.system == System::GameBoyAdvance {
+            decode_list(kind, &self.code).map_err(|error| error.to_string())?;
+        } else {
+            let patch = decode(self.system, kind, &self.code).map_err(|error| error.to_string())?;
+            validate(self.system, patch).map_err(|error| error.to_string())?;
+        }
         match kind {
             Kind::GameGenie if !self.support.rom => {
                 return Err(t!("shell-cheats-error-no-rom"));
@@ -257,5 +312,26 @@ mod tests {
         );
         panel.code = "SCRA-BJXI".into();
         assert!(panel.validate().unwrap_err().contains('I'));
+    }
+
+    #[test]
+    fn a_gba_list_is_added_whole_and_names_the_failing_line() {
+        let mut panel = Panel {
+            system: System::GameBoyAdvance,
+            name: "Example".into(),
+            code: "02000000:01\nnot a code".into(),
+            kind: 6,
+            ..Panel::default()
+        };
+        assert!(panel.validate().unwrap_err().starts_with("Line 2:"));
+        panel.code = "02000000:01\n02000001:02\n".into();
+        assert_eq!(
+            panel.validate(),
+            Ok(Action::Add {
+                name: "Example".into(),
+                kind: Kind::Ram,
+                code: "02000000:01\n02000001:02".into(),
+            })
+        );
     }
 }

@@ -94,6 +94,7 @@ const ACH_CATEGORY_UNOFFICIAL: u8 = 1 << 1;
 const fn console_memory_len(console: AchievementConsole) -> usize {
     match console {
         AchievementConsole::MegaDrive => 0x02_0000,
+        AchievementConsole::GameBoyAdvance => 0x05_8000,
         AchievementConsole::Snes => 0x0A_0800,
         AchievementConsole::SegaCd => 0x0B_0000,
         AchievementConsole::Sega32x => 0x06_0000,
@@ -762,6 +763,8 @@ pub(super) struct DesktopAchievements {
     settings_message: Option<String>,
     settings_error: Option<String>,
     last_ineligible_reason: Option<String>,
+    /// Why the next launch's machine can never hold Hardcore.
+    machine_blocker: Option<&'static str>,
     last_error: Option<String>,
     toasts: Vec<(Toast, Option<String>, f64)>,
     pub(super) reset_prompt: Option<HardcoreResetPrompt>,
@@ -810,6 +813,7 @@ impl DesktopAchievements {
             settings_message: None,
             settings_error: None,
             last_ineligible_reason: None,
+            machine_blocker: None,
             last_error: None,
             toasts: Vec::new(),
             reset_prompt: None,
@@ -850,6 +854,7 @@ impl DesktopAchievements {
             settings_message: None,
             settings_error: None,
             last_ineligible_reason: None,
+            machine_blocker: None,
             last_error: None,
             toasts: Vec::new(),
             reset_prompt: None,
@@ -1109,6 +1114,11 @@ impl DesktopAchievements {
         }
     }
 
+    /// Name a machine property that keeps the next launch in Softcore.
+    pub(super) fn block_hardcore(&mut self, reason: Option<&'static str>) {
+        self.machine_blocker = reason;
+    }
+
     /// Evaluates eligibility, starts game identification, and returns the hook
     /// to pass in `RuntimeOptions::achievement_hook`.
     #[allow(clippy::too_many_lines)]
@@ -1126,6 +1136,7 @@ impl DesktopAchievements {
         self.reset_prompt = None;
         self.requested_badges.clear();
         self.toasts.clear();
+        let machine_blocker = self.machine_blocker.take();
 
         let ra = &config.retroachievements;
         if !ra.enabled {
@@ -1157,7 +1168,8 @@ impl DesktopAchievements {
             // No desktop launch-time informed-presentation pack exists yet;
             // the session's IntegrityReport and EligibilityPolicy stay authoritative.
             false,
-        );
+        )
+        .or_else(|| machine_blocker.map(str::to_owned));
         let mut integrity = IntegrityReport::default();
         if let Some(reason) = &blocker {
             integrity

@@ -85,13 +85,22 @@ pub(crate) fn is_nsf_path(path: &Path) -> bool {
     })
 }
 
+pub(crate) fn is_gsf_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gsf") || ext.eq_ignore_ascii_case("minigsf"))
+}
+
+/// A file the Music tab plays on its own, listed by its tag title.
+pub(crate) fn is_music_path(path: &Path) -> bool {
+    is_spc_path(path) || is_nsf_path(path) || is_gsf_path(path)
+}
+
 impl Listed {
     pub fn title(&self) -> String {
         if (matches!(
             self.disc,
             Some(ListedDisc::MegaLd | ListedDisc::PceLd | ListedDisc::Tdo)
-        ) || is_spc_path(&self.source.path)
-            || is_nsf_path(&self.source.path))
+        ) || is_music_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
             return title.clone();
@@ -468,6 +477,25 @@ fn classify(
         game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
         game.region = Some(meta.region.label().into());
         return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
+    if is_gsf_path(path) {
+        let Ok(meta) = top_runtime::gba_gsf::GsfTrackMetadata::from_file(path) else {
+            return Ok(None);
+        };
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let mut game = listed(Source::file(path), size, Some(Family::GameBoyAdvance), None);
+        game.details.header_name = meta.title;
+        game.details.publisher = meta.artist;
+        game.details.console_badge = Some("GSF".into());
+        game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
+    // A shared library is only ever loaded by the tracks that name it.
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gsflib"))
+    {
+        return Ok(None);
     }
     if crate::launch::pcfx::is_huexe(path) {
         let size = fs::metadata(path).map_or(0, |m| m.len());
@@ -1071,6 +1099,20 @@ const A52_ROWS: [(Button, &str); 8] = [
     (Button::Select, "Pause"),
 ];
 
+/// A Jaguar port: the D-pad, the three fire buttons as they sit on the pad,
+/// Option and Pause. The twelve keypad keys are on the keypad device rows.
+const JAG_ROWS: [(Button, &str); 9] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::A, "A"),
+    (Button::B, "B"),
+    (Button::Y, "C"),
+    (Button::Select, "Option"),
+    (Button::Start, "Pause"),
+];
+
 /// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
 const LYNX_ROWS: [(Button, &str); 9] = [
     SMS_ROWS[0],
@@ -1182,6 +1224,7 @@ pub(crate) fn binding_section(
         Layout::Atari2600 => A26_ROWS.as_slice(),
         Layout::Atari7800 => A78_ROWS.as_slice(),
         Layout::Atari5200 => A52_ROWS.as_slice(),
+        Layout::Jaguar => JAG_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
@@ -1246,6 +1289,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Libretro
             | Layout::Nes
             | Layout::Atari5200
+            | Layout::Jaguar
             | Layout::PcFx,
             Port::One,
         ) => "Port 1",
@@ -1255,6 +1299,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Libretro
             | Layout::Nes
             | Layout::Atari5200
+            | Layout::Jaguar
             | Layout::PcFx,
             Port::Two,
         ) => "Port 2",
@@ -1298,8 +1343,9 @@ pub(crate) fn row_name(layout: Layout, port: Port, button: Button) -> String {
         Layout::Atari7800 => Some(A78_CONSOLE.as_slice()),
         _ => None,
     };
-    // The console's buttons are the left jack's; on the 7800 the right jack
-    // has its own Start, Select and X for a SNES2Atari adapter.
+    // The console's buttons are named on the left jack's rows; on the 7800 the
+    // right jack's rows keep their own Start, Select and X names for a
+    // SNES2Atari adapter.
     if let Some(rows) = console
         && (layout != Layout::Atari7800 || port == Port::One)
         && let Some((_, label)) = rows.iter().find(|(candidate, _)| *candidate == button)
@@ -1382,6 +1428,7 @@ pub(crate) struct BindingsView<'a, K, H> {
 }
 
 /// The Controls page's ports and rows.
+#[allow(clippy::too_many_lines)] // One port layout per system.
 pub(crate) fn bindings_page<K, H>(
     view: &BindingsView<'_, K, H>,
     layout: Layout,
@@ -1425,6 +1472,9 @@ where
                     .map(|key| (*key).into()),
                 Layout::PcEngine => Some(crate::launch::pce::PCE_PORT_KEY.into()),
                 Layout::PcFx => crate::launch::pcfx::PORTS
+                    .get(index)
+                    .map(|key| (*key).into()),
+                Layout::Jaguar => crate::launch::jag::PORTS
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear

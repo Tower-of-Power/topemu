@@ -149,6 +149,15 @@ pub trait RuntimeSession {
         None
     }
 
+    /// Count the Jaguar shared bus per master while a monitor panel is open.
+    /// Observation only; other consoles ignore it.
+    fn capture_jag_load(&mut self, _on: bool) {}
+
+    /// The latest completed field of that count.
+    fn jag_load(&self) -> Option<top_host_api::JagLoadView> {
+        None
+    }
+
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         None
     }
@@ -308,6 +317,30 @@ pub trait RuntimeSession {
     /// patch kinds the session can apply.
     fn set_cheats(&mut self, _patches: top_cheats::Patches) -> top_cheats::Support {
         top_cheats::Support::NONE
+    }
+
+    /// Replace the enabled GBA cheat list. An empty list removes every code.
+    ///
+    /// # Errors
+    /// Refuses a list the cartridge does not take and a session whose
+    /// inputs are claimed.
+    fn set_gba_cheats(
+        &mut self,
+        _program: &top_cheats::gba::Program,
+    ) -> Result<(), top_host_api::DebugError> {
+        Err(top_host_api::DebugError::Unsupported)
+    }
+
+    /// Queue card strips on the cartridge reader at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a machine without a reader, a full queue and a session whose
+    /// inputs are claimed.
+    fn swipe_gba_cards(
+        &mut self,
+        _cards: &[top_session::gba::cards::Swipe],
+    ) -> Result<(), top_host_api::DebugError> {
+        Err(top_host_api::DebugError::Unsupported)
     }
 
     /// # Errors
@@ -1146,17 +1179,7 @@ impl RuntimeRewind for top_session::A2600Session {
 
 /// The presented window of a 7800 picture, from the live crop option.
 fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, usize) {
-    use top_session::a7800::{CROP_KEY, Crop, Presentation};
-    let crop = match top_host_api::OptionSet::value(session, CROP_KEY) {
-        Some("safe") => Crop::SafeTv,
-        Some("full") => Crop::Full,
-        _ => Crop::Stock,
-    };
-    Presentation {
-        crop,
-        ..Presentation::default()
-    }
-    .window(session.region())
+    session.presentation_window()
 }
 
 impl RuntimeSession for top_session::A7800Session {
@@ -1180,7 +1203,7 @@ impl RuntimeSession for top_session::A7800Session {
         self.digests()
     }
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
-        Some(FixedVsyncField {
+        (!self.tia_regime()).then(|| FixedVsyncField {
             ticks: self.nominal_maria_field_ticks(),
             tolerance: 1,
         })
@@ -1209,7 +1232,11 @@ impl RuntimeSession for top_session::A7800Session {
         }
         let (x, _, width, height) = a7800_window(self);
         // MARIA's 320 active dots start at dot 134 and are 160 gun columns.
-        let active_x = 134_usize.saturating_sub(x);
+        let active_x = if self.tia_regime() {
+            0
+        } else {
+            134_usize.saturating_sub(x)
+        };
         let size = |value: usize| u32::try_from(value).unwrap_or_default();
         Some(top_host_api::GunGeometry {
             source: [size(width), size(height)],

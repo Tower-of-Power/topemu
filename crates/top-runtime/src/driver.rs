@@ -779,6 +779,19 @@ impl Driver<'_> {
         Reply::Cheats(self.session.set_cheats(patches))
     }
 
+    fn swipe_gba_cards(
+        &mut self,
+        cards: &[top_session::gba::cards::Swipe],
+    ) -> Result<(), CommandError> {
+        if self.integrity_active() {
+            return Err(CommandError::Debug(DebugError::Refused));
+        }
+        self.set_rewinding(false);
+        self.session
+            .swipe_gba_cards(cards)
+            .map_err(CommandError::Debug)
+    }
+
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
         self.session
             .presenter_session()
@@ -931,6 +944,13 @@ impl Driver<'_> {
                 ));
             }
             Command::SetCheats(patches) => return Ok(self.set_cheats(patches)),
+            Command::SetGbaCheats(program) => {
+                self.set_rewinding(false);
+                self.session
+                    .set_gba_cheats(&program)
+                    .map_err(CommandError::Debug)?;
+            }
+            Command::SwipeGbaCards(cards) => self.swipe_gba_cards(&cards)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
             Command::CapturePcfxAudioCd(enable) => self
@@ -939,6 +959,7 @@ impl Driver<'_> {
                 .map_err(CommandError::Debug)?,
             Command::Performance(open) => {
                 self.performance = (open || self.recording.is_some()).then(Default::default);
+                self.session.capture_jag_load(open);
             }
             Command::RecordPerformance(sink) => self.record_performance(sink),
             Command::Pause => return self.pause_command(false),
@@ -972,6 +993,9 @@ impl Driver<'_> {
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
             Command::A5200Keypad { port, keys } => {
                 self.update_input(|input| input.set_a5200_keys(port, keys));
+            }
+            Command::JagKeypad { port, keys } => {
+                self.update_input(|input| input.set_jag_keys(port, keys));
             }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));
@@ -1251,6 +1275,7 @@ impl Driver<'_> {
             if top_session::PAD_KEYS.contains(&key.as_str())
                 || top_session::SMS_PORT_KEYS.contains(&key.as_str())
                 || top_session::A2600_PORT_KEYS.contains(&key.as_str())
+                || top_session::a7800::A7800_PORT_KEYS.contains(&key.as_str())
                 || top_session::SNES_PORT_KEYS.contains(&key.as_str())
                 || top_session::NES_PORT_KEYS.contains(&key.as_str()));
         let reset = matches!(event.kind, HostEventKind::Reset(_))
@@ -2143,6 +2168,7 @@ impl Driver<'_> {
         let status = Status {
             cd_tray: self.session.cd_tray(),
             mld: self.session.mld_status(),
+            jag_load: self.session.jag_load(),
             port_one_device: self.session.port_one_device(),
             port_two_device: self.session.port_two_device(),
             console: self.session.console_switches(),

@@ -2,10 +2,11 @@
 //! Map Tom blitter slots to the shared arbiter and its effect edges.
 use top_bus::CycleKind;
 use top_state::Pod;
-use top_tom::blitter::{Action, Blitter as Engine, Image, Unsupported};
+use top_tom::blitter::{Action, Blitter as Engine, Image, Transfer, Unsupported};
 
 use super::{
     bus::{Arbiter, Beat, BusState, arbiter::Request, deadline},
+    debug::{Capture, DebugEvent},
     device::{Device, Signals},
     machine::BLITTER,
 };
@@ -76,6 +77,12 @@ impl Blitter {
         }
     }
 
+    pub fn debug_active_write(&self, beat: Beat) -> bool {
+        let (data, mask) = beat.word();
+        self.engine
+            .debug_active_write((beat.addr - 0xf0_2200) & !1, data, mask)
+    }
+
     pub fn bushi(&self) -> bool {
         self.engine.bushi()
     }
@@ -123,6 +130,56 @@ impl Blitter {
             byte_enable: u8::MAX,
             ..Request::default()
         })
+    }
+
+    pub fn active(&self) -> bool {
+        self.engine.active()
+    }
+
+    /// The posted transfer with its sequence, read by a debugger before the
+    /// bus may retire it.
+    pub fn posted(&self) -> Option<(u32, Transfer)> {
+        match self.engine.action() {
+            Action::Transfer(transfer) if self.posted_at.is_some() => Some((self.seq, transfer)),
+            _ => None,
+        }
+    }
+
+    /// Report `posted` as retired when its sequence has moved on.
+    pub fn observe_transfer(&self, posted: Option<(u32, Transfer)>, debug: &mut impl Capture) {
+        if let Some((seq, transfer)) = posted
+            && seq != self.seq
+        {
+            debug.push(DebugEvent::BlitTransfer {
+                slot: transfer.slot,
+                address: transfer.address,
+                width: transfer.width,
+            });
+        }
+    }
+
+    /// Report a launch or an end since `was` was sampled. `by_write` marks a
+    /// phase where only an MMIO write can end the command, which is ABORT.
+    pub fn observe_edge(
+        &self,
+        was: bool,
+        by_write: bool,
+        raster: &top_tom::raster::Raster,
+        debug: &mut impl Capture,
+    ) {
+        match (was, self.engine.active()) {
+            (false, true) => {
+                debug.push(DebugEvent::BlitStart {
+                    vc: raster.read(6).unwrap_or_default(),
+                    hc: raster.read(4).unwrap_or_default(),
+                });
+                for (index, &value) in (0_u8..).zip(self.engine.programmed()) {
+                    debug.push(DebugEvent::BlitRegister { index, value });
+                }
+            }
+            (true, false) => debug.push(DebugEvent::BlitEnd { aborted: by_write }),
+            _ => {}
+        }
     }
 
     pub fn state(&self) -> State {

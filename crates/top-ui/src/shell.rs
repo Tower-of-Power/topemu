@@ -350,6 +350,8 @@ pub enum ShellCommand {
     ExportCdBram,
     ImportPceSave(PceSave),
     ExportPceSave(PceSave),
+    /// Choose a card file for the running e-Reader.
+    ScanEreaderCard,
     ExportPcfxCard,
     OpenNeoGeoCd,
     OpenTdo,
@@ -401,7 +403,7 @@ pub enum ShellCommand {
     NeoGeoTest,
     NeoGeoService,
     OpenNeoGeoManager,
-    /// Show or hide the Atari 5200 on-screen keypad.
+    /// Show or hide the on-screen keypad (Atari 5200, Jaguar).
     ToggleKeypad,
     /// Open the keypad from a controller: it takes the pads until a key is
     /// pressed or it closes.
@@ -2254,6 +2256,8 @@ impl Shell {
                             ShellCommand::ToggleKeypad,
                             out,
                         );
+                    }
+                    if model.status.stick_calibration {
                         menu_item(
                             ui,
                             &t!("shell-menu-calibrate-stick"),
@@ -2301,6 +2305,15 @@ impl Shell {
                         if present {
                             pce_save_items(ui, save, out);
                         }
+                    }
+                    if model.status.ereader {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-scan-ereader-card"),
+                            true,
+                            ShellCommand::ScanEreaderCard,
+                            out,
+                        );
                     }
                     if model
                         .status

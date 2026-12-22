@@ -273,6 +273,10 @@ pub struct JagVideoView {
     pub lines: Vec<Arc<JagOpLine>>,
     /// Newest last.
     pub irqs: Vec<JagVideoIrq>,
+    /// Blitter commands of the last complete field.
+    pub blits: super::JagBlitFrame,
+    /// Blitter commands of the field in progress.
+    pub blits_running: super::JagBlitFrame,
     pub bitmap: Option<JagBitmap>,
 }
 

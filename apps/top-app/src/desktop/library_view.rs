@@ -238,6 +238,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Atari2600), false) => System::Atari2600,
         (Some(Family::Atari7800), false) => System::Atari7800,
         (Some(Family::Atari5200), false) => System::Atari5200,
+        (Some(Family::Jaguar), false) => System::Jaguar,
         (Some(Family::NeoGeo), false) => System::NeoGeo,
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
         (Some(Family::NeoGeoPocket), false) => System::NeoGeoPocket,
@@ -380,7 +381,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(ListedDisc::Tdo) => System::Tdo,
                         Some(ListedDisc::PceCd) => System::PcEngineCd,
                         Some(ListedDisc::PcFx) => System::PcFx,
-                        Some(ListedDisc::Ambiguous | ListedDisc::JaguarCd) => System::Unidentified,
+                        Some(ListedDisc::JaguarCd) => System::JaguarCd,
+                        Some(ListedDisc::Ambiguous) => System::Unidentified,
                         None => catalogue_system(game.family, game.pbc),
                     },
                     size_bytes: Some(game.size),
@@ -530,7 +532,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .name("library game settings".into())
             .spawn(move || {
                 let settings = match disc {
-                    Some(ListedDisc::MegaCd | ListedDisc::X32Cd | ListedDisc::JaguarCd) => {
+                    Some(ListedDisc::MegaCd | ListedDisc::X32Cd) => {
                         crate::launch::stage_game_traced(
                             &config,
                             &folders,
@@ -541,20 +543,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .map(|staged| (staged.key, staged.source))
                         .map_err(|refusal| io::Error::other(refusal.problem.summary))
                     }
-                    Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo) => crate::launch::ngcd::probe(
-                        &source.path,
-                        &top_content::ImportOptions::new(),
-                        &crate::launch::ngcd::stream_options(&folders, &config),
-                    )
-                    .map(|probe| {
-                        let key = if disc == Some(ListedDisc::Tdo) {
-                            crate::launch::tdo::disc_key(&probe.disc)
-                        } else {
-                            probe.key()
-                        };
-                        (key, source)
-                    })
-                    .map_err(io::Error::other),
+                    Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo | ListedDisc::JaguarCd) => {
+                        crate::launch::ngcd::probe(
+                            &source.path,
+                            &top_content::ImportOptions::new(),
+                            &crate::launch::ngcd::stream_options(&folders, &config),
+                        )
+                        .map(|probe| {
+                            let key = match disc {
+                                Some(ListedDisc::Tdo) => crate::launch::tdo::disc_key(&probe.disc),
+                                Some(ListedDisc::JaguarCd) => {
+                                    crate::launch::jag::disc_key(&probe.disc)
+                                }
+                                _ => probe.key(),
+                            };
+                            (key, source)
+                        })
+                        .map_err(io::Error::other)
+                    }
                     // Settings open without the System Card the start needs.
                     Some(ListedDisc::PceCd) => {
                         let streaming = crate::launch::ngcd::stream_options(&folders, &config);
@@ -806,7 +812,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.refuse(&source, None, crate::load_error::unreadable(&missing));
             return;
         }
-        if crate::library::is_spc_path(&source.path) || crate::library::is_nsf_path(&source.path) {
+        if crate::library::is_music_path(&source.path) {
             self.shell.library.open_soundtrack(id);
             return;
         }

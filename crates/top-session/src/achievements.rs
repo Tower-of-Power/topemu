@@ -35,6 +35,9 @@
 //!                                                   $00F300..=$00FFFF   Reserved RAM $10F300.. (linear)
 //! NgpSession                           14           $000000..=$003FFF   Work + Shared RAM (linear; ngp/achievements.rs)
 //! MldSession                           None         (unmapped; always returns 0)
+//! GbaSession                           5            $000000..=$007FFF   IWRAM $03000000 (linear)
+//!                                                   $008000..=$047FFF   EWRAM $02000000 (linear)
+//!                                                   $048000..=$057FFF   SRAM / Flash $0E000000 (linear)
 //! ```
 //!
 //! # Behaviour and quirks
@@ -67,6 +70,10 @@
 //! 7. **Authority.** Every read is side-effect free, requires no debugger
 //!    authority, and leaves `cut()` and `active_integrity_claim()` unchanged
 //!    (ADR-0005 §9).
+//! 8. **GBA save window.** The third region holds the first 64 KiB of the
+//!    battery image. A 32 KiB SRAM stops at its end, a 128 KiB Flash shows
+//!    its first bank whatever bank the game has selected, and an EEPROM,
+//!    which the console reaches serially, is unmapped.
 //!
 //! # Known unknowns
 //!
@@ -92,11 +99,11 @@
 use top_core::{
     Md, MdCd, MdMemoryRegion, S32xCd, S32xProfile, cartridge::sms::Mapper, sms::GgSeat,
 };
-use top_host_api::{AchievementConsole, AchievementMemory};
+use top_host_api::{AchievementConsole, AchievementMemory, MemoryMap};
 
 use crate::{
     A2600Session, GgPairSession, LynxSession, MldSession, NGP_ACHIEVEMENT_LEN, NativeSession,
-    NgcdSession, NgpSession, SmsSession, SnesSession,
+    NgcdSession, NgpSession, SmsSession, SnesSession, gba::GbaSession,
 };
 
 const SNES_WRAM_LEN: u32 = 0x2_0000;
@@ -413,6 +420,29 @@ impl AchievementMemory for A2600Session {
     }
 }
 
+impl AchievementMemory for GbaSession {
+    fn achievement_console(&self) -> Option<AchievementConsole> {
+        Some(AchievementConsole::GameBoyAdvance)
+    }
+
+    fn read_achievement_memory(&self, address: u32, out: &mut [u8]) -> usize {
+        // The session's memory map lists EWRAM, then IWRAM.
+        let ewram = self.view(0).unwrap_or_default();
+        let iwram = self.view(1).unwrap_or_default();
+        let save = self.save_window();
+        read_with(address, out, |cur| read_gba_byte(iwram, ewram, save, cur))
+    }
+}
+
+/// One byte of the flattened GBA space: IWRAM, EWRAM, then the save window.
+fn read_gba_byte(iwram: &[u8], ewram: &[u8], save: &[u8], address: u32) -> Option<u8> {
+    match address {
+        0..0x8000 => read_linear_slice(iwram, address, 0x8000),
+        0x8000..0x4_8000 => read_linear_slice(ewram, address - 0x8000, 0x4_0000),
+        _ => read_linear_slice(save, address.checked_sub(0x4_8000)?, 0x1_0000),
+    }
+}
+
 /// The published `RetroAchievements` Atari Lynx map (ADR-0027 §11.3) exposes
 /// 64 KiB of physical DRAM at `$0000..=$FFFF`, bypassing the `MAPCTL` hardware
 /// and boot ROM overlays. Reads at speculative or incomplete cuts copy zero bytes.
@@ -491,9 +521,9 @@ mod tests {
     use super::{
         MCD_END, MCD_PRG_RAM_BASE, MCD_PRG_RAM_LEN, MCD_WORD_RAM_BASE, MCD_WORD_RAM_LEN, MD_END,
         MD_SAVE_RAM_BASE, MD_WORK_RAM_LEN, NGCD_WORK_RAM_GUEST_BASE, NGCD_WORK_RAM_LEN,
-        S32X_SAVE_RAM_BASE, S32X_SDRAM_BASE, S32X_SDRAM_LEN, read_a2600_byte, read_md_byte,
-        read_ngcd_byte, read_s32x_byte, read_sega_cd_byte, read_sg1000_byte, read_sms_gg_byte,
-        read_with,
+        S32X_SAVE_RAM_BASE, S32X_SDRAM_BASE, S32X_SDRAM_LEN, read_a2600_byte, read_gba_byte,
+        read_md_byte, read_ngcd_byte, read_s32x_byte, read_sega_cd_byte, read_sg1000_byte,
+        read_sms_gg_byte, read_with,
     };
     use alloc::vec;
 
@@ -525,6 +555,23 @@ mod tests {
             effects: &mut Discard,
         };
         assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+    }
+
+    #[test]
+    fn gba_flattens_iwram_ewram_and_the_save_window() {
+        let iwram = vec![1; 0x8000];
+        let ewram = vec![2; 0x4_0000];
+        let save = vec![3; 0x8000];
+        let at = |address| read_gba_byte(&iwram, &ewram, &save, address);
+        assert_eq!(at(0), Some(1));
+        assert_eq!(at(0x7fff), Some(1));
+        assert_eq!(at(0x8000), Some(2));
+        assert_eq!(at(0x4_7fff), Some(2));
+        assert_eq!(at(0x4_8000), Some(3));
+        assert_eq!(at(0x4_ffff), Some(3));
+        // A 32 KiB SRAM ends inside the 64 KiB window.
+        assert_eq!(at(0x5_0000), None);
+        assert_eq!(at(u32::MAX), None);
     }
 
     #[test]

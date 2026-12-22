@@ -68,6 +68,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Vec::new(),
             );
         }
+        if self.gba_link.open {
+            return (
+                self.layout_gba_link(input, events),
+                top_ui::shell::ShellOutput::default(),
+                Vec::new(),
+            );
+        }
         self.nav_sounds.tick(&self.audio);
         if self.living_room_front(&events) {
             return self.layout_living_room(input, events);
@@ -125,6 +132,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut panel = self.performance_panel(fullscreen, status.as_ref(), record_toggle.clone());
         // With screen 2 active, the playback hotkeys, menus, main toolbar
         // and slot picker act on it, so they read its state (issue #291).
+        let jag_in_use = self.jag_saves_in_use();
         let two = super::compare::Compare::active_two(self.compare.as_ref());
         let screen_two = two.map(|running| running.core.runtime.status());
         self.presenter.compare_rotation =
@@ -180,7 +188,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.game
                     .as_ref()
                     .is_some_and(|game| {
-                        game.hosted.is_none() && game.family == top_content::Family::Atari7800
+                        game.hosted.is_none()
+                            && game.hardware_family == top_content::Family::Atari7800
                     })
                     .then(|| {
                         top_ui::shell::ConsoleReading::a7800(
@@ -226,7 +235,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .filter(|g| g.hosted.is_none() && g.has_mars_video())
             .map(|_| self.presenter.mars_view);
         status_model.events_open = self.events.open;
-        status_model.keypad = self.game.as_ref().is_some_and(|game| game.a5200.is_some());
+        status_model.keypad = self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.a5200.is_some() || !game.jag_keypad_ports().is_empty());
+        status_model.stick_calibration =
+            self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(
             self.game
                 .as_ref()
@@ -401,6 +415,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     if ui.button("Link Atari Lynxes…").clicked() {
                         self.lynx_link.open = true;
+                        ui.ctx().request_repaint();
+                    }
+                    if ui.button(top_i18n::t!("gba-link-open")).clicked() {
+                        self.gba_link.open = true;
                         ui.ctx().request_repaint();
                     }
                 });
@@ -671,6 +689,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let tdo_in_use = self.game.iter().chain(self.compare.iter().map(super::compare::Compare::running))
                 .any(|game| game.files.save == self.tdo_nvram.path());
             self.tdo_nvram.show(ui, tdo_in_use);
+            self.jag_saves.show(ui, &jag_in_use);
             if let Some((source, choice, problem)) = &self.disc_prompt {
                 disc_answer = select_disc_family(ui, source, choice, problem);
             }
@@ -848,7 +867,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 output.game_only,
             );
             super::gun::tdo_pointer(ui, &output, &self.presenter, self.game.as_ref(), self.compare.as_ref(),
-                input_focused && !self.settings_window.is_open() && !self.tdo_nvram.is_open());
+                input_focused && !self.settings_window.is_open() && !self.tdo_nvram.is_open() && !self.jag_saves.is_open());
             gun.sample(
                 ui,
                 output.video_rect,
@@ -1038,6 +1057,7 @@ fn status_bar<'a>(
             .map_or([false; 3], |(_, files)| {
                 std::array::from_fn(|i| files[i].is_some())
             });
+        model.ereader = game.is_some_and(|game| game.ereader);
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));

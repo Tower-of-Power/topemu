@@ -193,7 +193,13 @@ impl Tia {
 
     #[must_use]
     pub fn valid(&self) -> bool {
-        self.timing.valid()
+        self.valid_with_sync_origin(false)
+    }
+
+    /// Validate a board that can begin field detection while VSYNC is high.
+    #[must_use]
+    pub fn valid_with_sync_origin(&self, reanchored: bool) -> bool {
+        self.timing.valid_with_sync_origin(reanchored)
             && self.players.iter().all(|p| p.valid())
             && self.missiles.iter().all(|m| m.valid())
             && self.ball.valid()

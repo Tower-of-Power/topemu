@@ -367,3 +367,55 @@ fn profiler_attributes_vbi_handler_in_its_cartridge_bank() {
                 && row.inclusive.executions >= 2)
     );
 }
+
+#[test]
+fn cdl_export_requires_retained_coverage_and_debug_admission() {
+    let mut session = fixture();
+    assert_eq!(session.cdl_export_source(), Err(DebugError::Unavailable));
+    assert_eq!(
+        session.a5200_cdl_export_mads(),
+        Err(DebugError::Unavailable)
+    );
+
+    session
+        .set_cdl_logging(Some(CdlConfig {
+            cpus: session.trace_cpus(),
+        }))
+        .unwrap();
+    let ca65 = session.cdl_export_source().unwrap();
+    assert!(ca65.contains("; ld65 | MEMORY {"));
+    assert!(ca65.contains("; unexplored"));
+    assert!(
+        session
+            .a5200_cdl_export_mads()
+            .unwrap()
+            .contains("opt h-f-")
+    );
+
+    session.integrity_gate.enter(IntegrityClaim::Hardcore);
+    assert_eq!(session.cdl_export_source(), Err(DebugError::Refused));
+    assert_eq!(session.a5200_cdl_export_mads(), Err(DebugError::Refused));
+}
+
+#[test]
+fn explicit_bank_zero_label_does_not_stop_in_bank_one() {
+    let mut session = banked_fixture();
+    assert_eq!(
+        session.break_at_label("02:4010"),
+        Err(DebugError::InvalidTarget)
+    );
+    // The program visits $4010 only after switching to bank one.
+    let numeric = session.break_at_label("01:4010").unwrap();
+    let mut names = top_probe::a5200::A5200Symbols::default();
+    names
+        .add_label_table("sample.lab", "Label table:\n00\t4010\tHANDLER\n")
+        .unwrap();
+    session.set_symbols(names);
+    // Replacing symbols clears previously resolved label and bank rules.
+    assert!(session.rules().iter().all(|(id, _)| *id != numeric));
+    let zero = session.break_at_label("00:HANDLER").unwrap();
+    let one = session.break_at_label("01:4010").unwrap();
+    let hit = super::debugger::stop(&mut session);
+    assert_eq!(hit.stops[0].rule_id, one);
+    assert!(hit.stops.iter().all(|stop| stop.rule_id != zero));
+}

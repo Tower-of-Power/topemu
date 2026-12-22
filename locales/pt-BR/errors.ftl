@@ -274,6 +274,17 @@ pce-save-import-integrity = Não é possível importar a memória de save no mod
 pce-save-export-live = Esse é o arquivo em que o jogo em execução salva. Escolha outro nome ou pasta.
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = O arquivo tem { $actual } bytes; esta memória de save tem { $expected } bytes.
+# Context: Short notice after card strips were sent to the e-Reader; $count is the number of strips.
+ereader-card-queued = { $count ->
+    [one] Faixa do cartão pronta. Leia-a no e-Reader.
+   *[other] { $count } faixas prontas. Leia-as em ordem no e-Reader.
+    }
+# Context: Error when the chosen file is not an e-Reader card image.
+ereader-card-invalid = Este não é um arquivo de cartão do e-Reader utilizável.
+# Context: Error when the running session does not accept a card.
+ereader-card-refused = O cartão não foi lido. Não é possível ler cartões no modo Hardcore nem durante um filme.
+# Context: Error when the e-Reader has no room for more card strips.
+ereader-card-queue-full = O e-Reader já tem o máximo de faixas na fila. Leia algumas primeiro.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -300,3 +311,106 @@ error-gba-bios-wrong-length = O arquivo selecionado para { $slot } tem { $found 
 error-gba-bios-unknown = O arquivo selecionado para { $slot } não corresponde a um resumo SHA-1 conhecido. Escolha uma imagem verificada em Configurações → BIOS.
 # Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
 error-gba-bios-unreadable = { -product-name } não conseguiu ler { $slot }. Verifique o arquivo em Configurações → BIOS. { $detail }
+# Context: Under a GBA cheat in the cheats panel: how many code lines it has.
+cheats-gba-lines = { $count ->
+    [one] { $count } linha
+   *[other] { $count } linhas
+    }
+# Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
+cheats-gba-note = Linha { $line }: { $note }
+# Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.
+cheats-gba-refused = Os códigos não foram aplicados: { $reason }
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-too-many = há códigos demais ativados.
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-session = a sessão atual não aceita trapaças (modo Hardcore ou filme).
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Launch-failure reason: no Jaguar boot ROM. Room: a paragraph.
+jaguar-need-boot = A boot ROM do Jaguar não foi encontrada. Escolha-a em Configurações → BIOS.
+# Context: Launch-failure reason: the chosen boot ROM file does not match the Boot ROM setting. Room: a paragraph.
+jaguar-wrong-boot = O arquivo escolhido para a boot ROM do Jaguar em Configurações → BIOS não corresponde à opção ROM de boot. Escolha ali uma imagem verificada correspondente ou pressione Usar pasta para que ela seja encontrada automaticamente.
+# Context: Launch-failure reason: no Jaguar DSP wave table ROM. Room: a paragraph.
+jaguar-need-wave = A ROM de ondas do DSP do Jaguar não foi encontrada. Escolha-a em Configurações → BIOS.
+# Context: Launch-failure reason: the chosen DSP wave ROM file is another image. Room: a paragraph.
+jaguar-wrong-wave = O arquivo escolhido para a ROM de ondas do DSP do Jaguar não é a imagem esperada. Escolha uma verificada em Configurações → BIOS.
+# Context: Launch-failure reason: no Jaguar CD BIOS. Room: a paragraph.
+jaguar-need-cd-bios = O BIOS do Jaguar CD não foi encontrado. Escolha-o em Configurações → BIOS.
+# Context: Launch-failure reason: the chosen Jaguar CD BIOS file does not match the CD BIOS setting. Room: a paragraph.
+jaguar-wrong-cd-bios = O arquivo escolhido para o BIOS do Jaguar CD não corresponde à opção BIOS do CD. Escolha uma imagem verificada em Configurações → BIOS.
+# Context: Launch-failure reason: a developer boot ROM was combined with the retail CD BIOS. Room: a paragraph.
+jaguar-need-developer-bios = A boot ROM escolhida precisa do BIOS de CD de desenvolvimento. Nas configurações deste jogo, defina BIOS do CD como Desenvolvimento ou escolha outra ROM de boot.
+# Context: Status line naming the running console: console name, TV standard, boot ROM. Room: one line.
+jaguar-board-full = { $console } · { $region } · { $boot }
+# Context: Launch-failure reason and settings line: the file is not a Jaguar cartridge image. Room: a paragraph.
+jaguar-cartridge-invalid = Este arquivo não é uma imagem de cartucho de Jaguar utilizável.
+# Context: Game settings, cartridge line; $size is a whole number of megabytes. Room: ~32 characters.
+jaguar-cartridge-size = Cartucho de { $size } MB
+# Context: Error when a file is chosen for a Jaguar BIOS slot it does not fit; $role is the slot name. Room: a paragraph.
+jaguar-bios-invalid = Este arquivo não serve como { $role }.
+# Context: Launch-failure reason: a firmware file could not be read; $role is the slot name. Room: a paragraph.
+jaguar-bios-unreadable = O { -product-name } não conseguiu ler: { $role }. Confira o arquivo em Configurações → BIOS.
+# Context: Error: the chosen path is a folder or a device, not a file. Room: a paragraph.
+jaguar-bios-not-a-file = O caminho escolhido não é um arquivo.
+# Context: BIOS settings row, description of the console boot ROM. Room: one line.
+jaguar-bios-boot-detail = Boot ROM do console, 128 KiB: Series K, Model M ou um Stubulator.
+# Context: BIOS settings row, description of the DSP wave table ROM. Room: one line.
+jaguar-bios-wave-detail = ROM de tabelas de onda do DSP, 4 KiB, necessária para iniciar qualquer jogo de Jaguar.
+# Context: BIOS settings row, description of the retail Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-detail = BIOS da unidade de CD de varejo, 256 KiB, necessário para jogos de Jaguar CD.
+# Context: BIOS settings row, description of the developer Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-developer-detail = BIOS da unidade de CD de desenvolvimento, 256 KiB, usado quando BIOS do CD está em Desenvolvimento.
+# Context: BIOS settings row, description of the Memory Track cartridge image. Room: one line.
+jaguar-bios-memory-track-detail = Programa do cartucho de saves Memory Track. Opcional, usado pelo Jaguar CD.
+# Context: BIOS settings row status: an optional file that was not chosen. Room: ~28 characters.
+jaguar-bios-optional = Opcional · nenhum escolhido
+# Context: BIOS settings row status: a required file that was not found. Room: ~28 characters.
+jaguar-bios-not-found = Não encontrado
+# Context: Launch-failure reason: the disc image lost its session layout. Room: a paragraph.
+jaguar-disc-flattened = Esta imagem não preserva as duas sessões de um Jaguar CD, então o console não consegue iniciá-la. É o que acontece com um CHD achatado; use o dump CUE/BIN que o gerou.
+# Context: Launch-failure reason: the session layout of the disc image is ambiguous. Room: a paragraph.
+jaguar-disc-ambiguous = O layout de sessões desta imagem admite mais de uma leitura. Use um dump CUE/BIN que marque as sessões.
+# Context: Launch-failure reason: the session layout of the disc image contradicts its tracks. Room: a paragraph.
+jaguar-disc-contradictory = O layout de sessões desta imagem contradiz as faixas. Use um dump verificado do disco.
+# Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
+jaguar-disc-flattened-hint = Se este for um jogo de Jaguar CD, a imagem perdeu o layout de sessões (CHD achatado); use o dump CUE/BIN.
+jaguar-console = Jaguar
+jaguar-cd-console = Jaguar CD
+jaguar-standard-pad = Controle do Jaguar
+jaguar-port-empty = Nada conectado
+jaguar-team-tap = Team Tap
+jaguar-rotary = Controle giratório
+jaguar-rotary-identified = Controle giratório (detectável)
+jaguar-mouse-st = Mouse de Atari ST
+jaguar-mouse-amiga = Mouse de Amiga
+jaguar-mouse-amiga-st-adapter = Mouse de Amiga no adaptador ST
+jaguar-launch-usage = topemu --jaguar --console ARQUIVO --wave ARQUIVO [--cart ARQUIVO] [--boot k|m|stub93|stub94|open] [--cd ARQUIVO] [--cd-eeprom ARQUIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+jaguar-launch-read = Não foi possível ler { $role } de { $path }. { $error }
+jaguar-firmware-pairing = { $profile } não pode usar o firmware de console { $console } com a expansão { $expansion }.
+jaguar-firmware-expected = { $profile } precisa de { $role } ({ $image }, { $length } bytes)
+jaguar-firmware-missing = { $expected }. A imagem não foi fornecida.
+jaguar-firmware-mismatch = { $expected }. A imagem fornecida tem { $length } bytes e SHA-1 { $hash }.
+jaguar-start-failed = Não foi possível iniciar o Jaguar. { $error }
+jaguar-cd-eeprom-size = A imagem da EEPROM do Jaguar CD precisa ter exatamente 128 bytes.
+jaguar-cd-speed-unqualified = Uma velocidade fixa de CD exige um firmware de Jaguar CD verificado para isso. Defina Velocidade de dados do CD como Controlada pelo jogo para continuar.
+jaguar-state-machine-mismatch = O slot { $slot } exige a placa, o firmware, a mídia e as configurações de máquina originais do Jaguar.
+jaguar-state-save-mismatch = O slot { $slot } exige as imagens de EEPROM e Memory Track do início da sessão original.
+jaguar-state-invalid = Não foi possível carregar o slot { $slot }: o estado do Jaguar é inválido ou está danificado.
+jaguar-claim-cd-speed = Reivindicações de integridade exigem a velocidade de dados do CD controlada pelo jogo.
+jaguar-claim-clock-scale = Reivindicações de integridade exigem o clock original do Jaguar.
+jaguar-claim-idle-loop = Reivindicações de integridade exigem que o salto de loop ocioso do Jaguar esteja desligado.
+jaguar-claim-unqualified = Esta combinação de firmware e disco ou cartucho do Jaguar ainda não foi verificada para reivindicações de integridade.
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+jaguar-sideload-session = { $console } · programa de desenvolvimento
+jaguar-sideload-integrity = Um programa de desenvolvimento não pode rodar no modo Hardcore do RetroAchievements. Desligue o Hardcore para usá-lo.
+jaguar-sideload-too-large = O arquivo executável é grande demais.
+jaguar-sideload-unrecognized = O arquivo não é um executável ABS, COFF ou JagServer.
+jaguar-sideload-truncated = O arquivo executável é menor do que o cabeçalho informa.
+jaguar-sideload-layout = O executável usa um formato que não é suportado.
+jaguar-sideload-range = O programa não cabe nos 2 MiB de DRAM do console.
+jaguar-sideload-entry = O endereço inicial do programa é ímpar ou está fora do programa carregado.
+jaguar-sideload-firmware = Um programa de desenvolvimento precisa de uma boot ROM de desenvolvimento: --boot stub93, stub94 ou open.
+jaguar-sideload-ready-pc = O endereço de --sideload-ready precisa ser um endereço par de 24 bits.
