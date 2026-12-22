@@ -9,6 +9,7 @@ mod neogeo;
 mod neogeo_qualify;
 mod ngcd;
 mod ngcd_qualify;
+mod pce;
 mod x32cd;
 
 use std::{env, ffi::OsString, fs, io, num::NonZeroU64, path::PathBuf, process::ExitCode};
@@ -101,12 +102,24 @@ struct Audio {
     frames: Vec<[i16; 2]>,
 }
 
+impl Audio {
+    fn record(&mut self, first: u64, frames: &[[i16; 2]]) {
+        if self.frames.is_empty() {
+            self.first = first;
+        }
+        self.frames.extend_from_slice(frames);
+    }
+}
+
 impl AudioSink for Audio {
     fn push(&mut self, batch: PcmBatch<'_>) {
-        if self.frames.is_empty() {
-            self.first = batch.first;
-        }
-        self.frames.extend_from_slice(batch.frames);
+        self.record(batch.first, batch.frames);
+    }
+}
+
+impl top_host_api::AudioSink for Audio {
+    fn push(&mut self, batch: top_host_api::PcmBatch<'_>) {
+        self.record(batch.first, batch.frames);
     }
 }
 
@@ -527,6 +540,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--gb").is_some() {
         return gb::dispatch(args);
     }
+    if args.next_if(|arg| arg == "--pce").is_some() {
+        return pce::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--lynx").is_some() {
         return lynx::dispatch(args);
     }
@@ -592,14 +608,15 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|arg| arg == "--help") {
         println!(
-            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
+            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
             ngcd::USAGE,
             neogeo::USAGE,
             neogeo_qualify::USAGE,
             x32cd::USAGE,
             a2600::USAGE,
             gb::USAGE,
-            lynx::USAGE
+            lynx::USAGE,
+            pce::USAGE
         );
         return ExitCode::SUCCESS;
     }

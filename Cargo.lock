@@ -3858,6 +3858,7 @@ dependencies = [
  "top-mmi-synth",
  "top-probe",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
