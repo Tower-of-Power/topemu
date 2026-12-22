@@ -19,6 +19,7 @@ mod game_runtime;
 mod game_switch;
 mod gb_camera;
 mod gb_pair;
+mod gba_link;
 mod gba_sensors;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod gl;
@@ -49,6 +50,7 @@ mod presentation;
 mod recent_saves;
 mod redraw;
 mod screenshots;
+mod seat_window;
 mod session_flow;
 mod settings_ui;
 mod shutdown;
@@ -366,6 +368,7 @@ impl shutdown::Shutdown for Desktop {
         let compare = self.leave_compare();
         let gb_pair = self.gb_pair.stop();
         let lynx_link = self.lynx_link.stop();
+        let gba_link = self.gba_link.stop();
         self.audio.shutdown();
         let close = Desktop::close(self);
         let library_meta = self.library_meta.flush();
@@ -380,6 +383,7 @@ impl shutdown::Shutdown for Desktop {
             compare,
             gb_pair,
             lynx_link,
+            gba_link,
             close,
             recording,
             library_meta,
@@ -417,6 +421,7 @@ fn event_loop(
         platform.set_pad_navigation(
             !app.gb_pair.running()
                 && !app.lynx_link.running()
+                && !app.gba_link.running()
                 && app.pad_drives_ui()
                 && app.sc_capture() != Some(true),
         );
@@ -454,7 +459,9 @@ fn event_loop(
                 }
             }
         }
-        platform.set_aux_windows(&app.lynx_link.window_ids());
+        let mut seat_windows = app.lynx_link.window_ids();
+        seat_windows.extend(app.gba_link.window_ids());
+        platform.set_aux_windows(&seat_windows);
         let (batch, music_events) = platform.pump_with_tool(
             window,
             &app.bridge,
@@ -536,6 +543,12 @@ fn event_loop(
             &batch.aux_render,
             batch.focused_window,
         );
+        choice_dirty |= app.gba_link.pump(
+            window,
+            &batch.closed_windows,
+            &batch.aux_render,
+            batch.focused_window,
+        );
         if choice_dirty {
             redraw_state.request_immediate();
         }
@@ -556,7 +569,7 @@ fn event_loop(
         }
         if let Some(path) = files
             .first()
-            .filter(|_| !app.gb_pair.open && !app.lynx_link.open)
+            .filter(|_| !app.gb_pair.open && !app.lynx_link.open && !app.gba_link.open)
         {
             app.request_open(path);
             // The new runtime did not exist during this iteration's pump.
@@ -812,6 +825,7 @@ struct Desktop<I = SdlInput> {
     game: Option<Running>,
     gb_pair: gb_pair::LinkDesk,
     lynx_link: lynx_link::LinkDesk,
+    gba_link: gba_link::LinkDesk,
     /// The compare view's screen 2, beside `game` (issue #291).
     compare: Option<compare::Compare>,
     compare_picker: Option<Receiver<FileChoice>>,
@@ -1077,6 +1091,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game: None,
             gb_pair: gb_pair::LinkDesk::default(),
             lynx_link: lynx_link::LinkDesk::default(),
+            gba_link: gba_link::LinkDesk::default(),
             compare: None,
             compare_picker: None,
             gates: compare::Gates::default(),
