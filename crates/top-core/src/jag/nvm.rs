@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Jaguar CD storage — 93C46, AT29C010 and Am29F010.
+//! Jaguar CD storage — `93C46`, `AT29C010` and `Am29F010`.
 //!
 //! # Used in
 //!
@@ -36,7 +36,7 @@
 //!    whole page. Unloaded positions in a short page are erased in this
 //!    model. Writes to another page during a load are ignored. ID entry
 //!    and exit each take 10 ms. \[1]\[3]
-//! 4. Am29F010 programs bits from one to zero in 14 µs and erases a 16 KiB
+//! 4. `Am29F010` programs bits from one to zero in 14 µs and erases a 16 KiB
 //!    sector or the chip in 1 s. Busy reads complement DQ7 and toggle DQ6
 //!    on each data-lane read. Atmel complements I/O7 of the last loaded
 //!    byte during programming. These intervals are deterministic choices
@@ -288,7 +288,13 @@ impl Flash {
                 };
                 (base & 0x3f) | dq7 | (u8::from(self.state.toggle) << 6)
             }
-            _ if self.state.product_id => self.part.id().get(address).copied().unwrap_or(0xff),
+            _ if self.state.product_id => self
+                .part
+                .id()
+                .as_slice()
+                .get(address)
+                .copied()
+                .unwrap_or(0xff),
             _ => base,
         }
     }
