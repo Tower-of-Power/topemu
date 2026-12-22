@@ -728,7 +728,8 @@ impl Ym2151 {
     pub fn debug_status(&self) -> ([u32; 2], [[bool; 4]; 8]) {
         (
             self.timers,
-            self.channels.map(|channel| channel.operators.map(|op| op.manual || self.csm_key)),
+            self.channels
+                .map(|channel| channel.operators.map(|op| op.manual || self.csm_key)),
         )
     }
 

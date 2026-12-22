@@ -8,7 +8,10 @@ use crate::{
 const PHASE_MASK: u32 = (1 << 26) - 1;
 
 impl Ym2151 {
-    pub(crate) fn synthesize<const LISTENING: bool>(&mut self, enabled: u8) -> ([i16; 2], [i16; 2]) {
+    pub(crate) fn synthesize<const LISTENING: bool>(
+        &mut self,
+        enabled: u8,
+    ) -> ([i16; 2], [i16; 2]) {
         self.envelope_divider += 1;
         if self.envelope_divider == 3 {
             self.envelope_divider = 0;
