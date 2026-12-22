@@ -107,6 +107,3 @@ tempfile = "3"
 top-music = { path = "../top-music" }
 top-mmi-synth = { path = "../top-mmi-synth" }
 top-sound-rig = { path = "../top-sound-rig" }
-
-[build-dependencies]
-sha2 = { version = "0.10", default-features = false }

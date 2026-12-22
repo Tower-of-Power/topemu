@@ -3690,8 +3690,14 @@ dependencies = [
 name = "top-md"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-audio",
  "top-bus",
+ "top-cart",
+ "top-io",
  "top-state",
+ "top-time",
+ "top-vdp",
 ]
 
 [[package]]

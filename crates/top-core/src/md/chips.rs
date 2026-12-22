@@ -16,6 +16,7 @@ use top_bus::{
 };
 use top_cart::Driven;
 use top_io::{Io, PortId};
+pub(super) use top_md::board::{HL, io_config, vdp_config};
 use top_opn2::Opn2;
 use top_psg::Psg;
 use top_state::pod_struct;
@@ -56,7 +57,6 @@ const INT: Receiver = Receiver {
     filter: Filter::Direct,
     edge_rule: EdgeRule::None,
 };
-const HL: LineId = 0;
 /// Three ticks per master clock, at most ten master clocks per pixel
 /// (`top_vdp::Raster::pixel_master_clocks`).
 const LONGEST_DOT: u64 = 30;
@@ -67,59 +67,6 @@ pub(super) const SVP_PATH: [u8; 4] = *b"SVP ";
 pub(super) const IO_PATH: [u8; 4] = *b"IO  ";
 pub(super) const FM_PATH: [u8; 4] = *b"FM  ";
 pub(super) const PSG_PATH: [u8; 4] = *b"PSG ";
-
-pub(super) const fn vdp_config(board: Board) -> top_vdp::Config {
-    top_vdp::Config {
-        region: if board.pal {
-            top_vdp::Region::Pal
-        } else {
-            top_vdp::Region::Ntsc
-        },
-        pal_interlace: top_vdp::PalInterlace::Fixed313,
-        level4_ack: top_vdp::Level4Ack::Horizontal,
-    }
-}
-
-pub(super) fn io_config(board: Board, disk_present: bool) -> top_io::Config {
-    // Baseline FC1004 protocol constants, crates/top-io/src/lib.rs and U-0013/U-0014/U-0171.
-    top_io::Config {
-        identity: top_io::Identity {
-            overseas: board.overseas,
-            pal: board.pal,
-            revision: board.version,
-            disk_present,
-        },
-        hl: HL,
-        port_lines: [None; 3],
-        pullup: [[0; 7]; 3],
-        pad: top_io::PadTiming {
-            // PADPC's first-rise deadline (crates/top-io/src/lib.rs) also expires during continuous polling.
-            origin: top_io::TimeoutOrigin::FirstRise,
-            timeout: u32::try_from(ticks_per_second(board.pal) * 18 / 10_000)
-                .expect("1.8 ms in MD ticks"),
-            mux: 30,
-            released_th: 630,
-            count_released_th: true,
-        },
-        gun: top_io::GunTiming {
-            transport: 0,
-            width: 37,
-            short_reset: 350,
-            long_reset: 1600,
-            menacer_lead: 7,
-        },
-        // U-0013: the measured poll counts give ordering but no absolute ticks.
-        mouse_ack: top_io::MOUSE_ACK_BLASTEM,
-        tap_start: 336,
-        tap_ack: 336,
-        tap_end: 120,
-        nibble_ready: 44,
-        keyboard_ack: 60,
-        ps2_half: 6_000,
-        uart_phase: 0,
-        effect_ticks: 0,
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(super) struct Dma {
