@@ -180,7 +180,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.game
                     .as_ref()
                     .is_some_and(|game| {
-                        game.hosted.is_none() && game.family == top_content::Family::Atari7800
+                        game.hosted.is_none()
+                            && game.hardware_family == top_content::Family::Atari7800
                     })
                     .then(|| {
                         top_ui::shell::ConsoleReading::a7800(

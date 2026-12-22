@@ -57,7 +57,8 @@
 //!    Disable BG/OBJ and force blank for the open handoff. Remaining CPU
 //!    scratch values and video phase are U-2670. For a preloaded multiboot
 //!    image use the agreed EWRAM entry and initialize its header metadata;
-//!    do not infer a live transfer from a loaded buffer.
+//!    do not infer a live transfer from a loaded buffer. [`super::multiboot`]
+//!    holds both multiboot paths.
 //! 3. **BIOS data latch** (single-source, NanoBoyAdvance \[1]\[4]).
 //!    A read in 00000000–00003FFF can see the image while executing in
 //!    that window. Outside it, read the latched BIOS word with normal

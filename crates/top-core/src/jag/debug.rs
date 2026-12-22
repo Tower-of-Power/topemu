@@ -57,6 +57,7 @@ pub enum DebugEvent {
         frame: u32,
         readable: bool,
     },
+    GuestFault(top_bus::guest::GuestDiagnostic),
     FieldStart,
     FieldEnd {
         end: u64,
@@ -162,6 +163,10 @@ pub trait Debugger {
         false
     }
 
+    fn faults_enabled(&self) -> bool {
+        false
+    }
+
     fn bus_timeline_enabled(&self) -> bool {
         false
     }
@@ -175,6 +180,10 @@ pub trait Debugger {
 }
 
 pub(super) trait Capture {
+    fn faults_enabled(&self) -> bool {
+        false
+    }
+
     fn bus_timeline_enabled(&self) -> bool {
         false
     }
@@ -211,11 +220,16 @@ struct Phase {
     events: Vec<DebugEvent>,
     load: bool,
     devices: DeviceEvents,
+    faults: bool,
     bus_timeline: bool,
     waiting: Option<u8>,
 }
 
 impl Capture for Phase {
+    fn faults_enabled(&self) -> bool {
+        self.faults
+    }
+
     fn bus_timeline_enabled(&self) -> bool {
         self.bus_timeline
     }
@@ -280,6 +294,9 @@ pub(super) fn observe_risc(
     tick: top_jrisc::Tick,
     trace: top_jrisc::DebugTick,
 ) {
+    if debug.faults_enabled() {
+        super::faults::risc(debug, variant, trace);
+    }
     let master = risc_master(variant);
     if let Some(pc) = trace.handler {
         debug.push(DebugEvent::RiscHandler { variant, pc });
@@ -375,6 +392,7 @@ impl JagMachine {
                 audio: debugger.audio_enabled(),
                 cd: debugger.cd_enabled(),
             },
+            faults: debugger.faults_enabled(),
             bus_timeline: debugger.bus_timeline_enabled(),
             waiting: None,
         };

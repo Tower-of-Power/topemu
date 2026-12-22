@@ -273,10 +273,15 @@ impl WriterView {
     }
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag per probe capability"
+)]
 struct CpuView {
     history: Option<top_host_api::CallHistory>,
     navigation: bool,
     conditional_access: bool,
+    labels: bool,
     interrupt_breaks: &'static [(&'static str, top_host_api::RuleTrigger)],
     io_mask: u64,
     listing_pc: Option<u32>,
@@ -310,6 +315,7 @@ impl CpuView {
             history,
             navigation,
             conditional_access: probe.supports_conditional_access(master),
+            labels: probe.supports_labels(master),
             interrupt_breaks: probe.interrupt_breaks(master),
             io_mask: probe.io_address_mask(master),
             listing_pc,
@@ -432,6 +438,9 @@ impl Probe for View {
         source: SourceId,
     ) -> &'static [(&'static str, top_host_api::RuleTrigger)] {
         self.cpu(source).map_or(&[], |view| view.interrupt_breaks)
+    }
+    fn supports_labels(&self, source: SourceId) -> bool {
+        self.cpu(source).is_ok_and(|view| view.labels)
     }
     fn supports_conditional_access(&self, source: SourceId) -> bool {
         self.cpu(source).is_ok_and(|view| view.conditional_access)

@@ -213,3 +213,41 @@ fn truncated_input_never_panics() {
         }
     }
 }
+
+#[test]
+fn files_are_imported_by_content_and_a_bad_one_does_not_stop_the_rest() {
+    let mut symbols = A5200Symbols::default();
+    let messages = symbols.import_files(
+        &[
+            ("game.sym", DASM_SYM.as_bytes()),
+            ("game.lst", DASM_LST.as_bytes()),
+            ("junk.txt", b"nothing to see here\n"),
+            ("game.elf", b"\x7fELF but nothing else"),
+        ],
+        0x8000,
+    );
+    assert!(symbols.lookup("Start").is_some());
+    assert!(symbols.has_lines());
+    for name in ["junk.txt", "game.elf"] {
+        assert!(
+            messages.iter().any(|message| message.contains(name)),
+            "{messages:?}"
+        );
+    }
+}
+
+#[test]
+fn source_lines_bind_by_base_name_and_move_to_the_next_line_with_code() {
+    let mut symbols = A5200Symbols::default();
+    symbols.add_ld65("game.dbg", CC65_DBG).unwrap();
+    assert_eq!(symbols.resolve_file("game.c"), Some("game.c"));
+    let (line, places) = symbols.code_at_or_after("game.c", 10).unwrap();
+    assert_eq!((line, places), (11, &[Place::new(0x8010, Some(16))][..]));
+    assert_eq!(
+        symbols.line_key(0x800c, 0, Some(12)),
+        symbols.line_key(0x800d, 0, Some(13))
+    );
+    assert_eq!(symbols.text("game.c"), None);
+    symbols.set_text("game.c", Err("gone".into()));
+    assert_eq!(symbols.text("game.c"), Some(Err("gone")));
+}

@@ -492,6 +492,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.gb_faults_tracking().is_some()
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
+        || probe.jag_faults_tracking().is_some()
     {
         panels.push(Panel::Faults);
     }
@@ -896,6 +897,13 @@ impl Request {
                         view,
                         toggle: Box::new(Action::LynxFaults(!on)),
                         clear: Box::new(Action::ClearLynxFaults),
+                    }
+                } else if let Some(on) = probe.jag_faults_tracking() {
+                    Data::GuestFaults {
+                        on,
+                        view: probe.jag_faults_view().ok().map(Box::new),
+                        toggle: Box::new(Action::JagFaults(!on)),
+                        clear: Box::new(Action::ClearJagFaults),
                     }
                 } else if let Some(on) = probe.pcfx_faults_tracking() {
                     Data::GuestFaults {

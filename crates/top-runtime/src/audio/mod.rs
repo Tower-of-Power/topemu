@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 pub mod editor;
+pub mod gba_gsf;
 pub mod neogeo_soundtrack;
 pub mod nes_nsf;
 mod resampler;

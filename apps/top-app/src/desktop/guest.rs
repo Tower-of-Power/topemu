@@ -127,7 +127,11 @@ fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) ->
         | GuestCpu::Dspp
         | GuestCpu::Sally
         | GuestCpu::V810
-        | GuestCpu::MariaDma => return None,
+        | GuestCpu::MariaDma
+        | GuestCpu::JagGpu
+        | GuestCpu::JagDsp
+        | GuestCpu::JagOp
+        | GuestCpu::JagBlitter => return None,
         GuestCpu::Z80 => top_session::SymbolCpu::Z80,
     };
     let (name, offset) = symbols?.resolve(cpu, address)?;
@@ -170,10 +174,21 @@ fn card_with_symbol(
     rom_sha1: Option<&str>,
     symbol: &dyn Fn(GuestCpu, u32) -> Option<String>,
 ) -> GuestCard {
-    let notice = guest::notice(diagnostic);
+    let (title, body) = if diagnostic.kind.is_jag() {
+        let rule = format!("debug-jag-fault-{}", diagnostic.kind.id());
+        let location = top_i18n::t!(
+            "debug-jag-fault-at",
+            cpu = diagnostic.cpu.name(),
+            address = format!("${:06X}", diagnostic.address),
+        );
+        (location, top_i18n::t!(&rule))
+    } else {
+        let notice = guest::notice(diagnostic);
+        (notice.title.into(), notice.body)
+    };
     GuestCard {
-        title: notice.title.into(),
-        body: notice.body,
+        title,
+        body,
         prompt: guest::prompt(diagnostic, &PromptContext { rom_sha1, symbol }),
     }
 }

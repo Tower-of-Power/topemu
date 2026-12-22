@@ -125,7 +125,7 @@
 //!     MAME reads the section header instead and enters at the text physical address \[10\].
 //!     `single-source (Virtual Jaguar)` \[9\], `U-2879`.
 //! 14. **`JagServer`.** Type word at `$20`, load address at `$22`, length at `$26`. Type 2: code at `$2A`,
-//!     entry = load address. Type 3 and any other type: entry at `$2A`, code at `$2E` to the end.
+//!     entry = load address. Type 3: entry at `$2A`, code at `$2E` to the end. Other types are refused.
 //!     `consensus` on the offsets \[9\]\[10\]. For type 3, MAME enters at the load address;
 //!     `single-source (Virtual Jaguar)` for the run field, `U-2879`.
 //! 15. **DRI/PRG.** `$1C`-byte header: text, data, BSS and symbol sizes at `$02`, `$06`, `$0A`, `$0E`,
@@ -141,8 +141,10 @@
 //!     BSS is zeroed. The 68000 starts in supervisor mode at the entry address with the stack pointer at
 //!     `$200000`. `single-source (Virtual Jaguar)` \[9\]\[11\]; the rest of the machine state at entry
 //!     (video setup the boot ROM leaves) is `U-2878`. ADR-0035 requires the console firmware
-//!     to reach the developer-ready boundary first. A console reset re-arms the sideload for that boundary. No
-//!     cartridge EEPROM is attached unless the user picks one.
+//!     to reach the developer-ready boundary first; no ROM has a qualified
+//!     ready PC yet, so the user declares it (`U-2809`). A console reset re-arms
+//!     the sideload for that boundary. No cartridge EEPROM is attached unless the
+//!     user picks one.
 //!
 //! # Test vectors
 //!
@@ -154,6 +156,7 @@
 //!
 //! # Known unknowns
 //!
+//! - `U-2809` — development-ready boundary of the development boot ROMs.
 //! - `U-2874` — which cartridges carry a larger EEPROM or none.
 //! - `U-2875` — the fitted part's real program and erase times.
 //! - `U-2877` — DO after the sixteenth data bit on retail parts.
@@ -386,6 +389,24 @@ impl Eeprom {
         }
     }
 
+    /// Whether this clock completes a programming command while protected
+    /// (notes 3 and 4). Partial commands and clocks during busy are ignored.
+    #[must_use]
+    pub fn debug_protected_clock(&self, di: bool, at: u64) -> bool {
+        if self.state.enabled || self.state.busy_until > at {
+            return false;
+        }
+        let width = self.part.address_bits();
+        match self.state.phase {
+            Phase::Write | Phase::WriteAll => self.state.bits == 15,
+            Phase::Command if self.state.bits + 1 == width + 2 => {
+                let command = (self.state.shift << 1) | u16::from(di);
+                command >> width == 3 || command >> (width - 2) == 2
+            }
+            _ => false,
+        }
+    }
+
     /// One clock pulse. A Jaguar read strobe supplies zero on DI.
     pub fn clock(&mut self, di: bool, at: u64) {
         self.advance(at);
@@ -521,6 +542,23 @@ mod tests {
         chip.clock(false, at);
         assert!(chip.data_out());
         word
+    }
+
+    #[test]
+    fn protected_clock_requires_a_complete_program_command() {
+        let mut eeprom = chip(Part::C46);
+        command(&mut eeprom, 1, 5, 0);
+        send(&mut eeprom, 0, 14, 0);
+        assert!(!eeprom.debug_protected_clock(false, 0));
+        eeprom.clock(false, 0);
+        assert!(eeprom.debug_protected_clock(false, 0));
+        eeprom.select();
+        assert!(!eeprom.debug_protected_clock(true, 0));
+
+        command(&mut eeprom, 0, 0x30, 0);
+        command(&mut eeprom, 1, 5, 0);
+        send(&mut eeprom, 0, 15, 0);
+        assert!(!eeprom.debug_protected_clock(false, 0));
     }
 
     #[test]

@@ -1410,6 +1410,13 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
                 row.enhancement = Some(EnhancementClass::Configuration);
                 row
             };
+        defs.push(launch_row(
+            crate::a7800::HARDWARE_KEY,
+            "Hardware",
+            "Choose the console this Atari 2600 cartridge runs on.",
+            &[("2600", "2600"), ("7800", "7800")],
+            "2600",
+        ));
         let mut standard = launch_row(
             A2600_STANDARD_KEY,
             "TV standard",

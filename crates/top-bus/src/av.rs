@@ -203,9 +203,28 @@ pub trait FrameSink {
     fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
         self.span(span, codes);
     }
+    /// One source of the Atari 7800 video mux, with its native line origin.
+    fn a7800_raster(&mut self, origin: u64, span: Span, codes: &[PixelCode], selected: bool) {
+        if selected {
+            self.raster_span(origin, span, codes);
+        }
+    }
+
+    /// The video source selected from this board tick onward.
+    fn a7800_select(&mut self, _at: u64, _source: SourceId) {}
+
+    /// Return at the first newly detected Atari 7800 frame boundary.
+    fn a7800_stop_after_frame(&self) -> bool {
+        false
+    }
+
     /// Canonical PCM from a board that mixes sound in the same pass as its
     /// picture. The default drops it, as a picture-only sink must.
     fn pcm(&mut self, _batch: PcmBatch<'_>) {}
+    /// Text from an opt-in developer log port, stamped with the producer's
+    /// edge. `level` is the guest's severity, where its protocol has one.
+    /// The default drops it, so discarded and predicted runs print nothing.
+    fn debug_log(&mut self, _edge: u64, _level: Option<u8>, _text: &[u8]) {}
     /// PCE listening mix on the same grid as the canonical pair.
     /// Canonical consumers keep receiving the original output.
     fn pce_pcm(&mut self, canonical: PcmBatch<'_>, _listening: [i16; 2]) {
@@ -230,15 +249,21 @@ pub trait FrameSink {
     }
     fn gba_guest_fact(&mut self, _fact: crate::guest::GbaGuestFact) {}
 
-    /// Atari 7800 listening channels. Bits 0–1 select TIA, 2–5 POKEY 1,
-    /// and 6–9 POKEY 2. None disables the extra audio projection.
-    fn a7800_listening_mask(&self) -> Option<u16> {
+    /// Atari 7800 listening channels. TIA occupies bits 0–1, cartridge
+    /// POKEYs bits 2–9, XM POKEY bits 10–13 and YM2151 bits 14–21.
+    /// None disables the extra audio projection.
+    fn a7800_listening_mask(&self) -> Option<u32> {
         None
     }
     /// Accumulate the held listening level over this many reference ticks.
     fn a7800_listening_interval(&mut self, _ticks: u64, _level: i32) {}
     /// Close the parallel interval before the corresponding canonical PCM.
     fn a7800_listening_sample(&mut self, _ticks: u64) {}
+    /// The held masked YM2151 frame, once the monitor has observed a full chip frame.
+    fn a7800_listening_ym(&self) -> Option<[i16; 2]> {
+        None
+    }
+    fn a7800_hold_listening_ym(&mut self, _sample: [i16; 2]) {}
 }
 
 /// Game Boy channel signals before the canonical mix and high-pass filter.
@@ -259,6 +284,9 @@ pub struct AvSink<'a, V: FrameSink + ?Sized, A: AudioSink + ?Sized> {
 }
 
 impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A> {
+    fn debug_log(&mut self, edge: u64, level: Option<u8>, text: &[u8]) {
+        self.video.debug_log(edge, level, text);
+    }
     fn wants_palette(&self) -> bool {
         self.video.wants_palette()
     }
@@ -270,6 +298,15 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn positioned_span(&mut self, x: u16, span: Span, codes: &[PixelCode]) {
         self.video.positioned_span(x, span, codes);
+    }
+    fn a7800_raster(&mut self, origin: u64, span: Span, codes: &[PixelCode], selected: bool) {
+        self.video.a7800_raster(origin, span, codes, selected);
+    }
+    fn a7800_select(&mut self, at: u64, source: SourceId) {
+        self.video.a7800_select(at, source);
+    }
+    fn a7800_stop_after_frame(&self) -> bool {
+        self.video.a7800_stop_after_frame()
     }
     fn pce_ld_line(&mut self, raster: u16, line: PceLdLine) {
         self.video.pce_ld_line(raster, line);
@@ -424,6 +461,18 @@ pub struct FieldPrefix {
 }
 
 impl FieldPrefix {
+    /// Native lines retained so far.
+    #[must_use]
+    pub const fn lines(&self) -> usize {
+        self.lines
+    }
+
+    /// Native spans retained so far.
+    #[must_use]
+    pub const fn spans(&self) -> usize {
+        self.spans
+    }
+
     /// Colour codes retained so far. A parallel attribution arena indexes the
     /// same way.
     #[must_use]
@@ -660,20 +709,15 @@ impl Field<'_> {
     }
 
     fn write_video<const WIDE: bool>(&self, h: &mut impl top_state::Put) -> Result<(), VideoError> {
+        let count = u32::try_from(self.lines.len()).map_err(|_| VideoError::Invalid)?;
+        video_header::<WIDE>(self.info, count, h)?;
+        self.write_lines::<WIDE>(h)?;
+        video_selection::<WIDE>(self.select, h)
+    }
+
+    fn write_lines<const WIDE: bool>(&self, h: &mut impl top_state::Put) -> Result<(), VideoError> {
         use VideoError::{Invalid, Wide};
         use top_state::Pod;
-        if !self.info.complete {
-            return Err(Invalid);
-        }
-        h.put(if WIDE { b"VID3" } else { b"VID2" });
-        let parity: u8 = match self.info.parity {
-            Parity::Progressive => 0,
-            Parity::Even => 1,
-            Parity::Odd => 2,
-        };
-        parity.put(h);
-        self.info.aligned.put(h);
-        u32::try_from(self.lines.len()).map_err(|_| Invalid)?.put(h);
         for line in self.lines {
             (self.source as u8).put(h);
             line.raster.put(h);
@@ -712,22 +756,69 @@ impl Field<'_> {
                 }
             }
         }
-        u32::try_from(self.select.len())
-            .map_err(|_| Invalid)?
-            .put(h);
-        for run in self.select {
-            run.raster.put(h);
-            if WIDE {
-                u64::from(run.start).put(h);
-                u64::from(run.len).put(h);
-            } else {
-                run.start.put(h);
-                run.len.put(h);
-            }
-            (run.pass as u8).put(h);
-        }
         Ok(())
     }
+}
+
+/// Encode a complete VID2 interval with multiple source rasters and its mux track.
+#[must_use]
+pub fn muxed_video_digest(info: FieldInfo, fields: &[Field<'_>], select: &[SelRun]) -> Option<u64> {
+    let count = fields.iter().try_fold(0_u32, |count, field| {
+        if !field.info.complete {
+            return None;
+        }
+        count.checked_add(u32::try_from(field.lines.len()).ok()?)
+    })?;
+    let mut hash = top_state::Xxh64::new(0);
+    video_header::<false>(info, count, &mut hash).ok()?;
+    for field in fields {
+        field.write_lines::<false>(&mut hash).ok()?;
+    }
+    video_selection::<false>(select, &mut hash).ok()?;
+    Some(hash.finish())
+}
+
+fn video_header<const WIDE: bool>(
+    info: FieldInfo,
+    count: u32,
+    h: &mut impl top_state::Put,
+) -> Result<(), VideoError> {
+    use VideoError::Invalid;
+    use top_state::Pod;
+    if !info.complete {
+        return Err(Invalid);
+    }
+    h.put(if WIDE { b"VID3" } else { b"VID2" });
+    let parity: u8 = match info.parity {
+        Parity::Progressive => 0,
+        Parity::Even => 1,
+        Parity::Odd => 2,
+    };
+    parity.put(h);
+    info.aligned.put(h);
+    count.put(h);
+    Ok(())
+}
+
+fn video_selection<const WIDE: bool>(
+    select: &[SelRun],
+    h: &mut impl top_state::Put,
+) -> Result<(), VideoError> {
+    use VideoError::Invalid;
+    use top_state::Pod;
+    u32::try_from(select.len()).map_err(|_| Invalid)?.put(h);
+    for run in select {
+        run.raster.put(h);
+        if WIDE {
+            u64::from(run.start).put(h);
+            u64::from(run.len).put(h);
+        } else {
+            run.start.put(h);
+            run.len.put(h);
+        }
+        (run.pass as u8).put(h);
+    }
+    Ok(())
 }
 
 /// ADR-0005 §6, AUD1. Supply the contiguous PCM interval with its first

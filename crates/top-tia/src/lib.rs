@@ -988,8 +988,22 @@ impl TimingShell {
         }
     }
 
+    /// Reanchor field detection to the board's publication regime. Beam,
+    /// WSYNC, RSYNC, VBLANK and the hardware VSYNC pin keep their state.
+    pub fn restart_field_detection(&mut self) {
+        self.high_wraps = None;
+        self.field_wraps = 0;
+        self.boundary = Self::NO_BOUNDARY;
+    }
+
     #[must_use]
     pub fn valid(self) -> bool {
+        self.valid_with_sync_origin(false)
+    }
+
+    /// Validate a board that can begin field detection while VSYNC is high.
+    #[must_use]
+    pub fn valid_with_sync_origin(self, reanchored: bool) -> bool {
         self.h < LINE_CLOCKS
             && (!self.wsync || self.h != 0)
             && self
@@ -1005,7 +1019,7 @@ impl TimingShell {
             && self
                 .high_wraps
                 .is_none_or(|n| self.vsync && n <= 2 && u16::from(n) <= self.field_wraps)
-            && (!self.vsync || self.high_wraps.is_some() || self.boundary().is_some())
+            && (reanchored || !self.vsync || self.high_wraps.is_some() || self.boundary().is_some())
             && self
                 .boundary()
                 .map_or(self.boundary == Self::NO_BOUNDARY, |b| {

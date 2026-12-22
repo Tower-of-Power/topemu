@@ -6,7 +6,7 @@ use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
 use top_time::Time;
 
 use super::{
-    Board, Console, Expansion, Firmware, Jag, Profile,
+    Board, Console, Executable, Expansion, Firmware, Jag, Profile, Sideload, SideloadError,
     board::Board as FittedBoard,
     bus::{Arbiter, Beat, Target, arbiter::Request},
     debug::{DebugEvent, Variant},
@@ -196,6 +196,83 @@ where
     let mut recovery = sys.slot();
     let cut = Time::jag(at);
     assert!(matches!(sys.run_until(exec, cut, &mut recovery), RunOutcome::Reached(t) if t == cut));
+}
+
+/// An authored ABS file: MOVE.W #$1234,($2000).l then BRA.S to itself.
+fn upload() -> Vec<u8> {
+    let code = [0x33, 0xfc, 0x12, 0x34, 0x00, 0x00, 0x20, 0x00, 0x60, 0xfe];
+    let mut file = vec![0; 0x24];
+    file[..2].copy_from_slice(&[0x60, 0x1b]);
+    file[0x02..0x06].copy_from_slice(&(u32::try_from(code.len()).unwrap()).to_be_bytes());
+    file[0x0a..0x0e].copy_from_slice(&4_u32.to_be_bytes());
+    file[0x16..0x1a].copy_from_slice(&0x4000_u32.to_be_bytes());
+    file.extend_from_slice(&code);
+    file
+}
+
+fn sideload_system(ready_pc: u32) -> System<Jag> {
+    let firmware = firmware(Profile::default());
+    let executable = Executable::parse(&upload()).unwrap();
+    let sideload = Sideload::new(&firmware, executable, ready_pc).unwrap();
+    System::jag_power_on_sideload(
+        firmware,
+        sideload,
+        0,
+        NonZeroU64::MIN,
+        super::JagOptions::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn sideload_runs_after_the_boot_rom_and_restores_exactly() {
+    // The fixture ROM's closing BRA.S is its ready boundary.
+    let ready_pc = 0x00e0_0120;
+    let mut dense = sideload_system(ready_pc);
+    let s = dense.jag_timebase().system_period().get();
+    let end = 640 * s;
+    run(&mut dense, &mut Play, end);
+    assert!(dense.jag_sideload_applied());
+    assert_eq!(&dense.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
+    assert_eq!(&dense.jag_dram()[0x2000..0x2002], &[0x12, 0x34]);
+    assert_eq!(&dense.jag_dram()[0x400a..0x400e], &[0; 4]);
+
+    for split in [100 * s - 1, 200 * s, 300 * s + 1] {
+        let mut sliced = sideload_system(ready_pc);
+        let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut sliced, &mut exact, split);
+        let mut slot = sliced.slot();
+        sliced.save(&mut slot).unwrap();
+        run(&mut sliced, &mut exact, end);
+        assert_eq!(position(&sliced), position(&dense));
+        sliced.load(&mut slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
+    }
+
+    // Same ROM without the launch option stays in the ROM.
+    let mut plain = system(0);
+    run(&mut plain, &mut Play, end);
+    assert!(!plain.jag_sideload_applied());
+    assert_eq!(&plain.jag_dram()[0x2000..0x2002], &[0, 0]);
+    assert_ne!(plain.jag_state_identity().0, dense.jag_state_identity().0);
+}
+
+#[test]
+fn sideload_is_refused_for_retail_roms_and_integrity_mode() {
+    let mut retail = firmware(Profile::default());
+    retail.console_class = Console::SeriesK;
+    let executable = Executable::parse(&upload()).unwrap();
+    assert_eq!(
+        Sideload::new(&retail, executable.clone(), 0x00e0_0120).err(),
+        Some(SideloadError::Firmware)
+    );
+    let open = firmware(Profile::default());
+    assert_eq!(
+        Sideload::new(&open, executable, 0x00e0_0121).err(),
+        Some(SideloadError::ReadyPc)
+    );
+    assert!(sideload_system(0x00e0_0120).jag_is_sideload());
 }
 
 #[test]
@@ -1700,6 +1777,68 @@ fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
         DebugEvent::DramWrite { access, .. } if access.master == GPU && access.address == 0x1008
             && access.pc == Some(0xf0_3006) && access.data == 7
     )));
+}
+
+#[test]
+fn debugger_faults_observe_only_the_retained_taken_slot() {
+    use top_bus::guest::GuestDiagnosticKind;
+
+    struct FaultCapture {
+        enabled: bool,
+        found: Vec<(GuestDiagnosticKind, u32)>,
+    }
+
+    impl super::debug::Debugger for FaultCapture {
+        fn faults_enabled(&self) -> bool {
+            self.enabled
+        }
+
+        fn check(&mut self, _: u64, _: &[DebugEvent]) -> Option<u64> {
+            None
+        }
+
+        fn retain(&mut self, _: u64, events: &[DebugEvent]) {
+            self.found
+                .extend(events.iter().filter_map(|&event| match event {
+                    DebugEvent::GuestFault(diagnostic) => {
+                        Some((diagnostic.kind, diagnostic.address))
+                    }
+                    _ => None,
+                }));
+        }
+    }
+
+    let execute = |condition: u32, faults| {
+        let mut sys = system(0);
+        let period = sys.jag_timebase().system_period().get();
+        run(&mut sys, &mut Play, 512 * period);
+        debug_gpu_program(&mut sys);
+        let board = &mut sys.machine.sys.board;
+        // JR +3, MOVEI R0 with its two literal words, then a local loop.
+        for (addr, first, second) in [
+            (0xf0_3000, (53_u32 << 10) | (3 << 5) | condition, 38 << 10),
+            (0xf0_3004, 0x1234, 0xabcd),
+        ] {
+            board.gpu.write_local(addr, first << 16 | second);
+            board.sync_gpu_word(addr);
+        }
+        let mut capture = FaultCapture {
+            enabled: faults,
+            found: Vec::new(),
+        };
+        let mut slot = sys.slot();
+        let end = Time::jag(640 * period);
+        sys.jag_run_debug_until_av(end, &mut slot, &mut capture, &mut (), &mut ())
+            .unwrap();
+        (position(&sys), capture.found)
+    };
+
+    let (observed, found) = execute(0, true);
+    assert_eq!(found, [(GuestDiagnosticKind::JagSlotMove, 0xf0_3002)]);
+    let (unobserved, found) = execute(0, false);
+    assert!(found.is_empty());
+    assert_eq!(observed, unobserved);
+    assert!(execute(3, true).1.is_empty());
 }
 
 #[test]

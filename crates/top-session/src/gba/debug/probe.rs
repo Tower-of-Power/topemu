@@ -8,10 +8,12 @@ use top_core::gba::{
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, CdlConfig, CdlFlags,
-    CdlSummary, DebugCpu, DebugError, GBA_ARM, GBA_ARM_BUS, GbaSwiLog, GbaWatch, LastWriter,
-    ListingLine, Location, Probe, Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector,
-    SourceId, StepUnit, Time,
+    CdlSummary, ConsoleView, DebugCpu, DebugError, GBA_ARM, GBA_ARM_BUS, GbaSwiLog, GbaWatch,
+    LastWriter, ListingLine, Location, Probe, Register, RegisterPoke, Rule, RuleAction, RuleId,
+    RuleSelector, SourceId, StepUnit, Time,
 };
+
+use crate::debug::byte_console::ByteConsole;
 
 use super::capture::{EWRAM, IWRAM, Profile, RAM, dma_source};
 use crate::debug::{memory_search::Search, trace::TraceBuffer, writers::PhysicalWriters};
@@ -1007,39 +1009,79 @@ impl Probe for GbaSession {
         Ok(())
     }
 
-    fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {
+    /// The developer log ports and the watched-address console share one view.
+    fn kdebug_console(&self) -> Option<ConsoleView> {
         self.debugger_permitted().then_some(())?;
-        let capture = &self.debugger.as_ref()?.capture;
-        capture.console_address?;
-        Some(capture.console.as_ref().map_or_else(
-            top_host_api::ConsoleView::default,
-            crate::debug::byte_console::ByteConsole::view,
-        ))
+        let capture = self.debugger.as_ref().map(|mux| &mux.capture);
+        let watched = capture
+            .filter(|capture| capture.console_address.is_some())
+            .map(|capture| {
+                capture
+                    .console
+                    .as_ref()
+                    .map_or_else(ConsoleView::default, ByteConsole::view)
+            });
+        let ports = self.has_log_ports().then(|| self.console_view());
+        match (ports, watched) {
+            (Some(ports), Some(watched)) => {
+                let mut lines: Vec<_> = ports
+                    .lines
+                    .iter()
+                    .chain(watched.lines.iter())
+                    .cloned()
+                    .collect();
+                lines.sort_by_key(|line| line.at.edge);
+                Some(ConsoleView {
+                    enabled: ports.enabled || watched.enabled,
+                    dropped: ports.dropped.saturating_add(watched.dropped),
+                    lines: lines.into(),
+                })
+            }
+            (ports, watched) => ports.or(watched),
+        }
     }
 
     fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.permit_debug()?;
-        let capture = &mut self
+        let ports = self.has_log_ports();
+        if ports {
+            self.set_console(enabled);
+        }
+        match self
             .debugger
             .as_mut()
-            .ok_or(DebugError::Unavailable)?
-            .capture;
-        capture.console_address.ok_or(DebugError::Unavailable)?;
-        if capture.console.is_some() != enabled {
-            capture.console = enabled.then(crate::debug::byte_console::ByteConsole::default);
+            .map(|mux| &mut mux.capture)
+            .filter(|capture| capture.console_address.is_some())
+        {
+            Some(capture) => {
+                if capture.console.is_some() != enabled {
+                    capture.console = enabled.then(ByteConsole::default);
+                }
+                Ok(())
+            }
+            None if ports => Ok(()),
+            None => Err(DebugError::Unavailable),
         }
-        Ok(())
     }
 
     fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
         self.permit_debug()?;
-        let output = self
+        let ports = self.console.is_some();
+        if ports {
+            self.clear_console();
+        }
+        match self
             .debugger
             .as_mut()
             .and_then(|mux| mux.capture.console.as_mut())
-            .ok_or(DebugError::Unavailable)?;
-        *output = crate::debug::byte_console::ByteConsole::default();
-        Ok(())
+        {
+            Some(output) => {
+                *output = ByteConsole::default();
+                Ok(())
+            }
+            None if ports => Ok(()),
+            None => Err(DebugError::Unavailable),
+        }
     }
 
     fn cdl_config(&self) -> Option<CdlConfig> {

@@ -31,4 +31,4 @@ The 7800-mode board (`crates/top-core/src/a7800/gun.rs`, #685) also chooses:
 - border dots left of the picture count, with negative columns; the dots after the last column are taken as the start of the next line and do not;
 - "display DMA off" and "TIA picture selected" are read at the emitted dot, not latched per line.
 
-The 2600-mode TIA picture is not fed to the sensor yet (#731).
+In 2600 mode (#731), the sensor uses the selected TIA colour code with the same window and a delay of 28 colour clocks. The TIA blanking flags suppress light.
