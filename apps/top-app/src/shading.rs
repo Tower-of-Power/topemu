@@ -1124,8 +1124,8 @@ mod tests {
     #[test]
     fn both_game_boy_rows_share_one_settings_page_with_boot_and_live_rows() {
         use top_runtime::launch::gb::{
-            GB_BLEND_KEY, GB_BOOT_MODE_KEY, GB_CORRECTION_KEY, GB_MODEL_KEY, GB_PALETTE_KEY,
-            GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RUN_AHEAD_KEY,
+            GB_BLEND_KEY, GB_BOOT_MODE_KEY, GB_CORRECTION_KEY, GB_MODEL_KEY, GB_ON_GBA_KEY,
+            GB_PALETTE_KEY, GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RUN_AHEAD_KEY,
         };
 
         let desktop = DesktopOptions::default();
@@ -1140,6 +1140,7 @@ mod tests {
             };
             for key in [
                 GB_MODEL_KEY,
+                GB_ON_GBA_KEY,
                 GB_PREFER_CGB_KEY,
                 GB_BOOT_MODE_KEY,
                 GB_POWER_ON_RANDOM_KEY,
@@ -1175,6 +1176,7 @@ mod tests {
             );
             assert_eq!(row(GB_MODEL_KEY).default, "auto");
             assert_eq!(row(GB_PREFER_CGB_KEY).default, "off");
+            assert_eq!(row(GB_ON_GBA_KEY).default, "off");
             assert_eq!(row(GB_BOOT_MODE_KEY).default, "auto");
             assert_eq!(row(GB_POWER_ON_RANDOM_KEY).default, "off");
             assert_eq!(row(GB_PALETTE_KEY).default, "auto");
@@ -1503,6 +1505,7 @@ mod tests {
                 top_runtime::launch::gba::GBA_SAVE_TYPE_KEY,
                 top_runtime::launch::gba::GBA_CLOCK_KEY,
                 top_runtime::launch::gba::GBA_RTC_KEY,
+                top_runtime::launch::gba::GBA_LOG_PORTS_KEY,
                 top_runtime::launch::gba::GBA_SCREEN_KEY,
                 top_runtime::launch::gba::GBA_BLEND_KEY,
                 SHADER_KEY,

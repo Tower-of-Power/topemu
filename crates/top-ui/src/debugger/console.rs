@@ -23,6 +23,7 @@ impl Debugger {
     pub fn show_console(&mut self, ui: &Ui, view: &View) -> Option<Command> {
         let console = view.console.as_ref().filter(|_| self.console_open)?;
         let is_gb = is_gb_console(view, console);
+        let is_gba = is_gba_console(view, console);
         let is_pce = view
             .cpus()
             .iter()
@@ -44,7 +45,7 @@ impl Debugger {
             if is_pce {
                 command = pce_controls(ui, view.pce_print_address, print_input, print_invalid);
             }
-            if let Some(action) = console_buttons(ui, console, is_pce, is_gb) {
+            if let Some(action) = console_buttons(ui, console, is_pce, is_gb, is_gba) {
                 command = Some(action);
             }
             if console.dropped != 0 {
@@ -65,6 +66,8 @@ impl Debugger {
                     t!("shell-debugger-pce-waiting")
                 } else if is_gb {
                     "Waiting for Game Boy debug output.".into()
+                } else if is_gba {
+                    "Waiting for GBA debug log output.".into()
                 } else {
                     "Waiting for KDebug output.".into()
                 });
@@ -76,6 +79,8 @@ impl Debugger {
                         t!("shell-debugger-pce-console")
                     } else if is_gb {
                         "Game Boy debug output with GB tick timestamps".into()
+                    } else if is_gba {
+                        "GBA debug log output with GBA edge timestamps".into()
                     } else {
                         "KDebug output with MD tick timestamps".into()
                     });
@@ -106,12 +111,15 @@ fn console_buttons(
     console: &ConsoleView,
     is_pce: bool,
     is_gb: bool,
+    is_gba: bool,
 ) -> Option<Command> {
     ui.horizontal(|ui| {
         let mut capture = console.enabled;
         let mut command = None;
         let capture_label = if is_gb {
             "Capture GB debug console"
+        } else if is_gba {
+            "Capture GBA debug log"
         } else {
             "Capture KDebug output"
         };
@@ -211,6 +219,15 @@ fn is_gb_console(view: &View, console: &ConsoleView) -> bool {
             .lines
             .first()
             .is_some_and(|line| line.at.domain == DomainId::Gb)
+}
+
+fn is_gba_console(view: &View, console: &ConsoleView) -> bool {
+    (view.cpus().iter().any(|cpu| cpu.name == "ARM7TDMI")
+        && !view.cpus().iter().any(|cpu| cpu.name == "SM83"))
+        || console
+            .lines
+            .first()
+            .is_some_and(|line| line.at.domain == DomainId::Gba)
 }
 
 fn line_text(line: &ConsoleLine) -> String {

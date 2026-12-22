@@ -438,3 +438,27 @@ fn prediction_rolls_back_queued_cd_changes_and_rewind_branches_privately() {
     frame(&mut session);
     assert!(session.save_offer(SaveKind::CdUnit).is_none());
 }
+
+#[test]
+fn bus_timeline_subscription_shares_writers_without_leaving_capture_armed() {
+    let mut session = boot(JagOptions::default());
+    let identity = session.replay_identity();
+    assert!(session.jag_bus_timeline_supported());
+    assert!(!session.debug.active());
+
+    session.set_jag_bus_timeline(true).unwrap();
+    assert!(session.debug.active());
+    assert!(session.jag_bus_timeline(Some(0)).unwrap().writer.is_some());
+    assert_eq!(session.last_writer_tracking(), Some(false));
+    session.set_jag_bus_timeline(false).unwrap();
+    assert!(!session.debug.active());
+
+    session.set_last_writer_tracking(true).unwrap();
+    session.set_jag_bus_timeline(true).unwrap();
+    session.set_jag_bus_timeline(false).unwrap();
+    assert_eq!(session.last_writer_tracking(), Some(true));
+    assert!(session.debug.active());
+    session.set_last_writer_tracking(false).unwrap();
+    assert!(!session.debug.active());
+    assert_eq!(session.replay_identity(), identity);
+}

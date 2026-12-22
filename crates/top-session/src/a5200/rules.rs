@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 5200 rule validation and matching at synchronous SALLY probes.
 
+use alloc::vec::Vec;
 use top_core::{
     CycleKind, ProbeEvent, Time,
     a5200::debug_bus::{Context, Interrupt},
@@ -10,9 +11,12 @@ use top_host_api::{
     AccessPhase, AccessSpace, DebugError, Rule, RuleAction, RuleId, RuleOptions, RuleSelector,
     RuleTrigger, StepUnit, StopDetail,
 };
-use top_probe::expression::{
-    Diagnostic, Unavailable,
-    a5200::{A5200Expression, ExpressionContext},
+use top_probe::{
+    a5200::A5200Symbols,
+    expression::{
+        Diagnostic, Unavailable,
+        a5200::{A5200Expression, ExpressionContext},
+    },
 };
 
 use super::debug::{BUS, SALLY};
@@ -20,12 +24,24 @@ use super::debug::{BUS, SALLY};
 #[derive(Clone, Copy)]
 pub(super) enum Goal {
     Instruction,
-    AtPc { pc: u16, stack: Option<u16> },
-    Out { stack: u8 },
+    AtPc {
+        pc: u16,
+        stack: Option<u16>,
+    },
+    Out {
+        stack: u8,
+    },
     Wsync,
     Line,
-    Beam { line: u16, clock: u16 },
+    Beam {
+        line: u16,
+        clock: u16,
+    },
     Timing(Time),
+    /// The first instruction on another source line than the step's own.
+    Source {
+        line: (usize, u32),
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -38,7 +54,12 @@ pub(super) struct PendingStep {
 }
 
 impl PendingStep {
-    pub(super) fn matches(self, sample: &Sample, ctx: &Context<impl Fn(u16) -> u8>) -> bool {
+    pub(super) fn matches(
+        self,
+        sample: &Sample,
+        ctx: &Context<impl Fn(u16) -> u8>,
+        symbols: &A5200Symbols,
+    ) -> bool {
         if sample.at < self.start.edge {
             return false;
         }
@@ -62,12 +83,49 @@ impl PendingStep {
                         .address
                         .is_some_and(|address| address & 0xff0f == 0xd40a)
             }
+            // Code with no line is not a new line to stop on.
+            Goal::Source { line } => {
+                sample.at > self.start.edge
+                    && sample.pc.is_some_and(|pc| {
+                        let (bank, image) = sample
+                            .window
+                            .map_or((0, None), |(bank, image)| (bank.into(), Some(image)));
+                        symbols
+                            .line_key(pc, bank, image)
+                            .is_some_and(|now| now != line)
+                    })
+            }
             Goal::Line | Goal::Beam { .. } | Goal::Timing(_) => false,
         }
     }
 }
 
+/// An instruction a label or source-line breakpoint stops at.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct Code {
+    pub address: u16,
+    /// Payload offset of the byte: it must be the one mapped.
+    pub image: Option<u32>,
+    /// Without an offset, the bank that must be mapped, when one is asked for.
+    pub bank: Option<u8>,
+}
+
+impl Code {
+    fn matches(self, pc: u16, window: Option<(u8, u32)>) -> bool {
+        match self.image {
+            Some(image) => window.is_some_and(|(_, offset)| offset == image),
+            None => {
+                pc == self.address
+                    && self
+                        .bank
+                        .is_none_or(|bank| window.is_some_and(|(mapped, _)| mapped == bank))
+            }
+        }
+    }
+}
+
 enum Selector {
+    Code(Vec<Code>),
     Pc(u16),
     Access(AccessFilter),
     Event(u16),
@@ -81,6 +139,19 @@ pub(super) struct ArmedRule {
 }
 
 impl ArmedRule {
+    /// A rule bound to code a symbol table named.
+    pub(super) fn at(original: Rule, code: Vec<Code>) -> Result<Self, DebugError> {
+        if original.source != SALLY || code.is_empty() {
+            return Err(DebugError::InvalidTarget);
+        }
+        Ok(Self {
+            original,
+            selector: Selector::Code(code),
+            options: RuleOptions::default(),
+            condition: None,
+        })
+    }
+
     pub(super) fn new(original: Rule) -> Result<Self, DebugError> {
         if original.source != SALLY {
             return Err(DebugError::InvalidTarget);
@@ -165,6 +236,11 @@ impl ArmedRule {
         })
     }
 
+    /// Whether a symbol table gave the addresses.
+    pub(super) const fn uses_symbols(&self) -> bool {
+        matches!(self.selector, Selector::Code(_))
+    }
+
     pub(super) const fn action(&self) -> RuleAction {
         self.options.action
     }
@@ -179,6 +255,12 @@ impl ArmedRule {
 
     pub(super) fn matches(&self, sample: &Sample) -> Option<StopDetail> {
         match &self.selector {
+            Selector::Code(code) => {
+                let pc = sample.pc?;
+                code.iter()
+                    .any(|code| code.matches(pc, sample.window))
+                    .then_some(StopDetail::Instruction { pc: u32::from(pc) })
+            }
             Selector::Pc(pc) if sample.pc == Some(*pc) => {
                 Some(StopDetail::Instruction { pc: u32::from(*pc) })
             }
@@ -250,10 +332,16 @@ pub(super) struct Sample {
     pub value: Option<u8>,
     pub access: Option<AccessKind>,
     pub interrupt: Option<Interrupt>,
+    /// Bank and payload offset mapped at `pc`.
+    pub window: Option<(u8, u32)>,
 }
 
 impl Sample {
-    pub(super) fn new(event: &ProbeEvent, interrupt: Option<Interrupt>) -> Option<Self> {
+    pub(super) fn new(
+        event: &ProbeEvent,
+        interrupt: Option<Interrupt>,
+        window: Option<(u8, u32)>,
+    ) -> Option<Self> {
         let (at, pc, bus, value, phase) = match *event {
             ProbeEvent::Insn { pc, at, .. } => (at, Some(pc), None, None, AccessPhase::Pre),
             ProbeEvent::InsnEnd { at, .. } | ProbeEvent::HandlerEntry { at, .. } => {
@@ -296,6 +384,7 @@ impl Sample {
             value,
             access,
             interrupt,
+            window,
         })
     }
 }

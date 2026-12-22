@@ -433,6 +433,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             enhanced_psg: staged.enhanced_psg(),
             family: staged.family,
             hardware_family: staged.hardware_family(),
+            gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
                 .map(|(profiles, _)| super::a5200::A5200Running {
@@ -476,6 +477,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_dma_budget_capture: false,
             a7800_guest_capture: false,
             a7800_audio_panel: false,
+            jag_bus_timeline_capture: false,
             event_feed: None,
             refresh: true,
             display_rate: None,
@@ -537,7 +539,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .clone_from(&md.symbols.diagnostics);
         } else {
             self.debugger.clear_symbols();
-            if let Some(messages) = staged.a2600_symbol_diagnostics() {
+            if let Some(messages) = staged
+                .a2600_symbol_diagnostics()
+                .or_else(|| staged.a5200_symbol_diagnostics())
+            {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
         }

@@ -99,6 +99,8 @@ struct Pending {
     input: Box<[GbaInput]>,
     actual: bool,
     output: GbaConfirmedField,
+    /// Log-port lines, printed only once the field is confirmed.
+    log: super::console::Log,
 }
 
 /// The defining input of a field is an ordered list sampled at its opening
@@ -287,6 +289,7 @@ impl GbaNetplay {
         let mut start = self.session.checkpoint()?;
         let cut = self.session.cut();
         let on_before = self.session.system.gba_motor_on_edges().unwrap_or_default();
+        let mut log = super::console::Log::default();
         let run = (|| {
             for &input in input {
                 self.session
@@ -296,6 +299,7 @@ impl GbaNetplay {
             self.session
                 .run_unobserved(None)
                 .map_err(GbaNetplayError::Run)?;
+            log = core::mem::take(&mut self.session.capture.log);
             let evidence = self
                 .session
                 .adopt_field()
@@ -327,6 +331,7 @@ impl GbaNetplay {
             input: input.into(),
             actual,
             output,
+            log,
         })
     }
 
@@ -353,7 +358,8 @@ impl GbaNetplay {
         } else {
             self.session.save_bytes(StateContext::Netplay)?
         };
-        for pending in self.pending.drain(..count) {
+        for mut pending in self.pending.drain(..count) {
+            self.session.publish_console(&mut pending.log);
             self.confirmed = pending.output.index + 1;
             self.confirmed_cut = pending.output.cut;
             self.confirmed_inputs

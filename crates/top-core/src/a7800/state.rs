@@ -298,7 +298,7 @@ pub struct Scalars {
     hsc: u8,
     #[id(11)]
     serial: Serial,
-    #[id(12)]
+    #[id(13)]
     compat_cart: Option<CompatLatches>,
 }
 
