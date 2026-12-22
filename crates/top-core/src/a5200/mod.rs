@@ -26,6 +26,20 @@
 //! There are 262 scanlines. POKEY audio and GTIA's console speaker control
 //! feed the television audio path. (Consensus \[2\]\[3\]\[4\]\[5\].)
 //!
+//! ## Physical units
+//!
+//! | Unit | Code | Joined through |
+//! | --- | --- | --- |
+//! | Main board: DRAM, decode, clocks, reset | `board`, `run`, `state`, `video` | assembly |
+//! | SALLY, ANTIC, GTIA, POKEY | `top-6502`, `top-antic`, `top-gtia`, `top-pokey` | chip pins |
+//! | Boot BIOS, stock or open | image lent at power-on, `open_bios` | ROM socket |
+//! | Cartridge | `top_cart::a5200` | cartridge slot, `Scheme` |
+//! | CX52, CX53, Wico, Masterplay | `controller` | jacks 1–4, `Device` |
+//!
+//! `output`, `debug` and `mutation` are host-side. `controller`, `gtia`,
+//! `open_bios` and `output` do not touch the scheduler. No module imports
+//! another console family. The expansion connector is not modelled.
+//!
 //! ## Register / port map
 //!
 //! Board aperture and chip-register masks (consensus \[2\]\[3\]\[4\]).
