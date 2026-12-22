@@ -483,9 +483,30 @@ impl Xm {
         u64::try_from(edge.div_ceil(CRYSTAL_NUMERATOR)).unwrap_or(u64::MAX)
     }
 
-    pub(super) fn clock(&mut self) {
+    pub(super) fn clock(
+        &mut self,
+        mask: Option<u8>,
+        output: &mut Option<&mut dyn top_bus::av::FrameSink>,
+    ) {
         self.pokey.clock_half(|_| (false, false));
-        self.ym.advance(1, |sample| self.stereo = sample);
+        if let (Some(mask @ 1..=254), Some(output)) = (mask, output.as_deref_mut()) {
+            self.ym
+                .advance_with_listening(1, mask, |sample, listening| {
+                    self.stereo = sample;
+                    output.a7800_hold_listening_ym(listening);
+                });
+        } else {
+            self.ym.advance(1, |sample| self.stereo = sample);
+        }
+    }
+
+    pub(super) fn listening_level(&self, pokey: u16, ym: u8, held: Option<[i16; 2]>) -> i32 {
+        let [left, right] = match ym {
+            0 => [0; 2],
+            u8::MAX => self.stereo,
+            _ => held.unwrap_or_default(),
+        };
+        i32::from(left) + i32::from(right) - i32::from(self.pokey.audio().mixed_with_mask(pokey))
     }
 
     pub(super) fn level(&self) -> i32 {
@@ -568,6 +589,15 @@ impl System<A7800> {
     #[must_use]
     pub fn a7800_xm_ym2151_audio(&self) -> Option<[i16; 2]> {
         self.machine.sys.bus.xm.as_ref().map(|xm| xm.stereo)
+    }
+
+    /// Inspect the fitted XM POKEY and its fixed input clock in millihertz.
+    #[must_use]
+    pub fn a7800_xm_pokey_debug(&self) -> Option<(top_pokey::DebugView, u64)> {
+        let xm = self.machine.sys.bus.xm.as_ref()?;
+        // Each crystal edge advances half a POKEY input clock.
+        let rate = CRYSTAL_NUMERATOR * 1000 / (2 * CRYSTAL_DENOMINATOR);
+        Some((xm.pokey.debug_view(), u64::try_from(rate).ok()?))
     }
 
     /// Inspect the XM POKEY's channel and pin levels.

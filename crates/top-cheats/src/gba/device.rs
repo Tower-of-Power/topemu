@@ -34,6 +34,18 @@ impl DeviceFormat {
         }
     }
 
+    /// The games-index string [`DeviceFormat::from_key`] reads back.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::CodeBreaker => "code-breaker",
+            Self::ActionReplayV1 => "action-replay-v1",
+            Self::ActionReplayV3 => "action-replay-v3",
+            Self::RawV1 => "action-replay-v1-raw",
+            Self::RawV3 => "action-replay-v3-raw",
+        }
+    }
+
     fn width(self) -> usize {
         if self == Self::CodeBreaker { 12 } else { 16 }
     }
@@ -584,6 +596,23 @@ const fn width_for(size: u32) -> Width {
     }
 }
 
+/// Decode one list written as `kind`: a named device format, a detected
+/// one (`Par`), or raw RAM or ROM patches.
+///
+/// # Errors
+/// Reports the source line and reason when the list cannot be admitted.
+pub fn decode_list(kind: crate::Kind, text: &str) -> Result<Program, ListError> {
+    match kind {
+        crate::Kind::Ram | crate::Kind::Rom => decode_raw_list(kind, text),
+        crate::Kind::Par => decode_device(detect_device(text)?, text),
+        crate::Kind::Device(format) => decode_device(format, text),
+        crate::Kind::GameGenie => Err(ListError::new(
+            1,
+            "the Game Boy Advance has no Game Genie codes",
+        )),
+    }
+}
+
 /// Parse an ordered raw RAM or ROM list with source-line diagnostics.
 ///
 /// # Errors
@@ -707,5 +736,33 @@ mod tests {
         ] {
             assert_eq!(decode_device(format, text).unwrap_err().line, line);
         }
+    }
+
+    #[test]
+    fn a_list_kind_round_trips_its_key_and_reports_the_failing_line() {
+        for format in [
+            DeviceFormat::CodeBreaker,
+            DeviceFormat::ActionReplayV1,
+            DeviceFormat::ActionReplayV3,
+            DeviceFormat::RawV1,
+            DeviceFormat::RawV3,
+        ] {
+            assert_eq!(DeviceFormat::from_key(format.key()), Some(format));
+            let kind = crate::Kind::Device(format);
+            assert_eq!(crate::Kind::from_key(kind.key()), Some(kind));
+        }
+        let raw = decode_list(crate::Kind::Ram, "02000000:01\n\n03000000:0203").unwrap();
+        assert_eq!(raw.operations().len(), 2);
+        let bad = decode_list(crate::Kind::Ram, "02000000:01\nnot a code").unwrap_err();
+        assert_eq!(bad.line, 2);
+        assert!(decode_list(crate::Kind::GameGenie, "AAAA-AAAA").is_err());
+        assert!(
+            crate::decode(
+                crate::System::GameBoyAdvance,
+                crate::Kind::Ram,
+                "02000000:01"
+            )
+            .is_err()
+        );
     }
 }

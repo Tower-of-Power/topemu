@@ -482,6 +482,9 @@ impl Arbiter {
         };
         let req = grant.req;
         let expired = req.owner == OP && board.op.expired_beat(req.ready);
+        if D::ENABLED && debug.faults_enabled() && !expired {
+            observe_fault(board, req, grant.beat, at, debug);
+        }
         let (data, status) = if expired {
             (0, CycleStatus::OpenBus)
         } else {
@@ -608,6 +611,60 @@ impl Arbiter {
     pub fn refresh_deadline(&self) -> Option<u64> {
         self.state.refresh_at
     }
+}
+
+fn observe_fault(board: &Board, req: Request, beat: Beat, at: u64, debug: &mut impl Capture) {
+    use super::super::faults::{diagnostic, dsp_dram_store};
+    use top_bus::guest::{GuestAccess, GuestCpu, GuestDiagnosticKind as Kind};
+
+    let write = req.kind.is_write();
+    let kind =
+        match beat.target {
+            Target::Dram0 | Target::Dram1
+                if req.owner == DSP
+                    && dsp_dram_store(req.kind, req.width, board.jerry.dma_enabled()) =>
+            {
+                Kind::JagDspDmaStore
+            }
+            // Blitter note 3, with B_STOP controls from note 10.
+            Target::Asic
+                if write
+                    && (0xf0_2200..=0xf0_229f).contains(&beat.addr)
+                    && board.blitter.debug_active_write(beat) =>
+            {
+                Kind::JagActiveBlitterWrite
+            }
+            // Microwire notes 3 and 4. Match the cartridge's real SK lane.
+            Target::Asic if beat.addr & !1 == 0xf1_4800 => {
+                let (data, mask) = beat.word();
+                if mask & 1 == 0
+                    || !board.cart.eeprom.as_ref().is_some_and(|eeprom| {
+                        eeprom.debug_protected_clock(write && data & 1 != 0, at)
+                    })
+                {
+                    return;
+                }
+                Kind::JagEepromProtected
+            }
+            _ => return,
+        };
+    let cpu = match req.owner {
+        CPU => GuestCpu::M68000,
+        GPU => GuestCpu::JagGpu,
+        DSP => GuestCpu::JagDsp,
+        OP => GuestCpu::JagOp,
+        BLITTER => GuestCpu::JagBlitter,
+        _ => return,
+    };
+    let access = if write {
+        GuestAccess::Write
+    } else {
+        GuestAccess::Read
+    };
+    let pc = risc_bus_pc(board, req.owner, req.seq);
+    debug.push(DebugEvent::GuestFault(diagnostic(
+        kind, cpu, access, beat.addr, pc,
+    )));
 }
 
 fn risc_bus_pc(board: &Board, master: u8, sequence: u32) -> Option<u32> {
@@ -770,6 +827,78 @@ impl<D: Capture> Bus for Port<'_, D> {
 
     fn charge(&mut self, nominal: u16) -> u32 {
         u32::from(nominal.max(1))
+    }
+}
+
+/// [`Port`] that stops the 68000 before the instruction at `ready_pc`.
+/// An interrupt or trace taken at that boundary is served first.
+pub(in crate::jag) struct ReadyPort<'a, D> {
+    port: Port<'a, D>,
+    ready_pc: u32,
+    reached: bool,
+}
+
+impl<'a, D> ReadyPort<'a, D> {
+    pub fn new(port: Port<'a, D>, ready_pc: u32) -> Self {
+        Self {
+            port,
+            ready_pc,
+            reached: false,
+        }
+    }
+
+    pub fn reached(&self) -> bool {
+        self.reached
+    }
+}
+
+impl<D: Capture> Bus for ReadyPort<'_, D> {
+    const OBSERVED: bool = true;
+    const ACCESS_PROBES: bool = D::ENABLED;
+
+    fn fold_start(&self) -> bool {
+        self.port.fold_start()
+    }
+
+    fn probe(&mut self, event: &ProbeEvent) {
+        if let ProbeEvent::Insn { master, pc, .. } = *event {
+            self.reached |= master == CPU && pc & 0x00ff_ffff == self.ready_pc;
+        }
+        self.port.probe(event);
+    }
+
+    fn probe_boundary(&mut self, event: &ProbeEvent, commit: u64) {
+        if D::ENABLED {
+            self.port.probe_boundary(event, commit);
+        }
+    }
+
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        self.port.cycle(req)
+    }
+
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        self.port.finish(master, seq)
+    }
+
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.port.granted(master, seq)
+    }
+
+    fn abandon(&mut self, master: u8, at: u64) -> u64 {
+        self.port.abandon(master, at)
+    }
+
+    fn dismiss(&mut self, master: u8, at: u64) {
+        self.port.dismiss(master, at);
+    }
+
+    fn until(&self) -> u64 {
+        if self.reached { 0 } else { self.port.until() }
+    }
+
+    fn charge(&mut self, nominal: u16) -> u32 {
+        self.port.charge(nominal)
     }
 }
 

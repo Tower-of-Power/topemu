@@ -492,6 +492,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.gb_faults_tracking().is_some()
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
+        || probe.jag_faults_tracking().is_some()
     {
         panels.push(Panel::Faults);
     }
@@ -560,6 +561,14 @@ impl Request {
 
     pub(super) const fn pcfx_audio_cd_open(&self) -> bool {
         matches!(self.panel, Panel::PcfxAudio | Panel::PcfxCd)
+    }
+
+    pub(super) const fn jag_device_capture(&self) -> Option<top_host_api::JagDeviceCapture> {
+        if let Panel::Jag(page) = self.panel {
+            page.device_capture()
+        } else {
+            None
+        }
     }
 
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
@@ -889,6 +898,13 @@ impl Request {
                         toggle: Box::new(Action::LynxFaults(!on)),
                         clear: Box::new(Action::ClearLynxFaults),
                     }
+                } else if let Some(on) = probe.jag_faults_tracking() {
+                    Data::GuestFaults {
+                        on,
+                        view: probe.jag_faults_view().ok().map(Box::new),
+                        toggle: Box::new(Action::JagFaults(!on)),
+                        clear: Box::new(Action::ClearJagFaults),
+                    }
                 } else if let Some(on) = probe.pcfx_faults_tracking() {
                     Data::GuestFaults {
                         on,
@@ -996,6 +1012,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::Jag(jag::Page::Audio), None),
             (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
             (Panel::GbaAudio, None),

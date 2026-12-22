@@ -350,6 +350,8 @@ pub enum ShellCommand {
     ExportCdBram,
     ImportPceSave(PceSave),
     ExportPceSave(PceSave),
+    /// Choose a card file for the running e-Reader.
+    ScanEreaderCard,
     ExportPcfxCard,
     OpenNeoGeoCd,
     OpenTdo,
@@ -2301,6 +2303,15 @@ impl Shell {
                         if present {
                             pce_save_items(ui, save, out);
                         }
+                    }
+                    if model.status.ereader {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-scan-ereader-card"),
+                            true,
+                            ShellCommand::ScanEreaderCard,
+                            out,
+                        );
                     }
                     if model
                         .status

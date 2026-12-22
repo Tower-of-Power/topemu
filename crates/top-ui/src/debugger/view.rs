@@ -95,6 +95,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a7800_memory)
     }
 
+    /// The open Jaguar page that requires retained device events.
+    #[must_use]
+    pub fn jag_device_capture(&self) -> Option<top_host_api::JagDeviceCapture> {
+        self.tools
+            .as_ref()
+            .and_then(super::tools::Request::jag_device_capture)
+    }
+
     /// Whether a `SoundBox` or KING CD panel is selected in this request.
     #[must_use]
     pub fn pcfx_audio_cd_open(&self) -> bool {

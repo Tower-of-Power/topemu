@@ -6,7 +6,7 @@ use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
 use top_time::Time;
 
 use super::{
-    Board, Console, Expansion, Firmware, Jag, Profile,
+    Board, Console, Executable, Expansion, Firmware, Jag, Profile, Sideload, SideloadError,
     board::Board as FittedBoard,
     bus::{Arbiter, Beat, Target, arbiter::Request},
     debug::{DebugEvent, Variant},
@@ -196,6 +196,83 @@ where
     let mut recovery = sys.slot();
     let cut = Time::jag(at);
     assert!(matches!(sys.run_until(exec, cut, &mut recovery), RunOutcome::Reached(t) if t == cut));
+}
+
+/// An authored ABS file: MOVE.W #$1234,($2000).l then BRA.S to itself.
+fn upload() -> Vec<u8> {
+    let code = [0x33, 0xfc, 0x12, 0x34, 0x00, 0x00, 0x20, 0x00, 0x60, 0xfe];
+    let mut file = vec![0; 0x24];
+    file[..2].copy_from_slice(&[0x60, 0x1b]);
+    file[0x02..0x06].copy_from_slice(&(u32::try_from(code.len()).unwrap()).to_be_bytes());
+    file[0x0a..0x0e].copy_from_slice(&4_u32.to_be_bytes());
+    file[0x16..0x1a].copy_from_slice(&0x4000_u32.to_be_bytes());
+    file.extend_from_slice(&code);
+    file
+}
+
+fn sideload_system(ready_pc: u32) -> System<Jag> {
+    let firmware = firmware(Profile::default());
+    let executable = Executable::parse(&upload()).unwrap();
+    let sideload = Sideload::new(&firmware, executable, ready_pc).unwrap();
+    System::jag_power_on_sideload(
+        firmware,
+        sideload,
+        0,
+        NonZeroU64::MIN,
+        super::JagOptions::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn sideload_runs_after_the_boot_rom_and_restores_exactly() {
+    // The fixture ROM's closing BRA.S is its ready boundary.
+    let ready_pc = 0x00e0_0120;
+    let mut dense = sideload_system(ready_pc);
+    let s = dense.jag_timebase().system_period().get();
+    let end = 640 * s;
+    run(&mut dense, &mut Play, end);
+    assert!(dense.jag_sideload_applied());
+    assert_eq!(&dense.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
+    assert_eq!(&dense.jag_dram()[0x2000..0x2002], &[0x12, 0x34]);
+    assert_eq!(&dense.jag_dram()[0x400a..0x400e], &[0; 4]);
+
+    for split in [100 * s - 1, 200 * s, 300 * s + 1] {
+        let mut sliced = sideload_system(ready_pc);
+        let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut sliced, &mut exact, split);
+        let mut slot = sliced.slot();
+        sliced.save(&mut slot).unwrap();
+        run(&mut sliced, &mut exact, end);
+        assert_eq!(position(&sliced), position(&dense));
+        sliced.load(&mut slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
+    }
+
+    // Same ROM without the launch option stays in the ROM.
+    let mut plain = system(0);
+    run(&mut plain, &mut Play, end);
+    assert!(!plain.jag_sideload_applied());
+    assert_eq!(&plain.jag_dram()[0x2000..0x2002], &[0, 0]);
+    assert_ne!(plain.jag_state_identity().0, dense.jag_state_identity().0);
+}
+
+#[test]
+fn sideload_is_refused_for_retail_roms_and_integrity_mode() {
+    let mut retail = firmware(Profile::default());
+    retail.console_class = Console::SeriesK;
+    let executable = Executable::parse(&upload()).unwrap();
+    assert_eq!(
+        Sideload::new(&retail, executable.clone(), 0x00e0_0120).err(),
+        Some(SideloadError::Firmware)
+    );
+    let open = firmware(Profile::default());
+    assert_eq!(
+        Sideload::new(&open, executable, 0x00e0_0121).err(),
+        Some(SideloadError::ReadyPc)
+    );
+    assert!(sideload_system(0x00e0_0120).jag_is_sideload());
 }
 
 #[test]
@@ -1064,7 +1141,7 @@ fn jerry_routes_dint_and_dsp_timer_latches_independently() {
     assert!(!board.state.dint);
     let expiry = at + 4;
     let mut signals = Signals {
-        jerry: board.jerry.sample(expiry, bus.period, None),
+        jerry: board.jerry.sample(expiry, bus.period, None, &mut ()),
         ..Signals::default()
     };
     mmio(
@@ -1079,7 +1156,7 @@ fn jerry_routes_dint_and_dsp_timer_latches_independently() {
     assert!(board.state.dint);
     assert_eq!(board.jerry.dsp.read_local(0xf1_a114).unwrap() & (1 << 8), 0);
     let mut signals = Signals {
-        jerry: board.jerry.sample(expiry + 2, bus.period, None),
+        jerry: board.jerry.sample(expiry + 2, bus.period, None, &mut ()),
         ..Signals::default()
     };
     board.settle(expiry + 2, &mut signals, &mut bus);
@@ -1703,6 +1780,68 @@ fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
 }
 
 #[test]
+fn debugger_faults_observe_only_the_retained_taken_slot() {
+    use top_bus::guest::GuestDiagnosticKind;
+
+    struct FaultCapture {
+        enabled: bool,
+        found: Vec<(GuestDiagnosticKind, u32)>,
+    }
+
+    impl super::debug::Debugger for FaultCapture {
+        fn faults_enabled(&self) -> bool {
+            self.enabled
+        }
+
+        fn check(&mut self, _: u64, _: &[DebugEvent]) -> Option<u64> {
+            None
+        }
+
+        fn retain(&mut self, _: u64, events: &[DebugEvent]) {
+            self.found
+                .extend(events.iter().filter_map(|&event| match event {
+                    DebugEvent::GuestFault(diagnostic) => {
+                        Some((diagnostic.kind, diagnostic.address))
+                    }
+                    _ => None,
+                }));
+        }
+    }
+
+    let execute = |condition: u32, faults| {
+        let mut sys = system(0);
+        let period = sys.jag_timebase().system_period().get();
+        run(&mut sys, &mut Play, 512 * period);
+        debug_gpu_program(&mut sys);
+        let board = &mut sys.machine.sys.board;
+        // JR +3, MOVEI R0 with its two literal words, then a local loop.
+        for (addr, first, second) in [
+            (0xf0_3000, (53_u32 << 10) | (3 << 5) | condition, 38 << 10),
+            (0xf0_3004, 0x1234, 0xabcd),
+        ] {
+            board.gpu.write_local(addr, first << 16 | second);
+            board.sync_gpu_word(addr);
+        }
+        let mut capture = FaultCapture {
+            enabled: faults,
+            found: Vec::new(),
+        };
+        let mut slot = sys.slot();
+        let end = Time::jag(640 * period);
+        sys.jag_run_debug_until_av(end, &mut slot, &mut capture, &mut (), &mut ())
+            .unwrap();
+        (position(&sys), capture.found)
+    };
+
+    let (observed, found) = execute(0, true);
+    assert_eq!(found, [(GuestDiagnosticKind::JagSlotMove, 0xf0_3002)]);
+    let (unobserved, found) = execute(0, false);
+    assert!(found.is_empty());
+    assert_eq!(observed, unobserved);
+    assert!(execute(3, true).1.is_empty());
+}
+
+#[test]
 fn pad_state_replays_identically_across_a_positional_restore() {
     let held = [
         super::Pad {
@@ -2088,7 +2227,7 @@ mod cd {
         sys.machine.set_cut(Time::jag(at));
         let cd = sys.machine.sys.board.cd.as_mut().unwrap();
         let mut signals = Signals::default();
-        cd.sample(at, &mut signals);
+        cd.sample_observed(at, &mut signals, &mut ());
         cd.effects(at, &mut signals);
         signals
     }
@@ -2164,6 +2303,59 @@ mod cd {
         sample(&mut sys, ready);
         command(&mut sys, 0x5400);
         assert_eq!(reply(&mut sys), 0x5402);
+    }
+
+    #[test]
+    fn device_debug_observes_dsa_and_first_audio_sector() {
+        #[derive(Default)]
+        struct Events(Vec<DebugEvent>);
+
+        impl super::super::debug::Capture for Events {
+            const ENABLED: bool = true;
+
+            fn push(&mut self, event: DebugEvent) {
+                self.0.push(event);
+            }
+
+            fn audio_enabled(&self) -> bool {
+                true
+            }
+
+            fn cd_enabled(&self) -> bool {
+                true
+            }
+        }
+
+        let mut sys = expansion(true);
+        let period = sys.jag_timebase().sector_period(false);
+        sample(&mut sys, period);
+        access(&mut sys, 4, Some(1 << 16));
+        access(&mut sys, 0x10, Some(7));
+        access(&mut sys, 8, Some(0x0101));
+
+        let (second, tracks) = sys.jag_debug_toc(1).unwrap();
+        assert_eq!((second.first_track, second.lead_out), (2, 155));
+        assert_eq!(tracks.len(), 1);
+        assert!(sys.jag_debug_toc(2).is_none());
+
+        let mut events = Events::default();
+        let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+        let turn = cd.drive.turn();
+        let seek = period + turn;
+        let done = seek + period;
+        let mut pins = Signals::default();
+        cd.sample_observed(seek, &mut pins, &mut events);
+        cd.sample_observed(done, &mut pins, &mut events);
+        cd.sample_observed(done + turn, &mut pins, &mut events);
+        assert!(events.0.contains(&DebugEvent::DsaCommand(0x0101)));
+        assert!(events.0.contains(&DebugEvent::DsaReply(0x0101)));
+        assert!(events.0.contains(&DebugEvent::CdSector {
+            disc: Some(0),
+            frame: 150,
+            readable: true,
+        }));
+        assert!(events.0.contains(&DebugEvent::CdAudio([0x1122, 0x3344])));
+        assert!(pins.jerry_serial.is_some());
     }
 
     #[test]
@@ -2762,6 +2954,72 @@ mod cd {
         run(&mut restored, &mut Play, turn + 10 * system);
         assert_eq!(position(&restored), position(&exact));
     }
+}
+
+#[test]
+fn device_view_reads_are_passive_and_audio_retains_only_committed_frames() {
+    struct AudioCapture {
+        stop_at_output: bool,
+        frames: Vec<(u64, [i16; 2])>,
+    }
+
+    impl super::debug::Debugger for AudioCapture {
+        fn audio_enabled(&self) -> bool {
+            true
+        }
+
+        fn check(&mut self, at: u64, events: &[DebugEvent]) -> Option<u64> {
+            (self.stop_at_output && events.iter().any(|e| matches!(e, DebugEvent::I2sOutput(_))))
+                .then_some(at)
+        }
+
+        fn retain(&mut self, at: u64, events: &[DebugEvent]) {
+            for event in events {
+                if let DebugEvent::I2sOutput(pair) = *event {
+                    self.frames.push((at, pair));
+                }
+            }
+        }
+    }
+
+    let mut observed = system(0);
+    let mut reference = system(0);
+    let period = observed.jag_timebase().system_period().get();
+    let start = 512 * period;
+    for machine in [&mut observed, &mut reference] {
+        run(machine, &mut Play, start);
+        let chip = &mut machine.machine.sys.board.jerry.chip;
+        for (reg, value) in [(0xa14a, 0xffff), (0xa14e, 2), (0xa152, 0), (0xa156, 5)] {
+            chip.write(reg, value, u16::MAX, start, period);
+        }
+    }
+    let status = observed.jag_debug_audio();
+    assert_eq!(status.half_period, Some(period));
+    assert!(observed.jag_debug_cd().is_none());
+    let _ = observed.jag_debug_ports();
+    let _ = observed.jag_save_image(super::SaveKind::Cartridge);
+    assert_eq!(position(&observed), position(&reference));
+
+    let mut capture = AudioCapture {
+        stop_at_output: true,
+        frames: Vec::new(),
+    };
+    let mut slot = observed.slot();
+    let target = Time::jag(start + 256 * period);
+    let cut = observed
+        .jag_run_debug_until_av(target, &mut slot, &mut capture, &mut (), &mut ())
+        .unwrap();
+    assert!(cut.edge < target.edge);
+    assert!(capture.frames.is_empty());
+
+    capture.stop_at_output = false;
+    observed
+        .jag_run_debug_until_av(target, &mut slot, &mut capture, &mut (), &mut ())
+        .unwrap();
+    assert_eq!(capture.frames.first(), Some(&(cut.edge, [2, -1])));
+
+    run(&mut reference, &mut Play, target.edge);
+    assert_eq!(position(&observed), position(&reference));
 }
 
 #[test]

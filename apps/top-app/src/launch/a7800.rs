@@ -418,6 +418,74 @@ pub(super) fn stage(
     })
 }
 
+/// Stage an Atari 2600 cartridge whose player selected the Atari 7800 board.
+#[allow(clippy::too_many_arguments)] // The resolved cartridge and its library entry travel together.
+pub(super) fn stage_2600_cart(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    settings: top_session::A2600Settings,
+    catalogued: bool,
+    mut board: BoardStatus,
+) -> Result<Staged, Refusal> {
+    let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
+    let region = top_session::A7800Session::compatibility_region(settings.config.standard)
+        .map_err(|error| refuse(Problem::new(error.to_string(), error.to_string())))?;
+    let bios_dir = folders.path(DataFolder::Bios, config);
+    let saves_dir = folders.path(DataFolder::Saves, config);
+    let prepared = rt::Prepared::new_2600_cart(
+        bytes.clone(),
+        settings,
+        catalogued,
+        |slot| crate::bios::path(config, slot.key()).map(Path::to_path_buf),
+        Some(&bios_dir),
+        Some(&saves_dir),
+    )
+    .map_err(|error| refuse(prepare_problem(&error, region, &source.path)))?
+    .with_settings(rt::Settings::read(|name| pbc_option(config, &key, name)));
+    prepared.preflight().map_err(|error| {
+        refuse(preflight_problem(
+            error,
+            &source.path,
+            &source.path,
+            prepared.eeprom_path().unwrap_or(&source.path),
+            &source.path,
+        ))
+    })?;
+    folders
+        .game(config, &key, Some(&source.title()))
+        .map_err(|error| refuse(crate::load_error::from_start(&error, &source.path)))?;
+
+    let files = files(folders, config, &key, None);
+    board.short = format!("{} · 7800", board.short);
+    board.full.push_str(" Hardware: Atari 7800.");
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board,
+        family: top_content::Family::Atari2600,
+        svp_cartridge_boot: false,
+        disc_targets: Vec::new(),
+        launch: Launch::A7800(Box::new(A7800Start {
+            prepared,
+            region,
+            // 7800 sidecars describe the 7800 cartridge map, not a 2600 cart.
+            symbols: A7800Symbols::default(),
+            symbol_diagnostics: Vec::new(),
+        })),
+        save_enabled: false,
+        bytes,
+    })
+}
+
 /// The board in words, for the library's details; `None` when the image does
 /// not resolve.
 pub(crate) fn describe_board_short(config: &Config, key: &str, bytes: &[u8]) -> Option<String> {

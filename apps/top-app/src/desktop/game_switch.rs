@@ -224,6 +224,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 &staged.rom_sha1(),
             );
             let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+            self.achievements.block_hardcore(staged.hardcore_blocker());
             let ra_prep = self.achievements.prepare_launch(
                 &self.config.settings,
                 &staged.key,
@@ -412,6 +413,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
         }
         let pce_saves = staged.pce_saves();
+        let ereader = staged.gba_ereader();
+        let gba_game_id = staged.gba_game_id();
         Running {
             gba_sensors: staged.gba_sensors(),
             live_m92,
@@ -432,6 +435,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             linked: staged.is_linked(),
             enhanced_psg: staged.enhanced_psg(),
             family: staged.family,
+            hardware_family: staged.hardware_family(),
             gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
@@ -460,6 +464,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             pending_ra_save: HashMap::new(),
             pending: HashMap::new(),
             pce_saves,
+            ereader,
+            gba_game_id,
             pause_intent: None,
             stop: None,
             queued_save: None,
@@ -477,6 +483,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_guest_capture: false,
             a7800_symbols_capture: false,
             a7800_audio_panel: false,
+            jag_device_capture: None,
             jag_bus_timeline_capture: false,
             event_feed: None,
             refresh: true,
@@ -566,7 +573,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if staged.pcfx().is_some() {
             input::Layout::PcFx
         } else {
-            super::controls::input_layout_or_default(Some(staged.family))
+            super::controls::input_layout_or_default(Some(staged.hardware_family()))
         };
         let gate = super::compare::open_gate();
         gate.set_open(takes_controllers);

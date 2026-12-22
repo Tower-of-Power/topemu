@@ -8,9 +8,7 @@ use top_6502::{AccessKind, Direction};
 use top_cart::a7800::{self as media, BoardChoice, Region};
 use top_core::{
     System,
-    a7800::{
-        A7800, BiosRole, BoardEvent, BusMaster, Config, FrameEnd, PowerOnError, RunError, Stop,
-    },
+    a7800::{A7800, BiosRole, BoardEvent, BusMaster, Config, FrameEnd, PowerOnError},
 };
 use top_time::Time;
 
@@ -244,22 +242,39 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
     let mut riot_writes = [None; 128];
     let mut logo_dma = false;
     let deadline = NTSC_LIMIT * system.a7800_timebase().ticks_per_second();
-    let result = system.a7800_run_observed(Time::a7800(deadline), None, &mut |event| {
-        match event {
-            BoardEvent::CpuStrobe { at, proposal, .. } => {
-                match (proposal.logical_address, proposal.direction) {
-                    (0x0008, Direction::Write(0xfd)) => fallback = Some(at),
-                    (address @ (0x0480..=0x04ff | 0x0580..=0x05ff), Direction::Write(byte)) => {
-                        riot_writes[usize::from(address & 0x7f)] = Some(byte);
+    struct HandOff;
+    impl top_core::av::FrameSink for HandOff {
+        fn wants_pixels(&self) -> bool {
+            false
+        }
+        fn span(&mut self, _: top_core::av::Span, _: &[top_core::av::PixelCode]) {}
+        fn a7800_stop_after_frame(&self) -> bool {
+            true
+        }
+    }
+    while system.cut().edge < deadline && fallback.is_none() {
+        system
+            .a7800_run_observed(Time::a7800(deadline), Some(&mut HandOff), &mut |event| {
+                match event {
+                    BoardEvent::CpuStrobe { at, proposal, .. } => {
+                        match (proposal.logical_address, proposal.direction) {
+                            (0x0008, Direction::Write(0xfd)) => fallback = Some(at),
+                            (
+                                address @ (0x0480..=0x04ff | 0x0580..=0x05ff),
+                                Direction::Write(byte),
+                            ) => {
+                                riot_writes[usize::from(address & 0x7f)] = Some(byte);
+                            }
+                            _ => {}
+                        }
                     }
+                    BoardEvent::DmaRead { .. } => logo_dma = true,
                     _ => {}
                 }
-            }
-            BoardEvent::DmaRead { .. } => logo_dma = true,
-            _ => {}
-        }
-        ControlFlow::Continue(())
-    });
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+    }
     let edge =
         fallback.unwrap_or_else(|| panic!("missing BIOS fallback write; {}", status(&system)));
     assert!(
@@ -267,18 +282,10 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
         "cartridge fell back before logo DMA; {}",
         status(&system)
     );
-    assert_eq!(
-        result,
-        Err(RunError::Stopped {
-            cut: Time::a7800(edge + 1),
-            reason: Stop::Atari2600Mode
-        }),
-        "{}",
-        status(&system)
-    );
+    assert_eq!(system.cut(), Time::a7800(edge + 1), "{}", status(&system));
     // The fallback write's high nibble is ignored (board quirks 8 and 20).
     assert_eq!(system.a7800_inptctrl(), 0x0d);
-    assert_eq!(system.a7800_next_frame_cut(), None);
+    assert!(system.a7800_next_frame_cut().is_some());
     let frame = system.a7800_boundary().unwrap();
     assert_eq!(frame.reason, FrameEnd::Atari2600HandOff);
     assert!(frame.tia_selected);
@@ -377,4 +384,41 @@ fn high_score_rom_uses_exact_firmware_and_reopens_a_profile_image() {
     bytes[10] = 0x42;
     let next = boot(&[1; 4096], &rom, Some(&bytes)).unwrap();
     assert_eq!(next.a7800_hsc_sram(), Some(bytes.as_slice()));
+}
+
+#[test]
+fn ntsc_bios_runs_an_unsigned_2600_cartridge() {
+    let Some(bios) = media_file(NTSC_BIOS) else {
+        return;
+    };
+    let mut cart = [0; 4096];
+    cart[..9].copy_from_slice(&[
+        0xa9, 0x4d, 0x85, 0x8f, // Write a marker through the 13-bit RIOT map.
+        0xa9, 0x36, 0x85, 9,    // Change the TIA backdrop.
+        0x02, // Jam after the boot witness.
+    ]);
+    cart[4092..4094].copy_from_slice(&[0, 0xf0]);
+    let mut system = System::<A7800>::a7800_power_on_2600_cart(
+        config(Region::Ntsc),
+        top_cart::A2600Scheme::Rom4K,
+        &cart,
+        &[&bios],
+        INSTANCE,
+        None,
+    )
+    .unwrap();
+    assert!(advance_frames(
+        &mut system,
+        NTSC_LIMIT,
+        |_| {},
+        |machine| { machine.a7800_inptctrl() == 0x0d && peek(machine, 0x008f) == 0x4d }
+    ));
+    assert_eq!(system.a7800_inptctrl(), 0x0d, "{}", status(&system));
+    assert_eq!(peek(&system, 0x008f), 0x4d);
+    let limit = system.a7800_next_frame_cut().unwrap();
+    system.a7800_run_until(limit).unwrap();
+    assert_eq!(
+        system.a7800_boundary().unwrap().reason,
+        FrameEnd::TiaWrapLimit
+    );
 }

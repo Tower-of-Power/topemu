@@ -11,7 +11,7 @@ use top_state::{MemBlock, MemClass, MemId};
 use super::{
     av::AudioCapture,
     bus::{Arbiter, Beat, RiscPort},
-    debug::{Capture, observe_risc},
+    debug::{Capture, DebugEvent, observe_risc},
     machine::DSP,
 };
 
@@ -88,11 +88,20 @@ impl Jerry {
         }
     }
 
-    pub fn sample(&mut self, at: u64, system: u64, input: Option<SerialInput>) -> u8 {
+    pub fn sample(
+        &mut self,
+        at: u64,
+        system: u64,
+        input: Option<SerialInput>,
+        debug: &mut impl Capture,
+    ) -> u8 {
         let Sample { sources, pair } = self.chip.sample(at, system, input);
         if let Some(pair) = pair {
             self.audio.advance(at);
             self.audio.hold(pair);
+            if debug.audio_enabled() {
+                debug.push(DebugEvent::I2sOutput(pair));
+            }
         }
         sources
     }
@@ -152,7 +161,9 @@ impl Jerry {
         let mut port = RiscPort { bus, at };
         let busy = core::mem::take(&mut self.host_busy);
         let tick = if D::ENABLED {
-            let (tick, trace) = self.dsp.tick_debug(&mut port, busy);
+            let (tick, trace) = self
+                .dsp
+                .tick_debug_faults(&mut port, busy, debug.faults_enabled());
             observe_risc(debug, Variant::Dsp, tick, trace);
             tick
         } else {
