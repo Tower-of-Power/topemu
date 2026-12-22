@@ -866,15 +866,17 @@ fn memory_page_hsc_edit_and_freeze_use_the_workspace_journal() {
     let mut session = fixture(|config| {
         config.cartridge.expansion = top_core::cartridge::a7800::Expansion::HighScore;
     });
-    let debug = session.open_debugger().unwrap();
-    let space = debug.a7800_memory_edit_space(Region::HscSram).unwrap();
+    session.open_debugger().unwrap();
+    let space = session.a7800_memory_edit_space(Region::HscSram).unwrap();
     WorkspaceCommand::Write(space, 1, vec![0x25, 0x10])
-        .apply(debug)
+        .apply(&mut session)
         .unwrap();
-    WorkspaceCommand::Freeze(space, 1, 2).apply(debug).unwrap();
-    let id = debug.freezes()[0].id;
+    WorkspaceCommand::Freeze(space, 1, 2)
+        .apply(&mut session)
+        .unwrap();
+    let id = session.freezes()[0].id;
     WorkspaceCommand::Write(space, 1, vec![0x99, 0x00])
-        .apply(debug)
+        .apply(&mut session)
         .unwrap();
 
     run(&mut session);
