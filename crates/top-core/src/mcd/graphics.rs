@@ -7,10 +7,7 @@ use crate::{Composition, Exec, Execution};
 use core::num::NonZeroU64;
 use top_bus::{CycleReq, Observer as _, Size};
 use top_mcd::graphics::Effect;
-#[cfg(test)]
 pub(super) use top_mcd::graphics::Graphics;
-#[cfg(not(test))]
-use top_mcd::graphics::Graphics;
 use top_state::MemBlock;
 use top_time::{DomainTimebase, Time, Timebase};
 

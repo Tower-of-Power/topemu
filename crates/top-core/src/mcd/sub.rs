@@ -7,6 +7,7 @@ use top_bus::{
     Master, Receiver, Receiving, RecordPhase, SampleAt, Size, Stop, Timing, Transaction,
 };
 use top_m68000::{Config, Inputs, M68000};
+use top_mcd::word;
 use top_state::{MemBlock, MemClass, MemId, Stateful, pod_struct};
 use top_time::{ClockDef, DomainId, DomainTimebase, Ratio, Time};
 
@@ -41,11 +42,11 @@ pub(super) struct Lines {
     pub awaiting_release: bool,
     pub stopped: bool,
     pub ipl: Receiving<1>,
-    pub word_mode: super::word::Mode,
+    pub word_mode: word::Mode,
     pub arbitration: Option<u64>,
 }
 
-pod_struct!(Lines {1 => reset: AsyncIn, 2 => decided: u64, 3 => awaiting_release: bool, 4 => stopped: bool, 5 => ipl: Receiving<1>, 6 => word_mode:super::word::Mode, 7 => arbitration:Option<u64>});
+pod_struct!(Lines {1 => reset: AsyncIn, 2 => decided: u64, 3 => awaiting_release: bool, 4 => stopped: bool, 5 => ipl: Receiving<1>, 6 => word_mode:word::Mode, 7 => arbitration:Option<u64>});
 
 pub(super) struct Island {
     pub diagnostics: crate::diagnostics::Ring,
@@ -121,7 +122,7 @@ impl Island {
                 256 * 1024,
             ),
             lines: Lines {
-                word_mode: super::word::Mode::POWER,
+                word_mode: word::Mode::POWER,
                 arbitration: None,
                 reset: AsyncIn {
                     level: 1,
@@ -548,7 +549,7 @@ struct SubBus<'a, 'b, X: Exec, const PAC: bool> {
     record: &'a mut Transaction,
     lines: &'a mut Lines,
     profile: super::WordRamProfile,
-    mode: super::word::Mode,
+    mode: word::Mode,
     stamp_end: Option<u64>,
     held: bool,
     exact: bool,

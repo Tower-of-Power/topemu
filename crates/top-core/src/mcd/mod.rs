@@ -36,7 +36,7 @@
 //! | LC8951 CDC and its 16 KiB buffer | `cdc` | only `diagnostics` and the `cdrom` EDC/ECC helpers |
 //! | CDD drive, fader, subcode, tray | `cdd` | only `diagnostics`; shares its file with the disc media types |
 //! | Internal backup RAM (8 KiB) | `top_mcd::bram`; host import/export in `bram` | store no |
-//! | Boot ROM image, region and model identity | `bios` | no, but `CdRegion::from_board` takes `md::Board` |
+//! | Boot ROM image, region and model identity | `top_mcd::bios`; board straps and boot configurations in `bios` | image no |
 //! | Cartridge in the console slot, Mode 1 and MSU-MD | `top_cart` board; collision check in `top_mcd::cartridge` | no |
 //! | Backup RAM cartridge | `top_cart` mappers; the 32X CD one in `x32cd::ram_cart` | not a unit of this module |
 //! | `LaserActive` Sega PAC board and field codes | `play::pac`, `vbi`; bridge and player in `crate::mld` | PAC yes, codes no |
@@ -455,7 +455,7 @@ use crate::exec::static_table;
 pub use bios::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CdBios, CdBiosError, CdBiosIdentity, CdBiosStatus,
     CdBoard, CdCartridgeConflict, CdLoadError, CdModel, CdRegion, MSU_MD_NONSTRICT_PROFILE,
-    Mode1Config, Mode2Config, check_cartridge_conflict,
+    Mode1Config, Mode2Config, cd_region_from_board, check_cartridge_conflict,
 };
 pub use bram::{CD_BRAM_LEN, CdBramError};
 mod cdc;
@@ -3524,7 +3524,7 @@ impl System<MdCd> {
                 (CdBoard::SegaPac, discs, sides, digest, authored)
             }
         };
-        let expected_region = CdRegion::from_board(board);
+        let expected_region = cd_region_from_board(board);
         let bios_id = bios.identity();
         if expected_region != Some(bios_id.region) {
             return Err(CdLoadError::BiosRegionMismatch {

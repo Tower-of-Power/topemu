@@ -1,23 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Assembly side of the internal backup RAM: host export and import, the
-//! regional file name and the cheat patch entry points. The store and its
-//! hardware spec are in `crates/top-mcd/src/bram.rs`.
-use super::{CdIsland, CdRegion, Island, MdCd, System};
+//! Assembly side of the internal backup RAM: host export and import, and
+//! the cheat patch entry points. The store and its hardware spec are in
+//! `crates/top-mcd/src/bram.rs`.
+use super::{CdIsland, Island, MdCd, System};
 use top_mcd::bram::import;
 pub use top_mcd::bram::{CD_BRAM_LEN, CdBramError};
 pub(super) use top_mcd::bram::{access, power};
-
-impl CdRegion {
-    /// Regional persistence key; shared by every boot mode and content image.
-    #[must_use]
-    pub const fn bram_filename(self) -> &'static str {
-        match self {
-            Self::Japan => "mega-cd-japan.brm",
-            Self::Usa => "mega-cd-usa.brm",
-            Self::Europe => "mega-cd-europe.brm",
-        }
-    }
-}
 
 impl System<MdCd> {
     #[must_use]

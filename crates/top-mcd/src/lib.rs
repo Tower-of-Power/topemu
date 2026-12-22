@@ -4,8 +4,9 @@
 //!
 //! [`gate`] is the gate array (registers, interrupts, PRG-RAM banking and
 //! protection), [`word`] the 256 KiB Word RAM mapping, [`graphics`] the stamp
-//! engine, [`bram`] the internal backup RAM and [`cartridge`] the check for
-//! cartridge boards that collide with the unit's Mode 1 aperture.
+//! engine, [`bram`] the internal backup RAM, [`bios`] the boot ROM image and
+//! [`cartridge`] the check for cartridge boards that collide with the unit's
+//! Mode 1 aperture.
 //!
 //! The Sub CPU loop, the drive and decoder, the Main-side crossing, `System`
 //! and `Composition` integration stay in `top-core::mcd`, which re-exports
@@ -23,6 +24,9 @@
     clippy::must_use_candidate
 )]
 
+extern crate alloc;
+
+pub mod bios;
 pub mod bram;
 pub mod cartridge;
 pub mod gate;

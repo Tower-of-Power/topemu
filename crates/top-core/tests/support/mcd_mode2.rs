@@ -16,7 +16,7 @@ fn firmware(code: &[u8], high: u16, board: Board) -> CdBios {
     bytes[0x70..0x74].copy_from_slice(&[high.to_be_bytes(), 0xfd0cu16.to_be_bytes()].concat());
     CdBios::new(
         bytes.into_boxed_slice(),
-        CdRegion::from_board(board).unwrap(),
+        cd_region_from_board(board).unwrap(),
         CdModel::Model1,
         CdBiosStatus::Candidate,
     )
