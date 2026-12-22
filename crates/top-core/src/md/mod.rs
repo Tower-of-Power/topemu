@@ -39,7 +39,7 @@
 //! | XBAND cartridge slot (pass-through) | One native game cartridge | `top_cart::Cartridge::new_xband` |
 //! | Lock-on slot (pass-through) | One native cartridge, already joined into the image | `top_cart::Mapper::LockOn { top_present, .. }` |
 //! | Power Base Converter slots (pass-through) | One SMS cartridge or Sega Card | `top_md::pbc::PbcMedia` |
-//! | Expansion port | Mega CD, `crate::mcd`; `crate::mld` adds the Sega PAC to it | `CdPort` (`crates/top-core/src/mcd/adapter.rs`) and the `MdCd` composition |
+//! | Expansion port | Mega CD, `crate::mcd`; `crate::mld` adds the Sega PAC to it | `CdPort` (`crates/top-core/src/mcd/adapter.rs`) and the `MdCd` composition; the PAC sound tracks cross as `crate::mld::{Tracks, Levels}` |
 //! | Expansion port and cartridge slot together | Mega CD plus 32X, `crate::x32cd` | `adapter` with both `CdPort` and `AdapterWindow` |
 //! | Controller ports 1 and 2 | `top_io::Accessory` through `top_io::Attachment` | `top_io::PortId::{One, Two}`; the XBAND keyboard fits port 2 only |
 //! | Team Player sockets | `top_io::Socket` | `top_io::Attachment::sockets` |
