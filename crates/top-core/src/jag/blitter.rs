@@ -136,6 +136,10 @@ impl Blitter {
         self.engine.active()
     }
 
+    pub fn can_skip_clocks(&self) -> bool {
+        !self.active() && self.posted_at.is_none()
+    }
+
     /// The posted transfer with its sequence, read by a debugger before the
     /// bus may retire it.
     pub fn posted(&self) -> Option<(u32, Transfer)> {

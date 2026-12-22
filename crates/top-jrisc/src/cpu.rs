@@ -203,6 +203,23 @@ impl Cpu {
             && self.st.results.iter().all(Option::is_none)
     }
 
+    /// True if the board can advance the clock without losing a pipeline
+    /// event or an undelivered CPUINT. External events must bound the span.
+    #[must_use]
+    pub fn can_skip_idle_clocks(&self) -> bool {
+        !self.st.cpu_irq && self.clock_idle()
+    }
+
+    /// Advance stopped clocks in bulk after checking
+    /// [`Self::can_skip_idle_clocks`] and ruling out external effects.
+    ///
+    /// # Panics
+    /// In debug builds, panics if the core is busy or its clock overflows.
+    pub fn advance_idle_clocks(&mut self, clocks: u64) {
+        debug_assert!(self.can_skip_idle_clocks());
+        self.st.now += clocks;
+    }
+
     #[must_use]
     pub const fn active_bank(&self) -> u8 {
         if let Some(bank) = self.st.old_bank {

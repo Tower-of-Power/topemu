@@ -332,6 +332,25 @@ impl Raster {
         false
     }
 
+    /// Clock the parked raster up to, but excluding, a PIT expiry. The
+    /// caller bounds the interval at any possible register or RAM access.
+    /// Return the number of edges advanced without a span or IRQ.
+    pub fn advance_quiet_clocks(&mut self, limit: u64) -> u64 {
+        if self.reg(VMODE) & 1 != 0
+            || self.dot.is_some()
+            || self.field.is_some_and(|field| field.complete)
+        {
+            return 0;
+        }
+        let clocks = if self.pit_left == 0 {
+            limit
+        } else {
+            limit.min(self.pit_left - 1)
+        };
+        self.pit_left = self.pit_left.saturating_sub(clocks);
+        clocks
+    }
+
     fn linear_h(&self, h: u16) -> u16 {
         (h & HP_MASK)
             + if h & HC_HALF == 0 {

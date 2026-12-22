@@ -208,4 +208,11 @@ impl Jerry {
                 .is_some_and(|ctrl| ctrl & (1 << 11) != 0))
         .then_some(7)
     }
+
+    pub fn can_skip_clocks(&self, dint: bool) -> bool {
+        !self.host_busy
+            && self.control.is_none()
+            && self.chip.dint() == dint
+            && self.dsp.can_skip_idle_clocks()
+    }
 }

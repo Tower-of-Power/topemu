@@ -482,6 +482,18 @@ impl Board {
         }
         bus.state.boost = !core::mem::take(&mut self.int2) && (raise || bus.state.boost);
     }
+
+    pub fn can_skip_clocks(&self, at: u64) -> bool {
+        !self.gpu_host_busy
+            && self.gpu.can_skip_idle_clocks()
+            && self.jerry.can_skip_clocks(self.state.dint)
+            && self.int1.is_none()
+            && !self.int2
+            && !self.iack
+            && self.cd.as_ref().is_none_or(|cd| !cd.chip.irq_pending())
+            && self.blitter.can_skip_clocks()
+            && self.op.can_skip_clocks(&self.tom.raster, at)
+    }
 }
 
 fn undriven(len: u8) -> u64 {
