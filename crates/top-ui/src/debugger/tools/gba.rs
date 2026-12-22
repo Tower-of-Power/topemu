@@ -36,12 +36,12 @@ pub(super) fn bios(
             }
         });
     }
-    if (stop_irq, stop_exception) != (irq, exception) {
+    if (stop_irq, stop_exception) == (irq, exception) {
+        capture
+    } else {
         Some(Action::GbaExceptionStops {
             irq: stop_irq,
             exception: stop_exception,
         })
-    } else {
-        capture
     }
 }

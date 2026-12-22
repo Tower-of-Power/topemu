@@ -42,7 +42,7 @@ impl GdbArch for Arm7Tdmi {
     fn breakpoint(&self, address: u32, kind: u32) -> Result<Rule, DebugError> {
         let pc = match kind {
             2 => address & !1,
-            4 if address & 3 == 0 => address,
+            4 if address.trailing_zeros() >= 2 => address,
             _ => return Err(DebugError::InvalidTarget),
         };
         Ok(Rule {

@@ -38,14 +38,15 @@ fn selector(rule: &Rule) -> Result<Selector, DebugError> {
     }
     match &rule.selector {
         RuleSelector::Instruction { pc } if pc & 1 == 0 => Ok(Selector::Pc(*pc)),
-        RuleSelector::Instruction { .. } => Err(DebugError::InvalidTarget),
         RuleSelector::GbaWatch(watch)
             if !watch.addresses.is_empty()
                 && (watch.kind != AccessKind::Execute || watch.width != Some(Size::Byte)) =>
         {
             Ok(Selector::Watch(watch.clone(), 0))
         }
-        RuleSelector::GbaWatch(_) => Err(DebugError::InvalidTarget),
+        RuleSelector::Instruction { .. } | RuleSelector::GbaWatch(_) => {
+            Err(DebugError::InvalidTarget)
+        }
         RuleSelector::Access {
             space: AccessSpace::Architectural(GBA_ARM_BUS),
             addresses,
@@ -85,7 +86,7 @@ fn register(name: &'static str, value: u32) -> Register {
     }
 }
 
-fn registers(snapshot: GbaSnapshot) -> Vec<Register> {
+fn registers(snapshot: &GbaSnapshot) -> Vec<Register> {
     let state = snapshot.architecture;
     let mut r = state.r;
     r[15] = snapshot.execute_address;
@@ -177,7 +178,7 @@ impl GbaSession {
         self.debug_cpu().architecture.cpsr & T != 0
     }
 
-    fn instruction(&self, snapshot: GbaSnapshot, pc: u32) -> Result<Vec<u8>, DebugError> {
+    fn instruction(&self, snapshot: &GbaSnapshot, pc: u32) -> Result<Vec<u8>, DebugError> {
         let width = if snapshot.architecture.cpsr & T == 0 {
             4
         } else {
@@ -283,7 +284,7 @@ impl Probe for GbaSession {
         let pc = snapshot.execute_address;
         Ok(Location {
             pc,
-            bytes: self.instruction(snapshot, pc)?,
+            bytes: self.instruction(&snapshot, pc)?,
             complete: true,
             label: None,
         })
@@ -307,7 +308,7 @@ impl Probe for GbaSession {
         let mut cursor = pc & !(width - 1);
         let mut listing = Vec::new();
         for _ in 0..rows.min(4096) {
-            let bytes = self.instruction(snapshot, cursor)?;
+            let bytes = self.instruction(&snapshot, cursor)?;
             let mut text = decode(thumb, cursor, &bytes).ok_or(DebugError::Unavailable)?;
             let flags = self
                 .debugger
@@ -346,7 +347,7 @@ impl Probe for GbaSession {
         if master != GBA_ARM {
             return Err(DebugError::InvalidTarget);
         }
-        Ok(registers(self.debug_cpu()))
+        Ok(registers(&self.debug_cpu()))
     }
 
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {
@@ -479,7 +480,7 @@ impl Probe for GbaSession {
         let size = match lanes {
             1 => Size::Byte,
             3 if addr & 1 == 0 => Size::Word,
-            15 if addr & 3 == 0 => Size::Long,
+            15 if addr.trailing_zeros() >= 2 => Size::Long,
             _ => return Err(DebugError::InvalidTarget),
         };
         self.debug_write(
