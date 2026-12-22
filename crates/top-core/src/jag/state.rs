@@ -174,6 +174,7 @@ impl Parameters {
         hash.update(self.geometry);
         if execution == super::ExecutionProfile::Play {
             hash.update(super::play::IDENTITY);
+            hash.update(super::play::TURN_CLOCKS.to_be_bytes());
         }
         for medium in &self.media {
             hash.update(medium.hash);

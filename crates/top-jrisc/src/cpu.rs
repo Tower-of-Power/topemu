@@ -11,7 +11,7 @@ mod memory;
 mod play;
 mod ports;
 
-pub use play::{PlayAccess, PlayMemory, PlayReply, PlayStep};
+pub use play::{PlayAccess, PlayCache, PlayMemory, PlayReply, PlayStep};
 
 /// Opcode issue. For MOVEI this record is emitted when its final literal
 /// arrives, with both literal words and the original opcode address.
