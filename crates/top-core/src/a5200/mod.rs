@@ -292,6 +292,8 @@ pub const FIELD_MAX: u64 = FIELD_TICKS + LINE_TICKS;
 pub const FIRST_FIELD_CUT: u64 = 248 * LINE_TICKS;
 
 mod board;
+mod mutation;
+pub use mutation::{DebugRegister, MutationError};
 mod controller;
 mod debug;
 mod gtia;

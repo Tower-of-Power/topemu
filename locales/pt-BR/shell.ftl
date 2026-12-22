@@ -1375,3 +1375,13 @@ calibration-restart = Recomeçar
 calibration-defaults = Usar o padrão
 # Context: Screen reader name of the square that shows where the stick is.
 calibration-plot = Posição do analógico
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = Escritas do GTIA
+debug-a5200-antic-shadow = Escritas do ANTIC
+debug-a5200-pokey-shadow = Escritas do POKEY
+debug-a5200-profile-banks = Totais por banco do cartucho
+debug-a5200-unbanked = Sem banco
+debug-a5200-profile-interrupts = Rotinas de interrupção
+debug-a5200-bank-cost = { $name } · { $instructions } instruções · { $ticks } ciclos do relógio mestre
+debug-a5200-handler-cost = { $source } em { $address } · { $entries } entradas · { $ticks } ciclos mestre, com sub-rotinas
