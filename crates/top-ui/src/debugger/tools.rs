@@ -2,6 +2,7 @@
 //! Sample just the selected debugger tool, on the core thread.
 mod a2600;
 mod a5200;
+mod a7800;
 mod beam;
 mod faults;
 mod gb_apu;
@@ -74,6 +75,7 @@ pub(super) enum Panel {
     LynxEvents,
     A5200DisplayList,
     A5200Dma,
+    A7800DmaBudget,
     /// The Neo Geo family bus and interrupt telemetry.
     NeoBus,
     PcfxTiming,
@@ -128,6 +130,7 @@ pub(super) struct Request {
     gb_events_selected: Option<(u16, u16)>,
     lynx_events_selected: Option<u16>,
     a5200_selected: Option<u16>,
+    a7800_dma_selected: Option<u16>,
     pcfx_video: top_host_api::PcfxVideoRequest,
 }
 
@@ -219,6 +222,10 @@ pub(super) enum Data {
     A5200DisplayList(Box<top_host_api::A5200DisplayListView>),
     A5200Dma {
         view: Box<top_host_api::A5200DmaView>,
+        selected: Option<Box<lynx_events::SelectedSource>>,
+    },
+    A7800DmaBudget {
+        view: Option<Box<top_host_api::A7800DmaCapture>>,
         selected: Option<Box<lynx_events::SelectedSource>>,
     },
     LynxEvents {
@@ -314,6 +321,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.a5200_video_tracking().is_some() {
         panels.extend([Panel::A5200DisplayList, Panel::A5200Dma]);
     }
+    if probe.a7800().is_some() {
+        panels.push(Panel::A7800DmaBudget);
+    }
     if probe.lynx_events_tracking().is_some() {
         panels.push(Panel::LynxEvents);
     }
@@ -379,6 +389,10 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
 }
 
 impl Request {
+    pub(super) fn a7800_dma_budget(&self) -> bool {
+        self.panel == Panel::A7800DmaBudget
+    }
+
     pub(super) fn a5200_video(&self) -> bool {
         matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
     }
@@ -606,6 +620,15 @@ impl Request {
                     .and_then(|pc| lynx_events::capture_selected(probe, pc))
                     .map(Box::new),
             },
+            Panel::A7800DmaBudget => Data::A7800DmaBudget {
+                view: top_host_api::A7800DmaCapture::from_probe(probe.a7800()?)
+                    .cloned()
+                    .map(Box::new),
+                selected: self
+                    .a7800_dma_selected
+                    .and_then(|pc| lynx_events::capture_selected(probe, pc))
+                    .map(Box::new),
+            },
             Panel::LynxEvents => {
                 let on = probe.lynx_events_tracking()?;
                 let view = on
@@ -666,6 +689,7 @@ pub(super) struct Tools {
     lynx_events: lynx_events::LynxEvents,
     a5200_display_list: a5200::display_list::DisplayList,
     a5200_dma: a5200::dma::Dma,
+    a7800_dma_budget: a7800::dma_budget::DmaBudget,
     neo_events: neo_events::NeoEvents,
     pcfx_events: pcfx_events::Events,
     pcfx_video: pcfx_video::Video,
@@ -806,6 +830,9 @@ impl Tools {
             a5200_selected: (self.panel == Panel::A5200Dma)
                 .then_some(self.a5200_dma.selected_pc)
                 .flatten(),
+            a7800_dma_selected: (self.panel == Panel::A7800DmaBudget)
+                .then_some(self.a7800_dma_budget.selected_pc)
+                .flatten(),
             lynx_events_selected: (self.panel == Panel::LynxEvents)
                 .then(|| self.lynx_events.selected_pc())
                 .flatten(),
@@ -870,6 +897,7 @@ impl Tools {
             for (panel, id) in [
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
+                (Panel::A7800DmaBudget, "debug-a7800-dma-budget"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
@@ -935,6 +963,7 @@ impl Tools {
             .or_else(|| self.gb_events.take_jump())
             .or_else(|| self.lynx_events.take_jump())
             .or_else(|| self.a5200_dma.jump.take())
+            .or_else(|| self.a7800_dma_budget.jump.take())
             .or_else(|| self.pcfx_events.take_jump())?;
         self.panel = Panel::Cpu;
         Some((source, pc))
@@ -1096,6 +1125,14 @@ impl Tools {
             }
             (Panel::A5200Dma, Data::A5200Dma { view, selected }) => {
                 self.a5200_dma.show(ui, view, selected.as_deref());
+                None
+            }
+            (Panel::A7800DmaBudget, Data::A7800DmaBudget { view, selected }) => {
+                if let Some(view) = view {
+                    self.a7800_dma_budget.show(ui, view, selected.as_deref());
+                } else {
+                    ui.label(top_i18n::t!("debug-fx-reading"));
+                }
                 None
             }
             (Panel::LynxEvents, Data::LynxEvents { on, view, selected }) => {

@@ -264,6 +264,13 @@ pub struct InputPins {
 }
 
 impl System<A7800> {
+    /// The current slot's original grant edge and decode, for capture attached
+    /// between the grant and the device strobe.
+    #[must_use]
+    pub fn a7800_debug_cpu_slot(&self) -> Option<BoardEvent> {
+        self.machine.sys.cpu_slot_event()
+    }
+
     #[must_use]
     pub fn a7800_input_pins(&self) -> InputPins {
         let bus = &self.machine.sys.bus;

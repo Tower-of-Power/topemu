@@ -23,6 +23,14 @@ pub struct ViewRequest {
 }
 
 impl ViewRequest {
+    /// Whether the Atari 7800 DMA budget and event page is visible.
+    #[must_use]
+    pub fn a7800_dma_budget(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_dma_budget)
+    }
+
     /// Whether the Atari 5200 video pages need the field observer.
     #[must_use]
     pub fn a5200_video(&self) -> bool {

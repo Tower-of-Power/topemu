@@ -31,7 +31,7 @@ pub mod memory;
 pub mod symbols;
 
 pub use collect::Capture;
-use collect::{Collectors, Marks};
+use collect::{Collector as _, Collectors, Marks};
 
 type Predicate = dyn Fn(BoardEvent) -> Option<(DebugPhase, StopDetail)> + Send + Sync;
 
@@ -289,13 +289,44 @@ impl A7800Session {
     ) -> Result<(), DebugError> {
         self.admit_debug()?;
         let cut = self.cut();
+        let start_dma = page == A7800Page::DmaBudget
+            && enabled
+            && self
+                .debugger
+                .as_ref()
+                .is_none_or(|debugger| !debugger.observer.collectors.dma_budget.active());
         if enabled || self.debugger.is_some() {
             self.debugger()
                 .observer
                 .collectors
                 .set_enabled(page, enabled, cut);
         }
+        if start_dma {
+            self.seed_dma_budget();
+        }
         Ok(())
+    }
+
+    pub(super) fn seed_dma_budget(&mut self) {
+        if self
+            .debugger
+            .as_ref()
+            .is_none_or(|debugger| !debugger.observer.collectors.dma_budget.active())
+        {
+            return;
+        }
+        let config = self.system.a7800_cartridge().configuration();
+        let ticks = self.nominal_maria_field_ticks();
+        let cut = self.cut();
+        let slot = self.system.a7800_debug_cpu_slot();
+        let zone = self.zone();
+        if let Some(debugger) = &mut self.debugger {
+            debugger
+                .observer
+                .collectors
+                .dma_budget
+                .configure(config, ticks, cut, slot, zone);
+        }
     }
 
     pub(super) fn advance_debug(&mut self, target: Time, pixels: bool) -> DebugRun<StopDetail> {
@@ -328,6 +359,11 @@ impl A7800Session {
                 hits: Vec::new(),
             }
         };
+        debugger
+            .observer
+            .collectors
+            .dma_budget
+            .finish(self.system.cut());
         debugger.observer.finish_run(self.system.cut(), &run.hits);
         run
     }

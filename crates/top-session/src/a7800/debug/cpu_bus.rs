@@ -39,8 +39,8 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
-    DebugError, LastWriter, Probe, Register, Rule, RuleAction, RuleId, RuleSelector, SourceId,
-    StepUnit, StopDetail,
+    DebugError, LastWriter, ListingLine, Location, Probe, Register, Rule, RuleAction, RuleId,
+    RuleSelector, SourceId, StepUnit, StopDetail,
 };
 
 use super::{A7800Session, RuleCapture, Step};
@@ -313,6 +313,56 @@ impl Probe for A7800Session {
         .into_iter()
         .map(|(name, bits, value)| Register { name, bits, value })
         .collect())
+    }
+
+    fn location(&self, master: SourceId) -> Result<Location, DebugError> {
+        self.admit_debug()?;
+        if master != SALLY {
+            return Err(DebugError::InvalidTarget);
+        }
+        let pc = u32::from(self.system.a7800_registers().pc);
+        let row = self
+            .listing(master, pc, 1)?
+            .pop()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(Location {
+            pc,
+            bytes: row.bytes,
+            complete: true,
+            label: row.label,
+        })
+    }
+
+    fn listing(
+        &self,
+        master: SourceId,
+        pc: u32,
+        rows: usize,
+    ) -> Result<Vec<ListingLine>, DebugError> {
+        self.admit_debug()?;
+        if master != SALLY {
+            return Err(DebugError::InvalidTarget);
+        }
+        let mut at = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
+        let mut listing = Vec::new();
+        for _ in 0..rows {
+            let bytes = [0, 1, 2].map(|offset| {
+                self.system
+                    .a7800_peek(BusMaster::Sally, at.wrapping_add(offset))
+            });
+            let row = top_probe::mos6502::decode(at, &bytes).ok_or(DebugError::Unavailable)?;
+            listing.push(ListingLine {
+                pc: u32::from(at),
+                bytes: row.bytes.to_vec(),
+                text: row.text,
+                label: self.symbol_at(SALLY, u32::from(at), None),
+                target: row
+                    .target
+                    .and_then(|target| self.symbol_at(SALLY, u32::from(target), None)),
+            });
+            at = at.wrapping_add(u16::try_from(row.bytes.len()).unwrap_or_default());
+        }
+        Ok(listing)
     }
 
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
