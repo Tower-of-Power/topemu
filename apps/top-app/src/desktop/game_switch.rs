@@ -195,6 +195,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // Release the physical slot before the next game takes ownership.
             self.close()?;
         }
+        if self.game.as_ref().is_some_and(|game| {
+            staged
+                .a7800_stores()
+                .iter()
+                .any(|store| game.a7800_stores.contains(store))
+        }) {
+            // The High Score Cartridge's scores are one locked file for every
+            // game, so the running console lets go of it first.
+            self.close()?;
+        }
         // spawn reads the flushed save, even on a same-cartridge restart.
         let diagnostic_run = crate::diagnostic_log::Run::new();
         if let Some(reason) = self.compare_conflict(&staged) {
@@ -340,6 +350,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.launch_id += 1;
         let live_m92 = staged.live_m92();
         let pcb_path = staged.pcb_path().map(Path::to_owned);
+        let a7800_stores = staged.a7800_stores();
         let hosted = staged
             .libretro()
             .zip(core.hosted_snapshot.take())
@@ -438,6 +449,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             key: staged.key,
             files: staged.files,
             pcb_path,
+            a7800_stores,
             core,
             audio_owner: audio,
             input_gate,
@@ -769,6 +781,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.nes_board_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(prompt) = refusal.a7800_board.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for an Atari 7800 layout choice: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.a7800_board_prompt = Some((*refusal.source, *prompt, *refusal.problem));
+            return;
+        }
         if let Some(key) = refusal.pce_order.take() {
             self.log_launch(format_args!(
                 "Launch waiting for a HuCard bit order: {}",
@@ -835,6 +857,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.a5200 = super::a5200::A5200Desk::default();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
+        self.a7800_board_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;

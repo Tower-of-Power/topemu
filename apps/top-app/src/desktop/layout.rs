@@ -174,6 +174,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     console.colour_wired,
                     console.difficulty_a,
                 )
+            })
+            .or_else(|| {
+                let console = status.as_ref().and_then(|status| status.a7800_console)?;
+                self.game
+                    .as_ref()
+                    .is_some_and(|game| {
+                        game.hosted.is_none() && game.family == top_content::Family::Atari7800
+                    })
+                    .then(|| {
+                        top_ui::shell::ConsoleReading::a7800(
+                            console.reset,
+                            console.select,
+                            console.pause,
+                            console.difficulty_a,
+                        )
+                    })
             });
         self.presenter.neogeo_crop_304 = self
             .game
@@ -363,6 +379,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut libretro_picker_answer = None;
         let mut nes_board_answer = None;
         let mut pce_order_answer = None;
+        let mut a7800_board_answer = None;
         let mut dialog_outcome = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
@@ -440,6 +457,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
                     && self.pce_order_prompt.is_none()
+                    && self.a7800_board_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -536,6 +554,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             } else {
                 std::borrow::Cow::Borrowed(&config.options)
             };
+            // The High Score Cartridge's global choice has its own setting.
+            let mut global = global;
+            if !config.a7800_hsc.is_default() {
+                global.to_mut().insert(
+                    top_runtime::launch::a7800::A7800_HSC_KEY.into(),
+                    config.a7800_hsc.key().into(),
+                );
+            }
             let running_options: Option<&dyn top_host_api::OptionSet> =
                 self.game.as_ref().map(|game| {
                     game.hosted.as_ref().map_or_else(
@@ -709,6 +735,28 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     &choices,
                 );
             }
+            if let Some((source, prompt, problem)) = &self.a7800_board_prompt {
+                let title = top_i18n::t!("dialog-a7800-board-title", title = source.title());
+                let body = if prompt.conflict {
+                    top_i18n::t!("dialog-a7800-board-conflict-body")
+                } else {
+                    let size = prompt.file_len.div_ceil(1024).to_string();
+                    top_i18n::t!("dialog-a7800-board-body", size = size.as_str())
+                };
+                let choices: Vec<String> = prompt
+                    .choices
+                    .iter()
+                    .map(|id| crate::launch::a7800::choice_label(id))
+                    .collect();
+                a7800_board_answer = notice::choose_from_list(
+                    ui,
+                    "choose 7800 board",
+                    &title,
+                    &body,
+                    (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
+                    &choices,
+                );
+            }
             if let Some((source, _)) = &self.pce_order_prompt {
                 let title = top_i18n::t!("dialog-pce-order-title", title = source.title());
                 pce_order_answer = notice::choose_card_order(
@@ -813,6 +861,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
                     && self.pce_order_prompt.is_none()
+                    && self.a7800_board_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -888,6 +937,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 && let Some(&picked) = choice.candidates.get(index)
             {
                 self.apply_nes_board_choice(&source, &choice.key, picked);
+            }
+        }
+        if let Some(answer) = a7800_board_answer {
+            let prompt = self.a7800_board_prompt.take();
+            if let Some(((source, prompt, _), index)) = prompt.zip(answer)
+                && let Some(&choice) = prompt.choices.get(index)
+            {
+                self.apply_a7800_board_choice(&source, &prompt.key, choice);
             }
         }
         if let Some(answer) = pce_order_answer {

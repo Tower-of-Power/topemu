@@ -433,6 +433,10 @@ settings-cartridge-heading = カートリッジ
 settings-cartridge-help-neogeo = 「自動」は MVS MV-1 のワールド BIOS（AES専用セットでは AES）を使います。使えない基板の種類には、まだ起動できない理由が表示されます。
 # Context: Cartridge section, Atari 2600 games: help above the bank-switching scheme menu. Room: two lines.
 settings-cartridge-help-a2600 = 「自動」はカートリッジカタログ、次にファイル名、イメージそのものから方式を読み取ります。ゲームが始まらないときや映像が崩れるときは方式を選んでください。
+# Context: Cartridge section: the board menu choice that detects the board. Room: ~36 characters.
+settings-cartridge-auto = 自動
+# Context: Cartridge section, Atari 7800 games: help above the board and sound chip menus. POKEY is a chip name. Room: two lines.
+settings-cartridge-help-a7800 = 「自動」はファイルのヘッダーかカートリッジデータベースから基板を読み取ります。どちらにも記載がないときは基板を選んでください。サウンドチップはカートリッジに載る POKEY を指定します。
 # Context: Cartridge section, Master System family games: help above the board menu. Room: one line.
 settings-cartridge-help-sms = ゲームが使うカートリッジ基板がわかっている場合は選んでください。
 # Context: Cartridge section: help above the board menu. Room: two lines.
@@ -743,6 +747,12 @@ settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = Atari Lynx ブート ROM
+# Context: BIOS page: name of the Atari 7800 NTSC BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-ntsc-bios = Atari 7800 NTSC BIOS
+# Context: BIOS page: name of the Atari 7800 PAL BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-pal-bios = Atari 7800 PAL BIOS
+# Context: BIOS page: name of the ROM slot of the Atari 7800 High Score Cartridge, a product name. Room: ~40 characters.
+settings-bios-slot-a7800-hsc-rom = Atari 7800 High Score Cartridge ROM
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 

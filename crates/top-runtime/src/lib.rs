@@ -371,6 +371,8 @@ pub struct Status {
     pub port_two_device: Option<u32>,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
+    /// The console switches of an Atari 7800 at the published cut.
+    pub a7800_console: Option<top_session::a7800::ConsoleState>,
     /// The cassette deck of an Atari 2600 Supercharger at the published cut.
     pub tape: Option<top_host_api::TapeStatus>,
     pub cut: Time,
