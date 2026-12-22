@@ -11,6 +11,7 @@ use super::*;
 
 const C: SeatIndex = SeatIndex(2);
 const EXT: ConnectorName = ConnectorName(*b"ext\0\0\0\0\0");
+const AUX: ConnectorName = ConnectorName(*b"aux\0\0\0\0\0");
 const LINE: ConnectorName = ConnectorName(*b"line\0\0\0\0");
 const FIELD: u64 = 500;
 
@@ -31,6 +32,7 @@ struct Node {
     stop_at: Option<u64>,
     fail_at: Option<u64>,
     mute: bool,
+    /// Both connectors lead here: what it drives leaves on the first cable.
     port: Port,
     /// Work done, for comparing schedules. Not state.
     turns: u32,
@@ -45,6 +47,11 @@ struct Port {
 
 impl LinkEnd for Port {
     fn deliver(&mut self, at: Time, value: u64) {
+        let last = self.arrivals.back();
+        assert!(
+            last.is_none_or(|last| last.0.edge <= at.edge),
+            "out of order"
+        );
         self.arrivals.push_back((at, value));
     }
 
@@ -184,8 +191,12 @@ impl Seat for Node {
         Ok(())
     }
 
+    fn rearm(&mut self, stop: &StopReason) {
+        self.stop_at = Some(stop.cut.edge);
+    }
+
     fn link_end(&mut self, connector: ConnectorName) -> Option<&mut dyn LinkEnd> {
-        if connector == EXT {
+        if connector == EXT || connector == AUX {
             Some(&mut self.port)
         } else {
             None
@@ -535,6 +546,30 @@ fn the_speculative_schedule_cannot_be_told_from_the_reference() {
 }
 
 #[test]
+fn a_seat_on_two_cables_hears_both_in_order_of_time() {
+    let [reference, ahead] = [Schedule::Lockstep, Schedule::Speculative].map(|schedule| {
+        let mut far = fitting(Bus::new(5, 100, Some(31)), &[B, C], true);
+        far.ends[0] = CableEnd::Seat {
+            seat: B,
+            connector: AUX,
+        };
+        let mut bench = Bench::power_on_with(
+            nodes(3, 9).into_iter().map(|node| (node, 0)).collect(),
+            vec![fitting(Bus::new(8, 100, None), &[A, B], true), far],
+            straight(),
+        )
+        .unwrap();
+        assert_eq!(bench.component(A), [A, B, C]);
+        bench.set_schedule(schedule);
+        let mut desk = Desk::new();
+        run(&mut bench, &mut desk, 40);
+        (bench.save().unwrap(), desk)
+    });
+    assert_eq!(reference.0, ahead.0);
+    assert_eq!(reference.1.shown(), ahead.1.shown());
+}
+
+#[test]
 fn a_component_takes_its_turn_whole_beside_an_unlinked_seat() {
     let mut bench = Bench::power_on_with(
         nodes(3, 50).into_iter().map(|node| (node, 0)).collect(),
@@ -638,21 +673,19 @@ fn a_stop_inside_a_turn_changes_nothing() {
         run(&mut stopped, &mut desk, 4);
         let start = stopped.next_turn().unwrap().1;
         let report = stopped.step(&mut desk).unwrap();
-        // Speculation meets the stop, takes it back and leaves the rest of
-        // the turn to lockstep, where this stop is already used up.
-        if schedule == Schedule::Lockstep {
-            assert!(matches!(report.end, TurnEnd::Stopped(_)));
-            assert_eq!(stopped.status(), BenchStatus::Interrupted(B));
-            assert_eq!(stopped.seat(B).unwrap().cut, Time::md(3_111));
-            assert_eq!(stopped.save(), Err(SaveError::MidTurn));
-            // Peers are within the latency.
-            let at = |seat| stopped.seat(seat).unwrap().cut.edge;
-            assert!((at(A) - 1_000).abs_diff(1_111) <= 3);
-            assert!((at(C) - 3_000).abs_diff(1_111) <= 3);
-            let report = stopped.step(&mut desk).unwrap();
-            assert_eq!((report.turn, report.start), (4, start));
-            assert_eq!(report.end, TurnEnd::Complete);
-        }
+        // Speculation meets the stop, takes the round back and arms it again
+        // for lockstep to report.
+        assert!(matches!(report.end, TurnEnd::Stopped(_)));
+        assert_eq!(stopped.status(), BenchStatus::Interrupted(B));
+        assert_eq!(stopped.seat(B).unwrap().cut, Time::md(3_111));
+        assert_eq!(stopped.save(), Err(SaveError::MidTurn));
+        // Peers are within the latency.
+        let at = |seat| stopped.seat(seat).unwrap().cut.edge;
+        assert!((at(A) - 1_000).abs_diff(1_111) <= 3);
+        assert!((at(C) - 3_000).abs_diff(1_111) <= 3);
+        let report = stopped.step(&mut desk).unwrap();
+        assert_eq!((report.turn, report.start), (4, start));
+        assert_eq!(report.end, TurnEnd::Complete);
         run(&mut stopped, &mut desk, 7);
         assert_eq!(stopped.save().unwrap(), plain.save().unwrap());
         assert_eq!(desk.shown(), host.shown());

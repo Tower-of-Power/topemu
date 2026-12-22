@@ -95,7 +95,8 @@ pub trait SeatSink {
 /// a reset empties them.
 pub trait LinkEnd {
     /// A value arrives at `at`, at or after the seat's cut and before the
-    /// bound of the next turn. Calls come in order of time.
+    /// bound of the next turn. Calls come in order of time over all of the
+    /// seat's connectors.
     fn deliver(&mut self, at: Time, value: u64);
     /// Append every change the machine drove since the last call and forget
     /// them. In order of time, at most one per tick: the last value of it.
@@ -130,9 +131,17 @@ pub trait Seat {
     /// After an error the seat's state is unspecified and the bench restores
     /// a checkpoint.
     ///
+    /// Breakpoints and steps are the debugger's, not the machine's: they are
+    /// not in the image and a restore leaves them as they are.
+    ///
     /// # Errors
     /// Returns an error for an image this seat cannot load.
     fn restore(&mut self, image: &SeatImage) -> Result<(), StateError>;
+    /// The bench took back the run in which the seat reported `stop`, and
+    /// nobody heard of it. The seat arms the stop again if reporting it used it
+    /// up, so that the run that counts meets it too. Called after the restore,
+    /// and only for a cabled seat under [`crate::Schedule::Speculative`].
+    fn rearm(&mut self, _stop: &StopReason) {}
     /// One of the seat's connectors. A seat without cables has none.
     fn link_end(&mut self, _: ConnectorName) -> Option<&mut dyn LinkEnd> {
         None
