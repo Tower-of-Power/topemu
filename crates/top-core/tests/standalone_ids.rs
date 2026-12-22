@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 5);
+    assert_eq!(BEHAVIOUR_EPOCH, 6);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -175,6 +175,7 @@ fn jaguar_core_state_identity() {
         (*b"JAGB", 0xd1cb_c3e3_8548_1429),
         (*b"JBUS", 0x7f2e_8aa9_7490_e732),
         (*b"JBLT", 0x7ccc_9feb_5db0_ff90),
+        (*b"JOPR", 0xf27e_33a8_d28f_775e),
         (*b"JG68", 0x686e_e6c0_6b07_9e5d),
         (*b"JTOM", 0x4315_4564_94f6_ace5),
         (*b"JRIS", 0x3fb5_7584_32a6_0a16),
@@ -1632,7 +1633,7 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 3));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 4));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1640,12 +1641,14 @@ fn gba_standalone_board_identity() {
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
         [
-            (*b"GBAB", 3),
+            (*b"GBAB", 4),
             (*b"GBAD", 1),
             (*b"GBAT", 1),
             (*b"GBAV", 2),
             (*b"GBAS", 1),
-            (*b"AGBP", 1)
+            (*b"AGBP", 1),
+            (*b"GBAC", 1),
+            (*b"GBAF", 1)
         ]
     );
     for (tag, version, layout) in layouts {
@@ -1673,9 +1676,9 @@ fn atari_5200_baseline_registration() {
     use top_core::a5200;
 
     assert_eq!(a5200::MACHINE_TAG, *b"A520");
-    assert_eq!(a5200::BEHAVIOUR_EPOCH, 1);
+    assert_eq!(a5200::BEHAVIOUR_EPOCH, 3);
     assert_eq!(a5200::TIE_REVISION, 1);
-    assert_eq!(a5200::POSITIONAL_REVISION, 1);
+    assert_eq!(a5200::POSITIONAL_REVISION, 3);
     assert_eq!(a5200::DOMAIN, top_time::DomainId::Md);
     assert_eq!(a5200::TICKS_PER_SECOND, 161_079_525);
     assert_eq!(a5200::COLOUR_TICKS, 45);
@@ -1687,7 +1690,7 @@ fn atari_5200_baseline_registration() {
 }
 
 #[test]
-fn atari_5200_core1_file_layout() {
+fn atari_5200_file_layout() {
     use top_core::a5200::{Config, FirmwareRole};
     use top_core::cartridge::a5200::Scheme;
     use top_state::file;
@@ -1706,11 +1709,12 @@ fn atari_5200_core1_file_layout() {
     let len = system.a5200_save_file(&mut bytes, &mut tools).unwrap();
     let chunks = file_chunks(&bytes[..len]);
     for (tag, version, layout) in [
-        (*b"A5BD", 1, 0xdb86_76e6_a78d_abdf),
+        (*b"A5BD", 2, 0x9045_e9bb_b576_99a9),
         (*b"6502", 1, 0x0d08_9419_8535_c90f),
         (*b"ANTC", 1, 0xf112_b374_a108_93fc),
         (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
         (*b"GTIA", 1, 0x60f4_6ab2_0957_77cf),
+        (*b"A5AV", 1, 0x63df_7f76_d79e_5591),
     ] {
         assert!(chunks.contains(&(tag, version, layout)));
         file::assert_locked_layout(tag, version, layout);
@@ -1851,7 +1855,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 2);
+    assert_eq!(base.behaviour_epoch(), 3);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -1865,6 +1869,8 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
         (*b"PCFB", 2, 0xae6d_1fd6_fa81_fd7c),
         (*b"KING", 2, 0x6539_f832_bd5b_8a43),
         (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe),
+        (*b"6261", 1, 0x6407_72e5_3ffe_bb57),
+        (*b"FXVC", 1, 0x42dc_7fb4_2604_75db),
         (*b"RBOW", 1, 0x729d_200d_5427_cb48),
         (*b"6230", 1, 0xf95b_c6a0_6a13_fdfc),
         (*b"FXMX", 2, 0xf01d_4570_7299_0907),
@@ -1875,6 +1881,10 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
         );
         file::assert_locked_layout(expected.0, expected.1, expected.2);
     }
+    let vdc = (*b"6270", 1, 0xcc12_951f_abd4_0b76);
+    assert_eq!(chunks.iter().filter(|&&chunk| chunk == vdc).count(), 2);
+    file::assert_locked_layout(vdc.0, vdc.1, vdc.2);
+    assert!(chunks.iter().all(|&(tag, _, _)| tag != *b"FXVT"));
     let mut other = boot(true);
     let mut other_tools = other.pcfx_file_tools().unwrap();
     assert!(
@@ -1911,13 +1921,13 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 1, 1, 1, 3)
+        (*b"A780", 1, 1, 2, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
         layouts.map(|(tag, version, _)| (tag, version)),
         [
-            (*b"A7BD", 1),
+            (*b"A7BD", 2),
             (*b"A7CP", 1),
             (*b"A7MA", 1),
             (*b"A7TI", 1),

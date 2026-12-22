@@ -1105,3 +1105,6 @@ fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
             && access.pc == Some(0xf0_3006) && access.data == 7
     )));
 }
+
+#[path = "op_tests.rs"]
+mod op_tests;
