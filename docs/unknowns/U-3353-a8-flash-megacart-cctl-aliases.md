@@ -2,7 +2,7 @@
 system: a8
 component: cartridge
 question: "Which CCTL addresses physically read or write the bank latch of Flash MegaCart 4 MiB?"
-impact: unrated
+impact: low
 impact_note: "A broader alias can interfere with other CCTL devices or cause unexpected bank changes."
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)"
 ---

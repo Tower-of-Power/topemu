@@ -11,7 +11,9 @@
 //! ## Register / port map
 //!
 //! Native chip selects are shown below. The host maps its address bits to
-//! these pins. Vectors use the named chip registers. Official \[1].
+//! these pins. Atari computers drive RS1 from A0 and RS0 from A1, so the
+//! board orders the two port selects before the two control selects. See
+//! the Atari computer board header. Vectors use the named chip registers. Official \[1].
 //!
 //! ```text
 //! RS1 RS0  Select        Read                  Write
