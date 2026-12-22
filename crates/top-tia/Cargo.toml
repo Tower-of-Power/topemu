@@ -13,3 +13,6 @@ workspace = true
 [dependencies]
 top-state = { path = "../top-state" }
 top-bus = { path = "../top-bus" }
+
+[package.metadata.top-arch]
+layer = "chip"

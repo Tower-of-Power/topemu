@@ -1596,7 +1596,7 @@ fn gba_arm7_cpu_identity() {
 
     assert_eq!(
         (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
-        (*b"ARM7", 1, 0x3d4a_784c_380d_b2c9),
+        (*b"ARM7", 2, 0xac84_b58e_73f0_190d),
     );
 }
 

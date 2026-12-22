@@ -9,3 +9,9 @@ description = "Atari 8-bit Peripheral Interface Adapter for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "chip"

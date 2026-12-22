@@ -31,6 +31,7 @@
 50435053 1 8693b6887efac34a
 # GBA ARM7TDMI standalone CPU and continuation (GBA-1 through GBA-7).
 41524d37 1 3d4a784c380db2c9
+41524d37 2 ac84b58e73f0190d
 # HuC6280 standalone CPU and bus continuation
 36323830 1 42bdd9d423999c11
 # Atari 5200 and 7800 POKEY.
@@ -55,3 +56,5 @@
 36323032 1 0302bd85ce6afd2a
 # Hudson HuC6273 scalar continuation (PC-FXGA).
 41555241 1 ff8a71261c4f0e15
+# Atari 8-bit 6520 PIA (ADR-0039, M-A8).
+50494120 1 9091989b8b03c95d
