@@ -112,8 +112,10 @@ impl Cartridge {
         };
         cart.first_hotspot = cart
             .hotspots()
-            .first()
-            .map_or(0x1_0000, |pin| u32::from(pin.first));
+            .iter()
+            .map(|pin| u32::from(pin.first))
+            .min()
+            .unwrap_or(0x1_0000);
         cart.map_pages();
         Ok(cart)
     }

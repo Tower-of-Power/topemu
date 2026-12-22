@@ -870,8 +870,8 @@ impl Pokey {
     }
 
     /// Upcoming half-clocks with constant DAC and IRQ pins and no keyboard tap.
-    /// Returns the full span and its prefix with no timer events. Query again
-    /// after a register or pin change.
+    /// Returns the full span, which can contain events of muted timers, and
+    /// its event-free prefix. Query again after a register or pin change.
     #[must_use]
     pub fn constant_half_clocks(&self) -> (u16, u16) {
         let quiet = self.quiet_half_clocks();
