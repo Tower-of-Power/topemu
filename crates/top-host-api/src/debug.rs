@@ -1486,6 +1486,23 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    /// Whether Atari 5200 video observations are enabled, if supported.
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    fn set_a5200_video_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn a5200_display_list(&self) -> Result<A5200DisplayListView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn a5200_dma(&self) -> Result<A5200DmaView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Optional passive Atari 7800 device inspection at the current cut.
     fn a7800(&self) -> Option<&dyn A7800Probe> {
         None
