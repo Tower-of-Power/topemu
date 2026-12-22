@@ -11,5 +11,10 @@ description = "Atari 8-bit computer family hardware modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-cart = { path = "../top-cart" }
+top-pia = { path = "../top-pia" }
 top-sio = { path = "../top-sio" }
 top-state = { path = "../top-state" }
+
+[dev-dependencies]
+top-time = { path = "../top-time" }
