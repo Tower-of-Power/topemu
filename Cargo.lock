@@ -3998,6 +3998,10 @@ dependencies = [
 [[package]]
 name = "top-tom"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+]
 
 [[package]]
 name = "top-ui"
