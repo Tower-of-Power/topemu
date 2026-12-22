@@ -212,7 +212,7 @@ fn row(
                 .pce_debug_bytes(PceSpace::Card)
                 .and_then(|bytes| bytes.get(offset as usize..))
                 .unwrap_or_default();
-            let max = source.len().min(LONGEST).min(usize::from(0x2000 - pc));
+            let max = source.len().min(LONGEST);
             bytes[..max].copy_from_slice(&source[..max]);
             (pc, max)
         }
