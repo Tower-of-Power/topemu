@@ -1,3 +1,10 @@
+---
+system: md
+component: "SVP EXT ports / PMC"
+question: "Which ST5/ST6 pins enable each EXT port, and how do PMC partial programming, readback permutation, custom displacement, wrap and raster behave?"
+impact: medium
+impact_note: "homebrew PM routing depends on it"
+---
 # U-0192 — SVP external-port pin matrix and PM cursor rules
 
 - System: `md`

@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SA-1 retail PCB inventory"
+question: "Which exact PCB and battery wiring does *Pachi-Slot Monogatari - PAL Kougyou Special* use, and do all 34 deduplicated retail titles match verified PCB specimens?"
+impact: low
+impact_note: "verified board catalogue recipes and MAME `snes.xml` misclassification cleanup"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3008 — SA-1 PCB revision survey and MAME snes.xml misclassification reconciliation
 

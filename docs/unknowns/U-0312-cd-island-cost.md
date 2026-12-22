@@ -1,3 +1,10 @@
+---
+system: 32xcd
+component: "CD scheduling"
+question: "What does CD add to the MD island critical path?"
+impact: high
+impact_note: combined throughput
+---
 # U-0312 — Incremental CD work on the MD island
 
 **Question.** What is C, the host seconds per emulated second added by the sub-68000 and CD devices to the MD island of 32X CD?

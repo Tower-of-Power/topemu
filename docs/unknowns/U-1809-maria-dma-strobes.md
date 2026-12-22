@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA DMA bus strobes"
+question: "What are the per-dot read strobes and HALT handoff phases within startup, list termination and shutdown?"
+impact: medium
+impact_note: "Accurate bus traces and reads near slow I/O require timing beyond the total cost."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1809 — MARIA DMA bus strobes
 
 **Question** — What are the per-dot read strobes and HALT handoff phases within startup, list termination and shutdown?

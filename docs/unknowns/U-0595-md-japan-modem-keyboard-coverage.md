@@ -1,3 +1,11 @@
+---
+system: md
+component: "Japanese modem input"
+question: "What are the Ten Key Pad timings and which other clients or Japanese keyboards existed?"
+impact: low
+impact_note: "Japanese modem software"
+filed_from: "MD keyboard survey on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0595 — Japanese Mega Modem keyboard coverage and Ten Key Pad timing
 

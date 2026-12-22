@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "RIOT timer wrap cycle"
+question: "How wide (in cycles) is the read/write protection at the `$00`→`$FF` wrap, does a TIMxT write in the window leave the flag set with the new value free-running, and do later free-run re-wraps protect the same way?"
+impact: medium
+impact_note: "timer polling loops and timer test ROMs land exactly on this boundary"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1433 — Exact wrap-cycle protection window for timer accesses
 

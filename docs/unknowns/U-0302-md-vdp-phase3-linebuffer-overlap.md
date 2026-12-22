@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP sprites (line buffer)"
+question: "How does phase 3 for line L coexist with line L−1's last 17 pixels still leaving the sprite line buffer?"
+impact: low
+impact_note: "right-edge sprites, slot-exact models"
+filed_from: "VDP implementation questions (VDP-Q, prior discussion and reference 164) on 2026-11-30"
+---
 # U-0302 — Phase 3 writes the sprite line buffer while the previous line is still being shown
 
 - System: `md`

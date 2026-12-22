@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA reset and Line RAM phase"
+question: "Which latches and Line RAM cells initialize on real hardware, and at which phase do the buffers swap and clear across blanking?"
+impact: medium
+impact_note: "Warm reset, frame boundaries and turning DMA off can expose an extra line of foreground pixels."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1816 — MARIA reset and Line RAM phase
 
 **Question** — Which latches and Line RAM cells initialize on real hardware, and at which phase do the buffers swap and clear across blanking?

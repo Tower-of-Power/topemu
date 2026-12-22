@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Cold-start state"
+question: "Which undocumented reset defaults and CPU/timer phases are stable across cold cycles?"
+impact: medium
+impact_note: startup and deterministic replay
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2265 — Cold DRAM, register reset defaults and Mikey phase
 

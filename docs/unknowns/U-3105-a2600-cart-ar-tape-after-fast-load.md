@@ -1,3 +1,11 @@
+---
+system: a2600
+component: cartridge
+question: "Where do the tape cursor and deck stand after a fast load stands in for a real one?"
+impact: low
+impact_note: "A wrong choice makes the next request pick the wrong load and splits rewind or movie replay from the original run."
+filed_from: "Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3105 — Tape deck state after a fast load
 

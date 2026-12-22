@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy register decode"
+question: "Which register aliases and holes are electrically driven, and which work registers expose the current phase after a sprite is interrupted?"
+impact: medium
+impact_note: "Aliases, unmapped reads and interrupted work registers"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2231 — Aliases, unmapped reads and interrupted work registers
 

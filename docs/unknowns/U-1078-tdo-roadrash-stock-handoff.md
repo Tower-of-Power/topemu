@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "XBUS `ExpCtl` / DIPIR / MEI boot"
+question: "What are the exact sub-beat `ARMCTL`/`ARMCTLRQ` grant latency, Green `SetExpCtl` bit-7 writability, and FZ-1 cold-boot `MDAFF`/DIPIR/`0x8D` handoff? (Stage 2 contracts implemented. The CD2 smoke passes and *Road Rash* reaches the title and scrolling credits.)"
+impact: high
+impact_note: "hardware confirmation open. [U-1039](U-1039-madam-sport.md) resolves the former SPORT abort."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1078 — Stock FZ-1 BIOS / Portfolio XBUS `ExpCtl` arbitration, DIPIR handoff, and MEI cold-boot contracts
 

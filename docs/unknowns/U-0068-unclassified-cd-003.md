@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Unclassified (known-bugs CD-003)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Intro/title/menu character sprite..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0068 — Undiagnosed divergence: Radical Rex (Mega CD, ares build) [CD-003]
 
 - System: `mcd`

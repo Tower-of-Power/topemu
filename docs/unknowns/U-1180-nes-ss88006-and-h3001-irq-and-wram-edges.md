@@ -1,3 +1,11 @@
+---
+system: nes
+component: "Jaleco `SS 88006` (`18`) & Irem `H3001` (`65`)"
+question: "Does `SS 88006` wrap or reload on IRQ underflow and gate WRAM on `$9002`, and does `H3001` implement `$9000.7` PRG swap, `$9001.6` 1-screen mirroring, and halt-at-zero?"
+impact: medium
+impact_note: "cycle-IRQ raster effects and PRG/WRAM gating across Jaleco and Irem titles"
+filed_from: "NES tier-1 and tier-2 board research (#805)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1180 — Jaleco SS 88006 (Mapper 18) and Irem H3001 (Mapper 65) IRQ, WRAM, and mode register edges
 

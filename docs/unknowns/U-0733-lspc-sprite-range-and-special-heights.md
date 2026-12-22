@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "CD sprite range, zero filler and undocumented heights"
+question: "Which endpoint of the sprite index range is eligible on CD, how is entry zero used for list fill, and how do heights 0 and 34–63 affect list membership and sprite fetch?"
+impact: medium
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0733 — CD sprite range, zero filler and undocumented heights
 

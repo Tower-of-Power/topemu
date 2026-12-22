@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Link cable protocol and the 68000 window"
+question: "What does the communicator cable carry between two linked cartridges, and what is the full command and status protocol of the bytes at 200000 and 200001? 68000 side traced 2026-12-18 (#1064); cable, MCU side and partner values open"
+impact: medium
+impact_note: "two-cabinet link play cannot be built without it"
+filed_from: "link-cable section of the [Neo Geo MVS specification](../../crates/top-neogeo/src/mvs.rs) (issue #974) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2427 — Link cable protocol and the 68000 window
 

@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Gate-array stamp graphics"
+question: "What do TVBA reads, H=0, V=0 and a start-while-busy do, relative to the last RAM write?"
+impact: medium
+impact_note: poll loops and a second start
+---
 # U-0233 — Graphics register latches and degenerate jobs
 
 - System: `mcd`

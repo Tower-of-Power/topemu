@@ -1,3 +1,11 @@
+---
+system: a7800
+component: board revisions
+question: "Do revisions differ in 2600 mode, and what is the side-port pinout?"
+impact: low
+impact_note: single titles
+filed_from: "[Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1826 — 2600 mode across revisions, and the side port
 

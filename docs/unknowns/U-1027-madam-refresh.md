@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Memory refresh"
+question: "Where does each board schedule its refresh grants and which physical rows do they select?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1027 — Refresh phase and row/plane routing
 
 - **Question** — Where does each board schedule its refresh grants and which physical rows do they select?

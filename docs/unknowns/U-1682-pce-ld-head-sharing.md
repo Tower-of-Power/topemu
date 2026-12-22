@@ -1,3 +1,10 @@
+---
+system: pce
+component: "LD-ROM² head arbitration"
+question: "Which modes, stops, position and latency apply when SCSI commands and player registers share the head?"
+impact: high
+impact_note: affects loading, video sync and stops
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1682 — Head arbitration between SCSI and LaserDisc registers
 

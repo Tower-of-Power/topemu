@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "TLCS-900/H undefined results"
+question: "What values survive undefined flag writes, invalid BCD and exceptional division?"
+impact: low
+impact_note: "affects arithmetic edge-case diagnostics"
+---
 # U-1304 — TLCS-900/H undefined results
 
 ## Question

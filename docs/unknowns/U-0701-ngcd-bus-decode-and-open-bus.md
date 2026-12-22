@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD address decoding and undriven lanes"
+question: "Which addresses acknowledge a 68000 access on each PCB, and what drives the undefined reads, mirror bits and byte-write lanes?"
+impact: medium
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0701 — Neo Geo CD address decoding and undriven lanes
 

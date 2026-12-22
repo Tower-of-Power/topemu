@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "PSG startup"
+question: "Which PSG register, attenuation, noise seed and oscillator phase are present before the first PSG write on SMS1, SMS2 and twin-ASIC GG?"
+impact: low
+impact_note: first sound phase
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0458 — SMS and Game Gear PSG power-on state
 

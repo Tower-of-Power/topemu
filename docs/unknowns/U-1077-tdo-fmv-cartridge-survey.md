@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "FMV Cartridge (Woody / MPEG-1)"
+question: "What are the empty-slot `ABT_CLIOT` timeout, `FMVID` values across Panasonic/GoldStar variants, Woody `LFSRREG` ROM-read behavior, and CL450/AV110 DMA FIFO thresholds?"
+impact: low
+impact_note: "post-demo scope (#903); absent-slot probe behavior matters at boot"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1077 — FMV cartridge (Woody/CL450/AV110/L64111) absent-slot timeout, variant IDs, and DMA thresholds
 

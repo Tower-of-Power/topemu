@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "NEO-FTC1B four-player splitter"
+question: "Which pair of players does each edge player byte carry for each value of select bit 0, how do the start and select bits map, and do other select bits or BIOS re..."
+impact: low
+impact_note: "Kizuna Encounter four-player mode only"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2461 — NEO-FTC1B four-player splitter
 

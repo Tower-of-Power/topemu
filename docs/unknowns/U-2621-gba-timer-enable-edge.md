@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Timer enable edge"
+question: "Which old counter and reload are observable when enable meets a prescaler or cascade edge?"
+impact: medium
+impact_note: "IRQ timing probes and audio FIFO phase can differ by one clock."
+---
 # U-2621 — Timer enable edge
 
 **Question.** Which old counter and reload are observable when enable meets a prescaler or

@@ -1,3 +1,11 @@
+---
+system: md
+component: "Z80 silicon variant"
+question: "Which Z80 die is inside later MD ASICs and the unlisted MD2 alternates, and do SCF/CCF, LD A,I PF and OUT (C),0 differ there?"
+impact: medium
+impact_note: "flag-exact homebrew and ZEXALL-on-hardware"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0094 — Which Z80 die is on each remaining Mega Drive board
 
 - System: `md`

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Cartridge arbitration"
+question: "When one CPU releases the cartridge at r, does the waiting CPU's beat start on its clock edge at r or on a later one?"
+impact: low
+impact_note: one clock per contested cartridge beat
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0332 — Edge on which a waiting 32X cartridge access starts after the holder releases
 

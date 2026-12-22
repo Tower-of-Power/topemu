@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Cartridge ROM1"
+question: "Which addresses mirror fitted ROMs, and what drives the tail of trimmed images?"
+impact: medium
+impact_note: guest reads outside the image
+---
 # U-2808 — Jaguar cartridge ROM decode outside the image
 
 - Status: open

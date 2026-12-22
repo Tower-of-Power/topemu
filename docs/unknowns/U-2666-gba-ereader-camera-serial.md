@@ -1,3 +1,10 @@
+---
+system: gba
+component: "e-Reader camera serial edge cases and revisions"
+question: "What are the camera's power-on values, ACK and retry timing during capture, undocumented register aliases, and production Type 2 behaviour?"
+impact: unrated
+filed_from: "e-Reader spec (#475)"
+---
 # U-2666 — e-Reader camera serial edge cases and revisions
 
 **Question.** What are the camera's power-on values, ACK and retry timing during capture, undocumented register aliases, and production Type 2 behaviour?

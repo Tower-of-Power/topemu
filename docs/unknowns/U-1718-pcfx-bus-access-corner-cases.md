@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: bus and backup
+question: "What do gated, odd, byte-wide and unmapped accesses return?"
+impact: low
+filed_from: "[PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1718 — What do gated, odd, byte-wide and unmapped accesses return
 

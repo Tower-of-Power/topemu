@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Z80 signal acknowledgement"
+question: "Which OUT addresses release IRQ and INT5 and can a repeated $C000 write retrigger without OUT?"
+impact: high
+impact_note: audio handshakes
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1319 · Z80 signal acknowledgement
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "SVP SSP1601 ISA edges"
+question: "How do direct r3/r7, RB indexing, RPL (window or step), store-side RPL, `((ri))` modifiers, stack overflow/underflow, P writes, program stores and unallocated encodings behave?"
+impact: medium
+impact_note: "retail code avoids them; homebrew and single-step oracles hit them"
+---
 # U-0190 — SSP1601 ISA edge cases
 
 - System: `md`

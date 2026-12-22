@@ -1,3 +1,11 @@
+---
+system: a8
+component: cartridge
+question: "What bank or floating aperture is visible on the C026449 PCB before any writes to CCTL?"
+impact: low
+impact_note: "Software that enters the lower aperture before setting the latch may depend on the cold value."
+filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)"
+---
 # U-3357 — Alternate XEGS 64 KiB cold state
 
 ## Question

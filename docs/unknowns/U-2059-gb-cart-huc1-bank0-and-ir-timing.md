@@ -1,3 +1,11 @@
+---
+system: gb
+component: "HuC1 mapper & IR"
+question: "On `HuC1`/`HuC1A`, does ROM bank `$00` map bank `0` or `1`, how many RAM bank bits exist (`2` vs `3`), and does HuC1 IR timing differ from CGB `RP`?"
+impact: low
+impact_note: "Affects HuC1 homebrew, *Pokémon Card GB* / *Bomberman Quest* IR transfers, and bank-0 tests."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2059 — HuC1 ROM bank 0 mapping, RAM bank width and IR receiver timing
 

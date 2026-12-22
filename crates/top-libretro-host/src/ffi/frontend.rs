@@ -40,8 +40,11 @@ pub(super) fn duration_ms(frames: u32, av: Option<top_host_api::AvInfo>) -> u32 
 pub(super) fn queue_message(ctx: &mut Callbacks, message: Message) {
     // Load and menu notifications remain available through messages().
     // FrameOutputs only carries edges produced while a frame is running.
-    if ctx.control.is_none() {
+    let Some(control) = ctx.control else {
         ctx.messages.push(message);
+        return;
+    };
+    if control.phase == ExecutionPhase::Speculative {
         return;
     }
     ctx.pending_messages.push(top_host_api::Message {

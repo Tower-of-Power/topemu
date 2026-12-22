@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "M1 sizes beyond the plain bank space"
+question: "How do M1 images that are not powers of two (one 192 KiB entry) or larger than 256 KiB (twelve 512 KiB entries) bank on the boards that carry them, and does a larger b..."
+impact: low
+impact_note: "MAME's mask"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2424 — M1 sizes beyond the plain bank space
 

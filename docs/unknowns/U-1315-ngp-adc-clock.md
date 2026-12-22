@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "ADC conversion clock"
+question: "How do gear, repeat and scan affect ADC duration and request timing?"
+impact: medium
+impact_note: battery reporting and polling
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1315 · ADC conversion clock
 

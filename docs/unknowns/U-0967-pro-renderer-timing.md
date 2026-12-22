@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "PRO ORFX / CartFX-HUR"
+question: "How do the kit 14 ORFX and v4 CartFX-HUR boards arbitrate PSRAM and time queued work on the console?"
+impact: medium
+impact_note: a lost command can stall boot or expose an incomplete frame
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0967 · PRO graphics bus and timing
 

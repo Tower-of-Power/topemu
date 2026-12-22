@@ -1,3 +1,10 @@
+---
+system: jag
+component: "cartridge EEPROM"
+question: "Which part do retail boards carry, and how long do WRITE, ERASE, ERAL and WRAL stay busy?"
+impact: low
+impact_note: programs poll until ready
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2875 — Real EEPROM program and erase times
 

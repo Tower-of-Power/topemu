@@ -1,3 +1,11 @@
+---
+system: a2600
+component: cartridge
+question: "What physical address and write-count state does the Supercharger board hold at the first fetch of $00FA after a real load?"
+impact: low
+impact_note: "The history enters the state hash but cannot change what a program reads."
+filed_from: "the fast-load implementation (issue #1098) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3106 — Cartridge address history at the loader handoff
 

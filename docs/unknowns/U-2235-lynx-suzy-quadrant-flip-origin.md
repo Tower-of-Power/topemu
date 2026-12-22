@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy sprite geometry"
+question: "Do hardware flips use logical or physical directions for size accumulator seeds, and which position bits feed clipping?"
+impact: medium
+impact_note: "Flip, quadrant origin and coordinate width"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2235 — Flip, quadrant origin and coordinate width
 

@@ -1,3 +1,11 @@
+---
+system: md / pbc
+component: "Reset lines"
+question: "Which components see the MD host warm-reset signal in /M3 mode?"
+impact: medium
+impact_note: warm restart
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0448 — Warm reset domains and cartridge state
 

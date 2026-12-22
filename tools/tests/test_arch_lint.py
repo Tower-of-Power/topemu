@@ -209,6 +209,15 @@ std::thread_local!(static HITS: Cell<Hits> = Cell::default());
             self.assertEqual(arch_lint.main(), 1)
         self.assertIn("island.rs:1: mutable static violates island ownership", out.getvalue())
 
+    def test_main_runs_the_unknowns_ledger_check(self) -> None:
+        for slug in ("a", "b"):
+            write(self.root, f"docs/unknowns/U-0100-{slug}.md", "# no header\n")
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["arch_lint.py", "--root", str(self.root)]), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(arch_lint.main(), 1)
+        self.assertIn("claimed by both U-0100-a.md and U-0100-b.md", out.getvalue())
+
 
 class FrontendRulesTests(FixtureCase):
     LINTS = "[lints]\nworkspace = true\n"

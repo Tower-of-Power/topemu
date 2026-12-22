@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC abnormal DMA in special slots"
+question: "Map early abnormal read collisions and hidden cursor effects."
+impact: medium
+impact_note: "corrupted list control flow."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1915 — ANTIC abnormal DMA in special slots
 
 ## Question

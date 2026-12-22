@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Pause and switch readback"
+question: "What do held Pause at cold start and the inactive strobe bits read?"
+impact: low
+impact_note: "early input and full-byte polling"
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2261 — Pause at cold start and SWITCHES strobe bits
 

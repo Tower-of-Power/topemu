@@ -1,3 +1,10 @@
+---
+system: nes
+component: "DMC `$4011` / test regs"
+question: "What happens on silicon when a `$4011` write collides with a DMC output tick, and how do pin-30 test registers `$4018–$401A` behave across revisions?"
+impact: low
+impact_note: "direct-PCM `$4011` drivers and pin-30 diagnostic mode"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1133 — DMC `$4011` direct-load write collision and pin-30 test registers `$4018–$401A`
 

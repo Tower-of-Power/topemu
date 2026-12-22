@@ -1,3 +1,10 @@
+---
+system: md
+component: "XBAND reset and TMSS"
+question: "Who drives the retail header and high-ROM entry across the bank exchange?"
+impact: high
+impact_note: firmware handoff
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0600 — What supplies the XBAND header and high-ROM entry on retail hardware?
 

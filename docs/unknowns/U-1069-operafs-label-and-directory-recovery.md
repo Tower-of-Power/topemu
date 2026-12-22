@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "OperaFS recovery"
+question: "Which alternate labels and directory-copy or empty-directory layouts does stock Portfolio accept?"
+impact: medium
+impact_note: family probe and debugger
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1069 — OperaFS alternate labels and directory recovery
 

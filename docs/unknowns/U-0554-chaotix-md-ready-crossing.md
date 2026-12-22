@@ -1,3 +1,9 @@
+---
+system: 32x
+component: "Chaotix trips the MD readiness crossing invariant"
+question: "Which MD readiness promise or continuation violates `ready_crossing` during the Chaotix Play warmup? This is a software defect investigation, not an unknown physical timing rule."
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0554 — Chaotix trips the MD readiness crossing invariant
 

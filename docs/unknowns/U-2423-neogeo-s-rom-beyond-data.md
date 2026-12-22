@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "S ROM beyond the loaded data"
+question: "What does the fix layer read beyond the loaded S data, and what do the extra bytes of an S region declared larger than its member hold?"
+impact: low
+impact_note: "Zero fill, as in MAME"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2423 — S ROM beyond the loaded data
 

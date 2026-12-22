@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Chipset revision differences at the system level"
+question: "What differs in the system registers, interrupt timing, raster and card behaviour between the LSPC-A0 / PRO-B0 / PRO-C0 boards, the LSPC2-A2 / NEO-B1 boards and the..."
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2411 — Chipset revision differences at the system level
 

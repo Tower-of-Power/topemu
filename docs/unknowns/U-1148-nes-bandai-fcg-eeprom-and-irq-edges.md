@@ -1,3 +1,11 @@
+---
+system: nes
+component: "Bandai FCG / `LZ93D50` (`16`, `153`, `159`)"
+question: "Does `$800D.7` (`OE`) tri-state SDA, how does `X24C01` MSB-first silicon affect `.eeprom128` saves, does IRQ wrap or stop, what is `$6000` open-bus mask, and how does `153` mux `PRG A18`?"
+impact: medium
+impact_note: "Bandai EEPROM persistence, raster IRQs, and *Famicom Jump II* PRG banking"
+filed_from: "NES tier-1 and tier-2 board research (#805)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1148 — Bandai FCG $800D OE gating, X24C01 bit-order save layout, IRQ wrap, open-bus mask, and Mapper 153 PRG A18
 

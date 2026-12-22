@@ -1,3 +1,11 @@
+---
+system: gb
+component: "HuC1 / HuC3 cartridge IR"
+question: "What do HuC3 IR upper bits `7..1` read back, do HuC1/HuC3 photodiodes fade like CGB `RP` or sense DC, and how do CGB `RP` and cartridge IR interact when both are active?"
+impact: low
+impact_note: "HuC1/HuC3 IR titles and DMG↔CGB cross-IR sessions"
+filed_from: "[Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2068 — HuC1 and HuC3 cartridge IR readback bits, sensing curve and CGB RP coexistence
 

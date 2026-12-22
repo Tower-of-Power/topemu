@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "SMA random numbers"
+question: "Is the NEO-SMA random sequence the same on every SMA title, do byte reads advance it, does a read return the value before or after the step, and does a soft reset reload the seed?"
+impact: medium
+impact_note: "SMA titles; MAME: word reads, value before the step, seed `$2345`"
+filed_from: "[Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2431 — SMA random numbers
 

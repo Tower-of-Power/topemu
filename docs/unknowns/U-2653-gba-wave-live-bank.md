@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Native wave bank selection and live writes"
+question: "Does a 64-sample retrigger always start in bank zero and how does a live bank/dimension write interact with the current fetch?"
+impact: unrated
+filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+---
 # U-2653 — Native wave bank selection and live writes
 
 **Question.** Does a 64-sample retrigger always start in bank zero and how does a live bank/dimension write interact with the current fetch?

@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX bus conflicts and reset"
+question: "What do S-CPU RAM reads/writes do when `G = 1, RAN = 1`, at what cycle does a `RON`/`RAN` stall pause/resume, and does warm reset preserve Game Pak RAM?"
+impact: medium
+impact_note: "concurrent S-CPU/GSU access and reset behavior."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3028 — Super FX RAM conflict bus value, RON/RAN stall boundary and warm-reset RAM
 

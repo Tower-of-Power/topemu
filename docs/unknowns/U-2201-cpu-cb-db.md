@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "CPU decode"
+question: "Do any retail Lynx revisions wait or stop on $CB or $DB, and can these bytes acknowledge an IRQ on those revisions?"
+impact: medium
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2201 — Reserved $CB/$DB versus WAI/STP
 
