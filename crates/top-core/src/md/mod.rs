@@ -26,7 +26,7 @@ mod pbc;
 pub use machine::{
     FieldInterval, HackId, MdFileTools, MdLoadError, MdMachine, MdMemoryRegion, MdOptions,
     MdOutput, MdScalars, RamImport, RamImportError, RenderError, SvpClockMultiplier,
-    VideoHackFirings, VideoHacks, VideoObservations, cartridge_ticks_per_ms,
+    VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations, cartridge_ticks_per_ms,
 };
 pub use pbc::{PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia};
 mod scheduler;
@@ -232,6 +232,7 @@ impl Composition for Md {
         if exec.exact() && machine.video_hacks_at().used(HackId::SvpClockMultiplier) {
             exec.stop_device(
                 from,
+                VDP_FAULT_SOURCE,
                 RenderError::DisabledHacks(
                     VideoHacks::STRICT.with(HackId::SvpClockMultiplier, true),
                 ),
@@ -251,7 +252,7 @@ impl Composition for Md {
             machine.island.run(&mut machine.chips, exec, from);
         }
         if let Some((at, error)) = machine.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
     }
 }

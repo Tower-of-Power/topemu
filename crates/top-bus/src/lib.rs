@@ -40,6 +40,7 @@ pub mod a7800;
 pub mod arbitration;
 pub mod arm;
 pub mod av;
+mod device;
 pub mod diagnostic;
 pub mod guest;
 mod line;
@@ -50,6 +51,7 @@ mod record;
 pub mod sync;
 pub mod tdo_observe;
 
+pub use device::{DeviceError, HackSet};
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
 pub use record::{Cost, RecordPhase, Transaction};
 

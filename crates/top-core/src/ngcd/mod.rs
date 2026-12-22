@@ -338,10 +338,6 @@ impl Composition for Ngcd {
             || !m.config.discs.is_empty()
     }
 
-    fn device_stop_source() -> top_bus::SourceId {
-        HYPOTHESIS_SOURCE
-    }
-
     fn run<X: Exec>(m: &mut NgcdMachine, exec: &mut Execution<'_, X>, from: u64) {
         Self::run_interval(m, exec, from, Time::ngcd(exec.target))
             .expect("fallible NGCD runs use the interval entry point");

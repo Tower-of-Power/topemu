@@ -449,7 +449,7 @@ mod render;
 use crate::sms::render::MdMode4Picture;
 use crate::{Access, Config, Control, Raster, Scalars};
 use render::Pipeline;
-pub use render::{DotSink, HackId, RenderError, VideoDot, VideoHacks};
+pub use render::{DotSink, HackId, RenderError, VideoDot, VideoHackDefaults, VideoHacks};
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
 
 /// Colour bits that the Mode 5 word view of an entry holds.

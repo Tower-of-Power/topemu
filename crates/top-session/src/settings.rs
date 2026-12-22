@@ -6,7 +6,7 @@ use core::num::NonZeroU64;
 use top_core::{
     Accessory, Attachment, Board, CdBios, CdLoadError, CdRegion, CdToc, HackId, InputEvent, Md,
     MdCd, MdLoadError, MdOptions, Mode1Config, PbcHost, PbcLoadError, PbcMedia, PortId, System,
-    VideoHacks, WordRamProfile,
+    VideoHackDefaults, VideoHacks, WordRamProfile,
     cartridge::{Board as CartBoard, Format, sms},
 };
 

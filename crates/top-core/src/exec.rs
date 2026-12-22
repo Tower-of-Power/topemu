@@ -366,12 +366,6 @@ pub trait Composition: 'static {
         false
     }
 
-    #[doc(hidden)]
-    #[must_use]
-    fn device_stop_source() -> top_bus::SourceId {
-        crate::md::VDP_FAULT_SOURCE
-    }
-
     /// The grid a machine runs on. A composition with one grid per board
     /// profile (Neo Geo AES and MVS) answers from its resolved profile.
     #[doc(hidden)]
@@ -1410,7 +1404,7 @@ pub enum RunOutcome<R> {
     },
     DeviceStopped {
         cut: Time,
-        errors: Vec<(top_bus::SourceId, top_vdp::RenderError)>,
+        errors: Vec<(top_bus::SourceId, top_bus::DeviceError)>,
         stops: Vec<StopRequest<R>>,
     },
     UnknownHardware {
@@ -1640,6 +1634,17 @@ impl Receipts {
     }
 }
 
+/// A device fault that ends execution at an exclusive edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceStop {
+    /// Reference time the retained prefix must not reach past.
+    pub at: Time,
+    /// Device or master that reported the fault.
+    pub source: top_bus::SourceId,
+    /// Reported reason.
+    pub error: top_bus::DeviceError,
+}
+
 /// Observations produced by a finished execution pass.
 pub struct PassReport<R> {
     /// Exclusive stop bound at completion.
@@ -1652,8 +1657,8 @@ pub struct PassReport<R> {
     pub hits: Vec<Hit<R>>,
     /// First audit failure, if any.
     pub audit_error: Option<AuditError>,
-    /// Device fault and its reference edge, if any.
-    pub device_stop: Option<(u64, top_vdp::RenderError)>,
+    /// Device fault, if any.
+    pub device_stop: Option<DeviceStop>,
     /// Proposed receipt update to accept with the retained machine prefix.
     pub receipts: ReceiptUpdate,
 }
@@ -1706,7 +1711,7 @@ pub struct Execution<'a, X: Exec> {
     pub(crate) requests: Vec<Hit<Reason<X>>>,
     pub(crate) boundaries: Boundaries,
     pub(crate) audit_error: Option<AuditError>,
-    pub(crate) device_stop: Option<(u64, top_vdp::RenderError)>,
+    pub(crate) device_stop: Option<DeviceStop>,
     pub(crate) frontier_at_target: bool,
     pub(crate) through: Option<u64>,
     pub(crate) last_commit: [u64; MAX_MASTERS],
@@ -2000,8 +2005,8 @@ impl<X: Exec> Execution<'_, X> {
             self.target = target.min(self.stop_at.saturating_add(1));
             return;
         }
-        self.target = if let Some((at, _)) = self.device_stop {
-            at
+        self.target = if let Some(stop) = self.device_stop {
+            stop.at.edge
         } else {
             target
         };
@@ -2024,7 +2029,9 @@ impl<X: Exec> Execution<'_, X> {
         let target = self.target;
         self.target = limit.min(target);
         let result = run(self);
-        self.target = self.device_stop.map_or(target, |(at, _)| at.min(target));
+        self.target = self
+            .device_stop
+            .map_or(target, |stop| stop.at.edge.min(target));
         result
     }
 
@@ -2070,11 +2077,15 @@ impl<X: Exec> Execution<'_, X> {
         X::OBSERVED && self.table.x32_cart_trace
     }
 
-    /// Record a device fault and lower the stop bound to its edge.
+    /// Record a device fault from `source` and lower the stop bound to its edge.
     #[inline]
-    pub fn stop_device(&mut self, at: u64, error: top_vdp::RenderError) {
+    pub fn stop_device(&mut self, at: u64, source: top_bus::SourceId, error: top_bus::DeviceError) {
         self.stop_at = self.stop_at.min(at);
-        self.device_stop = Some((at, error));
+        self.device_stop = Some(DeviceStop {
+            at: self.time(at),
+            source,
+            error,
+        });
     }
 
     #[cfg(feature = "x32-bench")]
@@ -3090,13 +3101,13 @@ impl<C: Composition> System<C> {
             }
             return RunOutcome::AuditError(error);
         }
-        if let Some((edge, error)) = run.device_stop {
+        if let Some(stop) = run.device_stop {
             return self.retain_device_stop(
                 &mut run,
                 recovery,
                 mark.as_ref(),
                 (from, md_from),
-                (edge, error),
+                stop,
             );
         }
         if X::STEPPED && run.cd.is_some() {
@@ -3115,12 +3126,12 @@ impl<C: Composition> System<C> {
         recovery: &mut Slot<C::Machine>,
         mark: Option<&RunMark<<X::Obs as Rewind>::Mark>>,
         (from, md_from): (Time, u64),
-        (edge, mut error): (u64, top_vdp::RenderError),
+        mut stop: DeviceStop,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind,
     {
-        let mut cut = run.time(edge);
+        let mut cut = stop.at;
         if let Some(mark) = mark {
             loop {
                 mark.restore(run.exec);
@@ -3152,11 +3163,11 @@ impl<C: Composition> System<C> {
                         Err(error) => RunOutcome::StateError(error),
                     };
                 }
-                if let Some((earlier, earlier_err)) = retained.device_stop
-                    && earlier < cut.edge
+                if let Some(earlier) = retained.device_stop
+                    && earlier.at.edge < cut.edge
                 {
-                    cut = run.time(earlier);
-                    error = earlier_err;
+                    cut = earlier.at;
+                    stop = earlier;
                     continue;
                 }
                 self.receipts.retain_exact(&retained, cut);
@@ -3166,7 +3177,7 @@ impl<C: Composition> System<C> {
         self.machine.set_cut(cut);
         RunOutcome::DeviceStopped {
             cut,
-            errors: alloc::vec![(C::device_stop_source(), error)],
+            errors: alloc::vec![(stop.source, stop.error)],
             stops: Vec::new(),
         }
     }
@@ -3509,10 +3520,10 @@ where
     if let Some(error) = report.audit_error {
         return Err(RunOutcome::AuditError(error));
     }
-    if let Some((edge, error)) = report.device_stop {
+    if let Some(stop) = report.device_stop {
         return Err(RunOutcome::DeviceStopped {
-            cut: Time { edge, ..target },
-            errors: alloc::vec![(C::device_stop_source(), error)],
+            cut: stop.at,
+            errors: alloc::vec![(stop.source, stop.error)],
             stops: Vec::new(),
         });
     }
@@ -3647,12 +3658,6 @@ pub fn site_order(site: StopSite) -> u8 {
         StopSite::LineStart { .. } => 6,
         StopSite::FieldEnd => 7,
     }
-}
-
-pub(crate) fn device_errors(
-    error: top_vdp::RenderError,
-) -> Vec<(top_bus::SourceId, top_vdp::RenderError)> {
-    alloc::vec![(crate::md::VDP_FAULT_SOURCE, error)]
 }
 
 #[cfg(test)]

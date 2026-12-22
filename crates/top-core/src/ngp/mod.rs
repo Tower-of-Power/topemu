@@ -1533,9 +1533,6 @@ impl Composition for Ngp {
     fn device_can_stop(_: &Machine) -> bool {
         true
     }
-    fn device_stop_source() -> top_bus::SourceId {
-        top_bus::SourceId::Master(0)
-    }
     fn run<X: Exec>(m: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
         Self::run_interval(m, exec, from, Time::ngp(exec.target)).expect("retained Pocket prefix");
     }

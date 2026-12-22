@@ -8,8 +8,8 @@ use top_state::Slot;
 use top_time::{DomainId, Time};
 
 use crate::exec::{
-    Boundaries, DebugHistory, Execution, Hit, Pass, RunMark, device_errors, flatten,
-    match_announced, site_order, take_ties,
+    Boundaries, DebugHistory, Execution, Hit, Pass, RunMark, flatten, match_announced, site_order,
+    take_ties,
 };
 use crate::{Composition, Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System};
 
@@ -21,7 +21,7 @@ struct PassResult<R> {
     cut: u64,
     hits: Vec<Hit<Matches<R>>>,
     boundaries: Boundaries,
-    fault: Option<(u64, top_vdp::RenderError)>,
+    fault: Option<crate::DeviceStop>,
     provisional: bool,
     check_equality: bool,
     irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
@@ -1148,7 +1148,7 @@ impl System<Md> {
                 return RunOutcome::AuditError(error);
             }
             take_ties(&mut instant.hits, cut.edge, &mut ties);
-            if let Some(fault) = instant.fault.filter(|fault| fault.0 == cut.edge) {
+            if let Some(fault) = instant.fault.filter(|fault| fault.at == cut) {
                 discovery.fault = Some(fault);
             }
         }
@@ -1189,10 +1189,10 @@ impl System<Md> {
         self.receipts
             .retain(&discovery.boundaries, discovery.irq_at, cut);
         let stops = self.sort_stops(ties, cut, activity.as_ref());
-        if let Some((_, error)) = discovery.fault.filter(|fault| fault.0 == cut.edge) {
+        if let Some(fault) = discovery.fault.filter(|fault| fault.at == cut) {
             RunOutcome::DeviceStopped {
                 cut,
-                errors: device_errors(error),
+                errors: alloc::vec![(fault.source, fault.error)],
                 stops,
             }
         } else if stops.is_empty() {

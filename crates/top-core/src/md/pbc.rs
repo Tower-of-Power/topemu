@@ -467,7 +467,7 @@ mod tests {
     use super::{Media, PbcHost as Host, PbcLoadError as LoadError, STATE, Target};
     use crate::{
         Inspect, MasterSlot, MdOptions, Play, Resource, Rewind, RunOutcome, System, TableKind,
-        Time,
+        Time, VideoHackDefaults, VideoHacks,
         md::{MAIN, Md, SOUND, chips::DMA},
     };
 
@@ -1607,11 +1607,10 @@ mod tests {
             Host::Md1,
             false,
             false,
-            Some(top_vdp::VideoHacks::PBC_DEFAULT.with(top_bus::HackId::DisplayTransition, false)),
+            Some(VideoHacks::PBC_DEFAULT.with(top_bus::HackId::DisplayTransition, false)),
         ));
         // The retired HACK-0012 bit is not part of the configuration.
-        let retired =
-            top_vdp::VideoHacks::PBC_DEFAULT.with(top_bus::HackId::PbcMode4SlotPhase, true);
+        let retired = VideoHacks::PBC_DEFAULT.with(top_bus::HackId::PbcMode4SlotPhase, true);
         assert_eq!(
             boot(Host::Md1, false, false, Some(retired)).configuration_fingerprint(),
             source.configuration_fingerprint()
@@ -1626,12 +1625,7 @@ mod tests {
         used: usize,
         boot: impl Fn(Host, bool, bool, Option<top_vdp::VideoHacks>) -> System<Md>,
     ) {
-        let mut other = boot(
-            Host::Md1,
-            false,
-            false,
-            Some(top_vdp::VideoHacks::PBC_DEFAULT),
-        );
+        let mut other = boot(Host::Md1, false, false, Some(VideoHacks::PBC_DEFAULT));
         other.load_file(&file[..used], tools).unwrap();
         assert_eq!(other.export_save().unwrap(), [0x52; 8192]);
         other.import_save(&[0x77; 8192]).unwrap();
