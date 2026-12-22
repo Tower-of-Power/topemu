@@ -679,6 +679,9 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Tdo => tdo::Slot::from_key(key).is_some(),
         System::PcFx => pcfx_board(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
+        System::Atari7800 => [Slot::A7800NtscBios, Slot::A7800PalBios, Slot::A7800HscRom]
+            .into_iter()
+            .any(|slot| key == slot.key()),
         System::Atari5200 => key == Slot::A5200Stock.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
         System::PcEngineLd => key == pceld::BIOS,

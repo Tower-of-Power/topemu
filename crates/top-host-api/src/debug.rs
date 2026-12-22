@@ -25,6 +25,7 @@ mod gb_ppu;
 mod gba;
 mod gtia;
 mod huc6270;
+mod jag_bus;
 mod jag_load;
 mod jag_video;
 mod lspc;
@@ -75,6 +76,7 @@ pub use gb_ppu::*;
 pub use gba::*;
 pub use gtia::*;
 pub use huc6270::*;
+pub use jag_bus::*;
 pub use jag_load::*;
 pub use jag_video::*;
 pub use lspc::*;
@@ -2346,6 +2348,11 @@ pub trait Probe {
     fn armed(&self) -> bool {
         false
     }
+    /// Whether [`Self::break_at_label`] takes a name of this CPU, for a probe
+    /// whose breakpoint field also takes bare addresses.
+    fn supports_labels(&self, _master: SourceId) -> bool {
+        false
+    }
     /// # Errors
     /// Unknown or ambiguous label, or a refused rule.
     fn break_at_label(&mut self, _name: &str) -> Result<RuleId, DebugError> {
@@ -3077,6 +3084,29 @@ pub trait Probe {
     /// # Errors
     /// Returns the same errors as [`Self::pcfx_faults_view`].
     fn clear_pcfx_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe supports the Jaguar arbitration timeline.
+    fn jag_bus_timeline_supported(&self) -> bool {
+        false
+    }
+
+    /// Subscribe to committed bus events while the timeline is visible.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when this probe cannot change the subscription.
+    fn set_jag_bus_timeline(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read the latest completed field and optionally look up a physical DRAM byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when this probe cannot supply the timeline.
+    fn jag_bus_timeline(&self, _address: Option<u32>) -> Result<JagBusView, DebugError> {
         Err(DebugError::Unsupported)
     }
 

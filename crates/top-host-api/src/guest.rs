@@ -5,13 +5,14 @@
 //!
 //! Hardware references are listed with each diagnostic kind.
 mod a7800;
+mod gba;
 mod nes;
 
 use alloc::{format, string::String};
 use core::fmt::Write;
 
 pub use top_bus::guest::{
-    A7800Evidence, GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic,
+    A7800Evidence, GbaGuestFact, GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic,
     GuestDiagnosticKind, GuestLatch, LynxEepromViolation, LynxEvidence, LynxRamReader,
     SnesFaultSource,
 };
@@ -92,6 +93,9 @@ fn writer_pc(d: &GuestDiagnostic) -> Option<u32> {
 #[must_use]
 pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
     use GuestDiagnosticKind as Kind;
+    if d.kind.is_gba() {
+        return gba::notice(d);
+    }
     if d.kind.is_tdo() {
         return tdo_notice(d);
     }
@@ -893,6 +897,9 @@ fn tdo_notice(d: &GuestDiagnostic) -> GuestNotice {
 #[must_use]
 #[allow(clippy::too_many_lines)] // Single Copy-prompt formatter across all supported system families.
 pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
+    if d.kind.is_gba() {
+        return gba::prompt(d, context);
+    }
     if d.kind.is_a5200() {
         let mut text = format!("{}\n{}", d.kind.id(), a5200_facts(d));
         if let GuestDetail::A5200 { pc: Some(pc), .. } = d.detail {

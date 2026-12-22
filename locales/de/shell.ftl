@@ -249,13 +249,13 @@ shell-menu-tools = Werkzeuge
 shell-menu-debug = Debug
 # Context: Menu bar title of the Help menu. Room: ~10 characters.
 shell-menu-help = Hilfe
-# Context: Menu bar title of the Console menu, shown while an Atari 2600 runs: its console switches. Room: ~10 characters.
+# Context: Menu bar title of the Console menu, shown while an Atari 2600 or 7800 runs: its console switches. Room: ~10 characters.
 shell-menu-console = Konsole
 # Context: Game menu item and toolbar button that pauses the running game. Same text in both. Room: ~12 characters.
 shell-menu-pause = Pause
 # Context: Game menu item and toolbar button that lets the paused game run again. Same text in both. Room: ~12 characters.
 shell-menu-resume = Weiter
-# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
+# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 or 7800 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
 shell-menu-power = Ein/Aus
 # Context: Game menu submenu, shown for a 32X cartridge or a game paired with a Mega CD disc: the disc that plays with it. Room: ~24 characters.
 shell-menu-mega-cd-pairing = Mega CD koppeln
@@ -471,16 +471,18 @@ shell-hotkey-volume-up = Lauter
 shell-hotkey-volume-down = Leiser
 # Context: Hotkey action that steps through the 32X video views. Room: ~32 characters.
 shell-hotkey-cycle-32x-view = 32X-Videoansicht wechseln
-# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch. Room: ~40 characters.
-shell-hotkey-console-game-reset = Atari 2600 Game Reset
-# Context: Hotkey action and Console menu item: the Atari 2600's Select switch. Room: ~40 characters.
-shell-hotkey-console-select = Atari 2600 Select
+# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch, the 7800's Reset switch. Room: ~40 characters.
+shell-hotkey-console-game-reset = Atari Game Reset
+# Context: Hotkey action and Console menu item: the Select switch of the Atari 2600 and 7800. Room: ~40 characters.
+shell-hotkey-console-select = Atari Select
 # Context: Hotkey action: flips the Atari 2600's TV type switch between Color and black and white. Room: ~40 characters.
 shell-hotkey-console-tv-type = Atari 2600 TV-Typ (Farbe / S/W)
-# Context: Hotkey action: flips the Atari 2600's left difficulty switch. Room: ~40 characters.
-shell-hotkey-console-left-difficulty = Atari 2600 linke Schwierigkeit (A / B)
-# Context: Hotkey action: flips the Atari 2600's right difficulty switch. Room: ~40 characters.
-shell-hotkey-console-right-difficulty = Atari 2600 rechte Schwierigkeit (A / B)
+# Context: Hotkey action: flips the left difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-left-difficulty = Atari linke Schwierigkeit (A / B)
+# Context: Hotkey action: flips the right difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-right-difficulty = Atari rechte Schwierigkeit (A / B)
+# Context: Hotkey action and Console menu item: the Atari 7800's Pause button, which the game reads. It does not pause the emulator. Room: ~40 characters.
+shell-hotkey-console-pause = Atari 7800 Pause
 # Context: Hotkey action and Game menu item: the Neo Geo Pocket's Power switch, which ends the game. Room: ~32 characters.
 shell-hotkey-pocket-power = Neo Geo Pocket Ein/Aus
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's first coin slot. Room: ~32 characters.
@@ -930,7 +932,7 @@ shell-menu-tape = Band
 # Context: Radio item of the Tape submenu; $load is the load's number. Room: ~10 characters.
 shell-menu-tape-load = Ladeteil { $load }
 
-## Atari 2600 console switches (UX-B1). Game Reset and Select are printed on the console; keep them as the console's own words where a translation exists.
+## Atari 2600 and 7800 console switches (UX-B1). Game Reset, Reset, Select and Pause are printed on the console; keep them as the console's own words where a translation exists.
 
 # Context: What a screen reader says for the console switches bar under the picture. Read by screen readers only.
 shell-console-region = Konsolenschalter
@@ -944,6 +946,12 @@ shell-console-press-hint = Drücken und loslassen.
 shell-console-secam = Eine SECAM-Konsole ignoriert diesen Schalter.
 # Context: Console switch name: the momentary Game Reset switch. Room: ~12 characters.
 shell-console-game-reset = Game Reset
+# Context: Console switch name: the Atari 7800's momentary Reset button. Room: ~12 characters.
+shell-console-reset = Reset
+# Context: Console switch name: the Atari 7800's momentary Pause button, read by the game. Room: ~12 characters.
+shell-console-pause = Pause
+# Context: Tooltip of the Atari 7800's Pause button. Room: one line.
+shell-console-pause-hint = Drücken und loslassen. Das Spiel entscheidet, was die Taste bewirkt.
 # Context: Console switch name: the momentary Select switch. Room: ~12 characters.
 shell-console-select = Select
 # Context: Console switch name: TV type, Color or black and white. Room: ~16 characters.
@@ -1964,3 +1972,18 @@ shell-debugger-pce-events-data-sector = Datensektor { $lba }
 shell-debugger-pce-events-audio-sector = CD-DA-Sektor { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = ADPCM-Nibble { $value } von { $address }
+
+debug-jag-bus-timeline = Busarbitrierung
+debug-jag-bus-unavailable = Der Buszeitverlauf ist an diesem Haltepunkt nicht verfügbar.
+debug-jag-bus-field = Halbbild · Takte { $start }–{ $end }
+debug-jag-bus-truncated = Das Aufzeichnungslimit wurde erreicht. Die Auslastung gilt für das gesamte Halbbild.
+debug-jag-bus-refresh = DRAM-Refresh
+debug-jag-bus-columns = Referenztakte · Businhaber · Wartende Busmaster
+debug-jag-bus-idle = Leerlauf
+debug-jag-bus-page = DRAM-Bank { $bank } · Zeile { $row } geöffnet
+debug-jag-bus-address = DRAM-Adresse (hex)
+debug-jag-bus-invalid-address = Gib eine DRAM-Adresse zwischen $000000 und $1FFFFF ein.
+debug-jag-bus-writer-pc = Zum letzten Schreibbefehl bei { $pc }
+debug-jag-bus-writer-dma = Letzter Schreibzugriff: DMA-Transfer { $beat } bei Takt { $at }
+debug-jag-bus-writer-unknown = Der letzte Schreibzugriff wurde erfasst, der zugehörige Befehl ist unbekannt.
+debug-jag-bus-writer-missing = Seit Takt { $from } wurde kein Schreibzugriff auf dieses Byte aufgezeichnet.

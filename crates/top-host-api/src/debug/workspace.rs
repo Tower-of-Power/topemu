@@ -17,6 +17,7 @@ pub enum WorkspaceCommand {
     ClearPceEvents,
     NeoBus(bool),
     JagLoad(bool),
+    JagBusTimeline(bool),
     StopJagCapture,
     ClearNeoBus,
     NeoFaults(bool),
@@ -235,6 +236,7 @@ impl WorkspaceCommand {
             Self::ClearPceEvents => probe.clear_pce_events(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::JagLoad(on) => probe.set_jag_load(on),
+            Self::JagBusTimeline(on) => probe.set_jag_bus_timeline(on),
             Self::StopJagCapture => {
                 probe.set_profiler(false)?;
                 probe.set_jag_load(false)

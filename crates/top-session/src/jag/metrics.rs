@@ -18,10 +18,11 @@ use top_core::{
     },
 };
 use top_host_api::{
-    JagBusLoad, JagLoadView, MAX_PROFILE_PCS, ProfileAddress, ProfileCost, ProfileCpu, ProfileLoss,
-    ProfilePc, ProfilerView, Time,
+    JagBusEntry, JagBusLoad, JagLoadView, MAX_PROFILE_PCS, ProfileAddress, ProfileCost, ProfileCpu,
+    ProfileLoss, ProfilePc, ProfilerView, Time,
 };
 
+use super::bus_debug::Timeline;
 use super::stops::{risc_master, source};
 
 const CPUS: [u8; 3] = [debug::CPU, debug::GPU, debug::DSP];
@@ -188,6 +189,7 @@ impl Profile {
 pub(super) struct Load {
     current: BusOccupancy,
     pub last: Option<JagLoadView>,
+    pub timeline: Option<Timeline>,
     coverage: u64,
     cursor: u64,
     owner: Option<u8>,
@@ -201,6 +203,7 @@ impl Load {
         Self {
             current: BusOccupancy::default(),
             last: None,
+            timeline: None,
             coverage,
             cursor: cut.edge,
             owner,
@@ -210,7 +213,19 @@ impl Load {
         }
     }
 
+    pub fn with_timeline(mut self) -> Self {
+        self.timeline = Some(Timeline::default());
+        self
+    }
+
     fn advance(&mut self, at: u64) {
+        if self.field_start.is_some_and(|start| start >= self.coverage)
+            && let Some(timeline) = &mut self.timeline
+        {
+            let split = self.release.clamp(self.cursor, at);
+            timeline.span(self.cursor, split, self.owner);
+            timeline.span(split, at, None);
+        }
         if let Some(owner) = self.owner {
             let row = &mut self.current.masters[usize::from(owner)];
             row.busy = row
@@ -232,6 +247,9 @@ impl Load {
                 .filter(|&start| start >= self.coverage)
             {
                 let rows = self.current.masters.map(bus_load);
+                if let Some(timeline) = &mut self.timeline {
+                    timeline.complete(start, end, rows);
+                }
                 self.last = Some(JagLoadView {
                     start: Time::jag(start),
                     end: Time::jag(end),
@@ -253,6 +271,10 @@ impl Load {
             DebugEvent::Reset => {
                 self.through(at);
                 self.owner = None;
+                self.release = u64::MAX;
+                if let Some(timeline) = &mut self.timeline {
+                    *timeline = Timeline::default();
+                }
                 self.coverage = at;
                 self.current = BusOccupancy::default();
                 self.field_start = None;
@@ -278,6 +300,27 @@ impl Load {
             DebugEvent::BusRelease { end } => {
                 self.through(at);
                 self.release = end;
+            }
+            DebugEvent::BusWaiting { mask }
+                if self.timeline.as_ref().is_some_and(|t| t.waiting != mask) =>
+            {
+                self.through(at);
+                if let Some(timeline) = &mut self.timeline {
+                    timeline.waiting = mask;
+                }
+            }
+            DebugEvent::BusPage { bank, row, address } if self.timeline.is_some() => {
+                self.through(at);
+                if self.field_start.is_some_and(|start| start >= self.coverage)
+                    && let Some(timeline) = &mut self.timeline
+                {
+                    timeline.push(JagBusEntry::Page {
+                        at,
+                        bank,
+                        row,
+                        address,
+                    });
+                }
             }
             _ => {}
         }
@@ -335,6 +378,80 @@ mod tests {
                 busy: 5,
                 wait: 0
             }
+        );
+    }
+
+    #[test]
+    fn timeline_splits_ownership_at_refresh_release_and_field_cuts() {
+        let mut load = Load::new(Time::jag(0), (None, 0)).with_timeline();
+        load.event(10, DebugEvent::FieldStart);
+        load.event(
+            11,
+            DebugEvent::BusWaiting {
+                mask: 1 << debug::GPU,
+            },
+        );
+        load.event(
+            12,
+            DebugEvent::BusGrant {
+                master: debug::REFRESH,
+                request: 12,
+            },
+        );
+        load.event(12, DebugEvent::BusRelease { end: 18 });
+        load.event(14, DebugEvent::FieldEnd { end: 15 });
+        load.event(15, DebugEvent::FieldStart);
+        load.event(
+            18,
+            DebugEvent::BusPage {
+                bank: 0,
+                row: 3,
+                address: 0x1800,
+            },
+        );
+        load.event(
+            18,
+            DebugEvent::BusGrant {
+                master: debug::GPU,
+                request: 11,
+            },
+        );
+        load.event(18, DebugEvent::BusWaiting { mask: 0 });
+        load.event(20, DebugEvent::BusRelease { end: 20 });
+        load.event(23, DebugEvent::FieldEnd { end: 24 });
+        load.through(24);
+        let frame = load.timeline.unwrap().last.unwrap();
+        assert_eq!((frame.start, frame.end), (15, 24));
+        assert_eq!(frame.masters[usize::from(debug::REFRESH)].1.busy, 3);
+        assert_eq!(frame.masters[usize::from(debug::GPU)].1.wait, 7);
+        assert_eq!(
+            frame.entries,
+            [
+                JagBusEntry::Span {
+                    start: 15,
+                    end: 18,
+                    owner: Some(debug::REFRESH),
+                    waiting: 1 << debug::GPU
+                },
+                JagBusEntry::Page {
+                    at: 18,
+                    bank: 0,
+                    row: 3,
+                    address: 0x1800
+                },
+                JagBusEntry::Span {
+                    start: 18,
+                    end: 20,
+                    owner: Some(debug::GPU),
+                    waiting: 0
+                },
+                JagBusEntry::Span {
+                    start: 20,
+                    end: 24,
+                    owner: None,
+                    waiting: 0
+                },
+            ]
         );
     }
 }

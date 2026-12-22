@@ -3,13 +3,17 @@ use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
 };
-use top_runtime::input::{Button, Control, ControlChange, InputProvider, Sticks, TrackballInput};
+use top_runtime::{
+    gba_sensors::{GbaSensorSample, HostMotion},
+    input::{Button, Control, ControlChange, InputProvider, Sticks, TrackballInput},
+};
 
 use sdl3::{
     GamepadSubsystem,
     gamepad::{Axis, Button as SdlButton, Gamepad},
     joystick::JoystickId,
     keyboard::{Mod, Scancode},
+    sensor::SensorType,
 };
 
 mod gun;
@@ -70,7 +74,10 @@ pub struct SdlInput {
     gun: Arc<Mutex<GunState>>,
     trackball: Trackball,
     mouse: Trackball,
+    gba_sensors: GbaSensors,
 }
+
+type GbaSensors = Arc<Mutex<Option<GbaSensorSample>>>;
 
 impl SdlInput {
     /// Read one held control from the last completed event pump.
@@ -196,6 +203,18 @@ impl InputProvider for SdlInput {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sample()
     }
+    fn gba_sensors(&mut self) -> Option<GbaSensorSample> {
+        *self
+            .gba_sensors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn set_gba_sensors(&self, sample: Option<GbaSensorSample>) {
+        *self
+            .gba_sensors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sample;
+    }
     fn set_gun(&self, input: Option<top_runtime::input::GunInput>) {
         self.gun
             .lock()
@@ -286,6 +305,7 @@ pub(crate) struct Controls {
     /// The sticks as the controllers report them, and whether the UI has them.
     sticks: Sticks,
     sticks_blocked: bool,
+    gba_sensors: GbaSensors,
 }
 
 impl Controls {
@@ -296,6 +316,7 @@ impl Controls {
             gun: self.gun.clone(),
             trackball: self.trackball.clone(),
             mouse: self.mouse.clone(),
+            gba_sensors: self.gba_sensors.clone(),
         }
     }
 
@@ -586,6 +607,30 @@ impl Controls {
     pub fn set_rumble(&mut self, slot: u8, low: u16, high: u16, duration_ms: u32) {
         if let Some(Some((_, pad))) = self.slots.get_mut(usize::from(slot)) {
             let _ = pad.set_rumble(low, high, duration_ms);
+        }
+    }
+
+    /// Right stick and motion sensors of the gamepad at logical `slot`. The
+    /// sensors are switched on at the first read and stay absent on pads
+    /// without them.
+    pub fn pad_motion(&mut self, slot: u8) -> HostMotion {
+        let Some(Some((_, pad))) = self.slots.get_mut(usize::from(slot)) else {
+            return HostMotion::default();
+        };
+        let axis = |axis| (f32::from(pad.axis(axis)) / f32::from(i16::MAX)).max(-1.0);
+        let sensor = |kind: SensorType| {
+            if !pad.sensor_enabled(kind) {
+                pad.sensor_set_enabled(kind, true).ok()?;
+            }
+            let mut data = [0.0; 3];
+            pad.sensor_get_data(kind, &mut data).ok()?;
+            Some(data)
+        };
+        HostMotion {
+            stick: [axis(Axis::RightX), axis(Axis::RightY)],
+            pointer: None,
+            accel: sensor(SensorType::Accelerometer),
+            gyro: sensor(SensorType::Gyroscope),
         }
     }
 
