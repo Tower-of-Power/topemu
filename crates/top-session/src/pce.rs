@@ -466,14 +466,18 @@ impl PceSession {
         if !inspect.stopping {
             return Err(EventError::Unsupported);
         }
+        let from = self.cut();
         let mut capture = self.take_capture().ok_or(EventError::Unsupported)?;
         let [recovery, endpoint] = self
             .inspection_slots
-            .get_or_insert_with(|| Box::new([self.system.slot(), self.system.slot()]))
+            .get_or_insert_with(|| inspection_pair(&self.system))
             .as_mut();
         let outcome =
             self.system
                 .run_pce_stoppable(inspect, target, recovery, endpoint, &mut capture);
+        if self.system.cut() != from {
+            self.debugger.capture_gap();
+        }
         self.capture = Some(capture);
         Ok(outcome)
     }
@@ -509,8 +513,38 @@ impl PceSession {
         })
     }
 
+    fn capture_frame(
+        &mut self,
+        phase: ExecutionPhase,
+        target: Time,
+        profiling: Option<Callbacks>,
+    ) -> Result<(Time, Option<top_host_api::StopReason>), top_host_api::StopReason> {
+        if phase == ExecutionPhase::Retained && self.debugger.armed() {
+            // A stop exactly at the rollover is published after the field.
+            let boundary_stop = self.run_armed(target)?;
+            return Ok((self.cut(), boundary_stop));
+        }
+        let end = if phase == ExecutionPhase::Retained && self.debugger.capturing() {
+            self.run_observed(None, profiling)
+        } else {
+            let from = self.cut();
+            let end = self.run_capture(None, profiling);
+            if end.is_some_and(|end| end != from) {
+                self.debugger.capture_gap();
+            }
+            end
+        };
+        end.map(|end| (end, None))
+            .ok_or_else(|| stopped(self.cut(), target))
+    }
+
     fn run_to(&mut self, target: Time, profiling: Option<Callbacks>) -> Option<()> {
-        (self.run_capture(Some(target), profiling)? == target).then_some(())
+        let end = if self.debugger.capturing() {
+            self.run_observed(Some(target), profiling)
+        } else {
+            self.run_capture(Some(target), profiling)
+        }?;
+        (end == target).then_some(())
     }
 
     fn run_capture(&mut self, target: Option<Time>, profiling: Option<Callbacks>) -> Option<Time> {
@@ -559,6 +593,13 @@ impl PceSession {
             })
         })?
     }
+}
+
+fn inspection_pair(system: &System<Pce>) -> Box<[Slot<Machine>; 2]> {
+    vec![system.slot(), system.slot()]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("exactly two inspection slots"))
 }
 
 struct WorkRam<'a>(&'a mut System<Pce>);
@@ -814,19 +855,9 @@ impl CoreSession for PceSession {
         let profiling = self
             .profiling
             .filter(|_| ctl.phase == ExecutionPhase::Retained);
-        // A stop that lands on the rollover itself: the field is delivered first.
-        let mut boundary_stop = None;
-        let end = if ctl.phase == ExecutionPhase::Retained && self.debugger.armed() {
-            match self.run_armed(target) {
-                Ok(stop) => boundary_stop = stop,
-                Err(reason) => return RunOutcome::Stopped(reason),
-            }
-            self.cut()
-        } else {
-            let Some(end) = self.run_capture(None, profiling) else {
-                return RunOutcome::Stopped(stopped(self.cut(), target));
-            };
-            end
+        let (end, boundary_stop) = match self.capture_frame(ctl.phase, target, profiling) {
+            Ok(result) => result,
+            Err(reason) => return RunOutcome::Stopped(reason),
         };
         let capture = self.capture.take().expect("field prefix just recorded");
         let Some(info) = self.system.pce_field_info(capture.prefix) else {
@@ -893,11 +924,8 @@ impl CoreSession for PceSession {
                 .retained_picture()
                 .map_or(VideoOut::None, VideoOut::Software);
         }
-        if let Some(mut reason) = boundary_stop {
-            reason.field_finalized = true;
-            RunOutcome::Stopped(reason)
-        } else if paused {
-            let mut reason = stopped(end, end);
+        let stop = boundary_stop.or_else(|| paused.then(|| stopped(end, end)));
+        if let Some(mut reason) = stop {
             reason.field_finalized = true;
             RunOutcome::Stopped(reason)
         } else {

@@ -977,7 +977,9 @@ impl Handler {
                     _ => unreachable!("watchpoint type is 2, 3, or 4"),
                 };
                 let addr = match stop.detail {
-                    StopDetail::Access { address, .. } => address,
+                    // A wide access can start below the watched address,
+                    // and clients match the reported address to a watch.
+                    StopDetail::Access { address, .. } => address.max(u64::from(key_addr)),
                     _ => u64::from(key_addr),
                 };
                 let _ = write!(reply, "{tag}:{addr:x};");

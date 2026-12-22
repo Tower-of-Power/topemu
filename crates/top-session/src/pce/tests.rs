@@ -873,3 +873,138 @@ fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
     ));
     assert_eq!(cd.state_hash().unwrap(), before);
 }
+
+#[test]
+fn timing_capture_observes_video_waits_and_transfers_without_changing_state() {
+    use top_host_api::{PceAddress, Probe, WorkspaceCommand};
+
+    // Map video at $4000, then CSH, CSL, ST0, TIA $e100,$4004,$0002,
+    // and JMP $e00f.
+    let mut rom = vec![0; 8192];
+    rom[..18].copy_from_slice(&[
+        0xa9, 0xff, 0x53, 0x04, 0xd4, 0x54, 0x03, 0x02, 0xe3, 0x00, 0xe1, 0x04, 0x40, 0x02, 0x00,
+        0x4c, 0x0f, 0xe0,
+    ]);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let mut traced = PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let mut plain = PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    WorkspaceCommand::PceTiming(true)
+        .apply(&mut traced)
+        .unwrap();
+    frame(&mut traced, &mut Audio::default());
+    frame(&mut plain, &mut Audio::default());
+    assert_eq!(traced.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(traced.digests(), plain.digests());
+    assert!(plain.pce_timing().unwrap().instructions.is_empty());
+    let timing = traced.pce_timing().unwrap();
+    let csl = timing
+        .instructions
+        .iter()
+        .find(|row| row.opcode == 0x54)
+        .unwrap();
+    assert_eq!(csl.end.edge - csl.start.edge, 18 * Grid::MASTER);
+    let st = timing
+        .waits
+        .iter()
+        .find(|row| row.address == PceAddress::St(0))
+        .unwrap();
+    assert_eq!(st.fixed_master_clocks, 12);
+    assert_eq!(st.end.edge - st.strobe.edge, 12 * Grid::MASTER);
+    let block = timing
+        .instructions
+        .iter()
+        .find(|row| row.opcode == 0xe3)
+        .unwrap();
+    assert_eq!((block.block_reads, block.block_writes), (2, 2));
+    assert_eq!(block.video_wait_master_clocks, 24);
+}
+
+#[test]
+fn retained_pce_trace_and_cdl_keep_banks_distinct_in_the_function_profile() {
+    use top_core::pce::PceSpace;
+    use top_host_api::{
+        AddressSpace, CdlConfig, CdlFlags, PCE_CPU_SOURCE, PCE_TRACE_CPU, Probe, StepUnit,
+        TraceConfig, TraceRegisters, WorkspaceCommand,
+    };
+
+    let mut rom = vec![0; 3 * 0x2000];
+    // Map stack RAM, call logical $8000 in banks 1 and 2, then loop.
+    let start = [
+        0xa9, 0xf8, 0x53, 0x02, 0xa9, 1, 0x53, 0x10, 0x20, 0x00, 0x80, 0xa9, 2, 0x53, 0x10, 0x20,
+        0x00, 0x80, 0x4c, 0x12, 0xe0,
+    ];
+    rom[..start.len()].copy_from_slice(&start);
+    rom[0x1ffe..0x2000].copy_from_slice(&0xe000u16.to_le_bytes());
+    rom[0x2000..0x2003].copy_from_slice(&[0xa2, 0x11, 0x60]);
+    rom[0x4000..0x4003].copy_from_slice(&[0xa2, 0x22, 0x60]);
+    let mut session = PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    WorkspaceCommand::Trace(Some(TraceConfig {
+        capture_registers: true,
+        ..TraceConfig::for_cpus(PCE_TRACE_CPU)
+    }))
+    .apply(&mut session)
+    .unwrap();
+    WorkspaceCommand::Cdl(Some(CdlConfig {
+        cpus: PCE_TRACE_CPU,
+    }))
+    .apply(&mut session)
+    .unwrap();
+    WorkspaceCommand::Profiler(true)
+        .apply(&mut session)
+        .unwrap();
+    session
+        .step(StepUnit::RunTo {
+            master: PCE_CPU_SOURCE,
+            pc: 0xe00f,
+        })
+        .unwrap();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Audio::default(),
+        effects: &mut Effects,
+    };
+    assert!(matches!(
+        session.run_frame(
+            RunControl {
+                video: false,
+                audio: false,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        ),
+        RunOutcome::Stopped(_),
+    ));
+    session.advance_to(Time::pce(1024 * Grid::MASTER)).unwrap();
+
+    let trace = session.trace_log().unwrap();
+    let entries: Vec<_> = trace
+        .entries
+        .iter()
+        .filter(|row| row.pc == 0x8000)
+        .collect();
+    assert_eq!(entries.len(), 2);
+    for (row, bank, data) in [(entries[0], 1, 0x11), (entries[1], 2, 0x22)] {
+        assert_eq!(row.bank, Some(bank));
+        assert_eq!(row.instruction_bytes(), &[0xa2, data]);
+        assert!(
+            matches!(row.registers, Some(TraceRegisters::Huc6280 { mpr, .. }) if u16::from(mpr[4]) == bank)
+        );
+    }
+    let profile = session.profiler_view().unwrap();
+    let functions = &profile.cpu(PCE_CPU_SOURCE).unwrap().functions;
+    for bank in [1, 2] {
+        assert!(functions.iter().any(|row| {
+            row.entry.pc == 0x8000 && row.entry.bank == Some(bank) && row.entries == 1
+        }));
+    }
+    for offset in [0x2000, 0x4000] {
+        let flags = session
+            .cdl_read(AddressSpace(PceSpace::Card as u32), offset, 3)
+            .unwrap();
+        assert_eq!(flags, [CdlFlags::CODE, CdlFlags::OPERAND, CdlFlags::CODE]);
+    }
+    let source = session.cdl_export_source().unwrap();
+    assert!(source.contains(".segment \"PCE_001\""));
+    assert!(source.contains(".segment \"PCE_002\""));
+}

@@ -153,7 +153,7 @@ impl GbaLinkSession {
         }
     }
 
-    fn check_movie_start(&self) -> Result<(), Error> {
+    pub(super) fn check_movie_start(&self) -> Result<(), Error> {
         if self.recording.is_some() || self.replay.is_some() {
             return Err(Error::Busy);
         }

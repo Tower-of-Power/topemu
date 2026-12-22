@@ -400,6 +400,7 @@
 //! - U-1649 tracks Memory Base 128 serial tail timing.
 //! - U-1650 tracks board revisions and cold-state behavior.
 //! - U-1651 tracks expansion signature, BRAM gate and firmware differences.
+//! - U-1653 tracks the minimum controller select settling interval.
 //!
 //! ## References and provenance
 //!

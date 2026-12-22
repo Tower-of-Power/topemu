@@ -8,7 +8,9 @@ use top_bus::{
     Size, SourceId,
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
-    pce_observe::{AccessSample, CpuSample, PceFact, PceObservation, TransferPhase, VideoOwner},
+    pce_observe::{
+        AccessSample, CaptureDetail, CpuSample, PceFact, PceObservation, TransferPhase, VideoOwner,
+    },
 };
 use top_huc6270::BusOwner;
 use top_huc6280::{Access, AccessKind, Direction, Event as CpuEvent, Phase, Retirement};
@@ -87,7 +89,7 @@ impl Machine {
         let mut cursor = from;
         loop {
             let at = {
-                let hooks = run.exec.hooks();
+                let hooks = run.exec.pce_hooks();
                 let _guard = hooks.scope(Stage::PceBoard);
                 let mut limit = run.stop_at;
                 if let Some(target) = field {
@@ -118,7 +120,7 @@ impl Machine {
         let reset = master_due && (self.board.cpu_edge.is_none() || self.board.pending_reset);
         if reset {
             if let Some(pins) = self.devices.reset(at) {
-                run.exec.hooks().work(Stage::PceInput, 1);
+                run.exec.pce_hooks().work(Stage::PceInput, 1);
                 fact(run, at, CPU, PceFact::ControllerPins(pins));
             }
             self.board.pending_reset = false;
@@ -126,7 +128,7 @@ impl Machine {
             self.board.accepted_irq = None;
         }
         {
-            let hooks = run.exec.hooks();
+            let hooks = run.exec.pce_hooks();
             let _guard = hooks.scope(Stage::PceSound);
             if self.devices.sound.close_output(at, sink) {
                 hooks.work(Stage::PceSound, 1);
@@ -140,7 +142,7 @@ impl Machine {
         self.service_video(run, at, sink);
         self.service_expansion(run, at);
         if at % Grid::PSG == 0 && master_due {
-            let _guard = run.exec.hooks().scope(Stage::PceSound);
+            let _guard = run.exec.pce_hooks().scope(Stage::PceSound);
             self.devices.sound.service_sources(at);
         }
         self.publish_pins(run, at);
@@ -169,14 +171,14 @@ impl Machine {
                 })
             {
                 tray_changed |= cd.apply_tray();
-                run.exec.hooks().work(Stage::PceExpansion, 1);
+                run.exec.pce_hooks().work(Stage::PceExpansion, 1);
                 continue;
             }
             if host_ordinal.is_none() {
                 break;
             }
             let admitted = {
-                let hooks = run.exec.hooks();
+                let hooks = run.exec.pce_hooks();
                 let _guard = hooks.scope(Stage::PceInput);
                 hooks.work(Stage::PceInput, 1);
                 if from_port {
@@ -221,7 +223,7 @@ impl Machine {
         let due = self.devices.video.next_edge() == at;
         let observe = X::OBSERVED && X::Obs::BUS_STREAMS;
         let (line, status) = {
-            let hooks = run.exec.hooks();
+            let hooks = run.exec.pce_hooks();
             let _guard = hooks.scope(Stage::PceVideo);
             if due {
                 hooks.work(Stage::PceVideo, 1);
@@ -288,7 +290,7 @@ impl Machine {
         let wire_due = self.devices.expansion.next_edge() == Some(at);
         let dma_due = self.devices.expansion.dma_edge(CD_DMA) == Some(at);
         if wire_due || dma_due {
-            let hooks = run.exec.hooks();
+            let hooks = run.exec.pce_hooks();
             let guard = hooks.scope(Stage::PceExpansion);
             let adpcm_write = if X::OBSERVED
                 && X::Obs::BUS_STREAMS
@@ -330,7 +332,15 @@ impl Machine {
             self.board.irq_since = at;
             for (mask, master) in [(0b010, VIDEO), (0b001, CD), (0b100, CPU)] {
                 if changed & mask != 0 {
-                    fact(run, at, master, PceFact::IrqPins { levels });
+                    fact(
+                        run,
+                        at,
+                        master,
+                        PceFact::IrqPins {
+                            levels,
+                            changed: mask,
+                        },
+                    );
                 }
             }
         }
@@ -382,6 +392,17 @@ impl Machine {
 
     fn begin_cycle<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
         if self.cpu.at_instruction_boundary() {
+            if pce_captures(run, |obs| obs.wants_pce_detail(CaptureDetail::Instruction)) {
+                capture(
+                    run,
+                    CPU,
+                    at,
+                    PceFact::InstructionStart {
+                        cpu: self.cpu_sample(),
+                        cycle_master_clocks: self.cpu.speed().ticks(),
+                    },
+                );
+            }
             self.debug_probe(
                 run,
                 ProbeEvent::Insn {
@@ -438,13 +459,18 @@ impl Machine {
 
     fn cpu_step<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, budget: u32) {
         let phase = self.cpu.phase();
+        let capture_timing = pce_captures(run, |obs| obs.wants_pce_detail(CaptureDetail::Timing));
+        let timer = capture_timing && self.timer_irq();
         let old_mpr = if X::OBSERVED {
             self.cpu.registers().mpr
         } else {
             [0; 8]
         };
+        if capture_timing && timer != self.timer_irq() {
+            capture(run, CPU, at, PceFact::IrqTimer(!timer));
+        }
         let (progress, effect) = {
-            let hooks = run.exec.hooks();
+            let hooks = run.exec.pce_hooks();
             let _guard = hooks.scope(Stage::PceCpu);
             let mut bus = CpuBus::new(&mut self.devices, at, budget);
             let progress = self.cpu.step(&mut bus, budget);
@@ -463,8 +489,19 @@ impl Machine {
             fact(run, at, CPU, PceFact::IrqSample { raw, masked });
         }
         if let Some(effect) = effect {
+            let seq = self.board.seq;
             self.report_transfer(run, effect, at);
+            if capture_timing
+                && matches!(effect.transfer.access.direction, Direction::Read)
+                && effect.transfer.access.video_wait(self.cpu.speed()) != 0
+                && effect.transfer.access.kind != AccessKind::ResetVector
+            {
+                self.video_wait_end(run, at, seq);
+            }
             self.publish_pins(run, at);
+        }
+        if capture_timing && sampled && phase == Phase::WriteWait {
+            self.video_wait_end(run, at, self.board.seq.wrapping_sub(1));
         }
         if X::OBSERVED && old_mpr != self.cpu.registers().mpr {
             fact(run, at, CPU, PceFact::Mpr(self.cpu.registers().mpr));
@@ -476,7 +513,19 @@ impl Machine {
 
     fn retire<X: Exec>(&mut self, run: &mut Execution<'_, X>, retirement: Retirement, at: u64) {
         match retirement {
-            Retirement::Instruction { .. } => {
+            Retirement::Instruction { pc, opcode } => {
+                if pce_captures(run, |obs| obs.wants_pce_detail(CaptureDetail::Instruction)) {
+                    capture(
+                        run,
+                        CPU,
+                        at,
+                        PceFact::InstructionRetired {
+                            pc,
+                            opcode,
+                            next_pc: self.cpu.registers().pc,
+                        },
+                    );
+                }
                 if !self.cpu.at_instruction_boundary() {
                     self.board.accepted_irq = Some(at);
                     fact(run, at, CPU, PceFact::IrqAccept);
@@ -499,6 +548,22 @@ impl Machine {
                 });
             }
         }
+    }
+
+    fn video_wait_end<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64, seq: u32) {
+        capture(
+            run,
+            CPU,
+            at,
+            PceFact::VideoWaitEnd {
+                seq,
+                master_clocks: self.cpu.speed().ticks(),
+            },
+        );
+    }
+
+    fn timer_irq(&self) -> bool {
+        self.cpu.io().raw_requests(top_huc6280::Lines::default()) & 4 != 0
     }
 
     fn transfer_request<X: Exec>(&self, run: &mut Execution<'_, X>, access: Access, at: u64) {
@@ -524,7 +589,7 @@ impl Machine {
             CycleStatus::Ok
         };
         if let Some(pins) = pins {
-            run.exec.hooks().work(Stage::PceInput, 1);
+            run.exec.pce_hooks().work(Stage::PceInput, 1);
             fact(run, at, CPU, PceFact::ControllerPins(pins));
         }
         if X::OBSERVED && X::Obs::BUS_STREAMS {
@@ -584,6 +649,7 @@ impl Machine {
                 },
             );
         }
+        self.capture_palette_write(run, access, storage, at);
         self.debug_probe(
             run,
             ProbeEvent::AfterWithStatus {
@@ -606,6 +672,28 @@ impl Machine {
     }
 
     #[inline]
+    fn capture_palette_write<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        access: Access,
+        storage: Option<top_bus::pce_observe::StorageByte>,
+        at: u64,
+    ) {
+        if X::OBSERVED
+            && X::Obs::PCE_CAPTURE
+            && matches!(access.direction, Direction::Write(_))
+            && storage.is_some_and(|byte| byte.id == video::PALETTE)
+            && pce_captures(run, |obs| {
+                obs.wants_pce_detail(CaptureDetail::ActivePalette)
+            })
+            && let Some(chips) = self.devices.video.chips()
+            && chips.active_picture(at)
+        {
+            capture(run, VIDEO, at, PceFact::ActivePaletteWrite);
+        }
+    }
+
+    #[inline]
     fn debug_probe<X: Exec>(
         &self,
         run: &mut Execution<'_, X>,
@@ -617,15 +705,7 @@ impl Machine {
             && let Some(observer) = run.exec.observer()
         {
             let r = self.cpu.registers();
-            let cpu = CpuSample {
-                a: r.a,
-                x: r.x,
-                y: r.y,
-                s: r.s,
-                p: r.p,
-                pc: r.pc,
-                mpr: r.mpr,
-            };
+            let cpu = self.cpu_sample();
             observer.pce_debug(&event, cpu, access, &|physical, address| {
                 let physical = if physical {
                     (address < 0x20_0000).then_some(address)?
@@ -652,6 +732,19 @@ impl Machine {
         }
     }
 
+    fn cpu_sample(&self) -> CpuSample {
+        let r = self.cpu.registers();
+        CpuSample {
+            a: r.a,
+            x: r.x,
+            y: r.y,
+            s: r.s,
+            p: r.p,
+            pc: r.pc,
+            mpr: r.mpr,
+        }
+    }
+
     fn restore_debug_arcade(&mut self, bytes: Option<&[u8]>) {
         if let (Some(bytes), Expansion::Cd(cd)) = (bytes, &mut self.devices.expansion)
             && let Some(card) = cd.arcade.as_mut()
@@ -672,6 +765,29 @@ fn fact<X: Exec>(run: &mut Execution<'_, X>, at: u64, master: u8, fact: PceFact)
                 at: Time::pce(at),
                 fact,
             }),
+        );
+    }
+    if pce_captures(run, Observer::wants_pce_capture) {
+        capture(run, master, at, fact);
+    }
+}
+
+#[inline]
+fn pce_captures<X: Exec>(run: &mut Execution<'_, X>, wants: impl FnOnce(&X::Obs) -> bool) -> bool {
+    X::OBSERVED
+        && X::Obs::PCE_CAPTURE
+        && matches!(run.pass, Pass::Run | Pass::Retain)
+        && run.exec.observer().is_some_and(|observer| wants(observer))
+}
+
+fn capture<X: Exec>(run: &mut Execution<'_, X>, master: u8, at: u64, fact: PceFact) {
+    if let Some(observer) = run.exec.observer() {
+        observer.pce_capture(
+            master,
+            PceObservation {
+                at: Time::pce(at),
+                fact,
+            },
         );
     }
 }
