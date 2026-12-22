@@ -37,7 +37,7 @@ fn fixture_config(rom: Box<[u8]>, boot: GbaBoot, bios: Box<[u8]>) -> GbaConfig {
                 sha256: rom_hash,
             }),
             wiring_sha256: [0; 32],
-            save_hardware: save,
+            save_hardware: SaveHardware::None,
             extensions_sha256: [0; 32],
             clock_rev: 1,
             tie_rev: 1,
