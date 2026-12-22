@@ -671,6 +671,11 @@ impl Debugger {
         self.symbols = symbols::Browser::pce(symbols);
     }
 
+    /// Populate the symbol browser from GBA sidecars.
+    pub fn set_gba_symbols(&mut self, symbols: &top_probe::symbols::gba::GbaSymbols) {
+        self.symbols = symbols::Browser::gba(symbols);
+    }
+
     /// Names from a PC-FX program's sidecars, for the CPU at `source`.
     pub fn set_v810_symbols(
         &mut self,

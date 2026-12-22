@@ -20,7 +20,8 @@ const STT_ARM_TFUNC: u8 = 13;
 
 #[derive(Clone, Debug)]
 pub struct GbaSymbols {
-    names: BTreeMap<String, Option<u32>>,
+    names: BTreeMap<String, BTreeMap<u32, String>>,
+    count: usize,
     labels: BTreeMap<u32, String>,
     source: SourceLines,
 }
@@ -29,6 +30,7 @@ impl Default for GbaSymbols {
     fn default() -> Self {
         Self {
             names: BTreeMap::new(),
+            count: 0,
             labels: BTreeMap::new(),
             source: SourceLines::linear(),
         }
@@ -38,7 +40,59 @@ impl Default for GbaSymbols {
 impl GbaSymbols {
     #[must_use]
     pub fn lookup(&self, name: &str) -> Option<u32> {
-        self.names.get(name).copied().flatten()
+        let addresses = self.names.get(name)?;
+        (addresses.len() == 1)
+            .then(|| addresses.keys().next().copied())
+            .flatten()
+    }
+
+    /// All imported bindings as name, CPU address and origin file.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, u32, &str)> {
+        self.names.iter().flat_map(|(name, addresses)| {
+            addresses
+                .iter()
+                .map(move |(&address, origin)| (name.as_str(), address, origin.as_str()))
+        })
+    }
+
+    /// Find a cartridge's sidecars through host-supplied bounded readers.
+    /// Missing files are routine. Individual import errors become diagnostics.
+    pub fn load(
+        image_name: &str,
+        mut read: impl FnMut(&str, usize) -> Result<Option<Vec<u8>>, String>,
+        source: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
+    ) -> (Self, Vec<String>) {
+        let stem = image_name
+            .rsplit_once('.')
+            .map_or(image_name, |(stem, _)| stem);
+        let mut symbols = GbaSymbols::default();
+        let mut messages = Vec::new();
+        for extension in SIDECAR_EXTENSIONS {
+            for candidate in
+                [stem, image_name]
+                    .into_iter()
+                    .take(if stem == image_name { 1 } else { 2 })
+            {
+                let name = format!("{candidate}.{extension}");
+                match read(&name, MAX_SIDECAR_BYTES) {
+                    Ok(None) => {}
+                    Ok(Some(bytes)) => match symbols.import_named(&name, &bytes) {
+                        Ok(warnings) => {
+                            messages.extend(
+                                warnings
+                                    .into_iter()
+                                    .map(|warning| format!("{name}: {warning}")),
+                            );
+                            break;
+                        }
+                        Err(error) => messages.push(format!("{name}: {error}")),
+                    },
+                    Err(error) => messages.push(format!("{name}: {error}")),
+                }
+            }
+        }
+        symbols.load_sources(source);
+        (symbols, messages)
     }
 
     #[must_use]
@@ -65,11 +119,15 @@ impl GbaSymbols {
     /// # Errors
     /// Unsupported or malformed input, or a sidecar exceeding the size limit.
     pub fn import(&mut self, data: &[u8]) -> Result<Vec<String>, String> {
+        self.import_named("In-memory sidecar", data)
+    }
+
+    fn import_named(&mut self, origin: &str, data: &[u8]) -> Result<Vec<String>, String> {
         if data.len() > MAX_SIDECAR_BYTES {
             return Err("GBA sidecar exceeds the size limit".into());
         }
         if data.starts_with(b"\x7fELF") {
-            return self.add_elf(data);
+            return self.add_elf(origin, data);
         }
         let text = core::str::from_utf8(data).map_err(message)?;
         let mut in_map = false;
@@ -89,31 +147,27 @@ impl GbaSymbols {
             return Err("no GBA symbols found".into());
         }
         for (address, name) in entries {
-            self.insert(address, name);
+            self.insert(address, name, origin);
         }
         Ok(Vec::new())
     }
 
-    fn insert(&mut self, address: u32, name: &str) {
+    fn insert(&mut self, address: u32, name: &str, origin: &str) {
         if name.starts_with('$') || name.starts_with(".L") || name.is_empty() {
             return;
         }
-        if self.names.len() < MAX_SYMBOLS || self.names.contains_key(name) {
-            self.names
-                .entry(name.into())
-                .and_modify(|prior| {
-                    if *prior != Some(address) {
-                        *prior = None;
-                    }
-                })
-                .or_insert(Some(address));
-            if self.labels.len() < MAX_SYMBOLS {
-                self.labels.entry(address).or_insert_with(|| name.into());
-            }
+        if self.count >= MAX_SYMBOLS {
+            return;
+        }
+        let addresses = self.names.entry(name.into()).or_default();
+        if let alloc::collections::btree_map::Entry::Vacant(entry) = addresses.entry(address) {
+            entry.insert(origin.into());
+            self.labels.entry(address).or_insert_with(|| name.into());
+            self.count += 1;
         }
     }
 
-    fn add_elf(&mut self, data: &[u8]) -> Result<Vec<String>, String> {
+    fn add_elf(&mut self, origin: &str, data: &[u8]) -> Result<Vec<String>, String> {
         let elf = ElfBytes::<AnyEndian>::minimal_parse(data).map_err(message)?;
         if data.get(4..6) != Some(&[1, 1])
             || elf.ehdr.e_type != abi::ET_EXEC
@@ -158,7 +212,7 @@ impl GbaSymbols {
 
         let compressed = compressed_dwarf_section(&elf)?;
         for (address, name) in entries {
-            self.insert(address, name);
+            self.insert(address, name, origin);
         }
         let mut warnings = Vec::new();
         if let Some(section) = compressed {
@@ -175,7 +229,7 @@ impl GbaSymbols {
                     && matches!(address >> 24, 2 | 3 | 8..=13)
                     && !self.names.contains_key(name)
                 {
-                    self.insert(address & !1, name);
+                    self.insert(address & !1, name, origin);
                 }
                 Ok(())
             },

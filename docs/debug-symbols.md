@@ -487,9 +487,9 @@ header of `crates/top-probe/src/symbols/v810.rs`.
 
 # Game Boy Advance debugger symbols and source
 
-Native hosts can discover GBA sidecars with `GbaSession::gba_load_symbols`
-using their bounded file reader and source resolver. For `game.gba`, the
-loader looks for `game.elf`, `game.map` and `game.sym`, with appended names
+The desktop loads sidecars for loose GBA images. Native hosts can use
+`GbaSession::gba_load_symbols` with their bounded file reader and source
+resolver. For `game.gba`, the loader looks for `game.elf`, `game.map` and `game.sym`, with appended names
 such as `game.gba.elf` as fallbacks. Hosts can also import the files
 explicitly with `GbaSymbols::import` and install the table with
 `GbaSession::set_symbols`.

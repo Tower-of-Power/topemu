@@ -503,6 +503,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if let Some((symbols, diagnostics)) = staged.pce_symbols() {
             self.debugger.set_pce_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();
+        } else if let Some((symbols, diagnostics)) = staged.gba_symbols() {
+            self.debugger.set_gba_symbols(symbols);
+            self.debugger.symbol_diagnostics = diagnostics.to_vec();
         } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
             self.debugger.set_ngp_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();

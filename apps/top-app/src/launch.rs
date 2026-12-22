@@ -2642,6 +2642,14 @@ impl Staged {
         }
     }
 
+    /// GBA sidecar names and import diagnostics.
+    pub fn gba_symbols(&self) -> Option<(&top_session::gba_symbols::GbaSymbols, &[String])> {
+        match &self.launch {
+            Launch::Gba(start) => Some((&start.symbols, &start.symbol_diagnostics)),
+            _ => None,
+        }
+    }
+
     /// Pocket sidecar names, and why a file beside the image was not loaded.
     pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
         match &self.launch {
