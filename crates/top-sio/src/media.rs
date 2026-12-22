@@ -7,18 +7,18 @@
 //! Atari 400/800/XL/XE/XEGS SIO peripherals (disk drive, cassette recorder) and
 //! the executable loader that runs from a virtual disk. The formats are host
 //! files, not hardware: nothing here depends on the console model or region.
-//! Drive, recorder and bus behaviour belong to the crate root header, not to
-//! this module.
+//! Drive behaviour belongs to `top_a8::drive`, recorder and bus behaviour to
+//! the crate root header, not to this module.
 //!
 //! # Overview
 //!
 //! A parser turns a byte slice into a disk (sectors with controller status and
 //! angular position), a tape (timed marks, spaces and bytes) or a program
 //! (ordered segments). It never modifies the source bytes. All multi-byte
-//! fields are little-endian. The crate root header owns the drive and recorder:
-//! it consumes the sector copies and tape levels defined here, and it defines
-//! sector placement for images without timing. The reference for every choice
-//! is Altirra 4.40
+//! fields are little-endian. `top_a8::drive` owns the drive and the crate root
+//! header the recorder: they consume the sector copies and tape levels defined
+//! here, and the drive defines sector placement for images without timing. The
+//! reference for every choice is Altirra 4.40
 //! \[1]-\[6]; Atari800 \[7]-\[9] is compared where it matters. Where Altirra
 //! would fault on a malformed file, this contract returns a typed error
 //! instead; those cases are marked "(ours)".
@@ -200,7 +200,7 @@
 //!    divided by sectors per track, rounded up, then halved (rounded up) for
 //!    two sides.
 //! 9. These images store no angles. For 5.25-inch FM, enhanced and 256-byte
-//!    geometries the placement is the one in the crate root header ("Sector
+//!    geometries the placement is the one in `top_a8::drive` ("Sector
 //!    positions"); it is not restated here. That header has no row for
 //!    sectors of 512 bytes or more or for the high-density geometries of rule
 //!    8. For those, follow Altirra (`single-source (Altirra)`): 512 bytes or
@@ -261,7 +261,7 @@
 //!
 //! Copy protection is visible only through these per-copy facts. Which copy a
 //! read finds, retries, command timing, the status of other drive profiles and
-//! the bytes of a weak sector are behaviour of the crate root header ("Read").
+//! the bytes of a weak sector are behaviour of `top_a8::drive` ("Read").
 //!
 //! 19. Status is supplied as a 1050 reports it, active low: start from `$FF`,
 //!     clear bit 5 for a deleted mark, bit 3 for a CRC error and bit 4 for a

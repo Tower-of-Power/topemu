@@ -3134,6 +3134,10 @@ version = "0.1.0"
 [[package]]
 name = "top-a8"
 version = "0.1.0"
+dependencies = [
+ "top-sio",
+ "top-state",
+]
 
 [[package]]
 name = "top-achievements"

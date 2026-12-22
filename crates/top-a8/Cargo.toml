@@ -9,3 +9,7 @@ description = "Atari 8-bit computer family hardware modules for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-sio = { path = "../top-sio" }
+top-state = { path = "../top-state" }
