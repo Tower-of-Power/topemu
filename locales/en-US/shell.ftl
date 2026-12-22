@@ -2039,3 +2039,6 @@ debug-jag-bus-writer-pc = Go to last writer at { $pc }
 debug-jag-bus-writer-dma = Last writer: DMA beat { $beat } at tick { $at }
 debug-jag-bus-writer-unknown = The last write was recorded, but its source instruction is unknown.
 debug-jag-bus-writer-missing = No write recorded for this byte since tick { $from }.
+
+debug-a7800-ym-status = Status
+debug-a7800-ym-key-on = Key on

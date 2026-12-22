@@ -1469,3 +1469,24 @@ mod claims {
         ));
     }
 }
+
+#[test]
+fn atari7800_audio_inspector_shows_only_fitted_xm_chips() {
+    use top_core::cartridge::a7800::Expansion;
+
+    let plain = fixture(|_| {});
+    let view = plain.a7800_audio().unwrap();
+    assert!(view.xm_pokey.is_none());
+    assert!(view.ym2151.is_none());
+
+    let xm = fixture(|config| config.cartridge.expansion = Expansion::Xm);
+    let view = xm.a7800_audio().unwrap();
+    assert!(view.xm_pokey.is_some());
+    let ym = view.ym2151.unwrap();
+    assert_eq!(ym.stereo, [0; 2]);
+    assert!(
+        ym.channels
+            .iter()
+            .all(|channel| channel.key_on == [false; 4])
+    );
+}

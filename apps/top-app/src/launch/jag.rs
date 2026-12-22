@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Explicit desktop launch for Jaguar board bring-up.
 
-use std::{collections::BTreeSet, ffi::OsString, fs, io, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    fs,
+    io::{self, Read as _},
+    path::{Path, PathBuf},
+};
 use top_content::Source;
 use top_i18n::t;
 use top_runtime::{
     config::Config,
     launch::jag::{
-        Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Expansion,
-        Firmware, JagLaunch, JagOptions, JagStandard, MemoryTrack, Profile, Role,
+        Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Executable,
+        Expansion, Firmware, JagLaunch, JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack,
+        Profile, Role, Sideload, SideloadError,
     },
 };
 use top_ui::settings::DataFolder;
@@ -23,6 +30,9 @@ pub(crate) struct Args {
     cd: Option<PathBuf>,
     cd_eeprom: Option<PathBuf>,
     cart: Option<PathBuf>,
+    /// The only route to the development upload; no extension selects it.
+    sideload: Option<PathBuf>,
+    ready_pc: Option<u32>,
     memory_track: Option<MemoryTrack>,
     console_kind: Console,
     expansion: Expansion,
@@ -48,6 +58,16 @@ impl Args {
                 "--cd" => launch.cd = Some(value.into()),
                 "--cd-eeprom" => launch.cd_eeprom = Some(value.into()),
                 "--cart" => launch.cart = Some(value.into()),
+                "--sideload" => launch.sideload = Some(value.into()),
+                "--sideload-ready" => {
+                    launch.ready_pc = Some(
+                        value
+                            .to_str()
+                            .and_then(|text| text.strip_prefix("0x"))
+                            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                            .ok_or_else(usage_error)?,
+                    );
+                }
                 "--memory-track" => {
                     launch.memory_track = Some(match value.to_str() {
                         Some("atmel") => MemoryTrack::At29c010,
@@ -104,7 +124,10 @@ impl Args {
                 _ => return Err(usage_error()),
             }
         }
-        if (launch.cd.is_none() && (launch.cd_eeprom.is_some() || launch.memory_track.is_some()))
+        if launch.sideload.is_some() != launch.ready_pc.is_some()
+            || (launch.sideload.is_some() && launch.cart.is_some())
+            || (launch.cd.is_none()
+                && (launch.cd_eeprom.is_some() || launch.memory_track.is_some()))
             || launch.memory_track.is_some() && launch.cart.is_none()
         {
             return Err(usage_error());
@@ -138,7 +161,7 @@ impl Args {
                 JagStandard::Ntsc
             },
         };
-        let name = label(profile.board);
+        let name = session_name(profile.board, self.sideload.is_some(), config)?;
         let console = read(self.console.as_ref(), Role::Console.name())?;
         let wave = read(self.wave.as_ref(), Role::Wave.name())?;
         let expansion = read(self.cd.as_ref(), Role::Expansion.name())?;
@@ -160,18 +183,9 @@ impl Args {
             ));
         }
         let firmware = self.configure_storage(firmware)?;
-        let format = match self.cart.as_ref().and_then(|path| path.extension()) {
-            Some(extension) if extension.eq_ignore_ascii_case("j64") => CartridgeFormat::J64,
-            _ => CartridgeFormat::Raw,
-        };
-        let cartridge = read(self.cart.as_ref(), "jag-cartridge")?
-            .map(|bytes| Cartridge::parse(&bytes, format))
-            .transpose()
-            .map_err(io::Error::other)?;
-        let cart_id = cartridge
-            .as_ref()
-            .map(Cartridge::bytes)
-            .map_or_else(|| "empty".into(), crate::game_key);
+        let cartridge = load_cartridge(self.cart.as_ref())?;
+        let sideload = load_sideload(self.sideload.as_deref(), self.ready_pc, &firmware)?;
+        let cart_id = media_id(cartridge.as_ref(), sideload.as_ref());
         let region = if self.pal { "pal" } else { "ntsc" };
         let board_id = if profile.board == Board::Cd {
             "cd"
@@ -194,7 +208,11 @@ impl Args {
             slots: std::array::from_fn(|i| states.join(format!("{key}.slot{}.state", i + 1))),
             notice: None,
         };
-        let source = Source::file(self.cart.unwrap_or_else(|| PathBuf::from(&name)));
+        let source = Source::file(
+            self.cart
+                .or(self.sideload)
+                .unwrap_or_else(|| PathBuf::from(&name)),
+        );
         Ok(Staged {
             trace: crate::load_trace::Trace::start(),
             discovery: None,
@@ -218,22 +236,51 @@ impl Args {
                 firmware,
                 machine_options: self.machine_options,
                 cartridge,
+                sideload,
                 save_paths,
                 label: name,
-                device_labels: [
-                    t!("jaguar-port-empty"),
-                    t!("jaguar-standard-pad"),
-                    t!("jaguar-team-tap"),
-                    t!("jaguar-rotary"),
-                    t!("jaguar-rotary-identified"),
-                    t!("jaguar-mouse-st"),
-                    t!("jaguar-mouse-amiga"),
-                    t!("jaguar-mouse-amiga-st-adapter"),
-                ],
+                device_labels: device_labels(),
             })),
             save_enabled: false,
             bytes: Vec::new(),
         })
+    }
+}
+
+/// Controller port device names, in the order of their device codes.
+fn device_labels() -> [String; 8] {
+    [
+        t!("jaguar-port-empty"),
+        t!("jaguar-standard-pad"),
+        t!("jaguar-team-tap"),
+        t!("jaguar-rotary"),
+        t!("jaguar-rotary-identified"),
+        t!("jaguar-mouse-st"),
+        t!("jaguar-mouse-amiga"),
+        t!("jaguar-mouse-amiga-st-adapter"),
+    ]
+}
+
+fn load_cartridge(path: Option<&PathBuf>) -> io::Result<Option<Cartridge>> {
+    let format = match path.and_then(|path| path.extension()) {
+        Some(extension) if extension.eq_ignore_ascii_case("j64") => CartridgeFormat::J64,
+        _ => CartridgeFormat::Raw,
+    };
+    read(path, "jag-cartridge")?
+        .map(|bytes| Cartridge::parse(&bytes, format))
+        .transpose()
+        .map_err(io::Error::other)
+}
+
+/// Name saves and slots after the program the session runs.
+fn media_id(cartridge: Option<&Cartridge>, sideload: Option<&Sideload>) -> String {
+    match (cartridge, sideload) {
+        (Some(cartridge), _) => crate::game_key(cartridge.bytes()),
+        (None, Some(sideload)) => format!(
+            "sideload-{}",
+            crate::game_key(&sideload.executable().file_hash())
+        ),
+        (None, None) => "empty".into(),
     }
 }
 
@@ -263,6 +310,71 @@ fn read(path: Option<&PathBuf>, role: &str) -> io::Result<Option<Vec<u8>>> {
         })
     })
     .transpose()
+}
+
+/// The console label, refusing an upload while Hardcore mode is on.
+fn session_name(board: Board, sideload: bool, config: &Config) -> io::Result<String> {
+    let name = label(board);
+    if !sideload {
+        return Ok(name);
+    }
+    let achievements = &config.retroachievements;
+    if achievements.enabled && achievements.hardcore {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            t!("jaguar-sideload-integrity"),
+        ));
+    }
+    Ok(t!("jaguar-sideload-session", console = name))
+}
+
+fn load_sideload(
+    path: Option<&Path>,
+    ready_pc: Option<u32>,
+    firmware: &Firmware,
+) -> io::Result<Option<Sideload>> {
+    path.zip(ready_pc)
+        .map(|(path, ready_pc)| {
+            let executable = Executable::parse(&read_executable(path)?).map_err(sideload_error)?;
+            Sideload::new(firmware, executable, ready_pc).map_err(sideload_error)
+        })
+        .transpose()
+}
+
+/// Read an untrusted executable without allocating past the accepted size.
+fn read_executable(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_EXECUTABLE_LEN as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                t!(
+                    "jaguar-launch-read",
+                    role = "jag-executable",
+                    path = path.display().to_string(),
+                    error = error.to_string()
+                ),
+            )
+        })?;
+    Ok(bytes)
+}
+
+fn sideload_error(error: SideloadError) -> io::Error {
+    let message = match error {
+        SideloadError::TooLarge => t!("jaguar-sideload-too-large"),
+        SideloadError::Unrecognized => t!("jaguar-sideload-unrecognized"),
+        SideloadError::Truncated => t!("jaguar-sideload-truncated"),
+        SideloadError::Layout => t!("jaguar-sideload-layout"),
+        SideloadError::Range => t!("jaguar-sideload-range"),
+        SideloadError::Entry => t!("jaguar-sideload-entry"),
+        SideloadError::Firmware => t!("jaguar-sideload-firmware"),
+        SideloadError::ReadyPc => t!("jaguar-sideload-ready-pc"),
+    };
+    io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 fn usage_error() -> io::Error {
@@ -372,5 +484,28 @@ mod tests {
         assert!(args.cd.is_none());
         assert!(!args.pal);
         assert!(Args::parse(&["--cart", "a", "--cart", "b"].map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn jaguar_sideload_needs_its_own_flags() {
+        let parse =
+            |args: &[&str]| Args::parse(&args.iter().map(OsString::from).collect::<Vec<_>>());
+        let args = parse(&["--sideload", "demo.abs", "--sideload-ready", "0xE00100"]).unwrap();
+        assert_eq!(args.sideload, Some(PathBuf::from("demo.abs")));
+        assert_eq!(args.ready_pc, Some(0x00e0_0100));
+        assert!(parse(&["--cart", "demo.abs"]).unwrap().sideload.is_none());
+        assert!(parse(&["--sideload", "demo.abs"]).is_err());
+        assert!(parse(&["--sideload-ready", "0xE00100"]).is_err());
+        assert!(
+            parse(&[
+                "--sideload",
+                "demo.abs",
+                "--sideload-ready",
+                "0xE00100",
+                "--cart",
+                "a.j64"
+            ])
+            .is_err()
+        );
     }
 }
