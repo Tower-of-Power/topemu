@@ -4,8 +4,8 @@
 use std::{io, net::SocketAddr, ops::RangeInclusive};
 
 use top_host_api::{
-    AccessKind, AddressSpace, DebugError, GBA_ARM, GBA_ARM_BUS, GbaWatch, Probe, Register,
-    RegisterPoke, Rule, RuleSelector, SourceId, Time,
+    AccessKind, AddressSpace, DebugError, GBA_ARM, GBA_ARM_BUS, GbaWatch, Probe, Rule,
+    RuleSelector, SourceId, Time,
 };
 use top_session::gba::GbaSession;
 

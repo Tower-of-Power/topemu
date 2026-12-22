@@ -338,7 +338,11 @@ impl GbaDebugMux {
     }
 
     fn id(&mut self) -> Result<RuleId, DebugError> {
-        self.next_id = self.next_id.checked_add(1).ok_or(DebugError::QueueFull)?;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .filter(|id| *id != EXCEPTION_STOP_ID)
+            .ok_or(DebugError::QueueFull)?;
         Ok(self.next_id)
     }
 
