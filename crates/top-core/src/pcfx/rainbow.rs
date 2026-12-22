@@ -1,21 +1,57 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `HuC6271` Rainbow slot at write-only ports 200–2FF, with no board IRQ.
-//! #696 mounts the decoder here. The board supplies KRAM words at the
-//! raster/block stage. See [board](super::board).
-//!
-//! CORE1 has no attached chip in this slot.
+//! `HuC6271` at write-only ports 200–2FF, with no board IRQ.
+//! KING provides one raster step and any requested KRAM bytes at line latch.
+
+use top_bus::Size;
+use top_huc6272::RainbowPort;
+use top_v810::Width;
 
 use super::devices::Device;
 
-pub(super) struct Rainbow;
+#[derive(Default)]
+pub(super) struct Rainbow(pub top_huc6271::Rainbow);
 
-impl Device for Rainbow {}
+impl Device for Rainbow {
+    fn peek(&self, port: u32, _: Width, _: u64) -> Option<u16> {
+        Some(self.0.peek_port(port))
+    }
 
-#[allow(
-    clippy::unused_self,
-    reason = "CORE1 mounts this device slot without chip state"
-)]
-impl Rainbow {
-    /// Advance the decoder's raster steps with access to the board-owned KING slot.
-    pub fn latch_line(&mut self, _king: &super::king::King, _raster: u16, _at: u64) {}
+    fn read(&mut self, port: u32, _: Width, _: u64) -> Option<u16> {
+        Some(self.0.read_port(port))
+    }
+
+    fn write(&mut self, port: u32, width: Width, data: u16, _: u64) {
+        let size = if width == Width::Byte {
+            Size::Byte
+        } else {
+            Size::Word
+        };
+        self.0.write_port(port, u32::from(data), size);
+    }
+
+    fn reset(&mut self, _: u64) {
+        self.0.reset();
+    }
+}
+
+impl RainbowPort for Rainbow {
+    fn advance_raster(&mut self) {
+        self.0.advance_raster();
+    }
+
+    fn begin_transfer(&mut self) -> bool {
+        self.0.begin_transfer()
+    }
+
+    fn begin_strip(&mut self) -> bool {
+        self.0.begin_strip()
+    }
+
+    fn wants_byte(&self) -> bool {
+        self.0.wants_byte()
+    }
+
+    fn push_byte(&mut self, byte: u8) -> bool {
+        self.0.push_byte(byte)
+    }
 }

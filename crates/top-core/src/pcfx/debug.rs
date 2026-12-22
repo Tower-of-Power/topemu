@@ -17,7 +17,7 @@ use top_v810::{Beat, BusState, Exception, ExceptionKind, Retirement, Space, Widt
 use super::{
     Pcfx, PcfxMachine, PcfxOutput, PcfxSaveStore,
     bus::Receipt,
-    machine::{CPU, TABLE},
+    machine::{CPU, KING, TABLE},
 };
 use crate::{
     Composition, Exec, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
@@ -33,6 +33,39 @@ pub const STRING_PROGRESS: u16 = 0x4603;
 pub const IRQ_LINES: u16 = 0x4604;
 pub const FIELD_WRAP: u16 = 0x4605;
 pub const VIDEO_TIMING: u16 = 0x4606;
+
+/// Byte ACK and word writes by the KING SCSI DMA initiator.
+pub const SCSI_DMA_ACK_LOW: u16 = 0x4607;
+pub const SCSI_DMA_ACK_HIGH: u16 = 0x4608;
+pub const SCSI_DMA_KRAM: u16 = 0x4609;
+
+pub(super) fn dma<X: Exec>(run: &mut Execution<'_, X>, at: u64, event: top_huc6272::DmaEvent) {
+    use top_huc6272::{DmaEffect, DmaInitiator, DmaLane, KramBank, KramPage};
+    let master = match event.initiator {
+        DmaInitiator::KingScsi => KING,
+    };
+    let resource = match (event.effect, event.lane) {
+        (DmaEffect::ScsiAck, DmaLane::Low) => SCSI_DMA_ACK_LOW,
+        (DmaEffect::ScsiAck, DmaLane::High) => SCSI_DMA_ACK_HIGH,
+        _ => SCSI_DMA_KRAM,
+    };
+    let addr = event.address.offset()
+        | (u32::from(event.address.bank() == KramBank::B) << 17)
+        | (u32::from(event.address.page() == KramPage::One) << 18);
+    run.pcfx_application(
+        resource,
+        &Apply {
+            source: SourceId::Master(master),
+            class: Class::Change,
+            at: Time::pcfx(at),
+            order: 5,
+            addr,
+            written: u32::from(event.data),
+            sampled: 0,
+            status: CycleStatus::Ok,
+        },
+    );
+}
 
 #[must_use]
 pub(super) const fn resource(beat: Beat) -> u16 {
@@ -211,6 +244,43 @@ pub(super) fn signal<X: Exec>(
 }
 
 impl System<Pcfx> {
+    /// Side-effect-free KING layer, affine and KRAM inspection.
+    #[must_use]
+    pub fn pcfx_king(&self) -> top_huc6272::KingDebugView<'_> {
+        self.machine.sys.bus.king.debug_view()
+    }
+
+    /// Peek a KRAM word using the current KING geometry.
+    #[must_use]
+    pub fn pcfx_peek_kram(&self, address: top_huc6272::KramAddress) -> u16 {
+        self.machine.sys.bus.king.peek_kram(address)
+    }
+
+    /// Side-effect-free Rainbow decoder inspection.
+    #[must_use]
+    pub fn pcfx_rainbow(&self) -> top_huc6271::DecoderView {
+        self.machine.sys.bus.rainbow.0.decoder_view()
+    }
+
+    /// Peek one decoded Rainbow row from the retained strip capture.
+    #[must_use]
+    pub fn pcfx_peek_rainbow_line(&self, row: usize) -> Option<top_huc6271::Line> {
+        self.machine.sys.bus.rainbow.0.peek_decoded_line(row)
+    }
+
+    /// Inspect held audio and decoder state without requesting a KING word.
+    #[must_use]
+    pub fn pcfx_soundbox(&self) -> super::soundbox::View {
+        self.machine.sys.bus.sound.view()
+    }
+
+    /// The mounted disc index and the drive's immutable staging bytes.
+    #[must_use]
+    pub fn pcfx_drive(&self) -> (Option<u8>, &[u8]) {
+        let drive = &self.machine.sys.bus.drive;
+        (drive.mounted, drive.chip.buffer())
+    }
+
     /// Read the `V810` bus without acknowledging or advancing any device.
     #[must_use]
     pub fn pcfx_peek(&self, space: Space, address: u32, width: Width) -> u32 {
@@ -322,8 +392,12 @@ impl System<Pcfx> {
         run.pass = Pass::Armed;
         run.from = from.edge;
         run.with_exact_matches();
-        self.machine.sys.run_av(&mut run, sink, false);
-        let cut = Time::pcfx(run.stop_at);
+        let fault = self.machine.sys.run_av(&mut run, sink, false).err();
+        let cut = Time::pcfx(
+            fault
+                .as_ref()
+                .map_or(run.stop_at, |(time, _)| time.edge.min(run.stop_at)),
+        );
         let mut ties = Vec::new();
         take_ties(&mut run.requests, cut.edge, &mut ties);
         if run.through.is_some_and(|at| at >= cut.edge) {
@@ -337,13 +411,17 @@ impl System<Pcfx> {
             retain.pass = Pass::Retain;
             retain.from = from.edge;
             retain.with_exact_matches();
-            self.machine.sys.run_av(&mut retain, sink, false);
+            if let Err((cut, fault)) = self.machine.sys.run_av(&mut retain, sink, false) {
+                self.machine.set_cut(cut);
+                return fault.outcome(cut);
+            }
             take_ties(&mut retain.requests, cut.edge, &mut ties);
         }
         self.machine.set_cut(cut);
 
+        let fault = fault.filter(|(at, _)| *at == cut);
         let inspect = run.exec;
-        if cut.edge < super::RUN_HORIZON {
+        if fault.is_none() && cut.edge < super::RUN_HORIZON {
             if let Err(error) = self.save(endpoint) {
                 mark.restore(inspect);
                 sink.rewind(output);
@@ -358,7 +436,7 @@ impl System<Pcfx> {
             test.pass = Pass::Ties;
             test.from = cut.edge;
             test.with_exact_matches();
-            self.machine.sys.run_av(&mut test, &mut (), false);
+            let _ = self.machine.sys.run_av(&mut test, &mut (), false);
             take_ties(&mut test.requests, cut.edge, &mut ties);
             retained.restore(test.exec);
             if let Err(error) = top_state::load(&mut self.machine, endpoint) {
@@ -382,7 +460,9 @@ impl System<Pcfx> {
         let mut stops = flatten(ties, |_| None);
         stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
         stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
-        if stops.is_empty() {
+        if let Some((_, fault)) = fault {
+            fault.outcome(cut)
+        } else if stops.is_empty() {
             RunOutcome::Reached(cut)
         } else {
             RunOutcome::Stopped { cut, stops }

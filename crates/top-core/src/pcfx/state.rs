@@ -4,7 +4,11 @@
 //! ROM is immutable configuration. The CPU snapshot and the board grant have
 //! independent encodings and must agree before any staged state can commit.
 
+use alloc::vec::Vec;
+
 use sha2::{Digest, Sha256};
+use top_huc6271::{Rainbow, RainbowState};
+use top_huc6272::{KingState, scsi::DriveState};
 use top_state::{
     Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -18,13 +22,14 @@ use top_v810::{Cpu, Halt, Snapshot};
 use super::{
     Pcfx, PcfxMachine, PcfxProfile, Q, RUN_HORIZON,
     backup::{CARD_PATH, INTERNAL_PATH},
-    board::{PCFX_FXBMP_SIZE, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_RAM_SIZE},
+    board::{PCFX_FXBMP_SIZE, PCFX_IRQ_KING, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_RAM_SIZE},
     bus::{BoardBus, Gates, Receipt},
     huc6261::Timing,
     input::KPort,
     machine::{ClockState, POLICY},
+    soundbox::{self, SoundBox, mixer::Mixer},
 };
-use crate::System;
+use crate::{CdMedia, FrameSource, System};
 
 pub(super) const RAM_PATH: [u8; 4] = *b"PCF0";
 const CPU_PATH: [u8; 4] = *b"CPU0";
@@ -33,10 +38,16 @@ const MIXER_PATH: [u8; 4] = *b"MIX0";
 const VIDEO_PATH: [u8; 4] = *b"VCE0";
 const BOARD: [u8; 4] = *b"PCFB";
 
+const CD_PATH: [u8; 4] = *b"CD00";
+const KING_PATH: [u8; 4] = *b"KING";
+const RAINBOW_PATH: [u8; 4] = *b"RBOW";
+const BOARD_VERSION: u16 = 2;
+const MIXER_VERSION: u16 = soundbox::mixer::VERSION;
+
 pub struct Parameters {
     pub(super) profile: PcfxProfile,
     bios: [u8; 20],
-    medium: [Medium; 1],
+    medium: Vec<Medium>,
 }
 
 impl Clone for Parameters {
@@ -44,24 +55,54 @@ impl Clone for Parameters {
         Self {
             profile: self.profile,
             bios: self.bios,
-            medium: [Medium {
-                hash: self.medium[0].hash,
-                len: self.medium[0].len,
-            }],
+            medium: self
+                .medium
+                .iter()
+                .map(|m| Medium {
+                    hash: m.hash,
+                    len: m.len,
+                })
+                .collect(),
         }
     }
 }
 
 impl Parameters {
-    pub(super) fn new(profile: PcfxProfile, bios: [u8; 20], image: &[u8]) -> Self {
+    pub(super) fn new(
+        profile: PcfxProfile,
+        bios: [u8; 20],
+        image: &[u8],
+        discs: &[CdMedia],
+    ) -> Self {
+        let mut medium = Vec::with_capacity(discs.len() + 1);
+        medium.push(Medium {
+            hash: Sha256::digest(image).into(),
+            len: image.len() as u64,
+        });
+        medium.extend(discs.iter().map(|disc| {
+            let mut hash = Sha256::new();
+            hash.update(disc.identity());
+            hash.update(disc.media_digest());
+            hash.update(disc.lead_out().to_le_bytes());
+            for track in disc.tracks() {
+                hash.update(track.start.to_le_bytes());
+                hash.update(track.index_one.to_le_bytes());
+                hash.update([u8::from(track.data)]);
+            }
+            Medium {
+                hash: hash.finalize().into(),
+                len: u64::from(disc.lead_out()) * 2448,
+            }
+        }));
         Self {
             profile,
             bios,
-            medium: [Medium {
-                hash: Sha256::digest(image).into(),
-                len: image.len() as u64,
-            }],
+            medium,
         }
+    }
+
+    fn disc_count(&self) -> usize {
+        self.medium.len() - 1
     }
 
     fn geometry(&self) -> [u8; 15] {
@@ -90,6 +131,10 @@ impl Parameters {
         hash.update(self.bios);
         hash.update(self.geometry());
         hash.update(top_v810::BEHAVIOUR_REV.to_le_bytes());
+        for medium in &self.medium[1..] {
+            hash.update(medium.hash);
+            hash.update(medium.len.to_le_bytes());
+        }
         let mut result = [0; 16];
         result.copy_from_slice(&hash.finalize()[..16]);
         result
@@ -129,6 +174,8 @@ struct Board {
     clock: ClockState,
     #[id(2)]
     gates: Gates,
+    #[id(3)]
+    mounted: Option<u8>,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -142,11 +189,19 @@ pub struct PcfxScalars {
     #[id(4)]
     input: KPort,
     #[id(5)]
-    pcm: u64,
+    mixer: Mixer,
     #[id(6)]
     board: Board,
     #[id(7)]
     video: Timing,
+    #[id(8)]
+    king: KingState,
+    #[id(9)]
+    cd: DriveState,
+    #[id(10)]
+    rainbow: RainbowState,
+    #[id(11)]
+    sound: SoundBox,
 }
 
 impl PcfxMachine {
@@ -156,12 +211,17 @@ impl PcfxMachine {
             internal: self.bus.internal.generation,
             cpu: self.cpu.snapshot(),
             input: self.bus.kport,
-            pcm: self.pcm,
+            mixer: self.mixer,
             board: Board {
                 clock: self.clock,
                 gates: self.bus.gates,
+                mounted: self.bus.drive.mounted,
             },
             video: self.bus.encoder,
+            king: *self.bus.king.state(),
+            cd: self.bus.drive.chip.state(),
+            rainbow: self.bus.rainbow.0.state(),
+            sound: self.bus.sound,
         }
     }
 }
@@ -176,7 +236,7 @@ impl Stateful for PcfxMachine {
     type Scalars = PcfxScalars;
     type Config = Parameters;
     const CHUNK: [u8; 4] = BOARD;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = BOARD_VERSION;
 
     fn config(&self) -> &Parameters {
         &self.params
@@ -192,7 +252,19 @@ impl Stateful for PcfxMachine {
         self.bus.gates = s.board.gates;
         self.bus.kport = s.input;
         self.bus.encoder = s.video;
-        self.pcm = s.pcm;
+        self.mixer = s.mixer;
+        self.bus
+            .king
+            .load_state(s.king)
+            .expect("validated KING continuation");
+        self.bus
+            .drive
+            .chip
+            .load_state(s.cd)
+            .expect("validated CD continuation");
+        self.bus.drive.mounted = s.board.mounted;
+        self.bus.rainbow.0.load_scalars(&s.rainbow);
+        self.bus.sound = s.sound;
         self.bus.internal.generation = s.internal;
         if let Some(card) = &mut self.bus.card {
             card.generation = s.card.unwrap_or_default();
@@ -201,10 +273,20 @@ impl Stateful for PcfxMachine {
 
     fn validate(s: &PcfxScalars, config: &Parameters) -> Result<(), StateError> {
         cpu(s)?;
+        s.king.validate()?;
+        s.cd.validate()?;
+        Rainbow::validate(&s.rainbow, &())?;
+        s.sound.validate()?;
+        s.mixer.validate()?;
+        if s.mixer.held() != s.sound.levels([0; 2]) {
+            return Err(StateError::InvalidScalar);
+        }
         if (config.profile.fxbmp() != s.card.is_some())
             || s.board.clock.reset != s.cpu.reset_pending()
             || s.board.clock.locked != s.cpu.caxi_bus_locked()
-            || s.pcm == 0
+            || s.board
+                .mounted
+                .is_some_and(|index| usize::from(index) >= config.disc_count() || s.cd.tray_open())
             || s.board.clock.handler.is_some_and(|pc| pc & 1 != 0)
         {
             return Err(StateError::InvalidScalar);
@@ -222,7 +304,11 @@ impl Stateful for PcfxMachine {
             || !s.board.gates.valid(edge)
             || !s.input.valid(edge)
             || !s.video.valid(edge)
-            || s.pcm != edge.div_ceil(PcfxTimebase::SAMPLE).max(1)
+            || !super::valid_clock_deadline(c.king_at, edge, Q - 1)
+            || s.mixer.index() != edge.div_ceil(PcfxTimebase::SAMPLE).saturating_sub(1)
+            || s.mixer.at() > edge.saturating_sub(1)
+            || s.sound.next_due_half() < edge.div_ceil(Q / 2)
+            || s.sound.next_due_half() - edge.div_ceil(Q / 2) > soundbox::BASE_PERIOD_HALF
             || [s.card.unwrap_or_default(), s.internal]
                 .iter()
                 .any(|&generation| {
@@ -244,7 +330,7 @@ impl Stateful for PcfxMachine {
                         .iter()
                         .flatten()
                         .any(|prior| prior.ordinal == event.ordinal)
-                    || !event.valid()
+                    || !event.valid(config.disc_count())
                     || prior.is_some_and(|p| p >= key)
                 {
                     return Err(StateError::InvalidScalar);
@@ -255,7 +341,8 @@ impl Stateful for PcfxMachine {
             }
         }
         let current_cpu = cpu(s)?;
-        let lines = (u8::from(s.input.irq) << PCFX_IRQ_KPORT)
+        let lines = (u8::from(s.king.irq_level()) << PCFX_IRQ_KING)
+            | (u8::from(s.input.irq) << PCFX_IRQ_KPORT)
             | (u8::from(s.board.gates.timer.irq()) << PCFX_IRQ_TIMER);
         if current_cpu.interrupts() != s.board.gates.irq.pins(lines) {
             return Err(StateError::InvalidScalar);
@@ -290,7 +377,10 @@ impl Stateful for PcfxMachine {
         if let Some(card) = &self.bus.card {
             f(&card.cells);
         }
+        f(self.bus.drive.chip.buffer_block());
+        f(self.bus.king.kram());
         f(&self.bus.dram);
+        self.bus.rainbow.0.blocks(f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -298,7 +388,10 @@ impl Stateful for PcfxMachine {
         if let Some(card) = &mut self.bus.card {
             f(&mut card.cells);
         }
+        f(self.bus.drive.chip.buffer_block_mut());
+        f(self.bus.king.kram_mut());
         f(&mut self.bus.dram);
+        self.bus.rainbow.0.blocks_mut(f);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -323,10 +416,14 @@ impl Stateful for PcfxMachine {
         if let Some(card) = s.card {
             card.put(w);
         }
+        s.cd.put(w);
         s.cpu.put(w);
         s.input.put(w);
-        s.pcm.put(w);
+        s.king.put(w);
+        s.mixer.put(w);
         s.board.put(w);
+        s.rainbow.put(w);
+        s.sound.put(w);
         s.video.put(w);
     }
 
@@ -338,10 +435,14 @@ impl Stateful for PcfxMachine {
             generation.get(r)?;
             s.card = Some(generation);
         }
+        s.cd.get(r)?;
         s.cpu.get(r)?;
         s.input.get(r)?;
-        s.pcm.get(r)?;
+        s.king.get(r)?;
+        s.mixer.get(r)?;
         s.board.get(r)?;
+        s.rainbow.get(r)?;
+        s.sound.get(r)?;
         s.video.get(r)
     }
 
@@ -363,30 +464,43 @@ fn hash(s: &PcfxScalars, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
     if let Some(card) = s.card {
         one(&mut f, CARD_PATH, *b"FXBM", &card);
     }
+    one(&mut f, CD_PATH, top_huc6272::scsi::SCHEMA.tag, &s.cd);
     one(&mut f, CPU_PATH, *b"V810", &s.cpu);
     one(&mut f, INPUT_PATH, *b"FXIN", &s.input);
-    one(&mut f, MIXER_PATH, *b"FXMX", &s.pcm);
+    one(&mut f, KING_PATH, top_huc6272::CHUNK, &s.king);
+    one(&mut f, MIXER_PATH, *b"FXMX", &s.mixer);
     one(&mut f, RAM_PATH, BOARD, &s.board);
+    one(&mut f, RAINBOW_PATH, Rainbow::CHUNK, &s.rainbow);
+    one(&mut f, soundbox::PATH, soundbox::CHUNK, &s.sound);
     one(&mut f, VIDEO_PATH, *b"FXVT", &s.video);
 }
 
 fn describe(w: &mut impl Put, card: bool) {
-    fn one<T: Pod>(w: &mut impl Put, path: [u8; 4], tag: [u8; 4]) {
+    fn one<T: Pod>(w: &mut impl Put, path: [u8; 4], tag: [u8; 4], version: u16) {
         w.put(&path);
         w.put(&tag);
-        1u16.put(w);
+        version.put(w);
         T::describe(w);
     }
     w.put(b"PCFP");
-    one::<u64>(w, INTERNAL_PATH, *b"FXBI");
+    one::<u64>(w, INTERNAL_PATH, *b"FXBI", 1);
     if card {
-        one::<u64>(w, CARD_PATH, *b"FXBM");
+        one::<u64>(w, CARD_PATH, *b"FXBM", 1);
     }
-    one::<Snapshot>(w, CPU_PATH, *b"V810");
-    one::<KPort>(w, INPUT_PATH, *b"FXIN");
-    one::<u64>(w, MIXER_PATH, *b"FXMX");
-    one::<Board>(w, RAM_PATH, BOARD);
-    one::<Timing>(w, VIDEO_PATH, *b"FXVT");
+    one::<DriveState>(
+        w,
+        CD_PATH,
+        top_huc6272::scsi::SCHEMA.tag,
+        top_huc6272::scsi::SCHEMA.version,
+    );
+    one::<Snapshot>(w, CPU_PATH, *b"V810", 1);
+    one::<KPort>(w, INPUT_PATH, *b"FXIN", 1);
+    one::<KingState>(w, KING_PATH, top_huc6272::CHUNK, top_huc6272::VERSION);
+    one::<Mixer>(w, MIXER_PATH, *b"FXMX", MIXER_VERSION);
+    one::<Board>(w, RAM_PATH, BOARD, BOARD_VERSION);
+    one::<RainbowState>(w, RAINBOW_PATH, Rainbow::CHUNK, Rainbow::VERSION);
+    one::<SoundBox>(w, soundbox::PATH, soundbox::CHUNK, soundbox::VERSION);
+    one::<Timing>(w, VIDEO_PATH, *b"FXVT", 1);
 }
 
 impl FileMachine for PcfxMachine {
@@ -409,27 +523,38 @@ fn visit(s: &mut PcfxScalars, v: &mut impl Visitor) -> Result<(), Error> {
         v: &mut impl Visitor,
         path: [u8; 4],
         tag: [u8; 4],
+        version: u16,
         value: &mut T,
     ) -> Result<(), Error> {
         v.instance(
             path,
             &Schema {
                 tag,
-                version: 1,
+                version,
                 previous: None,
             },
             value,
         )
     }
-    one(v, INTERNAL_PATH, *b"FXBI", &mut s.internal)?;
+    one(v, INTERNAL_PATH, *b"FXBI", 1, &mut s.internal)?;
     if let Some(card) = &mut s.card {
-        one(v, CARD_PATH, *b"FXBM", card)?;
+        one(v, CARD_PATH, *b"FXBM", 1, card)?;
     }
-    one(v, CPU_PATH, *b"V810", &mut s.cpu)?;
-    one(v, INPUT_PATH, *b"FXIN", &mut s.input)?;
-    one(v, MIXER_PATH, *b"FXMX", &mut s.pcm)?;
-    one(v, RAM_PATH, BOARD, &mut s.board)?;
-    one(v, VIDEO_PATH, *b"FXVT", &mut s.video)
+    v.instance(CD_PATH, &top_huc6272::scsi::SCHEMA, &mut s.cd)?;
+    one(v, CPU_PATH, *b"V810", 1, &mut s.cpu)?;
+    one(v, INPUT_PATH, *b"FXIN", 1, &mut s.input)?;
+    v.instance(KING_PATH, &top_huc6272::SCHEMA, &mut s.king)?;
+    one(v, MIXER_PATH, *b"FXMX", MIXER_VERSION, &mut s.mixer)?;
+    one(v, RAM_PATH, BOARD, BOARD_VERSION, &mut s.board)?;
+    v.instance(RAINBOW_PATH, &top_huc6271::SCHEMA, &mut s.rainbow)?;
+    one(
+        v,
+        soundbox::PATH,
+        soundbox::CHUNK,
+        soundbox::VERSION,
+        &mut s.sound,
+    )?;
+    one(v, VIDEO_PATH, *b"FXVT", 1, &mut s.video)
 }
 
 pub struct PcfxFileTools {
