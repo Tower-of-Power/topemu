@@ -215,6 +215,7 @@ settings-value-adapters = 自作ソフト / アダプター
 settings-cartridge-board-heading = { $kind ->
         [neogeo] 基板
         [a2600] カートリッジ方式
+        [a5200] カートリッジの種類
        *[cartridge] カートリッジ基板
     }
 # Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
@@ -894,3 +895,66 @@ tdo-nvram-export-profile = 作業コピーには別の保存先を選んでく�
 tdo-control-fire = 発射
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = コイン
+
+## PC Engine CD.
+
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard1 = CD-ROM² System Card 1.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2 = CD-ROM² System Card 2.x
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2-us = TurboGrafx CD System Card 2.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3 = Super CD-ROM² System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3-us = Super System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-blue = Games Express 青カード
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-green = Games Express 緑カード
+# Context: BIOS list status of a PC Engine CD boot card with no file. Room: ~16 characters.
+pce-bios-missing = 見つかりません
+# Context: BIOS list status: the file has the wrong size; $expected is in KiB, $actual in bytes. Room: one line.
+pce-bios-size = サイズが違います: { $expected } KiB のはずが { $actual } バイトです
+# Context: BIOS list status: the file is no known boot card. Room: one line.
+pce-bios-unknown = 不明なダンプです
+# Context: BIOS list status: the file is another card; $found is that card's name. Room: one line.
+pce-bios-mismatch = これは { $found } です
+
+## PC-FX desktop.
+
+# Context: Game menu item and Home button that boot a PC-FX console without a disc inserted. Room: ~24 characters.
+pcfx-start-console = PC-FX（ディスクなし）
+# Context: BIOS settings row and launch-failure text: the PC-FX console BIOS. Room: ~28 characters.
+settings-bios-slot-pcfx-bios = PC-FX BIOS
+# Context: BIOS settings status when no PC-FX BIOS file is chosen or found. Room: ~20 characters.
+pcfx-bios-needed = ファイルが必要です
+# Context: BIOS settings note under the PC-FX BIOS row; says which files are accepted.
+pcfx-bios-accepted = PC-FX BIOS 1.00（1 MiB）。
+# Context: BIOS settings note and launch refusal for the 1.01 PC-FX BIOS, which cannot boot yet.
+pcfx-bios-unqualified = PC-FX BIOS 1.01 にはまだ対応していません。BIOS 1.00 を選んでください。
+# Context: BIOS settings note and launch refusal when there is no PC-FX BIOS.
+pcfx-bios-missing = 設定 → BIOS で PC-FX の BIOS を選んでください。
+# Context: The chosen PC-FX BIOS file has the wrong size; $bytes is its size.
+pcfx-bios-size = このファイルは { $bytes } バイトです。PC-FX の BIOS は 1 MiB です。
+# Context: The chosen PC-FX BIOS file is not one of the recognised dumps.
+pcfx-bios-unknown = このファイルは既知の PC-FX BIOS ではありません。
+# Context: The chosen file is the ROM of the PC-FXGA expansion card for PCs.
+pcfx-bios-fxga = これは PC-FXGA ボードの ROM で、本体の BIOS ではありません。
+# Context: The chosen file is the ROM of the FX-SCSI adapter; FX-SCSI is its product name.
+pcfx-bios-scsi = これは FX-SCSI の ROM で、本体の BIOS ではありません。
+# Context: The chosen PC-FX BIOS file cannot be read; $error is the system's message.
+pcfx-bios-unreadable = BIOS ファイルを読み込めませんでした: { $error }
+# Context: Launch refusal for a disc made for the PC-FXGA expansion card.
+pcfx-disc-fxga = PC-FXGA 用ディスクには対応していません。
+# Context: Launch refusal for a disc set that mixes PC-FX discs with another console's.
+pcfx-disc-foreign = このセットに別の機種用のディスクが含まれています。
+# Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
+pcfx-export-live = 別のファイルを選んでください。このファイルには本体がバックアップメモリを保存しています。
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
+settings-cartridge-help-a5200 = 「自動」はファイルについて分かっている情報を使います。ゲームが起動しない、または表示がおかしい場合は種類を選んでください。
+# Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
+settings-bios-slot-a5200-stock-bios = Atari 5200 BIOS

@@ -29,7 +29,7 @@ use super::{
     board::Board,
     bus::{Arbiter, Port, ReadyPort, RiscPort, deadline},
     cart::{Cartridge, CartridgeFormat},
-    debug::{Capture, DebugAccess, DebugEvent},
+    debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
     firmware::Firmware,
     ports::Pad,
@@ -41,8 +41,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-13/tie-1";
-pub const EPOCH: u32 = 13;
+pub(super) const POLICY: &[u8] = b"jag/epoch-14/tie-1";
+pub const EPOCH: u32 = 14;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -117,6 +117,7 @@ pub enum JagBootError {
     CartridgeLength(usize),
     CdMedia,
     Sideload(SideloadError),
+    MemoryTrack,
     CdSpeedUnavailable,
     State(StateError),
 }
@@ -125,7 +126,10 @@ impl core::fmt::Display for JagBootError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::CartridgeLength(len) => write!(f, "unsupported Jaguar cartridge size {len}"),
-            Self::CdMedia => f.write_str("unsupported Jaguar CD media set"),
+            Self::MemoryTrack => {
+                f.write_str("Memory Track requires a Jaguar CD board and cartridge ROM")
+            }
+            Self::CdMedia => f.write_str("unsupported Jaguar CD media or storage configuration"),
             Self::Sideload(err) => err.fmt(f),
             Self::CdSpeedUnavailable => {
                 f.write_str("CD speed override requires a qualified Jaguar CD row")
@@ -204,6 +208,7 @@ impl JagMachine {
         let mut signals = Signals::default();
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
+            observe_field(debug, &board.tom.raster, at, self.bus.period);
             board
                 .op
                 .sample_video(at, &board.tom.raster, board.state.unlocked, &mut self.bus);
@@ -243,7 +248,7 @@ impl JagMachine {
             let busy = core::mem::take(&mut board.gpu_host_busy);
             let tick = if D::ENABLED {
                 let (tick, trace) = board.gpu.tick_debug(&mut port, busy);
-                Self::observe_gpu(debug, tick, trace);
+                observe_risc(debug, Variant::Gpu, tick, trace);
                 tick
             } else {
                 board.gpu.tick(&mut port, busy)
@@ -259,14 +264,14 @@ impl JagMachine {
             if board.gpu.take_cpu_irq() {
                 signals.tom |= 1 << 1;
             }
-            board.jerry.tick(at, &mut self.bus);
+            board.jerry.tick(at, &mut self.bus, debug);
         }
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
             return;
         }
         self.tick_cpu(at, &inputs, run, debug);
-        self.post_and_grant(at, run);
+        self.post_and_grant(at, run, debug);
     }
 
     fn tick_cpu<X: Exec, D: Capture>(
@@ -400,87 +405,12 @@ impl JagMachine {
         self.board.state.sideloaded = true;
     }
 
-    fn observe_gpu(debug: &mut impl Capture, tick: top_jrisc::Tick, trace: top_jrisc::DebugTick) {
-        let variant = top_jrisc::Variant::Gpu;
-        if let Some(pc) = trace.handler {
-            debug.push(DebugEvent::RiscHandler { variant, pc });
-        }
-        if let Some((pc, address, data)) = trace.matrix_read {
-            let access = DebugAccess {
-                master: GPU,
-                address,
-                width: 4,
-                lanes: 0xf0,
-                kind: top_bus::CycleKind::Read,
-                data: u64::from(data),
-                status: top_bus::CycleStatus::Ok,
-                sequence: None,
-                pc: Some(pc),
-            };
-            debug.push(DebugEvent::AccessStart(access));
-            debug.push(DebugEvent::Access(access));
-        }
-        if let Some(transfer) = tick
-            .transfer
-            .filter(|transfer| transfer.kind != top_jrisc::Kind::Fetch)
-        {
-            if transfer.seq.is_none() {
-                let width = transfer.width as u8;
-                debug.push(DebugEvent::RiscAccess(DebugAccess {
-                    master: GPU,
-                    address: transfer.address,
-                    width,
-                    lanes: u8::MAX << (8 - width),
-                    kind: super::bus::risc_kind(transfer.kind),
-                    data: transfer.data,
-                    status: top_bus::CycleStatus::Ok,
-                    sequence: None,
-                    pc: trace.transfer_pc,
-                }));
-            }
-            if transfer.kind == top_jrisc::Kind::Write
-                && let Some(pc) = trace.transfer_pc
-            {
-                debug.push(DebugEvent::RiscRetire {
-                    variant,
-                    pc,
-                    branch: false,
-                });
-            }
-        }
-        if let Some(commit) = tick.commit {
-            debug.push(DebugEvent::RiscRetire {
-                variant,
-                pc: commit.pc,
-                branch: false,
-            });
-        }
-        if let Some(source) = tick.interrupt {
-            debug.push(DebugEvent::RiscIrq { variant, source });
-        }
-        if let Some((pc, word)) = trace.start {
-            debug.push(DebugEvent::RiscStart { variant, pc, word });
-            if let Some((logical, address, kind, width)) = trace.operand {
-                debug.push(DebugEvent::RiscOperand {
-                    variant,
-                    pc,
-                    logical,
-                    address,
-                    kind: super::bus::risc_kind(kind),
-                    width: width as u8,
-                });
-            }
-            if trace.immediate_retirement {
-                debug.push(DebugEvent::RiscRetire {
-                    variant,
-                    pc,
-                    branch: trace.branch_with_slot,
-                });
-            }
-        }
-    }
-
-    fn post_and_grant<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
+    fn post_and_grant<X: Exec>(
+        &mut self,
+        at: u64,
+        run: &mut Execution<'_, X>,
+        debug: &mut impl Capture,
+    ) {
         let board = &mut self.board;
         for channel in CHANNELS {
             match channel.key {
@@ -505,10 +435,19 @@ impl JagMachine {
             hold,
         ) {
             self.bus.grant(at, owner, board);
+            if debug.load_enabled() {
+                debug.push(DebugEvent::BusGrant {
+                    master: owner,
+                    request: self.bus.active_request_at().unwrap_or(at),
+                });
+            }
             if owner == REFRESH {
                 // Refresh has no data effect. Report its hold to observers,
                 // identified by the master.
                 let end = self.bus.release();
+                if debug.load_enabled() {
+                    debug.push(DebugEvent::BusRelease { end });
+                }
                 run.event(
                     REFRESH,
                     &Event::Cycle {
@@ -604,6 +543,10 @@ impl System<Jag> {
         if !development(firmware.console_class) {
             return Err(JagBootError::Sideload(SideloadError::Firmware));
         }
+        // Its flash sits behind a cartridge, which an upload never has.
+        if firmware.memory_track.is_some() {
+            return Err(JagBootError::MemoryTrack);
+        }
         Self::jag_assemble(
             firmware,
             None,
@@ -619,8 +562,8 @@ impl System<Jag> {
     /// closed tray. An empty set starts the expansion with a closed empty tray.
     ///
     /// # Errors
-    /// Refuses discs on the cartridge profile, invalid media geometry or
-    /// a failed state allocation.
+    /// Refuses invalid media geometry, CD storage on an incompatible board
+    /// or a failed state allocation.
     pub fn jag_power_on_with_discs(
         firmware: Firmware,
         cartridge: Option<Cartridge>,
@@ -641,7 +584,8 @@ impl System<Jag> {
     /// Start with explicitly resolved Jaguar machine options and ordered media.
     ///
     /// # Errors
-    /// Refuses unqualified speed overrides, invalid media and failed allocation.
+    /// Refuses unqualified speed overrides, invalid CD media or storage,
+    /// and failed allocation.
     pub fn jag_power_on_with_options(
         firmware: Firmware,
         cartridge: Option<Cartridge>,
@@ -653,7 +597,13 @@ impl System<Jag> {
         if options.cd_speed != CdSpeed::Native && !JagOptions::cd_override_available(&firmware) {
             return Err(JagBootError::CdSpeedUnavailable);
         }
-        if discs.len() > usize::from(u16::MAX) - 4
+        if firmware.memory_track.is_some() && (firmware.expansion.is_none() || cartridge.is_none())
+        {
+            return Err(JagBootError::MemoryTrack);
+        }
+        let fixed_media = 4 + usize::from(firmware.cd_eeprom_seed.is_some());
+        if (firmware.expansion.is_none() && firmware.cd_eeprom_seed.is_some())
+            || discs.len() > usize::from(u16::MAX) - fixed_media
             || (firmware.expansion.is_none() && !discs.is_empty())
             || discs.iter().any(|disc| disc.tracks().is_empty())
         {

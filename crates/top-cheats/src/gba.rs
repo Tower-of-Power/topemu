@@ -19,8 +19,10 @@
 //! distributed encrypted \[1]\[2].
 //!
 //! `TopEmu` has no device firmware. Writes and conditions are applied at the
-//! session's per-field cheat point and ROM patches as a read overlay, as the
-//! crate documentation describes for other systems.
+//! session's per-field cheat point before the oscillator bus and ROM
+//! patches as a read overlay, as the crate documentation describes for
+//! other systems. The timestamped replacement boundary runs the first pass
+//! so newly enabled programs take effect at the same cut as raw patches.
 //!
 //! # Line syntax
 //! One code line per input line. Hex digits are case-insensitive and ASCII
@@ -516,3 +518,12 @@ mod raw_tests {
         assert!(decode_raw(Kind::Ram, "04000130:0000").is_err());
     }
 }
+
+mod cipher;
+mod device;
+mod program;
+
+pub use device::{
+    DeviceFormat, ListError, ListNote, decode_device, decode_raw_list, detect_device,
+};
+pub use program::{Operation, Program, Test, Update, ram_address};

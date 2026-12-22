@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 13);
+    assert_eq!(BEHAVIOUR_EPOCH, 14);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 2));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -185,6 +185,7 @@ fn jaguar_core_state_identity() {
         (*b"JCRT", 0xe203_d0cd_ca61_0512),
         (*b"JBUT", 0xcdf4_8465_1ace_ed44),
         (*b"JDRV", 0x454b_1395_c5ac_3be4),
+        (*b"JNVM", 0x9559_3bb1_2db8_71f6),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
@@ -1647,6 +1648,14 @@ fn gba_video_pak_identity() {
 }
 
 #[test]
+fn gba_ereader_identity() {
+    let (tag, version, layout) = top_core::gba::gba_ereader_layout();
+    assert_eq!((tag, version), (*b"GBAE", 1));
+    assert_eq!(layout, 0x572e_d697_21c3_9bd0);
+    top_state::file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
@@ -1668,7 +1677,7 @@ fn gba_standalone_board_identity() {
             (*b"GBAC", 1),
             (*b"GBAF", 1),
             (*b"GBAI", 1),
-            (*b"GBAR", 1)
+            (*b"GBAR", 2)
         ]
     );
     for (tag, version, layout) in layouts {
@@ -2061,7 +2070,7 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 2, 2, 5, 3)
+        (*b"A780", 3, 2, 7, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
@@ -2072,10 +2081,12 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7MA", 1),
             (*b"A7TI", 1),
             (*b"A7RI", 1),
-            (*b"A7IO", 2),
+            (*b"A7IO", 3),
             (*b"A7AU", 1),
             (*b"A7CT", 2),
+            (*b"A7EX", 2),
             (*b"A7PK", 1),
+            (*b"A7EX", 1),
         ]
     );
     for (tag, version, layout) in layouts {

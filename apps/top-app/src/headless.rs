@@ -522,9 +522,10 @@ impl<B: GfxBackend> Runner<'_, B> {
                 .clone()
                 .unwrap_or_else(|| folders.path(DataFolder::Saves, config));
             let bios = folders.path(DataFolder::Bios, config);
-            let prepared = top_runtime::launch::a7800::Prepared::new(
+            let prepared = top_runtime::launch::a7800::Prepared::new_with_hsc(
                 rom,
                 top_runtime::launch::a7800::BoardChoice::Auto,
+                config.a7800_hsc,
                 |slot| crate::bios::path(config, slot.key()).map(Path::to_owned),
                 Some(&bios),
                 Some(&saves),
@@ -538,6 +539,9 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Lynx {
             let config = config.unwrap_or(&defaults);
             return self.open_lynx(config, &key, &rom);
+        }
+        if resolution.payload.family == top_content::Family::Atari5200 {
+            return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
         }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
@@ -778,6 +782,26 @@ impl<B: GfxBackend> Runner<'_, B> {
                     keyboard_port2,
                 )
             },
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_a5200(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: &[u8],
+    ) -> io::Result<()> {
+        let session = crate::launch::a5200::headless(config, key, rom)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(session),
         )?));
         self.field_step_only = true;
         Ok(())

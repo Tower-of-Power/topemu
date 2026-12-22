@@ -5,8 +5,8 @@ use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
     Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Executable,
-    Expansion, Firmware, JagOptions, JagStandard, MAX_EXECUTABLE_LEN, Profile, Role, Sideload,
-    SideloadError,
+    Expansion, Firmware, JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role,
+    Sideload, SideloadError,
 };
 use top_host_api::{CoreSession, PortSet, StateError, Time};
 use top_session::{PauseHandle, WriteAck, jag::JagSession};
@@ -38,46 +38,48 @@ impl JagLaunch {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)> {
-        Runtime::spawn_with(clock, None, options, move |_| {
-            let mut session = match self.sideload {
-                Some(sideload) => JagSession::boot_sideload(
-                    self.firmware,
-                    sideload,
-                    0,
-                    NonZeroU64::MIN,
-                    (&self.label, &self.pad_label),
-                    self.machine_options,
-                ),
-                None => JagSession::boot_with_options(
-                    self.firmware,
-                    self.cartridge,
-                    Arc::from([]),
-                    0,
-                    NonZeroU64::MIN,
-                    (&self.label, &self.pad_label),
-                    self.machine_options,
-                ),
-            }
-            .map_err(io::Error::other)?;
-            let mut stores = Vec::new();
-            for (kind, path) in SaveKind::ALL.into_iter().zip(self.save_paths) {
-                if let Some(len) = session.save_len(kind) {
-                    let (worker, initial) = SaveWorker::start_jag(path, len)?;
-                    if let Some(bytes) = initial {
-                        session
-                            .initialize_save(kind, &bytes)
-                            .map_err(|e| io::Error::other(format!("{e:?}")))?;
-                    }
-                    stores.push(Store {
-                        kind,
-                        worker,
-                        pending: false,
-                        failed: false,
-                    });
+        Runtime::spawn_with(clock, None, options, move |_| self.open())
+    }
+
+    fn open(self) -> io::Result<JagRuntime> {
+        let mut session = match self.sideload {
+            Some(sideload) => JagSession::boot_sideload(
+                self.firmware,
+                sideload,
+                0,
+                NonZeroU64::MIN,
+                (&self.label, &self.pad_label),
+                self.machine_options,
+            ),
+            None => JagSession::boot_with_options(
+                self.firmware,
+                self.cartridge,
+                Arc::from([]),
+                0,
+                NonZeroU64::MIN,
+                (&self.label, &self.pad_label),
+                self.machine_options,
+            ),
+        }
+        .map_err(io::Error::other)?;
+        let mut stores = Vec::new();
+        for (kind, path) in SaveKind::ALL.into_iter().zip(self.save_paths) {
+            if let Some(len) = session.save_len(kind) {
+                let (worker, initial) = SaveWorker::start_jag(path, len)?;
+                if let Some(bytes) = initial {
+                    session
+                        .initialize_save(kind, &bytes)
+                        .map_err(|e| io::Error::other(format!("{e:?}")))?;
                 }
+                stores.push(Store {
+                    kind,
+                    worker,
+                    pending: false,
+                    failed: false,
+                });
             }
-            Ok(JagRuntime { session, stores })
-        })
+        }
+        Ok(JagRuntime { session, stores })
     }
 }
 
@@ -218,6 +220,154 @@ impl RuntimeSession for JagRuntime {
 mod tests {
     use super::*;
     use std::fs;
+
+    use top_host_api::{
+        AudioSink, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl, RunOutcome,
+        StateContext, StateSink, StateSource, VideoOut,
+    };
+
+    #[derive(Default)]
+    struct Snapshot(Vec<u8>);
+
+    impl StateSink for Snapshot {
+        fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+            self.0.extend_from_slice(bytes);
+            Ok(())
+        }
+    }
+
+    struct Discard;
+
+    impl AudioSink for Discard {
+        fn push(&mut self, _: PcmBatch<'_>) {}
+    }
+
+    impl EffectSink for Discard {
+        fn stage(&mut self, _: top_host_api::Effect) {}
+    }
+
+    fn launch_track(dir: &std::path::Path, value: u16) -> JagLaunch {
+        let mut console = vec![0xff; 0x100];
+        console[..4].copy_from_slice(&0x20_0000_u32.to_be_bytes());
+        console[4..8].copy_from_slice(&0xe0_0100_u32.to_be_bytes());
+        let move_word = |code: &mut Vec<u8>, addr: u32, data: u16| {
+            // MOVE.W #data,(addr).L
+            code.extend_from_slice(&[0x33, 0xfc]);
+            code.extend_from_slice(&data.to_be_bytes());
+            code.extend_from_slice(&addr.to_be_bytes());
+        };
+        for (addr, data) in [
+            (0xf0_0000, 0x001b), // ROMHI, 16-bit ROM1
+            (0xf0_0002, 0x100c), // big endian
+            (0xf0_0028, 0),      // VMODE
+            (0xdf_ff00, 0),      // release CD ROM
+        ] {
+            move_word(&mut console, addr, data);
+        }
+        // JMP $880000, the next cartridge ROM address above the flash window.
+        console.extend_from_slice(&[0x4e, 0xf9, 0, 0x88, 0, 0]);
+        let mut cart = vec![0xff; 0x8_0000];
+        for (addr, data) in [
+            (0x81_5554, 0xaa),
+            (0x80_aaa8, 0x55),
+            (0x81_5554, 0xa0),
+            (0x80_0000, value),
+        ] {
+            move_word(&mut cart, addr, data);
+        }
+        cart.extend_from_slice(&[0x60, 0xfe]);
+        JagLaunch {
+            firmware: Firmware::synthetic_cd(&console, &[])
+                .with_memory_track(MemoryTrack::Am29f010),
+            machine_options: JagOptions::default(),
+            cartridge: Some(Cartridge::parse(&cart, CartridgeFormat::Raw).unwrap()),
+            sideload: None,
+            save_paths: [
+                "cart.srm",
+                "cd-eeprom.srm",
+                "profile-memory-track-am29f010.srm",
+            ]
+            .map(|name| dir.join(name)),
+            label: "Synthetic Jaguar CD".into(),
+            pad_label: "Pad".into(),
+        }
+    }
+
+    fn run_field(runtime: &mut JagRuntime) {
+        let mut audio = Discard;
+        let mut effects = Discard;
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut effects,
+        };
+        let outcome = runtime.session.run_frame(
+            RunControl {
+                video: false,
+                audio: false,
+                audio_never_needed: true,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        );
+        assert_eq!(outcome, RunOutcome::FrameDone);
+    }
+
+    #[test]
+    fn memory_track_first_save_reopen_conflict_and_unload_after_restore() {
+        let scratch = tempfile::tempdir().unwrap();
+        let launch = launch_track(scratch.path(), 0x5a);
+        let path = launch.save_paths[2].clone();
+        let mut first = launch.open().unwrap();
+        let mut stale = launch_track(scratch.path(), 0x33).open().unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            first.session.save_len(SaveKind::MemoryTrack),
+            Some(0x2_0000)
+        );
+        assert_eq!(first.session.save_len(SaveKind::Cartridge), None);
+
+        let mut old = Snapshot::default();
+        first
+            .session
+            .save_state(StateContext::SameInstance, &mut old)
+            .unwrap();
+        run_field(&mut first);
+        first.commit_durable().unwrap();
+        let formatted = fs::read(&path).unwrap();
+        assert_eq!(formatted.len(), 0x2_0000);
+        assert_eq!(formatted[0], 0x5a);
+        assert!(formatted[1..].iter().all(|&b| b == 0xff));
+
+        run_field(&mut stale);
+        let conflict = stale.commit_durable().unwrap_err();
+        assert!(card_conflict(&conflict).is_some());
+        assert_eq!(fs::read(&path).unwrap(), formatted);
+        stale.finish_console().unwrap();
+
+        // Reopening the same profile sees the prior byte. Program the same
+        // location from another cartridge session and check the flash AND.
+        let mut reopened = launch_track(scratch.path(), 0xe7).open().unwrap();
+        run_field(&mut reopened);
+        reopened.finish_console().unwrap();
+        let mut newer = formatted;
+        newer[0] = 0x42;
+        assert_eq!(fs::read(&path).unwrap(), newer);
+
+        first
+            .session
+            .load_state(StateContext::SameInstance, StateSource::Bytes(&old.0))
+            .unwrap();
+        run_field(&mut first); // recreate the old write on the private timeline
+        first.finish_console().unwrap();
+        assert_eq!(fs::read(path).unwrap(), newer);
+
+        for stores in [first.stores, stale.stores, reopened.stores] {
+            for store in stores {
+                store.worker.close().unwrap();
+            }
+        }
+    }
 
     #[test]
     fn stale_jaguar_save_worker_cannot_replace_the_newer_generation() {

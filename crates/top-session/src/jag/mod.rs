@@ -23,6 +23,7 @@ use crate::{PauseHandle, WriteAck, md::NoMemory};
 
 mod debug;
 mod input;
+mod metrics;
 mod movie;
 mod options;
 mod presentation;
@@ -30,7 +31,7 @@ mod saves;
 mod state;
 mod stops;
 
-pub use debug::{GPU, GPU_SPACE};
+pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE};
 
 pub use movie::JagMovie;
 pub use options::{

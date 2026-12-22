@@ -178,7 +178,7 @@ impl BoardBus {
         Target::Data(chip, port)
     }
 
-    pub(super) fn event_port(&self, beat: Beat) -> Option<(top_bus::pcfx_events::PcfxChip, u16)> {
+    pub(super) fn event_port(&self, beat: Beat) -> Option<(top_bus::pcfx_events::PcfxChip, u32)> {
         use top_bus::pcfx_events::PcfxChip;
         let (chip, port) = match self.decode(beat.space, beat.address, beat.width, true) {
             Target::Chip(chip, port) | Target::Data(chip, port) => (
@@ -196,9 +196,13 @@ impl BoardBus {
             Target::ExpReset(port) | Target::Sys(port) => (PcfxChip::System, port),
             Target::Irq(port) => (PcfxChip::Irq, port),
             Target::Timer(port) => (PcfxChip::Timer, port),
+            Target::Part => (
+                PcfxChip::Aurora,
+                Fxga::debugger_write_port(beat.space, beat.address, beat.width)?,
+            ),
             _ => return None,
         };
-        Some((chip, u16::try_from(port).ok()?))
+        Some((chip, port))
     }
 
     fn wait(&self, beat: Beat, page: u32) -> u8 {

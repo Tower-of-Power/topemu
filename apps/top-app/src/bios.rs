@@ -16,7 +16,7 @@ use top_runtime::{
 use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
-use crate::launch::{a2600, gb, neogeo, ngcd, ngp, tdo};
+use crate::launch::{a2600, gb, neogeo, ngcd, ngp, pcecd, pcfx, tdo};
 
 pub(crate) const FOLDER: &str = "folder";
 const OPEN_BOOT: &str = "Built-in open boot ROM";
@@ -235,11 +235,13 @@ enum Picker {
     Sms(SmsBoard),
     Ngcd(ngcd::Slot),
     Tdo(tdo::Slot),
+    Pcfx,
     Pac(PacSlot),
     Supercharger,
     GameBoy(top_content::firmware::gb::Role),
     Pocket(top_content::firmware::ngp::Role),
     NeoGeo(top_content::firmware::neogeo::Role),
+    PceCard(pcecd::Card),
 }
 
 type Choice = (Picker, io::Result<Option<PathBuf>>);
@@ -346,11 +348,13 @@ impl Settings {
                     })
                     .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd))
                     .or_else(|| tdo::Slot::from_key(key).map(Picker::Tdo))
+                    .or_else(|| (key == pcfx::BIOS).then_some(Picker::Pcfx))
                     .or_else(|| PacSlot::from_key(key).map(Picker::Pac))
                     .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger))
                     .or_else(|| gb::bios_role(key).map(Picker::GameBoy))
                     .or_else(|| ngp::bios_role(key).map(Picker::Pocket))
-                    .or_else(|| neogeo::bios_role(key).map(Picker::NeoGeo));
+                    .or_else(|| neogeo::bios_role(key).map(Picker::NeoGeo))
+                    .or_else(|| pcecd::Card::from_key(key).map(Picker::PceCard));
             }
             BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
             BiosEdit::UseOpenGb(key) => {
@@ -383,11 +387,13 @@ impl Settings {
             | Picker::Sms(_)
             | Picker::Ngcd(_)
             | Picker::Tdo(_)
+            | Picker::Pcfx
             | Picker::Pac(_)
             | Picker::Supercharger
             | Picker::GameBoy(_)
             | Picker::Pocket(_)
-            | Picker::NeoGeo(_) => {
+            | Picker::NeoGeo(_)
+            | Picker::PceCard(_) => {
                 choose_firmware(window, finished)?;
             }
         }
@@ -411,11 +417,13 @@ impl Settings {
             Picker::Sms(board) => board.bios_filename().expect("SMS firmware slot"),
             Picker::Ngcd(slot) => slot.key(),
             Picker::Tdo(slot) => slot.key(),
+            Picker::Pcfx => pcfx::BIOS,
             Picker::Pac(slot) => slot.key(),
             Picker::Supercharger => a2600::BIOS_KEY,
             Picker::GameBoy(role) => role.id(),
             Picker::Pocket(role) => ngp::bios_key(role),
             Picker::NeoGeo(role) => neogeo::bios_key(role),
+            Picker::PceCard(card) => card.key(),
         };
         let result = match picker {
             Picker::Folder => fs::read_dir(path).map(|_| ()),
@@ -425,11 +433,13 @@ impl Settings {
             Picker::Sms(board) => read_sms_bios(board, path).map(|_| ()),
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
             Picker::Tdo(slot) => slot.inspect(path),
+            Picker::Pcfx => pcfx::inspect(path),
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
             Picker::GameBoy(role) => gb::inspect_bios(role, path),
             Picker::Pocket(role) => ngp::inspect_bios(role, path),
             Picker::NeoGeo(role) => neogeo::inspect_bios(role, path),
+            Picker::PceCard(card) => pcecd::inspect_bios(card, path),
         };
         let value = result.and_then(|()| {
             path.to_str()
@@ -464,8 +474,10 @@ impl Settings {
             || gb::bios_role(key).is_some()
             || ngp::bios_role(key).is_some()
             || neogeo::bios_role(key).is_some()
+            || pcecd::Card::from_key(key).is_some()
             || ngcd::Slot::from_key(key).is_some()
             || tdo::Slot::from_key(key).is_some()
+            || key == pcfx::BIOS
         {
             self.ngcd_status = None;
             self.page = snapshot(&config.settings, &self.default_folder);
@@ -608,7 +620,14 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .iter()
         .any(|board| board.bios_filename() == Some(key)),
         System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
-        System::Sc3000 | System::Sg1000 | System::All | System::Unidentified | System::Nes => false,
+        // HuCards need no firmware.
+        System::Sc3000
+        | System::Sg1000
+        | System::All
+        | System::Unidentified
+        | System::Nes
+        | System::PcEngine
+        | System::SuperGrafx => false,
         System::GameBoy => {
             key == Slot::SgbBios.key()
                 || key == Slot::Sgb2Bios.key()
@@ -640,10 +659,11 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Tdo => tdo::Slot::from_key(key).is_some(),
+        System::PcFx => key == pcfx::BIOS,
         System::Atari2600 => key == a2600::BIOS_KEY,
+        System::Atari5200 => key == Slot::A5200Stock.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
-        // HuCards need no firmware.
-        System::PcEngine | System::SuperGrafx => false,
+        System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
         System::Snes => {
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
         }
@@ -713,6 +733,7 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Super Game Boy 2 (SGB2) SNES program BIOS",
             "Optional 524,288-byte SGB2 SNES program ROM (snes-sgb2-bios, v1.0). Needed only when launching a Game Boy game on Super Game Boy 2.",
         ),
+        Slot::A5200Stock => ("Atari 5200 BIOS", "Needed to run Atari 5200 games."),
         Slot::A7800NtscBios => ("Atari 7800 NTSC BIOS", "Required for NTSC Atari 7800 boot."),
         Slot::A7800PalBios => ("Atari 7800 PAL BIOS", "Required for PAL Atari 7800 boot."),
         Slot::A7800HscRom => (
@@ -754,10 +775,12 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page.rows
         .extend(ngcd::Inventory::scan(directory).rows(config));
     page.rows.extend(tdo::bios_rows(config, directory));
+    page.rows.push(pcfx::bios_row(config, directory));
     page.rows.push(a2600::bios_row(config, directory));
     page.rows.extend(gb::bios_rows(config, directory));
     page.rows.extend(ngp::bios_rows(config, directory));
     page.rows.extend(neogeo::bios_rows(config, directory));
+    page.rows.extend(pcecd::bios_rows(config, directory));
     page
 }
 
