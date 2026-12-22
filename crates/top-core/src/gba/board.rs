@@ -396,8 +396,9 @@ use top_time::{DomainId, Time};
 use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
     MasterCycle, SaveHardware, SeatId,
+    cart::{CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, RtcSeed},
     debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
-    devices::{Devices, LinearRom},
+    devices::{Devices, Slot},
     dma::Dma,
     firmware::{self, Firmware},
     frame::PixelOutput,
@@ -446,6 +447,22 @@ pub struct GbaConfig {
     pub instance: NonZeroU64,
     pub bios: Box<[u8]>,
     pub rom: Box<[u8]>,
+    /// The Game Pak board around `rom`. Leave the default for an empty slot.
+    pub cartridge: GbaCartConfig,
+}
+
+/// Board wiring and cold inputs of a Game Pak. `identity.save_hardware`
+/// names the backup chip.
+#[derive(Default)]
+pub struct GbaCartConfig {
+    /// Repeat the image through the window at its next power of two.
+    pub mirroring: bool,
+    /// Devices behind the GPIO overlay, if the board decodes it.
+    pub gpio: Option<GpioWiring>,
+    /// Canonical backup payload. `None` starts from an erased chip.
+    pub save: Option<Box<[u8]>>,
+    /// Calendar at power-on, used by boards with an RTC.
+    pub rtc: RtcSeed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -454,15 +471,30 @@ pub enum GbaConfigError {
     Firmware,
     Rom,
     Revisions,
+    Cartridge(CartError),
     State(StateError),
+}
+
+/// The wiring that selects a different machine for the same media.
+fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
+    let (chip, manufacturer, device) = match save {
+        SaveHardware::None => (0, 0, 0),
+        SaveHardware::Sram32K => (1, 0, 0),
+        SaveHardware::Flash64K(id) => (2, id.manufacturer, id.device),
+        SaveHardware::Flash128K(id) => (3, id.manufacturer, id.device),
+        SaveHardware::Eeprom512B => (4, 0, 0),
+        SaveHardware::Eeprom8K => (5, 0, 0),
+        SaveHardware::EepromUnresolved => (6, 0, 0),
+    };
+    let gpio = cart.gpio.map_or(0, |gpio| {
+        1 | u8::from(gpio.rtc) << 1 | u8::from(gpio.readback == GpioReadback::Merged) << 2
+    });
+    [chip, manufacturer, device, u8::from(cart.mirroring), gpio]
 }
 
 impl GbaConfig {
     pub(super) fn validate(&self) -> Result<[u8; 16], GbaConfigError> {
         let id = self.identity;
-        if id.save_hardware != SaveHardware::None {
-            return Err(GbaConfigError::UnsupportedDevice);
-        }
         if (
             id.behavior_epoch,
             id.clock_rev,
@@ -496,14 +528,15 @@ impl GbaConfig {
             _ => return Err(GbaConfigError::Rom),
         };
         if !match id.content {
-            GbaContent::NoPak => self.rom.is_empty(),
+            GbaContent::NoPak => self.rom.is_empty() && self.empty_pak(),
             GbaContent::Cartridge(media) => {
                 (2..=32 * 1024 * 1024).contains(&self.rom.len())
                     && self.rom.len() % 2 == 0
                     && media_matches(media, &self.rom)
             }
             GbaContent::Multiboot(media) => {
-                (0xc8..=256 * 1024).contains(&self.rom.len())
+                self.empty_pak()
+                    && (0xc8..=256 * 1024).contains(&self.rom.len())
                     && self.rom.len() % 4 == 0
                     && media_matches(media, &self.rom)
             }
@@ -518,6 +551,7 @@ impl GbaConfig {
         if let GbaContent::Cartridge(media) | GbaContent::Multiboot(media) = id.content {
             h.update(media.len.to_le_bytes());
             h.update(media.sha256);
+            h.update(wiring_record(id.save_hardware, &self.cartridge));
         }
         h.update(id.wiring_sha256);
         h.update(id.extensions_sha256);
@@ -525,6 +559,13 @@ impl GbaConfig {
         let mut out = [0; 16];
         out.copy_from_slice(&h.finalize()[..16]);
         Ok(out)
+    }
+
+    fn empty_pak(&self) -> bool {
+        self.identity.save_hardware == SaveHardware::None
+            && !self.cartridge.mirroring
+            && self.cartridge.gpio.is_none()
+            && self.cartridge.save.is_none()
     }
 }
 
@@ -1059,13 +1100,34 @@ impl Board {
 }
 
 impl Machine {
-    pub(super) fn mount(config: GbaConfig, fingerprint: [u8; 16]) -> Self {
-        let (firmware, cpu) = Firmware::boot(config.identity.boot, 0);
-        let (rom, multiboot) = if matches!(config.identity.content, GbaContent::Multiboot(_)) {
-            (Box::default(), Some(config.rom))
-        } else {
-            (config.rom, None)
+    pub(super) fn mount(config: GbaConfig, fingerprint: [u8; 16]) -> Result<Self, GbaConfigError> {
+        let (pak, multiboot) = match config.identity.content {
+            GbaContent::Cartridge(_) => (
+                Some(
+                    Cartridge::new(
+                        config.rom,
+                        CartWiring {
+                            save: config.identity.save_hardware,
+                            mirroring: config.cartridge.mirroring,
+                            gpio: config.cartridge.gpio,
+                        },
+                        CartCold {
+                            save: config.cartridge.save.as_deref(),
+                            rtc: config.cartridge.rtc,
+                        },
+                        MemId {
+                            path: *b"GBAC",
+                            key: 1,
+                        },
+                    )
+                    .map_err(GbaConfigError::Cartridge)?,
+                ),
+                None,
+            ),
+            GbaContent::NoPak => (None, None),
+            GbaContent::Multiboot(_) => (None, Some(config.rom)),
         };
+        let (firmware, cpu) = Firmware::boot(config.identity.boot, 0);
         let mut board = Board::cold(0);
         board.context = cpu.snapshot().into();
         let mut machine = Self {
@@ -1078,13 +1140,13 @@ impl Machine {
             bios: config.bios,
             firmware,
             multiboot,
-            devices: Devices::new(rom),
+            devices: Devices::new(pak),
             dma: Dma::default(),
             timers: Timers::default(),
             mutation_admitted: false,
         };
         machine.apply_boot_preset();
-        machine
+        Ok(machine)
     }
 
     pub(super) fn grant(&self) -> Option<super::debug::GbaGrant> {
@@ -1174,6 +1236,7 @@ impl Machine {
         self.devices
             .sound
             .reset_at(MasterCycle(at), GbaCut::new(edge));
+        self.devices.cart.reset();
         self.dma = Dma::default();
         self.timers = Timers::default();
         self.apply_boot_preset();
@@ -1892,7 +1955,7 @@ impl Machine {
         }
     }
 
-    pub(super) fn peek(&self, address: u32, size: Size) -> u32 {
+    pub(super) fn peek(&self, at: GbaCut, address: u32, size: Size) -> u32 {
         let addr = aligned(address, size);
         let context = self.board.context;
         match Region::at(addr, self.board.wram) {
@@ -1916,8 +1979,10 @@ impl Machine {
                 low | (high << 16)
             }
             Region::Video(space) => self.devices.ppu.peek_port(video(addr, size, space)),
-            Region::Backup => mask(size),
-            Region::Rom(_) => peek_rom(&self.devices.cart, addr, size),
+            Region::Backup => {
+                (u32::from(self.devices.cart.peek_backup(address)) * 0x0101_0101) & mask(size)
+            }
+            Region::Rom(_) => peek_rom(&self.devices.cart, at, addr, size),
         }
     }
 
@@ -2211,13 +2276,13 @@ impl Machine {
     }
 }
 
-fn peek_rom(cart: &LinearRom, addr: u32, size: Size) -> u32 {
+fn peek_rom(cart: &Slot, at: GbaCut, addr: u32, size: Size) -> u32 {
     let halfword = addr >> 1;
-    let low = cart.peek(halfword);
+    let low = cart.peek_rom(at, halfword);
     match size {
         Size::Byte => u32::from(low.to_le_bytes()[(addr & 1) as usize]),
         Size::Word => u32::from(low),
-        Size::Long => u32::from(low) | (u32::from(cart.peek(halfword + 1)) << 16),
+        Size::Long => u32::from(low) | (u32::from(cart.peek_rom(at, halfword + 1)) << 16),
     }
 }
 

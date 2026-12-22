@@ -26,13 +26,13 @@ pub enum GbaDebugView<'a> {
     Io(GbaIoView<'a>),
 }
 
-pub struct GbaIoView<'a>(&'a super::board::Machine);
+pub struct GbaIoView<'a>(&'a super::board::Machine, GbaCut);
 
 impl GbaIoView<'_> {
     /// CPU-effective I/O at the frozen cut, including open lanes.
     #[must_use]
     pub fn read(&self, offset: u16, size: Size) -> u32 {
-        self.0.peek(0x0400_0000 | u32::from(offset), size)
+        self.0.peek(self.1, 0x0400_0000 | u32::from(offset), size)
     }
 }
 
@@ -297,7 +297,7 @@ impl System<Gba> {
             GbaRegion::Vram => m.devices.ppu.video_memory(VideoSpace::Vram),
             GbaRegion::Oam => m.devices.ppu.video_memory(VideoSpace::Oam),
             GbaRegion::Rom => m.devices.cart.bytes(),
-            GbaRegion::Io => return GbaDebugView::Io(GbaIoView(m)),
+            GbaRegion::Io => return GbaDebugView::Io(GbaIoView(m, self.gba_cut())),
         })
     }
 
@@ -307,7 +307,7 @@ impl System<Gba> {
         if at != self.gba_cut() {
             return Err(PeekError::WrongCut);
         }
-        Ok(self.machine.sys.peek(addr, width))
+        Ok(self.machine.sys.peek(at, addr, width))
     }
 
     /// Admit debugger mutations after a stopped run resumes to a canonical cut.

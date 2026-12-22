@@ -371,6 +371,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod a2600;
+pub mod a5200;
 mod fm;
 pub mod md;
 pub mod neogeo;

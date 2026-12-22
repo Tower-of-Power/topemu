@@ -205,3 +205,14 @@ error-libretro-load-game = The libretro core could not load this file. { $detail
 error-libretro-no-core = No installed libretro core supports .{ $extension } files. Add a core in Settings → Libretro cores.
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = This libretro core is not compatible with { -product-name }. { $detail }
+
+jaguar-console = Jaguar
+jaguar-cd-console = Jaguar CD
+jaguar-standard-pad = Jaguar Control Pad
+jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-boot retail|developer] [--region ntsc|pal]
+jaguar-launch-read = Could not read { $role } from { $path }. { $error }
+jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.
+jaguar-firmware-expected = { $profile } requires { $role } ({ $image }, { $length } bytes)
+jaguar-firmware-missing = { $expected }. The image was not supplied.
+jaguar-firmware-mismatch = { $expected }. The supplied image has { $length } bytes and SHA-1 { $hash }.
+jaguar-start-failed = Could not start Jaguar. { $error }

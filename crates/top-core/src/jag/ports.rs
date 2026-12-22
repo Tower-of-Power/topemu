@@ -186,6 +186,13 @@ use top_time::JagStandard;
 
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JPRT", [5, 0, 0, 0]);
 
+/// Standard pad switches in row order. Bits 0 to 3 of each row are the
+/// four J lines, bit 4 is A/B/C/Option, and bit 5 is Pause on row zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pad {
+    pub rows: [u8; 4],
+}
+
 /// Empty-port board interface for #642. Ports have neither a bus initiator
 /// nor IRQ. Host input is applied before tied MMIO, through this adapter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
@@ -201,6 +208,10 @@ impl Device for Ports {
 }
 
 impl Ports {
+    // #642 installs the switch matrix and retains it in the port chunk.
+    #[expect(clippy::unused_self, reason = "dormant standard pad seam for #642")]
+    pub fn set_pad(&mut self, _port: u8, _pad: Pad) {}
+
     pub fn access(
         &mut self,
         beat: Beat,

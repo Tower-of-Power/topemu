@@ -429,7 +429,7 @@ use top_state::Pod;
 use top_tia::{TimingShell, TriggerInputs, audio::Audio};
 use top_time::A7800TimingProfile;
 
-use super::{BiosRole, PowerOnError, cart::Flat, decode::Control, ports::Ports};
+use super::{BiosRole, PowerOnError, cart::Slot, decode::Control, ports::Ports};
 
 pub(super) struct Bios(Box<[u8]>);
 
@@ -521,7 +521,7 @@ pub(super) struct Bus {
     pub(super) riot: Riot,
     pub(super) tia: Tia,
     pub(super) ports: Ports,
-    pub(super) cart: Flat,
+    pub(super) cart: Slot,
     pub(super) bios: Bios,
 }
 

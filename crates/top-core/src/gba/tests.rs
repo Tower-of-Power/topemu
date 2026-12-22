@@ -15,9 +15,13 @@ use top_time::Time;
 mod sound;
 
 use super::{
-    GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaConfig, GbaConsole, GbaContent, GbaCut, GbaEvent,
-    GbaIdentity, GbaProbeSink, GbaRegion, GbaWriter, MediaId, SaveHardware, System,
-    board::reference, debug::GbaDebugView, layout_identity,
+    GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaConfig, GbaConfigError, GbaConsole,
+    GbaContent, GbaCut, GbaEvent, GbaIdentity, GbaProbeSink, GbaRegion, GbaWriter, MediaId,
+    SaveHardware, System,
+    board::reference,
+    cart::{CartError, FlashId},
+    debug::GbaDebugView,
+    layout_identity,
 };
 
 mod boot;
@@ -33,7 +37,7 @@ fn fixture_config(rom: Box<[u8]>, boot: GbaBoot, bios: Box<[u8]>) -> GbaConfig {
                 sha256: rom_hash,
             }),
             wiring_sha256: [0; 32],
-            save_hardware: SaveHardware::None,
+            save_hardware: save,
             extensions_sha256: [0; 32],
             clock_rev: 1,
             tie_rev: 1,
@@ -45,18 +49,30 @@ fn fixture_config(rom: Box<[u8]>, boot: GbaBoot, bios: Box<[u8]>) -> GbaConfig {
         instance: NonZeroU64::MIN,
         bios,
         rom,
+        cartridge: GbaCartConfig::default(),
     }
 }
 
 fn synthetic(program: &[u16]) -> System<Gba> {
+    mounted(program, SaveHardware::None, GbaCartConfig::default()).unwrap()
+}
+
+fn mounted(
+    program: &[u16],
+    save: SaveHardware,
+    cartridge: GbaCartConfig,
+) -> Result<System<Gba>, GbaConfigError> {
     let (boot, bios) =
         super::resolve_gba_firmware(super::GbaFirmwareSource::Open, super::GbaEntry::Intro, None)
             .unwrap();
     let rom = program.iter().flat_map(|x| x.to_le_bytes()).collect();
-    let mut system = System::new_gba(fixture_config(rom, boot, bios)).unwrap();
+    let mut config = fixture_config(rom, boot, bios);
+    config.identity.save_hardware = save;
+    config.cartridge = cartridge;
+    let mut system = System::new_gba(config)?;
     // These board fixtures exercise the startup grid with inert BIOS code.
     system.machine.sys.bios.fill(0);
-    system
+    Ok(system)
 }
 
 fn rom_cpu(program: &[u16], thumb: bool, prefetch: bool) -> System<Gba> {
@@ -526,4 +542,103 @@ fn dma_video_retry_is_visible_and_restorable_before_the_effect() {
         traced(&mut system, cut(line + 39)).physical(GbaWriter::Dma(3)),
         expected
     );
+}
+
+/// `movs r2,#14; lsls r2,r2,#24; strb r0,[r2]; b .` with r0 = 12345678h.
+const STORE_TO_BACKUP: [u16; 8] = [
+    0x220e, 0x0612, 0x7010, 0xe7fe, 0x46c0, 0x46c0, 0x46c0, 0x46c0,
+];
+
+#[test]
+fn cpu_store_reaches_sram_and_restores_in_all_forms() {
+    let mut system = mounted(
+        &STORE_TO_BACKUP,
+        SaveHardware::Sram32K,
+        GbaCartConfig::default(),
+    )
+    .unwrap();
+    system.machine.sys.seed_rom_fixture(true, false);
+    let mut slot = system.gba_slot();
+    system.save_gba_slot(&mut slot).unwrap();
+    assert_eq!(system.gba_backup_bytes().len(), 0x8000);
+    assert_eq!(system.gba_backup_bytes()[0], 0xff);
+
+    system.run_to(cut(100), &mut ()).unwrap();
+    assert_eq!(system.gba_backup_bytes()[0], 0x78);
+    // The eight-bit bus repeats one byte in every lane.
+    assert_eq!(
+        system.debug_peek(system.gba_cut(), 0x0e00_0000, Size::Long),
+        Ok(0x7878_7878)
+    );
+    assert_eq!(
+        system.debug_peek(system.gba_cut(), 0x0800_0000, Size::Long),
+        Ok(0x0612_220e)
+    );
+
+    let mut scratch = system.gba_state_scratch();
+    let mut positional = vec![0; system.gba_positional_size()];
+    system
+        .save_gba_positional(&mut positional, &mut scratch)
+        .unwrap();
+    let (len, chunks) = system.gba_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; len];
+    let len = system.save_gba_file(&mut file, &mut scratch).unwrap();
+
+    system.load_gba_slot(&mut slot).unwrap();
+    assert_eq!(system.gba_backup_bytes()[0], 0xff);
+    system
+        .load_gba_positional(&positional, &mut scratch)
+        .unwrap();
+    assert_eq!(system.gba_backup_bytes()[0], 0x78);
+    system.load_gba_slot(&mut slot).unwrap();
+    system
+        .load_gba_file(&file[..len], &mut scratch, &mut Directory::new(chunks))
+        .unwrap();
+    assert_eq!(system.gba_backup_bytes()[0], 0x78);
+
+    // The same media on another board is another machine.
+    let mirrored = GbaCartConfig {
+        mirroring: true,
+        ..GbaCartConfig::default()
+    };
+    let mut other = mounted(&STORE_TO_BACKUP, SaveHardware::Sram32K, mirrored).unwrap();
+    assert!(
+        other
+            .load_gba_file(&file[..len], &mut scratch, &mut Directory::new(chunks))
+            .is_err()
+    );
+}
+
+#[test]
+fn unusable_cartridge_boards_are_rejected_before_mounting() {
+    let short = GbaCartConfig {
+        save: Some(vec![0; 512].into_boxed_slice()),
+        ..GbaCartConfig::default()
+    };
+    assert_eq!(
+        mounted(&STORE_TO_BACKUP, SaveHardware::Sram32K, short).err(),
+        Some(GbaConfigError::Cartridge(CartError::SaveLength {
+            expected: 0x8000,
+            found: 512,
+        }))
+    );
+    assert_eq!(
+        mounted(
+            &STORE_TO_BACKUP,
+            SaveHardware::Flash64K(FlashId::ATMEL_512K),
+            GbaCartConfig::default(),
+        )
+        .err(),
+        Some(GbaConfigError::Cartridge(CartError::UnsupportedFlashChip(
+            FlashId::ATMEL_512K
+        )))
+    );
+    // An EEPROM of unknown size mounts without writable backing.
+    let unresolved = mounted(
+        &STORE_TO_BACKUP,
+        SaveHardware::EepromUnresolved,
+        GbaCartConfig::default(),
+    )
+    .unwrap();
+    assert!(unresolved.gba_backup_bytes().is_empty());
 }
