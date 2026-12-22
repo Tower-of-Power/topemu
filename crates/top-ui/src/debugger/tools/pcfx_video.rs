@@ -123,12 +123,12 @@ impl Video {
             }
             if let Some(affine) = layer.affine {
                 let [a, b, c, d] = affine.matrix;
-                let [x, y] = affine.center;
+                let [center_x, center_y] = affine.center;
                 ui.label(t!("debug-fx-matrix"));
                 ui.monospace(format!("⎡{a:>6} {b:>6}⎤  / 256\n⎣{c:>6} {d:>6}⎦"));
                 ui.end_row();
                 ui.label(t!("debug-fx-center"));
-                ui.monospace(format!("({x}, {y})"));
+                ui.monospace(format!("({center_x}, {center_y})"));
                 ui.end_row();
             }
         });

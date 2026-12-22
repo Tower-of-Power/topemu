@@ -494,13 +494,13 @@ fn pcfx_event_capture_keeps_one_committed_write_across_stops() {
 
 #[test]
 fn pcfx_video_pages_leave_the_machine_unchanged() {
-    use top_host_api::{PcfxVideoRequest, PcfxVideoView};
+    use top_host_api::{Huc6270Request, PcfxVideoRequest, PcfxVideoView};
 
     let mut session = accesses();
     let before = session.state_hash().unwrap();
     for request in [
-        PcfxVideoRequest::VdcA(Default::default()),
-        PcfxVideoRequest::VdcB(Default::default()),
+        PcfxVideoRequest::VdcA(Huc6270Request::default()),
+        PcfxVideoRequest::VdcB(Huc6270Request::default()),
         PcfxVideoRequest::King { layer: 0 },
         PcfxVideoRequest::Kram { start: u32::MAX },
         PcfxVideoRequest::Rainbow,

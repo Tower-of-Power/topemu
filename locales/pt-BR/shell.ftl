@@ -1226,6 +1226,25 @@ debug-a5200-screen = Tela
 debug-a5200-budget-description = Ciclos da CPU / ciclos registrados. As linhas de DLI também contam no orçamento da tela.
 debug-a5200-no-events = Nenhuma escrita em registrador ou interrupção registrada.
 
+## PC-FXGA debugger
+
+debug-fxga-buffer = Buffer de vídeo { $buffer }
+debug-fxga-depth = Buffer Z
+debug-fxga-texture = RAM de texturas
+debug-fxga-bank = Banco de texturas
+debug-fxga-beam = Linha Aurora { $line } · Ponto { $dot }
+debug-fxga-front = Buffer em exibição: { $buffer }
+debug-fxga-depth-preview = O tom de cinza mostra o byte alto de cada valor Z.
+debug-fxga-texture-preview = O tom de cinza mostra os texels brutos de { $bits } bits.
+debug-fxga-results = Resultados da transformação
+debug-fxga-fifo = FIFO: { $used } / 32 palavras
+debug-fxga-packet = Pacote { $header } · Palavras de dados { $received } / { $target }
+debug-fxga-recent = Comandos recentes
+debug-fxga-no-commands = Nenhum comando foi concluído durante a captura.
+debug-fxga-capture-commands = Inicie a captura de eventos para registrar os comandos concluídos.
+debug-fxga-state = Buffer Aurora { $buffer } · Causas de IRQ { $causes }
+debug-fxga-command = Comando Aurora { $code } · { $words } palavras de dados
+
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = Falhas do jogo

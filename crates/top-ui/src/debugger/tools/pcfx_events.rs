@@ -13,7 +13,8 @@ use crate::line_map::{LineMap, Mark};
 
 use super::{Action, pcfx_video};
 
-const GROUPS: usize = 7;
+const AURORA_GROUP: usize = 7;
+const GROUPS: usize = AURORA_GROUP + 1;
 
 #[derive(Default)]
 pub(super) struct Events {
@@ -35,22 +36,7 @@ impl Events {
         on: bool,
         view: Option<&PcfxEventsView>,
     ) -> Option<Action> {
-        let command = ui
-            .horizontal_wrapped(|ui| {
-                let toggle = if on {
-                    t!("debug-fx-stop")
-                } else {
-                    t!("debug-fx-start")
-                };
-                if ui.button(toggle).clicked() {
-                    return Some(Action::PcfxEvents(!on));
-                }
-                if on && ui.button(t!("debug-fx-clear")).clicked() {
-                    return Some(Action::ClearPcfxEvents);
-                }
-                None
-            })
-            .inner;
+        let command = capture_controls(ui, on);
         if !on {
             ui.weak(t!("debug-fx-capture-hint"));
         } else if let Some(view) = view {
@@ -112,9 +98,13 @@ impl Events {
             t!("debug-fx-program"),
             t!("debug-fx-rainbow-blocks"),
             t!("debug-fx-reset"),
+            "HuC6273".to_owned(),
         ];
         ui.horizontal_wrapped(|ui| {
             for (index, label) in groups.into_iter().enumerate() {
+                if index == AURORA_GROUP && !view.aurora {
+                    continue;
+                }
                 let mut visible = !self.hidden[index];
                 ui.checkbox(&mut visible, RichText::new(label).color(COLORS[index]));
                 self.hidden[index] = !visible;
@@ -237,6 +227,24 @@ impl Events {
     }
 }
 
+pub(super) fn capture_controls(ui: &mut Ui, on: bool) -> Option<Action> {
+    ui.horizontal_wrapped(|ui| {
+        let toggle = if on {
+            t!("debug-fx-stop")
+        } else {
+            t!("debug-fx-start")
+        };
+        if ui.button(toggle).clicked() {
+            return Some(Action::PcfxEvents(!on));
+        }
+        if on && ui.button(t!("debug-fx-clear")).clicked() {
+            return Some(Action::ClearPcfxEvents);
+        }
+        None
+    })
+    .inner
+}
+
 const COLORS: [Color32; GROUPS] = [
     Color32::from_rgb(125, 202, 255),
     Color32::from_rgb(255, 158, 158),
@@ -245,10 +253,17 @@ const COLORS: [Color32; GROUPS] = [
     Color32::from_rgb(195, 164, 248),
     Color32::from_rgb(104, 221, 214),
     Color32::from_gray(210),
+    Color32::from_rgb(255, 171, 224),
 ];
 
 const fn category(kind: PcfxEventKind) -> usize {
     match kind {
+        PcfxEventKind::Write {
+            chip: PcfxChip::Aurora,
+            ..
+        }
+        | PcfxEventKind::AuroraCommand { .. }
+        | PcfxEventKind::AuroraState { .. } => AURORA_GROUP,
         PcfxEventKind::Write { .. } => 0,
         PcfxEventKind::Irq { .. } | PcfxEventKind::IrqAccepted { .. } => 1,
         PcfxEventKind::Dma { .. } => 2,
@@ -270,7 +285,7 @@ fn field_label(field: &PcfxEventField) -> String {
     }
 }
 
-fn summary(event: &PcfxEvent) -> String {
+pub(super) fn summary(event: &PcfxEvent) -> String {
     let beam = event.beam;
     let what = match event.kind {
         PcfxEventKind::Write {
@@ -301,27 +316,7 @@ fn summary(event: &PcfxEvent) -> String {
             value,
             ack_lane,
             populated,
-        } => {
-            let initiator = dma_name(initiator);
-            let address = format!("${word:05X}");
-            let value = format!("${value:04X}");
-            if let Some(lane) = ack_lane {
-                t!(
-                    "debug-fx-ack",
-                    initiator = initiator,
-                    lane = lane,
-                    address = address,
-                    value = value
-                )
-            } else {
-                let label = format!("{initiator} DMA {address} ← {value}");
-                if populated {
-                    label
-                } else {
-                    format!("{label} · {}", t!("debug-fx-unmapped"))
-                }
-            }
-        }
+        } => dma_summary(initiator, word, value, ack_lane, populated),
         PcfxEventKind::Sector { kind, lba } => {
             let kind = match kind {
                 PcfxSector::Data => t!("debug-fx-data"),
@@ -352,12 +347,69 @@ fn summary(event: &PcfxEvent) -> String {
                 state = pcfx_video::phase(phase)
             )
         }
+        PcfxEventKind::AuroraCommand {
+            opcode,
+            option,
+            words,
+            prefix,
+        } => aurora_command(opcode, option, words, prefix),
+        PcfxEventKind::AuroraState { front, causes } => {
+            t!(
+                "debug-fxga-state",
+                buffer = front,
+                causes = format!("${causes:04X}")
+            )
+        }
         PcfxEventKind::Reset => t!("debug-fx-reset"),
     };
     format!(
         "{:>3} × {:>3}  ·  {:>14}  ·  {what}",
         beam.line, beam.dot, event.at.edge
     )
+}
+
+fn dma_summary(
+    initiator: PcfxDma,
+    word: u32,
+    value: u16,
+    ack_lane: Option<u8>,
+    populated: bool,
+) -> String {
+    let initiator = dma_name(initiator);
+    let address = format!("${word:05X}");
+    let value = format!("${value:04X}");
+    if let Some(lane) = ack_lane {
+        t!(
+            "debug-fx-ack",
+            initiator = initiator,
+            lane = lane,
+            address = address,
+            value = value
+        )
+    } else {
+        let label = format!("{initiator} DMA {address} ← {value}");
+        if populated {
+            label
+        } else {
+            format!("{label} · {}", t!("debug-fx-unmapped"))
+        }
+    }
+}
+
+fn aurora_command(opcode: u8, option: u8, words: u8, prefix: [u16; 4]) -> String {
+    let code = format!("{opcode:X}:{option:X}");
+    let header = t!("debug-fxga-command", code = code, words = words);
+    let params = prefix
+        .iter()
+        .take(usize::from(words))
+        .map(|word| format!("{word:04X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    match words {
+        0 => header,
+        1..=4 => format!("{header}  {params}"),
+        _ => format!("{header}  {params} …"),
+    }
 }
 
 fn chip_name(chip: PcfxChip) -> String {
@@ -372,6 +424,7 @@ fn chip_name(chip: PcfxChip) -> String {
         PcfxChip::System => t!("debug-fx-system"),
         PcfxChip::Irq => "IRQ".to_owned(),
         PcfxChip::Timer => t!("debug-fx-timer"),
+        PcfxChip::Aurora => "HuC6273".to_owned(),
     }
 }
 

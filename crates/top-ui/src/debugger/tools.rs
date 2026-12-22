@@ -21,6 +21,7 @@ mod ngp;
 mod pce_audio_cd;
 mod pce_faults;
 mod pce_timing;
+mod pcfx_aurora;
 mod pcfx_events;
 mod pcfx_timing;
 mod pcfx_video;
@@ -80,6 +81,7 @@ pub(super) enum Panel {
     /// The Neo Geo family line × dot event viewer.
     NeoEvents,
     PcfxVideo,
+    PcfxAurora,
     PcfxEvents,
     /// The SNES line × dot event viewer.
     SnesEvents,
@@ -129,6 +131,7 @@ pub(super) struct Request {
     lynx_events_selected: Option<u16>,
     a5200_selected: Option<u16>,
     pcfx_video: top_host_api::PcfxVideoRequest,
+    pcfx_aurora: top_host_api::PcfxAuroraRequest,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -183,6 +186,7 @@ pub(super) enum Data {
         view: Option<Box<NeoEventsView>>,
     },
     PcfxVideo(Option<Box<top_host_api::PcfxVideoView>>),
+    PcfxAurora(Option<Box<top_host_api::PcfxAuroraView>>),
     PcfxEvents {
         on: bool,
         view: Option<Box<top_host_api::PcfxEventsView>>,
@@ -330,6 +334,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.pcfx_video_supported() {
         panels.push(Panel::PcfxVideo);
+    }
+    if probe.pcfx_aurora_supported() {
+        panels.push(Panel::PcfxAurora);
     }
     if probe.pcfx_events_tracking().is_some() {
         panels.push(Panel::PcfxEvents);
@@ -524,6 +531,9 @@ impl Request {
                     .flatten();
                 Data::NeoBus { on, view }
             }
+            Panel::PcfxAurora => {
+                Data::PcfxAurora(probe.pcfx_aurora_view(self.pcfx_aurora).ok().map(Box::new))
+            }
             Panel::PcfxVideo => {
                 Data::PcfxVideo(probe.pcfx_video_view(self.pcfx_video).ok().map(Box::new))
             }
@@ -684,6 +694,7 @@ pub(super) struct Tools {
     neo_events: neo_events::NeoEvents,
     pcfx_events: pcfx_events::Events,
     pcfx_video: pcfx_video::Video,
+    pcfx_aurora: pcfx_aurora::Aurora,
     snes_events: snes_events::SnesEvents,
     render: render::Render,
     hot_pcs: bool,
@@ -825,6 +836,7 @@ impl Tools {
                 .then(|| self.lynx_events.selected_pc())
                 .flatten(),
             pcfx_video: self.pcfx_video.request(),
+            pcfx_aurora: self.pcfx_aurora.request(),
         }
     }
 
@@ -854,6 +866,7 @@ impl Tools {
                 (Panel::Riot, "RIOT"),
                 (Panel::NeoBus, "Bus / IRQ"),
                 (Panel::PcfxTiming, "Bus / Cache / IRQ"),
+                (Panel::PcfxAurora, "HuC6273"),
                 (Panel::NeoEvents, "Events"),
                 (Panel::SnesEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
@@ -1130,6 +1143,9 @@ impl Tools {
                 command
             }
             (Panel::NeoBus, Data::NeoBus { on, view }) => neo_bus::panel(ui, *on, view.as_deref()),
+            (Panel::PcfxAurora, Data::PcfxAurora(view)) => {
+                return self.pcfx_aurora.show(ui, view.as_deref());
+            }
             (Panel::PcfxVideo, Data::PcfxVideo(view)) => {
                 return self.pcfx_video.show(ui, view.as_deref());
             }
