@@ -81,6 +81,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = Slot { $slot } is saved when the game resumes.
+shell-notice-a5200-open-bios = Stock BIOS unavailable. Using the built-in Atari 5200 open BIOS.
 
 ## Quick menu and background session (UX-A4).
 

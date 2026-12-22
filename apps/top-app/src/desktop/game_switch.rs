@@ -397,6 +397,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             staged.pce_disc_sha1().map(String::from).or(rom_sha1)
         };
+        if staged.a5200_bios_fallback() {
+            self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
+        }
         let pce_saves = staged.pce_saves();
         Running {
             live_m92,

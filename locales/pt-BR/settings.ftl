@@ -957,4 +957,5 @@ pcfx-export-live = Escolha outro arquivo. O console grava a memória de backup n
 # Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
 settings-cartridge-help-a5200 = Automático usa o que se sabe sobre o arquivo. Escolha um tipo se o jogo não iniciar ou ficar estranho.
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
-settings-bios-slot-a5200-stock-bios = BIOS do Atari 5200
+settings-bios-slot-a5200-stock-bios = BIOS original do Atari 5200
+settings-bios-detail-a5200-stock-bios = Necessária para o modo BIOS original e os modos de integridade.

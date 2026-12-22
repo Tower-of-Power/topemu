@@ -7,11 +7,7 @@
 //! override. The controllers in the jacks and the port count are fixed when
 //! the game starts; how the host drives them can change while it runs.
 
-use std::{
-    io,
-    num::NonZeroU64,
-    path::{Path, PathBuf},
-};
+use std::{io, num::NonZeroU64, path::Path};
 
 use top_content::{
     FamilyResolution, Source,
@@ -26,7 +22,7 @@ use top_runtime::{
     input::{A5200_JACKS, A5200Method, A5200Stick, StickCalibration},
     launch::{
         a5200 as rt,
-        a5200_board::{self as board, Device, FirmwareRole, Model},
+        a5200_board::{self as board, Device, Model},
     },
 };
 use top_session::{
@@ -91,30 +87,26 @@ pub(crate) struct SchemeChoice {
     pub candidates: &'static [Scheme],
 }
 
-/// The stock BIOS of one launch.
-#[derive(Clone)]
-pub(crate) struct Firmware {
-    pub role: FirmwareRole,
-    pub bytes: Option<Vec<u8>>,
-    pub path: Option<PathBuf>,
-}
-
-/// Pick the BIOS for a launch. This is the only place the desktop and the
-/// headless runner choose one.
+/// Pick the BIOS shared by desktop and headless launch.
 #[allow(clippy::result_large_err)] // Cold launch-error path.
-pub(crate) fn firmware(config: &Config, bios_dir: &Path) -> Result<Firmware, Problem> {
-    let folder = Folder::scan(bios_dir).unwrap_or_default();
+fn firmware(config: &Config, key: &str, bios_dir: &Path) -> Result<rt::SelectedBios, Problem> {
+    let choice = rt::BiosChoice::from_option(option(config, key, rt::BiosChoice::KEY));
     let explicit = crate::bios::path(config, Slot::A5200Stock.key());
-    let path = folder
-        .resolve(Slot::A5200Stock, explicit, None)
-        .ok_or_else(Problem::a5200_bios_missing)?;
-    let bytes = Slot::A5200Stock
-        .read(&path)
-        .map_err(|error| Problem::a5200_bios_unusable(&error))?;
-    Ok(Firmware {
-        role: FirmwareRole::Stock,
-        bytes: Some(bytes),
-        path: Some(path),
+    let folder = if choice == rt::BiosChoice::Open || explicit.is_some() {
+        Folder::default()
+    } else {
+        match Folder::scan(bios_dir) {
+            Ok(folder) => folder,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Folder::default(),
+            Err(error) => return Err(Problem::a5200_bios_unusable(&error)),
+        }
+    };
+    choice.resolve(&folder, explicit).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            Problem::a5200_bios_missing()
+        } else {
+            Problem::a5200_bios_unusable(&error)
+        }
     })
 }
 
@@ -277,11 +269,11 @@ pub(crate) struct A5200Start {
     profiles: [Profile; A5200_JACKS],
     sticks: [A5200Stick; A5200_JACKS],
     presentation: A5200Presentation,
-    firmware: Firmware,
+    firmware: rt::SelectedBios,
 }
 
 impl A5200Start {
-    fn new(config: &Config, key: &str, firmware: Firmware) -> Self {
+    fn new(config: &Config, key: &str, firmware: rt::SelectedBios) -> Self {
         Self {
             chosen: chosen_scheme(config, key),
             labels: None,
@@ -304,15 +296,19 @@ impl A5200Start {
     }
 
     pub(super) fn diagnostic_firmware(&self) -> crate::diagnostic_log::Firmware {
-        self.firmware.path.clone().map_or_else(
-            || {
-                crate::diagnostic_log::Firmware::Known(
-                    "Atari 5200 BIOS".into(),
-                    "Unavailable".into(),
-                )
-            },
-            |path| crate::diagnostic_log::Firmware::File("Atari 5200 BIOS", path),
-        )
+        use crate::diagnostic_log::Firmware;
+
+        match &self.firmware {
+            rt::SelectedBios::Stock { path, .. } => Firmware::File("Atari 5200 BIOS", path.clone()),
+            rt::SelectedBios::Open { .. } => Firmware::Known(
+                "Atari 5200 open BIOS".into(),
+                "TopEmu bundled monitor".into(),
+            ),
+        }
+    }
+
+    pub(super) const fn bios_fallback(&self) -> bool {
+        matches!(self.firmware, rt::SelectedBios::Open { fallback: true })
     }
 
     fn boot(&self, bytes: &[u8], seed: A5200Seed) -> io::Result<A5200Session> {
@@ -325,8 +321,8 @@ impl A5200Start {
             bytes,
             self.chosen,
             config,
-            self.firmware.role,
-            self.firmware.bytes.as_deref(),
+            self.firmware.role(),
+            self.firmware.bytes(),
             seed,
             NonZeroU64::MIN,
         )
@@ -373,7 +369,8 @@ pub(super) fn stage(
     };
     let scheme = resolved.scheme;
     let labels = resolved.fact.and_then(|fact| fact.keypad_labels);
-    let firmware = firmware(config, &folders.path(DataFolder::Bios, config)).map_err(&refuse)?;
+    let firmware =
+        firmware(config, &key, &folders.path(DataFolder::Bios, config)).map_err(&refuse)?;
     let start = A5200Start {
         labels,
         ..A5200Start::new(config, &key, firmware)
@@ -434,7 +431,7 @@ pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<A52
         .map_err(|error| io::Error::other(resolve_problem(error).summary))?;
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
     let firmware =
-        firmware(config, bios_dir).map_err(|problem| io::Error::other(problem.summary))?;
+        firmware(config, key, bios_dir).map_err(|problem| io::Error::other(problem.summary))?;
     A5200Start::new(config, key, firmware).boot(rom, A5200Seed::Default)
 }
 
@@ -500,6 +497,7 @@ pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         "four",
         true,
     )];
+    rows.push(rt::BiosChoice::option_def());
     for jack in 0..A5200_JACKS {
         let port = jack + 1;
         rows.push(row(
@@ -680,6 +678,9 @@ mod tests {
         let bytes = vec![0x42; 16 * 1024];
         let mut config = Config::default();
         config
+            .options
+            .insert(rt::BiosChoice::KEY.into(), "stock".into());
+        config
             .game_boards
             .insert(crate::game_key(&bytes), scheme_id(Scheme::Linear16OneChip));
         let refusal = stage_file(&config, dir.path(), bytes)
@@ -691,12 +692,28 @@ mod tests {
     }
 
     #[test]
+    fn auto_uses_the_open_bios_and_marks_only_the_fallback_for_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        let cart = vec![0; 4096];
+        let staged = stage_file(&config, dir.path(), cart.clone())
+            .unwrap_or_else(|refusal| panic!("Auto BIOS launch: {}", refusal.problem.summary));
+        assert!(staged.a5200_bios_fallback());
+        assert!(staged.files.notice.is_none());
+
+        config
+            .game_options
+            .entry(crate::game_key(&cart))
+            .or_default()
+            .insert(rt::BiosChoice::KEY.into(), "open".into());
+        let staged = stage_file(&config, dir.path(), cart)
+            .unwrap_or_else(|refusal| panic!("Open BIOS launch: {}", refusal.problem.summary));
+        assert!(!staged.a5200_bios_fallback());
+    }
+
+    #[test]
     fn a_start_keeps_only_the_players_own_cartridge_type() {
-        let firmware = Firmware {
-            role: FirmwareRole::Stock,
-            bytes: None,
-            path: None,
-        };
+        let firmware = rt::SelectedBios::Open { fallback: false };
         let mut config = Config::default();
         assert_eq!(
             A5200Start::new(&config, "game", firmware.clone()).chosen,
