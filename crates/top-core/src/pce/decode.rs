@@ -186,7 +186,7 @@ impl Devices {
                     base.write(data & 3);
                 }
                 PortWrite {
-                    pins: self.input.write(data),
+                    pins: self.input.write(data, at),
                     storage: None,
                 }
             }

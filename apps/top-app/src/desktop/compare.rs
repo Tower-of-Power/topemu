@@ -227,6 +227,13 @@ impl<P: InputProvider> InputProvider for Gated<P> {
     fn set_mouse(&self, input: Option<TrackballInput>) {
         self.inner.set_mouse(input);
     }
+    fn sticks(&mut self) -> top_runtime::input::Sticks {
+        if self.open() {
+            self.inner.sticks()
+        } else {
+            top_runtime::input::Sticks::default()
+        }
+    }
     fn trackball(&mut self) -> TrackballInput {
         if self.open() {
             self.inner.trackball()

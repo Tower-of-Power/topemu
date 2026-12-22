@@ -111,14 +111,17 @@ impl GdbServer {
         self.listener.local_addr()
     }
 
-    /// Serve one client session over `session` with [`GdbConfig::default`]
+    /// Serve one client session over `session` with its default write policy
     /// until it detaches, is killed, or disconnects, clearing every
     /// GDB-owned rule on the way out.
     ///
     /// # Errors
     /// Propagates accept and stream errors, including oversized packets.
     pub fn serve<S: GdbTarget + CoreSession>(&self, session: &mut S) -> io::Result<()> {
-        self.serve_with_config(session, GdbConfig::default())
+        let config = GdbConfig {
+            allow_writes: session.default_allow_writes(),
+        };
+        self.serve_with_config(session, config)
     }
 
     /// Serve one client session over `session` with `config` until it
@@ -777,7 +780,7 @@ impl Handler {
             if self.breakpoints.contains_key(&key) {
                 return "OK".to_owned();
             }
-            return match session.set_rule(rule) {
+            return match session.install_gdb_rule(rule) {
                 Ok(id) => {
                     self.breakpoints.insert(key, id);
                     "OK".to_owned()
@@ -834,7 +837,7 @@ impl Handler {
             }
             let mut installed = Vec::with_capacity(rules.len());
             for rule in rules {
-                match session.set_rule(rule) {
+                match session.install_gdb_rule(rule) {
                     Ok(id) => installed.push(id),
                     Err(error) => {
                         for id in installed {

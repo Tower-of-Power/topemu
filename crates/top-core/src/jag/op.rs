@@ -71,7 +71,6 @@ impl ObjectProcessor {
         &mut self,
         at: u64,
         raster: &Raster,
-        unlocked: bool,
         bus: &mut Arbiter,
         debug: &mut D,
     ) {
@@ -86,7 +85,7 @@ impl ObjectProcessor {
                 self.seq = self.seq.wrapping_add(1);
             }
         }
-        if let Some(pass) = pass.filter(|pass| unlocked && pass.start == at) {
+        if let Some(pass) = pass.filter(|pass| pass.start == at) {
             let vc = raster.read(6).unwrap_or_default();
             self.engine.begin(pass, vc);
             if D::ENABLED {
@@ -177,27 +176,16 @@ impl ObjectProcessor {
         })
     }
 
-    pub fn valid_at(
-        &self,
-        bus: &BusState,
-        raster: &Raster,
-        cut: u64,
-        period: u64,
-        unlocked: bool,
-    ) -> bool {
+    pub fn valid_at(&self, bus: &BusState, raster: &Raster, cut: u64, period: u64) -> bool {
         if self.engine.pass().is_some_and(|pass| {
-            !unlocked
-                || raster.pass() != Some(pass)
-                || pass.start >= cut
-                || pass.start % period != 0
+            raster.pass() != Some(pass) || pass.start >= cut || pass.start % period != 0
         }) {
             return false;
         }
         let Some(ready) = self.posted_at else {
             return bus.matches_dma(OP, None);
         };
-        unlocked
-            && ready < cut
+        ready < cut
             && ready % period == 0
             && if self.accepts_beat(ready) {
                 self.request(ready)

@@ -2,12 +2,14 @@
 //! Sample just the selected debugger tool, on the core thread.
 mod a2600;
 mod a5200;
+pub(super) use a5200::memory::shadow_label as a5200_shadow_label;
 mod beam;
 mod faults;
 mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod gba;
 mod guest_faults;
 mod huc6270;
 mod inspection;
@@ -115,6 +117,7 @@ pub(super) enum Panel {
     SnesAudio,
     /// The Neo Geo Pocket BIOS system-call log.
     Bios,
+    GbaBios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
     /// An Atari Jaguar viewer, registered in [`jag`].
@@ -165,7 +168,11 @@ pub(super) enum Data {
         on: bool,
         view: Option<Box<top_host_api::JagLoadView>>,
     },
-    GenericProfile(Option<Box<top_host_api::ProfilerView>>, ProfileSymbols),
+    GenericProfile(
+        Option<Box<top_host_api::ProfilerView>>,
+        ProfileSymbols,
+        Option<Vec<top_host_api::A5200InterruptProfile>>,
+    ),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
     GbPpu(Result<Box<top_host_api::GbPpuView>, DebugError>),
@@ -173,6 +180,12 @@ pub(super) enum Data {
     SnesRegisters(Box<top_host_api::SnesRegisterView>),
     SnesAudio(Box<snes_hw::AudioData>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
+    GbaBios {
+        on: bool,
+        log: Option<Box<top_host_api::GbaSwiLog>>,
+        irq: bool,
+        exception: bool,
+    },
     NgpBios {
         on: bool,
         view: Option<Box<top_host_api::NgpBiosLogView>>,
@@ -282,6 +295,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         ];
     }
     let mut panels = vec![Panel::Cpu];
+    if probe.gba_swi_tracking().is_some() {
+        panels.extend([Panel::GbaBios, Panel::Gdb]);
+    }
     if probe.mutation_transcript().is_some() {
         panels.push(Panel::Edits);
     }
@@ -507,7 +523,7 @@ impl Request {
                         }
                     }
                 }
-                Data::GenericProfile(view, symbols)
+                Data::GenericProfile(view, symbols, probe.a5200_interrupt_profile().ok())
             }
             Panel::Profile if probe.ngp_profiler_enabled().is_some() => {
                 Data::NgpProfile(probe.ngp_profiler_view().ok().map(Box::new))
@@ -528,6 +544,17 @@ impl Request {
             })),
 
             Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
+            Panel::GbaBios => {
+                let on = probe.gba_swi_tracking()?;
+                let (irq, exception) = probe.gba_exception_stops()?;
+                let log = on.then(|| probe.gba_swi_log().ok().map(Box::new)).flatten();
+                Data::GbaBios {
+                    on,
+                    log,
+                    irq,
+                    exception,
+                }
+            }
             Panel::Bios => {
                 let on = probe.ngp_bios_log_tracking()?;
                 let view = on
@@ -912,6 +939,7 @@ impl Tools {
                 (Panel::SnesRegisters, "SNES registers"),
                 (Panel::SnesAudio, "SNES audio"),
                 (Panel::Bios, "BIOS calls"),
+                (Panel::GbaBios, "BIOS calls / exceptions"),
                 (Panel::GbMapper, "Mapper"),
                 (Panel::Gdb, "GDB"),
             ] {
@@ -1011,10 +1039,14 @@ impl Tools {
                 }
                 cmd
             }
-            (Panel::Profile, Data::GenericProfile(view, symbols)) => {
+            (Panel::Profile, Data::GenericProfile(view, symbols, handlers)) => {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
                 if let Some(view) = view {
                     profile::show_generic(ui, probe, cpu, view, symbols, &mut self.hot_pcs);
+                    if let (Some(cpu), Some(handlers)) = (view.cpu(cpu.source), handlers.as_deref())
+                    {
+                        a5200::memory::profile(ui, cpu, handlers);
+                    }
                 }
                 cmd
             }
@@ -1079,6 +1111,15 @@ impl Tools {
                 ui.label("The hardware viewers are unavailable at this cut.");
                 return None;
             }
+            (
+                Panel::GbaBios,
+                Data::GbaBios {
+                    on,
+                    log,
+                    irq,
+                    exception,
+                },
+            ) => gba::bios(ui, *on, *irq, *exception, log.as_deref()),
             (Panel::Bios, Data::NgpBios { on, view }) => {
                 let cmd = tracking(ui, *on, Action::NgpBios, Action::ClearNgpBios);
                 if let Some(view) = view {
@@ -1099,7 +1140,9 @@ impl Tools {
                 self.inspection.pce_cdl_export_result(ui, export.as_ref());
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
-            (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui),
+            (Panel::Gdb, Data::Gdb) => {
+                return self.gdb_panel(ui, cpu.source == top_host_api::GBA_ARM);
+            }
             (Panel::Events, Data::A2600Events { tracking: on, view }) => {
                 let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
                 if let Some(view) = view {
@@ -1264,10 +1307,14 @@ impl Tools {
         action.map(Command::Workspace)
     }
 
-    fn gdb_panel(&mut self, ui: &mut Ui) -> Option<Command> {
+    fn gdb_panel(&mut self, ui: &mut Ui, arm: bool) -> Option<Command> {
         ui.heading("Remote debugger");
         if let Some(addr) = self.gdb {
-            ui.label("Connect with m68k-elf-gdb on this computer.");
+            ui.label(if arm {
+                "Connect with arm-none-eabi-gdb on this computer."
+            } else {
+                "Connect with m68k-elf-gdb on this computer."
+            });
             ui.monospace(format!("target remote {addr}"));
             return ui
                 .button("Stop GDB server")

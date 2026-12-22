@@ -50,6 +50,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
     match system {
         System::All => "shader.all",
         System::Atari2600 => "shader.atari.2600",
+        System::Atari5200 => "shader.atari.5200",
         System::GameBoy => "shader.nintendo.gb",
         System::GameBoyColor => "shader.nintendo.gbc",
         System::Nes => "shader.nintendo.nes",
@@ -266,9 +267,10 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Fds => System::Fds,
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
+        Family::Atari5200 => System::Atari5200,
         Family::PcEngine => System::PcEngine,
         Family::SuperGrafx => System::SuperGrafx,
-        Family::GameBoyAdvance | Family::Atari5200 | Family::Atari7800 => System::Unidentified,
+        Family::GameBoyAdvance | Family::Atari7800 => System::Unidentified,
     }
 }
 
@@ -287,6 +289,7 @@ pub(crate) struct DesktopOptions {
     sg1000: VideoOptions,
     sc3000: VideoOptions,
     a2600: VideoOptions,
+    a5200: VideoOptions,
     gb: VideoOptions,
     lynx: VideoOptions,
     ngp: VideoOptions,
@@ -373,6 +376,7 @@ impl Default for DesktopOptions {
         let sg1000 = eight_bit(top_session::SmsBoard::Sg1000Ntsc);
         let sc_computer = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
         let a2600 = a2600_options(&shader);
+        let a5200 = a5200_options(&shader);
         let gb = gb_options(&shader);
         let lynx = lynx_options(&shader);
         let ngp = ngp_options(&shader);
@@ -434,6 +438,7 @@ impl Default for DesktopOptions {
             tdo,
             pcfx,
             a2600,
+            a5200,
             gb,
             lynx,
             ngp,
@@ -458,6 +463,18 @@ fn a2600_options(shader: &OptionDef) -> VideoOptions {
         .rposition(|row| row.category.as_deref() == Some("video"))
         .map_or(rows.len(), |last| last + 1);
     rows.insert(at, shader);
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// The Atari 5200 rows: console, controller ports and picture, with the
+/// desktop's shader beside the picture rows.
+fn a5200_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = crate::launch::a5200::option_schema();
+    rows.push(shader.clone());
     VideoOptions {
         rows,
         categories,
@@ -669,6 +686,7 @@ impl DesktopOptions {
             bool,
         ) = match system {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
+            System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
             System::S32x => (
                 &self.mars,
                 Layout::MegaDrive,
@@ -774,6 +792,11 @@ pub(crate) const GB_SHADER_CONTEXT: &str = "gb";
 const LYNX_SHADER_CONTEXT: &str = "lynx";
 
 impl OptionSet for VideoOptions {
+    // Only the Atari 5200 has conditional rows among these pages.
+    fn visible_when(&self, key: &str) -> Option<(&str, &str)> {
+        crate::launch::a5200::visible_when(key)
+    }
+
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
         self.shader_context
             .filter(|_| key == SHADER_KEY && value.is_none())

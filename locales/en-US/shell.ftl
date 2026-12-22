@@ -81,6 +81,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = Slot { $slot } is saved when the game resumes.
+shell-notice-a5200-open-bios = Stock BIOS unavailable. Using the built-in Atari 5200 open BIOS.
 
 ## Quick menu and background session (UX-A4).
 
@@ -1375,6 +1376,67 @@ debug-a5200-fault-value = Value { $value }
 debug-a5200-fault-pc = CPU instruction { $pc }
 debug-a5200-prompt-observation = Help me check whether this Atari 5200 behavior is intentional and explain what the hardware does.
 debug-a5200-prompt-fault = Help me trace the cause of this Atari 5200 finding and suggest a change if needed.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
+shell-menu-keypad = Keypad
+# Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
+shell-menu-calibrate-stick = Calibrate joystick…
+# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+keypad-title = Keypad
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-start = Start
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-pause = Pause
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-reset = Reset
+# Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
+keypad-port = Port { $port }
+# Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
+keypad-key-named = { $key }: { $name }
+# Context: Screen reader name of the picture the player chose to show above the keypad.
+keypad-picture-alt = Your picture for this game's keypad
+# Context: Keypad window button: opens joystick calibration. Room: ~28 characters.
+keypad-calibrate = Calibrate joystick…
+# Context: Keypad window button: picks a PNG file to show above the keys. Room: ~22 characters.
+keypad-choose-picture = Choose picture…
+# Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
+keypad-remove-picture = Remove picture
+# Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
+keypad-pad-hint = Move with the D-pad. South button presses the key and closes. East button just closes.
+# Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
+keypad-picture-unreadable = This picture cannot be shown. Choose a PNG file.
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = This file name cannot be saved. Rename the file and choose it again.
+# Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
+calibration-title = Calibrate joystick, port { $port }
+# Context: Joystick calibration, step 1. Room: two lines.
+calibration-rest = Let go of the stick, then choose Next.
+# Context: Joystick calibration, step 2. Room: two lines.
+calibration-circle = Move the stick all the way around a few times, then choose Save.
+# Context: Joystick calibration, help for players using a gamepad. South and East are button positions. Room: two lines.
+calibration-pad-hint = South button: Next or Save. East button: Cancel.
+# Context: Joystick calibration button: go to step 2. Room: ~16 characters.
+calibration-next = Next
+# Context: Joystick calibration button: keep what was measured. Room: ~16 characters.
+calibration-save = Save
+# Context: Joystick calibration button: go back to step 1. Room: ~18 characters.
+calibration-restart = Start over
+# Context: Joystick calibration button: forget the measurements and use the standard range. Room: ~18 characters.
+calibration-defaults = Use defaults
+# Context: Screen reader name of the square that shows where the stick is.
+calibration-plot = Position of the stick
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = GTIA write shadow
+debug-a5200-antic-shadow = ANTIC write shadow
+debug-a5200-pokey-shadow = POKEY write shadow
+debug-a5200-profile-banks = Cartridge bank totals
+debug-a5200-unbanked = Unbanked
+debug-a5200-profile-interrupts = Interrupt handlers
+debug-a5200-bank-cost = { $name } · { $instructions } instructions · { $ticks } master ticks
+debug-a5200-handler-cost = { $source } at { $address } · { $entries } entries · { $ticks } inclusive master ticks
 
 ## Atari Jaguar video viewers
 

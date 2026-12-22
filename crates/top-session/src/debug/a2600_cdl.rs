@@ -31,9 +31,7 @@ use top_core::{
     CycleBacking,
     a2600::{BACKING_CART_RAM, BACKING_RIOT_RAM, BACKING_ROM},
 };
-use top_host_api::{
-    AddressSpace, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugError, TraceCpuMask,
-};
+use top_host_api::{AddressSpace, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugError};
 
 use super::a2600::{CART_RAM, RAM, ROM};
 
@@ -54,22 +52,32 @@ pub(crate) struct Cdl {
     config: CdlConfig,
     epoch: u64,
     tables: [Vec<CdlFlags>; 3],
+    spaces: [AddressSpace; 3],
     ram_code_writes: u64,
+    committed_writes: u64,
     /// Table, offset and previous flags of every byte changed since the last commit.
     journal: Vec<(u8, u32, CdlFlags)>,
 }
 
 impl Cdl {
     pub(crate) fn new(config: CdlConfig, rom_len: usize, cart_ram_len: usize, epoch: u64) -> Self {
+        Self::with_spaces(config, SPACES, [0x80, rom_len, cart_ram_len], epoch)
+    }
+
+    /// The backing IDs are RAM, ROM, and secondary storage in that order.
+    pub(crate) fn with_spaces(
+        config: CdlConfig,
+        spaces: [AddressSpace; 3],
+        lengths: [usize; 3],
+        epoch: u64,
+    ) -> Self {
         Self {
             config,
             epoch,
-            tables: [
-                vec![CdlFlags::NONE; 0x80],
-                vec![CdlFlags::NONE; rom_len],
-                vec![CdlFlags::NONE; cart_ram_len],
-            ],
+            tables: lengths.map(|len| vec![CdlFlags::NONE; len]),
+            spaces,
             ram_code_writes: 0,
+            committed_writes: 0,
             journal: Vec::new(),
         }
     }
@@ -78,9 +86,10 @@ impl Cdl {
         self.config
     }
 
+    #[cfg(test)]
     /// Whether `config` selects the one CPU of the console.
     pub(crate) fn valid(config: CdlConfig) -> bool {
-        config.cpus == TraceCpuMask::M6507
+        config.cpus == top_host_api::TraceCpuMask::M6507
     }
 
     /// Drop every flag and start a new epoch.
@@ -89,6 +98,7 @@ impl Cdl {
             table.fill(CdlFlags::NONE);
         }
         self.ram_code_writes = 0;
+        self.committed_writes = 0;
         self.journal.clear();
         self.epoch = epoch;
     }
@@ -111,12 +121,16 @@ impl Cdl {
 
     /// Keep what the pass recorded.
     pub(crate) fn commit(&mut self) {
+        self.committed_writes = self.ram_code_writes;
         self.journal.clear();
     }
 
     /// Withdraw the whole pass.
     pub(crate) fn abort(&mut self) {
-        self.rewind(Mark::default());
+        self.rewind(Mark {
+            journal: 0,
+            ram_code_writes: self.committed_writes,
+        });
     }
 
     /// The table and offset of a byte, if the logger covers it.
@@ -185,7 +199,8 @@ impl Cdl {
         offset: u64,
         len: usize,
     ) -> Result<Vec<CdlFlags>, DebugError> {
-        let index = SPACES
+        let index = self
+            .spaces
             .iter()
             .position(|&s| s == space)
             .ok_or(DebugError::InvalidTarget)?;
@@ -202,7 +217,8 @@ impl Cdl {
             config: Some(self.config),
             epoch: self.epoch,
             ram_code_writes: self.ram_code_writes,
-            spaces: SPACES
+            spaces: self
+                .spaces
                 .iter()
                 .zip(&self.tables)
                 .filter(|(_, table)| !table.is_empty())
@@ -234,6 +250,7 @@ fn summarize(space: AddressSpace, table: &[CdlFlags]) -> CdlSpaceSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use top_host_api::TraceCpuMask;
 
     fn cdl(rom: usize, ram: usize) -> Cdl {
         Cdl::new(
@@ -313,6 +330,17 @@ mod tests {
         log.instruction_byte(at(BACKING_ROM, 5), true);
         log.access(at(BACKING_ROM, 5), true);
         assert!(!flags(&log, ROM, 5).contains(CdlFlags::MODIFIED_CODE));
+    }
+
+    #[test]
+    fn abort_preserves_the_committed_ram_code_write_count() {
+        let mut log = cdl(0x1000, 0);
+        log.instruction_byte(at(BACKING_RIOT_RAM, 0), true);
+        log.access(at(BACKING_RIOT_RAM, 0), true);
+        log.commit();
+        log.access(at(BACKING_RIOT_RAM, 0), true);
+        log.abort();
+        assert_eq!(log.summary().ram_code_writes, 1);
     }
 
     #[test]
