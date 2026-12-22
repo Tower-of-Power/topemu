@@ -704,3 +704,34 @@ const fn storage_space(region: PcfxBusRegion) -> Option<AddressSpace> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod audio_cd_tests {
+    use super::Capture;
+    use top_core::pcfx::debug::{ADPCM_WORDS, CDDA_PAIR};
+
+    #[test]
+    fn audio_cd_counts_only_retained_activity_while_enabled() {
+        let mut capture = Capture::default();
+        capture.audio_cd_event(ADPCM_WORDS, 2);
+        assert!(capture.audio_cd_counters().is_none());
+        assert!(!capture.active());
+
+        capture.set_audio_cd_tracking(true);
+        assert!(capture.active());
+        capture.audio_cd_event(ADPCM_WORDS, 2);
+        let mark = capture.mark();
+        capture.audio_cd_event(CDDA_PAIR, 1);
+        capture.rewind(&mark);
+        capture.audio_cd_event(CDDA_PAIR, 0);
+        let counters = capture.audio_cd_counters().unwrap();
+        assert_eq!(counters.adpcm_words, 2);
+        assert_eq!(counters.cdda_pairs, 1);
+        assert_eq!(counters.cdda_nonzero_pairs, 0);
+
+        capture.discontinuity();
+        assert_eq!(capture.audio_cd_counters(), Some(Default::default()));
+        capture.set_audio_cd_tracking(false);
+        assert!(!capture.active());
+    }
+}

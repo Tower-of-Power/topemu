@@ -17,9 +17,14 @@ fn soundbox_and_king_views_preserve_guest_state() {
     assert_eq!(cd.tracks[0].index_one, 150);
 
     session.set_pcfx_audio_cd_tracking(true).unwrap();
-    assert_eq!(session.pcfx_audio_view().unwrap().counters, Some(Default::default()));
+    assert_eq!(
+        session.pcfx_audio_view().unwrap().counters,
+        Some(Default::default())
+    );
     let muted = [true, false, false, false, false, true];
-    WorkspaceCommand::PcfxPsgMute(muted).apply(&mut session).unwrap();
+    WorkspaceCommand::PcfxPsgMute(muted)
+        .apply(&mut session)
+        .unwrap();
     assert_eq!(session.pcfx_audio_view().unwrap().psg.muted, muted);
     assert_eq!(session.save_bytes(StateContext::File).unwrap(), before);
 
