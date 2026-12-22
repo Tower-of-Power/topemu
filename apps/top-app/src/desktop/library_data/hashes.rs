@@ -31,6 +31,7 @@ pub(super) struct Job {
     pub tdo: bool,
     /// A PC Engine CD row, identified by its program data.
     pub pce_cd: bool,
+    pub jaguar_cd: bool,
     pub media: Media,
 }
 
@@ -50,6 +51,8 @@ struct CachedHash {
     tdo: bool,
     #[serde(default)]
     pce_cd: bool,
+    #[serde(default)]
+    jaguar_cd: bool,
     crc32: u32,
     md5: [u8; 16],
     sha1: [u8; 20],
@@ -113,14 +116,16 @@ fn lookup_with(
                 | Family::SuperGrafx
         )
     );
+    let normalize_md = normalize_md || job.family == Some(Family::Jaguar);
     if let Some(prev) = prev.filter(|entry| {
         entry.stamp == stamp
             && entry.normalize_md == normalize_md
             && entry.tdo == job.tdo
             && entry.pce_cd == job.pce_cd
+            && entry.jaguar_cd == job.jaguar_cd
             // CUE/ISO file stamps only cover the sheet file, not sibling binary tracks,
             // so `Media::Read` re-probes discs instead of reusing a single-file stamp.
-            && (!(job.tdo || job.pce_cd) || matches!(job.media, Media::Saved(_)))
+            && (!(job.tdo || job.pce_cd || job.jaguar_cd) || matches!(job.media, Media::Saved(_)))
     }) {
         return Ok(prev.clone());
     }
@@ -148,6 +153,7 @@ fn lookup_with(
             normalize_md: false,
             tdo: true,
             pce_cd: false,
+            jaguar_cd: false,
             crc32: 0,
             md5: [0; 16],
             sha1,
@@ -172,10 +178,36 @@ fn lookup_with(
             normalize_md: false,
             tdo: false,
             pce_cd: true,
+            jaguar_cd: false,
             crc32: 0,
             md5: [0; 16],
             sha1,
             save_key: crate::launch::pcecd::key_of(sha1),
+        });
+    }
+    if job.jaguar_cd {
+        let (stream, stop) = disc.ok_or(io::ErrorKind::InvalidInput)?;
+        let cancelled = || stop.load(Ordering::Acquire);
+        let options = top_content::ImportOptions::cancelling(&cancelled);
+        let disc = top_content::stream_disc(&job.source.path, &options, stream)
+            .map_err(io::Error::other)?;
+        if Stamp::read(&job.source.path) != Some(stamp) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let sha1 = disc
+            .manifest()
+            .jaguar_cd_sha1
+            .ok_or(io::ErrorKind::NotFound)?;
+        return Ok(CachedHash {
+            stamp,
+            normalize_md: false,
+            tdo: false,
+            pce_cd: false,
+            jaguar_cd: true,
+            crc32: 0,
+            md5: [0; 16],
+            sha1,
+            save_key: crate::launch::jag::disc_key(&disc),
         });
     }
     #[cfg(test)]
@@ -187,6 +219,10 @@ fn lookup_with(
                 .map_err(|error| io::Error::other(format!("Invalid cartridge image: {error:?}")))?
                 .into_bytes(),
         )
+    } else if job.family == Some(Family::Jaguar) {
+        Cow::Borrowed(top_runtime::launch::jag::Cartridge::normalized_bytes(
+            &bytes,
+        ))
     } else if job.family == Some(Family::Snes) {
         let opts = top_content::snes::SnesLoadOptions {
             file_name: job
@@ -237,6 +273,7 @@ fn lookup_with(
         normalize_md,
         tdo: false,
         pce_cd: false,
+        jaguar_cd: false,
         crc32,
         md5,
         sha1,
@@ -534,6 +571,7 @@ mod tests {
             family: Some(Family::MegaDrive),
             tdo: false,
             pce_cd: false,
+            jaguar_cd: false,
             media: Media::Read,
         };
         let loose = job(&loose);
@@ -583,6 +621,7 @@ mod tests {
             family: Some(Family::MegaDrive),
             tdo: false,
             pce_cd: false,
+            jaguar_cd: false,
             media: Media::Read,
         };
         let seeded = lookup(&job, None).unwrap();
@@ -613,6 +652,7 @@ mod cancellation_tests {
                     family: None,
                     tdo: false,
                     pce_cd: false,
+                    jaguar_cd: false,
                     media: Media::Read,
                     source: Source::file(temp.path().join(format!("{id}.bin"))),
                 })
@@ -680,6 +720,7 @@ mod cancellation_tests {
             family: None,
             tdo: false,
             pce_cd: false,
+            jaguar_cd: false,
             media: Media::Read,
         };
         assert!(lookup(&job, None).is_err());
