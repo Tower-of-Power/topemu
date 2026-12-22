@@ -2,3 +2,5 @@
 # Atari 5200 machine A520, behaviour epoch 1 (ADR-0036).
 # The first board chunk layout is registered by CORE1 (#483).
 41354244 1 db8676e6a78dabdf
+# Controller jacks, pot drive split at the input timestamp, CX53 motion (#502).
+41354244 2 9045e9bbb57699a9

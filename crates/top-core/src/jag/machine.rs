@@ -18,6 +18,7 @@ use super::{
     bus::{Arbiter, Port, RiscPort, deadline},
     device::{Device, Signals},
     firmware::{Firmware, Image},
+    ports::Pad,
     state::{JagScalars, Parameters},
 };
 use crate::{
@@ -357,6 +358,46 @@ impl System<Jag> {
     #[must_use]
     pub fn jag_timebase(&self) -> JagTimebase {
         self.machine.sys.params.grid
+    }
+
+    /// Nominal host pacing before Tom can report a programmed field.
+    #[must_use]
+    pub fn jag_nominal_field_ticks(&self) -> u64 {
+        let grid = self.jag_timebase();
+        match self.jag_profile().region {
+            super::JagStandard::Ntsc => grid.ticks_per_second() / 60,
+            super::JagStandard::Pal => grid.ticks_per_second() / 50,
+        }
+    }
+
+    /// The next candidate exclusive field cut under the current Tom timing.
+    #[must_use]
+    pub fn jag_field_candidate(&self) -> Time {
+        let cut = self.cut();
+        self.machine.sys.board.tom.field_timing(cut).map_or_else(
+            || {
+                let period = self.jag_nominal_field_ticks();
+                Time::jag((cut.edge - cut.edge % period).saturating_add(period))
+            },
+            |(candidate, _)| candidate,
+        )
+    }
+
+    /// Number of field boundaries reached, including nominal pacing cuts
+    /// on the timing stub.
+    #[must_use]
+    pub fn jag_fields_completed(&self) -> u64 {
+        let cut = self.cut();
+        self.machine.sys.board.tom.field_timing(cut).map_or_else(
+            || cut.edge / self.jag_nominal_field_ticks(),
+            |(_, complete)| complete,
+        )
+    }
+
+    /// Apply a standard pad sample at the current exclusive cut. During
+    /// reset the port adapter is responsible for preserving held switches.
+    pub fn jag_set_pad(&mut self, port: u8, pad: Pad) {
+        self.machine.sys.board.ports.set_pad(port, pad);
     }
 
     /// Schedule one reset before any other work at that reference tick.

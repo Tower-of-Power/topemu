@@ -1130,3 +1130,30 @@ fn tom_field_digest_survives_retained_capture_and_file_restore() {
     };
     assert_eq!(capture(false), capture(true));
 }
+
+#[test]
+fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
+    let mut boot = firmware(Profile::default());
+    let code = [
+        0x33, 0xfc, 0x00, 0x19, 0x00, 0xf0, 0x00, 0x00, // MEMCON1, ROMHI
+        0x4e, 0xf9, 0x00, 0x80, 0x00, 0x00, // JMP cartridge
+    ];
+    boot.console.bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
+    boot.console = Image::new(&boot.console.bytes);
+    let cart = [0x33, 0xfc, 0x58, 0x07, 0x00, 0x00, 0x10, 0x00, 0x60, 0xfe];
+    let mut system = System::jag_power_on(boot, Some(&cart), 0, NonZeroU64::MIN).unwrap();
+    let mut slot = system.slot();
+    let period = system.jag_timebase().system_period().get();
+    let paused = Time::jag(13 * period);
+    let resumed = Time::jag(1024 * period);
+    assert!(matches!(
+        system.jag_run_until_av(&mut Play, paused, &mut slot, &mut (), &mut ()),
+        RunOutcome::Reached(cut) if cut == paused
+    ));
+    assert_eq!(&system.jag_dram()[MAILBOX..MAILBOX + 2], &[0; 2]);
+    assert!(matches!(
+        system.jag_run_until_av(&mut Play, resumed, &mut slot, &mut (), &mut ()),
+        RunOutcome::Reached(cut) if cut == resumed
+    ));
+    assert_eq!(&system.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
+}

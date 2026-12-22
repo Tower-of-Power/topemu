@@ -396,17 +396,27 @@ impl System<Jag> {
         Ok(JagFileTools {
             bound,
             scratch,
-            directory: Directory::try_new(count)?,
+            directory: Directory::try_new(count.checked_add(3).ok_or(Error::Capacity)?)?,
         })
     }
 
     /// # Errors
     /// The schema, cut, or output buffer is invalid.
     pub fn jag_save_file(&self, out: &mut [u8], tools: &mut JagFileTools) -> Result<usize, Error> {
-        self.machine
-            .sys
-            .params
-            .with_identity(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+        self.jag_save_file_with_session(out, tools, &[])
+    }
+
+    /// # Errors
+    /// The schema, cut, output buffer or session chunk keys are invalid.
+    pub fn jag_save_file_with_session(
+        &self,
+        out: &mut [u8],
+        tools: &mut JagFileTools,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        self.machine.sys.params.with_identity(|id| {
+            file::encode_with_session(&self.machine, id, out, &mut tools.scratch, chunks)
+        })
     }
 
     /// # Errors

@@ -265,16 +265,222 @@
 //! These notes were authored on the research side of the clean-room process.
 //! The pinned references are evidence for the prose specification.
 
-use alloc::boxed::Box;
+use alloc::vec;
 
-/// #669 moves this linear scheme into the Atari 7800 cartridge crate.
-pub(super) struct Flat(pub(super) Box<[u8]>);
+use sha2::{Digest, Sha256};
+use top_a7800::{BusMaster, LowRom, RamDecode, Rom, Scheme};
+use top_cart::a7800::{BoardConfig, Irq, Mapper, Ram, RamDecode as ResolvedDecode, Window};
+use top_state::{MemBlock, MemClass, MemId, file::PowerOn};
 
-impl Flat {
-    pub(super) fn read(&self, _master: super::BusMaster, address: u16) -> Option<u8> {
-        let start = 0x1_0000 - self.0.len();
-        self.0
-            .get(usize::from(address).checked_sub(start)?)
-            .copied()
+use super::PowerOnError;
+
+pub(super) const CART_PATH: [u8; 4] = [5, 0, 0, 0];
+
+/// Passive cartridge inspection for debugger clients. ROM offsets are
+/// relative to the stripped payload. BIOS and expansions can overlay these
+/// cartridge addresses on the console bus.
+pub trait CartridgeInspect {
+    fn configuration(&self) -> BoardConfig;
+    fn selected_bank(&self) -> Option<u8>;
+    fn rom_offset(&self, master: BusMaster, address: u16) -> Option<usize>;
+    fn ram_bytes(&self) -> Option<&[u8]>;
+}
+
+/// Per-title store key, derived before power-on so the host can read the
+/// battery image. It binds the stripped payload and the resolved battery
+/// geometry. Returns `None` if there is no supported battery RAM.
+#[must_use]
+pub fn cartridge_battery_key(config: BoardConfig, payload: &[u8]) -> Option<[u8; 32]> {
+    let Window::Ram(ram @ Ram { battery: true, .. }) = config.window else {
+        return None;
+    };
+    scheme(config, payload.len())?;
+    decode(ram)?;
+    config.validate(payload.len()).ok()?;
+
+    let mut hash = Sha256::new();
+    hash.update(b"A780 cartridge battery v1");
+    hash.update(Sha256::digest(payload));
+    hash.update((payload.len() as u64).to_le_bytes());
+    hash.update(ram.capacity.to_le_bytes());
+    hash.update([ram.decode as u8]);
+    Some(hash.finalize().into())
+}
+
+pub(super) struct Slot {
+    config: BoardConfig,
+    rom: Rom,
+    ram: Option<(RamDecode, MemBlock)>,
+}
+
+impl Slot {
+    pub(super) fn new(
+        config: BoardConfig,
+        payload: &[u8],
+        power: PowerOn,
+        saved: Option<&[u8]>,
+    ) -> Result<Self, PowerOnError> {
+        let scheme =
+            scheme(config, payload.len()).ok_or(PowerOnError::UnsupportedScheme(config))?;
+        let ram = match config.window {
+            Window::Ram(ram) => Some((
+                decode(ram).ok_or(PowerOnError::UnsupportedScheme(config))?,
+                ram.battery,
+            )),
+            _ => None,
+        };
+        // Validate physical geometry and overlapping address selects even
+        // when the configuration was constructed outside the media resolver.
+        if !(payload.is_empty() && scheme == Scheme::Flat && config.window == Window::Unclaimed) {
+            config
+                .validate(payload.len())
+                .map_err(PowerOnError::CartConfiguration)?;
+        }
+        let rom = Rom::new(scheme, payload).ok_or(PowerOnError::UnsupportedScheme(config))?;
+        let expected = ram
+            .filter(|&(_, battery)| battery)
+            .map(|(decode, _)| decode.visible_len());
+        if let Some(bytes) = saved {
+            if Some(bytes.len()) != expected {
+                return Err(PowerOnError::BatterySize {
+                    expected,
+                    actual: bytes.len(),
+                });
+            }
+        }
+        let ram = ram.map(|(decode, battery)| {
+            let len = decode.visible_len();
+            let class = if battery {
+                MemClass::Durable
+            } else {
+                MemClass::Volatile
+            };
+            let mut block = MemBlock::new(
+                MemId {
+                    path: CART_PATH,
+                    key: 1,
+                },
+                class,
+                len,
+            );
+            if battery {
+                let erased;
+                let image = if let Some(bytes) = saved {
+                    bytes
+                } else {
+                    erased = vec![0xff; len];
+                    &erased
+                };
+                assert!(block.write(0, image));
+            } else {
+                let image: alloc::vec::Vec<_> = (0..len)
+                    .map(|offset| power.byte(CART_PATH, 1, 1, offset as u64))
+                    .collect();
+                assert!(block.write(0, &image));
+            }
+            (decode, block)
+        });
+        Ok(Self { config, rom, ram })
+    }
+
+    pub(super) fn read(&self, master: BusMaster, address: u16) -> Option<u8> {
+        self.ram
+            .as_ref()
+            .and_then(|(decode, block)| block.get(decode.offset(master, address)?))
+            .or_else(|| self.rom.read(master, address))
+    }
+
+    pub(super) fn write(&mut self, address: u16, data: u8) {
+        if let Some((decode, block)) = &mut self.ram {
+            if let Some(offset) = decode.offset(BusMaster::Sally, address) {
+                assert!(block.set(offset, data));
+            }
+        }
+        self.rom.write(address, data);
+    }
+
+    pub(super) fn memory(&self) -> Option<&MemBlock> {
+        self.ram.as_ref().map(|(_, block)| block)
+    }
+
+    pub(super) fn memory_mut(&mut self) -> Option<&mut MemBlock> {
+        self.ram.as_mut().map(|(_, block)| block)
+    }
+
+    pub(super) fn battery(&self) -> Option<&[u8]> {
+        self.memory()
+            .filter(|block| block.class() == MemClass::Durable)
+            .map(MemBlock::bytes)
+    }
+
+    pub(super) fn restore_bank(&mut self, bank: u8) {
+        assert!(self.rom.restore_bank(bank));
+    }
+
+    pub(super) fn irq_low(&self, asserted: Irq) -> bool {
+        let route = self.config.irq;
+        (route.pokey_1 && asserted.pokey_1)
+            || (route.pokey_2 && asserted.pokey_2)
+            || (route.ym2151 && asserted.ym2151)
     }
 }
+
+impl CartridgeInspect for Slot {
+    fn configuration(&self) -> BoardConfig {
+        self.config
+    }
+
+    fn selected_bank(&self) -> Option<u8> {
+        self.rom.selected_bank()
+    }
+
+    fn rom_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
+        self.rom.rom_offset(master, address)
+    }
+
+    fn ram_bytes(&self) -> Option<&[u8]> {
+        self.memory().map(MemBlock::bytes)
+    }
+}
+
+pub(super) const fn scheme(config: BoardConfig, len: usize) -> Option<Scheme> {
+    if config.bankset || config.ym2151 {
+        return None;
+    }
+    Some(match config.mapper {
+        Mapper::Linear => Scheme::Flat,
+        Mapper::SuperGame if len == 0x2_0000 || len == 0x2_4000 => {
+            Scheme::SuperGame(match config.window {
+                Window::ExRom => LowRom::Extra,
+                Window::ExFix => LowRom::Penultimate,
+                _ => LowRom::Unclaimed,
+            })
+        }
+        Mapper::Absolute => Scheme::Absolute,
+        Mapper::Activision => Scheme::Activision,
+        Mapper::SuperGame | Mapper::Souper => return None,
+    })
+}
+
+pub(super) const fn decode(ram: Ram) -> Option<RamDecode> {
+    Some(match ram.decode {
+        ResolvedDecode::Full => RamDecode::Full,
+        ResolvedDecode::HighHalf => RamDecode::HighHalf,
+        ResolvedDecode::MirrorA8 => RamDecode::MirrorA8,
+        ResolvedDecode::MirrorA8Low4K => RamDecode::MirrorA8Low4K,
+        ResolvedDecode::MasterSelected
+        | ResolvedDecode::LatchSelected
+        | ResolvedDecode::SouperPaged => return None,
+    })
+}
+
+impl super::Machine {
+    // #679 and #704 supply the live device output levels here. SALLY samples
+    // the connector after the addressed device's effect.
+    pub(super) fn cartridge_irq_low(&self) -> bool {
+        self.bus.cart.irq_low(Irq::default())
+    }
+}
+
+#[cfg(test)]
+mod tests;
