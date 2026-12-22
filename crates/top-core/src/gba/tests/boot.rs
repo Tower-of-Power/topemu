@@ -296,6 +296,7 @@ fn stop_freezes_oscillator_and_resumes_after_an_async_cut() {
         assert_eq!(peek(&sys, 0x0400_0100, Size::Word), frozen_timer);
         assert_eq!(peek(&sys, 0x0400_0202, Size::Word), 0);
         assert_eq!(peek(&sys, 0x0400_0128, Size::Word) & 0x80, 0x80);
+        // The exclusive edge 3,750,001 includes 28 of the 131,072-edge PCM boundaries.
         assert_eq!(samples.0.len(), 28);
         assert!(samples.0.iter().all(|(_, pcm)| *pcm == [0, 0]));
         sys.run_to(resume, &mut ()).unwrap();

@@ -75,6 +75,7 @@ impl Power {
     }
 
     pub(super) fn adopt_clock(&mut self, power: Self) {
+        // Reset clears the wake IRQ while preserving an already scheduled restart.
         self.offset = power.offset;
         self.restart_after = power.restart_after;
     }
@@ -114,6 +115,7 @@ mod tests {
             stopped: true,
             ..Power::default()
         };
+        // An edge just after 2 * 375 resumes on the following grid edge, 3 * 375.
         power.wake(751, 2, GAME_PAK, SIO);
         power.wake(751, 2, 1 << 3, 1 << 3);
         assert_eq!(power.next(2), u64::MAX);
