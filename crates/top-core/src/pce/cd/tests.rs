@@ -529,6 +529,7 @@ fn run_through(sys: &mut System<Pce>, at: u64) {
 #[test]
 fn adpcm_ports_latch_pointers_and_schedule_ram_accesses() {
     let mut sys = machine(None);
+    run_through(&mut sys, 0);
     let dev = &mut sys.machine.sys.devices;
     dev.write(PORT + 13, 0x0a, 0); // Both strobes, with -1 bias.
     let s = sys.pce_adpcm_view().unwrap();
@@ -574,6 +575,7 @@ fn adpcm_ports_latch_pointers_and_schedule_ram_accesses() {
 fn adpcm_playback_changes_divider_decodes_high_first_and_drives_both_irqs() {
     // Primary profile's count threshold, decode and phase policy (CD spec §8).
     let mut sys = machine(None);
+    run_through(&mut sys, 0);
     let dev = &mut sys.machine.sys.devices;
     dev.write(PORT + 13, 3, 0);
     dev.write(PORT + 10, 0x78, 0);
@@ -624,6 +626,7 @@ fn adpcm_playback_changes_divider_decodes_high_first_and_drives_both_irqs() {
 #[test]
 fn adpcm_half_irq_uses_the_inclusive_playback_boundary() {
     let mut sys = machine(None);
+    run_through(&mut sys, 0);
     let dev = &mut sys.machine.sys.devices;
     dev.write(PORT + 2, 4, 0);
     dev.write(PORT + 8, 1, 0);
@@ -644,6 +647,7 @@ fn adpcm_half_irq_uses_the_inclusive_playback_boundary() {
 #[test]
 fn adpcm_dma_restores_during_ack_and_before_the_ram_commit() {
     let mut sys = machine(None);
+    run_through(&mut sys, 0);
     let dev = &mut sys.machine.sys.devices;
     dev.write(PORT + 13, 3, 0);
     dev.write(PORT + 11, 3, 0); // Block bit cannot arm on an empty queue.
