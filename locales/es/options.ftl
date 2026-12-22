@@ -594,7 +594,7 @@ option-nes-port2-snes-mouse = Ratón SNES
 
 # Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
 option-pcfx-fxbmp = Tarjeta de memoria FX-BMP
-    .help = Instala la tarjeta de memoria de respaldo de 128 KiB.
+    .help = Instala la tarjeta de respaldo de 128 KiB.
 
 # Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
 option-pcfx-port1 = Puerto de mando 1
@@ -602,7 +602,7 @@ option-pcfx-port1 = Puerto de mando 1
 # Context: PC-FX port 1 choice. Room: ~28 characters.
 option-pcfx-port1-none = Desconectado
 # Context: PC-FX port 1 choice. Room: ~28 characters.
-option-pcfx-port1-pad = Mando de PC-FX
+option-pcfx-port1-pad = Mando PC-FX
 # Context: PC-FX port 1 choice. Room: ~28 characters.
 option-pcfx-port1-mouse = Ratón de PC-FX
 
@@ -612,6 +612,6 @@ option-pcfx-port2 = Puerto de mando 2
 # Context: PC-FX port 2 choice. Room: ~28 characters.
 option-pcfx-port2-none = Desconectado
 # Context: PC-FX port 2 choice. Room: ~28 characters.
-option-pcfx-port2-pad = Mando de PC-FX
+option-pcfx-port2-pad = Mando PC-FX
 # Context: PC-FX port 2 choice. Room: ~28 characters.
 option-pcfx-port2-mouse = Ratón de PC-FX

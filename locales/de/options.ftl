@@ -600,7 +600,7 @@ option-pcfx-fxbmp = FX-BMP-Speicherkarte
 option-pcfx-port1 = Controller-Port 1
     .help = Wähle, was an diesem Anschluss steckt.
 # Context: PC-FX port 1 choice. Room: ~28 characters.
-option-pcfx-port1-none = Nicht angeschlossen
+option-pcfx-port1-none = Nicht verbunden
 # Context: PC-FX port 1 choice. Room: ~28 characters.
 option-pcfx-port1-pad = PC-FX-Pad
 # Context: PC-FX port 1 choice. Room: ~28 characters.
@@ -610,7 +610,7 @@ option-pcfx-port1-mouse = PC-FX-Maus
 option-pcfx-port2 = Controller-Port 2
     .help = Wähle, was an diesem Anschluss steckt.
 # Context: PC-FX port 2 choice. Room: ~28 characters.
-option-pcfx-port2-none = Nicht angeschlossen
+option-pcfx-port2-none = Nicht verbunden
 # Context: PC-FX port 2 choice. Room: ~28 characters.
 option-pcfx-port2-pad = PC-FX-Pad
 # Context: PC-FX port 2 choice. Room: ~28 characters.

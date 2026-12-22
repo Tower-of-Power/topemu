@@ -602,7 +602,7 @@ option-pcfx-port1 = Porta de controle 1
 # Context: PC-FX port 1 choice. Room: ~28 characters.
 option-pcfx-port1-none = Desconectado
 # Context: PC-FX port 1 choice. Room: ~28 characters.
-option-pcfx-port1-pad = Controle do PC-FX
+option-pcfx-port1-pad = Pad PC-FX
 # Context: PC-FX port 1 choice. Room: ~28 characters.
 option-pcfx-port1-mouse = Mouse do PC-FX
 
@@ -612,6 +612,6 @@ option-pcfx-port2 = Porta de controle 2
 # Context: PC-FX port 2 choice. Room: ~28 characters.
 option-pcfx-port2-none = Desconectado
 # Context: PC-FX port 2 choice. Room: ~28 characters.
-option-pcfx-port2-pad = Controle do PC-FX
+option-pcfx-port2-pad = Pad PC-FX
 # Context: PC-FX port 2 choice. Room: ~28 characters.
 option-pcfx-port2-mouse = Mouse do PC-FX

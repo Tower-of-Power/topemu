@@ -902,7 +902,7 @@ pcfx-start-console = PC-FX (sin disco)
 # Context: BIOS settings row and launch-failure text: the PC-FX console BIOS. Room: ~28 characters.
 settings-bios-slot-pcfx-bios = BIOS de PC-FX
 # Context: BIOS settings status when no PC-FX BIOS file is chosen or found. Room: ~20 characters.
-pcfx-bios-needed = Falta el archivo
+pcfx-bios-needed = Falta archivo
 # Context: BIOS settings note under the PC-FX BIOS row; says which files are accepted.
 pcfx-bios-accepted = BIOS de PC-FX 1.00 o 1.01, 1 MiB.
 # Context: BIOS settings note and launch refusal when there is no PC-FX BIOS.
