@@ -1399,6 +1399,8 @@ pub struct ReceiptUpdate {
 
 /// Accepted boundary history for a composition with a single reference domain.
 /// Keep it with the current machine history and clear it on history replacement.
+/// The [`run`](crate::run) module explains when to keep one and when to use the
+/// history of the system.
 #[derive(Default)]
 pub struct Receipts {
     domain: Option<DomainId>,
@@ -1420,6 +1422,15 @@ impl Receipts {
     /// View the retained forward announcements.
     pub fn announcements(&self) -> impl Iterator<Item = Receipt> + '_ {
         self.boundaries.iter().flatten().copied().map(Receipt)
+    }
+
+    /// Whether an instruction end of this master is still announced. Returns
+    /// `false` for a master outside [`MAX_MASTERS`].
+    #[must_use]
+    pub fn instruction_end_announced(&self, master: u8) -> bool {
+        self.boundaries
+            .get(usize::from(master) * 2)
+            .is_some_and(Option::is_some)
     }
 
     /// Accept an update from the pass whose machine prefix was retained.
@@ -1723,12 +1734,33 @@ impl<'a, X: Exec> Execution<'a, X> {
     where
         X::Obs: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
+        self = self.with_observer_matches(from, pass, receipts);
+        self.with_exact_matches();
+        self
+    }
+
+    /// Configure stop collection for a loop with its own tie pass.
+    ///
+    /// [`Self::with_rule_matches`] matches a resumed probe against every rule
+    /// in private, rewinds the observer and then publishes it as resumed. This
+    /// form skips that private match: the observer sees a resumed probe once,
+    /// with `resumed = true`, and decides which rules still match. Rules the
+    /// resume set waives for the site are removed in both forms.
+    ///
+    /// Use [`Self::with_rule_matches`] when observers ignore resumed probes and
+    /// a rule added at the cut must still match. Use this form when the loop
+    /// finds the other rules of the cut in its own tie pass.
+    #[must_use]
+    pub fn with_observer_matches<R>(mut self, from: u64, pass: Pass, receipts: &Receipts) -> Self
+    where
+        X::Obs: Observer<Reason = Vec<RuleMatch<R>>>,
+    {
         self.from = from;
         self.pass = pass;
         if receipts.domain == Some(self.domain) {
             self.irq_at = receipts.irq_at;
         }
-        self.with_exact_matches();
+        self.with_matches();
         self
     }
 
@@ -1858,6 +1890,64 @@ impl<X: Exec> Execution<'_, X> {
 
     pub(crate) fn serial_stream(&self) -> bool {
         X::OBSERVED && self.table.serial_stream
+    }
+
+    /// Device fault recorded so far in this pass, if any.
+    #[inline]
+    #[must_use]
+    pub const fn device_stop(&self) -> Option<DeviceStop> {
+        self.device_stop
+    }
+
+    /// Retain an instruction end, or a handler entry when `handler_pc` is set,
+    /// that a commit announced beyond this pass. It is not probed now. It
+    /// reaches the pass's [`ReceiptUpdate`] with the master's current interrupt
+    /// acceptance instant and replaces the master's previous announcement of
+    /// the same kind.
+    ///
+    /// `at` is an edge of the execution's reference domain. A board with
+    /// another clock converts it first.
+    ///
+    /// # Panics
+    /// Panics if `master` is outside [`MAX_MASTERS`].
+    #[inline]
+    pub fn announce_boundary(&mut self, master: u8, at: u64, handler_pc: Option<u32>) {
+        debug_assert!(usize::from(master) < MAX_MASTERS);
+        let slot = usize::from(master);
+        self.boundaries[slot * 2 + usize::from(handler_pc.is_some())] = Some(Boundary::with_time(
+            master,
+            self.time(at),
+            handler_pc,
+            self.irq_at[slot],
+        ));
+    }
+
+    /// Record when a master accepted the interrupt it is entering, or clear it.
+    /// Later handler entries of that master report the instant, also in later
+    /// passes that start from this pass's receipts.
+    ///
+    /// `accepted` is an edge of the execution's reference domain.
+    ///
+    /// # Panics
+    /// Panics if `master` is outside [`MAX_MASTERS`].
+    #[inline]
+    pub fn set_interrupt_acceptance(&mut self, master: u8, accepted: Option<u64>) {
+        debug_assert!(usize::from(master) < MAX_MASTERS);
+        self.irq_at[usize::from(master)] = accepted.map(|edge| self.time(edge));
+    }
+
+    /// Drop what a master announced in this pass, with its interrupt acceptance
+    /// instant. Use it when a reset cancels the instruction. Announcements
+    /// accepted from earlier passes stay in the receipt history.
+    ///
+    /// # Panics
+    /// Panics if `master` is outside [`MAX_MASTERS`].
+    #[inline]
+    pub fn forget_announcements(&mut self, master: u8) {
+        debug_assert!(usize::from(master) < MAX_MASTERS);
+        let slot = usize::from(master);
+        self.boundaries[slot * 2..slot * 2 + 2].fill(None);
+        self.irq_at[slot] = None;
     }
 
     /// Record a device fault from `source` and lower the stop bound to its edge.
@@ -2104,8 +2194,8 @@ impl<X: Exec> Execution<'_, X> {
     }
 
     /// Submit a hit the observer has already matched. It lowers the cut like
-    /// any other hit, and the resume set never waives it. Ignores the hits
-    /// that [`Self::insert_hit`] ignores.
+    /// any other hit, and the resume set never waives it. Ignores invalid
+    /// masters, foreign domains and cuts before the observation.
     pub fn submit_hit(&mut self, hit: Hit<Reason<X>>) {
         if self.accepts_hit(&hit) {
             self.collect_hit(hit, false);
@@ -2689,6 +2779,40 @@ impl<C: Composition> System<C> {
     #[must_use]
     pub const fn behaviour_epoch(&self) -> u32 {
         self.machine.behaviour_epoch()
+    }
+
+    /// Copy of the receipts accepted at the published cut, in the reference
+    /// domain. Empty when they belong to an older debug epoch.
+    ///
+    /// [`System::run_until`] keeps its announcements here. A composition that
+    /// uses it starts each stoppable run from this copy and publishes the
+    /// result with
+    /// [`MachineAccess::accept_receipts`](crate::MachineAccess::accept_receipts).
+    /// A composition that never calls `run_until` may hold its own [`Receipts`]
+    /// instead. Never use both for the same machine. The copy leaves out the
+    /// second history of a composition with two reference domains.
+    #[must_use]
+    pub fn receipts(&self) -> Receipts {
+        let mut receipts = Receipts::new();
+        receipts.domain = Some(C::reference_domain(&self.machine.sys));
+        if self.receipts.epoch == self.debug_epoch {
+            receipts.boundaries = self.receipts.boundaries;
+            receipts.irq_at = self.receipts.irq_at;
+        }
+        receipts
+    }
+
+    pub(crate) fn accept_receipts(&mut self, update: &ReceiptUpdate) -> bool {
+        let cut = self.cut();
+        if self.machine.canonical().is_err()
+            || update.domain != cut.domain
+            || C::cd_observation_clock(&self.machine.sys).is_some()
+        {
+            return false;
+        }
+        self.validate_receipts();
+        self.receipts.retain(&update.boundaries, update.irq_at, cut);
+        true
     }
 
     pub(crate) fn validate_receipts(&mut self) {

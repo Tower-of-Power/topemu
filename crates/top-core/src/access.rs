@@ -5,7 +5,10 @@ use top_bus::Observer;
 use top_state::{MemId, PageImportError, Slot, StateError, Synced};
 use top_time::Time;
 
-use crate::{Composition, Inspect, System, exec::DebugHistory};
+use crate::{
+    Composition, Exec, Execution, Inspect, ResourceTable, Rewind, RunFault, System,
+    exec::{DebugHistory, ReceiptUpdate, RunMark},
+};
 
 /// Opts a composition into privileged machine access.
 ///
@@ -250,6 +253,52 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
     #[inline]
     pub fn restore_recovery(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
         top_state::load(&mut self.system.machine, slot)
+    }
+
+    /// Accept the receipts of the pass whose prefix ends at the published cut.
+    /// Announcements at or before the cut have been consumed. Receipts of an
+    /// older debug epoch are dropped first.
+    ///
+    /// Returns `false` and changes nothing when the machine is provisional,
+    /// when the update comes from another domain than the cut, or when the
+    /// composition keeps a second reference domain.
+    #[must_use]
+    pub fn accept_receipts(&mut self, update: &ReceiptUpdate) -> bool {
+        self.system.accept_receipts(update)
+    }
+
+    /// Replay from `recovery` up to a fault that ended a pass, publish that
+    /// prefix with its receipts and return the cut it reached with the fault.
+    /// The replay can meet an earlier fault, which then takes its place.
+    ///
+    /// `from` is the cut saved in `recovery`, and `entry` the observer position
+    /// at that cut. The replay enters through `Composition::run_interval`, so a
+    /// board whose passes need another entry point keeps its own replay.
+    ///
+    /// # Errors
+    /// Rejects an empty, incompatible or invalid recovery slot.
+    pub fn retain_fault_prefix<X: Exec>(
+        &mut self,
+        policy: &mut X,
+        table: &'static ResourceTable,
+        recovery: &mut Slot<C::Machine>,
+        entry: &RunMark<<X::Obs as Rewind>::Mark>,
+        from: Time,
+        fault: (Time, RunFault),
+    ) -> Result<(Time, RunFault), StateError>
+    where
+        X::Obs: Rewind,
+    {
+        let machine = &self.system.machine.sys;
+        let reference_from =
+            C::reference_bounds(machine, from, fault.0).map_or(from.edge, |(edge, _)| edge);
+        let start = Time {
+            domain: C::reference_domain(machine),
+            edge: reference_from,
+        };
+        let mut run = Execution::new_reference(policy, start, table);
+        self.system
+            .retain_fault_prefix(&mut run, recovery, entry, (from, reference_from), fault)
     }
 }
 
