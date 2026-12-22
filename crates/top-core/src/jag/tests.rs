@@ -1558,17 +1558,12 @@ fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
 
 #[derive(Default)]
 struct DebugCapture {
-    faults: bool,
     start: bool,
     slot: bool,
     stop_on_gpu_write: bool,
     retained: Vec<(u64, DebugEvent)>,
 }
 impl super::debug::Debugger for DebugCapture {
-    fn faults_enabled(&self) -> bool {
-        self.faults
-    }
-
     fn check(&mut self, at: u64, events: &[DebugEvent]) -> Option<u64> {
         if self.start
             && events.iter().any(|event| {
@@ -1711,6 +1706,31 @@ fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
 fn debugger_faults_observe_only_the_retained_taken_slot() {
     use top_bus::guest::GuestDiagnosticKind;
 
+    struct FaultCapture {
+        enabled: bool,
+        found: Vec<(GuestDiagnosticKind, u32)>,
+    }
+
+    impl super::debug::Debugger for FaultCapture {
+        fn faults_enabled(&self) -> bool {
+            self.enabled
+        }
+
+        fn check(&mut self, _: u64, _: &[DebugEvent]) -> Option<u64> {
+            None
+        }
+
+        fn retain(&mut self, _: u64, events: &[DebugEvent]) {
+            self.found
+                .extend(events.iter().filter_map(|&event| match event {
+                    DebugEvent::GuestFault(diagnostic) => {
+                        Some((diagnostic.kind, diagnostic.address))
+                    }
+                    _ => None,
+                }));
+        }
+    }
+
     let execute = |condition: u32, faults| {
         let mut sys = system(0);
         let period = sys.jag_timebase().system_period().get();
@@ -1725,23 +1745,15 @@ fn debugger_faults_observe_only_the_retained_taken_slot() {
             board.gpu.write_local(addr, first << 16 | second);
             board.sync_gpu_word(addr);
         }
-        let mut capture = DebugCapture {
-            faults,
-            ..Default::default()
+        let mut capture = FaultCapture {
+            enabled: faults,
+            found: Vec::new(),
         };
         let mut slot = sys.slot();
         let end = Time::jag(640 * period);
         sys.jag_run_debug_until_av(end, &mut slot, &mut capture, &mut (), &mut ())
             .unwrap();
-        let found = capture
-            .retained
-            .iter()
-            .filter_map(|&(_, event)| match event {
-                DebugEvent::GuestFault(diagnostic) => Some((diagnostic.kind, diagnostic.address)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        (position(&sys), found)
+        (position(&sys), capture.found)
     };
 
     let (observed, found) = execute(0, true);
