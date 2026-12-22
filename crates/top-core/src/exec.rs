@@ -14,6 +14,9 @@ use crate::{
     x32cd::ids::{self, CD_SLOTS, LocalMaster},
 };
 
+// Families still name these through the kernel module.
+pub(crate) use crate::contracts::{Resource, Storage};
+
 /// Scheduling policy selected by an execution policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TableKind {
@@ -25,42 +28,17 @@ pub enum TableKind {
     Audit,
 }
 
-/// Resource IDs are also the IDs used in application streams.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum Resource {
-    Main,
-    Sound,
-    Bridge,
-    Board,
-    Vdp,
-    Global,
-    PairBus,
-    Sdram,
-    Cartridge,
-    CartridgeSave,
-    AdapterControl,
-    Comm,
-    Dreq,
-    AdapterLines,
-    X32VdpRegisters,
-    X32Cram,
-    X32DrawPage,
-    X32DisplayPage,
-    Pwm,
-    MasterSh2Private,
-    SlaveSh2Private,
-    CdPrgRam,
-    CdWordRam,
-    CdSubBus,
-}
-
-impl Resource {
-    pub(crate) const COUNT: usize = Self::SlaveSh2Private as usize + 1;
-}
-
 /// Maximum number of masters representable by a resource mask.
 pub const MAX_MASTERS: usize = u8::BITS as usize;
+
+/// Maximum number of resource rows in a table.
+pub const MAX_RESOURCES: usize = 24;
+
+/// Row of the resource that every master touches under global scheduling.
+pub const GLOBAL_ROW: u8 = 5;
+
+/// Number of independent arbiters with their own counters.
+pub const MAX_ARBITERS: usize = 6;
 
 const fn master_mask(masters: usize) -> u8 {
     u8::MAX >> (MAX_MASTERS - masters)
@@ -111,7 +89,7 @@ pub struct ResourceTable {
     pub(crate) touchers: &'static [u8],
     pub(crate) influencers: [u8; MAX_MASTERS],
     pub(crate) global: bool,
-    pub(crate) x32_cart_trace: bool,
+    pub(crate) serial_stream: bool,
     pub(crate) audit: bool,
     /// Incorporates the composition's local decode and scheduling rules.
     pub(crate) describe: fn(u64) -> u64,
@@ -127,12 +105,12 @@ impl ResourceTable {
     #[must_use]
     pub const fn exact<const M: usize, const R: usize>(describe: fn(u64) -> u64) -> Self {
         assert!(M > 0 && M <= MAX_MASTERS);
-        assert!(R > Resource::Global as usize && R <= Resource::CdSubBus as usize + 1);
+        assert!(R > GLOBAL_ROW as usize && R <= MAX_RESOURCES);
         Self {
             touchers: &const { [master_mask(M); R] },
             influencers: [master_mask(M); MAX_MASTERS],
             global: true,
-            x32_cart_trace: false,
+            serial_stream: false,
             audit: false,
             describe,
         }
@@ -151,7 +129,7 @@ impl ResourceTable {
             touchers,
             influencers,
             global: false,
-            x32_cart_trace: false,
+            serial_stream: false,
             audit: false,
             describe,
         }
@@ -172,11 +150,11 @@ impl ResourceTable {
         self
     }
 
-    /// Select the serialized cartridge observation stream for boards that
+    /// Report observations in the board's serialized order, for boards that
     /// support it. This flag does not contribute to the fingerprint.
     #[must_use]
     pub const fn with_serial_stream(mut self, enabled: bool) -> Self {
-        self.x32_cart_trace = enabled;
+        self.serial_stream = enabled;
         self
     }
 
@@ -201,10 +179,10 @@ impl ResourceTable {
         (self.describe)(seed)
     }
 
-    /// Mask of masters touching this resource, or zero for an absent row.
+    /// Mask of masters touching a resource row, or zero for an absent row.
     #[inline]
     #[must_use]
-    pub const fn touchers(&self, resource: Resource) -> u8 {
+    pub const fn row(&self, resource: u8) -> u8 {
         let i = resource as usize;
         if i < self.touchers.len() {
             self.touchers[i]
@@ -238,10 +216,7 @@ impl ResourceTable {
     /// includes every other toucher of each resource it touches.
     #[must_use]
     pub const fn closed(&self, masters: usize) -> bool {
-        if masters == 0
-            || masters > MAX_MASTERS
-            || self.touchers.len() > Resource::CdSubBus as usize + 1
-        {
+        if masters == 0 || masters > MAX_MASTERS || self.touchers.len() > MAX_RESOURCES {
             return false;
         }
         let present = master_mask(masters);
@@ -253,7 +228,7 @@ impl ResourceTable {
             master += 1;
         }
         let exact = self.global && !self.audit;
-        if exact && self.touchers(Resource::Global) != present {
+        if exact && self.row(GLOBAL_ROW) != present {
             return false;
         }
         let mut resource = 0;
@@ -274,57 +249,26 @@ impl ResourceTable {
         }
         true
     }
-
-    /// Check independent route and device declarations against the table.
-    /// Include each arbiter on a route as its own requirement.
-    #[must_use]
-    pub const fn covers(&self, requirements: &[(Resource, u8)]) -> bool {
-        let mut i = 0;
-        while i < requirements.len() {
-            let (resource, required) = requirements[i];
-            if required & !self.touchers(resource) != 0 {
-                return false;
-            }
-            i += 1;
-        }
-        true
-    }
 }
 
-/// Global master IDs for the Mega Drive and cartridge 32X compositions.
+/// How a master's instruction boundaries relate to commits at the same edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum MasterSlot {
-    M68000 = 0,
-    Z80 = 1,
-    MdVdpDma = 2,
-    MasterSh2 = 3,
-    SlaveSh2 = 4,
-    MasterDmac = 5,
-    SlaveDmac = 6,
+pub struct ProbeRules {
+    /// A stop at an instruction cuts before a commit the same master made at
+    /// that edge, such as the receipt of its own fetch. Replay then takes the
+    /// commit again to reach the instruction.
+    pub instruction_before_same_edge_commit: bool,
+    /// Keep a committed instruction end that lies beyond the pass's horizon,
+    /// even when the pass collects no matches.
+    pub retain_forward_instruction_end: bool,
 }
 
-impl MasterSlot {
-    #[must_use]
-    pub const fn default_rank(self) -> u8 {
-        self as u8
-    }
-}
-
-/// Counter slots for independent arbiters. The first two match the MD buses.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum ArbiterId {
-    Main,
-    Sound,
-    Pair,
-    Cartridge,
-    GgSeatA,
-    GgSeatB,
-}
-
-impl ArbiterId {
-    const COUNT: usize = Self::GgSeatB as usize + 1;
+impl ProbeRules {
+    /// A commit at the edge of a probe comes first.
+    pub const ORDINARY: Self = Self {
+        instruction_before_same_edge_commit: false,
+        retain_forward_instruction_end: false,
+    };
 }
 
 /// A statically assembled machine and its resource tables.
@@ -796,7 +740,7 @@ impl<O: Observer, H: crate::profile::Hooks> Exec for Tapped<O, H> {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Counters {
     pub masters: [MasterCounters; MAX_MASTERS],
-    pub buses: [BusCounters; ArbiterId::COUNT],
+    pub buses: [BusCounters; MAX_ARBITERS],
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -944,7 +888,7 @@ impl<O: Observer> Inspect<O> {
                 buses: [BusCounters {
                     grants: 0,
                     waits: 0,
-                }; ArbiterId::COUNT],
+                }; MAX_ARBITERS],
             },
         }
     }
@@ -1298,86 +1242,44 @@ impl<O: Observer> Inspect<O> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AuditError {
     pub at: Time,
-    pub storage: Storage,
+    pub storage: StorageId,
     pub master: u8,
     pub missing: AuditDeclaration,
+}
+
+/// A storage declared by a board: its application stream and the resource row
+/// that guards it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StorageId {
+    pub stream: u16,
+    pub resource: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuditDeclaration {
     Toucher,
     Influencer(u8),
-    Witness(Resource),
+    /// Resource row whose witness is missing.
+    Witness(u8),
     ForeignAccess,
     OpenStorage,
     InvalidReservation,
     Drive,
     DecodeInput,
     Deadline,
-    StartFrontier { pass: u64, floor: u64 },
-    ChangeFloor { input: u8, pass: u64, floor: u64 },
-    SemanticDeadline { pass: u64, floor: u64 },
-}
-
-/// Storage-level application streams start at 0x100 in Audit mode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u16)]
-pub enum Storage {
-    Cartridge = 0x100,
-    TmssRom,
-    WorkRam,
-    SoundRam,
-    Bank,
-    BusControl,
-    BoardLatches,
-    VdpPort,
-    Residue,
-    X32Cartridge,
-    X32CartridgeSave,
-    X32AdapterControl,
-    X32Comm,
-    X32Dreq,
-    X32AdapterLines,
-    X32Sdram,
-    X32VdpRegisters,
-    X32Cram,
-    X32DrawPage,
-    X32DisplayPage,
-    X32Pwm,
-    X32Sh2Io,
-    X32OpenBus,
-    X32BootRom,
-    CdPrgRam,
-    CdRegisters,
-    CdWordRam,
-    CdWaveRam,
-}
-
-impl Storage {
-    pub(crate) const fn resource(self) -> Resource {
-        match self {
-            Self::Cartridge | Self::TmssRom | Self::WorkRam | Self::Residue => Resource::Main,
-            Self::SoundRam => Resource::Sound,
-            Self::VdpPort => Resource::Vdp,
-            Self::Bank | Self::BusControl | Self::BoardLatches => Resource::Board,
-            Self::CdWaveRam => Resource::CdSubBus,
-            Self::CdWordRam => Resource::CdWordRam,
-            Self::CdPrgRam => Resource::CdPrgRam,
-            Self::X32Cartridge => Resource::Cartridge,
-            Self::X32CartridgeSave => Resource::CartridgeSave,
-            Self::CdRegisters | Self::X32AdapterControl => Resource::AdapterControl,
-            Self::X32Comm => Resource::Comm,
-            Self::X32Dreq => Resource::Dreq,
-            Self::X32AdapterLines => Resource::AdapterLines,
-            Self::X32Sdram => Resource::Sdram,
-            Self::X32VdpRegisters => Resource::X32VdpRegisters,
-            Self::X32Cram => Resource::X32Cram,
-            Self::X32DrawPage => Resource::X32DrawPage,
-            Self::X32DisplayPage => Resource::X32DisplayPage,
-            Self::X32Pwm => Resource::Pwm,
-            Self::X32Sh2Io | Self::X32BootRom | Self::X32OpenBus => Resource::PairBus,
-        }
-    }
+    StartFrontier {
+        pass: u64,
+        floor: u64,
+    },
+    ChangeFloor {
+        input: u8,
+        pass: u64,
+        floor: u64,
+    },
+    SemanticDeadline {
+        pass: u64,
+        floor: u64,
+    },
 }
 
 /// A fallible composition's reason for stopping before an exclusive edge.
@@ -1805,7 +1707,7 @@ impl<'a, X: Exec> Execution<'a, X> {
         }
     }
 
-    pub(crate) fn retain_sh_boundary(&mut self, master: u8, at: u64) {
+    pub(crate) fn retain_forward_boundary(&mut self, master: u8, at: u64) {
         if self.pass == Pass::Run && self.combined_boundary_horizon().is_some_and(|h| at > h) {
             self.boundaries[usize::from(master) * 2] =
                 Some(Boundary::with_time(master, self.time(at), None, None));
@@ -1980,7 +1882,11 @@ impl<X: Exec> Execution<'_, X> {
         self.exec.path_hit(path);
     }
 
-    pub(crate) fn md_window(&mut self, from: u64, limit: u64, run: impl FnOnce(&mut Self, u64)) {
+    /// Run from `from` with a temporarily reduced scheduler target. Unlike
+    /// [`Self::with_window`], a recorded fault becomes the enclosing target even
+    /// when it lies beyond it, so masters that ran ahead stop at the fault.
+    #[inline]
+    pub fn fault_window(&mut self, from: u64, limit: u64, run: impl FnOnce(&mut Self, u64)) {
         let target = self.target;
         self.target = limit.min(target);
         run(self, from);
@@ -2052,8 +1958,8 @@ impl<X: Exec> Execution<'_, X> {
         X::OBSERVED && matches!(self.pass, Pass::Ties | Pass::Scan)
     }
 
-    pub(crate) fn serial_cart_stream(&self) -> bool {
-        X::OBSERVED && self.table.x32_cart_trace
+    pub(crate) fn serial_stream(&self) -> bool {
+        X::OBSERVED && self.table.serial_stream
     }
 
     /// Record a device fault from `source` and lower the stop bound to its edge.
@@ -2129,7 +2035,7 @@ impl<X: Exec> Execution<'_, X> {
     #[inline]
     pub fn audit_access(
         &mut self,
-        storage: Storage,
+        storage: impl Into<StorageId>,
         master: u8,
         edge: u64,
         missing: AuditDeclaration,
@@ -2137,7 +2043,7 @@ impl<X: Exec> Execution<'_, X> {
         if self.audit() && self.audit_error.is_none() {
             self.audit_error = Some(AuditError {
                 at: self.time(edge),
-                storage,
+                storage: storage.into(),
                 master,
                 missing,
             });
@@ -2146,16 +2052,17 @@ impl<X: Exec> Execution<'_, X> {
 
     pub(crate) fn storage(
         &mut self,
-        storage: Storage,
+        storage: impl Into<StorageId>,
         req: &CycleReq,
         class: Class,
         edge: u64,
         peers: u8,
         (sampled, status): (u32, CycleStatus),
     ) {
+        let storage = storage.into();
         let at = self.time(edge);
         if self.audit_error.is_none() {
-            let missing = if self.table.touchers(storage.resource()) & (1 << req.master) == 0 {
+            let missing = if self.table.row(storage.resource) & (1 << req.master) == 0 {
                 Some(AuditDeclaration::Toucher)
             } else {
                 let missing = peers & !(self.table.influencers(req.master) | (1 << req.master));
@@ -2171,7 +2078,7 @@ impl<X: Exec> Execution<'_, X> {
             });
         }
         self.apply(
-            storage as u16,
+            storage.stream,
             &Apply {
                 source: top_bus::SourceId::Master(req.master),
                 class,
@@ -2243,8 +2150,20 @@ impl<X: Exec> Execution<'_, X> {
     #[allow(clippy::inline_always)] // Specialize the miss path at each CPU probe site.
     #[inline(always)]
     pub fn probe_committed(&mut self, event: &ProbeEvent, commit: Option<u64>) {
+        self.probe_with_rules(event, commit, ProbeRules::ORDINARY);
+    }
+
+    /// Deliver a probe for a master with its own boundary rules. Pass constant
+    /// rules: master numbers are local to a board, so the kernel cannot infer
+    /// them from the event.
+    ///
+    /// # Panics
+    /// Panics during match collection if the probe master is outside [`MAX_MASTERS`].
+    #[allow(clippy::inline_always)] // Fold the constant rules at each CPU probe site.
+    #[inline(always)]
+    pub fn probe_with_rules(&mut self, event: &ProbeEvent, commit: Option<u64>, rules: ProbeRules) {
         if X::OBSERVED {
-            self.probe_using::<false>(event, commit, |obs, resumed, exact, _| {
+            self.probe_using::<false>(event, commit, rules, |obs, resumed, exact, _| {
                 if resumed && let Some(probe) = exact {
                     run_exact_probe(probe, obs, event)
                 } else {
@@ -2267,9 +2186,12 @@ impl<X: Exec> Execution<'_, X> {
         commit: Option<u64>,
         probe: impl FnOnce(&mut X::Obs, bool, &[u64]) -> Flow<Reason<X>>,
     ) {
-        self.probe_using::<true>(event, commit, |obs, resumed, _, waived| {
-            probe(obs, resumed, waived)
-        });
+        self.probe_using::<true>(
+            event,
+            commit,
+            ProbeRules::ORDINARY,
+            |obs, resumed, _, waived| probe(obs, resumed, waived),
+        );
     }
 
     /// Submit a board-generated hit to a pass with rule matching enabled.
@@ -2322,6 +2244,7 @@ impl<X: Exec> Execution<'_, X> {
         &mut self,
         event: &ProbeEvent,
         commit: Option<u64>,
+        rules: ProbeRules,
         probe: impl FnOnce(
             &mut X::Obs,
             bool,
@@ -2331,11 +2254,11 @@ impl<X: Exec> Execution<'_, X> {
     ) {
         if X::OBSERVED {
             if self.filter.is_none() {
-                if commit.is_some()
+                if rules.retain_forward_instruction_end
+                    && commit.is_some()
                     && let ProbeEvent::InsnEnd { master, at } = *event
-                    && matches!(master, 3 | 4)
                 {
-                    self.retain_sh_boundary(master, at);
+                    self.retain_forward_boundary(master, at);
                 }
                 let resumed = self.exec.resumed(event);
                 if let Some(obs) = self.exec.observer() {
@@ -2364,12 +2287,9 @@ impl<X: Exec> Execution<'_, X> {
                     handler,
                 });
             }
-            // An SH-2 fetch receipt and EX can share an edge. A PC breakpoint
-            // requests the exclusive cut before both, even when replay must
-            // take the receipt again to reach this instruction.
-            let sh_instruction = matches!(event, ProbeEvent::Insn { .. })
-                && (master == MasterSlot::MasterSh2 as u8 || master == MasterSlot::SlaveSh2 as u8);
-            let shared = !sh_instruction && self.last_commit[usize::from(master)] == at.edge;
+            let before_commit = rules.instruction_before_same_edge_commit
+                && matches!(event, ProbeEvent::Insn { .. });
+            let shared = !before_commit && self.last_commit[usize::from(master)] == at.edge;
             let pending = pending && !shared;
             let resume = pending.then(|| self.exec.resume_set()).flatten();
             let resumed = resume.is_some_and(|set| set.includes(site(), at, occurrence));
@@ -2637,7 +2557,7 @@ impl<X: Exec> CdEvents<'_, '_, X> {
                 {
                     self.0.audit_error = Some(AuditError {
                         at: effect.at,
-                        storage,
+                        storage: storage.into(),
                         master: local.combined().id(),
                         missing: AuditDeclaration::Toucher,
                     });
@@ -2679,7 +2599,8 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         let Some(cd) = self.0.cd.as_mut() else {
             // Standalone CD keeps its existing trace and local source IDs.
             if X::OBSERVED {
-                self.0.probe(event);
+                self.0
+                    .probe_with_rules(event, None, crate::mcd::SUB_PROBE_RULES);
             }
             return;
         };
@@ -3528,6 +3449,7 @@ pub fn site_order(site: StopSite) -> u8 {
 mod tests {
     use super::*;
     use crate::md::MdPass;
+    use crate::{ArbiterId, MasterSlot};
 
     #[derive(Default)]
     struct CdTrace {
@@ -3586,7 +3508,7 @@ mod tests {
         };
         exec.last_commit[3] = 567;
         exec.count(|c| c.masters[3].steps += 1);
-        exec.probe(&sh);
+        exec.probe_with_rules(&sh, None, crate::x32::SH2_PROBE_RULES);
         let mut events = exec.cd_events();
         events.count(3, |c| c.steps += 2);
         events.probe(&sub, None);
@@ -3732,7 +3654,7 @@ mod tests {
             exec.audit_error,
             Some(AuditError {
                 at: cd(4),
-                storage: Storage::CdWordRam,
+                storage: Storage::CdWordRam.into(),
                 master: 7,
                 missing: AuditDeclaration::Toucher,
             })

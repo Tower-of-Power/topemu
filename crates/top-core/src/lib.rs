@@ -21,6 +21,7 @@ pub mod a7800;
 mod access;
 mod cd_layout;
 mod cdrom;
+mod contracts;
 mod diagnostics;
 mod exec;
 pub mod gb;
@@ -71,15 +72,16 @@ pub use x32cd::{
 };
 
 pub use access::{HistoryStamp, MachineAccess, MachineOwner, Provisional};
+pub use contracts::{ArbiterId, MasterSlot, Resource, Storage};
 pub use diagnostics::{DiagnosticEvent, DiagnosticMachine, Drive, DriveState, DriveStatus};
-pub use exec::MAX_MASTERS;
 pub use exec::{
-    AddressRegister, ArbiterId, AuditDeclaration, AuditError, BusCounters, Composition, Counters,
-    DeviceStop, Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, MasterSlot,
-    Play, ProfiledPlay, RegisterChange, Resource, ResourceTable, ResumeSet, Rewind, RuleMatch,
-    RunFault, RunOutcome, Silent, StopCause, StopRequest, StopSite, Storage, SubmitError, System,
+    AddressRegister, AuditDeclaration, AuditError, BusCounters, Composition, Counters, DeviceStop,
+    Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, Play, ProbeRules,
+    ProfiledPlay, RegisterChange, ResourceTable, ResumeSet, Rewind, RuleMatch, RunFault,
+    RunOutcome, Silent, StopCause, StopRequest, StopSite, StorageId, SubmitError, System,
     TableKind, Tapped,
 };
+pub use exec::{GLOBAL_ROW, MAX_ARBITERS, MAX_MASTERS, MAX_RESOURCES};
 #[cfg(feature = "md-bench")]
 #[doc(hidden)]
 pub use md::benchmark::{MdCpuOnly, MdWithDormantMaster};

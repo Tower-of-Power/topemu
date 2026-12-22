@@ -1296,7 +1296,7 @@ fn sample_effect<X: Exec, E: Responses, const N: usize>(
                         object.storage(),
                         req.master,
                         edge,
-                        crate::AuditDeclaration::Witness(bus),
+                        crate::AuditDeclaration::Witness(bus as u8),
                     );
                 }
             }
@@ -1341,7 +1341,7 @@ fn trace_serial_cart<X: Exec>(
     edge: u64,
     result: (u32, CycleStatus),
 ) {
-    if !exec.serial_cart_stream() || route.target != Target::Cartridge {
+    if !exec.serial_stream() || route.target != Target::Cartridge {
         return;
     }
     let (storage, peers) = if ext.selects_cartridge_save(route.address, req) {
@@ -4027,7 +4027,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 && !self.exec.exact()
                 && !self.exec.audit()
                 && !self.exec.stopping()
-                && !self.exec.serial_cart_stream()))
+                && !self.exec.serial_stream()))
             && (play::admission_mutated(1)
                 || (E::PLAY_CENSUS && !PBC && self.decode.enabled && !board.svp))
             && (play::admission_mutated(4)
@@ -4066,7 +4066,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     || self.exec.exact()
                     || self.exec.audit()
                     || self.exec.stopping()
-                    || self.exec.serial_cart_stream(),
+                    || self.exec.serial_stream(),
             ),
             (
                 "md.p1.excluded.composition",
@@ -5249,7 +5249,7 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
         }
         let phase = record.phase();
         let posted = phase == RecordPhase::Posted;
-        let local = if self.exec.exact() || self.exec.serial_cart_stream() {
+        let local = if self.exec.exact() || self.exec.serial_stream() {
             None
         } else {
             self.decode.route(req, self.board.internal_boot())

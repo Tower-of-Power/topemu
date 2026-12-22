@@ -766,7 +766,7 @@ impl CdMachine {
             target,
             |md, exec, from, limit, _, port| {
                 let mut cursor = from;
-                exec.md_window(from, limit, |exec, start| {
+                exec.fault_window(from, limit, |exec, start| {
                     cursor = md.run_cd::<_, true, PAC>(exec, start, port);
                 });
                 cursor

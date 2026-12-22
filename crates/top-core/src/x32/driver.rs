@@ -176,7 +176,7 @@ impl MIsland {
         if from < limit {
             #[cfg(test)]
             exec.path_hit(SchedulerPath::X32BoardAdvance);
-            exec.md_window(from, limit, |exec, from| self.board.run_x32(exec, from));
+            exec.fault_window(from, limit, |exec, from| self.board.run_x32(exec, from));
         }
     }
 
@@ -2670,7 +2670,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             reached <= self.md.adapter_outward_floor(exec, from),
             "owner window crossed the first possible M action at {from}"
         );
-        exec.md_window(from, reached, |exec, _| {
+        exec.fault_window(from, reached, |exec, _| {
             let _md_scope =
                 crate::profile::Hooks::scope(exec.exec.hooks(), crate::profile::Stage::Scheduler);
             self.md.skip_empty_adapter::<_, PRO>(exec, reached);
@@ -3174,7 +3174,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                 exec.measure(cursor, Mark::Entry { x: false });
                 #[cfg(feature = "x32-bench")]
                 let structural_start = cursor;
-                exec.md_window(cursor, limit, |exec, start| {
+                exec.fault_window(cursor, limit, |exec, start| {
                     let _md_scope = crate::profile::Hooks::scope(
                         exec.exec.hooks(),
                         crate::profile::Stage::Scheduler,

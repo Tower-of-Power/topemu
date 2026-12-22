@@ -484,7 +484,7 @@ const BEHAVIOUR_EPOCH: u32 = 28;
 const MD_EPOCH: Epoch = Epoch::new(0, 0, 1, 1, 0).unwrap();
 
 pub(crate) const SUB_MASTER: u8 = sub::SUB;
-pub(crate) use sub::SUB_ACTIVITY;
+pub(crate) use sub::{SUB_ACTIVITY, SUB_PROBE_RULES};
 
 pub(crate) const MD: ClockDef = ClockDef {
     domain: DomainId::Md,
@@ -1188,7 +1188,7 @@ pub(crate) const FAST: ResourceTable = ResourceTable {
     },
     influencers: [63; 8],
     global: false,
-    x32_cart_trace: false,
+    serial_stream: false,
     audit: false,
     describe,
 };
@@ -1633,7 +1633,7 @@ impl CdMachine {
         mut port: md::CdPort<'_, '_, false>,
     ) -> u64 {
         loop {
-            exec.md_window(at, limit, |exec, from| {
+            exec.fault_window(at, limit, |exec, from| {
                 at = md.run_cd::<_, false, PAC>(
                     exec,
                     from,
