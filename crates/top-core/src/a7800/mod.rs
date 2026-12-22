@@ -545,6 +545,7 @@ impl System<A7800> {
     }
 
     #[allow(clippy::too_many_arguments)] // Immutable launch media for both slot types.
+    #[allow(clippy::too_many_lines)]
     fn assemble(
         config: Config,
         payload: &[u8],

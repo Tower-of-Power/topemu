@@ -289,6 +289,12 @@ fit the block ends in a drive error (U-3335). `DiskDelta` is only the host
 form of those writes: compute it from the block to save or export, and
 load it before power-on.
 
+Writable tapes follow the same rule: each has its own fixed-size
+media-backed block, keyed by manifest index + 1 on a path of its own, and
+a savestate carries no CAS or delta bytes. The capacity is fixed at launch
+to the larger of the source's length and 30 minutes of tape, and a source
+over the limit of the recorder specification (quirk 52) is read-only.
+
 Use a mutable `FlashDelta` per flash unit. A disk or flash write is
 visible to the guest immediately at the emulated effect, and the session
 stages dirty generations at cuts. A disk delta
@@ -386,8 +392,8 @@ sibling identities, including during arbiter extraction.
 
 | Layer | State and identity |
 | --- | --- |
-| Cold identity | Resolved physical profile, fitted RAM and standard/rate, ordered connector paths and device models, independently resolved cartridge schemes, normalized mapped firmware and media digests, geometry, write protection, virtual disk loader identity, audio profile, boot inputs/policy, seed and initial durable digest. Use SHA-1 for external inventories and SHA-256 contents in canonical identity. Stable identity uses digests of the resolved mapped firmware slices and cartridge payloads before transforms; record envelope and source provenance separately. |
-| Mutable state | Board and chip clocks, CPU proposal/grant/effect/completion, memory, retained bus bytes, pending pin updates and input cursor, ANTIC beam and partially completed slot, GTIA pipelines and half-clock output frontier, POKEY serial/charge/scan/audio state, PIA flags/history/decay, downstream cart latches and clocks, SIO lines, device deadlines/receivers/transport/mechanics, disk mount generation, per-disk scalars and written-content blocks, and flash working deltas. A savestate never carries `DiskDelta` bytes. A mounted image reference is state after launch and must resolve by hash in the manifest. |
+| Cold identity | Resolved physical profile, fitted RAM and standard/rate, ordered connector paths and device models, independently resolved cartridge schemes, normalized mapped firmware and media digests, geometry, write protection, virtual disk loader identity, audio profile, boot inputs/policy, seed and initial durable digest, and each tape's capacity, format and initial revision. Use SHA-1 for external inventories and SHA-256 contents in canonical identity. Stable identity uses digests of the resolved mapped firmware slices and cartridge payloads before transforms; record envelope and source provenance separately. |
+| Mutable state | Board and chip clocks, CPU proposal/grant/effect/completion, memory, retained bus bytes, pending pin updates and input cursor, ANTIC beam and partially completed slot, GTIA pipelines and half-clock output frontier, POKEY serial/charge/scan/audio state, PIA flags/history/decay, downstream cart latches and clocks, SIO lines, device deadlines/receivers/transport/mechanics, disk mount generation, per-disk scalars and written-content blocks, and flash working deltas. Writable tapes follow the disk rule, with per-tape scalars and written-content blocks. A savestate never carries `DiskDelta` or CAS bytes. A mounted image reference is state after launch and must resolve by hash in the manifest. |
 | Slot / positional / file | Same-instance stamped slots and positional geometry preserve exact mid-cycle continuation. The chunked file names versions and paths, matches the boot fingerprint and resolves current mounted immutable media by manifest digest. Validate identity, domain, geometry, block sizes/checksums, deadlines, continuation and referenced media, and that no two drives name the same disk, before swapping any live state. User saves are at field cuts; internal codecs still support mid-transfer continuation. |
 | Session | Keep accepted event order, staged output/receipt cursors, tracing, confirmations and persisted generation bookkeeping. Store pending guest event application in the checkpoint or reconstruct it from the sealed journal and cursor. Wall time, file paths, host bindings, palette, display and storage handles are outside machine identity and state. |
 
