@@ -19,3 +19,5 @@ Log CDBs and bus replies from firmware during eject/reinsert and from synthetic 
 ## Current implementation choice
 
 Use Mednafen for missing-media and sense paths. Keep the primary profile for known ready-media and invalid-command paths it models.
+
+A host tray transition aborts the active command, returns the bus to idle, and clears queued subcode and held CD-DA samples. Keep the free-running sample clock, IRQ mask, fader and RAM. Closing on a disc or switching the selected disc with the tray closed sets the one-shot medium-change condition. Selecting the current tray and disc again has no effect.
