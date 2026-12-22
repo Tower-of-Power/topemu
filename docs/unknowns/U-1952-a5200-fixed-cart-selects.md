@@ -2,7 +2,8 @@
 system: a5200
 component: "5200 fixed-cart lower mirrors"
 question: "Which retail type 16, 19 and 20 PCBs actually drive the lower cartridge select, and do any same-size retail PCBs differ?"
-impact: unrated
+impact: low
+impact_note: "games run from the upper window"
 filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
 ---
 # U-1952 — 5200 fixed-cart lower mirrors
