@@ -1108,6 +1108,27 @@ shell-pce-timing-handler = Handler
 # Context: PC Engine debugger timing panel label.
 shell-pce-timing-timer = Timer
 
+## PC Engine debugger diagnostics and coverage export.
+
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults = Guest faults
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-record = Run detectors
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-empty = No findings yet.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-pad = Pad read { $clocks } master clocks after selection. Software typically waits about 27 clocks. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-palette = Palette write during active display. This can cause visible artifacts on hardware. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-block = { $irq } was sampled and then withdrawn during a block transfer. Observed for { $clocks } master clocks. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-copy = Copy ca65 source
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-copied = Copied the banked coverage as ca65 source.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-export-error = Could not export the coverage.
+
 ## PC-FX debugger
 
 debug-fx-video = Video
@@ -1199,24 +1220,3 @@ debug-fx-block = Rainbow block { $marker } · { $state }
 debug-fx-input = Controller ports
 debug-fx-system = System control
 debug-fx-timer = Timer
-
-## PC Engine debugger diagnostics and coverage export.
-
-# Context: PC Engine debugger diagnostic or coverage export control.
-shell-pce-faults = Guest faults
-# Context: PC Engine debugger diagnostic or coverage export control.
-shell-pce-faults-record = Run detectors
-# Context: PC Engine debugger diagnostic or coverage export control.
-shell-pce-faults-empty = No findings yet.
-# Context: PC Engine debugger diagnostic or coverage export control.
-shell-pce-faults-pad = Pad read { $clocks } master clocks after selection. Software typically waits about 27 clocks. Occurrences { $count }.
-# Context: PC Engine debugger diagnostic or coverage export control.
-shell-pce-faults-palette = Palette write during active display. This can cause visible artifacts on hardware. Occurrences { $count }.
-# Context: PC Engine debugger diagnostic or coverage export control.
-shell-pce-faults-block = { $irq } was sampled and then withdrawn during a block transfer. Observed for { $clocks } master clocks. Occurrences { $count }.
-# Context: PC Engine debugger diagnostic or coverage export control.
-shell-pce-cdl-copy = Copy ca65 source
-# Context: PC Engine debugger diagnostic or coverage export control.
-shell-pce-cdl-copied = Copied the banked coverage as ca65 source.
-# Context: PC Engine debugger diagnostic or coverage export control.
-shell-pce-cdl-export-error = Could not export the coverage.

@@ -118,7 +118,7 @@ impl PceCode {
                     match role {
                         PceAccessRole::Opcode => self.opcode(logical, physical, storage, data),
                         PceAccessRole::Operand if self.trace.is_some() => {
-                            self.operand(logical, data)
+                            self.operand(logical, data);
                         }
                         _ => {}
                     }

@@ -11,7 +11,7 @@
 //!    acceptance until block retirement. Require an eligible sample and a
 //!    later sample confirming withdrawal during that same block instruction.
 //!
-//! HuC6270 quirk 1 permits reusing the low write latch. There is no general
+//! `HuC6270` quirk 1 permits reusing the low write latch. There is no general
 //! requirement for consecutive ST0/ST1/ST2 writes.
 
 use top_core::pce::{PceFact, PceObservation, TransferPhase};

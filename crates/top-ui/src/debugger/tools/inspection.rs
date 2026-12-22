@@ -340,7 +340,6 @@ impl Inspection {
                     let cpu_info = probe.cpus().iter().find(|c| c.source == entry.source);
                     let name =
                         cpu_info.map_or_else(|| source_name(probe, entry.source), |c| c.name);
-                    let digits = cpu_info.map_or(6, |c| c.address_digits);
                     let (decoded_text, cached_symbol) = meta
                         .get(raw_index)
                         .map_or((None, None), |(text, sym)| (text.as_deref(), sym.as_ref()));
@@ -378,14 +377,7 @@ impl Inspection {
                             let _ = write!(timing, "  {ticks} ticks");
                         }
                     }
-                    let address = if cpu_info
-                        .is_some_and(|cpu| cpu.name == top_host_api::PCE_CPU_NAME)
-                        && let Some(bank) = entry.bank
-                    {
-                        format!("{bank:02X}:{:04X}", entry.pc)
-                    } else {
-                        format!("${:0digits$X}", entry.pc)
-                    };
+                    let address = trace_address(cpu_info, entry);
                     ui.monospace(format!(
                         "{:>12}  {name:5}  {address}  {instruction}{timing}{regs}{symbol}",
                         entry.cut.edge
@@ -519,6 +511,17 @@ impl Inspection {
             ui.weak("Choose a valid offset in the selected space.");
         }
         action
+    }
+}
+
+fn trace_address(cpu: Option<&DebugCpu>, entry: &top_host_api::TraceEntry) -> String {
+    if cpu.is_some_and(|cpu| cpu.name == top_host_api::PCE_CPU_NAME)
+        && let Some(bank) = entry.bank
+    {
+        format!("{bank:02X}:{:04X}", entry.pc)
+    } else {
+        let digits = cpu.map_or(6, |cpu| cpu.address_digits);
+        format!("${:0digits$X}", entry.pc)
     }
 }
 

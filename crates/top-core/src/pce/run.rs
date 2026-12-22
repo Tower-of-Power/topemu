@@ -626,18 +626,7 @@ impl Machine {
                 },
             );
         }
-        if X::OBSERVED
-            && X::Obs::PCE_CAPTURE
-            && matches!(access.direction, Direction::Write(_))
-            && storage.is_some_and(|byte| byte.id == video::PALETTE)
-            && pce_captures(run, |obs| {
-                obs.wants_pce_detail(CaptureDetail::ActivePalette)
-            })
-            && let Some(chips) = self.devices.video.chips()
-            && chips.active_picture(at)
-        {
-            capture(run, VIDEO, at, PceFact::ActivePaletteWrite);
-        }
+        self.capture_palette_write(run, access, storage, at);
         self.debug_probe(
             run,
             ProbeEvent::AfterWithStatus {
@@ -657,6 +646,28 @@ impl Machine {
                 storage,
             }),
         );
+    }
+
+    #[inline]
+    fn capture_palette_write<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        access: Access,
+        storage: Option<top_bus::pce_observe::StorageByte>,
+        at: u64,
+    ) {
+        if X::OBSERVED
+            && X::Obs::PCE_CAPTURE
+            && matches!(access.direction, Direction::Write(_))
+            && storage.is_some_and(|byte| byte.id == video::PALETTE)
+            && pce_captures(run, |obs| {
+                obs.wants_pce_detail(CaptureDetail::ActivePalette)
+            })
+            && let Some(chips) = self.devices.video.chips()
+            && chips.active_picture(at)
+        {
+            capture(run, VIDEO, at, PceFact::ActivePaletteWrite);
+        }
     }
 
     #[inline]
