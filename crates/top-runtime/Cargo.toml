@@ -25,8 +25,8 @@ top-cheats = { path = "../top-cheats" }
 top-session = { path = "../top-session" }
 top-content = { path = "../top-content" }
 top-core = { path = "../top-core" }
-top-time = { path = "../top-time" }
 top-sound-rig = { path = "../top-sound-rig" }
+top-time = { path = "../top-time" }
 
 [dev-dependencies]
 top-music = { path = "../top-music" }
