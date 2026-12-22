@@ -276,10 +276,8 @@
 //! These notes were authored on the research side of the clean-room process.
 
 use top_cart::a7800::{BoardConfig, Irq, Pokey as Fit};
-use top_pokey::{AudioOutput, Pokey, PokeyState};
+use top_pokey::{AudioOutput, DebugView, Pokey, PokeyState};
 use top_state::{StateError, Stateful};
-
-use super::{A7800, Machine, System};
 
 pub(super) struct ConnectorSound {
     chips: [Option<Pokey>; 2],
@@ -403,13 +401,27 @@ impl ConnectorSound {
             .sum()
     }
 
-    fn irq(&self) -> Irq {
+    pub(super) fn irq(&self) -> Irq {
         let [one, two] = &self.chips;
         Irq {
             pokey_1: one.as_ref().is_some_and(Pokey::irq_asserted),
             pokey_2: two.as_ref().is_some_and(Pokey::irq_asserted),
             ym2151: false,
         }
+    }
+
+    /// Debugger views in POKEY 1, POKEY 2 order.
+    pub(super) fn debug_views(&self) -> [Option<DebugView>; 2] {
+        self.chips
+            .each_ref()
+            .map(|chip| chip.as_ref().map(Pokey::debug_view))
+    }
+
+    /// Per-channel DAC codes and pin level in POKEY 1, POKEY 2 order.
+    pub(super) fn audio(&self) -> [Option<AudioOutput>; 2] {
+        self.chips
+            .each_ref()
+            .map(|chip| chip.as_ref().map(Pokey::audio))
     }
 
     pub(super) fn snapshot(&self) -> [Option<PokeyState>; 2] {
@@ -446,39 +458,5 @@ impl ConnectorSound {
             }
         }
         Ok(())
-    }
-}
-
-impl Machine {
-    pub(super) fn cartridge_irq_low(&self) -> bool {
-        self.bus.sound.fitted()
-            && !self.bus.control.fallback()
-            && self.bus.cart.irq_low(self.bus.sound.irq())
-    }
-}
-
-impl System<A7800> {
-    /// Passive per-chip inspection in POKEY 1, POKEY 2 order.
-    #[must_use]
-    pub fn a7800_pokey_debug(&self) -> [Option<top_pokey::DebugView>; 2] {
-        self.machine
-            .sys
-            .bus
-            .sound
-            .chips
-            .each_ref()
-            .map(|chip| chip.as_ref().map(Pokey::debug_view))
-    }
-
-    /// Inspect the per-channel DAC codes and pin level in POKEY 1, POKEY 2 order.
-    #[must_use]
-    pub fn a7800_cartridge_pokey_audio(&self) -> [Option<AudioOutput>; 2] {
-        self.machine
-            .sys
-            .bus
-            .sound
-            .chips
-            .each_ref()
-            .map(|chip| chip.as_ref().map(Pokey::audio))
     }
 }

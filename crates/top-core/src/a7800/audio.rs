@@ -158,11 +158,3 @@ impl Machine {
         self.mixer.integrate(at, connector);
     }
 }
-
-impl super::System<super::A7800> {
-    /// Inspect the held TIA contribution before board mixing.
-    #[must_use]
-    pub const fn a7800_tia_audio_level(&self) -> u16 {
-        self.machine.sys.mixer.tia_level
-    }
-}

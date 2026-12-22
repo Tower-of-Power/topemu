@@ -730,6 +730,12 @@ impl Machine {
         lines
     }
 
+    fn cartridge_irq_low(&self) -> bool {
+        self.bus.sound.fitted()
+            && !self.bus.control.fallback()
+            && self.bus.cart.irq_low(self.bus.sound.irq())
+    }
+
     fn lines(&self, nmi: bool) -> Lines {
         let irq_low = self.cartridge_irq_low();
         #[cfg(test)]

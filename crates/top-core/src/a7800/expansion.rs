@@ -277,11 +277,11 @@
 
 use alloc::boxed::Box;
 use top_cart::a7800::Firmware;
-use top_pokey::{AudioOutput, Pokey, PokeyState};
+use top_pokey::{AudioOutput, DebugView, Pokey, PokeyState};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
 use top_ym2151::Ym2151;
 
-use super::{A7800, BusMaster, PowerOnError, System};
+use super::{BusMaster, PowerOnError};
 
 pub(super) const HSC_PATH: [u8; 4] = [7, 0, 0, 0];
 const SRAM_LEN: usize = 2048;
@@ -513,6 +513,42 @@ impl Xm {
         i32::from(self.stereo[0]) + i32::from(self.stereo[1]) - i32::from(self.pokey.audio().mixed)
     }
 
+    /// One physical 8 KiB RAM page, independent of window decode.
+    pub(super) fn ram_page(&self, page: u8) -> Option<&[u8]> {
+        let start = usize::from(page) * PAGE;
+        self.ram.bytes().get(start..start + PAGE)
+    }
+
+    /// Both RAM page selectors in low-window, high-window order.
+    pub(super) fn ram_pages(&self, master: BusMaster) -> [u8; 2] {
+        let pages = self.controls[if matches!(master, BusMaster::Maria) {
+            2
+        } else {
+            1
+        }];
+        [pages & 15, pages >> 4]
+    }
+
+    pub(super) const fn ym2151(&self) -> &Ym2151 {
+        &self.ym
+    }
+
+    /// The held YM2151 stereo frame, before the board sums its lanes.
+    pub(super) const fn ym2151_audio(&self) -> [i16; 2] {
+        self.stereo
+    }
+
+    /// The POKEY view and its fixed input clock in millihertz.
+    pub(super) fn pokey_debug(&self) -> Option<(DebugView, u64)> {
+        // Each crystal edge advances half a POKEY input clock.
+        let rate = CRYSTAL_NUMERATOR * 1000 / (2 * CRYSTAL_DENOMINATOR);
+        Some((self.pokey.debug_view(), u64::try_from(rate).ok()?))
+    }
+
+    pub(super) fn pokey_audio(&self) -> AudioOutput {
+        self.pokey.audio()
+    }
+
     pub(super) fn snapshot(&self) -> XmState {
         let mut pokey = PokeyState::default();
         self.pokey.save_scalars(&mut pokey);
@@ -549,60 +585,5 @@ impl XmState {
         u128::from(pokey.half_clock()) == expected
             && u64::from(self.ym.frame_phase())
                 == pokey.half_clock() % u64::from(top_ym2151::CLOCKS_PER_FRAME)
-    }
-}
-
-impl System<A7800> {
-    /// Inspect one physical 8 KiB XM RAM page, independent of window decode.
-    #[must_use]
-    pub fn a7800_xm_ram_page(&self, page: u8) -> Option<&[u8]> {
-        let start = usize::from(page) * PAGE;
-        self.machine
-            .sys
-            .bus
-            .xm
-            .as_ref()?
-            .ram
-            .bytes()
-            .get(start..start + PAGE)
-    }
-
-    /// Inspect both XM RAM page selectors in low-window, high-window order.
-    #[must_use]
-    pub fn a7800_xm_ram_pages(&self, master: BusMaster) -> Option<[u8; 2]> {
-        let controls = &self.machine.sys.bus.xm.as_ref()?.controls;
-        let pages = controls[if matches!(master, BusMaster::Maria) {
-            2
-        } else {
-            1
-        }];
-        Some([pages & 15, pages >> 4])
-    }
-
-    /// Inspect the installed XM's YM2151 without performing a bus access.
-    #[must_use]
-    pub fn a7800_xm_ym2151(&self) -> Option<&Ym2151> {
-        self.machine.sys.bus.xm.as_ref().map(|xm| &xm.ym)
-    }
-
-    /// Inspect the held YM2151 stereo frame, before the board sums its lanes.
-    #[must_use]
-    pub fn a7800_xm_ym2151_audio(&self) -> Option<[i16; 2]> {
-        self.machine.sys.bus.xm.as_ref().map(|xm| xm.stereo)
-    }
-
-    /// Inspect the fitted XM POKEY and its fixed input clock in millihertz.
-    #[must_use]
-    pub fn a7800_xm_pokey_debug(&self) -> Option<(top_pokey::DebugView, u64)> {
-        let xm = self.machine.sys.bus.xm.as_ref()?;
-        // Each crystal edge advances half a POKEY input clock.
-        let rate = CRYSTAL_NUMERATOR * 1000 / (2 * CRYSTAL_DENOMINATOR);
-        Some((xm.pokey.debug_view(), u64::try_from(rate).ok()?))
-    }
-
-    /// Inspect the XM POKEY's channel and pin levels.
-    #[must_use]
-    pub fn a7800_xm_pokey_audio(&self) -> Option<AudioOutput> {
-        self.machine.sys.bus.xm.as_ref().map(|xm| xm.pokey.audio())
     }
 }

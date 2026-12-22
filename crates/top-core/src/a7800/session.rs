@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Passive memory access and physical console SRAM edits for the host session.
+//! Passive views of the board's units and physical console SRAM edits for the
+//! host session.
 
-use super::{A7800, System};
+use super::{A7800, BusMaster, System};
+use top_pokey::AudioOutput;
+use top_ym2151::Ym2151;
 
 impl System<A7800> {
     #[must_use]
@@ -12,6 +15,60 @@ impl System<A7800> {
     /// Edit physical console SRAM by offset without dispatching a bus cycle.
     pub fn a7800_edit_sram(&mut self, offset: usize, value: u8) -> bool {
         self.machine.sys.bus.ram.set(offset, value)
+    }
+
+    /// Inspect the held TIA contribution before board mixing.
+    #[must_use]
+    pub const fn a7800_tia_audio_level(&self) -> u16 {
+        self.machine.sys.mixer.tia_level
+    }
+
+    /// Passive per-chip inspection in POKEY 1, POKEY 2 order.
+    #[must_use]
+    pub fn a7800_pokey_debug(&self) -> [Option<top_pokey::DebugView>; 2] {
+        self.machine.sys.bus.sound.debug_views()
+    }
+
+    /// Inspect the per-channel DAC codes and pin level in POKEY 1, POKEY 2 order.
+    #[must_use]
+    pub fn a7800_cartridge_pokey_audio(&self) -> [Option<AudioOutput>; 2] {
+        self.machine.sys.bus.sound.audio()
+    }
+
+    /// Inspect one physical 8 KiB XM RAM page, independent of window decode.
+    #[must_use]
+    pub fn a7800_xm_ram_page(&self, page: u8) -> Option<&[u8]> {
+        self.machine.sys.bus.xm.as_ref()?.ram_page(page)
+    }
+
+    /// Inspect both XM RAM page selectors in low-window, high-window order.
+    #[must_use]
+    pub fn a7800_xm_ram_pages(&self, master: BusMaster) -> Option<[u8; 2]> {
+        Some(self.machine.sys.bus.xm.as_ref()?.ram_pages(master))
+    }
+
+    /// Inspect the installed XM's YM2151 without performing a bus access.
+    #[must_use]
+    pub fn a7800_xm_ym2151(&self) -> Option<&Ym2151> {
+        self.machine.sys.bus.xm.as_ref().map(|xm| xm.ym2151())
+    }
+
+    /// Inspect the held YM2151 stereo frame, before the board sums its lanes.
+    #[must_use]
+    pub fn a7800_xm_ym2151_audio(&self) -> Option<[i16; 2]> {
+        self.machine.sys.bus.xm.as_ref().map(|xm| xm.ym2151_audio())
+    }
+
+    /// Inspect the fitted XM POKEY and its fixed input clock in millihertz.
+    #[must_use]
+    pub fn a7800_xm_pokey_debug(&self) -> Option<(top_pokey::DebugView, u64)> {
+        self.machine.sys.bus.xm.as_ref()?.pokey_debug()
+    }
+
+    /// Inspect the XM POKEY's channel and pin levels.
+    #[must_use]
+    pub fn a7800_xm_pokey_audio(&self) -> Option<AudioOutput> {
+        self.machine.sys.bus.xm.as_ref().map(|xm| xm.pokey_audio())
     }
 }
 
