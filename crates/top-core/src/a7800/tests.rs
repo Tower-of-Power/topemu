@@ -29,12 +29,16 @@ fn config(region: A7800TimingProfile) -> Config {
 
 // Authored reset programs, with the reset vector pointing into the test BIOS.
 pub(super) fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A7800> {
+    configured(config(region), program)
+}
+
+pub(super) fn configured(config: Config, program: &[u8]) -> System<A7800> {
+    let region = config.timing();
     let len = BiosRole::for_region(region).len();
     let mut image = vec![0xea; len];
     image[..program.len()].copy_from_slice(program);
     let [lo, hi] = (u16::MAX - u16::try_from(len - 1).unwrap()).to_le_bytes();
     image[len - 4..len - 2].copy_from_slice(&[lo, hi]);
-    let config = config(region);
     let payload = vec![0x5a; 0x8000];
     System::<A7800>::power_on(config, &payload, Bios::synthetic(&image), INSTANCE, None).unwrap()
 }

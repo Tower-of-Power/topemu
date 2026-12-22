@@ -187,6 +187,7 @@ impl Machine {
         let hz = self.parameters.timebase.ticks_per_second();
         let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let mut cursor = from;
+        let guns = self.bus.ports.has_gun();
         // A debugger cut between reads has already processed the other work
         // at the grant edge, including the first held CPU slot.
         if self.maria.dma_bus() == DmaBus::Granted && cursor < target {
@@ -232,8 +233,13 @@ impl Machine {
                 }
             }
             self.apply_inputs(at);
+            // The sensor reaches the TIA before a VBLANK write or a read on
+            // this edge.
+            if guns && at == dot && self.bus.ports.settle_guns() {
+                self.bus.publish_triggers();
+            }
             if at == tia {
-                self.bus.tia.clock(at);
+                self.bus.clock_tia(at);
                 self.mixer.tia_level = self.bus.tia.audio.level();
                 tia = tia.saturating_add(Clock::TIA_COLOUR);
             }
@@ -249,6 +255,10 @@ impl Machine {
                 && let Some(sample) = self.maria.emit_dot(line_ram)
             {
                 let selected = !self.bus.control.tia_video();
+                if guns {
+                    let shown = selected && self.maria.display_dma();
+                    self.bus.ports.see(sample.beam, sample.code, shown);
+                }
                 if selected
                     && present_video
                     && let Some(sink) = output.as_deref_mut()
@@ -325,6 +335,7 @@ impl Machine {
             self.board.inputs.rotate_left(1);
             self.board.inputs[HOST_SLOTS - 1] = None;
             self.bus.ports.apply(edge);
+            self.bus.publish_jacks(at);
             self.bus.publish_triggers();
         }
     }
@@ -488,7 +499,7 @@ impl Machine {
     ) -> Result<(), (u64, Stop)> {
         // Equal-tick logical work can be batched until a read is observed.
         // The only implementation of each unit is the chip reference step.
-        let mut memory = self.bus.dma_memory(self.maria.read_register(8));
+        let mut memory = self.bus.dma_memory(self.maria.read_register(8), at);
         loop {
             let enters_zone = trace.is_some() && self.maria.dma_next_read_enters_zone();
             match self.maria.step_dma(ram, &mut memory) {

@@ -424,6 +424,7 @@
 use alloc::boxed::Box;
 
 use sha1::{Digest, Sha1};
+use top_bus::av::VideoStandard;
 use top_riot::Riot;
 use top_state::Pod;
 use top_tia::{TimingShell, TriggerInputs, audio::Audio};
@@ -521,6 +522,8 @@ pub(super) struct Bus {
     pub(super) riot: Riot,
     pub(super) tia: Tia,
     pub(super) ports: Ports,
+    /// Fixed by the cartridge region; times the paddle capacitors.
+    pub(super) standard: VideoStandard,
     pub(super) cart: Slot,
     pub(super) bios: Bios,
     #[cfg(test)]
@@ -557,11 +560,26 @@ impl Bus {
         );
     }
 
-    pub(super) fn tia_read(&self, address: u16) -> u8 {
+    /// One TIA colour clock, with the jacks following a VBLANK dump change.
+    pub(super) fn clock_tia(&mut self, at: u64) {
+        let blank = self.tia.timing.vblank_pins();
+        self.tia.clock(at);
+        if (blank ^ self.tia.timing.vblank_pins()) & 0x80 != 0 {
+            self.publish_jacks(at);
+        }
+    }
+
+    /// Follow a jack input or a VBLANK dump change.
+    pub(super) fn publish_jacks(&mut self, at: u64) {
+        let dumped = self.tia.timing.vblank_pins() & 0x80 != 0;
+        self.ports.publish(dumped, at, self.standard);
+    }
+
+    pub(super) fn tia_read(&self, address: u16, at: u64) -> u8 {
         let register = address.to_le_bytes()[0] & 15;
         let vblank = self.tia.timing.vblank_pins();
         let high = match register {
-            8..=11 => vblank & 0x80 == 0 && self.ports.analog(register - 8),
+            8..=11 => vblank & 0x80 == 0 && self.ports.analog(register - 8, at, self.standard),
             12..=13 => self.tia.trigger.levels(vblank) & (1 << (register - 12)) != 0,
             _ => false,
         };

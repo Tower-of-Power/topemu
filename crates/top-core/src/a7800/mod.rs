@@ -4,6 +4,7 @@
 mod board;
 mod cart;
 mod expansion;
+mod gun;
 mod io;
 mod sound;
 
@@ -19,6 +20,8 @@ mod slots;
 mod state;
 mod video;
 
+#[cfg(test)]
+mod io_tests;
 #[cfg(test)]
 mod tests;
 
@@ -50,10 +53,10 @@ pub use video::{FrameBoundary, FrameEnd};
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
 pub const BEHAVIOUR_EPOCH: u32 = 1;
 pub const TIE_REVISION: u16 = 1;
-pub const POSITIONAL_REVISION: u16 = 2;
+pub const POSITIONAL_REVISION: u16 = 3;
 pub const FRAME_CUT_REVISION: u16 = 3;
 
-const POLICY: &[u8] = b"A780/cart-v1/tie-v1/inptctrl-v1/pcm-v1/frame-cut-v3";
+const POLICY: &[u8] = b"A780/cart-v1/tie-v1/inptctrl-v1/pcm-v1/frame-cut-v3/optical-v1";
 const SRAM_LEN: usize = 4096;
 
 static TABLE: ResourceTable =
@@ -376,18 +379,27 @@ impl System<A7800> {
         let bytes: [u8; SRAM_LEN] =
             core::array::from_fn(|i| power.byte(state::BOARD_PATH, 1, 1, i as u64));
         assert!(ram.write(0, &bytes));
-        let bus = Bus {
+        let mut bus = Bus {
             control: decode::Control::default(),
             residue: 0,
             ram,
             riot: top_riot::Riot::power_on(state::RIOT_PATH, power),
             tia: board::Tia::COLD,
-            ports: ports::Ports::cold(config.left_difficulty_a, config.right_difficulty_a),
+            ports: ports::Ports::cold(
+                config.cartridge.controllers,
+                config.left_difficulty_a,
+                config.right_difficulty_a,
+            ),
+            standard: match config.timing() {
+                A7800TimingProfile::Ntsc => top_bus::av::VideoStandard::Ntsc,
+                A7800TimingProfile::Pal => top_bus::av::VideoStandard::Pal,
+            },
             cart,
             bios,
             #[cfg(test)]
             test_pokey: None,
         };
+        bus.publish_jacks(0);
         let machine = Machine {
             parameters,
             cpu,
@@ -460,6 +472,7 @@ impl System<A7800> {
             Decode::new(machine.bus.control, address, master, true),
             address,
             master,
+            self.cut().edge,
         )
     }
 
