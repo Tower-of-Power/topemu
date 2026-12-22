@@ -3378,6 +3378,7 @@ dependencies = [
  "top-m92",
  "top-madam",
  "top-maria",
+ "top-mcd",
  "top-md",
  "top-mikey",
  "top-mmi-synth",
@@ -3680,6 +3681,16 @@ dependencies = [
 name = "top-maria"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-mcd"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-bus",
+ "top-cart",
  "top-state",
 ]
 

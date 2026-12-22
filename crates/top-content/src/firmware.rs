@@ -1373,7 +1373,7 @@ impl Folder {
         allow_c2: bool,
     ) -> Result<(top_core::S32xCdFirmware, Dump), S32xCdFirmwareError> {
         use S32xCdFirmwareError::{InvalidDump, Missing, UnsupportedBoard};
-        let region = CdRegion::from_board(board).ok_or(UnsupportedBoard)?;
+        let region = top_core::cd_region_from_board(board).ok_or(UnsupportedBoard)?;
         let resolve = |slot| {
             self.resolve(slot, override_path(slot).as_deref(), None)
                 .ok_or(Missing(slot))
