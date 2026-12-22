@@ -25,7 +25,7 @@ use top_probe::{
         Unavailable,
         pce::{PceExpression, PceExpressionContext},
     },
-    symbols::pce::StorageAddress,
+    symbols::pce::{PceSymbols, StorageAddress},
 };
 
 use super::timing::Timing;
@@ -41,15 +41,16 @@ pub(super) struct RuleEntry {
 
 enum Filter {
     Instruction(PceCodeAddress),
+    Source(Vec<u32>),
     Access(AccessFilter),
 }
 
 impl RuleEntry {
-    pub(super) fn compile(rule: Rule) -> Result<Self, DebugError> {
+    pub(super) fn compile(mut rule: Rule, symbols: &PceSymbols) -> Result<Self, DebugError> {
         if rule.source != PCE_CPU_SOURCE {
             return Err(DebugError::InvalidTarget);
         }
-        let (filter, options) = match &rule.selector {
+        let (filter, options) = match &mut rule.selector {
             RuleSelector::Instruction { pc }
             | RuleSelector::Conditional {
                 trigger: RuleTrigger::Pc(pc),
@@ -61,6 +62,14 @@ impl RuleEntry {
                     _ => RuleOptions::default(),
                 };
                 (Filter::Instruction(address), options)
+            }
+            RuleSelector::SourceLine {
+                file,
+                line,
+                bound_line,
+            } => {
+                let pcs = crate::debug::source::bind(symbols.source(), file, *line, bound_line)?;
+                (Filter::Source(pcs), RuleOptions::default())
             }
             RuleSelector::Access {
                 space,
@@ -133,7 +142,7 @@ impl RuleEntry {
         })
     }
 
-    fn detail(&self, sample: Sample) -> Option<StopDetail> {
+    fn detail(&self, sample: Sample, rom: Option<u32>) -> Option<StopDetail> {
         let PceAddress::Mapped { logical, physical } = sample.address else {
             return None;
         };
@@ -143,8 +152,22 @@ impl RuleEntry {
                 let matched = match *address {
                     PceCodeAddress::Logical(wanted) => logical == wanted,
                     PceCodeAddress::Physical(wanted) => physical == wanted.physical(),
+                    PceCodeAddress::Rom(wanted) => rom == Some(wanted),
                 };
                 matched.then_some(StopDetail::Instruction { pc })
+            }
+            Filter::Source(pcs) if sample.kind == AccessKind::Execute => {
+                let physical =
+                    PceCodeAddress::Physical(PceBankAddress::from_physical(physical)?).pc();
+                let pc = [
+                    rom.map(|offset| PceCodeAddress::Rom(offset).pc()),
+                    Some(physical),
+                    Some(u32::from(logical)),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|pc| pcs.contains(pc))?;
+                Some(StopDetail::Instruction { pc })
             }
             Filter::Access(access) if access.kind == sample.kind => {
                 let address = match access.space {
@@ -179,13 +202,14 @@ impl RuleEntry {
     fn transition(
         &self,
         sample: Sample,
+        rom: Option<u32>,
         cpu: PceCpuSample,
         peek: &dyn Fn(bool, u32) -> Option<u8>,
     ) -> Option<(RuleStatus, Option<RuleHitCategory>, StopDetail)> {
         if self.status.disabled {
             return None;
         }
-        let detail = self.detail(sample)?;
+        let detail = self.detail(sample, rom)?;
         let mut status = self.status;
         if let Some(condition) = &self.condition {
             let context = PceExpressionContext {
@@ -285,6 +309,7 @@ impl Sample {
 pub(super) enum StepTarget {
     Next,
     Address(PceCodeAddress),
+    Source(u32),
     Over { pc: u16, stack: u8 },
     Out { stack: u8 },
     Line,
@@ -300,7 +325,14 @@ pub(super) struct Step {
 }
 
 impl Step {
-    fn instruction(self, at: u64, cpu: PceCpuSample, opcode: Option<u8>) -> bool {
+    fn instruction(
+        self,
+        at: u64,
+        cpu: PceCpuSample,
+        opcode: Option<u8>,
+        rom: Option<u32>,
+        symbols: &PceSymbols,
+    ) -> bool {
         if at <= self.start {
             return false;
         }
@@ -309,6 +341,14 @@ impl Step {
             StepTarget::Address(PceCodeAddress::Logical(wanted)) => cpu.pc == wanted,
             StepTarget::Address(PceCodeAddress::Physical(wanted)) => {
                 cpu_translate(&cpu.mpr, cpu.pc) == wanted.physical()
+            }
+            StepTarget::Address(PceCodeAddress::Rom(wanted)) => rom == Some(wanted),
+            StepTarget::Source(start) => {
+                let physical = PceBankAddress::from_physical(cpu_translate(&cpu.mpr, cpu.pc));
+                let next = super::symbols::source_coordinate(symbols, cpu.pc, physical, rom);
+                next.is_some_and(|next| {
+                    symbols.source().line_for(next) != symbols.source().line_for(start)
+                })
             }
             StepTarget::Over { pc, stack } => cpu.pc == pc && cpu.s == stack,
             StepTarget::Out { stack } => {
@@ -333,6 +373,9 @@ pub(super) struct Watch {
     pub rules: BTreeMap<RuleId, RuleEntry>,
     pub step: Option<Step>,
     pub writers: Option<Writers>,
+    pub symbols: alloc::sync::Arc<PceSymbols>,
+    pub rom_store: Option<top_core::MemId>,
+    pub console: Option<super::console::Console>,
     pub timing: Option<Box<Timing>>,
     pub code: Option<Box<PceCode>>,
     pub capture_only: bool,
@@ -408,9 +451,19 @@ impl Writers {
 }
 
 impl Watch {
+    pub(super) fn new(rom_store: Option<top_core::MemId>) -> Self {
+        Self {
+            rom_store,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn retained(&mut self, cut: Time) {
         self.capture_retained(cut);
         self.changes.clear();
+        if let Some(console) = &mut self.console {
+            console.retain();
+        }
         for hit in self.hit_journal.drain(..) {
             if self.hits.len() == 128 {
                 self.hits.pop_front();
@@ -449,6 +502,9 @@ impl Watch {
         self.step = None;
         self.capture_gap();
         self.reported.clear();
+        if let Some(console) = &mut self.console {
+            console.clear();
+        }
         self.fetch = None;
         if self.writers.is_some() {
             self.writers = Some(Writers::new(cut));
@@ -544,6 +600,24 @@ impl Observer for Watch {
         }
     }
 
+    fn wants_pce_instruction_storage(&self) -> bool {
+        if self.capture_only {
+            return false;
+        }
+        self.step.is_some_and(|step| {
+            matches!(
+                step.target,
+                StepTarget::Source(_) | StepTarget::Address(PceCodeAddress::Rom(_))
+            )
+        }) || self.rules.values().any(|rule| {
+            !rule.status.disabled
+                && matches!(
+                    rule.filter,
+                    Filter::Source(_) | Filter::Instruction(PceCodeAddress::Rom(_))
+                )
+        })
+    }
+
     fn pce_debug(
         &mut self,
         event: &ProbeEvent,
@@ -583,6 +657,11 @@ impl Observer for Watch {
         let Some(mut sample) = Sample::new(*event, cpu, access) else {
             return;
         };
+        let rom = access
+            .and_then(|sample| sample.storage)
+            .map(StorageAddress::from)
+            .filter(|storage| Some(storage.store) == self.rom_store)
+            .map(|storage| storage.offset);
         if sample.kind == AccessKind::Execute {
             if self.rules.values().any(|rule| {
                 matches!(
@@ -592,12 +671,18 @@ impl Observer for Watch {
                 sample.data = peek(false, u32::from(cpu.pc));
             }
             self.step_hit = self.step.is_some_and(|step| {
-                step.instruction(sample.at, cpu, self.fetch.and_then(|fetch| fetch.opcode))
+                step.instruction(
+                    sample.at,
+                    cpu,
+                    self.fetch.and_then(|fetch| fetch.opcode),
+                    rom,
+                    &self.symbols,
+                )
             });
         }
         for (&id, rule) in &self.rules {
             if !self.reported.contains(&(*event, id))
-                && let Some((status, category, detail)) = rule.transition(sample, cpu, peek)
+                && let Some((status, category, detail)) = rule.transition(sample, rom, cpu, peek)
             {
                 self.transitions.push(Transition {
                     id,
@@ -610,12 +695,18 @@ impl Observer for Watch {
     }
 
     fn event(&mut self, master: u8, event: &Event) {
-        if self.capture_only || self.writers.is_none() {
+        if self.capture_only {
             return;
         }
         let Event::Pce(observation) = *event else {
             return;
         };
+        if let Some(console) = &mut self.console {
+            console.event(observation);
+        }
+        if self.writers.is_none() {
+            return;
+        }
         let at = observation.at;
         let instruction = self.fetch.map(|fetch| fetch.address);
         let origin =
@@ -781,7 +872,7 @@ const fn event_edge(event: ProbeEvent) -> u64 {
 }
 
 impl Rewind for Watch {
-    type Mark = (usize, usize, usize, Option<Fetch>);
+    type Mark = (usize, usize, usize, Option<Fetch>, usize);
 
     fn mark(&mut self) -> Self::Mark {
         (
@@ -789,10 +880,13 @@ impl Rewind for Watch {
             self.hit_journal.len(),
             self.writer_journal.len(),
             self.fetch,
+            self.console
+                .as_ref()
+                .map_or(0, super::console::Console::mark),
         )
     }
 
-    fn rewind(&mut self, &(changes, hits, writers, fetch): &Self::Mark) {
+    fn rewind(&mut self, &(changes, hits, writers, fetch, console): &Self::Mark) {
         for (id, status) in self.changes.drain(changes..).rev() {
             if let Some(rule) = self.rules.get_mut(&id) {
                 rule.status = status;
@@ -801,5 +895,8 @@ impl Rewind for Watch {
         self.hit_journal.truncate(hits);
         self.writer_journal.truncate(writers);
         self.fetch = fetch;
+        if let Some(output) = &mut self.console {
+            output.rewind(console);
+        }
     }
 }

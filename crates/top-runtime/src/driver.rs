@@ -910,6 +910,10 @@ impl Driver<'_> {
             Command::SetCheats(patches) => return Ok(self.set_cheats(patches)),
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
+            Command::CapturePcfxAudioCd(enable) => self
+                .probe()?
+                .set_pcfx_audio_cd_tracking(enable)
+                .map_err(CommandError::Debug)?,
             Command::Performance(open) => {
                 self.performance = (open || self.recording.is_some()).then(Default::default);
             }

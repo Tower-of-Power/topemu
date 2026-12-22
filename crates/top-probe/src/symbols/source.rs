@@ -200,6 +200,65 @@ impl SourceLines {
         Ok(id)
     }
 
+    /// Keep only rows not covered by a higher-priority sidecar. A row whose
+    /// start is hidden loses its breakpoint; it may still describe later bytes.
+    pub(super) fn subtract_coverage(&mut self, higher: &Self) -> Result<(), String> {
+        if higher.spans.is_empty() || self.spans.is_empty() {
+            return Ok(());
+        }
+        let mut spans = Vec::new();
+        for mut span in core::mem::take(&mut self.spans) {
+            let first = higher
+                .spans
+                .partition_point(|prior| prior.max_end <= span.start);
+            for prior in higher.spans[first..]
+                .iter()
+                .take_while(|prior| prior.start < span.end)
+            {
+                if prior.end <= span.start {
+                    continue;
+                }
+                if span.start < prior.start {
+                    spans.push(Span {
+                        end: prior.start,
+                        ..span.clone()
+                    });
+                }
+                span.start = prior.end;
+                if span.start >= span.end {
+                    break;
+                }
+            }
+            if span.start < span.end {
+                spans.push(span);
+            }
+            if spans.len() > MAX_ROWS {
+                return Err("too many source rows after applying sidecar precedence".into());
+            }
+        }
+        for file in &mut self.files {
+            for ranges in file.code.values_mut() {
+                ranges.retain_mut(|range| {
+                    let first = higher
+                        .spans
+                        .partition_point(|prior| prior.max_end <= range.start);
+                    let Some(prior) = higher.spans.get(first) else {
+                        return true;
+                    };
+                    if prior.start <= range.start {
+                        return false;
+                    }
+                    range.end = range.end.min(prior.start);
+                    true
+                });
+            }
+            file.code.retain(|_, ranges| !ranges.is_empty());
+        }
+        self.row_count = self.row_count.max(spans.len());
+        self.spans = spans;
+        Ok(())
+    }
+
     pub(super) fn append(&mut self, added: Self) -> Result<(), String> {
         if self.row_count + added.row_count > MAX_ROWS {
             return Err("too many source rows".into());

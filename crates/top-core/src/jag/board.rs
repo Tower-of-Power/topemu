@@ -103,10 +103,17 @@ impl Board {
             ),
             console: firmware.console,
             wave: firmware.wave,
-            cart: Cart::new(cart, grid),
-            cd: firmware
-                .expansion
-                .map(|rom| CdUnit::new(rom, discs, grid, cd_speed)),
+            cart: Cart::new(cart, grid, firmware.memory_track.is_some()),
+            cd: firmware.expansion.map(|rom| {
+                CdUnit::new(
+                    rom,
+                    discs,
+                    grid,
+                    cd_speed,
+                    firmware.memory_track,
+                    firmware.cd_eeprom_seed.as_ref(),
+                )
+            }),
             gpu: Cpu::new(Variant::Gpu),
             tom: Tom::new(firmware.profile.region, grid),
             op: ObjectProcessor::default(),
@@ -338,7 +345,21 @@ impl Board {
                 };
                 read_image(Some(&self.console), beat, base)
             }
-            Target::Cart if !write => self.cart.read(beat, Self::rom1_base(arbiter.state.memcon1)),
+            Target::Cart => {
+                let memcon1 = arbiter.state.memcon1;
+                let base = Self::rom1_base(memcon1);
+                // Only the 16-bit pass-through cycles select Memory Track
+                // flash. The CD ROM select is handled above this target.
+                let flash = if memcon1 & 0x7 == 0x3 {
+                    self.cd.as_mut().and_then(|cd| {
+                        cd.nvm
+                            .flash_access(beat, beat.addr.wrapping_sub(base), write, at)
+                    })
+                } else {
+                    None
+                };
+                flash.unwrap_or_else(|| if write { 0 } else { self.cart.read(beat, base) })
+            }
             Target::Expansion if !write => self.cd.as_ref().map_or_else(
                 || undriven(beat.len),
                 |cd| cd.read_rom(beat, Self::rom1_base(arbiter.state.memcon1)),

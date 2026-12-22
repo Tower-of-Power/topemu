@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 12);
+    assert_eq!(BEHAVIOUR_EPOCH, 13);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -185,6 +185,7 @@ fn jaguar_core_state_identity() {
         (*b"JCRT", 0xe203_d0cd_ca61_0512),
         (*b"JBUT", 0xcdf4_8465_1ace_ed44),
         (*b"JDRV", 0x454b_1395_c5ac_3be4),
+        (*b"JNVM", 0x9559_3bb1_2db8_71f6),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
@@ -1675,7 +1676,7 @@ fn gba_standalone_board_identity() {
             (*b"GBAC", 1),
             (*b"GBAF", 1),
             (*b"GBAI", 1),
-            (*b"GBAR", 1)
+            (*b"GBAR", 2)
         ]
     );
     for (tag, version, layout) in layouts {
