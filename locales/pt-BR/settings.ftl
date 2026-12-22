@@ -215,6 +215,7 @@ settings-value-adapters = Homebrew / adaptadores
 settings-cartridge-board-heading = { $kind ->
         [neogeo] Placa
         [a2600] Esquema do cartucho
+        [a5200] Tipo de cartucho
        *[cartridge] Placa do cartucho
     }
 # Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
@@ -895,6 +896,31 @@ tdo-control-fire = Disparo
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Ficha
 
+## PC Engine CD.
+
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard1 = CD-ROM² System Card 1.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2 = CD-ROM² System Card 2.x
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2-us = TurboGrafx CD System Card 2.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3 = Super CD-ROM² System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3-us = Super System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-blue = Cartão azul da Games Express
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-green = Cartão verde da Games Express
+# Context: BIOS list status of a PC Engine CD boot card with no file. Room: ~16 characters.
+pce-bios-missing = Não encontrado
+# Context: BIOS list status: the file has the wrong size; $expected is in KiB, $actual in bytes. Room: one line.
+pce-bios-size = Tamanho errado: { $actual } bytes em vez de { $expected } KiB
+# Context: BIOS list status: the file is no known boot card. Room: one line.
+pce-bios-unknown = Dump desconhecido
+# Context: BIOS list status: the file is another card; $found is that card's name. Room: one line.
+pce-bios-mismatch = Este é { $found }
+
 ## PC-FX desktop.
 
 # Context: Game menu item and Home button that boot a PC-FX console without a disc inserted. Room: ~24 characters.
@@ -925,3 +951,10 @@ pcfx-disc-fxga = Discos de PC-FXGA não são compatíveis.
 pcfx-disc-foreign = Um disco deste conjunto pertence a outro sistema.
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Escolha outro arquivo. O console grava a memória de backup neste.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
+settings-cartridge-help-a5200 = Automático usa o que se sabe sobre o arquivo. Escolha um tipo se o jogo não iniciar ou ficar estranho.
+# Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
+settings-bios-slot-a5200-stock-bios = BIOS do Atari 5200

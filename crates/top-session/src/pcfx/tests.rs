@@ -348,6 +348,8 @@ fn fixture_firmware_earns_no_integrity_claim() {
 
 mod debugger;
 
+mod audio_cd;
+
 fn upload(first: u8, last: u8) -> PcfxSession {
     let a = fixture::huexe_image(0xe00, 1, &[first]);
     let b = fixture::huexe_image(0xe00, 1, &[last]);

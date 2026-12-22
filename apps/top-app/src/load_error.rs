@@ -15,6 +15,14 @@ use top_i18n::{LocaleSnapshot, t};
 use top_runtime::content::family_label;
 use top_session::{CartError, ImageError, MdLoadError, ProfileReason};
 
+/// Why the Atari 5200 BIOS cannot be used.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum A5200FirmwareProblem {
+    Missing,
+    /// The chosen file, with what is wrong with it.
+    Unusable(String),
+}
+
 /// What went wrong, with the facts its message names (UX-B3). The dialog
 /// formats a typed kind in the interface language on every pass, so a
 /// language switch reaches an open dialog. A kind that carries no message of
@@ -34,6 +42,10 @@ pub(crate) enum ProblemKind {
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
     FdsFirmware(top_runtime::nes::FdsFirmwareError),
+    /// The Atari 5200 BIOS is missing or is not a known image.
+    A5200Firmware(A5200FirmwareProblem),
+    /// An Atari 5200 cartridge the resolver cannot start.
+    A5200Cartridge(top_content::a5200::ResolveError),
     X32CdPairing(PairingProblem),
     /// The library entry has no file any more.
     NotInLibrary,
@@ -225,6 +237,8 @@ impl ProblemKind {
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
             Self::FdsFirmware(error) => fds_firmware_text(locale, error),
+            Self::A5200Firmware(problem) => a5200_firmware_text(locale, problem),
+            Self::A5200Cartridge(error) => a5200_cartridge_text(locale, *error),
             Self::MissingFile => t!(locale => "error-file-missing"),
             Self::NotInLibrary => t!(locale => "error-not-in-library"),
             Self::QueueFailed => t!(locale => "error-queue-failed"),
@@ -353,6 +367,36 @@ fn lynx_firmware_text(
             slot = slot.as_str(),
             detail = message.as_str()
         ),
+    }
+}
+
+fn a5200_firmware_text(locale: &LocaleSnapshot, problem: &A5200FirmwareProblem) -> String {
+    let slot = slot_name(locale, top_runtime::firmware::Slot::A5200Stock);
+    match problem {
+        A5200FirmwareProblem::Missing => {
+            t!(locale => "error-a5200-bios-missing", slot = slot.as_str())
+        }
+        A5200FirmwareProblem::Unusable(detail) => t!(
+            locale => "error-a5200-bios-unusable",
+            slot = slot.as_str(),
+            detail = detail.as_str()
+        ),
+    }
+}
+
+fn a5200_cartridge_text(
+    locale: &LocaleSnapshot,
+    error: top_content::a5200::ResolveError,
+) -> String {
+    use top_content::a5200::ResolveError;
+    match error {
+        ResolveError::TruncatedHeader => t!(locale => "error-a5200-cart-truncated"),
+        ResolveError::InvalidOverride { .. } => t!(locale => "error-a5200-cart-wrong-choice"),
+        ResolveError::UnsupportedSize { payload_len } => t!(
+            locale => "error-a5200-cart-size",
+            bytes = payload_len.to_string()
+        ),
+        ResolveError::Ambiguous { .. } => t!(locale => "error-a5200-cart-ambiguous"),
     }
 }
 
@@ -590,6 +634,31 @@ impl Problem {
             firmware_system: Some(top_ui::game_list::System::Lynx),
             ..Self::typed(ProblemKind::LynxFirmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn a5200_bios_missing() -> Self {
+        Self::a5200_firmware(A5200FirmwareProblem::Missing, "BIOS missing")
+    }
+
+    pub(crate) fn a5200_bios_unusable(error: &io::Error) -> Self {
+        let detail = error.to_string();
+        Self::a5200_firmware(A5200FirmwareProblem::Unusable(detail.clone()), &detail)
+    }
+
+    fn a5200_firmware(problem: A5200FirmwareProblem, detail: &str) -> Self {
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Atari5200),
+            ..Self::typed(ProblemKind::A5200Firmware(problem), "", detail)
+        }
+    }
+
+    pub(crate) fn a5200_cartridge(error: top_content::a5200::ResolveError) -> Self {
+        Self::typed(
+            ProblemKind::A5200Cartridge(error),
+            "",
+            format!("Atari 5200 cartridge: {error:?}"),
+        )
     }
 
     pub(crate) fn fds_firmware(error: top_runtime::nes::FdsFirmwareError) -> Self {
@@ -1627,6 +1696,8 @@ pub(crate) mod tests {
     fn typed_kinds_have_source_messages() {
         let source = LocaleSnapshot::source();
         for kind in [
+            ProblemKind::A5200Firmware(A5200FirmwareProblem::Missing),
+            ProblemKind::A5200Cartridge(top_content::a5200::ResolveError::TruncatedHeader),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,

@@ -293,6 +293,20 @@ impl Shell {
                 ShellCommand::OpenNeoGeoManager,
             );
         }
+        if model.status.keypad {
+            list.player(
+                Game,
+                t!("shell-menu-keypad"),
+                true,
+                ShellCommand::ToggleKeypad,
+            );
+            list.player(
+                Game,
+                t!("shell-menu-calibrate-stick"),
+                true,
+                ShellCommand::CalibrateStick,
+            );
+        }
         hotkey(
             &mut list,
             Game,

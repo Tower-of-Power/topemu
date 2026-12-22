@@ -604,6 +604,39 @@ option-pce-model-us = TurboGrafx-16 (EE. UU.)
 # Context: PC Engine console choice. Room: ~28 characters.
 option-pce-model-sgx = SuperGrafx
 
+# Context: PC Engine General tab, which CD drive hardware the console has. Room: ~24 characters.
+option-pce-cd-unit = Lector de CD
+    .help = El hardware de la unidad de CD de la consola. Al cambiarlo, el juego vuelve a empezar.
+# Context: PC Engine CD drive choice. Room: ~28 characters.
+option-pce-cd-unit-auto = Automático
+# Context: PC Engine CD drive choice; hardware names. Room: ~28 characters.
+option-pce-cd-unit-interface = CD-ROM² / TurboGrafx-CD
+# Context: PC Engine CD drive choice; hardware name. Room: ~28 characters.
+option-pce-cd-unit-super = Super CD-ROM²
+# Context: PC Engine CD drive choice; console names. Room: ~28 characters.
+option-pce-cd-unit-duo = Duo / TurboDuo
+# Context: PC Engine CD drive choice; a handheld console and its adapter. Room: ~28 characters.
+option-pce-cd-unit-lt = PC Engine LT con PI-AD18
+# Context: PC Engine General tab, which card boots the CD. Room: ~24 characters.
+option-pce-system-card = System Card de CD
+    .help = La tarjeta que arranca el disco. Añade su archivo en BIOS. Al cambiarla, el juego vuelve a empezar.
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-auto = Automática
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v1 = System Card 1.0
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v2 = System Card 2.x
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v3 = System Card 3.0
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-pro = Arcade Card Pro
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-duo = Arcade Card Duo
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-blue = Games Express azul
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-green = Games Express verde
+
 # Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
 option-pce-encoding = Orden del archivo
     .help = Cómo se copió el archivo del juego desde la tarjeta. Cámbialo si el juego solo muestra una pantalla negra o basura.
@@ -672,3 +705,153 @@ option-pcfx-port2-none = Desconectado
 option-pcfx-port2-pad = Mando PC-FX
 # Context: PC-FX port 2 choice. Room: ~28 characters.
 option-pcfx-port2-mouse = Ratón de PC-FX
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Atari 5200 General tab: how many controller ports the console has. Room: ~24 characters.
+option-a5200-model = Consola
+    .help = Cuántos puertos de mando tiene la consola.
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-four = Cuatro puertos de mando
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-two = Dos puertos de mando
+# Context: Atari 5200 Controls tab: what is plugged into port 1. Room: ~28 characters.
+option-a5200-port1 = Mando del puerto 1
+    .help = Qué hay conectado en este puerto de la consola.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-wico = Stick analógico Wico
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-masterplay = Masterplay con joystick digital
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-none = Nada
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 1. Room: ~32 characters.
+option-a5200-port1-input = Mover el joystick del puerto 1 con
+    .help = Con qué manejas el joystick. Las direcciones del teclado o la cruceta siempre funcionan.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-analog = Stick analógico
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-digital = Direcciones sí/no
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-mouse = Ratón
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 1. Room: ~28 characters.
+option-a5200-port1-deadzone = Zona muerta del puerto 1
+    .help = Cuánto debe moverse el stick para que el juego lo note.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port1-deadzone-0 = No
+# Context: Atari 5200 Controls tab: what is plugged into port 2. Room: ~28 characters.
+option-a5200-port2 = Mando del puerto 2
+    .help = Qué hay conectado en este puerto de la consola.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-wico = Stick analógico Wico
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-masterplay = Masterplay con joystick digital
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-none = Nada
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 2. Room: ~32 characters.
+option-a5200-port2-input = Mover el joystick del puerto 2 con
+    .help = Con qué manejas el joystick. Las direcciones del teclado o la cruceta siempre funcionan.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-analog = Stick analógico
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-digital = Direcciones sí/no
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-mouse = Ratón
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-right-stick = Stick derecho del jugador 1
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 2. Room: ~28 characters.
+option-a5200-port2-deadzone = Zona muerta del puerto 2
+    .help = Cuánto debe moverse el stick para que el juego lo note.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port2-deadzone-0 = No
+# Context: Atari 5200 Controls tab: what is plugged into port 3. Room: ~28 characters.
+option-a5200-port3 = Mando del puerto 3
+    .help = Qué hay conectado en este puerto de la consola.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-wico = Stick analógico Wico
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-masterplay = Masterplay con joystick digital
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-none = Nada
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 3. Room: ~32 characters.
+option-a5200-port3-input = Mover el joystick del puerto 3 con
+    .help = Con qué manejas el joystick. Las direcciones del teclado o la cruceta siempre funcionan.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-analog = Stick analógico
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-digital = Direcciones sí/no
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-mouse = Ratón
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 3. Room: ~28 characters.
+option-a5200-port3-deadzone = Zona muerta del puerto 3
+    .help = Cuánto debe moverse el stick para que el juego lo note.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port3-deadzone-0 = No
+# Context: Atari 5200 Controls tab: what is plugged into port 4. Room: ~28 characters.
+option-a5200-port4 = Mando del puerto 4
+    .help = Qué hay conectado en este puerto de la consola.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-wico = Stick analógico Wico
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-masterplay = Masterplay con joystick digital
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-none = Nada
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 4. Room: ~32 characters.
+option-a5200-port4-input = Mover el joystick del puerto 4 con
+    .help = Con qué manejas el joystick. Las direcciones del teclado o la cruceta siempre funcionan.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-analog = Stick analógico
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-digital = Direcciones sí/no
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-mouse = Ratón
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 4. Room: ~28 characters.
+option-a5200-port4-deadzone = Zona muerta del puerto 4
+    .help = Cuánto debe moverse el stick para que el juego lo note.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port4-deadzone-0 = No
+# Context: Atari 5200 Video tab: which colors the picture uses. Room: ~24 characters.
+option-a5200-palette = Paleta
+    .help = Qué colores usa la imagen.
+# Context: Palette choice: colors measured from a real console. Room: ~24 characters.
+option-a5200-palette-measured = Como una consola real
+# Context: Palette choice: the standard comparison colors. Room: ~24 characters.
+option-a5200-palette-reference = Estándar
+# Context: Atari 5200 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a5200-artifact = Colores de artefacto
+    .help = Añade los colores extra que algunos juegos usaban en televisores antiguos.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-off = No
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-normal = Sí
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a5200-artifact-reversed = Sí, colores invertidos
+# Context: Atari 5200 Video tab: whether the border around the picture is shown. Room: ~24 characters.
+option-a5200-crop = Bordes
+    .help = Oculta los bordes o muestra la imagen entera.
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-active = Ocultos
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-full = Visibles
+# Context: Atari 5200 Video tab: the shape of the picture. Room: ~24 characters.
+option-a5200-aspect = Relación de aspecto
+    .help = La forma de la imagen.
+# Context: Aspect choice: as on a television. Room: ~24 characters.
+option-a5200-aspect-television = Televisor
+# Context: Aspect choice. Room: ~24 characters.
+option-a5200-aspect-square = Píxeles cuadrados

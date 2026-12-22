@@ -224,11 +224,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         p,
                         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p
                     ),
-                    System::PcEngine | System::SuperGrafx => p == Profile::PcePad,
+                    System::PcEngine | System::PcEngineCd | System::SuperGrafx => {
+                        p == Profile::PcePad
+                    }
                     System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::NeoGeoCd
                     | System::Tdo
                     | System::Atari2600
+                    | System::Atari5200
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor
                     | System::GameBoy

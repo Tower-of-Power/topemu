@@ -31,6 +31,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a5200_video)
     }
 
+    /// Whether a `SoundBox` or KING CD panel is selected in this request.
+    #[must_use]
+    pub fn pcfx_audio_cd_open(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::pcfx_audio_cd_open)
+    }
+
     #[must_use]
     pub fn vdp_only(capture: crate::vdp::Capture) -> Self {
         Self {
