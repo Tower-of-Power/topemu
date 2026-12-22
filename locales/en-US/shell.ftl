@@ -1083,6 +1083,8 @@ keypad-remove-picture = Remove picture
 keypad-pad-hint = Move with the D-pad. South button presses, East button closes.
 # Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
 keypad-picture-unreadable = This picture cannot be shown. Choose a PNG file.
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = This file name cannot be saved. Rename the file and choose it again.
 # Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
 calibration-title = Calibrate joystick, port { $port }
 # Context: Joystick calibration, step 1. Room: two lines.

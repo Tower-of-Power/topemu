@@ -1084,6 +1084,8 @@ keypad-remove-picture = Remover imagem
 keypad-pad-hint = Mova com o direcional. O botão de baixo aperta, o da direita fecha.
 # Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
 keypad-picture-unreadable = Não é possível mostrar esta imagem. Escolha um arquivo PNG.
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = Não é possível salvar este nome de arquivo. Renomeie o arquivo e escolha de novo.
 # Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
 calibration-title = Calibrar joystick, porta { $port }
 # Context: Joystick calibration, step 1. Room: two lines.

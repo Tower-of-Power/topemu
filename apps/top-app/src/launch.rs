@@ -2395,8 +2395,6 @@ impl Staged {
         }
     }
 
-    /// The Atari 5200 jacks and how the host drives them, for the input
-    /// sampler of this start.
     /// The catalogue's key names of a staged Atari 5200 game.
     pub(crate) fn a5200_labels(&self) -> Option<&'static str> {
         match &self.launch {
@@ -2405,6 +2403,8 @@ impl Staged {
         }
     }
 
+    /// The Atari 5200 jacks and how the host drives them, for the input
+    /// sampler of this start.
     pub(crate) fn a5200_jacks(
         &self,
     ) -> Option<(

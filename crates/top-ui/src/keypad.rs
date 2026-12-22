@@ -138,6 +138,12 @@ impl Keypad {
         self.open
     }
 
+    /// The controller port whose keys are on screen.
+    #[must_use]
+    pub const fn port(&self) -> u8 {
+        self.port
+    }
+
     /// Whether controllers move in this window instead of playing the game.
     #[must_use]
     pub const fn takes_pad(&self) -> bool {
