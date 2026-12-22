@@ -1,0 +1,555 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Atari 7800 mode host session (ADR-0038). Board receipts govern publication
+//! and only confirmed retained fields can advance the durable writer.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::{NonZeroU8, NonZeroU64};
+use sha2::{Digest, Sha256};
+use top_core::{
+    System, Time,
+    a7800::{A7800, A7800TimingProfile, Config, RunError, Stop, cartridge_battery_key},
+    cartridge::a7800::Resolution,
+};
+use top_host_api::{
+    AddressSpace, AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase,
+    FieldInfo, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet,
+    Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    StateSource, StateToken, VideoOut,
+};
+
+use crate::{FrameDigests, PauseHandle};
+use durable::Battery;
+use presentation::{Capture, Picture, field_info, ratio};
+
+mod debug;
+mod durable;
+mod input;
+mod movie;
+mod options;
+mod presentation;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub use durable::battery_filename;
+pub use movie::{A7800Movie, MovieEvent};
+pub use options::{CROP_KEY, RUN_AHEAD_KEY};
+pub use presentation::{Crop, Presentation};
+pub use state::A7800Checkpoint;
+
+pub const FRAME_CUT: u8 = 3;
+const _: () = assert!(FRAME_CUT as u16 == top_core::a7800::FRAME_CUT_REVISION);
+
+const CAPABILITIES: SessionCaps = SessionCaps {
+    probe: false,
+    layers: false,
+    timestamped_input: true,
+    managed_states: false,
+    determinism_claim: true,
+    preserves_state_on_load_failure: true,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct PowerOn {
+    pub seed: u64,
+    pub difficulty_a: [bool; 2],
+}
+
+impl Default for PowerOn {
+    fn default() -> Self {
+        Self {
+            seed: Config::default().seed,
+            difficulty_a: [false; 2],
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum LaunchError {
+    Board(top_core::a7800::PowerOnError),
+    Patches(top_cheats::DecodeError),
+}
+
+impl core::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Board(error) => error.fmt(f),
+            Self::Patches(error) => error.fmt(f),
+        }
+    }
+}
+impl core::error::Error for LaunchError {}
+
+struct Cold {
+    config: Config,
+    payload: Box<[u8]>,
+    bios: Box<[u8]>,
+    instance: NonZeroU64,
+}
+
+pub struct A7800Session {
+    system: System<A7800>,
+    states: Box<state::States>,
+    cold: Option<Cold>,
+    content_identity: [u8; 32],
+    patches: top_cheats::Patches,
+    battery: Option<Battery>,
+    movie: Option<A7800Movie>,
+    capture: Capture,
+    prediction_capture: Option<Capture>,
+    picture: Picture,
+    predicted: Option<Picture>,
+    presentation: Presentation,
+    options: Vec<OptionDef>,
+    ports: [PortDevice; 2],
+    run_ahead: Option<NonZeroU8>,
+    last_field: Option<FieldInfo>,
+    last_stop: Option<RunError>,
+    digests: Option<FrameDigests>,
+    pause: PauseHandle,
+    speculative: bool,
+    info: CoreInfo,
+}
+
+impl A7800Session {
+    /// Launch stripped, resolved content with the stock region BIOS. ROM
+    /// patches are physical offsets and applied in order before power-on.
+    ///
+    /// # Errors
+    /// Refuses missing or invalid firmware, unsupported boards, mismatched
+    /// battery geometry and patches outside the resolved content.
+    pub fn boot(
+        resolved: &Resolution<'_>,
+        power: PowerOn,
+        bios: Option<&[u8]>,
+        battery: Option<&[u8]>,
+        patches: top_cheats::Patches,
+        instance: NonZeroU64,
+    ) -> Result<Self, LaunchError> {
+        patches
+            .validate_for(top_cheats::System::Atari7800)
+            .map_err(LaunchError::Patches)?;
+        let config = Config {
+            cartridge: *resolved.board(),
+            seed: power.seed,
+            left_difficulty_a: power.difficulty_a[0],
+            right_difficulty_a: power.difficulty_a[1],
+        };
+        let key = cartridge_battery_key(config.cartridge, resolved.image.payload);
+        let mut payload: Box<[u8]> = Box::from(resolved.image.payload);
+        for &(offset, value, _) in patches.rom_bytes() {
+            *payload
+                .get_mut(offset as usize)
+                .ok_or(LaunchError::Patches(top_cheats::DecodeError::OutOfRange(
+                    "the installed Atari 7800 cartridge",
+                )))? = value;
+        }
+        let system = System::a7800_power_on_with_battery(
+            config,
+            &payload,
+            bios.as_slice(),
+            instance,
+            battery,
+        )
+        .map_err(LaunchError::Board)?;
+        let mut hash = Sha256::new();
+        hash.update(b"A780 session content v1");
+        hash.update(resolved.identity.bytes.to_le_bytes());
+        hash.update(resolved.identity.sha256);
+        for &(offset, byte, _) in patches.rom_bytes() {
+            hash.update(offset.to_le_bytes());
+            hash.update([byte]);
+        }
+        let cold = Cold {
+            config,
+            payload,
+            bios: Box::from(bios.unwrap_or_default()),
+            instance,
+        };
+        let mut session = Self::from_system(system, hash.finalize().into());
+        session.cold = Some(cold);
+        session.patches = patches;
+        session.battery = key
+            .zip(session.system.a7800_cartridge_battery())
+            .map(|(key, bytes)| Battery::new(key, bytes));
+        Ok(session)
+    }
+
+    fn from_system(system: System<A7800>, content_identity: [u8; 32]) -> Self {
+        let options = options::schema();
+        let ports = input::devices(system.a7800_cartridge().configuration().controllers);
+        let states = Box::new(state::States::new(&system));
+        Self {
+            system,
+            states,
+            content_identity,
+            options,
+            ports,
+            cold: None,
+            patches: top_cheats::Patches::new(),
+            battery: None,
+            movie: None,
+            capture: Capture::new(),
+            prediction_capture: None,
+            picture: Picture::default(),
+            predicted: None,
+            presentation: Presentation::default(),
+            run_ahead: None,
+            last_field: None,
+            last_stop: None,
+            digests: None,
+            pause: PauseHandle::default(),
+            speculative: false,
+            info: CoreInfo {
+                name: "Tower of Power Atari 7800".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: "native-a7800".into(),
+                systems: vec!["Atari 7800".into()],
+                content_types: vec!["a78".into(), "bin".into()],
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn region(&self) -> A7800TimingProfile {
+        self.system.a7800_timebase().profile()
+    }
+
+    #[must_use]
+    pub const fn ticks_per_second(&self) -> u64 {
+        self.system.a7800_timebase().ticks_per_second()
+    }
+
+    #[must_use]
+    pub const fn nominal_maria_field_ticks(&self) -> u64 {
+        self.system.a7800_timebase().maria_field()
+    }
+
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    /// Native MARIA spans of the last published interval, including a partial
+    /// compatibility hand-off. The intervals retain their original timestamps.
+    #[must_use]
+    pub fn native_field(&self) -> Option<top_core::av::Field<'_>> {
+        self.capture.field()
+    }
+
+    /// Indexed PCM of the last published cut, including a partial hand-off.
+    #[must_use]
+    pub fn native_pcm(&self) -> Option<PcmBatch<'_>> {
+        (self.capture.sealed() && !self.capture.pcm.is_empty()).then(|| PcmBatch {
+            first: self.capture.first,
+            rate: ratio(48_000, 1),
+            frames: &self.capture.pcm,
+        })
+    }
+
+    #[must_use]
+    pub const fn last_board_stop(&self) -> Option<RunError> {
+        self.last_stop
+    }
+
+    pub const fn take_last_field(&mut self) -> Option<FieldInfo> {
+        self.last_field.take()
+    }
+
+    #[must_use]
+    pub fn pause_handle(&self) -> PauseHandle {
+        self.pause.clone()
+    }
+
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.picture.frame(&self.presentation, self.region())
+    }
+
+    fn apply_ram(system: &mut System<A7800>, patches: &top_cheats::Patches) {
+        for &patch in patches.ram_writes() {
+            if let top_cheats::Patch::RamByte { address, value } = patch {
+                system.a7800_edit_sram((address - 0x1800) as usize, value);
+            }
+        }
+    }
+
+    fn power_cycle(&mut self) -> Result<(), EventError> {
+        if self.movie.is_some() || self.speculative {
+            return Err(EventError::Refused);
+        }
+        let cold = self.cold.as_mut().ok_or(EventError::Unsupported)?;
+        let instance = cold.instance.checked_add(1).ok_or(EventError::Refused)?;
+        let system = System::a7800_power_on_with_battery(
+            cold.config,
+            &cold.payload,
+            &[&cold.bios],
+            instance,
+            self.system.a7800_cartridge_battery(),
+        )
+        .map_err(|_| EventError::Refused)?;
+        cold.instance = instance;
+        self.system = system;
+        self.states.power_cycled(&self.system);
+        self.picture = Picture::default();
+        self.after_restore();
+        Ok(())
+    }
+
+    fn publish(&mut self, ctl: RunControl, out: &mut FrameOutputs<'_, '_>, info: FieldInfo) {
+        if ctl.audio
+            && let Some(pcm) = self.native_pcm()
+        {
+            out.audio.push(pcm);
+        }
+        if ctl.phase == ExecutionPhase::Retained && !self.speculative {
+            self.confirm_battery();
+        }
+        self.picture.stamp(info);
+    }
+
+    fn run_interval(&mut self, ctl: RunControl, out: &mut FrameOutputs<'_, '_>) -> RunOutcome {
+        self.digests = None;
+        self.last_field = None;
+        self.last_stop = None;
+        self.predicted = None;
+        let cut = self.cut();
+        if ctl.phase == ExecutionPhase::Speculative && self.movie.is_some() {
+            return RunOutcome::Stopped(crate::system::stopped(cut, cut));
+        }
+        self.speculative |= ctl.phase == ExecutionPhase::Speculative;
+        if ctl.phase == ExecutionPhase::Retained && self.pause.take_debug_pause() {
+            return RunOutcome::Stopped(crate::system::stopped(cut, cut));
+        }
+        let Some(target) = self.system.a7800_next_frame_cut() else {
+            let reason = if self
+                .system
+                .a7800_boundary()
+                .is_some_and(|b| b.reason == top_core::a7800::FrameEnd::Atari2600HandOff)
+            {
+                Stop::Atari2600Mode
+            } else {
+                Stop::TimeExhausted
+            };
+            let error = RunError::Stopped { cut, reason };
+            self.last_stop = Some(error);
+            return RunOutcome::Stopped(debug::board_stop(error, cut, cut, false));
+        };
+        if self.capture.sealed() {
+            self.capture.clear();
+        }
+        if self.capture.prefix.is_none() && !self.capture.incomplete {
+            Self::apply_ram(&mut self.system, &self.patches);
+        }
+        // Capture MARIA independently of delivery. A headless caller can run
+        // through a TIA selection with PCM only.
+        let mut result = self.capture.run(&mut self.system, target, true);
+        if !ctl.video
+            && matches!(
+                result,
+                Err(RunError::Stopped {
+                    reason: Stop::TiaVideo,
+                    ..
+                })
+            )
+        {
+            self.capture.incomplete = true;
+            result = self.capture.run(&mut self.system, target, false);
+        }
+        let region = self.region();
+        let boundary = self
+            .system
+            .a7800_boundary()
+            .filter(|b| b.end == self.cut().edge && b.end > cut.edge);
+        if let Some(boundary) = boundary {
+            let mut info = field_info(boundary, region);
+            if let Some((codes, digests)) = self.capture.finish(boundary, region) {
+                self.picture.codes = codes;
+                self.picture.render(&self.presentation, region);
+                self.digests = Some(digests);
+            } else {
+                info.complete = false;
+                if self.picture.frame(&self.presentation, region).is_none() {
+                    self.picture.render(&self.presentation, region);
+                }
+            }
+            self.last_field = Some(info);
+            self.publish(ctl, out, info);
+        }
+        if let Err(error) = result {
+            self.last_stop = Some(error);
+            return RunOutcome::Stopped(debug::board_stop(
+                error,
+                self.cut(),
+                target,
+                boundary.is_some(),
+            ));
+        }
+        if ctl.phase == ExecutionPhase::Retained && self.pause.take_field_pause() {
+            let mut stop = crate::system::stopped(self.cut(), target);
+            stop.field_finalized = boundary.is_some();
+            return RunOutcome::Stopped(stop);
+        }
+        RunOutcome::FrameDone
+    }
+}
+
+impl CoreSession for A7800Session {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+    fn caps(&self) -> &SessionCaps {
+        &CAPABILITIES
+    }
+    fn av_info(&self) -> AvInfo {
+        let timebase = self.system.a7800_timebase();
+        let tia = self.system.a7800_inptctrl() & 3 == 1;
+        let (width, height, hz, ticks) = if tia {
+            let layout = match self.region() {
+                A7800TimingProfile::Ntsc => crate::Layout::Hz60,
+                A7800TimingProfile::Pal => crate::Layout::Hz50,
+            };
+            let (hz, ticks) = timebase.tia_nominal_field_rate();
+            (160, usize::from(layout.window().height), hz, ticks)
+        } else {
+            let (_, _, width, height) = self.presentation.window(self.region());
+            let (hz, ticks) = timebase.maria_field_rate();
+            (width, height, hz, ticks)
+        };
+        AvInfo {
+            width: u32::try_from(width).unwrap_or_default(),
+            height: u32::try_from(height).unwrap_or_default(),
+            max_width: 454,
+            max_height: 313,
+            aspect: self.presentation.aspect(),
+            fps: ratio(hz, ticks),
+            sample_rate: ratio(48_000, 1),
+        }
+    }
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        match ev.kind {
+            HostEventKind::Reset(kind) if ev.at.is_none_or(|at| at == self.cut()) => {
+                self.reset(kind)
+            }
+            HostEventKind::Option { key, value } if ev.at.is_none_or(|at| at == self.cut()) => {
+                self.set_option(&key, &value)
+            }
+            event => self
+                .submit_input(ev.at.unwrap_or_else(|| self.cut()), event)
+                .map_err(input::event_error),
+        }
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        out.video = VideoOut::None;
+        let outcome = self.run_interval(ctl, out);
+        if ctl.video {
+            if outcome == RunOutcome::FrameDone && ctl.phase == ExecutionPhase::Retained {
+                self.predict_picture();
+            }
+            if self.last_field.is_some() {
+                let picture = self.predicted.as_ref().unwrap_or(&self.picture);
+                out.video = picture
+                    .frame(&self.presentation, self.region())
+                    .map_or(VideoOut::None, VideoOut::Software);
+            }
+        }
+        outcome
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        sink.write(&self.save_bytes(ctx)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(bytes) = src else {
+            return Err(StateError::Unsupported);
+        };
+        self.load_bytes(ctx, bytes)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        match kind {
+            ResetKind::PowerOn => self.power_cycle(),
+            ResetKind::Soft => Err(EventError::Unsupported),
+        }
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        let mut report = IntegrityReport::default();
+        if !self.patches.is_empty() || self.run_ahead.is_some() {
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        report
+    }
+}
+
+impl MemoryMap for A7800Session {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        &[MemoryDescriptor {
+            space: AddressSpace(0),
+            start: 0x1800,
+            len: 4096,
+            read_only: true,
+            big_endian: false,
+        }]
+    }
+
+    fn view(&self, region: usize) -> Option<&[u8]> {
+        (region == 0).then(|| self.system.a7800_sram())
+    }
+}
+
+#[cfg(any(test, feature = "a7800-bench"))]
+impl A7800Session {
+    /// Launch the closed synthetic DMA/audio benchmark fixture.
+    ///
+    /// # Errors
+    /// Refuses invalid fixture state setup.
+    pub fn dma_fixture(config: Config, instance: NonZeroU64) -> Result<Self, LaunchError> {
+        let system = System::a7800_dma_fixture(config, instance).map_err(LaunchError::Board)?;
+        Ok(Self::from_system(
+            system,
+            Sha256::digest(b"A780 DMA fixture v1").into(),
+        ))
+    }
+}
