@@ -18,6 +18,7 @@ use top_host_api::{
 
 use crate::{PauseHandle, WriteAck, md::NoMemory};
 
+mod debug;
 mod input;
 mod presentation;
 mod saves;
@@ -25,7 +26,7 @@ mod state;
 
 const INPUT_LIMIT: usize = 1024;
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: false,
@@ -368,7 +369,7 @@ impl CoreSession for JagSession {
         IntegrityReport::default()
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
