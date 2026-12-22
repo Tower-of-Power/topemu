@@ -38,8 +38,7 @@ The FXGA card BIOS selected as a console BIOS gets the same refusal.
 | `top-huc6271` | Rainbow decoder (#696). |
 | `top-huc6270` | VDC, shared with PC Engine (#530, then #682). |
 | `top-hucpsg` | PSG core, shared with PC Engine (#536). |
-| `top-core/src/pcfx/` | Board, decode, waits, interrupts, timer, K-port, backup, HuC6261, SoundBox and all wiring (#680, #682, #700). |
-| `top-audio::pcfx` | 48 kHz integrator and DC block (#700). |
+| `top-core/src/pcfx/` | Board, decode, waits, interrupts, timer, K-port, backup, HuC6261, SoundBox, its 48 kHz integrator and DC block (`soundbox::mixer`), and all wiring (#680, #682, #700). |
 | `top-cart` / `top-content` | BIOS and disc admission through the shared resolver (#703, #708). |
 | `top-session`, `top-runtime` | Session, prefix, saves, pacing, movies (#716, #721). |
 
@@ -373,8 +372,9 @@ witness to `crates/top-core/tests/standalone_ids.rs`.
 
 **Identity.** CORE1 uses behaviour epoch 1 and tie revision 1. The KING/CD
 composition uses epoch 2 and tie revision 2. VIDEO1 uses epoch 3 and video
-revision 2, keeping tie revision 2. Epoch 5 adopts the target's SEL-only selection
-rule from the KING header. The fingerprint covers
+revision 2, keeping tie revision 2. Mounting the PSG uses epoch 4 and tie
+revision 3. Epoch 5 retains those revisions and adopts the target's SEL-only
+selection rule from the KING header. The fingerprint covers
 board, BIOS SHA-1, FX-BMP fit, capacity and aperture, port count, disc-set
 manifest digests in order, patch digests, timing, tie, video-tap and mixer
 revisions, PSG profile, enhancements and cold-fill policy. The V810

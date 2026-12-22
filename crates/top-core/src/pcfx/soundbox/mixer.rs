@@ -7,6 +7,8 @@
 //! History starts at zero on power-on and survives a guest reset, so the board
 //! never resets a [`Mixer`].
 
+/// Revision of the integrator and DC block, part of the machine identity.
+pub const REVISION: u16 = 1;
 /// File chunk tag of [`Mixer`].
 pub const CHUNK: [u8; 4] = *b"FXMX";
 /// File chunk path of [`Mixer`].
