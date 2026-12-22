@@ -143,19 +143,21 @@ pub(super) fn issue<X: Exec>(
     beat: Beat,
     at: u64,
 ) {
-    probe_context(
-        run,
-        machine,
-        &ProbeEvent::Before {
-            master: CPU,
-            addr: beat.address,
-            kind: kind(beat),
+    if X::Obs::ENABLED {
+        probe_context(
+            run,
+            machine,
+            &ProbeEvent::Before {
+                master: CPU,
+                addr: beat.address,
+                kind: kind(beat),
+                at,
+            },
             at,
-        },
-        at,
-        Some(beat),
-        beat.write,
-    );
+            Some(beat),
+            beat.write,
+        );
+    }
 }
 
 pub(super) fn storage_write<X: Exec>(
@@ -270,23 +272,25 @@ pub(super) fn applied<X: Exec>(
         );
     }
     let value = beat.write.unwrap_or(sampled);
-    probe_context(
-        run,
-        machine,
-        &ProbeEvent::AfterWithStatus {
-            master: CPU,
-            addr: beat.address,
-            size: size(beat.width),
-            pc: Some(beat.instruction_pc),
-            data: value,
-            kind: kind(beat),
-            status,
-            at: receipt.effect,
-        },
-        receipt.effect,
-        Some(beat),
-        Some(value),
-    );
+    if X::Obs::ENABLED {
+        probe_context(
+            run,
+            machine,
+            &ProbeEvent::AfterWithStatus {
+                master: CPU,
+                addr: beat.address,
+                size: size(beat.width),
+                pc: Some(beat.instruction_pc),
+                data: value,
+                kind: kind(beat),
+                status,
+                at: receipt.effect,
+            },
+            receipt.effect,
+            Some(beat),
+            Some(value),
+        );
+    }
 }
 
 pub(super) fn instruction<X: Exec>(
@@ -296,25 +300,27 @@ pub(super) fn instruction<X: Exec>(
     at: u64,
     handler: Option<u32>,
 ) {
-    if handler == Some(pc) {
+    if X::Obs::ENABLED && handler == Some(pc) {
         run.probe(&ProbeEvent::HandlerEntry {
             master: CPU,
             pc,
             at,
         });
     }
-    probe_context(
-        run,
-        machine,
-        &ProbeEvent::Insn {
-            master: CPU,
-            pc,
+    if X::Obs::ENABLED {
+        probe_context(
+            run,
+            machine,
+            &ProbeEvent::Insn {
+                master: CPU,
+                pc,
+                at,
+            },
             at,
-        },
-        at,
-        None,
-        None,
-    );
+            None,
+            None,
+        );
+    }
 }
 
 pub(super) fn cache_eviction<X: Exec>(run: &mut Execution<'_, X>, cpu: &top_v810::Cpu) {
@@ -363,7 +369,9 @@ pub(super) fn retired<X: Exec>(
             backing,
         });
     }
-    run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
+    if X::Obs::ENABLED {
+        run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
+    }
 }
 
 pub(super) fn exception<X: Exec>(run: &mut Execution<'_, X>, exception: Exception, at: u64) {
@@ -385,11 +393,13 @@ pub(super) fn exception<X: Exec>(run: &mut Execution<'_, X>, exception: Exceptio
         ExceptionKind::Reset => InputKind::Reset,
         _ => return,
     };
-    run.probe(&ProbeEvent::Accept {
-        master: CPU,
-        kind,
-        at,
-    });
+    if X::Obs::ENABLED {
+        run.probe(&ProbeEvent::Accept {
+            master: CPU,
+            kind,
+            at,
+        });
+    }
 }
 
 pub(super) fn progress<X: Exec>(run: &mut Execution<'_, X>, at: u64) {

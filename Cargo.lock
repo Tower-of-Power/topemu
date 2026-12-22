@@ -3871,7 +3871,6 @@ dependencies = [
 name = "top-sdsp"
 version = "0.1.0"
 dependencies = [
- "top-spc700",
  "top-state",
 ]
 

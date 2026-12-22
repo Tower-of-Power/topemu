@@ -4,6 +4,7 @@
 //! bus master and calls writes only when the bus strobe takes effect.
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

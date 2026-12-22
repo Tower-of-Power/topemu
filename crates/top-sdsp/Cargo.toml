@@ -12,6 +12,3 @@ workspace = true
 
 [dependencies]
 top-state = { path = "../top-state" }
-
-[dev-dependencies]
-top-spc700 = { path = "../top-spc700" }
