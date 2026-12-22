@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native Neo Geo CD composition (ADR-0016).
+//!
+//! ## Physical units and connectors
+//!
+//! | Unit or connector | Implementation | Kernel needed |
+//! |---|---|---|
+//! | Front, early top, late top and CDZ main boards (68000, Z80, RAM, input and upload decode, watchdog and sound mailbox) | `mod.rs`, `board`, `bus`, `firmware`; `top_ngcd::{irq, profile}` | Assembly, decode and bus wiring |
+//! | Video and sound chips | `top_lspc`, `top_opnb`; `board`, `audio` | Board adapters and scheduling |
+//! | Controller ports | `board` (input register decode), `mod.rs` (host inputs) | Yes |
+//! | Built-in memory card and board interface | `board`, `mod.rs` | Yes |
+//! | CD transport, lid, disc and ten-nibble command/response link | `drive`, `options` | Drive orchestration and shared disc support |
+//! | LC89515/LC89513 sector decoder | `decoder` | Shared disc support |
+//! | Program DMA and upload aperture | `dma`, `board` | Board controls, memory and decoder transfer |
+
 mod audio;
 mod board;
 mod bus;
@@ -43,10 +56,7 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 use NgcdTimebase as Grid;
 pub use debugger::{NgcdCpu, NgcdDebugMemory, NgcdMemoryChange, NgcdMemoryWrite, NgcdWriteSpace};
 pub use drive::{Disc, DiscAdmissionError};
-pub use firmware::{
-    Board, CARD_LEN, Firmware, FirmwareIdentity, FirmwareSize, Profile, Region, SYSTEM_ROM_LEN,
-    ZOOM_ROM_LEN,
-};
+pub use firmware::{Firmware, FirmwareIdentity, FirmwareSize};
 pub use options::{
     BootRecordOverlayRule, CdSpeed, DECODER_TIMING_REVISION, HARDCORE_PROTECTION_NOTICE,
     NgcdBootError, NgcdFirmwareClass, NgcdOptions, PROTECTION_HACK, PROTECTION_RULES_VERSION,
@@ -62,6 +72,7 @@ pub use top_lspc::{
     WIDTH as VIDEO_WIDTH,
 };
 pub use top_ngcd::irq;
+pub use top_ngcd::profile::{Board, CARD_LEN, Profile, Region, SYSTEM_ROM_LEN, ZOOM_ROM_LEN};
 pub use top_opnb::{OpnbSnapshot, StemMask};
 
 pub use top_time::NgcdTimebase;
