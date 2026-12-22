@@ -24,7 +24,7 @@
 //! | `$900000–$9FFFFF` | ADEN=1, RV=0. Cartridge address is $100000 × BK plus the offset from $900000. The four BK values expose four successive 1 MiB banks. | \[1] pp. 22, 75 `official` |
 //! | `$A130EC–$A130EF` | Adapter ID, bytes `MARS` ($4D415253), independent of ADEN. This is distinct from the padded cartridge header ID `SEGA 32X` at $100–$10F and the module name in the user header. \[7] #28 assigns the application a jurisdiction/region enable code at $1F0. | \[1] p. 15 and [\[7] #28](<https://drive.google.com/file/d/1ynsCctMCU-IT8fy9ugPEL4E_QTyKzTzQ/view>) `official` |
 //! | `$A130F1–$A130FF` odd | Cartridge's own mapper (if implemented by that board). Sega directs software to set RV=1 for these accesses. This is separate from BK. FRAM requires RV=1, while Sega gives no such requirement for SRAM. | \[1] p. 16, \[5] items 7–8 `official` |
-//! | `$A15100–$A1517F` | System register aperture, fields below. \[1] draws the whole aperture before ADEN, but does not establish which offsets besides adapter control respond on each interface revision before enabling. | \[1] pp. 15, 21–27 `official`; pre-enable holes U-0201 `unknown` |
+//! | `$A15100–$A1517F` | System register aperture, fields below. \[1] draws the whole aperture before ADEN, but does not establish which offsets besides adapter control respond on each interface revision before enabling. | \[1] pp. 15, 21–27 `official`; ID, adapter control and COMM before enabling as below; other pre-enable offsets U-0201 `unknown` |
 //! | `$A15180–$A1518B` / `$A15200–$A153FF` | VDP registers / 256-word CRAM, enabled adapter and FM=0. Intervening offsets and $A1518C onward have no documented VDP fields. | \[1] pp. 15–16, 36–41 `official` |
 //! | Z80 bank window onto the above | The Z80 may read the 32X registers through its 68000 bank window (\[1] Table 4.1 marks them Z80-accessible). On retail-class boards (target 2.0B and later) a Z80 **write** to `$840000–$9FFFFF` or `$A15100–$A153FF` locks up the 68000. Separately, after a Z80 PSG access the MD bank output can briefly present the current bank value to the 68000 side; with the bank inside `$000000–$3FFFFF` or `$840000–$9FFFFF` the adapter can treat it as a real access, return its data to the 68000 and corrupt 32X registers. Model these as hazards, not as ordinary cycles. The exact lock-up mechanism and phantom-access window are U-0206. | \[1] pp. 73, 76; \[5] items 15 and 22 `official`; mechanism `unknown` |
 //!
@@ -85,6 +85,32 @@
 //! transaction. Responses to unsupported register widths and holes remain
 //! U-0201. (\[1] pp. 19–34 and \[3] §1, `official` for
 //! the registers and access widths.)
+//!
+//! **Before ADEN.** Three parts of the adapter answer the 68000 while the
+//! host map is still selected, with ordinary register timing.
+//!
+//! 1. The ID at `$A130EC` and adapter control at `$A15100` (\[1] pp. 15, 21,
+//!    `official`).
+//! 2. REN reads 1 from the first access after power-on. It does not depend
+//!    on ADEN, RES or a front-panel reset, and writes to adapter control
+//!    leave it unchanged. Sega's initial program polls it before setting ADEN
+//!    (\[1] p. 96, `official` for eventual readiness). The constant level is
+//!    `consensus`: \[10] m32x.hpp:221 with io-external.cpp:10–17,150–165,
+//!    \[9] registers.rs:347–353 and \[11] 32x.c:218–225. \[11] annotates its
+//!    power-on value as verified, without a board or method, so no
+//!    measurement is claimed here. The physical rise time is U-0201.
+//! 3. All eight COMM words are readable and writable, by byte lane or word.
+//!    A write lands in the shared register, survives the ADEN change and SH-2
+//!    reset release, and is then visible to both SH-2s. The longword clear of
+//!    `$A15128` in the initial program needs both cycles to complete (\[1]
+//!    p. 96, `official`). Storage, lanes and readback are `consensus`: \[10]
+//!    io-external.cpp:81–84,271–275, \[9] registers.rs:254–266,274–301 and
+//!    \[11] memory.c:1189–1230,1238–1328. The initial program writes zero and
+//!    cannot confirm retention, so the hardware check stays in U-0201.
+//!
+//! These rules replace HACK-0018 and HACK-0019. \[9] and \[10] also decode the
+//! rest of the register aperture before ADEN; this module still passes it to
+//! the host (U-0201).
 //!
 //! **SH-2 longword accesses.** Both SH-2s connect to the interface ASIC on
 //! D0–D15. System registers, VDP registers and CRAM are in physical area 0.
@@ -276,15 +302,14 @@ pub(super) fn sh_effect(record: &top_bus::Transaction, at: u64) -> Option<CycleR
     (at == end).then_some(req)
 }
 
-/// U-0201. Scope both hypotheses to MD cycles that actually use the
-/// affected lanes. An even byte read of FM does not sample REN.
-#[derive(Clone, Copy)]
-pub(crate) struct BootPolicy {
-    pub comm: bool,
-    pub ren: bool,
-    pub strict: bool,
-}
+/// Bits that HACK-0018 and HACK-0019 left in `Map::boot_fired`. Older states
+/// can carry them. They have no effect and nothing reports them.
+pub(crate) const RETIRED_BOOT_BITS: u32 = crate::VideoHacks::STRICT
+    .with(HackId::X32PreEnableComm, true)
+    .with(HackId::X32ResetEnable, true)
+    .bits();
 
+/// The REN lane. An even byte read of FM does not sample it.
 pub(crate) fn ren_read(req: &CycleReq) -> bool {
     !req.kind.is_write()
         && matches!(
@@ -293,55 +318,21 @@ pub(crate) fn ren_read(req: &CycleReq) -> bool {
         )
 }
 
-impl BootPolicy {
-    pub const DEFAULT: Self = Self {
-        comm: true,
-        ren: true,
-        strict: false,
-    };
+/// A 68000 cycle that REN or COMM answers whether or not ADEN is set.
+pub(crate) fn answers_before_aden(req: &CycleReq) -> bool {
+    req.master == crate::MasterSlot::M68000 as u8
+        && (ren_read(req) || Comm::md_offset(req).is_some())
+}
 
-    pub fn from_options(options: crate::MdOptions) -> Self {
-        let Some(bits) = options.video_hacks else {
-            return Self {
-                strict: options.strict_video,
-                ..Self::DEFAULT
-            };
-        };
-        Self {
-            comm: bits.used(HackId::X32PreEnableComm),
-            ren: bits.used(HackId::X32ResetEnable),
-            strict: options.strict_video,
-        }
-    }
-
-    pub fn enabled(self, bits: crate::VideoHacks) -> crate::VideoHacks {
-        bits.with(HackId::X32PreEnableComm, self.comm && !self.strict)
-            .with(HackId::X32ResetEnable, self.ren && !self.strict)
-    }
-
-    pub fn access(self, aden: bool, req: &CycleReq) -> Option<HackId> {
-        if req.master != crate::MasterSlot::M68000 as u8 {
-            return None;
-        }
-        if !aden
-            && (self.comm || self.strict)
-            && req.kind.is_write()
-            && Comm::md_offset(req).is_some()
-        {
-            return Some(HackId::X32PreEnableComm);
-        }
-        ((self.ren || self.strict) && ren_read(req)).then_some(HackId::X32ResetEnable)
-    }
-
-    pub fn crosses(self, aden: bool, req: &CycleReq) -> bool {
-        self.access(aden, req).is_some()
-            || aden && (Comm::md_offset(req).is_some() || super::md_stream_port(req))
-    }
+/// A 68000 cycle that takes the posted path to the adapter.
+pub(crate) fn md_crosses(aden: bool, req: &CycleReq) -> bool {
+    answers_before_aden(req) || aden && super::md_stream_port(req)
 }
 
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent adapter register bits.
 pub(crate) struct Map {
+    /// Reserved, written 0. See [`RETIRED_BOOT_BITS`].
     pub boot_fired: u32,
     pub sh_read_high: Option<u16>,
     pub aden: bool,

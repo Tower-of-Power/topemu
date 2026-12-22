@@ -841,16 +841,10 @@ impl MdScalars {
             .then_some((record.req(), route.address))
     }
 
-    pub(crate) fn pending_tagged_comm(
-        &self,
-        i: usize,
-        enabled: bool,
-        tagged: bool,
-        policy: crate::x32::map::BootPolicy,
-    ) -> bool {
+    pub(crate) fn pending_tagged_comm(&self, i: usize, enabled: bool, tagged: bool) -> bool {
         self.pending_float(i).is_some_and(|(req, address)| {
             if i == 0 {
-                policy.crosses(enabled, req)
+                crate::x32::map::md_crosses(enabled, req)
             } else {
                 // A video grant can outlive ADEN. The tag records its owner.
                 tagged && crate::x32::video::selects(address, false) && !req.kind.is_write()
@@ -858,15 +852,10 @@ impl MdScalars {
         })
     }
 
-    pub(crate) fn matches_comm(
-        &self,
-        external: &top_bus::Transaction,
-        enabled: bool,
-        policy: crate::x32::map::BootPolicy,
-    ) -> bool {
+    pub(crate) fn matches_comm(&self, external: &top_bus::Transaction, enabled: bool) -> bool {
         self.matches_tagged_comm(external, |i| {
             self.pending_float(i).is_some_and(|(req, address)| {
-                (i == 0 && policy.crosses(enabled, req))
+                (i == 0 && crate::x32::map::md_crosses(enabled, req))
                     || (enabled
                         && crate::x32::video::selects(address, false)
                         && !req.kind.is_write())
