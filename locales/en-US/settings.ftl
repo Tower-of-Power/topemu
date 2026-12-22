@@ -735,6 +735,8 @@ settings-ngcd-prepare-card-help = Starts Universe BIOS in the background to sele
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = Atari Lynx boot ROM
+settings-bios-slot-a5200-stock-bios = Atari 5200 stock BIOS
+settings-bios-detail-a5200-stock-bios = Required for Stock BIOS mode and integrity claims.
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
@@ -891,6 +893,3 @@ tdo-nvram-export-profile = Choose a different destination for the working copy. 
 tdo-control-fire = Fire
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Coin
-
-settings-bios-slot-a5200-stock-bios = Atari 5200 stock BIOS
-settings-bios-detail-a5200-stock-bios = Required for Stock BIOS mode and integrity claims.

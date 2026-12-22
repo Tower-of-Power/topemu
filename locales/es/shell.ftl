@@ -82,6 +82,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = La ranura { $slot } se guarda al reanudar el juego.
+shell-notice-a5200-open-bios = La BIOS original no está disponible. Se usará la BIOS abierta de Atari 5200 integrada.
 
 ## Quick menu and background session (UX-A4).
 
@@ -221,6 +222,8 @@ shell-palette-developer-tools-off = Ocultar herramientas de desarrollo
 
 # Context: Label before the three layout preset buttons at the top of the debugger workspace, and the accessible name of the group. Room: ~12 characters.
 shell-debugger-layout = Diseño
+# Context: Debugger button that steps a Jaguar GPU branch and its delay slot.
+shell-debugger-step-delay-slot = Ejecutar el salto y su ranura de retardo
 # Context: Debugger layout preset button: the CPU workspace (registers, memory, listing, breakpoints). Also the $preset of "Debugger layout: { $preset }". Room: ~10 characters.
 shell-debugger-preset-debug = Depurar
 # Context: Debugger layout preset button: the graphics viewers (raster, sprite chip, video hardware). Also the $preset of "Debugger layout: { $preset }". Room: ~10 characters.
@@ -986,4 +989,68 @@ shell-chip-hosted-core-version-description = Ejecutando con el núcleo libretro 
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
 
-shell-notice-a5200-open-bios = La BIOS original no está disponible. Se usará la BIOS abierta de Atari 5200 integrada.
+shell-pce-audio = PSG / ADPCM
+shell-pce-cd = CD-ROM²
+shell-pce-listening = El silencio solo afecta a la reproducción.
+shell-pce-channel = Canal { $n }
+shell-pce-mute = Silenciar
+shell-pce-off = Desactivado
+shell-pce-dda = DAC directo
+shell-pce-noise = Ruido
+shell-pce-wave = Onda
+shell-pce-psg-counter = Contador { $counter } · Período { $period }
+shell-pce-wave-position = RAM de ondas [{ $position }] · { $wave }
+shell-pce-playing = En reproducción
+shell-pce-stopped = Detenido
+shell-pce-paused = En pausa
+shell-pce-inactive = Inactivo
+shell-pce-pointers = Dirección / lectura / escritura
+shell-pce-length = Longitud
+shell-pce-decoder = Predictor / índice de paso
+shell-pce-nibble = Medio byte
+shell-pce-low = Bajo
+shell-pce-high = Alto
+shell-pce-buffers = Búfer de lectura / escritura
+shell-pce-adpcm-timing = Ciclo de lectura / escritura / DMA / fase
+shell-pce-adpcm-phase = Fase del decodificador
+shell-pce-cd-trace = Registrar fases del CD y sectores de datos
+shell-pce-toc = Tabla de contenidos
+shell-pce-commands = Comandos recientes
+shell-pce-unknown-command = Comando desconocido
+shell-pce-phases = Historial de fases
+shell-pce-sectors = Historial de sectores de datos
+shell-pce-sector-columns = Ciclo de referencia · LBA · MSF · Resultado
+shell-pce-sector-read = Leído
+shell-pce-sector-unreadable = Ilegible
+shell-pce-port = Puerto
+shell-pce-base = Base
+shell-pce-offset = Desplazamiento
+shell-pce-increment = Incremento
+shell-pce-address = Dirección
+shell-pce-tick = Ciclo de referencia
+shell-pce-phase = Fase del bus
+shell-pce-position = Posición (LBA / MSF)
+shell-pce-cd-sample = Muestra CD-DA / símbolo de subcódigo
+shell-pce-disc = Disco
+shell-pce-tray-open = Bandeja abierta
+shell-pce-no-disc = Sin disco
+shell-pce-bram = BRAM
+shell-pce-locked = Bloqueada
+shell-pce-unlocked = Desbloqueada
+shell-pce-next-sector = Siguiente sector de datos (LBA / MSF / ciclo)
+shell-pce-queue = Sectores restantes / bytes en FIFO
+shell-pce-fader = Registro de atenuación / ciclos restantes
+shell-pce-track = Pista
+shell-pce-kind = Tipo
+shell-pce-data = Datos
+shell-pce-audio-track = Audio
+shell-pce-lead-out = Fin de disco
+shell-pce-bus-free = Bus libre
+shell-pce-command = Comando
+shell-pce-busy = Ocupado
+shell-pce-data-in = Entrada de datos
+shell-pce-status = Estado
+shell-pce-message-in = Entrada de mensajes
+shell-pce-arcade = Arcade Card
+shell-pce-arcade-ram = RAM de Arcade Card
+shell-pce-arcade-ports = Puertos de Arcade Card

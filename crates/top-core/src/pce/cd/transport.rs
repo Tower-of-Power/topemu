@@ -8,6 +8,9 @@ use super::{
     CdView,
     playback::{self, AudioState, Playback},
 };
+use alloc::{boxed::Box, collections::VecDeque};
+
+use super::{PhaseRecord, SectorRecord, TransferView};
 use crate::{CdMedia, Frame};
 
 pub(in crate::pce) const PATH: [u8; 4] = *b"CD00";
@@ -205,12 +208,32 @@ impl DriveState {
     }
 }
 
+#[derive(Default)]
+pub(in crate::pce) struct DebugHistory {
+    commands: VecDeque<CommandRecord>,
+    pub trace: Option<Box<Trace>>,
+}
+
+#[derive(Default)]
+pub(in crate::pce) struct Trace {
+    pub phases: VecDeque<PhaseRecord>,
+    pub sectors: VecDeque<SectorRecord>,
+}
+
+fn record<T>(history: &mut VecDeque<T>, row: T) {
+    const LIMIT: usize = 64;
+    if history.len() == LIMIT {
+        history.pop_front();
+    }
+    history.push_back(row);
+}
+
 pub(in crate::pce) struct Drive {
     pub state: DriveState,
     pub staged: MemBlock,
     media: alloc::boxed::Box<[CdMedia]>,
     playback: Playback,
-    log: alloc::collections::VecDeque<CommandRecord>,
+    pub debug: DebugHistory,
 }
 
 impl Drive {
@@ -223,14 +246,40 @@ impl Drive {
             staged,
             media,
             playback: Playback::default(),
-            log: alloc::collections::VecDeque::with_capacity(LOG_LEN),
+            debug: DebugHistory {
+                commands: VecDeque::with_capacity(LOG_LEN),
+                trace: None,
+            },
         }
     }
 
     pub fn restore(&mut self, state: &DriveState) {
         self.state = *state;
         self.playback.invalidate();
-        self.log.clear();
+        self.debug.commands.clear();
+        if let Some(trace) = &mut self.debug.trace {
+            trace.phases.clear();
+            trace.sectors.clear();
+        }
+    }
+
+    pub fn trace_phase(&mut self, at: u64) {
+        let phase = self.phase();
+        if let Some(trace) = &mut self.debug.trace
+            && trace.phases.back().is_none_or(|last| last.phase != phase)
+        {
+            record(&mut trace.phases, PhaseRecord { at, phase });
+        }
+    }
+
+    pub const fn transfer(&self) -> TransferView {
+        let d = self.state.data;
+        TransferView {
+            next_lba: d.next_lba,
+            remaining: d.remaining,
+            deadline: d.deadline,
+            fifo_bytes: d.tail - d.head,
+        }
     }
 
     const fn phase(&self) -> BusPhase {
@@ -259,7 +308,7 @@ impl Drive {
     }
 
     pub fn commands(&self) -> impl Iterator<Item = &CommandRecord> {
-        self.log.iter()
+        self.debug.commands.iter()
     }
 
     pub fn pending_data(&self) -> &[u8] {
@@ -274,7 +323,7 @@ impl Drive {
         })
     }
 
-    fn disc(&self) -> Option<&CdMedia> {
+    pub fn disc(&self) -> Option<&CdMedia> {
         self.state
             .disc
             .filter(|_| !self.state.tray_open)
@@ -317,6 +366,7 @@ impl Drive {
         if self.state.data.deadline == Some(at) {
             self.load_sector(at);
         }
+        self.trace_phase(at);
     }
 
     pub fn service_audio(&mut self, at: u64) -> bool {
@@ -337,6 +387,7 @@ impl Drive {
             }
             if result.complete && self.phase() == BusPhase::Busy {
                 self.status(0);
+                self.trace_phase(at);
             }
         }
         true
@@ -377,7 +428,8 @@ impl Drive {
             ..DriveState::default()
         };
         self.playback.invalidate();
-        self.log.clear();
+        self.debug.commands.clear();
+        self.trace_phase(at);
     }
 
     fn drive_reset(&mut self, value: u8) {
@@ -428,6 +480,7 @@ impl Drive {
             8 if self.data_requested() => {
                 self.ack(true, at);
                 self.state.wire.auto_ack = Some(at + 21 * Grid::MASTER);
+                self.trace_phase(at);
             }
             _ => {}
         }
@@ -450,6 +503,7 @@ impl Drive {
             15 => self.state.fader = value,
             _ => {}
         }
+        self.trace_phase(at);
     }
 
     pub fn data_requested(&self) -> bool {
@@ -627,10 +681,10 @@ impl Drive {
 
     fn dispatch(&mut self, at: u64) {
         let cdb = self.state.command;
-        if self.log.len() == LOG_LEN {
-            self.log.pop_front();
+        if self.debug.commands.len() == LOG_LEN {
+            self.debug.commands.pop_front();
         }
-        self.log.push_back(CommandRecord {
+        self.debug.commands.push_back(CommandRecord {
             at,
             bytes: cdb,
             len: self.state.command_len,
@@ -707,7 +761,18 @@ impl Drive {
             return;
         }
         let mut frame = Frame::default();
-        if self.frame(d.next_lba, &mut frame) {
+        let readable = self.frame(d.next_lba, &mut frame);
+        if let Some(trace) = &mut self.debug.trace {
+            record(
+                &mut trace.sectors,
+                SectorRecord {
+                    at,
+                    lba: d.next_lba,
+                    readable,
+                },
+            );
+        }
+        if readable {
             use crate::SectorKind;
             let offset = match (frame.kind, frame.raw[15]) {
                 (SectorKind::Audio, _) => 0,

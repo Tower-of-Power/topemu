@@ -1376,7 +1376,10 @@ impl Probe for LynxSession {
             }
             StepUnit::Line => (StepGoal::Line, true),
             StepUnit::Field => (StepGoal::Field, false),
-            StepUnit::Beam(_) | StepUnit::MariaZone | StepUnit::MariaDli => {
+            StepUnit::Beam(_)
+            | StepUnit::MariaZone
+            | StepUnit::MariaDli
+            | StepUnit::BranchAndDelaySlot { .. } => {
                 return Err(DebugError::Unsupported);
             }
         };

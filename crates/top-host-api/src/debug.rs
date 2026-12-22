@@ -28,6 +28,7 @@ mod neo_events;
 mod neo_faults;
 mod neo_system;
 mod ngp;
+mod pce_audio_cd;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -57,6 +58,7 @@ pub use neo_events::*;
 pub use neo_faults::*;
 pub use neo_system::*;
 pub use ngp::*;
+pub use pce_audio_cd::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -175,6 +177,10 @@ pub enum AccessPhase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StepUnit {
     Instruction {
+        master: SourceId,
+    },
+    /// Jaguar RISC. Retire a branch and the instruction in its sequential slot.
+    BranchAndDelaySlot {
         master: SourceId,
     },
     /// A taken call runs to its return PC and original stack.
@@ -1558,6 +1564,48 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// PC Engine PSG hardware is available.
+    fn pce_audio_supported(&self) -> bool {
+        false
+    }
+
+    /// The session has a PC Engine CD interface.
+    fn pce_cd_supported(&self) -> bool {
+        false
+    }
+
+    /// Inspect live PSG and optional ADPCM state.
+    ///
+    /// # Errors
+    /// Unsupported on other families.
+    fn pce_audio_view(&self) -> Result<PceAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Inspect the installed PC Engine CD interface and optional Arcade Card.
+    ///
+    /// # Errors
+    /// Unsupported without the CD interface.
+    fn pce_cd_debug(&self) -> Result<PceCdView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Set which PSG channels are muted in host playback.
+    ///
+    /// # Errors
+    /// Unsupported on other families.
+    fn set_pce_psg_mute(&mut self, _muted: [bool; 6]) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Toggle bounded PC Engine CD phase and sector history.
+    ///
+    /// # Errors
+    /// Unsupported without the CD interface.
+    fn set_pce_cd_trace(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe supports the Lynx audio monitor.
     fn lynx_audio_supported(&self) -> bool {
         false
@@ -2460,6 +2508,11 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes.
     fn set_ngp_iterations(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+
+    /// Whether this CPU can step a branch together with its delay slot.
+    fn steps_branch_delay_slot(&self, _master: SourceId) -> bool {
+        false
     }
 
     /// Whether Step field is a real command on this probe. The Pocket steps by instruction.

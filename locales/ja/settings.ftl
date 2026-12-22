@@ -738,6 +738,8 @@ settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = Atari Lynx ブート ROM
+settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
+settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
@@ -894,6 +896,3 @@ tdo-nvram-export-profile = 作業コピーには別の保存先を選んでく�
 tdo-control-fire = 発射
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = コイン
-
-settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
-settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。

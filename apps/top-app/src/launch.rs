@@ -44,6 +44,7 @@ pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod pce;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
@@ -60,6 +61,8 @@ pub(crate) struct Refusal {
     pub lynx_geometry: Option<Box<lynx::GeometryChoice>>,
     pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
     pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
+    /// The game key of a `HuCard` whose bit order the player has to choose.
+    pub pce_order: Option<String>,
     pub problem: Box<Problem>,
 }
 
@@ -73,6 +76,7 @@ impl Refusal {
             lynx_geometry: None,
             libretro_choice: None,
             nes_board: None,
+            pce_order: None,
             problem: Box::new(problem),
         }
     }
@@ -332,6 +336,7 @@ enum Launch {
     NeoGeo(Box<neogeo::NeoGeoStart>),
     Snes(Box<snes::SnesStart>),
     Nes(Box<nes::NesStart>),
+    Pce(Box<pce::PceStart>),
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
     Libretro(Box<libretro::LibretroLaunch>),
@@ -693,6 +698,8 @@ pub(crate) fn sms_settings(
         | Family::Nes
         | Family::Fds
         | Family::GameBoyAdvance
+        | Family::PcEngine
+        | Family::SuperGrafx
         | Family::Atari7800 => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
@@ -917,6 +924,7 @@ pub(crate) fn stage_game_traced(
                 lynx_geometry: None,
                 libretro_choice: None,
                 nes_board: None,
+                pce_order: None,
                 problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
             });
         }
@@ -960,6 +968,7 @@ pub(crate) fn stage_disc(
         lynx_geometry: None,
         libretro_choice: None,
         nes_board: None,
+        pce_order: None,
         problem: Box::new(Problem::new(error, "Disc import")),
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
@@ -1032,6 +1041,7 @@ pub(crate) fn stage_disc(
         lynx_geometry: None,
         libretro_choice: None,
         nes_board: None,
+        pce_order: None,
         problem: Box::new(Problem::new(summary, detail)),
     })
 }
@@ -1411,6 +1421,34 @@ pub(crate) fn stage_bytes(
     )
 }
 
+pub(crate) fn stage_pce_patched(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: Source,
+    bytes: Vec<u8>,
+    card: top_content::pce::Options,
+    family: Family,
+) -> Result<Staged, Refusal> {
+    let key = game_key(&bytes);
+    // The patched image has a new key, so the system the original resolved to
+    // is given again: a choice saved for it does not follow the new key.
+    let resolution = cartridge_system(
+        source.game_path(),
+        &bytes,
+        bytes.len() as u64,
+        Some(top_runtime::content::family_key(family)),
+    )
+    .map_err(|error| {
+        Refusal::new(
+            &source,
+            Some(key.clone()),
+            load_error::family_problem(error),
+        )
+    })?
+    .payload;
+    pce::stage(config, folders, source, key, bytes, resolution, Some(card))
+}
+
 pub(crate) fn stage_bytes_traced(
     config: &Config,
     folders: &crate::folders::Folders,
@@ -1558,6 +1596,9 @@ fn stage_bytes_with_key(
     }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family.is_pc_engine() {
+        return pce::stage(config, folders, source, key, bytes, resolution, None);
     }
     if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {
         return stage_sms(config, folders, source, key, bytes, resolution, true);
@@ -1761,6 +1802,7 @@ fn stage_pbc(
         lynx_geometry: None,
         libretro_choice: None,
         nes_board: None,
+        pce_order: None,
         problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
     };
     let pbc = PbcStart::new(config, &key).map_err(|error| refuse(&error, &source.path))?;
@@ -1838,6 +1880,7 @@ fn stage_sms(
         lynx_geometry: None,
         libretro_choice: None,
         nes_board: None,
+        pce_order: None,
         problem: Box::new(problem),
     };
     let rom = &source.path;
@@ -1950,6 +1993,7 @@ fn stage_gg_seat(
                     lynx_geometry: None,
                     libretro_choice: None,
                     nes_board: None,
+                    pce_order: None,
                     problem: Box::new(load_error::unreadable(&error)),
                 },
             )
@@ -1967,6 +2011,7 @@ fn stage_gg_seat(
                 lynx_geometry: None,
                 libretro_choice: None,
                 nes_board: None,
+                pce_order: None,
                 problem: Box::new(problem),
             },
         )
@@ -2173,6 +2218,7 @@ impl Staged {
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
             Launch::Nes(nes) => return nes.diagnostic_media(),
+            Launch::Pce(pce) => info.region = Some(pce.console().into()),
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -2313,6 +2359,7 @@ impl Staged {
             Launch::Snes(snes) => snes.canonical_rom_bytes(),
             Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
             Launch::Nes(nes) => nes.canonical_payload(),
+            Launch::Pce(pce) => pce.canonical_rom_bytes(),
             Launch::Jag(jag) => jag
                 .cartridge
                 .as_ref()
@@ -2362,13 +2409,14 @@ impl Staged {
                     path: &self.source.path,
                 })
             }
-            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727).
+            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
             Launch::Mld(_)
             | Launch::NeoGeo(_)
             | Launch::Gb(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Nes(_)
+            | Launch::Pce(_)
             | Launch::Tdo(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
@@ -2509,6 +2557,7 @@ impl Staged {
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
             | Launch::Nes(_)
+            | Launch::Pce(_)
             | Launch::Pbc(_)
             | Launch::Linked(_)
             | Launch::Libretro(_) => None,
@@ -2537,6 +2586,7 @@ impl Staged {
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
             | Launch::Nes(_)
+            | Launch::Pce(_)
             | Launch::Pbc(_)
             | Launch::Linked(_)
             | Launch::Libretro(_) => None,
@@ -2685,6 +2735,17 @@ impl Staged {
             }
             return snes
                 .spawn(clock, options, save_path)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Pce(pce) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A PC Engine cartridge cannot start with a companion disc.",
+                )));
+            }
+            return pce
+                .spawn(clock, options)
+                .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Nes(nes) = &self.launch {
@@ -2927,6 +2988,7 @@ impl Staged {
             lynx_geometry: None,
             libretro_choice: None,
             nes_board: None,
+            pce_order: None,
             problem: Box::new(problem),
         }
     }
@@ -2940,6 +3002,7 @@ impl Staged {
             lynx_geometry: None,
             libretro_choice: None,
             nes_board: None,
+            pce_order: None,
             problem: Box::new(load_error::from_start(error, &self.files.save)),
         }
     }

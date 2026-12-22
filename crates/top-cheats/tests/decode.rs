@@ -6,7 +6,7 @@
 
 use top_cheats::{
     AdmitError, DecodeError, IndexEntry, Kind, Memory, Patch, Patches, System, admit_index_entry,
-    apply_ram, decode, validate,
+    apply_ram, decode, pce_wram_offset, validate,
 };
 
 #[test]
@@ -1405,4 +1405,36 @@ fn nes_index_entries_validate_per_rom_hash() {
         admit_index_entry(System::Nes, &rom, &bad_par),
         Err(AdmitError::Code(DecodeError::OutOfRange("RAM")))
     );
+}
+
+#[test]
+fn pc_engine_ram_codes_reach_work_ram_in_either_address_form() {
+    #[derive(Default)]
+    struct Writes(Vec<(u32, u8)>);
+    impl Memory for Writes {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            if let Some(offset) = pce_wram_offset(address) {
+                self.0.push((offset, value));
+            }
+        }
+    }
+
+    let system = System::PcEngine;
+    assert_eq!(system.key(), "pce");
+    assert_eq!(System::from_key("pce"), Some(system));
+    let patches = Patches::from_patches(
+        ["2000:63", "1F0010:05", "2002:1234"].map(|code| decode(system, Kind::Ram, code).unwrap()),
+    );
+    assert_eq!(patches.validate_for(system), Ok(()));
+    let mut writes = Writes::default();
+    apply_ram(system, &patches, &mut writes);
+    writes.0.sort_unstable();
+    assert_eq!(writes.0, [(0, 0x63), (2, 0x34), (3, 0x12), (0x10, 0x05)]);
+    for outside in ["1FFF:01", "4000:01", "1F2000:01", "3FFF:1234"] {
+        let admitted = decode(system, Kind::Ram, outside).and_then(|patch| validate(system, patch));
+        assert!(admitted.is_err(), "{outside}");
+    }
+    for kind in [Kind::GameGenie, Kind::Par, Kind::Rom] {
+        assert!(decode(system, kind, "2000:63").is_err(), "{kind:?}");
+    }
 }

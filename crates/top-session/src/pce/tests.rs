@@ -307,6 +307,61 @@ fn master_clock_raster_preserves_mixed_dots_and_both_heights() {
 }
 
 #[test]
+fn debugger_breakpoint_stops_once_per_pass_and_leaves_the_machine_untouched() {
+    use top_host_api::{Rule, RuleSelector};
+
+    let mut plain = boot();
+    let mut debugged = boot();
+    frame(&mut plain, &mut Audio::default());
+    let rule = Rule {
+        source: PCE_CPU_SOURCE,
+        selector: RuleSelector::Instruction { pc: 0xe000 },
+    };
+    let probe = debugged.probe().expect("the PC Engine has a debugger");
+    let id = probe.set_rule(rule.clone()).unwrap();
+    assert_eq!(probe.set_rule(rule).unwrap(), id);
+    assert!(probe.armed());
+
+    let mut audio = Audio::default();
+    let mut run = |session: &mut PceSession| {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut Effects,
+        };
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        )
+    };
+    let RunOutcome::Stopped(first) = run(&mut debugged) else {
+        panic!("expected the entry breakpoint");
+    };
+    assert_eq!(first.stops[0].rule_id, id);
+    let registers = debugged.probe().unwrap().registers(PCE_CPU_SOURCE).unwrap();
+    assert!(
+        registers
+            .iter()
+            .any(|register| register.name == "PC" && register.value == 0xe000)
+    );
+    // The loop comes back to the same address on its next pass, later.
+    let RunOutcome::Stopped(second) = run(&mut debugged) else {
+        panic!("expected the breakpoint again");
+    };
+    assert_ne!(first.stops[0].at, second.stops[0].at);
+
+    debugged.probe().unwrap().clear_rule(id).unwrap();
+    assert_eq!(run(&mut debugged), RunOutcome::FrameDone);
+    assert_eq!(debugged.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(debugged.digests(), plain.digests());
+}
+
+#[test]
 fn supergrafx_session_exposes_both_vdcs_after_a_frame() {
     let mut rom = vec![0; 8192];
     rom[..2].copy_from_slice(&[0x80, 0xfe]);
@@ -397,4 +452,124 @@ fn only_file_restore_detaches_and_the_notice_identifies_the_private_store() {
     assert_eq!(session.export_save(store).unwrap(), original);
     assert_eq!(session.primary_save(store).unwrap(), changed);
     assert!(session.save_write(store).is_none());
+}
+
+#[test]
+fn debugger_psg_mute_only_changes_host_playback() {
+    // Program channel 0 for direct DAC output, then loop at $E019.
+    let mut rom = vec![0; 8192];
+    let code = [
+        0xa9, 0xff, 0x53, 0x04, // MPR2 = I/O
+        0xa9, 0x00, 0x8d, 0x00, 0x48, // Select channel 0
+        0xa9, 0xff, 0x8d, 0x01, 0x48, // Master balance
+        0x8d, 0x05, 0x48, // Channel balance
+        0x8d, 0x04, 0x48, // Enable direct DAC with full volume
+        0xa9, 0x1f, 0x8d, 0x06, 0x48, // Set DAC code
+        0x4c, 0x19, 0xe0, // JMP to itself
+    ];
+    rom[..code.len()].copy_from_slice(&code);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let start = || PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let mut plain = start();
+    let mut muted = start();
+    let mut other = start();
+    let channel_zero = [true, false, false, false, false, false];
+    let channel_one = [false, true, false, false, false, false];
+    top_host_api::WorkspaceCommand::PcePsgMute(channel_zero)
+        .apply(&mut muted)
+        .unwrap();
+    top_host_api::WorkspaceCommand::PcePsgMute(channel_one)
+        .apply(&mut other)
+        .unwrap();
+    let mut expected = Audio::default();
+    let mut silent = Audio::default();
+    let mut unchanged = Audio::default();
+    frame(&mut plain, &mut expected);
+    frame(&mut muted, &mut silent);
+    frame(&mut other, &mut unchanged);
+    assert!(expected.samples.iter().any(|&pair| pair != [0; 2]));
+    assert_eq!(silent.first, expected.first);
+    assert_eq!(silent.samples.len(), expected.samples.len());
+    assert!(silent.samples.iter().all(|&pair| pair == [0; 2]));
+    assert_eq!(unchanged.samples, expected.samples);
+    assert_eq!(plain.digests(), muted.digests());
+    assert_eq!(plain.state_hash().unwrap(), muted.state_hash().unwrap());
+    assert_eq!(
+        state(&mut plain, StateContext::File),
+        state(&mut muted, StateContext::File)
+    );
+    let view = top_host_api::Probe::pce_audio_view(&muted).unwrap();
+    assert_eq!(view.muted, channel_zero);
+    assert!(view.voices[0].enabled && view.voices[0].dda_mode);
+    assert!(view.adpcm.is_none());
+}
+
+#[test]
+fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
+    use top_core::{
+        CdMedia, CdSector, CdTrack,
+        pce::cd::{CdBoard, CdUnit, FirmwareRole},
+    };
+    use top_host_api::{AddressSpace, DebugError, Probe};
+
+    let ram = AddressSpace(18);
+    let ports = AddressSpace(19);
+    let card = boot();
+    assert!(matches!(card.pce_cd_debug(), Err(DebugError::Unsupported)));
+    assert!(card.memory_len(ram).is_none());
+    assert!(card.memory_len(ports).is_none());
+
+    let firmware = vec![0; 0x4_0000];
+    let track = CdTrack {
+        start: 0,
+        index_one: 150,
+        data: true,
+    };
+    let sectors = vec![
+        CdSector {
+            raw: [0; 2352],
+            subcode: [0; 96]
+        };
+        151
+    ];
+    let disc = CdMedia::new(Box::new([track]), 151)
+        .unwrap()
+        .with_sectors(sectors.into_boxed_slice())
+        .unwrap();
+    let mut cd = PceSession::boot_cd(
+        PceProfile::default(),
+        CdBoot {
+            board: CdBoard {
+                unit: CdUnit::Duo,
+                firmware: FirmwareRole::ArcadeDuo,
+            },
+            firmware: &firmware,
+            discs: Box::new([disc]),
+            bram: None,
+        },
+        PceAccessories::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_eq!(cd.memory_len(ram), Some(0x20_0000));
+    assert_eq!(cd.memory_len(ports), Some(0x100));
+    assert!(cd.address_spaces().iter().any(|&(space, _)| space == ram));
+    let before = cd.state_hash().unwrap();
+    cd.set_pce_cd_trace(true).unwrap();
+    let snapshot = cd.pce_cd_debug().unwrap();
+    assert_eq!(snapshot.lead_out, Some(151));
+    assert_eq!(snapshot.tracks[0].index_one, 150);
+    assert_eq!(snapshot.phases.len(), 1);
+    assert!(snapshot.arcade.is_some());
+    assert!(cd.pce_audio_view().unwrap().adpcm.is_some());
+    let mut bytes = [0xff; 2];
+    cd.peek(ports, 0xfe, &mut bytes).unwrap();
+    assert_eq!(bytes, [0x10, 0x51]);
+    cd.peek(ram, 0x1f_fffe, &mut bytes).unwrap();
+    assert_eq!(bytes, [0; 2]);
+    assert!(matches!(
+        cd.peek(ram, 0x1f_ffff, &mut bytes),
+        Err(DebugError::InvalidTarget)
+    ));
+    assert_eq!(cd.state_hash().unwrap(), before);
 }

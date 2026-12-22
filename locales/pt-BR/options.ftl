@@ -396,6 +396,12 @@ option-shader-for-gb = Apresentação LCD
 
 ## Atari Lynx settings.
 
+option-a5200-bios = BIOS de inicialização
+    .help = O modo automático usa a BIOS original quando disponível. A BIOS aberta é para partidas casuais.
+option-a5200-bios-auto = Automático
+option-a5200-bios-stock = BIOS original
+option-a5200-bios-open = BIOS aberta
+
 # Context: Atari Lynx General tab, hardware model choice. Room: ~24 characters.
 option-lynx-model = Modelo de hardware
     .help = Automático usa Lynx II, a menos que o cartucho declare Lynx I.
@@ -590,8 +596,59 @@ option-nes-port2-family-trainer-a = Family Trainer (Lado A)
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = Mouse SNES
 
-option-a5200-bios = BIOS de inicialização
-    .help = O modo automático usa a BIOS original quando disponível. A BIOS aberta é para partidas casuais.
-option-a5200-bios-auto = Automático
-option-a5200-bios-stock = BIOS original
-option-a5200-bios-open = BIOS aberta
+## PC Engine / TurboGrafx-16 settings.
+
+# Context: PC Engine General tab, console model and region choice. Room: ~24 characters.
+option-pce-model = Console
+    .help = A região é fixada no console, então uma nova escolha reinicia o jogo. Automático segue o cartão.
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-auto = Automático
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-japan = PC Engine (Japão)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-us = TurboGrafx-16 (EUA)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-sgx = SuperGrafx
+
+# Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
+option-pce-encoding = Ordem do arquivo
+    .help = Como o arquivo do jogo foi copiado do cartão. Mude se o jogo mostrar só uma tela preta ou lixo gráfico.
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-auto = Automática
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-cpu = Padrão
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-reversed = Invertida
+
+# Context: PC Engine General tab, the backup memory add-on for HuCard games. Room: ~30 characters.
+option-pce-tennokoe2 = Unidade de save Tennokoe 2
+    .help = Conecta o acessório que guarda os saves dos jogos em HuCard. Uma nova escolha reinicia o jogo.
+# Context: PC Engine General tab, the external save memory on the controller port. Room: ~30 characters.
+option-pce-memory-base = Memory Base 128
+    .help = Conecta entre o console e o controle a memória extra que alguns jogos usam. Uma nova escolha reinicia o jogo.
+
+# Context: PC Engine Video tab, how much of the picture to show. Room: ~24 characters.
+option-pce-viewport = Área de exibição
+    .help = Mostra o recorte padrão ou o quadro inteiro do PC Engine.
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-active = Recorte padrão
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-full = Quadro inteiro
+
+# Context: PC Engine General tab, run-ahead depth. Room: ~24 characters.
+option-pce-run-ahead = Run-ahead
+    .help = Prevê o vídeo futuro mantendo a linha do tempo atual de controles e áudio.
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-off = Desligado
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-1 = 1 campo
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-2 = 2 campos
+
+# Context: PC Engine Video tab, switch for the blur of the handheld PC Engine GT screen. Room: ~24 characters.
+option-pce-lcd = Tela LCD do GT
+    .help = Mistura cada imagem com a anterior, como na tela do PC Engine GT e do TurboExpress.
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-off = Desligada
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-on = Ligada
