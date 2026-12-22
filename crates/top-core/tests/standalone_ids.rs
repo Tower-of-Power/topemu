@@ -1667,7 +1667,7 @@ fn gba_standalone_board_identity() {
             (*b"GBAC", 1),
             (*b"GBAF", 1),
             (*b"GBAI", 1),
-            (*b"GBAR", 1)
+            (*b"GBAR", 2)
         ]
     );
     for (tag, version, layout) in layouts {
