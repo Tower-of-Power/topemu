@@ -334,6 +334,7 @@ fn run_ahead_discards_a_predicted_bram_write() {
         .unwrap();
     let store = PceSaveStore::Bram;
     frame(&mut session, &mut Audio::default());
+    assert!(session.states.predicted_picture.is_some());
     assert_eq!(session.cut(), next);
     assert_eq!(session.export_save(store).unwrap()[0x40], 0);
     assert_eq!(session.primary_save(store).unwrap()[0x40], 0);
