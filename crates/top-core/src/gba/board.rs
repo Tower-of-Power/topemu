@@ -1264,7 +1264,7 @@ impl Machine {
         self.devices.sio.take_multi_start();
         let wire = self.devices.sio.resolve_detached(false);
         self.post_sio(edge, wire, phase.oscillator);
-        self.finish_edge(edge, phase, &mut trace);
+        self.finish_edge(phase, &mut trace);
     }
 
     pub(super) fn begin_edge(
@@ -1416,7 +1416,6 @@ impl Machine {
 
     pub(super) fn finish_edge(
         &mut self,
-        edge: u64,
         phase: BusPhase,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) {

@@ -31,8 +31,10 @@ pub use state::{GbaLinkFileTools, GbaLinkSlot, gba_link_layout};
 const MAX_SEATS: usize = 4;
 pub const GBA_LINK_TAG: [u8; 4] = *b"GBLK";
 
+// Bus master IDs are local to each board. The link scheduler supplies the
+// seat dimension; its execution table describes one board's resources.
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
-    { MAX_SEATS * board::MASTER_COUNT },
+    { board::MASTER_COUNT },
     { crate::exec::Resource::Global as usize + 1 },
 >(|seed| seed ^ 0x4742_4c4b_0001_0001));
 
@@ -311,7 +313,7 @@ impl GbaLinkMachine {
     }
 
     fn round_edge(&mut self, edge: u64) -> [SioSignals; MAX_SEATS] {
-        let mut signals = [SioSignals::default(); MAX_SEATS];
+        let signals = [SioSignals::default(); MAX_SEATS];
         let Some(mut round) = self.cable.round else {
             return signals;
         };
@@ -444,7 +446,7 @@ impl GbaLinkMachine {
             if let Some(phase) = phases[i].take() {
                 let seat = &mut self.seats[i];
                 seat.post_sio(edge, combine(round[i], writes[i]), phase.oscillator);
-                seat.finish_edge(edge, phase, &mut None);
+                seat.finish_edge(phase, &mut None);
             }
         }
     }
