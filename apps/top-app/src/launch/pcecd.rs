@@ -33,6 +33,7 @@ use top_runtime::{
     CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError, PceBase, PceError, PceProfile,
     PceRegion, PreparedPceCd, config::Config,
 };
+use top_session::pce_symbols::ImageLayout;
 use top_ui::{
     game_list::System,
     settings::{BiosRow, DataFolder},
@@ -756,6 +757,14 @@ pub(crate) fn stage(
     let machine = machine(config, folder, &key, source, choice.probe.evidence.pce_cd)
         .map_err(|problem| refuse(*problem))?;
     let disc_sha1 = key.strip_prefix("pcecd-").unwrap_or_default().to_owned();
+    // Sidecars bind only where the disc's boot record places the program.
+    let layout = choice
+        .probe
+        .disc
+        .data_sector(1)
+        .ok()
+        .flatten()
+        .and_then(|record| ImageLayout::cd_boot(record.as_slice()));
     let mut profile = machine.profile;
     profile.controller = pce::controller(config, &key);
     let prepared = PreparedPceCd::new(
@@ -786,6 +795,16 @@ pub(crate) fn stage(
         sms_profile: None,
     };
     let files = pce::save_files(folders, config, &key);
+    let mut start = pce::PceStart::disc(
+        prepared,
+        accessories,
+        folders.path(DataFolder::Saves, config),
+        disc_sha1,
+        (machine.card_name, machine.card_sha1),
+    );
+    if let Some(layout) = layout {
+        start.load_disc_symbols(&source.path, layout);
+    }
     Ok(Staged {
         trace: trace.clone(),
         discovery: None,
@@ -803,13 +822,7 @@ pub(crate) fn stage(
             top_content::Family::PcEngine
         },
         disc_targets: Vec::new(),
-        launch: Launch::Pce(Box::new(pce::PceStart::disc(
-            prepared,
-            accessories,
-            folders.path(DataFolder::Saves, config),
-            disc_sha1,
-            (machine.card_name, machine.card_sha1),
-        ))),
+        launch: Launch::Pce(Box::new(start)),
         save_enabled: false,
         bytes: Vec::new(),
     })
