@@ -4,6 +4,10 @@
 //! The single armed observer supplies rule matching, stepping and writer
 //! coverage. A provisional pass is rewound before the core publishes retained
 //! picture, sound, rule actions or writes.
+//!
+//! The video views and the raster log (#597) live in `video_debug`. The log is
+//! one more capture consumer: it sees retained execution only, and a load or
+//! rewind empties it.
 
 use alloc::{boxed::Box, format, vec::Vec};
 
@@ -273,6 +277,46 @@ fn location(
 }
 
 impl PceSession {
+    /// Whether the runtime has locked debugger access.
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.integrity
+    }
+
+    /// Lock or unlock debugger access. A lock retires all previously armed
+    /// debugger rules, steps and freezes.
+    pub fn set_pce_integrity_mode(&mut self, enabled: bool) {
+        if enabled && !self.integrity {
+            for (id, _) in self.rules() {
+                let _ = self.clear_rule(id);
+            }
+            if let Some(step) = self.debugger.exec.obs.step {
+                let _ = self.clear_rule(step.id);
+            }
+            self.debugger.memory.freezes.clear();
+        }
+        self.integrity = enabled;
+    }
+
+    /// Install a dedicated rule so remote detach cannot remove a matching
+    /// desktop rule or a second remote request's rule.
+    ///
+    /// # Errors
+    /// Refuses a rule during integrity mode, or an invalid rule.
+    pub fn install_pce_debug_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        let entry = RuleEntry::compile(rule, &self.debugger.exec.obs.symbols)?;
+        self.install_pce_rule_entry(entry)
+    }
+
+    fn install_pce_rule_entry(&mut self, entry: RuleEntry) -> Result<RuleId, DebugError> {
+        if self.integrity {
+            return Err(DebugError::Refused);
+        }
+        let id = self.debugger.allocate()?;
+        self.debugger.exec.obs.rules.insert(id, entry);
+        Ok(id)
+    }
+
     /// The observed instruction that last wrote a byte, including its
     /// resolved store and MPR image at instruction start.
     #[must_use]
@@ -578,6 +622,40 @@ impl Probe for PceSession {
         self.pce_code(false)
             .ok_or(DebugError::Unavailable)?
             .clear_faults()
+    }
+
+    fn pce_video_supported(&self) -> bool {
+        self.system.pce_video().is_some()
+    }
+
+    fn pce_video_view(&self, chip: u8) -> Result<top_host_api::PceVideoDebug, DebugError> {
+        super::video_debug::snapshot(&self.system, chip)
+    }
+
+    fn pce_raster_tracking(&self) -> Option<bool> {
+        self.system
+            .pce_video()
+            .is_some()
+            .then(|| self.debugger.exec.obs.raster.recording())
+    }
+
+    fn set_pce_raster_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.debugger.exec.obs.raster.set(enabled);
+        Ok(())
+    }
+
+    fn clear_pce_raster_history(&mut self) -> Result<(), DebugError> {
+        self.debugger.exec.obs.raster.clear();
+        Ok(())
+    }
+
+    fn pce_raster_log(&self) -> Result<top_host_api::PceRasterLog, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .raster
+            .log()
+            .ok_or(DebugError::Refused)
     }
 
     fn pce_timing_supported(&self) -> bool {
@@ -906,9 +984,7 @@ impl Probe for PceSession {
         {
             return Ok(id);
         }
-        let id = self.debugger.allocate()?;
-        self.debugger.exec.obs.rules.insert(id, entry);
-        Ok(id)
+        self.install_pce_rule_entry(entry)
     }
 
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {

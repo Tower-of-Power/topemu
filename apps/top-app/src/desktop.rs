@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod a5200;
 mod achievements;
 mod audio;
 mod bram;
@@ -525,6 +526,7 @@ fn event_loop(
         let files = batch.dropped_files;
         let mut choice_dirty = app.poll_choices();
         choice_dirty |= app.gb_pair.pump(window);
+        choice_dirty |= app.pump_a5200(window);
         choice_dirty |= app.lynx_link.pump(
             window,
             &batch.closed_windows,
@@ -648,6 +650,8 @@ struct Running {
     patched: Option<std::sync::Arc<Vec<u8>>>,
     enhanced_psg: Option<bool>,
     family: top_content::Family,
+    /// The controllers in the jacks of a running Atari 5200, fixed at start.
+    a5200: Option<a5200::A5200Running>,
     ngcd: bool,
     sc_capture: bool,
     source: top_content::Source,
@@ -691,6 +695,11 @@ struct Running {
     request: Option<ViewRequest>,
     palette_capture: bool,
     a5200_video_capture: bool,
+    a7800_display_list_capture: bool,
+    a7800_memory_capture: bool,
+    a7800_dma_budget_capture: bool,
+    a7800_guest_capture: bool,
+    a7800_audio_panel: bool,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
@@ -888,6 +897,13 @@ struct Desktop<I = SdlInput> {
     lynx_geometry_prompt: Option<(
         top_content::Source,
         launch::lynx::GeometryChoice,
+        crate::load_error::Problem,
+    )>,
+    /// The Atari 5200 keypad and calibration screens.
+    a5200: a5200::A5200Desk,
+    a5200_scheme_prompt: Option<(
+        top_content::Source,
+        launch::a5200::SchemeChoice,
         crate::load_error::Problem,
     )>,
     nes_board_prompt: Option<(
@@ -1119,6 +1135,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             known: HashMap::new(),
             disc_prompt: None,
             lynx_geometry_prompt: None,
+            a5200_scheme_prompt: None,
+            a5200: a5200::A5200Desk::default(),
             nes_board_prompt: None,
             pce_order_prompt: None,
             saved_landscape_window: None,
@@ -1188,6 +1206,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 top_runtime::launch::lynx::LYNX_GEOMETRY_KEY.into(),
                 top_runtime::launch::lynx::encode_geometry(geometry),
             );
+        self.save_config();
+        self.request_open_source(source);
+    }
+
+    /// Save the cartridge type the player picked for an Atari 5200 file that
+    /// fits two, and open it again.
+    pub(super) fn apply_a5200_scheme_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        scheme: top_content::a5200::Scheme,
+    ) {
+        self.config
+            .settings
+            .game_boards
+            .insert(key.to_owned(), launch::a5200::scheme_id(scheme));
+        self.invalidate_library_details();
         self.save_config();
         self.request_open_source(source);
     }
@@ -1865,6 +1900,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.stop_jag_capture()?;
         }
         if let Some(game) = &mut self.game {
+            if !self.show_debugger && game.family == top_content::Family::Atari7800 {
+                game.core.send(top_runtime::Command::Workspace(
+                    top_host_api::WorkspaceCommand::A7800OpenDebugger,
+                ))?;
+            }
             self.debugger
                 .set_running(!game.core.runtime.status().paused);
             game.refresh = true;

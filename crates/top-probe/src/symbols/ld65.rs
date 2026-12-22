@@ -59,6 +59,19 @@ fn get<'a>(pairs: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
         .find_map(|&(name, value)| (name == key).then_some(value))
 }
 
+/// The optional executable header in the stock Atari 7800 linker config.
+pub(crate) fn has_a78_header(input: &str) -> bool {
+    input
+        .lines()
+        .filter_map(|line| line.strip_prefix("seg\t"))
+        .any(|record| {
+            let pairs = fields(record);
+            get(&pairs, "name").and_then(text) == Some("EXEHDR")
+                && get_number(&pairs, "ooffs") == Some(0)
+                && get_number(&pairs, "size") == Some(128)
+        })
+}
+
 fn number_of(value: &str) -> Option<u32> {
     match value
         .strip_prefix("0x")

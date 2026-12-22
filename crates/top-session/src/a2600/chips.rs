@@ -26,7 +26,7 @@ pub(super) fn capture(system: &System<A2600>) -> A2600Debug {
     let ticks = system.a2600_config().ticks_per_second();
     A2600Debug {
         tia: tia(&system.a2600_tia_view()),
-        sound: sound(&system.a2600_sound_view(), ticks),
+        sound: sound(&system.a2600_sound_view(), ticks, COLOUR_TICKS),
         riot: riot(&system.a2600_riot_view()),
     }
 }
@@ -112,12 +112,12 @@ const fn channel(view: ChannelView) -> A2600Channel {
     }
 }
 
-fn sound(view: &SoundView, ticks_per_second: u64) -> A2600Sound {
+pub(crate) fn sound(view: &SoundView, ticks_per_second: u64, colour_ticks: u64) -> A2600Sound {
     A2600Sound {
         channels: view.channels.map(channel),
         phase: view.phase,
         stems: view.stems,
-        shift_millihertz: ticks_per_second * 1000 / (COLOUR_TICKS * SHIFT_CLOCKS),
+        shift_millihertz: ticks_per_second * 1000 / (colour_ticks * SHIFT_CLOCKS),
     }
 }
 

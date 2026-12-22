@@ -17,7 +17,7 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 29] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 30] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -29,6 +29,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 29] = [
     ("a52", Family::Atari5200.label()),
     ("gb", Family::GameBoy.label()),
     ("gbc", Family::GameBoyColor.label()),
+    ("gba", Family::GameBoyAdvance.label()),
     ("nes", Family::Nes.label()),
     ("fds", Family::Fds.label()),
     ("snes", Family::Snes.label()),
@@ -114,6 +115,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("neogeo") => FamilyChoice::Explicit(Family::NeoGeo),
         Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
         Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
+        Some("gba") => FamilyChoice::Explicit(Family::GameBoyAdvance),
         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
         Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
         Some("snes") => FamilyChoice::Explicit(Family::Snes),
@@ -411,9 +413,9 @@ fn identify(path: &Path) -> io::Result<(FileHash, Option<Territories>)> {
 fn is_media(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "md", "gen", "bin", "smd", "sms", "gg", "sg", "sg1000", "sc", "sc3000", "32x", "a26",
-        "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "sfc", "smc", "swc",
-        "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue", "chd", "zip", "7z", "wav",
-        "flac", "ogg", "mp3", "m3u", "pce", "sgx",
+        "a52", "car", "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "gba",
+        "agb", "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue",
+        "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u", "pce", "sgx",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -458,6 +460,8 @@ pub struct PceLaunchOptions {
     /// The host's guess for a card the catalogue does not know, such as a
     /// region tag in the file name.
     pub region_hint: Option<top_core::pce::PceRegion>,
+    /// What is plugged into the controller port, a power-on choice.
+    pub controller: top_core::pce::PceController,
     /// Fit the card in a `SuperGrafx`. It was sold only in Japan, so this
     /// overrides the region choices.
     pub supergrafx: bool,
@@ -472,6 +476,7 @@ pub struct PceLiveOptions {
     pub run_ahead: Option<std::num::NonZeroU8>,
     /// The GT and `TurboExpress` screen blur.
     pub lcd: bool,
+    pub switches: top_session::PcePadSwitches,
 }
 
 /// Normalized `HuCard` media and the physical profile selected for launch.
@@ -506,7 +511,7 @@ impl PreparedPce {
             .or(known)
             .or(options.region_hint)
             .unwrap_or(PceRegion::Japan);
-        let profile = if options.supergrafx {
+        let mut profile = if options.supergrafx {
             PceProfile {
                 mapper: card.mapper(),
                 ..PceProfile::supergrafx()
@@ -522,6 +527,7 @@ impl PreparedPce {
                 ..PceProfile::default()
             }
         };
+        profile.controller = options.controller;
         Ok(Self {
             card,
             profile,
@@ -594,6 +600,8 @@ impl PreparedPce {
         session.set_viewport(self.live.viewport);
         session.set_run_ahead(self.live.run_ahead);
         session.set_lcd(self.live.lcd);
+        // Queued at the first cut of an empty queue.
+        let _ = session.set_pad_switches(self.live.switches);
         Ok(session)
     }
 }

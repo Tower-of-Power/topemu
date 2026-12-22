@@ -10,8 +10,9 @@ mod a2600;
 mod a2600_input;
 mod a5200;
 pub use a5200::{
-    A5200_FRAME_CUT, A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity,
-    A5200Movie, A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
+    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_FRAME_CUT, A5200_PALETTE_KEY,
+    A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity, A5200Movie,
+    A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
 mod achievements;
 pub use a2600::{
@@ -158,7 +159,7 @@ pub use nes::{
 pub use pcfx::{
     PCFX_BIOS, PCFX_DRAM, PCFX_FXBMP, PCFX_FXBMP_KEY, PCFX_INTERNAL_BACKUP, PCFX_IO, PCFX_MEMORY,
     PCFX_MOUSE, PCFX_PAD, PCFX_RGB_REVISION, PCFX_V810, PcfxBackupBootError, PcfxBoot,
-    PcfxCheckpoint, PcfxMovie, PcfxMovieEntry, PcfxPresentation, PcfxSession,
+    PcfxCheckpoint, PcfxMovie, PcfxMovieEntry, PcfxPresentation, PcfxSession, pcfx_fxbmp_option,
 };
 pub use top_core::pcfx::{
     PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxHostEvent, PcfxPortDevice, PcfxProfile,
@@ -247,7 +248,7 @@ pub mod pce;
 mod persistence;
 pub use pce::{
     PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PceMovie, PceMovieEntry,
-    PceSession, PceViewport, pce_option_schema, pce_save_filename,
+    PcePadSwitches, PceSession, PceViewport, pce_option_schema, pce_save_filename,
 };
 mod rewind;
 mod sms;

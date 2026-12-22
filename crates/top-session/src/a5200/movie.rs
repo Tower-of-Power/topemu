@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Cold-start Atari 5200 movies and peer identity (ADR-0036 §§6–8).
+//!
+//! V2 preserves the V1 header through the end tick, then adds a BIOS role
+//! byte, its 32-byte SHA-256, and the 15-byte jack profile record before the
+//! original event stream. V1 still pins both through its machine fingerprint.
 
 use alloc::vec::Vec;
 use top_core::{
@@ -8,7 +12,7 @@ use top_core::{
 };
 use top_host_api::{
     StateError, StopReason, Time,
-    a5200::{ControllerInput, MovieInput, MovieTrackball},
+    a5200::{ControllerInput, MovieInput, MovieProfiles, MovieTrackball, Profile},
 };
 
 use top_state::{Put, Xxh64, file::DEFAULT_SEED};
@@ -18,7 +22,8 @@ use crate::{IntegrityClaim, state::positional_error, system::stopped};
 
 pub const A5200_FRAME_CUT: u8 = 1;
 const INPUT_FORMAT: u8 = 1; // Tags are append-only under this record width.
-const MAGIC: &[u8] = b"TOPA52MV\x01";
+const MAGIC_V1: &[u8] = b"TOPA52MV\x01";
+const MAGIC_V2: &[u8] = b"TOPA52MV\x02";
 const ENTRY_LEN: usize = 23;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,6 +61,8 @@ impl A5200Seed {
 pub struct A5200Identity {
     pub fingerprint: [u8; 16],
     pub initial_digest: u64,
+    /// Absent in v1 movies, whose fingerprint still pins role and BIOS bytes.
+    pub firmware: Option<(FirmwareRole, [u8; 32])>,
     pub provenance: Provenance,
     pub seed: A5200Seed,
     pub frame_cut: u8,
@@ -72,6 +79,7 @@ struct Entry {
 #[derive(Clone, Debug)]
 pub struct A5200Movie {
     identity: A5200Identity,
+    profiles: Option<MovieProfiles>,
     end: u64,
     entries: Vec<Entry>,
 }
@@ -90,7 +98,13 @@ impl A5200Movie {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let id = self.identity;
-        let mut bytes = MAGIC.to_vec();
+        let extensions = id.firmware.zip(self.profiles);
+        let mut bytes = if extensions.is_some() {
+            MAGIC_V2
+        } else {
+            MAGIC_V1
+        }
+        .to_vec();
         bytes.extend_from_slice(&id.fingerprint);
         bytes.extend_from_slice(&id.initial_digest.to_le_bytes());
         bytes.extend_from_slice(&[
@@ -101,6 +115,11 @@ impl A5200Movie {
         ]);
         bytes.extend_from_slice(&id.seed.value().to_le_bytes());
         bytes.extend_from_slice(&self.end.to_le_bytes());
+        if let Some(((role, hash), profiles)) = extensions {
+            bytes.push(role as u8);
+            bytes.extend_from_slice(&hash);
+            bytes.extend_from_slice(&profiles.encode());
+        }
         for entry in &self.entries {
             bytes.extend_from_slice(&entry.admission.edge.to_le_bytes());
             let tick = entry.at.edge;
@@ -134,7 +153,15 @@ impl A5200Movie {
     /// Refuses a foreign convention or a malformed or damaged recording.
     pub fn decode(bytes: &[u8]) -> Result<Self, StateError> {
         let (body, stored) = bytes.split_last_chunk::<8>().ok_or(StateError::Invalid)?;
-        let header = body.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
+        let (header, extended) = if let Some(header) = body.strip_prefix(MAGIC_V2) {
+            (header, true)
+        } else {
+            (
+                body.strip_prefix(MAGIC_V1)
+                    .ok_or(StateError::Incompatible)?,
+                false,
+            )
+        };
         if checksum(body) != u64::from_le_bytes(*stored) {
             return Err(StateError::Invalid);
         }
@@ -157,6 +184,21 @@ impl A5200Movie {
         if end > u64::MAX - SLOT_TICKS {
             return Err(StateError::Invalid);
         }
+        let (firmware, profiles, records) = if extended {
+            let (&role, records) = records.split_first().ok_or(StateError::Invalid)?;
+            let role = match role {
+                0 => FirmwareRole::Stock,
+                1 => FirmwareRole::Testboot,
+                2 => FirmwareRole::Open,
+                _ => return Err(StateError::Invalid),
+            };
+            let (hash, records) = records.split_first_chunk().ok_or(StateError::Invalid)?;
+            let (profiles, records) = records.split_first_chunk().ok_or(StateError::Invalid)?;
+            let profiles = MovieProfiles::decode(*profiles).ok_or(StateError::Invalid)?;
+            (Some((role, *hash)), Some(profiles), records)
+        } else {
+            (None, None, records)
+        };
         let chunks = records.chunks_exact(ENTRY_LEN);
         if !chunks.remainder().is_empty() {
             return Err(StateError::Invalid);
@@ -174,6 +216,7 @@ impl A5200Movie {
             identity: A5200Identity {
                 fingerprint: *fingerprint,
                 initial_digest: u64::from_le_bytes(*initial),
+                firmware,
                 provenance: match provenance {
                     0 => Provenance::Override,
                     1 => Provenance::Hash,
@@ -185,6 +228,7 @@ impl A5200Movie {
                 frame_cut,
                 input_format,
             },
+            profiles,
             end,
             entries,
         })
@@ -251,6 +295,18 @@ const fn provenance_tag(provenance: Provenance) -> u8 {
 }
 
 impl A5200Session {
+    fn movie_profiles(&self) -> MovieProfiles {
+        MovieProfiles(
+            [0, 1, 2, 3].map(|port| match self.system.a5200_device(port) {
+                Device::Disconnected => Profile::Disconnected,
+                Device::Cx52 => Profile::Cx52,
+                Device::Trackball => Profile::Trackball,
+                Device::Wico => Profile::Wico,
+                Device::Masterplay => Profile::Masterplay,
+            }),
+        )
+    }
+
     /// # Errors
     /// Refuses a non-cold or already modified state.
     pub fn boot_identity(&mut self) -> Result<A5200Identity, StateError> {
@@ -264,6 +320,7 @@ impl A5200Session {
         Ok(A5200Identity {
             fingerprint: self.system.a5200_fingerprint(),
             initial_digest,
+            firmware: Some((self.staging.firmware, self.system.a5200_bios_sha256())),
             provenance: self.staging.provenance,
             seed: self.staging.seed,
             frame_cut: A5200_FRAME_CUT,
@@ -278,6 +335,7 @@ impl A5200Session {
         let identity = self.boot_identity()?;
         self.staging.recording = Some(A5200Movie {
             identity,
+            profiles: Some(self.movie_profiles()),
             end: 0,
             entries: Vec::new(),
         });
@@ -318,7 +376,15 @@ impl A5200Session {
         {
             return Err(StateError::Refused);
         }
-        if self.boot_identity()? != movie.identity {
+        let mut identity = self.boot_identity()?;
+        if movie.identity.firmware.is_none() {
+            identity.firmware = None;
+        }
+        if identity != movie.identity
+            || movie
+                .profiles
+                .is_some_and(|profiles| profiles != self.movie_profiles())
+        {
             return Err(StateError::Incompatible);
         }
         if movie.entries.iter().any(|entry| match entry.input {
@@ -332,12 +398,17 @@ impl A5200Session {
         self.staging.rewind_capacity = 0;
         self.staging.playback = Some(Playback { movie, cursor: 0 });
         if verify {
+            self.staging.memory.clear_freezes();
             self.integrity_gate.enter(IntegrityClaim::Verify);
         }
         Ok(())
     }
 
-    pub(super) fn replay_interval(&mut self, field: A5200Field) -> Result<(), StopReason> {
+    pub(super) fn replay_interval(
+        &mut self,
+        field: A5200Field,
+        retain: bool,
+    ) -> Result<(), StopReason> {
         loop {
             let Some(playback) = &self.staging.playback else {
                 return Ok(());
@@ -359,7 +430,7 @@ impl A5200Session {
                 return Err(stopped(cut, field.target));
             }
             if entry.admission != cut {
-                self.play_interval(field, entry.admission)?;
+                self.play_interval(field, entry.admission, retain)?;
             }
             self.submit(entry.at, entry.input)
                 .map_err(|_| stopped(self.cut(), field.target))?;
@@ -367,5 +438,73 @@ impl A5200Session {
                 playback.cursor += 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use core::num::NonZeroU64;
+    use top_core::{a5200::Config, cartridge::a5200::resolve};
+
+    #[test]
+    fn profile_record_precedes_events_and_mismatch_refuses_replay() {
+        let image = [0; 4096];
+        let resolved = resolve(&image, None).unwrap();
+        let config = Config {
+            jacks: [
+                Device::Masterplay,
+                Device::Wico,
+                Device::Trackball,
+                Device::Disconnected,
+            ],
+            ..Config::default()
+        };
+        let mut session = A5200Session::boot(
+            &resolved,
+            config,
+            FirmwareRole::Open,
+            None,
+            A5200Seed::Default,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let identity = session.boot_identity().unwrap();
+        let profiles = MovieProfiles([
+            Profile::Masterplay,
+            Profile::Wico,
+            Profile::Trackball,
+            Profile::Disconnected,
+        ]);
+        let mut movie = A5200Movie {
+            identity,
+            profiles: Some(profiles),
+            end: SLOT_TICKS,
+            entries: vec![Entry {
+                admission: Time::md(0),
+                at: Time::md(0),
+                input: Input::WarmReset,
+            }],
+        };
+        let wire = movie.encode();
+        let profiles_end = wire.len() - ENTRY_LEN - 8;
+        assert_eq!(&wire[profiles_end - 15..profiles_end], &profiles.encode());
+        assert_eq!(A5200Movie::decode(&wire).unwrap().profiles, Some(profiles));
+        movie.profiles = Some(MovieProfiles::default());
+        let mismatched = A5200Movie::decode(&movie.encode()).unwrap();
+        assert_eq!(
+            session.start_movie(mismatched, false),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.boot_identity().unwrap(), identity);
+
+        movie.profiles = None;
+        movie.identity.firmware = None;
+        let wire = movie.encode();
+        assert!(wire.starts_with(MAGIC_V1));
+        let legacy = A5200Movie::decode(&wire).unwrap();
+        assert_eq!(legacy.encode(), wire);
+        session.start_movie(legacy, false).unwrap();
     }
 }

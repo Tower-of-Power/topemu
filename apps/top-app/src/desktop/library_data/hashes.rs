@@ -253,6 +253,7 @@ struct Saves<'a> {
     fds_delta: HashSet<String>,
     gb_battery: HashSet<String>,
     lynx_saves: HashSet<String>,
+    gba_battery: HashSet<String>,
     states: HashSet<(String, String)>,
 }
 
@@ -335,6 +336,21 @@ fn lynx_durable_saves(dir: &Path) -> HashSet<String> {
         .collect()
 }
 
+fn gba_battery_saves(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let stem = name.to_str()?.strip_suffix(".sav")?.strip_prefix("gba-")?;
+            let (key, _) = stem.split_once('-')?;
+            (key.len() == 64).then(|| key.to_owned())
+        })
+        .collect()
+}
+
 impl<'a> Saves<'a> {
     fn read(folders: &'a Folders, config: &'a Config) -> Self {
         let saves_dir = folders.path(DataFolder::Saves, config);
@@ -347,6 +363,7 @@ impl<'a> Saves<'a> {
             fds_delta: fds_delta_saves(&saves_dir),
             gb_battery: gb_battery_saves(&saves_dir),
             lynx_saves: lynx_durable_saves(&saves_dir),
+            gba_battery: gba_battery_saves(&saves_dir),
             states: hashed_saves(&folders.path(DataFolder::States, config), ".state", '.'),
         }
     }
@@ -371,6 +388,10 @@ impl<'a> Saves<'a> {
             Some(Family::GameBoy | Family::GameBoyColor) => {
                 self.gb_battery.contains(key)
                     || self.states.contains(&("gb".to_owned(), key.to_owned()))
+            }
+            Some(Family::GameBoyAdvance) => {
+                self.gba_battery.contains(key)
+                    || self.states.contains(&("gba".to_owned(), key.to_owned()))
             }
             Some(Family::Lynx) => {
                 self.lynx_saves.contains(key)
