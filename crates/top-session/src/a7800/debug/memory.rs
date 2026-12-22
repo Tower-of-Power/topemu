@@ -20,7 +20,7 @@ use top_host_api::{
     A7800Page, A7800Probe, AppliedWrite, DebugError, LastWriter, SourceId, WriterOrigin,
 };
 
-use super::collect::{Capture, Collect, Collector as _, Mark};
+use super::collect::{Capture, Collect, Mark};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Event(pub BoardEvent);
@@ -36,6 +36,7 @@ pub(super) struct Collector {
     trace: Capture<Event>,
     cdl: Cdl,
     lost: usize,
+    pub(super) disassembly: super::disassembly::Evidence,
 }
 
 /// The ordered current-field trace, when capture is enabled.
@@ -119,6 +120,7 @@ impl Collect for Event {
 impl Collector {
     pub(super) fn finish_field(&mut self) {
         record_cdl(&mut self.cdl, self.trace.events());
+        self.disassembly.record(self.trace.events());
         self.lost = self.lost.saturating_add(self.trace.dropped());
     }
 }
@@ -162,6 +164,7 @@ impl super::collect::Collector for Collector {
 impl Collector {
     pub(super) fn reset_history(&mut self) {
         self.cdl.clear();
+        self.disassembly = Default::default();
         self.lost = 0;
     }
 }

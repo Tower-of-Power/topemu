@@ -165,27 +165,27 @@ use super::ports::{DmaFraming, DmaRequest};
 #[derive(Clone, Copy, Default, Pod)]
 pub(super) struct Channel {
     #[id(1)]
-    sad: u32,
+    pub(super) sad: u32,
     #[id(2)]
-    dad: u32,
+    pub(super) dad: u32,
     #[id(3)]
-    count: u16,
+    pub(super) count: u16,
     #[id(4)]
-    control: u16,
+    pub(super) control: u16,
     #[id(5)]
     pub(super) source: u32,
     #[id(6)]
     pub(super) dest: u32,
     #[id(7)]
-    remaining: u32,
+    pub(super) remaining: u32,
     #[id(8)]
     total: u32,
     #[id(9)]
     pub(super) data: u32,
     #[id(10)]
-    ready: Option<u64>,
+    pub(super) ready: Option<u64>,
     #[id(11)]
-    runnable: bool,
+    pub(super) runnable: bool,
 }
 
 impl Channel {

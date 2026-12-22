@@ -15,6 +15,7 @@ use top_content::{Source, firmware::Slot};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
+    gba_sensors::{GbaSensorHost, GbaSensors},
     launch::gba::{
         self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_RTC_KEY,
         GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge, GbaClockStart, GbaDesktop,
@@ -36,11 +37,17 @@ pub(crate) struct GbaStart {
     params: GbaLaunchParams,
     save_path: Option<PathBuf>,
     rtc_path: Option<PathBuf>,
+    sensors: GbaSensors,
     pub(super) symbols: Arc<GbaSymbols>,
     pub(super) symbol_diagnostics: Vec<String>,
 }
 
 impl GbaStart {
+    /// The host side of the board's sensors, on a board that has any.
+    pub(super) fn sensor_host(&self) -> Option<GbaSensorHost> {
+        (self.sensors != GbaSensors::default()).then(|| GbaSensorHost::new(self.sensors))
+    }
+
     pub(super) fn diagnostic_firmware(&self) -> crate::diagnostic_log::Firmware {
         match &self.params.bios.path {
             Some(path) => {
@@ -267,6 +274,7 @@ pub(super) fn stage(
         params,
         save_path,
         rtc_path,
+        sensors: cartridge.profile.sensors,
         symbols: Arc::new(symbols),
         symbol_diagnostics,
     };
@@ -367,6 +375,7 @@ pub(crate) fn headless(
         params,
         save_path,
         rtc_path,
+        sensors: cartridge.profile.sensors,
         symbols: Arc::default(),
         symbol_diagnostics: Vec::new(),
     }

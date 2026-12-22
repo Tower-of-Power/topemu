@@ -207,6 +207,33 @@ error-libretro-no-core = .{ $extension } ファイルに対応する libretro �
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = この libretro コアは { -product-name } と互換性がありません。{ $detail }
 
+## Atari 7800 launch and run failures.
+
+# Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
+error-a7800-bios-missing = { $slot } が見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the file chosen for an Atari 7800 firmware slot is not that image; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = { $slot } に選んだファイルは必要なイメージではありません。設定 → BIOS で確認済みのものを選んでください。
+# Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
+error-a7800-bios-ambiguous = BIOS フォルダーに { $slot } の候補が複数あります。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the High Score Cartridge is plugged in and its ROM is missing; $slot names the ROM. Room: a paragraph.
+error-a7800-hsc-missing = { $slot } が見つかりません。設定 → BIOS で選ぶか、設定で High Score Cartridge をオフにしてください。
+# Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
+error-a7800-firmware-image = このファイルは本体の BIOS か High Score Cartridge の ROM で、ゲームではありません。
+# Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.
+error-a7800-header = カートリッジのヘッダーが壊れているか、{ -product-name } が知らないハードウェアを指定しています。
+# Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
+error-a7800-unsupported = このカートリッジは { -product-name } がまだ対応していないハードウェアを使っています。
+# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
+error-a7800-board-needed = このファイルにはカートリッジ基板の情報がありません。ゲーム設定のカートリッジ欄で選んでください。
+# Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
+error-a7800-no-layout = このサイズのファイルに合う対応カートリッジ基板はありません。
+# Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.
+error-a7800-conflict = ファイルのヘッダーとカートリッジデータベースで基板が一致しません。ゲーム設定のカートリッジ欄で選んでください。
+# Context: Error shown when the Atari 7800's own BIOS rejects the cartridge and locks Atari 2600 mode. Room: a paragraph.
+error-a7800-signature-refused = 本体の BIOS がこのカートリッジを拒否して Atari 2600 モードに切り替えたため、ゲームは動きません。ファイルが壊れているか、署名がない可能性があります。署名を確認するのは NTSC の BIOS だけです。
+# Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
+error-a7800-2600-video = ゲームが本体を Atari 2600 の映像に切り替えたため、Atari 7800 のゲームとして続行できません。
+
 ## PC Engine CD.
 
 # Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.

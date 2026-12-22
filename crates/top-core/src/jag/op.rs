@@ -4,12 +4,13 @@
 use top_bus::CycleKind;
 use top_state::Pod;
 use top_tom::{
-    op::{Interrupt, ObjectProcessor as Engine},
+    op::{Interrupt, ObjectProcessor as Engine, Stage},
     raster::Raster,
 };
 
 use super::{
     bus::{Arbiter, Beat, BusState, arbiter::Request},
+    debug::{Capture, DebugEvent},
     device::{Device, Signals},
     machine::OP,
 };
@@ -66,9 +67,18 @@ impl ObjectProcessor {
         self.engine.holds_bus().then_some(6)
     }
 
-    pub fn sample_video(&mut self, at: u64, raster: &Raster, bus: &mut Arbiter) {
+    pub fn sample_video<D: Capture>(
+        &mut self,
+        at: u64,
+        raster: &Raster,
+        bus: &mut Arbiter,
+        debug: &mut D,
+    ) {
         let pass = raster.pass();
         if self.engine.pass().is_some() && self.engine.pass() != pass {
+            if D::ENABLED {
+                debug.push(DebugEvent::OpPassEnd { cut_off: true });
+            }
             self.engine.stop();
             if bus.drop_pending_op() {
                 self.posted_at = None;
@@ -76,7 +86,19 @@ impl ObjectProcessor {
             }
         }
         if let Some(pass) = pass.filter(|pass| pass.start == at) {
-            self.engine.begin(pass, raster.read(6).unwrap_or_default());
+            let vc = raster.read(6).unwrap_or_default();
+            self.engine.begin(pass, vc);
+            if D::ENABLED {
+                debug.push(DebugEvent::OpPass {
+                    vc: vc & 0x7ff,
+                    hc: raster.read(4).unwrap_or_default(),
+                    olp: self.engine.olp(),
+                    vmode: raster.register(0x28).unwrap_or_default(),
+                });
+                if self.engine.pass().is_none() {
+                    debug.push(DebugEvent::OpPassEnd { cut_off: false });
+                }
+            }
         }
     }
 
@@ -90,19 +112,45 @@ impl ObjectProcessor {
         self.engine.pass().is_some_and(|pass| ready >= pass.start)
     }
 
-    pub fn finish_bus(&mut self, bus: &mut Arbiter, raster: &Raster, signals: &mut Signals) {
+    pub fn finish_bus<D: Capture>(
+        &mut self,
+        bus: &mut Arbiter,
+        raster: &Raster,
+        signals: &mut Signals,
+        debug: &mut D,
+    ) {
         if let Some(ready) = self.posted_at {
             if let Some(data) = bus.take_dma_result(OP, self.seq) {
                 self.posted_at = None;
                 self.seq = self.seq.wrapping_add(1);
                 if self.accepts_beat(ready) {
-                    match self
-                        .engine
-                        .complete(data, raster.read(4).unwrap_or_default())
-                    {
+                    let beat = D::ENABLED
+                        .then(|| self.engine.stage().zip(self.engine.transfer()))
+                        .flatten();
+                    let was_running = D::ENABLED && self.engine.pass().is_some();
+                    let hc = raster.read(4).unwrap_or_default();
+                    // Judged before the header moves the list on.
+                    let taken = D::ENABLED && self.engine.branch_taken(data, hc);
+                    match self.engine.complete(data, hc) {
                         Some(Interrupt::Gpu) => signals.gpu |= 1 << 3,
                         Some(Interrupt::Host) => signals.tom |= 1 << 2,
                         None => {}
+                    }
+                    if let Some((stage, transfer)) = beat {
+                        let next = self
+                            .engine
+                            .transfer()
+                            .filter(|_| self.engine.stage() == Some(Stage::Header));
+                        debug.push(DebugEvent::OpPhrase {
+                            stage,
+                            address: transfer.address,
+                            data: transfer.write.unwrap_or(data),
+                            next: next.map(|transfer| transfer.address),
+                            taken: stage == Stage::Header && data & 7 == 3 && taken,
+                        });
+                    }
+                    if was_running && self.engine.pass().is_none() {
+                        debug.push(DebugEvent::OpPassEnd { cut_off: false });
                     }
                 }
             }

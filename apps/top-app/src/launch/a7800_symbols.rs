@@ -72,7 +72,13 @@ pub(crate) fn discover(rom: &Path) -> (A7800Symbols, Vec<String>) {
                 }
             }
             Some(Sidecar::DasmListing | Sidecar::AcmeReport | Sidecar::TassListing) => continue,
-            None if name.ends_with(".lst") || name.ends_with(".list.txt") => continue,
+            None if Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lst"))
+                || name.ends_with(".list.txt") =>
+            {
+                continue;
+            }
             _ => Err(format!("{name}: unrecognized Atari 7800 symbol format")),
         };
         match import {

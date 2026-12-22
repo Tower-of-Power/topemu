@@ -609,3 +609,50 @@ fn priority_resolves_oam_then_obj_bg_and_bg_number_ties() {
 }
 
 mod ppu2;
+
+#[test]
+fn debugger_decodes_affine_map_and_independent_bitmap_pages() {
+    let mut ppu = AgbPpu::new();
+    let at = MasterCycle(0);
+    reg(&mut ppu, at, 0, Size::Word, 2);
+    reg(&mut ppu, at, 0x0c, Size::Word, 0x0204);
+    seed(&mut ppu, Vram, 0x4040, 2);
+    seed(&mut ppu, Palette, 4, BLUE);
+    // BG2 uses one map byte per tile, so x=8 reads the high byte.
+    seed(&mut ppu, Vram, 0x1000, 0x0107);
+    assert_eq!(ppu.map_shape(2), Some((16, 16, true)));
+    assert_eq!(ppu.map_color(2, 8, 0), Some(BLUE));
+    assert_eq!(ppu.map_shape(0), None);
+
+    reg(&mut ppu, at, 0, Size::Word, 4);
+    seed(&mut ppu, Vram, 0, 2);
+    seed(&mut ppu, Vram, 0xa000, 3);
+    seed(&mut ppu, Palette, 6, GREEN);
+    assert_eq!(ppu.bitmap_color(0, 0, 0), Some(BLUE));
+    assert_eq!(ppu.bitmap_color(1, 0, 0), Some(GREEN));
+    assert_eq!(ppu.bitmap_color(0, 240, 0), None);
+
+    reg(&mut ppu, at, 0, Size::Word, 3);
+    assert_eq!(ppu.bitmap_shape(1), None);
+    reg(&mut ppu, at, 0, Size::Word, 5);
+    seed(&mut ppu, Vram, 0xa000, RED);
+    assert_eq!(ppu.bitmap_shape(1), Some((160, 128)));
+    assert_eq!(ppu.bitmap_color(1, 0, 0), Some(RED));
+}
+
+#[test]
+fn debugger_window_bounds_wrap_and_oam_budget_follows_dispcnt() {
+    let mut ppu = objects(0);
+    let at = MasterCycle(0);
+    reg(&mut ppu, at, 0, Size::Word, 0x3020);
+    reg(&mut ppu, at, 0x40, Size::Word, 0xc80a);
+    reg(&mut ppu, at, 0x44, Size::Word, 0x1234);
+    assert_eq!(ppu.preview_window(220, 32), 0);
+    assert_eq!(ppu.preview_window(9, 32), 0);
+    assert_eq!(ppu.preview_window(10, 32), 2);
+    assert_eq!(ppu.preview_window(220, 52), 2);
+    assert_eq!(ppu.object_line_cost(0), (256, 964));
+    assert!(ppu.object_line_cost(1).0 > 256);
+    let sprite = ppu.sprite(0).unwrap();
+    assert_eq!(ppu.sprite_color(sprite, 0, 0), Some(RED));
+}

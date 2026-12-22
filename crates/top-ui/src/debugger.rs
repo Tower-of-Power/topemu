@@ -15,6 +15,7 @@ mod symbols;
 mod tools;
 mod view;
 mod watch;
+pub use tools::jag::{Page as JagPage, Save as JagSave, Viewers as JagViewers};
 pub use tools::neo_system::NeoSystemPanel;
 pub use tools::tdo_audio::TdoAudioPanel;
 pub use tools::tdo_portfolio::TdoPortfolioPanel;
@@ -1097,7 +1098,8 @@ impl Debugger {
                 cmd = a7800_source::step(ui, stopped, master).or(cmd.take());
             }
             if let Some(beam) = beam {
-                cmd = cmd.take().or(self.beam_controls(ui, stopped, beam));
+                let maria = a7800_source::is_sally(&cpus[self.cpu]);
+                cmd = cmd.take().or(self.beam_controls(ui, stopped, beam, maria));
             } else if cpus[self.cpu].name == top_host_api::PCE_CPU_NAME
                 && ui.add_enabled(stopped, Button::new("Step line")).clicked()
             {
@@ -1161,6 +1163,7 @@ impl Debugger {
         ui: &mut Ui,
         stopped: bool,
         beam: top_host_api::BeamPosition,
+        maria: bool,
     ) -> Option<Command> {
         use top_host_api::BeamTarget;
         let mut cmd = None;
@@ -1176,7 +1179,8 @@ impl Debugger {
         }
         ui.add(egui::DragValue::new(&mut self.beam_line).range(0..=674))
             .on_hover_text("Line, counted from the start of the field");
-        ui.add(egui::DragValue::new(&mut self.beam_clock).range(0..=227))
+        let last_clock = if maria { 453 } else { 227 };
+        ui.add(egui::DragValue::new(&mut self.beam_clock).range(0..=last_clock))
             .on_hover_text("Colour clock, counted from the start of the line");
         if ui
             .add_enabled(stopped, Button::new("To beam"))

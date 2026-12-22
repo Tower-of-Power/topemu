@@ -129,6 +129,7 @@ enum Op {
 enum A7800Position {
     BeamX,
     BeamY,
+    Frame,
     Zone,
 }
 
