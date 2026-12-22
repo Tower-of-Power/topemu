@@ -434,13 +434,13 @@ impl Gtia {
     /// Call it once for every colour clock of every line, in beam order.
     /// `x` is taken modulo 228 and `code` modulo 8.
     pub fn clock(&mut self, x: u8, code: u8) -> Resolved {
-        self.clock_tap(x, code, |_| ())
+        self.clock_tap(x, code, None::<fn(Signals)>)
     }
 
     /// [`Gtia::clock`], also handing the debug render the priority inputs of
-    /// this colour clock. A tap that ignores them costs nothing.
+    /// this colour clock. Without a tap they are not computed.
     #[inline]
-    pub fn clock_tap(&mut self, x: u8, code: u8, tap: impl FnOnce(Signals)) -> Resolved {
+    pub fn clock_tap(&mut self, x: u8, code: u8, tap: Option<impl FnOnce(Signals)>) -> Resolved {
         let x = x % LINE_CLOCKS;
         let code = code & 7;
         self.apply_due();
@@ -453,7 +453,9 @@ impl Gtia {
             clock
         });
         let active = (WINDOW_FIRST..WINDOW_END).contains(&x) && (code == 0 || code >= 4);
-        tap(self.signals(x, code, players, missiles, !active));
+        if let Some(tap) = tap {
+            tap(self.signals(x, code, players, missiles, !active));
+        }
         let current = if active {
             self.collide(x, code, players, missiles);
             self.colour(x, code, players, missiles)

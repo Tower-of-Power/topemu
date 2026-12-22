@@ -6,11 +6,6 @@
 
 use crate::Pokey;
 
-/// IRQEN / IRQST sources from bit 0 to bit 7.
-pub const IRQ_NAMES: [&str; 8] = [
-    "TIMER1", "TIMER2", "TIMER4", "SEROC", "SEROR", "SERIN", "KEY", "BREAK",
-];
-
 /// Registers and latches at the current cut.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Inspection {

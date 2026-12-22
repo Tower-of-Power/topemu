@@ -616,7 +616,7 @@ use top_state::{StateError, Stateful, pod_struct};
 
 pub use audio::{AudioOutput, mix_level};
 pub use input::{PotInput, PotState};
-pub use inspect::{Channel, Distortion, DividerClock, IRQ_NAMES, Inspection, channel};
+pub use inspect::{Channel, Distortion, DividerClock, Inspection, channel};
 
 const fn in_init(skctl: u8) -> bool {
     // Both SKCTL keyboard bits must be clear.

@@ -44,7 +44,7 @@ impl Machine {
         an: u8,
         pm: Option<PmDelivery>,
         output: &mut Output<'_>,
-        tap: impl FnOnce(Signals),
+        tap: Option<impl FnOnce(Signals)>,
     ) {
         if let Some(pm) = pm {
             let target = match pm.target {

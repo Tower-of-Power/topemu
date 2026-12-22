@@ -180,11 +180,16 @@ impl Machine {
                 .expect("SALLY holds writes under HALT");
         }
         let mut seen = None;
-        self.gtia_clock(beam, false, pre.even_an, pre.pm, output, |signals| {
-            if X::OBSERVED {
+        self.gtia_clock(
+            beam,
+            false,
+            pre.even_an,
+            pre.pm,
+            output,
+            X::OBSERVED.then_some(|signals: top_gtia::Signals| {
                 seen = Some(signals.pack());
-            }
-        });
+            }),
+        );
         if let Some(signals) = seen {
             Self::observe_colour_clock(run, beam, 2 * beam.cycle, signals);
         }
@@ -384,11 +389,16 @@ impl Machine {
         let an = self.antic.odd_an();
         let beam = self.antic.beam();
         let mut seen = None;
-        self.gtia_clock(beam, true, an, None, output, |signals| {
-            if X::OBSERVED {
+        self.gtia_clock(
+            beam,
+            true,
+            an,
+            None,
+            output,
+            X::OBSERVED.then_some(|signals: top_gtia::Signals| {
                 seen = Some(signals.pack());
-            }
-        });
+            }),
+        );
         if let Some(signals) = seen {
             Self::observe_colour_clock(run, beam, 2 * beam.cycle + 1, signals);
         }
