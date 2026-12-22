@@ -8,7 +8,7 @@ use crate::audio::Audio;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Timers {
     pub(crate) audf: [u8; 4],
-    counters: [u8; 4],
+    pub(crate) counters: [u8; 4],
     borrow: [u8; 4],
     reload: [u8; 4],
     paired_low_reload: [u8; 2],

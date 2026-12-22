@@ -628,6 +628,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_library_view();
         self.audience = audience;
         if !audience.is_developer() {
+            let _ = self.stop_jag_capture();
             self.show_debugger = false;
             self.events.open = false;
             self.debugger.close_memory_windows();

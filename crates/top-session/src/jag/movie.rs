@@ -1,170 +1,92 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Jaguar input recording: a File checkpoint of the start and the accepted
-//! inputs in order, device changes included.
+//! Private playback of applied Jaguar input at the original exclusive cuts.
 
-use alloc::vec::Vec;
-use top_host_api::{CoreSession, HostEvent, StateContext, StateError, StateSource, Time};
+use alloc::{sync::Arc, vec::Vec};
+use top_host_api::{StateContext, StateError, Time};
 
-use super::JagSession;
-use crate::{MovieEvent, state::Buffer};
+use super::{Input, JagReplayIdentity, JagSession};
+use crate::state::Buffer;
 
-/// A recording. To replay it, restore the start, then run to each entry's
-/// cut and push its event.
+/// A Jaguar input recording and its portable starting checkpoint.
+#[derive(Clone, Debug)]
 pub struct JagMovie {
+    identity: JagReplayIdentity,
     checkpoint: Vec<u8>,
-    pub events: Vec<MovieEvent>,
+    end: Time,
+    pub(super) events: Vec<(Time, Input)>,
 }
 
 impl JagMovie {
-    pub(super) fn record(&mut self, cut: Time, event: HostEvent) {
-        self.events.push(MovieEvent { cut, event });
+    #[must_use]
+    pub const fn identity(&self) -> JagReplayIdentity {
+        self.identity
     }
 
-    /// Restore the starting cut, attached devices and pending inputs.
-    ///
-    /// # Errors
-    /// The File reader refuses incompatible content, machine or schema.
-    pub fn restore_start(&self, session: &mut JagSession) -> Result<(), StateError> {
-        session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
+    #[must_use]
+    pub const fn end(&self) -> Time {
+        self.end
+    }
+}
+
+pub(super) struct Playback {
+    pub movie: Arc<JagMovie>,
+    pub cursor: usize,
+}
+
+impl Playback {
+    pub fn next(&self) -> Option<(Time, Input)> {
+        self.movie.events.get(self.cursor).copied()
     }
 }
 
 impl JagSession {
-    /// Start recording accepted inputs from this cut. Loading a state ends
-    /// the recording.
+    /// Record from the current field cut, before submitting the next input.
     ///
     /// # Errors
-    /// The session must support a File checkpoint at the starting cut.
+    /// The session must be live, idle between fields and have no queued input.
     pub fn begin_movie(&mut self) -> Result<(), StateError> {
+        if self.private
+            || self.field.is_some()
+            || self.recording.is_some()
+            || self.playback.is_some()
+            || !self.events.is_empty()
+        {
+            return Err(StateError::Refused);
+        }
         let mut checkpoint = Buffer(Vec::new());
-        self.save_state(StateContext::File, &mut checkpoint)?;
-        self.movie = Some(JagMovie {
+        self.save_bytes(StateContext::File, &mut checkpoint)?;
+        self.recording = Some(JagMovie {
+            identity: self.replay_identity(),
             checkpoint: checkpoint.0,
+            end: self.cut(),
             events: Vec::new(),
         });
         Ok(())
     }
 
+    /// Finish recording at a field cut.
     pub fn finish_movie(&mut self) -> Option<JagMovie> {
-        self.movie.take()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::string::String;
-    use core::num::NonZeroU64;
-    use top_core::jag::{Controller, Firmware};
-    use top_host_api::{
-        AudioSink, ExecutionPhase, HostEventKind, PcmBatch, PortSet, RunControl, RunOutcome,
-    };
-
-    use super::*;
-
-    struct Discard;
-    impl AudioSink for Discard {
-        fn push(&mut self, _: PcmBatch<'_>) {}
-    }
-
-    fn session() -> JagSession {
-        // Stack pointer, reset vector and a BRA.S to itself.
-        let mut console = [0; 0x102];
-        console[..8].copy_from_slice(&[0x00, 0x20, 0x00, 0x00, 0x00, 0xe0, 0x01, 0x00]);
-        console[0x100..].copy_from_slice(&[0x60, 0xfe]);
-        let labels: [String; 8] = Default::default();
-        JagSession::boot(
-            Firmware::synthetic(&console),
-            None,
-            0,
-            NonZeroU64::MIN,
-            "test",
-            &labels,
-        )
-        .unwrap()
-    }
-
-    fn frame(session: &mut JagSession) {
-        let control = RunControl {
-            video: false,
-            audio: false,
-            audio_never_needed: true,
-            phase: ExecutionPhase::Retained,
-        };
-        assert_eq!(
-            session.advance(control, &mut Discard),
-            RunOutcome::FrameDone
-        );
-    }
-
-    fn state(session: &mut JagSession) -> Vec<u8> {
-        let mut out = Buffer(Vec::new());
-        session
-            .save_state(StateContext::SameBinary, &mut out)
-            .unwrap();
-        out.0
-    }
-
-    fn push(session: &mut JagSession, kind: HostEventKind) {
-        session.push_event(HostEvent { at: None, kind }).unwrap();
-    }
-
-    #[test]
-    fn a_movie_with_live_device_changes_replays_identically() {
-        let mut live = session();
-        frame(&mut live);
-        live.begin_movie().unwrap();
-        live.set_device(0, u32::from(Controller::TeamTap as u8))
-            .unwrap();
-        push(
-            &mut live,
-            HostEventKind::TapPad {
-                ea: false,
-                port: 0,
-                socket: 2,
-                buttons: 0x200,
-            },
-        );
-        push(
-            &mut live,
-            HostEventKind::JagTapSocket {
-                port: 0,
-                socket: 3,
-                connected: false,
-            },
-        );
-        frame(&mut live);
-        push(
-            &mut live,
-            HostEventKind::JagAttach {
-                port: 1,
-                device: Controller::MouseSt as u8,
-            },
-        );
-        push(
-            &mut live,
-            HostEventKind::Mouse {
-                port: 1,
-                dx: 500,
-                dy: -3,
-                buttons: 1,
-            },
-        );
-        frame(&mut live);
-        let movie = live.finish_movie().unwrap();
-        assert_eq!(movie.events.len(), 5);
-
-        let mut replay = session();
-        movie.restore_start(&mut replay).unwrap();
-        for entry in &movie.events {
-            while replay.cut() != entry.cut {
-                frame(&mut replay);
-            }
-            replay.push_event(entry.event.clone()).unwrap();
+        if self.field.is_some() {
+            return None;
         }
-        while replay.cut() != live.cut() {
-            frame(&mut replay);
+        let mut movie = self.recording.take()?;
+        movie.end = self.cut();
+        Some(movie)
+    }
+
+    /// Restore the starting checkpoint and consume the recording privately.
+    ///
+    /// # Errors
+    /// Refuses mismatched settings or other identity data, a bad checkpoint
+    /// or a conflicting recording or playback.
+    pub fn play_movie(&mut self, movie: Arc<JagMovie>) -> Result<(), StateError> {
+        if self.field.is_some() || self.recording.is_some() || self.playback.is_some() {
+            return Err(StateError::Refused);
         }
-        assert_eq!(replay.device(1), live.device(1));
-        assert_eq!(state(&mut replay), state(&mut live));
+        self.check_peer(movie.identity)?;
+        self.load_bytes(StateContext::File, &movie.checkpoint)?;
+        self.private = true;
+        self.playback = Some(Playback { movie, cursor: 0 });
+        Ok(())
     }
 }

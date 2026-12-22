@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
+use alloc::{string::String, vec::Vec};
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, CdlFlags, LastWriter, MemorySearchEndian,
     MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction, RuleOptions,
-    RuleSelector, RuleTrigger, StepUnit, StopDetail, StopReason, WriterOrigin,
+    MemorySearchSignedness, MemorySearchWidth, Probe, RegisterPoke, Rule, RuleAction, RuleOptions,
+    RuleSelector, RuleTrigger, SourceId, SourceView, StepUnit, StopDetail, StopReason,
+    WriterOrigin,
 };
+use top_probe::symbols::v810::V810Symbols;
 
 use super::*;
 
@@ -16,6 +19,7 @@ fn program(assemble: impl FnOnce(&mut fixture::Asm)) -> PcfxSession {
     let mut asm = fixture::Asm::new();
     assemble(&mut asm);
     let load = PcfxBoot {
+        program: None,
         bios: PcfxBios::synthetic(fixture::boot_image(&asm.finish()).into_boxed_slice()).unwrap(),
         fxbmp: false,
         discs: Vec::new(),
@@ -444,6 +448,82 @@ fn backup_writer_resolves_low_lane_cells_and_honors_the_guest_gate() {
 }
 
 #[test]
+fn pcfx_event_capture_keeps_one_committed_write_across_stops() {
+    use top_host_api::{PcfxChip, PcfxEventKind};
+
+    let mut session = accesses();
+    let mut play = accesses();
+    assert_eq!(session.pcfx_events_tracking(), Some(false));
+    session.set_pcfx_events(true).unwrap();
+    let rules = install_access_rules(&mut session);
+    for expected in [rules[0], rules[1], rules[2], rules[3]] {
+        assert_eq!(stop(&mut session).stops[0].rule_id, expected);
+    }
+    let view = session.pcfx_events_view().unwrap();
+    let writes: Vec<_> = view
+        .fields
+        .iter()
+        .flat_map(|field| field.events.iter())
+        .filter(|event| {
+            matches!(
+                event.kind,
+                PcfxEventKind::Write {
+                    chip: PcfxChip::System,
+                    port: 0xc80,
+                    value: 7,
+                    pc: Some(_),
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].at.edge + 1, view.cut.edge);
+    assert!(u32::from(writes[0].beam.dot) <= view.last_dot);
+    assert_eq!(stop(&mut session).stops[0].rule_id, rules[4]);
+    field(&mut session);
+    field(&mut play);
+    assert_eq!(session.state_hash().unwrap(), play.state_hash().unwrap());
+    assert_eq!(session.digests(), play.digests());
+
+    session.clear_pcfx_events().unwrap();
+    assert!(session.pcfx_events_view().unwrap().fields.is_empty());
+    session.set_pcfx_events(false).unwrap();
+    assert_eq!(session.pcfx_events_tracking(), Some(false));
+}
+
+#[test]
+fn pcfx_video_pages_leave_the_machine_unchanged() {
+    use top_host_api::{Huc6270Request, PcfxVideoRequest, PcfxVideoView};
+
+    let mut session = accesses();
+    let before = session.state_hash().unwrap();
+    for request in [
+        PcfxVideoRequest::VdcA(Huc6270Request::default()),
+        PcfxVideoRequest::VdcB(Huc6270Request::default()),
+        PcfxVideoRequest::King { layer: 0 },
+        PcfxVideoRequest::Kram { start: u32::MAX },
+        PcfxVideoRequest::Rainbow,
+        PcfxVideoRequest::Encoder,
+    ] {
+        match session.pcfx_video_view(request).unwrap() {
+            PcfxVideoView::VdcA(view) | PcfxVideoView::VdcB(view) => {
+                assert_eq!(view.image.pixels.len(), 128 * 128);
+                assert_eq!(view.tile_pages, 16);
+            }
+            PcfxVideoView::King(view) => assert_eq!(view.image.pixels.len(), 256 * 240),
+            PcfxVideoView::Kram(view) => {
+                assert_eq!(view.start, view.end - 128);
+                assert_eq!(view.words, [0xffff; 128]);
+            }
+            PcfxVideoView::Rainbow(view) => assert!(view.image.is_none()),
+            PcfxVideoView::Encoder(view) => assert_eq!(view.planes.len(), 7),
+        }
+    }
+    assert_eq!(session.state_hash().unwrap(), before);
+}
+
+#[test]
 fn pcfx_replay_preserves_trace_evictions_cdl_and_timing() {
     fn enable(session: &mut PcfxSession) {
         let config = top_host_api::TraceConfig {
@@ -585,4 +665,119 @@ fn pcfx_guest_detector_requires_fatal_exception_entry() {
     assert!(session.take_guest_diagnostics().is_empty());
     session.clear_pcfx_faults().unwrap();
     assert!(session.pcfx_faults_view().unwrap().found.is_empty());
+}
+
+#[path = "../../../../top-probe/tests/v810_elf/mod.rs"]
+mod v810_elf;
+
+/// Names and lines of the mailbox layout, with a line of source text each.
+fn symbols() -> V810Symbols {
+    let mut symbols = V810Symbols::default();
+    let elf = v810_elf::Fixture::default().build();
+    assert_eq!(
+        symbols.import([
+            ("game.elf", elf.as_slice()),
+            ("game.map", b"v810 fff00000 entry\n".as_slice()),
+        ]),
+        Vec::<String>::new()
+    );
+    symbols.load_sources(|_, _, _| Ok("; source\n".repeat(32)));
+    symbols
+}
+
+fn named() -> PcfxSession {
+    let mut session = program(|asm| {
+        asm.op32(0x28, 0, 1, 0x1000); // MOVEA 0x1000, r0, r1
+        asm.op16(0x10, 7, 2); // MOV 7, r2
+        asm.op16(0x10, 1, 3); // MOV 1, r3
+        asm.op32(0x37, 1, 2, 0); // ST.W r2, 0[r1]
+        asm.op16(0x1a, 0, 0); // HALT
+    });
+    session.set_symbols(symbols());
+    session
+}
+
+fn source_line(line: u32) -> RuleSelector {
+    RuleSelector::SourceLine {
+        file: "mailbox.s".into(),
+        line,
+        bound_line: None,
+    }
+}
+
+#[test]
+fn a_source_line_binds_to_code_and_stops_there() {
+    let mut session = named();
+    let id = rule(&mut session, source_line(12));
+    assert_eq!(rule(&mut session, source_line(14)), id);
+    assert_eq!(
+        session.set_rule(Rule {
+            source: SourceId(PCFX_V810.0 + 1),
+            selector: source_line(12),
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+    let rules = session.rules();
+    let [(_, installed)] = rules.as_slice() else {
+        panic!("one rule")
+    };
+    assert_eq!(
+        installed.selector,
+        RuleSelector::SourceLine {
+            file: "testroms/pcfx/mailbox.s".into(),
+            line: 12,
+            bound_line: Some(14),
+        }
+    );
+    let reason = stop(&mut session);
+    let location = reason.stops[0].location.as_ref().unwrap();
+    assert_eq!(location.pc, BASE + 8);
+    let Some(SourceView::Excerpt { current_line, .. }) =
+        session.source_view(PCFX_V810, Some(BASE + 8), true)
+    else {
+        panic!("excerpt")
+    };
+    assert_eq!(current_line, 14);
+    // New names end the breakpoints bound to the old table.
+    session.set_symbols(V810Symbols::default());
+    assert!(session.rules().is_empty());
+}
+
+#[test]
+fn names_reach_the_listing_the_lookup_and_label_breakpoints() {
+    let mut session = named();
+    let rows = session.listing(PCFX_V810, BASE, 2).unwrap();
+    assert_eq!(rows[0].label, Some(("entry".into(), 0)));
+    assert_eq!(rows[1].label, Some(("entry".into(), 4)));
+    assert_eq!(
+        session.symbol_at(PCFX_V810, BASE + 10, None),
+        Some(("fixture_done".into(), 2))
+    );
+    assert_eq!(
+        session.space_symbol(PCFX_BIOS, 8),
+        Some(("fixture_done".into(), 0))
+    );
+    assert_eq!(
+        session.break_at_label("nowhere"),
+        Err(DebugError::InvalidTarget)
+    );
+    session.break_at_label("v810:fixture_done").unwrap();
+    assert_eq!(
+        stop(&mut session).stops[0].location.as_ref().unwrap().pc,
+        BASE + 8
+    );
+}
+
+#[test]
+fn without_line_data_there_is_no_source_and_no_line_breakpoint() {
+    let mut session = accesses();
+    assert_eq!(session.source_view(PCFX_V810, Some(BASE), false), None);
+    assert_eq!(
+        session.set_rule(Rule {
+            source: PCFX_V810,
+            selector: source_line(1),
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(session.symbol_at(PCFX_V810, BASE, None), None);
 }

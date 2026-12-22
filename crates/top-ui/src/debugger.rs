@@ -7,6 +7,7 @@
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
 mod console;
 mod hardware;
+mod interrupt_breaks;
 mod memory;
 mod source;
 mod symbols;
@@ -656,6 +657,15 @@ impl Debugger {
     /// Labels from a Pocket program's `game.map` / `game.sym` sidecars.
     pub fn set_ngp_symbols(&mut self, symbols: &top_probe::ngp::NgpSymbols) {
         self.symbols = symbols::Browser::pocket(symbols);
+    }
+
+    /// Names from a PC-FX program's sidecars, for the CPU at `source`.
+    pub fn set_v810_symbols(
+        &mut self,
+        source: top_host_api::SourceId,
+        symbols: &top_probe::symbols::v810::V810Symbols,
+    ) {
+        self.symbols = symbols::Browser::v810(source.0, symbols);
     }
 
     pub fn clear_symbols(&mut self) {
@@ -1643,6 +1653,7 @@ impl Debugger {
                 });
             }
         }
+        cmd = interrupt_breaks::show(ui, probe, cpu.source, rules).or(cmd);
         self.rule_list(ui, probe, rules, &mut cmd);
         cmd
     }

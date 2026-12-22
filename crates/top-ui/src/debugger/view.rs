@@ -23,6 +23,14 @@ pub struct ViewRequest {
 }
 
 impl ViewRequest {
+    /// Whether the Atari 5200 video pages need the field observer.
+    #[must_use]
+    pub fn a5200_video(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a5200_video)
+    }
+
     #[must_use]
     pub fn vdp_only(capture: crate::vdp::Capture) -> Self {
         Self {
@@ -186,6 +194,7 @@ struct CpuView {
     history: Option<top_host_api::CallHistory>,
     navigation: bool,
     conditional_access: bool,
+    interrupt_breaks: &'static [(&'static str, top_host_api::RuleTrigger)],
     io_mask: u64,
     listing_pc: Option<u32>,
     source: Option<SourceView>,
@@ -218,6 +227,7 @@ impl CpuView {
             history,
             navigation,
             conditional_access: probe.supports_conditional_access(master),
+            interrupt_breaks: probe.interrupt_breaks(master),
             io_mask: probe.io_address_mask(master),
             listing_pc,
             source: probe.source_view(master, current_pc, interleaved),
@@ -269,6 +279,12 @@ pub struct View {
 }
 
 impl View {
+    /// Whether this workspace offers Jaguar capture tools.
+    #[must_use]
+    pub fn jag_capture_supported(&self) -> bool {
+        self.tool_panels.contains(&super::tools::Panel::JagLoad)
+    }
+
     /// One immutable listing location built solely from the issuing CPU's captured bytes.
     #[must_use]
     pub fn from_event(event: &top_host_api::observe::ObservationRecord) -> Self {
@@ -326,6 +342,12 @@ impl Probe for View {
     }
     fn supports_navigation(&self, source: SourceId) -> bool {
         self.cpu(source).is_ok_and(|view| view.navigation)
+    }
+    fn interrupt_breaks(
+        &self,
+        source: SourceId,
+    ) -> &'static [(&'static str, top_host_api::RuleTrigger)] {
+        self.cpu(source).map_or(&[], |view| view.interrupt_breaks)
     }
     fn supports_conditional_access(&self, source: SourceId) -> bool {
         self.cpu(source).is_ok_and(|view| view.conditional_access)
