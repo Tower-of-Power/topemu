@@ -248,6 +248,12 @@ impl System<Pcfx> {
         Ok(Self::new(synced))
     }
 
+    /// Identity of the running console for same-instance snapshots.
+    #[must_use]
+    pub const fn pcfx_instance(&self) -> u64 {
+        self.machine.instance()
+    }
+
     #[must_use]
     pub const fn pcfx_profile(&self) -> PcfxProfile {
         self.machine.sys.params.profile

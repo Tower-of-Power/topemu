@@ -257,6 +257,7 @@ pub use effects::EffectJournal;
 pub use observe::{Admit, Observation, ObservationFact, ObservationView};
 pub use persistence::{
     GgPairBootError, PcbBatteryWrite, SavePage, SaveStoreId, SaveWrite, WriteAck,
+    pcfx_backup_filename,
 };
 pub use rewind::{RewindCapture, RewindResult};
 pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};

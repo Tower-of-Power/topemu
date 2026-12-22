@@ -28,10 +28,11 @@ use top_host_api::{
 };
 
 use crate::{
-    FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, system::profiled_play,
-    system::stopped,
+    FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, persistence::PcfxBackups,
+    system::profiled_play, system::stopped,
 };
 
+mod backup;
 mod input;
 mod movie;
 mod present;
@@ -75,6 +76,7 @@ pub enum PcfxLaunchError {
     Firmware(PcfxBiosError),
     /// The board mounts no CD drive yet.
     DiscUnsupported,
+    Backup(PcfxSaveStore),
 }
 
 impl core::fmt::Display for PcfxLaunchError {
@@ -82,6 +84,7 @@ impl core::fmt::Display for PcfxLaunchError {
         match self {
             Self::Firmware(error) => error.fmt(out),
             Self::DiscUnsupported => out.write_str("PC-FX disc playback is not available yet."),
+            Self::Backup(store) => write!(out, "Invalid PC-FX {} backup image.", store.name()),
         }
     }
 }
@@ -92,6 +95,7 @@ impl core::error::Error for PcfxLaunchError {}
 #[allow(clippy::struct_excessive_bools)] // Independent timeline flags.
 pub struct PcfxSession {
     system: System<Pcfx>,
+    backups: PcfxBackups,
     instance: NonZeroU64,
     info: CoreInfo,
     devices: Vec<PortDevice>,
@@ -149,16 +153,46 @@ impl PcfxSession {
     /// # Errors
     /// Refuses firmware the board does not admit and any disc.
     pub fn boot(boot: PcfxBoot, instance: NonZeroU64) -> Result<Self, PcfxLaunchError> {
+        Self::boot_with_backups(boot, instance, None, None)
+    }
+
+    /// Cold boot with validated primary images for any fitted backup stores.
+    /// Missing images keep the board's formatted power-on contents.
+    ///
+    /// # Errors
+    /// Refuses unsupported media, a wrong-sized image or an image for an unfitted store.
+    pub fn boot_with_backups(
+        boot: PcfxBoot,
+        instance: NonZeroU64,
+        internal: Option<&[u8]>,
+        fxbmp: Option<&[u8]>,
+    ) -> Result<Self, PcfxLaunchError> {
         if boot.disc.is_some() {
             return Err(PcfxLaunchError::DiscUnsupported);
         }
-        let system = power_on(
+        let mut system = power_on(
             boot.bios,
             boot.fxbmp,
             instance,
             [PcfxPortDevice::Pad, PcfxPortDevice::None],
         )?;
-        Ok(Self {
+        for (store, image) in PcfxSaveStore::ALL.into_iter().zip([internal, fxbmp]) {
+            if let Some(image) = image
+                && !system.pcfx_seed_backup(store, image)
+            {
+                return Err(PcfxLaunchError::Backup(store));
+            }
+        }
+        Ok(Self::from_pcfx_system(system))
+    }
+
+    /// Wrap a configured board and use its current backup cells as the initial baseline.
+    #[must_use]
+    pub fn from_pcfx_system(system: System<Pcfx>) -> Self {
+        // The board constructor binds the machine to a nonzero instance.
+        let instance = NonZeroU64::new(system.pcfx_instance()).unwrap_or(NonZeroU64::MIN);
+        Self {
+            backups: PcfxBackups::new(&system),
             capture: Capture::new(system.pcfx_field(), system.pcfx_pcm_index()),
             states: Box::new(state::Tools::new(&system)),
             options: vec![fxbmp_option()],
@@ -189,7 +223,7 @@ impl PcfxSession {
             private: false,
             gate: IntegrityGate::default(),
             profiling: None,
-        })
+        }
     }
 
     /// Power cycle the console, keeping what is plugged into its ports.
@@ -213,6 +247,7 @@ impl PcfxSession {
             power_on(bios, profile.fxbmp(), instance, ports).map_err(|_| EventError::Refused)?;
         system.pcfx_carry_backups(&self.system);
         self.system = system;
+        self.backups.rebase(&self.system);
         self.instance = instance;
         self.states = Box::new(state::Tools::new(&self.system));
         self.slots.clear();
@@ -633,6 +668,9 @@ impl CoreSession for PcfxSession {
         self.private |= !retained;
         if self.finish_field(ctl.video).is_err() {
             return self.stop(target);
+        }
+        if retained && !self.private && self.cadence.is_some_and(|(_, complete)| complete) {
+            self.backups.confirm(&self.system);
         }
         if ctl.audio && !self.capture.pcm.frames.is_empty() {
             out.audio.push(self.capture.pcm.batch());

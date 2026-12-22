@@ -11,6 +11,8 @@ use std::{
     thread,
 };
 
+use top_core::pcfx::PcfxSaveStore;
+
 mod ngcd_card;
 use ngcd_card::{CardConflict, ProfileCard};
 pub use ngcd_card::{ngcd_card_is_blank, save_prepared_ngcd_card_if_blank};
@@ -19,6 +21,7 @@ enum SaveSource {
     None,
     Regular,
     ProfileCard,
+    PcfxBackup(PcfxSaveStore),
     Pcb(usize),
 }
 
@@ -43,6 +46,13 @@ impl SaveWorker {
 
     pub(crate) fn start_profile_card(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
         Self::start_impl(path, SaveSource::ProfileCard, atomic_replace)
+    }
+
+    pub(crate) fn start_pcfx_backup(
+        path: PathBuf,
+        store: PcfxSaveStore,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::PcfxBackup(store), atomic_replace)
     }
 
     pub(crate) fn start_pcb(path: PathBuf, capacity: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
@@ -94,6 +104,12 @@ impl SaveWorker {
                         card = Some(store);
                         bytes
                     }),
+                    SaveSource::PcfxBackup(store) => {
+                        ProfileCard::open_pcfx(&path, store).map(|(writer, bytes)| {
+                            card = Some(writer);
+                            bytes
+                        })
+                    }
                     SaveSource::Pcb(capacity) => lock_pcb(&path).and_then(|lock| {
                         _pcb_lock = Some(lock);
                         let initial = read_pcb(&path, capacity)?;
@@ -199,7 +215,7 @@ fn write_full(
         crate::bram_backup::preserve(path, bytes)?;
     }
     if let Some(card) = card {
-        card.replace(path, bytes)
+        card.replace(path, bytes, replace)
     } else {
         replace(path, bytes)
     }
@@ -387,4 +403,57 @@ pub fn save_error_path(error: &io::Error) -> Option<&Path> {
         .get_ref()?
         .downcast_ref::<SaveIoError>()
         .map(|error| error.path.as_path())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn pcfx_writer_retries_a_failed_image_replace_after_reserving_its_generation() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = PcfxSaveStore::Internal;
+        let path = scratch
+            .path()
+            .join(top_session::pcfx_backup_filename(store));
+        let mut fail = true;
+        let (worker, initial) = SaveWorker::start_impl(
+            path.clone(),
+            SaveSource::PcfxBackup(store),
+            move |destination, image| {
+                if std::mem::take(&mut fail) {
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                atomic_replace(destination, image)
+            },
+        )
+        .unwrap();
+        assert!(initial.is_none());
+
+        worker.write((1, vec![1; store.capacity()])).unwrap();
+        let (id, result) = worker
+            .replies
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(id, 1);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!path.exists());
+        assert_eq!(
+            fs::read(path.with_extension("bkp.generation")).unwrap(),
+            1u64.to_le_bytes()
+        );
+
+        let latest = vec![2; store.capacity()];
+        worker.write((2, latest.clone())).unwrap();
+        let (id, result) = worker
+            .replies
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(id, 2);
+        result.unwrap();
+        worker.close().unwrap();
+        assert_eq!(fs::read(path).unwrap(), latest);
+    }
 }
