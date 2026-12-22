@@ -185,7 +185,10 @@ pub(super) fn stage(
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let file_error = |error: &io::Error, path: &Path| refuse(load_error::from_start(error, path));
 
-    let clock = clock_start(config, &key).map_err(|error| file_error(&error, &source.path))?;
+    let clock = clock_start(config, &key).map_err(|error| {
+        let message = format!("Could not read the host clock. {error}");
+        refuse(Problem::new(message, "Game Boy Advance clock"))
+    })?;
     let bios_dir = folders.path(DataFolder::Bios, config);
     let params = params(config, &key, &bios_dir, clock)
         .map_err(|error| refuse(Problem::gba_firmware(error)))?;
