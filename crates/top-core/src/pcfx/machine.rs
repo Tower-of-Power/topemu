@@ -624,9 +624,8 @@ impl PcfxMachine {
         if until <= start {
             return;
         }
-        let quiet = self.bus.king_quiet_clocks();
+        let quiet = self.bus.king_quiet_clocks(start);
         if quiet == 0 {
-            self.settle_until = start + Q;
             return;
         }
         let until = self.coast_cpu(run, until.min(start + u64::from(quiet) * Q));
@@ -1120,7 +1119,11 @@ impl PcfxMachine {
                 debug::applied(run, self, receipt, open);
             }
             if X::OBSERVED || !self.bus.private(grant.beat) {
-                self.settle_until = at + 2 * Q;
+                // Give a write's work one ordinary clock. A read leaves the
+                // chips in a state the quiet predicates describe in full.
+                if grant.beat.write.is_some() {
+                    self.settle_until = at + Q;
+                }
                 self.interrupts(run, at, 8);
             }
         }

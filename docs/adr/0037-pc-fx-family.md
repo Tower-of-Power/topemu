@@ -447,14 +447,14 @@ the gate. Events distinguish issue from application.
 An observed run visits every master clock on which any chip can act, one
 event at a time. That conservative schedule is the reference. An unobserved
 run of the console board may **coast**: the CPU runs ahead through whole
-cached instructions that touch only main RAM and the BIOS, up to the next
-clock on which a chip can act or the CPU reaches a chip, and the chips then
-catch up in one span. The card (`Fxga`) does not coast.
+instructions that touch only main RAM and the BIOS, up to the next clock on
+which a chip can act or the CPU reaches a chip, and the chips then catch up in
+one span. The card (`Fxga`) does not coast.
 
 Coasting was admitted (#1897) after both schedules gave equal state, picture
 and sound on every compared field of the BIOS menu, the BIOS audio player, a
-synthetic disc and two commercial discs. The test
-`coasting_equals_visiting_every_clock` keeps that rule. Any wider shortcut
+synthetic disc and two commercial discs. The `coasting_equals_visiting_every_clock`
+tests keep that rule. Any wider shortcut
 needs the same comparison. Plain Play contains no observer call. A later
 optimization reports the host cost per field of unarmed Play and of an armed
 run with no matching probe.
