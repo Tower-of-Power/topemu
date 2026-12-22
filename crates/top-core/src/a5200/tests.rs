@@ -474,9 +474,11 @@ fn a5200_dli_survives_a_real_dma_hold() {
     assert_eq!(sys.machine.sys.cpu.proposal(), Some(request));
     let mut inspect = Inspect::trace(BusTrace::default(), TableKind::Exact);
     let mut slot = sys.slot();
-    // Abnormal DMA keeps every other slot, so the entry takes twice as long.
+    // SALLY gets every other slot until c19. Then the abnormal and the normal
+    // playfield clocks take one phase each, mid-entry, until past c100.
+    // Stop before line 10 can raise an NMI of its own.
     assert!(matches!(
-        sys.run_until(&mut inspect, Time::md(g(9, 100)), &mut slot),
+        sys.run_until(&mut inspect, Time::md(g(10, 8)), &mut slot),
         RunOutcome::Reached(_)
     ));
     assert!(
@@ -837,11 +839,15 @@ fn a5200_stock_bios_pc_and_vcount_oracle() {
             RunOutcome::Reached(_)
         ));
         if let Some(ProbeEvent::Insn { pc, .. }) = inspect.obs.events.last() {
+            let row = expected.next().unwrap();
             let actual = format!("{pc:04x},{:02x}", sys.a5200_peek(0xd40b));
-            assert_eq!(
-                expected.next().unwrap(),
-                actual,
-                "instruction {count}, tick {at}"
+            // VCOUNT advances at c111 (ANTIC §4). MAME advances it with the
+            // line, so its last three slots still show the current line.
+            let (line, tick) = (at / LINE_TICKS % 262, at % LINE_TICKS);
+            let late = format!("{pc:04x},{:02x}", line / 2);
+            assert!(
+                row == actual || (tick >= 111 * SLOT_TICKS && row == late),
+                "instruction {count}, tick {at}: {row} in MAME, {actual} here"
             );
             count += 1;
             if count == 8474 {
