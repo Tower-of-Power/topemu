@@ -5,11 +5,10 @@ use alloc::{vec, vec::Vec};
 use core::{num::NonZeroU64, ops::ControlFlow};
 use top_core::{
     System, Time,
-    a2600::Retain,
     a7800::{
         A7800, A7800TimingProfile, BoardEvent, DebugRun, DebugWorkspace, FrameBoundary, RunError,
     },
-    av::{self, FrameSink, PixelCode},
+    av::{self, FrameSink, PixelCode, Retain},
 };
 use top_host_api::{
     A7800AudioMix, FieldInfo, FrameRef, Line, PixelFormat, Ratio, SourceId, StopDetail,
@@ -665,8 +664,7 @@ impl Picture {
             let colours = settings.palette_region.unwrap_or(region);
             calibration = core::array::from_fn(|code| {
                 if self.tia {
-                    crate::a2600::regional_rgb_palette(colours == A7800TimingProfile::Pal)
-                        [code & 127]
+                    crate::tia::regional_rgb_palette(colours == A7800TimingProfile::Pal)[code & 127]
                 } else {
                     display_rgb(colours, code.to_le_bytes()[0])
                 }
@@ -781,7 +779,7 @@ fn tint(base: [u8; 3], swing: i32) -> [u8; 3] {
 // keep a raised black (code 0); the 7800 picture removes that pedestal, so
 // code 0 is black and full scale stays full scale.
 pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
-    let palette = crate::a2600::regional_rgb_palette(region == A7800TimingProfile::Pal);
+    let palette = crate::tia::regional_rgb_palette(region == A7800TimingProfile::Pal);
     let hue = usize::from(code >> 4) * 8;
     let scaled = usize::from(code & 15) * 7;
     let step = scaled / 15;

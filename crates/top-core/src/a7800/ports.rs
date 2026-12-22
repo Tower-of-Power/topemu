@@ -4,6 +4,10 @@
 //! The Atari 2600 jack models provide the compatible controllers. The
 //! SNES2Atari adapter clocks its serial register from RIOT port A (§6).
 
+use top_a2600::{
+    COLOUR_TICKS,
+    io::{self as a2600, A2600InputChange, Jack, mates},
+};
 use top_bus::av::VideoStandard;
 use top_cart::a7800::Controller;
 use top_maria::{Beam, ColourCode};
@@ -11,10 +15,7 @@ use top_state::Pod;
 use top_time::{A7800Timebase, Time};
 
 use super::{A7800, PowerOnError, System, gun::Gun};
-use crate::{
-    SubmitError,
-    a2600::{self, A2600InputChange, COLOUR_TICKS, Jack, mates},
-};
+use crate::SubmitError;
 
 /// A timestamped board input. Ports are 0 (left) and 1 (right).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

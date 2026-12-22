@@ -8,6 +8,7 @@ pub(crate) use adapter::AdapterWindow;
 pub(crate) use cd_adapter::CdPort;
 mod board;
 mod chips;
+pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
 pub(crate) use chips::ticks_per_second;
 mod debugger;
 pub(crate) use debugger::M68kPhaseRegisters;
@@ -54,8 +55,8 @@ use core::num::NonZeroU64;
 use top_bus::{EdgeRule, Filter, Receiver, Receiving};
 use top_m68000::{M68000, Registers};
 #[cfg(any(test, feature = "md-bench"))]
-use top_state::{MachineIdentity, Synced};
-use top_state::{MemBlock, Pod, Put, StateError, Stateful, xxh64};
+use top_state::{MachineIdentity, Synced, xxh64};
+use top_state::{MemBlock, Pod, Put, StateError, Stateful};
 use top_time::{ClockDef, DomainId, DomainTimebase, Epoch, M68000_TICKS, Ratio, Time, Z80_TICKS};
 use top_z80::{Silicon, Z80, Z80Config};
 
@@ -466,40 +467,6 @@ impl System<Md> {
             .queue_reset(at.edge, asserted)?;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
-    }
-}
-
-pub(crate) fn continuation_identity() -> [u64; 2] {
-    [
-        continuation_digest(
-            top_m68000::ENTRIES
-                .iter()
-                .map(|entry| (entry.id, entry.continuation)),
-        ),
-        continuation_digest(
-            top_z80::ENTRIES
-                .iter()
-                .map(|entry| (entry.id, entry.continuation)),
-        ),
-    ]
-}
-
-fn continuation_digest(entries: impl Iterator<Item = (u16, u64)>) -> u64 {
-    entries.fold(0, |seed, (id, contract)| {
-        xxh64(xxh64(seed, &id.to_le_bytes()), &contract.to_le_bytes())
-    })
-}
-
-pub(crate) const fn initial_main() -> Registers {
-    Registers {
-        d: [0; 8],
-        a: [0; 7],
-        usp: 0,
-        ssp: 0,
-        sr: 0x2700,
-        au: 0,
-        ird: 0,
-        irc: 0,
     }
 }
 

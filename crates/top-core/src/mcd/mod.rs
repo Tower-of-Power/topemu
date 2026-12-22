@@ -3424,7 +3424,7 @@ impl System<MdCd> {
         identity: [u8; 16],
         instance: NonZeroU64,
     ) -> Result<Self, CdLoadError> {
-        let [main, sound] = md::continuation_identity();
+        let [main, sound] = crate::cpu_identity::continuation_identity();
         Synced::new(
             m,
             instance,
