@@ -85,6 +85,11 @@ runtime_rewind!(
     top_session::SnesSession::integrity_mode
 );
 
+runtime_rewind!(
+    top_session::jag::JagSession,
+    top_session::jag::JagSession::integrity_mode
+);
+
 impl RuntimeRewind for top_session::mld::MldSession {
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()

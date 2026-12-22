@@ -509,7 +509,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         ))),
                     ) if game.cd.as_ref().is_some_and(|cd| {
                         cd.reading.kind != top_ui::shell::DiscKind::Fds
-                    }) && game.hosted.is_none() => {
+                    }) && game.hosted.is_none() && !crate::launch::jag::game_key(&game.key) => {
                         let set = game.cd.as_ref().expect("CD session").reading.detail.clone();
                         self.report(format!("Slot {} needs the same ordered disc set, console region, BIOS and machine settings. This session: {set}", slot.get()));
                     }
@@ -528,6 +528,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SETTINGS),
                         ))),
                     ) => self.report(t!("jaguar-state-machine-mismatch", slot = slot.get())),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SAVES),
+                        ))),
+                    ) => self.report(t!("jaguar-state-save-mismatch", slot = slot.get())),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(error))),
+                    ) if crate::launch::jag::game_key(&game.key) => {
+                        self.report(match error {
+                            top_host_api::StateError::Incompatible => t!("jaguar-state-machine-mismatch", slot = slot.get()),
+                            _ => t!("jaguar-state-invalid", slot = slot.get()),
+                        });
+                    }
                     // The cut moved between the check and the save: at a
                     // Developer stop inside a field, say why; anywhere
                     // else, wait for the next completed field (UX-A3).

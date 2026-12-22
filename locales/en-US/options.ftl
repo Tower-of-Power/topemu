@@ -824,6 +824,12 @@ option-jag-clock-scale-5-4 = 5/4
 option-jag-idle-loop-skip = Idle-loop skip
     .help = Skips bus fetches for a 68000 self-branch in console ROM. This can change contention.
 
+option-jag-run-ahead = Run-ahead
+    .help = Shows a predicted field while keeping audio and saves on the retained field.
+option-jag-run-ahead-0 = Off
+option-jag-run-ahead-1 = 1 field
+option-jag-run-ahead-2 = 2 fields
+
 ## PC-FX settings and Controls tab.
 
 # Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.

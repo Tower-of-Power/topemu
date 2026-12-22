@@ -274,7 +274,9 @@ pce-save-export-live = That is the file the running game saves to. Choose anothe
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = The file is { $actual } bytes; this save memory is { $expected } bytes.
 jaguar-cd-speed-unqualified = Fixed CD speeds require a qualified Jaguar CD firmware row. Select native CD speed to continue.
-jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar firmware, board and machine options.
+jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar board, firmware, media and machine settings.
+jaguar-state-save-mismatch = Slot { $slot } requires the EEPROM and Memory Track images from the start of the original session.
+jaguar-state-invalid = Slot { $slot } could not be loaded because the Jaguar state is invalid or damaged.
 jaguar-claim-cd-speed = Integrity claims require guest-controlled Jaguar CD data speed.
 jaguar-claim-clock-scale = Integrity claims require the stock Jaguar console clock.
 jaguar-claim-idle-loop = Integrity claims require Jaguar idle-loop skipping to be off.
