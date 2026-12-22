@@ -4,8 +4,9 @@
 use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
-use top_audio::pce::{PceMixState, PceMixer};
+use top_audio::pce::{OutputPath, PceMixer};
 use top_huc6280::{Cpu, Phase, Snapshot};
+use top_hucpsg::{Psg, PsgScalars};
 use top_state::{
     Form, Get, MachineIdentity, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -26,7 +27,7 @@ use super::{
     input::{self, Input, PadState, PceButtons},
     mapper::{self, CardState},
     profile::PceProfile,
-    sound::{self, MixState, Sound},
+    sound::{self, SoundState},
     video::{self, Raster, Video},
 };
 use crate::System;
@@ -79,15 +80,10 @@ impl Parameters {
         self.media.len() - 1
     }
 
-    pub(super) fn cd_mixer(&self) -> Option<PceMixer> {
-        use super::profile::PceRevision;
-        use top_hucpsg::Revision;
-        let revision = match self.profile.revision {
-            PceRevision::Huc6280 => Revision::HuC6280,
-            PceRevision::Huc6280A => Revision::HuC6280A,
-        };
-        self.cd
-            .map(|cd| PceMixer::power_on(revision, cd.unit.output()))
+    /// The configuration's power-on mixer.
+    pub(super) fn mixer(&self) -> PceMixer {
+        let path = self.cd.map_or(OutputPath::Card, |cd| cd.unit.output());
+        PceMixer::power_on(sound::revision(self.profile), path)
     }
 
     fn parts(&self) -> [u8; 9] {
@@ -103,6 +99,7 @@ impl Parameters {
         let medium = &self.media[0];
         let mut digest = Sha256::new();
         digest.update(board::POLICY);
+        digest.update(sound::POLICY);
         digest.update(self.table);
         digest.update(CPU_BEHAVIOUR.to_be_bytes());
         digest.update(CPU_CONTRACT.to_be_bytes());
@@ -148,6 +145,10 @@ impl Parameters {
                 IdentityField {
                     name: "parts and decode",
                     bytes: &self.parts(),
+                },
+                IdentityField {
+                    name: "PSG and mixer",
+                    bytes: sound::POLICY,
                 },
                 IdentityField {
                     name: "Exact table",
@@ -318,7 +319,7 @@ pub struct PceScalars {
     #[id(3)]
     input: PadState,
     #[id(4)]
-    mix: MixState,
+    mix: SoundState,
     #[id(5)]
     board: BoardState,
     #[id(6)]
@@ -327,8 +328,8 @@ pub struct PceScalars {
     cd: Option<CdState>,
     #[id(8)]
     bram: BramState,
-    #[id(9)]
-    cd_mix: PceMixState,
+    #[id(10)]
+    psg: PsgScalars,
 }
 
 macro_rules! instances {
@@ -348,12 +349,9 @@ macro_rules! instances {
         }
         $visit!(cpu, Snapshot, CPU_PATH, Cpu::CHUNK, Cpu::VERSION);
         $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
-        if $configured {
-            $visit!(cd_mix, PceMixState, sound::PATH, sound::CHUNK, 2u16);
-        } else {
-            $visit!(mix, MixState, sound::PATH, sound::CHUNK, VERSION);
-        }
+        $visit!(mix, SoundState, sound::PATH, sound::CHUNK, sound::VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
+        $visit!(psg, PsgScalars, Psg::PATH, Psg::CHUNK, Psg::VERSION);
         $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
     };
 }
@@ -364,13 +362,13 @@ impl Machine {
         PceScalars {
             cd: cd.map(super::expansion::CdExpansion::save),
             bram: cd.map_or_else(BramState::default, |cd| cd.gate),
-            cd_mix: self.devices.sound.cd_mix(),
             card: self.devices.card.save(),
             cpu: self.cpu.snapshot(),
             input: self.devices.input.save(),
             mix: self.devices.sound.save(),
             board: self.board,
             video: self.devices.video.save(),
+            psg: self.devices.sound.save_psg(),
         }
     }
 }
@@ -393,12 +391,9 @@ impl Stateful for Machine {
         self.devices.card.load(s.card);
         self.cpu.load_scalars(&s.cpu);
         self.devices.input = Input::Pad(s.input);
-        match (&mut self.devices.expansion, &mut self.devices.sound) {
-            (Expansion::Cd(cd), Sound::Cd(mixer)) => {
-                cd.restore(s.cd.as_ref().expect("validated CD state"), s.bram);
-                mixer.restore(s.cd_mix).expect("validated CD mixer state");
-            }
-            (_, sound) => *sound = Sound::Silent(s.mix),
+        self.devices.sound.load(s.mix, &s.psg);
+        if let Expansion::Cd(cd) = &mut self.devices.expansion {
+            cd.restore(s.cd.as_ref().expect("validated CD state"), s.bram);
         }
         self.devices.video = Video::Blank(s.video);
         self.board = s.board;
@@ -406,6 +401,7 @@ impl Stateful for Machine {
 
     fn validate(s: &PceScalars, config: &Parameters) -> Result<(), StateError> {
         Cpu::validate(&s.cpu, &())?;
+        s.mix.validate(&s.psg, config.profile, config.mixer())?;
         if !s.card.fits(config.profile.mapper)
             || s.input.pins > 3
             || s.cd.is_some() != config.cd.is_some()
@@ -425,6 +421,9 @@ impl Stateful for Machine {
             || Grid::align(edge, MASTER, 0) != Some(board.next_master)
             || board.cpu_edge != board.next_master.checked_sub(Grid::MASTER)
             || !s.video.valid(edge)
+            || !s
+                .mix
+                .valid_cut(&s.psg, config.profile, config.mixer(), edge)
             || !board.valid_queue(edge)
             || !s.valid_expansion(config, edge)
             || !s.valid_cpu_cut(edge)
@@ -435,13 +434,17 @@ impl Stateful for Machine {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        const _: () = assert!(MemId::ordered(&[
-            cd::board::BRAM,
-            mapper::RAM,
-            cd::board::WORK,
-            cd::board::STAGED,
-            board::WRAM,
-        ]));
+        const _: () = assert!(
+            MemId::ordered(&[
+                cd::board::BRAM,
+                mapper::RAM,
+                cd::board::WORK,
+                cd::board::STAGED,
+                board::WRAM,
+                sound::WAVE,
+            ]),
+            "unordered memory block IDs"
+        );
         if let Expansion::Cd(cd) = &self.devices.expansion {
             f(&cd.bram);
         }
@@ -453,6 +456,7 @@ impl Stateful for Machine {
             f(&cd.drive.staged);
         }
         f(&self.devices.wram);
+        self.devices.sound.psg().blocks(f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -467,6 +471,24 @@ impl Stateful for Machine {
             f(&mut cd.drive.staged);
         }
         f(&mut self.devices.wram);
+        self.devices.sound.psg_mut().blocks_mut(f);
+    }
+
+    fn validate_block_wire(
+        &self,
+        id: MemId,
+        wire: &[u8],
+        s: &PceScalars,
+        cut: Time,
+    ) -> Result<(), StateError> {
+        if id == sound::WAVE {
+            self.devices
+                .sound
+                .psg()
+                .validate_block_wire(id, wire, &s.psg, cut)
+        } else {
+            Ok(())
+        }
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -551,7 +573,7 @@ fn describe_instances<W: Put>(w: &mut W, configured: bool) {
 impl PceScalars {
     fn valid_expansion(&self, config: &Parameters, edge: u64) -> bool {
         let Some(cd) = &self.cd else {
-            return self.mix.valid(edge);
+            return true;
         };
         let board = &self.board;
         cd.valid(edge, config.disc_count(), board.ordinal)
@@ -560,15 +582,6 @@ impl PceScalars {
                 board.queue[..board.queued()]
                     .iter()
                     .all(|p| p.ordinal != e.ordinal)
-            })
-            && config.cd_mixer().is_some_and(|mut mixer| {
-                mixer.restore(self.cd_mix).is_ok()
-                    && mixer.index() == edge.saturating_sub(1) / Grid::PCM
-                    && (if edge == 0 {
-                        mixer.at() == 0
-                    } else {
-                        mixer.at() < edge
-                    })
             })
             && (if edge == 0 {
                 board.irq == 0 && board.irq_since == 0
@@ -630,6 +643,10 @@ impl PceScalars {
 }
 
 impl FileMachine for Machine {
+    fn needs_block_wire(&self, id: MemId) -> bool {
+        id == sound::WAVE
+    }
+
     fn visit<V: Visitor>(s: &mut PceScalars, visitor: &mut V) -> Result<(), Error> {
         visit_instances(s, visitor, false)
     }
