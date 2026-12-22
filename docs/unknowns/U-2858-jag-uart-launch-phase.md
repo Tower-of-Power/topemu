@@ -9,6 +9,7 @@
 
 When does the first character move from an idle holding register to the
 transmit shifter? Does an ASICLK store take effect during a character?
+What happens if software writes ASIDATA while TBE is clear?
 
 ## What the references say
 
@@ -26,4 +27,5 @@ ASICLK on an otherwise idle link. Repeat with a second byte queued.
 
 Move the first byte to the shifter one programmed bit time after the
 write. Use the baud setting at launch for its 11-bit character. Move a
-queued byte to the shifter at the preceding character's completion.
+queued byte to the shifter at the preceding character's completion. A
+write while TBE is clear replaces the queued byte.
