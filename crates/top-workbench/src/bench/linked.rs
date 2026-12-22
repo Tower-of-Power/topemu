@@ -191,8 +191,11 @@ impl<S: Seat> Bench<S> {
             let aligned = clocks
                 .iter()
                 .all(|clock| (clock.rate(), clock.phase()) == (first.rate(), first.phase()));
-            if !aligned || !cable.accepts(&clocks) {
-                return refuse(CableError::Clocks);
+            if !aligned {
+                return refuse(CableError::UnequalClocks);
+            }
+            if !cable.accepts(&clocks) {
+                return refuse(CableError::Refused);
             }
 
             let latency = cable.latency();

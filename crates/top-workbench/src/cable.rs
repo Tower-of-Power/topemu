@@ -8,7 +8,7 @@
 //! ## The cable's clock
 //!
 //! Seats joined by cables form a *component*. They have equal rates and stand
-//! at the same instant at every bench cut (T4), so one integer clock serves
+//! at the same instant at every bench cut (T4, T5), so one integer clock serves
 //! them all: the ticks they have run since power-on. A hold does not advance
 //! it, so a cable never learns that its seats waited. All times in this module
 //! are on that clock.
@@ -46,7 +46,9 @@ pub trait Cable: Send {
     /// `L`: the delay from a drive to its arrival.
     fn latency(&self) -> NonZeroU64;
     /// The grid from power-on on which a turn of the component ends (§2.5,
-    /// S5). With several cables the nearest bound counts.
+    /// S5). No longer than one nominal field of the seats, because it is also
+    /// how often their controls are sampled. With several cables the nearest
+    /// bound counts.
     fn slice(&self) -> NonZeroU64;
     /// Whether the cable works between seats with these clocks, in order of
     /// its ends that are plugged into seats. The bench has already checked
@@ -86,8 +88,10 @@ pub enum CableError {
     NoSuchConnector,
     /// Another end is already plugged in there.
     Taken,
-    /// The seats differ in rate or phase, or the cable refuses their clocks.
-    Clocks,
+    /// The seats differ in rate or phase. A declared limit of the law (T5).
+    UnequalClocks,
+    /// The cable does not work with these clocks.
+    Refused,
 }
 
 /// How the bench runs a component. The results are the same, so the choice is

@@ -600,7 +600,7 @@ fn a_cable_that_does_not_fit_is_refused() {
     assert_eq!(try_fit([3, 3], vec![good()]), None);
     assert_eq!(
         try_fit([0, 1], vec![good()]),
-        refused(0, CableError::Clocks)
+        refused(0, CableError::UnequalClocks)
     );
     assert_eq!(
         try_fit([0; 2], vec![good(), fitting(bus(), &[B], true)]),

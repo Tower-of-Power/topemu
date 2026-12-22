@@ -78,8 +78,10 @@ pub trait SeatSink {
     fn outputs(&mut self) -> SeatOutputs<'_>;
     /// The picture of a completed turn, borrowed from the seat.
     fn video(&mut self, picture: VideoOut<'_>);
-    /// Everything from here on may be taken back until the next mark or the
-    /// end of the bench turn. Only a cabled seat under
+    /// What a seat emits from here on is speculative until the next mark or
+    /// the end of the bench turn. Nothing speculative (picture, sound,
+    /// effects, save requests) may reach the host before that, and what is
+    /// taken back leaves no trace. Only a cabled seat under
     /// [`crate::Schedule::Speculative`] is marked.
     fn mark(&mut self);
     /// Drop everything since the mark, which stays. The seat runs that part
