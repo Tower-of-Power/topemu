@@ -236,7 +236,7 @@ fn ms_to_frames(ms: u32) -> u64 {
 
 fn apply_fade(frame: StereoFrame, pos: u64, play_frames: u64, fade_frames: u64) -> StereoFrame {
     let remaining = fade_frames.saturating_sub(pos.saturating_sub(play_frames));
-    if remaining == 0 {
+    if remaining == 0 || fade_frames == 0 {
         return [0, 0];
     }
     frame.map(|sample| {

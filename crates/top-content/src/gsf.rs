@@ -43,6 +43,9 @@
 //!    regions `08`..`0D` are a cartridge. A section offset is an address in
 //!    the same region, or a bare offset into the image (region `00`), so ROM
 //!    mirrors fold to 32 MiB and EWRAM mirrors to 256 KiB. \[2\]
+//!    The player uses the entry word only to choose the image: it starts at
+//!    the direct-boot address (`08000000`, or `020000C0` for multiboot), so a
+//!    program that needs another start address is not supported.
 //! 6. Library names are relative to the including file. Absolute names, drive
 //!    letters and `..` are refused, and the loader never leaves the opened
 //!    file's folder, through links either. Recursion stops at
