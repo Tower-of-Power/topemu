@@ -7,10 +7,10 @@ use alloc::{
 
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagBusView,
-    JagLoadView, JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe,
-    ProfilerView, Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId,
-    StepUnit, Time,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagAudioView,
+    JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagSaveDevice, JagSaveView,
+    JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe, ProfilerView,
+    Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
 };
 use top_probe::listing;
 
@@ -414,6 +414,34 @@ impl Probe for JagSession {
             .ok_or(DebugError::Unavailable)
     }
 
+    fn jag_devices(&self) -> Option<bool> {
+        Some(self.system.jag_profile().board == top_core::jag::Board::Cd)
+    }
+
+    fn set_jag_device_capture(&mut self, page: Option<JagDeviceCapture>) -> Result<(), DebugError> {
+        if page == Some(JagDeviceCapture::Cd) && self.jag_devices() != Some(true) {
+            return Err(DebugError::Unsupported);
+        }
+        self.set_device_capture(page);
+        Ok(())
+    }
+
+    fn jag_audio_view(&self) -> Option<JagAudioView> {
+        Some(self.audio_view())
+    }
+
+    fn jag_cd_view(&self) -> Option<JagCdView> {
+        self.cd_view()
+    }
+
+    fn jag_save_view(&self, device: JagSaveDevice) -> Option<JagSaveView> {
+        self.save_view(device)
+    }
+
+    fn jag_ports_view(&self) -> Option<JagPortsView> {
+        Some(self.ports_view())
+    }
+
     fn jag_bus_timeline_supported(&self) -> bool {
         true
     }
@@ -443,6 +471,36 @@ impl Probe for JagSession {
                     .map(|writer| (address, writer))
             }),
         })
+    }
+
+    fn jag_faults_tracking(&self) -> Option<bool> {
+        Some(self.debug.faults.is_some())
+    }
+
+    fn set_jag_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.integrity_mode() {
+                return Err(DebugError::Refused);
+            }
+            self.debug.faults.get_or_insert_with(Box::default);
+        } else {
+            self.debug.faults = None;
+        }
+        Ok(())
+    }
+
+    fn jag_faults_view(&self) -> Result<top_host_api::GuestFaultsView, DebugError> {
+        let faults = self.debug.faults.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(top_host_api::GuestFaultsView {
+            found: faults.found.clone(),
+            ram_armed: false,
+        })
+    }
+
+    fn clear_jag_faults(&mut self) -> Result<(), DebugError> {
+        let faults = self.debug.faults.as_mut().ok_or(DebugError::Unavailable)?;
+        faults.clear();
+        Ok(())
     }
 
     fn jag_video_tracking(&self) -> Option<bool> {

@@ -243,11 +243,11 @@ impl JagMachine {
                 .sample_video(at, &board.tom.raster, &mut self.bus, debug);
         }
         if let Some(cd) = &mut board.cd {
-            cd.sample(at, &mut signals);
+            cd.sample_observed(at, &mut signals, debug);
         }
         signals.jerry |= board
             .jerry
-            .sample(at, self.bus.period, signals.jerry_serial);
+            .sample(at, self.bus.period, signals.jerry_serial, debug);
         board.cart.sample(at, &mut signals);
         board.ports.sample(at, &mut signals);
 
@@ -276,7 +276,10 @@ impl JagMachine {
             };
             let busy = core::mem::take(&mut board.gpu_host_busy);
             let tick = if D::ENABLED {
-                let (tick, trace) = board.gpu.tick_debug(&mut port, busy);
+                let (tick, trace) =
+                    board
+                        .gpu
+                        .tick_debug_faults(&mut port, busy, debug.faults_enabled());
                 observe_risc(debug, Variant::Gpu, tick, trace);
                 tick
             } else {

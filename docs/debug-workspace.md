@@ -114,6 +114,8 @@ in the [Atari 2600 debugger guide](debug-atari-2600.md).
 
 See the [Game Boy and Game Boy Color debugger guide](debug-game-boy.md) for the SM83 workspace and homebrew workflows.
 
+See the [Atari 5200 debugger guide](debug-atari-5200.md) for SALLY, ANTIC, GTIA, POKEY, symbols and CDL export.
+
 See the [Atari Lynx debugger guide](debug-atari-lynx.md) for the 65SC02, Suzy, Mikey, event viewer, audio, symbol and guest-fault workflows.
 
 See the [Atari 7800 debugger guide](debug-atari-7800.md) for the SALLY and MARIA pages, DMA budget, audio, high-score and GDB workflows.

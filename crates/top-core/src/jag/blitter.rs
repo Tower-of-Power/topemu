@@ -76,6 +76,12 @@ impl Blitter {
         }
     }
 
+    pub fn debug_active_write(&self, beat: Beat) -> bool {
+        let (data, mask) = beat.word();
+        self.engine
+            .debug_active_write((beat.addr - 0xf0_2200) & !1, data, mask)
+    }
+
     pub fn bushi(&self) -> bool {
         self.engine.bushi()
     }

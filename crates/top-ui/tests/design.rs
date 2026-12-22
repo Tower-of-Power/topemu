@@ -5852,6 +5852,128 @@ fn jag_timing_page_names_beam_and_interrupts() {
     state.dump("jag-timing");
 }
 
+fn jag_device_page(mut show: impl FnMut(&mut egui::Ui)) -> State {
+    let mut gallery = gallery();
+    gallery.page([], &mut show);
+    gallery.see().page([], show)
+}
+
+#[test]
+fn jag_audio_page_shows_clock_and_both_streams() {
+    use top_host_api::{JagAudioView, JagHistory};
+    let view = JagAudioView {
+        divider: 8,
+        mode: 5,
+        sclk_millihz: Some(1_477_550_000),
+        output: JagHistory {
+            entries: vec![[5000, -6000]; 256],
+            omitted: 42,
+        },
+        cd_input: JagHistory {
+            entries: vec![[0, 1000]; 256],
+            omitted: 0,
+        },
+        ..JagAudioView::default()
+    };
+    let state = jag_device_page(|ui| top_ui::debugger::JagViewers::show_audio(ui, &view));
+    state.node(Role::Label, "Effective SCLK");
+    state.node(Role::Label, "I²S output");
+    state.node(Role::Label, "CD-DA input");
+    state.node(Role::Label, "42 older entries dropped");
+    state.dump("jag-audio");
+}
+
+#[test]
+fn jag_cd_page_shows_fifo_and_dsa() {
+    use top_host_api::{JagCdSession, JagCdView, JagDsaWord, JagHistory, JagSector, PceCdTrack};
+    let view = JagCdView {
+        disc: Some(0),
+        fifo: vec![0x0102_0304],
+        latched_low: Some(0x0304),
+        sessions: vec![
+            JagCdSession {
+                first_track: 1,
+                lead_out: 450,
+                tracks: vec![PceCdTrack {
+                    data: false,
+                    index_one: 150,
+                }],
+            },
+            JagCdSession {
+                first_track: 2,
+                lead_out: 850,
+                tracks: vec![PceCdTrack {
+                    data: true,
+                    index_one: 550,
+                }],
+            },
+        ],
+        dsa: JagHistory {
+            entries: vec![
+                (90, JagDsaWord::Command(0x0301)),
+                (180, JagDsaWord::Response(0x2002)),
+            ],
+            omitted: 0,
+        },
+        sectors: JagHistory {
+            entries: vec![JagSector {
+                at: 200,
+                disc: Some(0),
+                frame: 550,
+                readable: true,
+            }],
+            omitted: 0,
+        },
+        ..JagCdView::default()
+    };
+    let state = jag_device_page(|ui| top_ui::debugger::JagViewers::show_cd(ui, &view));
+    state.node(Role::Label, "FIFO (32-bit words)");
+    state.node(Role::Label, "01020304");
+    state.node(Role::DisclosureTriangle, "DSA command and response log");
+    state.node(Role::DisclosureTriangle, "Session 2 TOC");
+    state.dump("jag-cd");
+}
+
+#[test]
+fn jag_save_page_browses_the_private_image() {
+    use top_host_api::{JagSaveDevice, JagSaveView};
+    let view = JagSaveView {
+        generation: 1,
+        bytes: vec![0xab; 128],
+    };
+    let mut viewers = top_ui::debugger::JagViewers::default();
+    let state = jag_device_page(|ui| viewers.show_save(ui, JagSaveDevice::Cartridge, Some(&view)));
+    state.node(Role::Label, "Save devices");
+    state.node(Role::Label, "128 bytes · generation 1");
+    state.dump("jag-saves");
+}
+
+#[test]
+fn jag_ports_page_shows_live_registers_and_ports() {
+    use top_host_api::{JagController, JagControllerPort, JagPortsView};
+    let view = JagPortsView {
+        latch: 0x800e,
+        words: [0xfffe, 0xff7f],
+        ports: [
+            JagControllerPort {
+                device: JagController::TeamTap,
+                sockets: 3,
+                ..JagControllerPort::default()
+            },
+            JagControllerPort {
+                device: JagController::MouseAmiga,
+                phase: [2, 1],
+                ..JagControllerPort::default()
+            },
+        ],
+    };
+    let state = jag_device_page(|ui| top_ui::debugger::JagViewers::show_ports(ui, &view));
+    state.node(Role::Label, "Controller ports");
+    state.node(Role::Label, "Team Tap");
+    state.node(Role::Label, "Amiga mouse");
+    state.dump("jag-ports");
+}
+
 #[test]
 fn jag_bus_timeline_lists_waiters_refresh_and_page_changes() {
     // GOLDEN: design-jag-bus-timeline.png via TOP_UI_DUMP.

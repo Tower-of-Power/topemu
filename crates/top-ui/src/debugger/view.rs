@@ -95,6 +95,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a7800_memory)
     }
 
+    /// The open Jaguar page that requires retained device events.
+    #[must_use]
+    pub fn jag_device_capture(&self) -> Option<top_host_api::JagDeviceCapture> {
+        self.tools
+            .as_ref()
+            .and_then(super::tools::Request::jag_device_capture)
+    }
+
     /// Whether a `SoundBox` or KING CD panel is selected in this request.
     #[must_use]
     pub fn pcfx_audio_cd_open(&self) -> bool {
@@ -201,6 +209,7 @@ impl ViewRequest {
             .collect();
         View {
             tool_panels: super::tools::panels(probe),
+            a5200_video_tracking: probe.a5200_video_tracking(),
             editable: probe.editable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
@@ -327,6 +336,7 @@ pub struct View {
     pub(super) tools: Option<super::tools::Data>,
     /// The tool panels the session supports.
     pub(super) tool_panels: Vec<super::tools::Panel>,
+    a5200_video_tracking: Option<bool>,
     /// The physical views that accept edits, freezes and a search.
     editable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
@@ -419,6 +429,10 @@ impl View {
 }
 
 impl Probe for View {
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        self.a5200_video_tracking
+    }
+
     fn call_history(&self, source: SourceId) -> Option<top_host_api::CallHistory> {
         self.cpu(source).ok()?.history.clone()
     }

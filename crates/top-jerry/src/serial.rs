@@ -109,6 +109,14 @@ impl Serial {
         self.tx_pin = false;
     }
 
+    pub(crate) fn debug_config(self, system: u64) -> (u8, u8, Option<u64>) {
+        (
+            self.divider,
+            self.mode,
+            self.internal().then(|| self.half_period(system)),
+        )
+    }
+
     pub fn deadline(self) -> Option<u64> {
         self.next
     }

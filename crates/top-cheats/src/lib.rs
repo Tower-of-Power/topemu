@@ -317,6 +317,10 @@ pub enum System {
     PcEngine,
     /// Atari 7800 physical console SRAM and cartridge ROM banks.
     Atari7800,
+    /// Game Boy Advance. A code is a list of lines in a device format or
+    /// raw `ADDRESS:VALUE` patches, decoded as a whole by
+    /// [`gba::decode_list`]; [`decode`] refuses it.
+    GameBoyAdvance,
 }
 
 impl System {
@@ -337,6 +341,7 @@ impl System {
             Self::Nes => "nes",
             Self::Tdo => "tdo",
             Self::PcEngine => "pce",
+            Self::GameBoyAdvance => "gba",
         }
     }
 
@@ -357,6 +362,7 @@ impl System {
             "nes" => Some(Self::Nes),
             "tdo" => Some(Self::Tdo),
             "pce" => Some(Self::PcEngine),
+            "gba" => Some(Self::GameBoyAdvance),
             _ => None,
         }
     }
@@ -371,6 +377,9 @@ pub enum Kind {
     /// A raw cartridge-image byte patch (`OFFSET:VALUE`), for systems
     /// whose cartridge is a flat image.
     Rom,
+    /// A Game Boy Advance cheat device list in a named format. `Par` is
+    /// the same list with the format detected.
+    Device(gba::DeviceFormat),
 }
 
 impl Kind {
@@ -382,6 +391,7 @@ impl Kind {
             Self::Par => "par",
             Self::Ram => "ram",
             Self::Rom => "rom",
+            Self::Device(format) => format.key(),
         }
     }
 
@@ -393,7 +403,18 @@ impl Kind {
             "par" | "game-shark" => Some(Self::Par),
             "ram" => Some(Self::Ram),
             "rom" => Some(Self::Rom),
-            _ => None,
+            _ => gba::DeviceFormat::from_key(key).map(Self::Device),
+        }
+    }
+
+    /// Parse the kind of a games-index entry for `system`. A Game Boy Advance
+    /// entry may also say `auto`, which detects the device format as `par` does.
+    #[must_use]
+    pub fn from_index_key(system: System, key: &str) -> Option<Self> {
+        if system == System::GameBoyAdvance && key == "auto" {
+            Some(Self::Par)
+        } else {
+            Self::from_key(key)
         }
     }
 }
@@ -504,6 +525,9 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         return Err(DecodeError::Empty);
     }
     match (system, kind) {
+        (System::GameBoyAdvance, _) => Err(DecodeError::OutOfRange(
+            "a single code; Game Boy Advance codes are lists",
+        )),
         (System::Atari2600 | System::Atari5200 | System::Atari7800, Kind::Ram) => {
             match decode_raw(system, code)? {
                 patch @ Patch::RamByte { .. } => Ok(patch),
@@ -525,7 +549,9 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             | System::PcEngine,
             Kind::GameGenie | Kind::Par,
         )
-        | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
+        | (_, Kind::Rom | Kind::Device(_)) => {
+            Err(DecodeError::OutOfRange("the codes this system uses"))
+        }
         (System::MegaDrive, Kind::GameGenie) => decode_md_game_genie(code),
         (System::MasterSystem | System::GameBoy, Kind::GameGenie) => decode_8bit_game_genie(code),
         (System::GameBoy, Kind::Par) => decode_gb_game_shark(code),
@@ -751,7 +777,8 @@ fn in_ram(system: System, address: u32, last: u32) -> bool {
         System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
         System::Lynx => u16::try_from(last).is_ok(),
         System::GameBoy => last == address && gb_ram_address(address),
-        System::Atari5200 => false,
+        // GBA codes are lists, never single patches.
+        System::Atari5200 | System::GameBoyAdvance => false,
         System::Atari7800 => (0x1800..=last).contains(&address) && last <= 0x27ff,
         System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
         // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
@@ -1314,6 +1341,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
             !address_text.is_empty() && address_text.len() <= 4
         }
         System::Tdo => !address_text.is_empty() && address_text.len() <= 8,
+        System::GameBoyAdvance => false,
     };
     if !address_ok {
         return Err(
@@ -1521,7 +1549,8 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
                     | System::GameBoy
                     | System::Snes
                     | System::Nes
-                    | System::PcEngine => value.to_le_bytes(),
+                    | System::PcEngine
+                    | System::GameBoyAdvance => value.to_le_bytes(),
                 };
                 memory.write_word(address, bytes);
             }
@@ -1627,16 +1656,9 @@ pub fn admit_gba_index_entry(
     if entry.codes.is_empty() {
         return Err(AdmitError::NoCodes);
     }
-    let text = entry.codes.join("\n");
-    if let Some(kind @ (Kind::Ram | Kind::Rom)) = Kind::from_key(entry.kind) {
-        return gba::decode_raw_list(kind, &text).map_err(AdmitError::GbaList);
-    }
-    let format = match gba::DeviceFormat::from_key(entry.kind) {
-        Some(format) => format,
-        None if matches!(entry.kind, "auto" | "par" | "game-shark") => {
-            gba::detect_device(&text).map_err(AdmitError::GbaList)?
-        }
-        None => return Err(AdmitError::UnknownKind),
+    let kind = match Kind::from_index_key(System::GameBoyAdvance, entry.kind) {
+        Some(Kind::GameGenie) | None => return Err(AdmitError::UnknownKind),
+        Some(kind) => kind,
     };
-    gba::decode_device(format, &text).map_err(AdmitError::GbaList)
+    gba::decode_list(kind, &entry.codes.join("\n")).map_err(AdmitError::GbaList)
 }

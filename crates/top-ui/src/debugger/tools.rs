@@ -157,7 +157,7 @@ pub(super) struct Request {
     panel: Panel,
     offset: usize,
     cdl: Option<(Option<AddressSpace>, u64)>,
-    pce_cdl_export: bool,
+    cdl_export: Option<inspection::CdlExport>,
     lspc_sprite: u32,
     lspc_fix: u16,
     lspc_fix_bank: u8,
@@ -492,6 +492,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.gb_faults_tracking().is_some()
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
+        || probe.jag_faults_tracking().is_some()
     {
         panels.push(Panel::Faults);
     }
@@ -562,6 +563,14 @@ impl Request {
         matches!(self.panel, Panel::PcfxAudio | Panel::PcfxCd)
     }
 
+    pub(super) const fn jag_device_capture(&self) -> Option<top_host_api::JagDeviceCapture> {
+        if let Panel::Jag(page) = self.panel {
+            page.device_capture()
+        } else {
+            None
+        }
+    }
+
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
         if self.panel == Panel::Render
@@ -628,7 +637,10 @@ impl Request {
                         .collect();
                     Some((space, address, flags, symbols))
                 });
-                let export = self.pce_cdl_export.then(|| probe.cdl_export_source());
+                let export = self.cdl_export.map(|dialect| match dialect {
+                    inspection::CdlExport::Ca65 => probe.cdl_export_source(),
+                    inspection::CdlExport::Mads => probe.a5200_cdl_export_mads(),
+                });
                 Data::Cdl(summary, page, export)
             }
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
@@ -889,6 +901,13 @@ impl Request {
                         toggle: Box::new(Action::LynxFaults(!on)),
                         clear: Box::new(Action::ClearLynxFaults),
                     }
+                } else if let Some(on) = probe.jag_faults_tracking() {
+                    Data::GuestFaults {
+                        on,
+                        view: probe.jag_faults_view().ok().map(Box::new),
+                        toggle: Box::new(Action::JagFaults(!on)),
+                        clear: Box::new(Action::ClearJagFaults),
+                    }
                 } else if let Some(on) = probe.pcfx_faults_tracking() {
                     Data::GuestFaults {
                         on,
@@ -996,6 +1015,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::Jag(jag::Page::Audio), None),
             (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
             (Panel::GbaAudio, None),
@@ -1077,7 +1097,9 @@ impl Tools {
             cdl: (self.panel == Panel::Cdl)
                 .then(|| self.inspection.cdl_request())
                 .flatten(),
-            pce_cdl_export: self.panel == Panel::Cdl && self.inspection.pce_cdl_export_requested(),
+            cdl_export: (self.panel == Panel::Cdl)
+                .then(|| self.inspection.cdl_export_requested())
+                .flatten(),
             lspc_sprite,
             lspc_fix,
             lspc_fix_bank,
@@ -1428,7 +1450,11 @@ impl Tools {
             }
             (Panel::Trace, Data::Trace(log, meta)) => self.inspection.trace(ui, probe, log, meta),
             (Panel::Cdl, Data::Cdl(summary, page, export)) => {
-                self.inspection.pce_cdl_export_result(ui, export.as_ref());
+                self.inspection.cdl_export_result(
+                    ui,
+                    export.as_ref(),
+                    probe.a5200_video_tracking().is_some(),
+                );
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => {

@@ -273,6 +273,8 @@ shell-menu-export-tennokoe-bank = Tennokoe Bank exportieren…
 shell-menu-import-memory-base = Memory Base 128 importieren…
 # Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
 shell-menu-export-memory-base = Memory Base 128 exportieren…
+# Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
+shell-menu-scan-ereader-card = e-Reader-Karte einlesen…
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP exportieren…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -872,6 +874,22 @@ shell-cheats-kind-game-genie = Game Genie
 shell-cheats-kind-par = Pro Action Replay
 # Context: Cheat code format: a code that writes the console's RAM. Room: ~20 characters.
 shell-cheats-kind-ram = RAM-Code
+# Context: Cheats panel code format for Game Boy Advance: the device is detected from the code. Room: ~32 characters.
+shell-cheats-kind-gba-auto = GameShark / CodeBreaker (auto)
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-code-breaker = CodeBreaker
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1 = Action Replay v1/v2
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3 = Action Replay v3
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1-raw = Action Replay v1/v2 roh
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3-raw = Action Replay v3 roh
+# Context: Cheats panel code format: a raw cartridge patch. Room: ~24 characters.
+shell-cheats-kind-rom = ROM-Patch
+# Context: Placeholder of the multi-line code box for Game Boy Advance. Room: ~32 characters.
+shell-cheats-list-hint = Ein Code pro Zeile
 # Context: Cheats panel button that adds the code typed above. Room: ~16 characters.
 shell-cheats-add = Code hinzufügen
 # Context: Cheats panel, quiet line at the bottom. SHA-1 is a checksum's name. Room: two lines.
@@ -1413,6 +1431,9 @@ debug-fxga-command = Aurora-Befehl { $code } · { $words } Datenwörter
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = Programmfehler
+shell-a5200-cdl-copy-mads = MADS-Quelle kopieren
+shell-a5200-cdl-copied = Der Modulquelltext wurde in die Zwischenablage kopiert.
+
 debug-a5200-fault-start = Prüfungen starten
 debug-a5200-fault-stop = Prüfungen stoppen
 debug-a5200-fault-clear = Meldungen löschen
@@ -1851,6 +1872,47 @@ debug-a7800-unfreeze = Einfrieren beenden
 
 ## Atari Jaguar video viewers
 
+debug-jag-audio = Jaguar-Audio
+debug-jag-cd = Jaguar CD
+debug-jag-saves = Speichergeräte
+debug-jag-ports = Controlleranschlüsse
+debug-jag-device-unavailable = Dieses Gerät ist am aktuellen Zeitpunkt nicht verfügbar.
+debug-jag-sclk = Effektiver SCLK
+debug-jag-sclk-idle = Inaktiv
+debug-jag-sclk-internal = Jerry-Takt
+debug-jag-sclk-external = Externer Takt
+debug-jag-i2s-output = I²S-Ausgang
+debug-jag-cdda-input = CD-DA-Eingang
+debug-jag-no-audio = Warte auf Audio-Samples
+debug-jag-history-cut = { $count } ältere Einträge verworfen
+debug-jag-disc = Disc
+debug-jag-fifo = FIFO (32-Bit-Wörter)
+debug-jag-fifo-low = Gespeichertes niederwertiges Wort
+debug-jag-toc-session = TOC von Sitzung { $session }
+debug-jag-dsa = DSA-Befehls- und Antwortprotokoll
+debug-jag-dsa-command = Befehl
+debug-jag-dsa-response = Antwort
+debug-jag-sector-disc = Disc { $disc }
+debug-jag-cart-eeprom = Modul-EEPROM
+debug-jag-cd-eeprom = CD-EEPROM
+debug-jag-memory-track = Memory Track
+debug-jag-save-unfitted = Dieses Speichergerät ist nicht vorhanden.
+debug-jag-save-size = { $bytes } Byte · Generation { $generation }
+debug-jag-save-offset = Hex-Offset
+debug-jag-port-latch = Zeilenregister
+debug-jag-port = Anschluss { $port }
+debug-jag-port-empty = Leer
+debug-jag-port-pad = Jaguar-Pad
+debug-jag-port-tap = Team Tap
+debug-jag-port-rotary = Drehregler
+debug-jag-port-rotary-id = Drehregler mit ID-Diode
+debug-jag-port-mouse-st = ST-Maus
+debug-jag-port-mouse-amiga = Amiga-Maus
+debug-jag-port-mouse-amiga-st = Amiga-Maus am ST-Adapter
+debug-jag-port-encoder = Phase X/Y { $x }/{ $y } · ausstehend { $dx }/{ $dy } · Tasten { $buttons }
+debug-jag-port-matrix = Schaltermatrix Zeilen 0–3 · Pro-Tasten
+debug-jag-port-socket = Buchse { $socket }
+
 debug-jag-video-objects = Objekte
 debug-jag-video-line-buffers = Zeilenpuffer
 debug-jag-video-clut = CLUT
@@ -1990,3 +2052,23 @@ debug-jag-bus-writer-missing = Seit Takt { $from } wurde kein Schreibzugriff auf
 
 debug-a7800-ym-status = Status
 debug-a7800-ym-key-on = Aktive Operatoren
+
+debug-jag-fault-start = Detektoren starten
+debug-jag-fault-stop = Detektoren stoppen
+debug-jag-fault-again = Erneut melden
+debug-jag-fault-coverage = Bis zu vier Meldungen pro Regel. Beim Stoppen werden die Ergebnisse gelöscht.
+debug-jag-fault-empty = Noch keine Befunde.
+debug-jag-fault-at = { $cpu } bei { $address }.
+debug-jag-fault-pc = Anweisung bei { $pc }.
+debug-jag-fault-jag-external-branch = Ein Sprung aus externem Speicher kann vorausgeladene Anweisungen beschädigen. Verschiebe den Sprung ins lokale SRAM.
+debug-jag-fault-jag-slot-branch = Ein Sprung steht im Verzögerungsslot eines ausgeführten Sprungs. Verschiebe den zweiten Sprung aus dem Slot.
+debug-jag-fault-jag-slot-move = MOVEI oder MOVE PC steht im Verzögerungsslot eines ausgeführten Sprungs. Verschiebe die Anweisung aus dem Slot.
+debug-jag-fault-jag-step-movei = Ein Einzelschritt in ein externes MOVEI kann die Prefetch-Warteschlange leeren. Führe eine Kopie im lokalen SRAM aus.
+debug-jag-fault-jag-operand-alignment = Ein RISC-Operand war falsch ausgerichtet. Verwende die natürliche Ausrichtung.
+debug-jag-fault-jag-indexed-store = Ein indexierter Schreibzugriff las ein ausstehendes Ergebnis. Erzwinge zuerst eine Leseabhängigkeit.
+debug-jag-fault-jag-load-overwrite = Ein ausstehender externer Lesezugriff zielte auf dasselbe Register. Füge vor dem Überschreiben eine Leseabhängigkeit ein.
+debug-jag-fault-jag-dsp-dma-store = Der DSP schrieb bei gesetztem DMAEN ein Langwort ins DRAM. Lösche DMAEN vor externen Zugriffen.
+debug-jag-fault-jag-active-blitter-write = Blitter-Register wurden während eines Blits geändert. Warte vor dem Programmieren auf IDLE.
+debug-jag-fault-jag-object-alignment = Ein aktiver Bitmap-Header war falsch ausgerichtet. Richte feste Header an 16 und skalierte an 32 Bytes aus.
+debug-jag-fault-jag-object-no-stop = Die Objektliste endete ohne STOP. Beende die durchlaufene Liste mit einem STOP-Objekt vom Typ 4.
+debug-jag-fault-jag-eeprom-protected = Ein Programmierbefehl erreichte ein schreibgeschütztes EEPROM. Sende vorher EWEN.
