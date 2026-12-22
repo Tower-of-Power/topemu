@@ -345,7 +345,8 @@ impl Dma {
             lane => {
                 let old = u32::from(ch.count) | (u32::from(ch.control) << 16);
                 let next = merge_bytes(old, lane - 8, size, value);
-                ch.count = (next as u16) & if index == 3 { 0xffff } else { 0x3fff };
+                ch.count =
+                    super::board::low_halfword(next) & if index == 3 { 0xffff } else { 0x3fff };
                 if lane + size as u16 > 10 {
                     let enabled = ch.enabled();
                     ch.control = (next >> 16) as u16 & if index == 3 { 0xffe0 } else { 0xf7e0 };

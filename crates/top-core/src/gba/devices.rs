@@ -81,12 +81,24 @@ impl SilentSound {
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The silent device retains the board audio seam"
+    )]
     pub(super) const fn clock_psg(&mut self, _: MasterCycle) {}
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The silent device retains the board audio seam"
+    )]
     pub(super) const fn timer_overflow(&mut self, _: MasterCycle, _: TimerId) -> FifoRequests {
         FifoRequests { a: false, b: false }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The silent device retains the board audio seam"
+    )]
     pub(super) const fn latch_pwm(&mut self, _: MasterCycle) {}
 
     pub(super) fn peek_mmio(offset: u16, size: top_bus::Size) -> MmioReply {
@@ -118,6 +130,10 @@ impl SilentSound {
         })
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The silent device retains the board audio seam"
+    )]
     pub(super) fn mmio(&mut self, _: MasterCycle, op: Mmio) -> MmioReply {
         match op {
             Mmio::Read { offset, size } => Self::peek_mmio(offset, size),
@@ -149,7 +165,7 @@ impl LinearRom {
         let offset = ((halfword & 0x00ff_ffff) << 1) as usize;
         self.0
             .get(offset..offset + 2)
-            .map_or(halfword as u16, |bytes| {
+            .map_or(super::board::low_halfword(halfword), |bytes| {
                 u16::from_le_bytes([bytes[0], bytes[1]])
             })
     }
@@ -164,6 +180,10 @@ impl LinearRom {
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The linear cartridge retains the board cartridge seam"
+    )]
     pub(super) fn backup_byte(&mut self, _: GbaCut, _: u32, _: ByteOp) -> CartAccess<u8> {
         CartAccess {
             data: 0xff,
@@ -171,10 +191,18 @@ impl LinearRom {
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The linear cartridge retains the board cartridge seam"
+    )]
     pub(super) const fn next_deadline(&self) -> Option<GbaCut> {
         None
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The linear cartridge retains the board cartridge seam"
+    )]
     pub(super) const fn advance(&mut self, _: GbaCut) -> CartSignals {
         CartSignals {
             game_pak_irq: false,

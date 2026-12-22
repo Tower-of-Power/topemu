@@ -161,7 +161,7 @@ pub fn new_gba(config: GbaConfig) -> Result<System<Gba>, GbaConfigError> {
             behaviour_epoch: GBA_BEHAVIOR_EPOCH,
             tables: TABLE.fingerprint(),
             continuations: &[gba_file_layouts()[0].2],
-            host_event_capacity: board::INPUT_CAPACITY as u16,
+            host_event_capacity: board::INPUT_CAPACITY,
         },
     )
     .map_err(GbaConfigError::State)?;
