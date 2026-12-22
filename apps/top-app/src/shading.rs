@@ -1484,6 +1484,7 @@ mod tests {
                 top_runtime::launch::gba::GBA_SAVE_TYPE_KEY,
                 top_runtime::launch::gba::GBA_CLOCK_KEY,
                 top_runtime::launch::gba::GBA_RTC_KEY,
+                top_runtime::launch::gba::GBA_LOG_PORTS_KEY,
                 top_runtime::launch::gba::GBA_SCREEN_KEY,
                 top_runtime::launch::gba::GBA_BLEND_KEY,
                 SHADER_KEY,

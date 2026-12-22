@@ -1030,6 +1030,13 @@ option-gba-rtc = Startzeit der Uhr
 option-gba-rtc-host = Systemzeit
 # Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
 option-gba-rtc-fixed = Fest (2000-01-01)
+# Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
+option-gba-log-ports = Homebrew-Debugprotokoll
+    .help = Fügt die Protokollports von mGBA und no$gba hinzu, die die Konsole nicht hat; Meldungen erscheinen in der Debugger-Konsole. Erfordert einen Neustart des Spiels.
+# Context: Game Boy Advance homebrew debug log choice: not present. Room: ~24 characters.
+option-gba-log-ports-off = Aus
+# Context: Game Boy Advance homebrew debug log choice: present. Room: ~24 characters.
+option-gba-log-ports-on = Ein
 # Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
 option-gba-screen = Bildschirmmodell
     .help = Das Display, das das Bild nachbildet. Vorerst zeigt jedes Modell ungefilterte Farben: gemessene Displayprofile gibt es noch nicht.
