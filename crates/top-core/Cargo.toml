@@ -55,6 +55,7 @@ top-audio = { path = "../top-audio" }
 top-ay = { path = "../top-ay" }
 top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
+top-jerry = { path = "../top-jerry" }
 top-jrisc = { path = "../top-jrisc" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
