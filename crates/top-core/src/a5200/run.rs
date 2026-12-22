@@ -314,9 +314,14 @@ impl Machine {
             } else {
                 [0; 2]
             };
+            let window = if X::OBSERVED {
+                self.debug_cart_window(request)
+            } else {
+                None
+            };
             let byte = self.cpu_bus(request);
             if X::OBSERVED {
-                self.observe_cpu_effect(run, at, beam, request, byte, banks);
+                self.observe_cpu_effect(run, at, beam, request, byte, (banks, window));
             }
             self.cpu
                 .effect(request.id, at, |_| byte)

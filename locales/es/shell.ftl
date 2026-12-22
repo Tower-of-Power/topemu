@@ -82,6 +82,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = La ranura { $slot } se guarda al reanudar el juego.
+shell-notice-a5200-open-bios = La BIOS original no está disponible. Se usará la BIOS abierta de Atari 5200 integrada.
 
 ## Quick menu and background session (UX-A4).
 
@@ -1323,3 +1324,64 @@ debug-a5200-fault-value = Valor { $value }
 debug-a5200-fault-pc = Instrucción de la CPU { $pc }
 debug-a5200-prompt-observation = Ayúdame a comprobar si este comportamiento de Atari 5200 es intencional y explícame qué hace la consola.
 debug-a5200-prompt-fault = Ayúdame a encontrar la causa de este resultado en Atari 5200 y sugiere un cambio si hace falta.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
+shell-menu-keypad = Teclado numérico
+# Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
+shell-menu-calibrate-stick = Calibrar joystick…
+# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+keypad-title = Teclado numérico
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-start = Start
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-pause = Pausa
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-reset = Reset
+# Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
+keypad-port = Puerto { $port }
+# Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
+keypad-key-named = { $key }: { $name }
+# Context: Screen reader name of the picture the player chose to show above the keypad.
+keypad-picture-alt = Tu imagen para el teclado de este juego
+# Context: Keypad window button: opens joystick calibration. Room: ~28 characters.
+keypad-calibrate = Calibrar joystick…
+# Context: Keypad window button: picks a PNG file to show above the keys. Room: ~22 characters.
+keypad-choose-picture = Elegir imagen…
+# Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
+keypad-remove-picture = Quitar imagen
+# Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
+keypad-pad-hint = Muévete con la cruceta. El botón inferior pulsa la tecla y cierra. El derecho solo cierra.
+# Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
+keypad-picture-unreadable = No se puede mostrar esta imagen. Elige un archivo PNG.
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = Este nombre de archivo no se puede guardar. Cambia el nombre y vuelve a elegirlo.
+# Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
+calibration-title = Calibrar joystick, puerto { $port }
+# Context: Joystick calibration, step 1. Room: two lines.
+calibration-rest = Suelta el stick y elige Siguiente.
+# Context: Joystick calibration, step 2. Room: two lines.
+calibration-circle = Gira el stick a fondo varias veces y elige Guardar.
+# Context: Joystick calibration, help for players using a gamepad. South and East are button positions. Room: two lines.
+calibration-pad-hint = Botón inferior: Siguiente o Guardar. Botón derecho: Cancelar.
+# Context: Joystick calibration button: go to step 2. Room: ~16 characters.
+calibration-next = Siguiente
+# Context: Joystick calibration button: keep what was measured. Room: ~16 characters.
+calibration-save = Guardar
+# Context: Joystick calibration button: go back to step 1. Room: ~18 characters.
+calibration-restart = Repetir
+# Context: Joystick calibration button: forget the measurements and use the standard range. Room: ~18 characters.
+calibration-defaults = Por defecto
+# Context: Screen reader name of the square that shows where the stick is.
+calibration-plot = Posición del stick
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = Escrituras de GTIA
+debug-a5200-antic-shadow = Escrituras de ANTIC
+debug-a5200-pokey-shadow = Escrituras de POKEY
+debug-a5200-profile-banks = Totales por banco
+debug-a5200-unbanked = Sin banco
+debug-a5200-profile-interrupts = Rutinas de interrupción
+debug-a5200-bank-cost = { $name } · { $instructions } instrucciones · { $ticks } ciclos de reloj maestro
+debug-a5200-handler-cost = { $source } en { $address } · { $entries } entradas · { $ticks } ciclos de reloj maestro, con subrutinas

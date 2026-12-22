@@ -2,8 +2,13 @@
 //! Host controls are sampled together at the start of a field.
 use std::collections::{BTreeMap, BTreeSet};
 
+mod a5200;
 mod atari;
 mod profiles;
+pub use a5200::{
+    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks,
+    a5200_stick_source,
+};
 pub use atari::ConsoleAction;
 pub use profiles::{Profile, ProfileBindings};
 
@@ -101,15 +106,18 @@ pub enum Layout {
     Libretro,
     /// NES / Famicom: D-pad, B, A, Select, Start (plus Famicom Mic on Port 2).
     Nes,
-    /// PC Engine / `TurboGrafx`-16: D-pad, II, I, Select and Run.
+    /// PC Engine / `TurboGrafx`-16: D-pad, II, I, Select and Run, plus III to
+    /// VI for the Avenue pads.
     PcEngine,
     /// PC-FX pad: D-pad, I-VI, Select, Run and the two MODE switches; or the
     /// PC-FX mouse.
     PcFx,
+    /// Atari 5200: stick directions, two fire buttons, Start and Pause.
+    Atari5200,
 }
 
 impl Layout {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -124,12 +132,13 @@ impl Layout {
         Self::Nes,
         Self::PcEngine,
         Self::PcFx,
+        Self::Atari5200,
     ];
 
     #[must_use]
     pub const fn ports(self) -> usize {
         match self {
-            // The multitap's players arrive with its device (#568).
+            // The `TurboTap`'s other players come from its device profile.
             Self::GameGear | Self::NeoGeoPocket | Self::GameBoy | Self::Lynx | Self::PcEngine => 1,
             _ => 2,
         }
@@ -151,6 +160,7 @@ impl Layout {
             Self::Nes => ("nes_bindings", "game_nes_bindings"),
             Self::PcEngine => ("pce_bindings", "game_pce_bindings"),
             Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
+            Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
         }
     }
 
@@ -178,6 +188,9 @@ impl Layout {
         }
         if self == Self::Atari2600 {
             return default_a26_bindings();
+        }
+        if self == Self::Atari5200 {
+            return default_a52_bindings();
         }
         if self == Self::NeoGeoPocket {
             return default_ngp_bindings();
@@ -407,9 +420,16 @@ pub(crate) fn default_gb_bindings() -> Vec<Binding> {
 }
 
 /// PC Engine rows: the D-pad, `II` and `I` on the pad's south and east
-/// buttons, as on the original pad, then Select and Run.
+/// buttons, as on the original pad, then Select and Run. III to VI are on the
+/// other face and shoulder buttons, and on D, Q, W and E.
 pub(crate) fn default_pce_bindings() -> Vec<Binding> {
-    default_gb_bindings()
+    let mut bindings = default_gb_bindings();
+    let extra = [Button::Y, Button::L, Button::X, Button::R];
+    for (button, key) in extra.into_iter().zip([0x07, 0x14, 0x1a, 0x08]) {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+        bindings.push(Binding::new(Control::Key(key), Port::One, button));
+    }
+    bindings
 }
 
 /// Atari Lynx rows: D-pad, `B` and `A` on the pad's south and east buttons,
@@ -463,6 +483,35 @@ pub(crate) fn default_a26_bindings() -> Vec<Binding> {
     }
     bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
     bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
+    bindings
+}
+
+/// Atari 5200 rows: the stick directions, the lower fire button on `B`, the
+/// upper one on `A`, and the keypad's Start and Pause on `Start` and `Select`.
+pub(crate) fn default_a52_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16]),
+        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10]),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+        for button in [Button::Start, Button::Select] {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+        }
+    }
+    bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
+    bindings.push(Binding::new(Control::Key(0x13), Port::One, Button::Select));
     bindings
 }
 
@@ -866,6 +915,16 @@ pub trait InputProvider: Send {
     fn trackball(&mut self) -> TrackballInput {
         TrackballInput::default()
     }
+    /// The analog sticks of the first four controller slots, sampled with the
+    /// buttons. A host without sticks reports them centred.
+    fn sticks(&mut self) -> Sticks {
+        Sticks::default()
+    }
+    /// The sticks even while the UI has the controllers: what a calibration
+    /// screen measures.
+    fn raw_sticks(&mut self) -> Sticks {
+        self.sticks()
+    }
     fn set_trackball(&self, _input: Option<TrackballInput>) {}
     /// Discard buffered gun edges when the emulated timeline changes.
     fn clear_gun_pulses(&self) {}
@@ -916,6 +975,7 @@ pub struct Input {
     keyboard_capacity: usize,
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
+    a5200: a5200::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -953,6 +1013,7 @@ impl Input {
             keyboard_capacity: 16,
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
+            a5200: a5200::State::default(),
         }
     }
 
@@ -1039,6 +1100,7 @@ impl Input {
         self.clear_gun_pulses();
         self.adapter_keys.clear();
         self.atari.loaded();
+        self.a5200.loaded();
         self.last_field = None;
     }
 
@@ -1108,6 +1170,9 @@ impl Input {
         }
         if self.layout == Layout::Atari2600 {
             return self.latch_atari(field, cut, devices, push);
+        }
+        if self.layout == Layout::Atari5200 {
+            return self.latch_a5200(field, cut, push);
         }
         // Hosted cores take live pad levels at the next run.
         let at = (self.layout != Layout::Libretro).then_some(cut);
@@ -1505,6 +1570,9 @@ impl Input {
                 }
             }
         }
+        if self.layout == Layout::PcEngine {
+            self.latch_pce_peripherals(cut, devices[0], &mut push)?;
+        }
         if self.layout == Layout::Snes {
             self.latch_snes_pointer(cut, devices, &mut push)?;
         }
@@ -1536,6 +1604,55 @@ impl Input {
                     },
                 })?;
             }
+        }
+        Ok(())
+    }
+
+    /// The `TurboTap`'s players 2–5 and the mouse. Player 1 is the ordinary
+    /// port pad.
+    fn latch_pce_peripherals(
+        &mut self,
+        cut: Time,
+        device: Option<u32>,
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        use top_session::pce::{PCE_MOUSE, PCE_MULTITAP, PCE_MULTITAP_MOUSE};
+        if matches!(device, Some(PCE_MULTITAP | PCE_MULTITAP_MOUSE)) {
+            let map = self.profiles.devices.get(&(0, Profile::PceMultitap));
+            for socket in 1..5u8 {
+                let mut buttons = 0u16;
+                for button in BUTTONS {
+                    let action = 16 * u16::from(socket - 1) + button as u16;
+                    let control = map
+                        .and_then(|rows| rows.get(&action))
+                        .copied()
+                        .unwrap_or(Some(Control::Gamepad(socket, button)));
+                    if control.is_some_and(|c| self.pressed.contains(&c)) {
+                        buttons |= 1 << (button as u16);
+                    }
+                }
+                push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::TapPad {
+                        ea: false,
+                        port: 0,
+                        socket,
+                        buttons,
+                    },
+                })?;
+            }
+        }
+        if matches!(device, Some(PCE_MOUSE | PCE_MULTITAP_MOUSE)) {
+            let mouse = self.provider.mouse();
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Mouse {
+                    port: 0,
+                    dx: i32::from(mouse.delta[0]),
+                    dy: -i32::from(mouse.delta[1]),
+                    buttons: mouse.buttons & 3,
+                },
+            })?;
         }
         Ok(())
     }

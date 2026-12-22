@@ -38,7 +38,6 @@ fn fixture() -> System<Jag> {
     assert!(board.dram.write(0, &SP));
     assert!(board.dram.write(4, &PC));
     board.state.overlay_done = true;
-    board.state.unlocked = true;
     board
         .op
         .engine

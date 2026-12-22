@@ -3,6 +3,13 @@
 
 use top_time::Time;
 
+use crate::CycleBacking;
+
+/// Backing tags use the shared 6502 logger's ROM, secondary storage and RAM order.
+pub const ROM_BACKING: u8 = 0;
+pub const BIOS_BACKING: u8 = 1;
+pub const RAM_BACKING: u8 = 2;
+
 /// A physical ANTIC coordinate in CPU slots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Position {
@@ -27,7 +34,7 @@ pub enum Owner {
     Idle,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Interrupt {
     Dli,
     Vbi,
@@ -105,4 +112,6 @@ pub struct Context<P> {
     pub interrupt: Option<Interrupt>,
     pub returning: bool,
     pub access_role: Option<AccessRole>,
+    /// Physical backing of a completed transfer, when the board supplies one.
+    pub backing: Option<CycleBacking>,
 }
