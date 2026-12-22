@@ -175,3 +175,125 @@ impl ResourceTable {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Composition, Counters, MAX_MASTERS, TableKind};
+
+    #[test]
+    fn md_table_fingerprints_are_stable() {
+        for (kind, expected) in [
+            (TableKind::Fast, 0x0d9f_3183_c3f4_ab3f),
+            (TableKind::Exact, 0x7eb0_aa0c_b9b6_23fa),
+            (TableKind::Audit, 0xb3b3_52d1_33fb_4256),
+        ] {
+            assert_eq!(crate::Md::table(kind).fingerprint(), expected);
+        }
+    }
+
+    #[test]
+    fn x32_master_ids_and_audit_streams_use_the_declared_resources() {
+        assert_eq!(
+            [
+                MasterSlot::MasterSh2,
+                MasterSlot::SlaveSh2,
+                MasterSlot::MasterDmac,
+                MasterSlot::SlaveDmac,
+            ]
+            .map(MasterSlot::default_rank),
+            [3, 4, 5, 6]
+        );
+        assert_eq!(Storage::Residue as u16, 0x108);
+        assert_eq!(Storage::Cartridge.resource(), Resource::Main);
+        for (i, (storage, resource)) in [
+            (Storage::X32Cartridge, Resource::Cartridge),
+            (Storage::X32CartridgeSave, Resource::CartridgeSave),
+            (Storage::X32AdapterControl, Resource::AdapterControl),
+            (Storage::X32Comm, Resource::Comm),
+            (Storage::X32Dreq, Resource::Dreq),
+            (Storage::X32AdapterLines, Resource::AdapterLines),
+            (Storage::X32Sdram, Resource::Sdram),
+            (Storage::X32VdpRegisters, Resource::X32VdpRegisters),
+            (Storage::X32Cram, Resource::X32Cram),
+            (Storage::X32DrawPage, Resource::X32DrawPage),
+            (Storage::X32DisplayPage, Resource::X32DisplayPage),
+            (Storage::X32Pwm, Resource::Pwm),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(usize::from(storage as u16), 0x109 + i);
+            assert_eq!(storage.resource(), resource);
+        }
+    }
+
+    #[test]
+    fn tables_cover_seven_masters_and_two_arbiter_levels() {
+        const EXACT: ResourceTable = ResourceTable::exact::<7, { Resource::COUNT }>(|seed| seed);
+        const PAIR: u8 = (1 << MasterSlot::MasterSh2 as u8)
+            | (1 << MasterSlot::SlaveSh2 as u8)
+            | (1 << MasterSlot::MasterDmac as u8)
+            | (1 << MasterSlot::SlaveDmac as u8);
+        const CART: u8 = PAIR | 0b0000_0111;
+        const REQUIREMENTS: [(Resource, u8); 4] = [
+            (Resource::Main, 0b0000_0111),
+            (Resource::PairBus, PAIR),
+            (Resource::Cartridge, CART),
+            (Resource::Dreq, PAIR | 1),
+        ];
+        const DECLARED: [u8; Resource::COUNT] = {
+            let mut rows = [0; Resource::COUNT];
+            let mut i = 0;
+            while i < REQUIREMENTS.len() {
+                let (resource, required) = REQUIREMENTS[i];
+                rows[resource as usize] = required;
+                i += 1;
+            }
+            rows
+        };
+        const FAST: ResourceTable = ResourceTable {
+            touchers: &DECLARED,
+            influencers: [CART; MAX_MASTERS],
+            global: false,
+            ..EXACT
+        };
+        const fn omit(resource: Resource, master: u8) -> [u8; Resource::COUNT] {
+            let mut rows = DECLARED;
+            rows[resource as usize] &= !(1 << master);
+            rows
+        }
+
+        assert!(EXACT.closed(7) && EXACT.covers(&REQUIREMENTS));
+        assert!(FAST.closed(7) && FAST.covers(&REQUIREMENTS));
+
+        for touchers in [
+            &const { omit(Resource::PairBus, MasterSlot::MasterSh2 as u8) },
+            &const { omit(Resource::Cartridge, MasterSlot::MasterSh2 as u8) },
+            &const { omit(Resource::Dreq, MasterSlot::MasterDmac as u8) },
+        ] {
+            let missing = ResourceTable { touchers, ..FAST };
+            assert!(missing.closed(7));
+            assert!(!missing.covers(&REQUIREMENTS));
+        }
+        let mut missing_influencer = FAST;
+        missing_influencer.influencers[3] &= !(1 << 5);
+        assert!(!missing_influencer.closed(7));
+        // Master 7 is not installed, and no touch set names it.
+        let mut absent_influencer = FAST;
+        absent_influencer.influencers[0] |= 1 << 7;
+        assert!(!absent_influencer.closed(7));
+        assert!(!FAST.closed(6));
+        assert!(!FAST.closed(9));
+
+        let mut counters = Counters::default();
+        for (i, counter) in counters.masters.iter_mut().take(7).enumerate() {
+            counter.steps = i as u64 + 1;
+        }
+        counters.buses[ArbiterId::Pair as usize].grants = 1;
+        counters.buses[ArbiterId::Cartridge as usize].waits = 1;
+        assert_eq!(counters.masters.map(|m| m.steps), [1, 2, 3, 4, 5, 6, 7, 0]);
+        assert_eq!(counters.buses.map(|b| b.grants), [0, 0, 1, 0, 0, 0]);
+        assert_eq!(counters.buses.map(|b| b.waits), [0, 0, 0, 1, 0, 0]);
+    }
+}
