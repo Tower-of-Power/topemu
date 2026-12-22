@@ -294,8 +294,8 @@ impl crate::System<Jag> {
         self.machine.sys.board.blitter.status()
     }
 
-    /// The latest blitter launch rejected for deferred controls or reserved
-    /// address modes. The diagnostic remains available until reset.
+    /// The latest blitter launch rejected for a reserved generator mode.
+    /// The diagnostic remains available until reset.
     #[must_use]
     pub fn jag_blitter_unsupported(&self) -> Option<JagBlitterUnsupported> {
         self.machine.sys.board.blitter.unsupported()
