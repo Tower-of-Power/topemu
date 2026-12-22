@@ -206,3 +206,59 @@ error-libretro-load-game = El núcleo libretro no pudo cargar este archivo. { $d
 error-libretro-no-core = Ningún núcleo libretro instalado admite archivos .{ $extension }. Añade un núcleo en Ajustes → Núcleos Libretro.
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Este núcleo libretro no es compatible con { -product-name }. { $detail }
+
+## PC Engine CD.
+
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-japan-only = Este equipo de CD solo existe para la PC Engine japonesa. Pon la consola en PC Engine o en Automático.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-super-japan-only = La unidad Super CD-ROM² solo se fabricó para la PC Engine japonesa. Para una TurboGrafx-16, elige el lector Duo o TurboGrafx-CD.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-lt-japan-only = La PC Engine LT es una consola japonesa. Pon la consola en PC Engine o en Automático.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-duo-supergrafx = No existe una Duo con hardware SuperGrafx. Elige otro lector de CD u otra consola.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-duo-needs-super-cd = La Arcade Card Duo necesita una unidad Super CD-ROM² o una Duo. Cambia el lector de CD o usa la Arcade Card Pro.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-turbografx = Las tarjetas de Games Express no funcionan con la unidad TurboGrafx-CD. Usa Super CD-ROM² o una Duo.
+# Context: Launch-failure reason: the needed PC Engine CD boot card has no file; $card names it. Room: a paragraph.
+pce-cd-card-missing = { $card } no está entre tus archivos de BIOS. Añádela en Ajustes → BIOS.
+# Context: Launch-failure reason: the chosen boot card file cannot be used; $card names the card, $reason says what is wrong. Room: a paragraph.
+pce-cd-card-invalid = El archivo elegido para { $card } no se puede usar. { $reason }
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-slot-occupied = La Arcade Card usa la ranura de tarjetas, que ya está ocupada.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-start-failed = No se pudo iniciar el CD de PC Engine con este equipo.
+# Context: Launch-failure reason: a Games Express card was chosen for a disc of another publisher. Room: a paragraph.
+pce-cd-gex-other-disc = Este disco no es de Games Express. Pon la System Card de CD en Automática.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-conflicting-disc = Este disco contiene datos de arranque de Games Express y con licencia, así que no se puede elegir una tarjeta de Games Express.
+# Context: Note in the hardware summary of a started PC Engine CD when the Tennokoe 2 setting is ignored. Room: one line.
+pce-cd-tennokoe-unplugged = Tennokoe 2 está desconectada: la unidad de CD usa su puerto.
+# Context: Short notice after a PC Engine save memory was written to a file.
+pce-save-exported = Memoria de guardado exportada
+# Context: Short notice after a PC Engine save memory was replaced by a file.
+pce-save-imported = Memoria de guardado importada
+# Context: Error when a PC Engine save memory cannot take an imported file. Room: a paragraph.
+pce-save-import-refused = La memoria no se sustituyó. Si cargaste un estado o si otro programa cambió el archivo de guardado, vuelve a iniciar el juego primero.
+# Context: Error when a save memory import is refused because Hardcore or integrity mode is on.
+pce-save-import-integrity = No se puede importar la memoria de guardado en modo Hardcore.
+# Context: Error when a save memory is exported over the file the running game writes.
+pce-save-export-live = Ese es el archivo en el que guarda el juego en marcha. Elige otro nombre o carpeta.
+# Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
+pce-save-wrong-size = El archivo tiene { $actual } bytes; esta memoria tiene { $expected } bytes.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.
+error-a5200-bios-missing = No se ha encontrado { $slot }. Elige tu copia en Ajustes → BIOS.
+# Context: Launch-failure reason: the chosen Atari 5200 BIOS file cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.
+error-a5200-bios-unusable = { -product-name } no ha podido usar { $slot }. Revisa el archivo en Ajustes → BIOS. { $detail }
+# Context: Launch-failure reason: an incomplete Atari 5200 .car file. Room: a paragraph.
+error-a5200-cart-truncated = Este archivo está incompleto. Consigue una copia completa del juego.
+# Context: Launch-failure reason: the cartridge type saved for this game does not match the file. Auto is the menu choice. Room: a paragraph.
+error-a5200-cart-wrong-choice = El tipo de cartucho elegido para este juego no encaja con el archivo. En los ajustes del juego, pon Tipo de cartucho en Auto.
+# Context: Launch-failure reason: the file is not the size of any Atari 5200 cartridge; $bytes is the size in bytes as plain digits. Room: a paragraph.
+error-a5200-cart-size = Este archivo ocupa { $bytes } bytes, que no es el tamaño de un cartucho de Atari 5200.
+# Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
+error-a5200-cart-ambiguous = Este archivo encaja en dos tipos de cartucho. Elige el tipo en los ajustes del juego.

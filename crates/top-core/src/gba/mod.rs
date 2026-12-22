@@ -39,8 +39,10 @@ pub use ports::{
     TimerId,
 };
 pub use sound::{DirectFifo, PcmSample, Sound, SoundState, SoundStems};
+pub use top_arm::disasm::{Arm7Instruction, Thumb};
 pub use top_arm::gba::GbaSnapshot;
 pub use top_bus::Size;
+pub use top_bus::arm::{ArmDebugContext, ArmDebugEvent};
 pub use top_time::gba::{CutError, GbaCut, GbaTimebase, MasterCycle};
 
 /// Canonical native LCD and PCM source tags.

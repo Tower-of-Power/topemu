@@ -307,6 +307,75 @@ fn master_clock_raster_preserves_mixed_dots_and_both_heights() {
 }
 
 #[test]
+fn movie_replays_port_device_inputs() {
+    use top_core::pce::{
+        PceButtons, PceController, PceDevice, PceDeviceInput, PceHostInput, PceProfile, PceTurbo,
+    };
+
+    let tap = PceController::TurboTap([
+        PceDevice::AvenuePad6,
+        PceDevice::Mouse,
+        PceDevice::Empty,
+        PceDevice::Empty,
+        PceDevice::Empty,
+    ]);
+    let boot = || {
+        let profile = PceProfile {
+            controller: tap,
+            ..PceProfile::default()
+        };
+        let mut rom = vec![0; 8192];
+        rom[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
+        rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+        PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap()
+    };
+    let mut recorded = boot();
+    let mut replayed = boot();
+    recorded.begin_movie().unwrap();
+    let inputs = [
+        PceHostInput::Pad(PceButtons(PceButtons::VI)),
+        PceHostInput::Device {
+            slot: 0,
+            input: PceDeviceInput::Turbo {
+                one: PceTurbo::Fast,
+                two: PceTurbo::Off,
+            },
+        },
+        PceHostInput::Device {
+            slot: 1,
+            input: PceDeviceInput::Mouse {
+                dx: -300,
+                dy: 7,
+                buttons: 2,
+            },
+        },
+        PceHostInput::Reset,
+    ];
+    for input in inputs {
+        recorded.push_input(None, input).unwrap();
+    }
+    let movie = recorded.finish_movie().unwrap();
+    let movie = PceMovie::decode(&movie.encode().unwrap()).unwrap();
+    assert_eq!(
+        movie
+            .entries()
+            .iter()
+            .map(|entry| entry.input)
+            .collect::<Vec<_>>(),
+        inputs
+    );
+    movie.restore_start(&mut replayed).unwrap();
+    let mut cursor = 0;
+    movie.replay_due(&mut replayed, &mut cursor).unwrap();
+    frame(&mut recorded, &mut Audio::default());
+    frame(&mut replayed, &mut Audio::default());
+    assert_eq!(
+        recorded.state_hash().unwrap(),
+        replayed.state_hash().unwrap()
+    );
+}
+
+#[test]
 fn debugger_breakpoint_stops_once_per_pass_and_leaves_the_machine_untouched() {
     use top_host_api::{Rule, RuleSelector};
 
@@ -452,6 +521,34 @@ fn only_file_restore_detaches_and_the_notice_identifies_the_private_store() {
     assert_eq!(session.export_save(store).unwrap(), original);
     assert_eq!(session.primary_save(store).unwrap(), changed);
     assert!(session.save_write(store).is_none());
+}
+
+#[test]
+fn memory_base_state_reloads_in_front_of_a_tap() {
+    use top_core::pce::{PceController, PceDevice};
+
+    // Map I/O, then hold SEL high on the controller port.
+    let mut rom = vec![0; 8192];
+    let program = [
+        0xa9, 0xff, 0x53, 0x04, 0xa9, 0x01, 0x8d, 0, 0x50, 0x80, 0xfe,
+    ];
+    rom[..program.len()].copy_from_slice(&program);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let profile = PceProfile {
+        controller: PceController::TurboTap([PceDevice::Pad; 5]),
+        ..PceProfile::default()
+    };
+    let accessories = PceAccessories {
+        memory_base: true,
+        ..PceAccessories::default()
+    };
+    let mut session =
+        PceSession::boot_with_accessories(profile, &rom, accessories, NonZeroU64::MIN).unwrap();
+    frame(&mut session, &mut Audio::default());
+    for ctx in [StateContext::File, StateContext::SameBinary] {
+        let saved = state(&mut session, ctx);
+        session.load_bytes(ctx, &saved).unwrap();
+    }
 }
 
 fn run_debug(session: &mut PceSession, audio: &mut Audio) -> RunOutcome {
@@ -775,6 +872,31 @@ fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
         Err(DebugError::InvalidTarget)
     ));
     assert_eq!(cd.state_hash().unwrap(), before);
+}
+
+#[test]
+fn an_imported_file_is_offered_at_once_unless_the_store_is_detached() {
+    let rom = vec![0; 8192];
+    let mut session = PceSession::boot_with_accessories(
+        PceProfile::default(),
+        &rom,
+        PceAccessories {
+            tennokoe2: true,
+            ..PceAccessories::default()
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let store = PceSaveStore::Bram;
+    let mut file = session.primary_save(store).unwrap().to_vec();
+    file[0x40] = 0x55;
+    session.replace_save(store, &file).unwrap();
+    assert_eq!(session.export_save(store).unwrap(), file);
+    assert_eq!(session.primary_save(store).unwrap(), file);
+    assert!(session.save_write(store).is_some());
+    assert!(session.replace_save(store, &file[1..]).is_err());
+    session.detach_save_conflict(store, None);
+    assert!(session.replace_save(store, &file).is_err());
 }
 
 #[test]

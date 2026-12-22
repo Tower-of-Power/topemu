@@ -82,6 +82,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = Slot { $slot } wird gespeichert, sobald das Spiel weiterläuft.
+shell-notice-a5200-open-bios = Original-BIOS nicht verfügbar. Das eingebaute offene Atari 5200-BIOS wird verwendet.
 
 ## Quick menu and background session (UX-A4).
 
@@ -260,10 +261,18 @@ shell-menu-power = Ein/Aus
 shell-menu-mega-cd-pairing = Mega CD koppeln
 # Context: Game menu submenu for a cartridge that can play with a companion disc. Room: ~24 characters.
 shell-menu-companion-disc = Begleit-Disc
-# Context: Game menu item, Mega CD only: reads the console's backup RAM from a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: reads the console's backup RAM from a file. Room: ~24 characters.
 shell-menu-import-backup-ram = Backup-RAM importieren…
-# Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = Backup-RAM exportieren…
+# Context: Game menu item, PC Engine: reads the Tennokoe Bank save card from a file. Room: ~32 characters.
+shell-menu-import-tennokoe-bank = Tennokoe Bank importieren…
+# Context: Game menu item, PC Engine: writes the Tennokoe Bank save card to a file. Room: ~32 characters.
+shell-menu-export-tennokoe-bank = Tennokoe Bank exportieren…
+# Context: Game menu item, PC Engine: reads the Memory Base 128 from a file. Room: ~32 characters.
+shell-menu-import-memory-base = Memory Base 128 importieren…
+# Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
+shell-menu-export-memory-base = Memory Base 128 exportieren…
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP exportieren…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -990,6 +999,24 @@ shell-chip-hosted-core-version-description = Läuft mit libretro-Kern { $name } 
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
 
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = KING-CD
+shell-pcfx-data-out = Datenausgabe
+shell-pcfx-message-out = Nachrichtenausgabe
+shell-pcfx-scanning = Suchlauf
+shell-pcfx-adpcm-timing = Nibble-Countdown / nächster Basistakt (halbe Takte)
+shell-pcfx-adpcm-words = Gelesene ADPCM-Wörter
+shell-pcfx-adpcm-word-nibble = Gepuffertes Wort / nächstes Nibble
+shell-pcfx-adpcm-step = Ausstehender Schritt / verbleibende Basistakte
+shell-pcfx-next-audio = Nächster Audiosektor (LBA / MSF)
+shell-pcfx-next-read = Nächster Datensektor (LBA / MSF / verbleibende Takte)
+shell-pcfx-cd-sample = CD-DA-Sampleindex
+shell-pcfx-cdb = SCSI-Befehlsbytes
+shell-pcfx-king-registers = KING-SCSI-Register
+shell-pcfx-cdda-pairs = CD-DA-Paare / Paare ungleich null
+shell-pcfx-scsi-status = SCSI-Status / Sense
+
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²
 shell-pce-listening = Stummschalten betrifft nur die Wiedergabe.
@@ -1410,3 +1437,64 @@ debug-a7800-pitch = Tonhöhe
 debug-a7800-mute = Stumm
 debug-a7800-solo = Solo
 debug-a7800-pitch-hint = POKEY-Noten beziehen sich auf den nominalen schnellen Φ2-Takt. Langsame Buszyklen können die Tonhöhe senken.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
+shell-menu-keypad = Ziffernblock
+# Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
+shell-menu-calibrate-stick = Joystick kalibrieren…
+# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+keypad-title = Ziffernblock
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-start = Start
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-pause = Pause
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-reset = Reset
+# Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
+keypad-port = Port { $port }
+# Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
+keypad-key-named = { $key }: { $name }
+# Context: Screen reader name of the picture the player chose to show above the keypad.
+keypad-picture-alt = Dein Bild für den Ziffernblock dieses Spiels
+# Context: Keypad window button: opens joystick calibration. Room: ~28 characters.
+keypad-calibrate = Joystick kalibrieren…
+# Context: Keypad window button: picks a PNG file to show above the keys. Room: ~22 characters.
+keypad-choose-picture = Bild wählen…
+# Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
+keypad-remove-picture = Bild entfernen
+# Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
+keypad-pad-hint = Mit dem Steuerkreuz bewegen. Die untere Taste drückt das Feld und schließt. Die rechte schließt nur.
+# Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
+keypad-picture-unreadable = Dieses Bild kann nicht angezeigt werden. Wähle eine PNG-Datei.
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = Dieser Dateiname kann nicht gespeichert werden. Benenne die Datei um und wähle sie erneut.
+# Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
+calibration-title = Joystick kalibrieren, Port { $port }
+# Context: Joystick calibration, step 1. Room: two lines.
+calibration-rest = Lass den Stick los und wähle dann Weiter.
+# Context: Joystick calibration, step 2. Room: two lines.
+calibration-circle = Bewege den Stick ein paarmal ganz im Kreis und wähle dann Speichern.
+# Context: Joystick calibration, help for players using a gamepad. South and East are button positions. Room: two lines.
+calibration-pad-hint = Untere Taste: Weiter oder Speichern. Rechte Taste: Abbrechen.
+# Context: Joystick calibration button: go to step 2. Room: ~16 characters.
+calibration-next = Weiter
+# Context: Joystick calibration button: keep what was measured. Room: ~16 characters.
+calibration-save = Speichern
+# Context: Joystick calibration button: go back to step 1. Room: ~18 characters.
+calibration-restart = Neu beginnen
+# Context: Joystick calibration button: forget the measurements and use the standard range. Room: ~18 characters.
+calibration-defaults = Standardwerte
+# Context: Screen reader name of the square that shows where the stick is.
+calibration-plot = Position des Sticks
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = GTIA-Schreibschatten
+debug-a5200-antic-shadow = ANTIC-Schreibschatten
+debug-a5200-pokey-shadow = POKEY-Schreibschatten
+debug-a5200-profile-banks = Summen nach Modulbank
+debug-a5200-unbanked = Ohne Bank
+debug-a5200-profile-interrupts = Interrupt-Routinen
+debug-a5200-bank-cost = { $name } · { $instructions } Befehle · { $ticks } Systemtakte
+debug-a5200-handler-cost = { $source } bei { $address } · { $entries } Aufrufe · { $ticks } Systemtakte inklusive Unterroutinen

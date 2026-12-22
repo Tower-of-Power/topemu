@@ -878,6 +878,26 @@ impl Driver<'_> {
         Ok(Reply::Done)
     }
 
+    fn pce_save(
+        &mut self,
+        store: top_session::pce::PceSaveStore,
+        image: Option<&[u8]>,
+    ) -> Result<Reply, CommandError> {
+        let unsupported = || CommandError::State(StateError::Unsupported);
+        if image.is_some() && self.integrity_active() {
+            return Err(CommandError::State(StateError::Refused));
+        }
+        let pce = self.session.pce_session().ok_or_else(unsupported)?;
+        if let Some(bytes) = image {
+            pce.replace_save(store, bytes).map_err(|_| unsupported())?;
+            Ok(Reply::Done)
+        } else {
+            pce.export_save(store)
+                .map(|bytes| Reply::State(bytes.to_vec()))
+                .ok_or_else(unsupported)
+        }
+    }
+
     fn cd_bram(&mut self, image: Option<&[u8]>) -> Result<Reply, CommandError> {
         if let Some(bytes) = image {
             self.session
@@ -910,6 +930,10 @@ impl Driver<'_> {
             Command::SetCheats(patches) => return Ok(self.set_cheats(patches)),
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
+            Command::CapturePcfxAudioCd(enable) => self
+                .probe()?
+                .set_pcfx_audio_cd_tracking(enable)
+                .map_err(CommandError::Debug)?,
             Command::Performance(open) => {
                 self.performance = (open || self.recording.is_some()).then(Default::default);
             }
@@ -943,9 +967,17 @@ impl Driver<'_> {
             Command::Input(event) => self.input(event)?,
             Command::SetPortDevice { port, device } => self.set_port_device(port, device)?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
+            Command::A5200Keypad { port, keys } => {
+                self.update_input(|input| input.set_a5200_keys(port, keys));
+            }
+            Command::A5200Sticks(sticks) => {
+                self.update_input(|input| input.set_a5200_sticks(sticks));
+            }
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
+            Command::ExportPceSave(store) => return self.pce_save(store, None),
+            Command::ImportPceSave(store, bytes) => return self.pce_save(store, Some(&bytes)),
             Command::ExportPcfxCard => {
                 return self
                     .session

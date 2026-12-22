@@ -54,7 +54,7 @@ U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/t
 
 U-1615 through U-1623 were filed from the [HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21; U-1624 stays free.
 
-U-1660 through U-1674 were filed from the [PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493). U-1675 tracks [CD-DA sample cadence versus interface service](U-1675-pce-cdda-service-cadence.md) (#500); U-1676 tracks [the Arcade Card Pro ROM identity](U-1676-pce-arcade-pro-firmware.md) (#574); U-1677..U-1679 remain available for CD implementation questions.
+U-1660 through U-1674 were filed from the [PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493). U-1675 tracks [CD-DA sample cadence versus interface service](U-1675-pce-cdda-service-cadence.md) (#500); U-1676 tracks [the Arcade Card Pro ROM identity](U-1676-pce-arcade-pro-firmware.md) (#574); U-1677 tracks [the desktop's automatic CD hardware choice](U-1677-pce-cd-auto-hardware.md) (#570); U-1678..U-1679 remain available for CD implementation questions.
 
 U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 CPU U-1700..U-1711, board/system U-1712..U-1723, KING U-1724..U-1735, Rainbow/HuC6261 video U-1736..U-1745, SoundBox audio U-1746..U-1751, PC-FXGA U-1752..U-1759. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 U-1724 through U-1735 were filed from the [KING specification](../../crates/top-huc6272/src/lib.rs) for #655.
@@ -958,6 +958,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1651](U-1651-pce-expansion-id-and-firmware.md) | pce | CD expansion signatures and firmware | Which CD and backup parts assert the presence strap, what is the real BRAM gate state at power-on, and which System Card and Arcade signature addresses and mirrors are driven by each revision? | medium |
 | [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Tennokoe Bank and any other Populous pressing? | medium |
 | [U-1653](U-1653-pce-pad-select-settling.md) | pce | Controller select settling | How long after changing SEL or CLR is the new pad nibble reliable? | medium |
+| [U-1654](U-1654-pce-avenue-turbo-switches.md) | pce | Avenue Pad switches | Which buttons do the Avenue Pad turbo switches gate, and how does their counter behave? | low |
+| [U-1655](U-1655-pce-turbotap-child-clear.md) | pce | CLR edges behind a TurboTap | Which levels does a TurboTap drive to unselected sockets, and which CLR rises does a mouse, turbo pad or Pad 6 behind it see? | medium |
 | [U-1660](U-1660-pce-cd-bus-timing.md) | pce | CD bus | Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo? | high — command selection and reset recovery. |
 | [U-1661](U-1661-pce-cd-irq-qualification.md) | pce | CD IRQ2 | At what bus events do transfer-ready and transfer-done set or clear, and which register accesses have independent IRQ effects? | high — data-transfer and status handlers. |
 | [U-1662](U-1662-pce-cdda-meter-latch.md) | pce | CD-DA meter | Which port toggles the channel and which captures the value, how long is re-latch inhibited, and what sample magnitude is returned? | low — sample displays and polling. |
@@ -974,6 +976,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1673](U-1673-pce-games-express-disc-evidence.md) | pce | Games Express | Which pressings share the strong Games Express signatures, and which combinations of card revision and Super hardware complete boot? | medium — resolver admission and boot combinations. |
 | [U-1674](U-1674-pce-cd-mix-calibration.md) | pce | Board audio mix | What are the normalized PSG, ADPCM and CD-DA gains and frequency responses at line/headphone outputs for each revision? | medium — per-model output fidelity. |
 | [U-1676](U-1676-pce-arcade-pro-firmware.md) | pce | Arcade Card Pro ROM | What are the size and SHA-1 of the Pro card ROM, and does it differ from the Super System Card 3.0 Japan image? | low — the 3.0 image serves as compatibility firmware. |
+| [U-1677](U-1677-pce-cd-auto-hardware.md) | pce | Automatic CD hardware | Which discs need other hardware than a Super CD-ROM² unit or Duo with System Card 3.0? | medium — such a disc needs a manual choice. |
 | [U-1680](U-1680-pce-ld-pac-identity.md) | pce | NEC PAC identity | Are the three NEC PAC ROM rows right and complete, and which LD-ROM² titles need a System Card 1.0 or Games Express card? | medium — a wrong row or a missing card stops boot |
 | [U-1681](U-1681-pce-ld-idle-status.md) | pce | NEC PAC idle status | What do O04 and O07 read without a running LaserDisc? | low — firmware and games branch on these bytes |
 | [U-1682](U-1682-pce-ld-head-sharing.md) | pce | LD-ROM² head arbitration | Which modes, stops, position and latency apply when SCSI commands and player registers share the head? | high — affects loading, video sync and stops |
