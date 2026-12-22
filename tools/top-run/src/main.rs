@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a2600;
+mod a5200;
 mod gb;
 mod gdb;
 mod lynx;
@@ -546,6 +547,15 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--lynx").is_some() {
         return lynx::dispatch(args);
     }
+    if args.next_if(|arg| arg == "--a5200").is_some()
+        || args.peek().is_some_and(|arg| {
+            std::path::Path::new(arg)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("a52"))
+        })
+    {
+        return a5200::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--a2600").is_some() {
         return a2600::dispatch(args);
     }
@@ -608,7 +618,7 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|arg| arg == "--help") {
         println!(
-            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
+            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
             ngcd::USAGE,
             neogeo::USAGE,
             neogeo_qualify::USAGE,
@@ -616,6 +626,7 @@ fn main() -> ExitCode {
             a2600::USAGE,
             gb::USAGE,
             lynx::USAGE,
+            a5200::USAGE,
             pce::USAGE
         );
         return ExitCode::SUCCESS;
