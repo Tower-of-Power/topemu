@@ -2112,8 +2112,8 @@ gba-link-end = 通信を終了
 gba-link-consoles = 本体の数
 # Context: Name of one linked console; $number is 1 to 4.
 gba-link-console = 本体{ $number }
-# Context: Title over the screen of the console that is heard; $number is 1 to 4.
-gba-link-console-sound = 本体{ $number } · 音声
+# Context: Title over the screen of the focused console; $number is 1 to 4.
+gba-link-console-focus = 本体{ $number } · 操作中
 # Context: Label of the choice between one window and a window per console.
 gba-link-screens = 画面
 # Context: Choice: every console in one window.
@@ -2122,12 +2122,14 @@ gba-link-one-window = 1つのウィンドウ
 gba-link-windows = 本体ごとのウィンドウ
 # Context: Checkbox: the console whose window is active is the one heard.
 gba-link-follow-focus = 選択中のウィンドウの音を出す
-# Context: Label of the choice of which console is heard; F6 and Alt are key names.
-gba-link-sound = 音声 (F6 または Alt+1–4)
+# Context: Checkbox: the gamepad or keys of console 1 drive whichever console has the focus.
+gba-link-follow-controls = 本体1の操作を対象の本体に移す
+# Context: Label of the choice of the focused console, which is heard; F6 and Alt are key names.
+gba-link-focus = 操作対象 (F6 または Alt+1–4)
 # Context: Title of one console's window; $number is 1 to 4.
 gba-link-window-title = ゲームボーイアドバンス — 本体{ $number }
-# Context: Title of the window of the console that is heard.
-gba-link-window-title-sound = ゲームボーイアドバンス — 本体{ $number }（音声）
+# Context: Title of the window of the focused console.
+gba-link-window-title-focus = ゲームボーイアドバンス — 本体{ $number }（操作中）
 # Context: Notice after the player closed one console's window.
 gba-link-window-closed = 本体のウィンドウが閉じられたため、すべての本体をここに表示します。
 # Context: Error for a console window; $reason is English text from the system.

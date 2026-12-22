@@ -3,9 +3,11 @@
 //!
 //! The player picks a cartridge (or an empty slot, which waits for a
 //! Single-Pak download) and a controller for each console, sees all of them in
-//! one window or in a window each, and chooses which one is heard, live, with
-//! `F6`, `Shift+F6` or `Alt+1` to `Alt+4`. A click on a screen's title does
-//! the same.
+//! one window or in a window each, and chooses which one has the focus, live,
+//! with `F6`, `Shift+F6` or `Alt+1` to `Alt+4`. A click on a screen's title
+//! does the same. The focused console is heard and, unless the player turns
+//! that off, takes console 1's controls (console 1 takes its controls in
+//! exchange), so one player can drive every console.
 
 use std::{
     fs, io,
@@ -227,7 +229,7 @@ fn seat_image(frame: FrameRef<'_>) -> Option<ColorImage> {
 fn window_title(seat: usize, focus: usize) -> String {
     let number = seat + 1;
     if seat == focus {
-        t!("gba-link-window-title-sound", number = number)
+        t!("gba-link-window-title-focus", number = number)
     } else {
         t!("gba-link-window-title", number = number)
     }
@@ -255,6 +257,8 @@ pub(super) struct LinkDesk {
     separate_windows: bool,
     follow_window_focus: bool,
     focus: usize,
+    /// Console 1's controls drive the focused console.
+    controls_follow: bool,
     request: Option<usize>,
     picker: Option<(usize, Receiver<FileChoice>)>,
     live: Option<Live>,
@@ -275,6 +279,7 @@ impl Default for LinkDesk {
             separate_windows: false,
             follow_window_focus: false,
             focus: 0,
+            controls_follow: true,
             request: None,
             picker: None,
             live: None,
@@ -306,11 +311,26 @@ impl LinkDesk {
     }
 
     fn bindings(&self) -> Vec<SeatBinding> {
-        let controllers: Vec<_> = self.seats[..self.count]
+        let mut controllers: Vec<_> = self.seats[..self.count]
             .iter()
             .map(|seat| seat.controller)
             .collect();
+        if self.controls_follow {
+            controllers.swap(0, self.focus);
+        }
         seat_bindings(&controllers)
+    }
+
+    /// Hand the running session the current controls.
+    fn rebind(&mut self) {
+        let Some(live) = &self.live else { return };
+        let command = Command::SetSeatBindings {
+            seats: u8::try_from(self.count).unwrap_or(u8::MAX),
+            bindings: self.bindings(),
+        };
+        if let Err(error) = live.runtime.send(0, command) {
+            self.notice = Some(error.to_string());
+        }
     }
 
     fn set_focus(&mut self, seat: usize) -> bool {
@@ -324,6 +344,7 @@ impl LinkDesk {
             return false;
         }
         self.focus = seat;
+        self.rebind();
         for (index, window) in self.windows.iter().enumerate() {
             window.set_title(&window_title(index, seat));
         }
@@ -513,14 +534,21 @@ impl LinkDesk {
             }
         });
         let mut focus = self.focus;
+        let mut rebound = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label(t!("gba-link-sound"));
+            ui.label(t!("gba-link-focus"));
             for seat in 0..self.count {
                 let label = t!("gba-link-console", number = seat + 1);
                 ui.selectable_value(&mut focus, seat, label);
             }
+            rebound = ui
+                .checkbox(&mut self.controls_follow, t!("gba-link-follow-controls"))
+                .changed();
         });
         self.set_focus(focus);
+        if rebound {
+            self.rebind();
+        }
     }
 
     fn show_setup(&mut self, ui: &mut Ui) -> bool {
@@ -602,14 +630,8 @@ impl LinkDesk {
                 });
             }
         });
-        if rebound && let Some(live) = &self.live {
-            let command = Command::SetSeatBindings {
-                seats: u8::try_from(self.count).unwrap_or(u8::MAX),
-                bindings: self.bindings(),
-            };
-            if let Err(error) = live.runtime.send(0, command) {
-                self.notice = Some(error.to_string());
-            }
+        if rebound {
+            self.rebind();
         }
         ui.separator();
         if self.separate_windows {
@@ -673,7 +695,7 @@ fn show_screens(
                 column.push_id(seat, |ui| {
                     let number = seat + 1;
                     let title = if seat == focus {
-                        t!("gba-link-console-sound", number = number)
+                        t!("gba-link-console-focus", number = number)
                     } else {
                         t!("gba-link-console", number = number)
                     };
@@ -816,6 +838,24 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), 30);
         assert!(seat_bindings(&[Controller::new(None, None)]).is_empty());
+    }
+
+    #[test]
+    fn console_one_controls_follow_the_focus() {
+        let mut desk = LinkDesk::default();
+        let drives = |desk: &LinkDesk, pad| {
+            desk.bindings()
+                .into_iter()
+                .filter(|binding| {
+                    *binding == SeatBinding::new(Control::Gamepad(0, Button::A), pad, Button::A)
+                })
+                .count()
+        };
+        assert_eq!(drives(&desk, 0), 1);
+        assert!(desk.set_focus(1));
+        assert_eq!((drives(&desk, 0), drives(&desk, 1)), (0, 1));
+        desk.controls_follow = false;
+        assert_eq!((drives(&desk, 0), drives(&desk, 1)), (1, 0));
     }
 
     #[test]

@@ -2167,8 +2167,8 @@ gba-link-end = End session
 gba-link-consoles = Consoles
 # Context: Name of one linked console; $number is 1 to 4.
 gba-link-console = Console { $number }
-# Context: Title over the screen of the console that is heard; $number is 1 to 4.
-gba-link-console-sound = Console { $number } · sound
+# Context: Title over the screen of the focused console; $number is 1 to 4.
+gba-link-console-focus = Console { $number } · focus
 # Context: Label of the choice between one window and a window per console.
 gba-link-screens = Screens
 # Context: Choice: every console in one window.
@@ -2177,12 +2177,14 @@ gba-link-one-window = One window
 gba-link-windows = A window for each console
 # Context: Checkbox: the console whose window is active is the one heard.
 gba-link-follow-focus = Sound follows the focused window
-# Context: Label of the choice of which console is heard; F6 and Alt are key names.
-gba-link-sound = Sound (F6 or Alt+1–4)
+# Context: Checkbox: the gamepad or keys of console 1 drive whichever console has the focus.
+gba-link-follow-controls = Console 1's controls follow the focus
+# Context: Label of the choice of the focused console, which is heard; F6 and Alt are key names.
+gba-link-focus = Focus (F6 or Alt+1–4)
 # Context: Title of one console's window; $number is 1 to 4.
 gba-link-window-title = Game Boy Advance — Console { $number }
-# Context: Title of the window of the console that is heard.
-gba-link-window-title-sound = Game Boy Advance — Console { $number } (sound)
+# Context: Title of the window of the focused console.
+gba-link-window-title-focus = Game Boy Advance — Console { $number } (focus)
 # Context: Notice after the player closed one console's window.
 gba-link-window-closed = A console window was closed. Every console is shown here again.
 # Context: Error for a console window; $reason is English text from the system.
