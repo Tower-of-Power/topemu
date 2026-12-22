@@ -66,8 +66,9 @@ fn hex(field: &str) -> Option<u32> {
     is_hex(field).then(|| u32::from_str_radix(field, 16).unwrap_or(u32::MAX))
 }
 
-/// A table heading among the first lines. One that closes a listing is not
-/// looked for: that file is a listing.
+/// A table heading among the first four lines that are not blank. A listing
+/// that short, closed by its table, is classified as a label table; a host
+/// that knows it is a listing calls the listing importer.
 pub(super) fn is_label_table(text: &str) -> bool {
     text.lines()
         .filter(|line| !line.trim().is_empty())
