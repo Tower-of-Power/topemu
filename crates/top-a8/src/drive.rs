@@ -299,8 +299,8 @@
 //!     - A layout that does not fit the disk's working block ends like a
 //!       refused format, with the controller status kept. The block holds at
 //!       least the largest density of the fitted drives: single on the 810,
-//!       enhanced on the 1050, double sided double on the generic drive
-//!       (U-3335).
+//!       enhanced on the 1050, double on the US Doubler, double sided double
+//!       on the XF551 and the generic drive (U-3335).
 //! 35. **Writes preserve the original image.** The drive applies its
 //!     mutation to the inserted disk's working block at the device effect
 //!     (`top_sio::delta`). The session commits only confirmed generations of

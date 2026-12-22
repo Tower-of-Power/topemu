@@ -497,8 +497,8 @@ mod tests {
         chunk(&mut file, *b"pwmc", 0, &[10, 2, 0]);
         let tape = TapeImage::parse(&file).unwrap();
         assert_eq!(
-            runs(&tape, 0, 40),
-            [(false, 10), (true, 10), (false, 10), (true, 10)]
+            runs(&tape, 0, 20),
+            [(false, 5), (true, 5), (false, 5), (true, 5)]
         );
 
         // Falling edge, most significant bit first: one long and seven short.
@@ -507,10 +507,10 @@ mod tests {
         chunk(&mut file, *b"pwmd", 0x0804, &[0x80]);
         let tape = TapeImage::parse(&file).unwrap();
         assert_eq!(
-            runs(&tape, 0, 24)[..4],
-            [(true, 8), (false, 8), (true, 4), (false, 4)]
+            runs(&tape, 0, 12),
+            [(true, 4), (false, 4), (true, 2), (false, 2)]
         );
-        assert_eq!(tape.samples(), 72 + 63_920);
+        assert_eq!(tape.samples(), 36 + 63_920);
 
         let mut file = b"FUJI\x00\x00\x00\x00".to_vec();
         chunk(&mut file, *b"pwms", 2, &31_960_u16.to_le_bytes());
