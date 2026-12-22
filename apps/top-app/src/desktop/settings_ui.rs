@@ -696,6 +696,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
+                    } else if resolution.family == Family::PcEngine {
+                        page.in_use = launch::pce::describe_board_short(config, &key, &bytes)
+                            .unwrap_or_default();
                     } else if resolution.family == Family::Snes {
                         let remembered =
                             super::xband::remembered(config, &key).map(|source| source.title());
@@ -912,6 +915,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let ngp_key = change.key.starts_with("ngp.");
         let snes_key = change.key.starts_with("snes.");
         let nes_key = change.key.starts_with("nes.");
+        let pce_key = change.key.starts_with("pce.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -1051,6 +1055,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))
             && (nes_key == matches!(game.family, Family::Nes | Family::Fds))
+            && (pce_key == (game.family == Family::PcEngine))
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture

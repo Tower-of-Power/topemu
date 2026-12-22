@@ -17,7 +17,7 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 27] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 28] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -32,6 +32,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 27] = [
     ("nes", Family::Nes.label()),
     ("fds", Family::Fds.label()),
     ("snes", Family::Snes.label()),
+    ("pce", Family::PcEngine.label()),
     ("neogeo", Family::NeoGeo.label()),
     ("ngp", Family::NeoGeoPocket.label()),
     ("ngpc", Family::NeoGeoPocketColor.label()),
@@ -74,6 +75,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::Fds => "fds",
         Family::GameBoyAdvance => "gba",
         Family::Atari7800 => "a78",
+        Family::PcEngine => "pce",
     }
 }
 
@@ -113,6 +115,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
         Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
         Some("snes") => FamilyChoice::Explicit(Family::Snes),
+        Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
         Some("nes") => FamilyChoice::Explicit(Family::Nes),
         Some("fds") => FamilyChoice::Explicit(Family::Fds),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
@@ -446,15 +449,31 @@ pub use top_content::pce::{
 pub struct PceLaunchOptions {
     pub card: top_content::pce::Options,
     /// A physical console strap, independent of the stored dump's bit order.
-    /// Auto uses catalogue metadata and defaults to the Japanese PC Engine.
+    /// Auto uses catalogue metadata, then [`Self::region_hint`], and defaults
+    /// to the Japanese PC Engine.
     pub region: Option<top_core::pce::PceRegion>,
+    /// The host's guess for a card the catalogue does not know, such as a
+    /// region tag in the file name.
+    pub region_hint: Option<top_core::pce::PceRegion>,
+    /// Settings that change while the game runs, as it starts with them.
+    pub live: PceLiveOptions,
+}
+
+/// The session's presentation settings. Each also applies while the game runs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PceLiveOptions {
+    pub viewport: top_session::PceViewport,
+    pub run_ahead: Option<std::num::NonZeroU8>,
+    /// The GT and `TurboExpress` screen blur.
+    pub lcd: bool,
 }
 
 /// Normalized `HuCard` media and the physical profile selected for launch.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PreparedPce {
     card: top_content::pce::Prepared,
     profile: top_core::pce::PceProfile,
+    live: PceLiveOptions,
 }
 
 impl PreparedPce {
@@ -472,10 +491,15 @@ impl PreparedPce {
         use top_content::pce::Region;
         use top_core::pce::{PceBase, PceProfile, PceRegion};
         let card = top_content::pce::prepare_hucard(bytes, options.card, patches)?;
-        let region = options.region.unwrap_or_else(|| match card.region() {
-            Some(Region::Us) => PceRegion::UnitedStates,
-            Some(Region::Japan) | None => PceRegion::Japan,
+        let known = card.region().map(|region| match region {
+            Region::Us => PceRegion::UnitedStates,
+            Region::Japan => PceRegion::Japan,
         });
+        let region = options
+            .region
+            .or(known)
+            .or(options.region_hint)
+            .unwrap_or(PceRegion::Japan);
         let base = match region {
             PceRegion::UnitedStates => PceBase::TurboGrafx16,
             PceRegion::Japan => PceBase::PcEngine,
@@ -486,7 +510,11 @@ impl PreparedPce {
             mapper: card.mapper(),
             ..PceProfile::default()
         };
-        Ok(Self { card, profile })
+        Ok(Self {
+            card,
+            profile,
+            live: options.live,
+        })
     }
 
     /// Load a loose `.pce` file using the shared `HuCard` recognizer.
@@ -539,12 +567,16 @@ impl PreparedPce {
         accessories: top_core::pce::PceAccessories,
         instance: std::num::NonZeroU64,
     ) -> Result<top_session::PceSession, top_core::pce::PceError> {
-        top_session::PceSession::boot_with_accessories(
+        let mut session = top_session::PceSession::boot_with_accessories(
             self.profile,
             &self.card.rom,
             accessories,
             instance,
-        )
+        )?;
+        session.set_viewport(self.live.viewport);
+        session.set_run_ahead(self.live.run_ahead);
+        session.set_lcd(self.live.lcd);
+        Ok(session)
     }
 }
 
@@ -565,6 +597,7 @@ mod pce_tests {
                 mapper: PceMapperChoice::Populous,
             },
             region: Some(top_core::pce::PceRegion::UnitedStates),
+            ..PceLaunchOptions::default()
         };
         let prepared = PreparedPce::from_bytes(&rom, options, &[]).unwrap();
         assert_eq!(prepared.card().rom[0], 0x08);
@@ -574,5 +607,24 @@ mod pce_tests {
         );
         let session = prepared.boot(std::num::NonZeroU64::MIN).unwrap();
         assert_eq!(session.profile(), prepared.profile());
+
+        // The hint places a card the catalogue does not know; a chosen
+        // console still wins.
+        let region = |region, region_hint| {
+            let options = PceLaunchOptions {
+                region,
+                region_hint,
+                ..options
+            };
+            PreparedPce::from_bytes(&rom, options, &[])
+                .unwrap()
+                .profile()
+                .region
+        };
+        let us = Some(top_core::pce::PceRegion::UnitedStates);
+        let japan = Some(top_core::pce::PceRegion::Japan);
+        assert_eq!(Some(region(None, us)), us);
+        assert_eq!(Some(region(japan, us)), japan);
+        assert_eq!(Some(region(None, None)), japan);
     }
 }

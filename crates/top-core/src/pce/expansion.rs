@@ -146,6 +146,9 @@ impl CdExpansion {
         let len = self.queued();
         let event = self.tray_queue[0];
         let changed = self.drive.change_tray(event.open, event.disc);
+        if changed {
+            self.drive.trace_phase(event.at);
+        }
         self.adpcm.sync_dma(&self.drive, event.at);
         self.tray_queue.copy_within(1..len, 0);
         self.tray_queue[len - 1] = TrayEvent::default();

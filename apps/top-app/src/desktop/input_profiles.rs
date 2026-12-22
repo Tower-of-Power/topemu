@@ -36,7 +36,8 @@ fn ports(profile: Profile) -> &'static [usize] {
         | Profile::NeoGeoMahjong
         | Profile::NeoGeoIrrMaze
         | Profile::NeoGeoKizuna4p
-        | Profile::NesFourScore => &[0],
+        | Profile::NesFourScore
+        | Profile::PcePad => &[0],
         _ => &[0, 1],
     }
 }
@@ -154,6 +155,7 @@ fn group(profile: Profile) -> &'static str {
         | Profile::NeoGeoDial => "Neo Geo",
         Profile::SnesPad | Profile::SnesMultitap => "Super Nintendo",
         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p => "NES / Famicom",
+        Profile::PcePad => "PC Engine / TurboGrafx-16",
         Profile::PcfxPad | Profile::PcfxMouse => "PC-FX",
         _ => "Master System",
     }
@@ -222,6 +224,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         p,
                         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p
                     ),
+                    System::PcEngine => p == Profile::PcePad,
                     System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::NeoGeoCd
                     | System::Tdo
@@ -262,6 +265,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Profile::GgPad => Some(Layout::GameGear),
             Profile::SnesPad => Some(Layout::Snes),
             Profile::NesPad => Some(Layout::Nes),
+            Profile::PcePad => Some(Layout::PcEngine),
             Profile::PcfxPad => Some(Layout::PcFx),
             _ => None,
         }
@@ -277,6 +281,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 | Profile::GgPad
                 | Profile::SnesPad
                 | Profile::NesPad
+                | Profile::PcePad
                 | Profile::PcfxPad
         ) {
             return None;

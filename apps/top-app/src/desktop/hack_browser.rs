@@ -13,7 +13,7 @@ use std::{
     },
     thread,
 };
-use top_content::Source;
+use top_content::{Source, pce::Options as PceCard};
 use top_runtime::{config::Config, content::family_key, input::InputProvider};
 use top_ui::{
     Ui,
@@ -30,7 +30,8 @@ enum Update {
     List(String, Vec<Hack>),
     Picture(u64, Picture),
     Progress(&'static str),
-    Launch(String, Vec<u8>),
+    /// A patched image, with the image choices a PC Engine card keeps.
+    Launch(String, Vec<u8>, Option<PceCard>),
     Failed(String),
 }
 
@@ -96,7 +97,7 @@ impl Browser {
         false
     }
 
-    fn receive(&mut self, update: Update) -> Option<(String, Vec<u8>)> {
+    fn receive(&mut self, update: Update) -> Option<(String, Vec<u8>, Option<PceCard>)> {
         match update {
             Update::List(hash, entries) => {
                 self.sha1 = hash;
@@ -123,7 +124,7 @@ impl Browser {
                 self.busy = false;
                 self.status = e;
             }
-            Update::Launch(title, bytes) => return Some((title, bytes)),
+            Update::Launch(title, bytes, card) => return Some((title, bytes, card)),
         }
         None
     }
@@ -162,6 +163,20 @@ fn worker(
                 .family
         }
     };
+    // PC Engine patches and hashes use the headerless CPU-order image. The
+    // mapper is read from the unpatched card, so a patched copy keeps it.
+    let (bytes, card) = if family == top_content::Family::PcEngine {
+        let prepared =
+            top_content::pce::prepare_hucard(&bytes, launch::pce::card_options(config, &key), &[])
+                .map_err(io::Error::other)?;
+        let card = PceCard {
+            encoding: Some(top_content::pce::Encoding::CpuOrder),
+            mapper: prepared.mapper().into(),
+        };
+        (Arc::new(prepared.rom), Some(card))
+    } else {
+        (bytes, None)
+    };
     let hash = games_index::rom_sha1(&bytes);
     let entries = games_index::lookup(cache, family_key(family), &hash)?;
     if results
@@ -195,7 +210,7 @@ fn worker(
                     hack.apply(&bytes, patch).map_err(io::Error::other)
                 });
                 let update = match patched {
-                    Ok(bytes) => Update::Launch(hack.name.clone(), bytes),
+                    Ok(bytes) => Update::Launch(hack.name.clone(), bytes, card),
                     Err(e) => Update::Failed(e.to_string()),
                 };
                 if results.send(update).is_err() {
@@ -314,10 +329,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let mut changed = false;
         while let Ok(update) = browser.results.try_recv() {
             changed = true;
-            if let Some((title, bytes)) = browser.receive(update) {
+            if let Some((title, bytes, card)) = browser.receive(update) {
                 let source = browser.source.clone();
                 self.hack_browser = None;
-                if let Err(e) = self.play_hack(source, title, bytes) {
+                if let Err(e) = self.play_hack(source, title, bytes, card) {
                     self.report(e);
                 }
                 break;
@@ -326,7 +341,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         changed
     }
 
-    fn play_hack(&mut self, source: Source, title: String, bytes: Vec<u8>) -> io::Result<()> {
+    fn play_hack(
+        &mut self,
+        source: Source,
+        title: String,
+        bytes: Vec<u8>,
+        card: Option<PceCard>,
+    ) -> io::Result<()> {
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
         let fallback = self
@@ -334,14 +355,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .as_ref()
             .filter(|g| g.files.notice.is_some())
             .map(|g| (g.key.as_str(), &g.files));
-        let mut staged = match launch::stage_bytes_traced(
-            &self.config.settings,
-            &self.folders,
-            source,
-            bytes,
-            fallback,
-            &self.load_trace,
-        ) {
+        let staged = match card {
+            Some(card) => {
+                launch::stage_pce_patched(&self.config.settings, &self.folders, source, bytes, card)
+            }
+            None => launch::stage_bytes_traced(
+                &self.config.settings,
+                &self.folders,
+                source,
+                bytes,
+                fallback,
+                &self.load_trace,
+            ),
+        };
+        let mut staged = match staged {
             Ok(staged) => staged,
             Err(refusal) => {
                 self.refused(refusal);

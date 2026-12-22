@@ -598,6 +598,61 @@ option-nes-port2-family-trainer-a = Family Trainer (Side A)
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = SNES Mouse
 
+## PC Engine / TurboGrafx-16 settings.
+
+# Context: PC Engine General tab, console model and region choice. Room: ~24 characters.
+option-pce-model = Console
+    .help = The region is wired into the console, so a new choice starts the game again. Auto follows the card.
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-auto = Auto
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-japan = PC Engine (Japan)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-us = TurboGrafx-16 (US)
+
+# Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
+option-pce-encoding = Card file order
+    .help = How the game file was copied from the card. Change it if the game shows only a black screen or garbage.
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-auto = Auto
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-cpu = Standard
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-reversed = Flipped
+
+# Context: PC Engine General tab, the backup memory add-on for HuCard games. Room: ~30 characters.
+option-pce-tennokoe2 = Tennokoe 2 save unit
+    .help = Plug in the add-on that keeps the saves of HuCard games. A new choice starts the game again.
+# Context: PC Engine General tab, the external save memory on the controller port. Room: ~30 characters.
+option-pce-memory-base = Memory Base 128
+    .help = Plug the extra save memory that some games use between the console and the controller. A new choice starts the game again.
+
+# Context: PC Engine Video tab, how much of the picture to show. Room: ~24 characters.
+option-pce-viewport = Display Area
+    .help = Show the standard crop or the entire PC Engine raster.
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-active = Standard Crop
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-full = Full Raster
+
+# Context: PC Engine General tab, run-ahead depth. Room: ~24 characters.
+option-pce-run-ahead = Run-Ahead
+    .help = Predict future video while keeping the current input and audio timeline.
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-off = Off
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-1 = 1 Field
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-2 = 2 Fields
+
+# Context: PC Engine Video tab, switch for the blur of the handheld PC Engine GT screen. Room: ~24 characters.
+option-pce-lcd = GT LCD Screen
+    .help = Blur each picture into the one before it, like the screen of the PC Engine GT and TurboExpress.
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-off = Off
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-on = On
+
 ## PC-FX settings and Controls tab.
 
 # Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
