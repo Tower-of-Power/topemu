@@ -56,6 +56,10 @@ use crate::{delta::DeltaError, media::TapeImage};
 /// two-second mark trailer it appends.
 pub const MAX_CAPACITY: u64 = 536_806_990;
 
+/// The capacity of a tape no longer than this: 30 minutes, one side of a
+/// C-60 (a project choice).
+pub const SIDE_CAPACITY: u64 = 57_528_402;
+
 const MAGIC: [u8; 4] = *b"A8TR";
 const VERSION: u16 = 1;
 const HEADER: usize = 55;
@@ -91,11 +95,23 @@ pub struct Tape {
 }
 
 impl Tape {
-    /// Mounts a tape; `image` is `None` for blank media. `capacity` is the
-    /// writable length in positions, raised to the image's length and held to
-    /// [`MAX_CAPACITY`]. `id` names the block.
+    /// Mounts a tape; `image` is `None` for blank media. Its capacity is the
+    /// larger of the image's length and [`SIDE_CAPACITY`] (quirk 52). `id`
+    /// names the block.
     #[must_use]
     pub fn new(
+        id: MemId,
+        image: Option<TapeImage>,
+        audio: Option<Arc<[i16]>>,
+        write_protected: bool,
+    ) -> Self {
+        Self::with_capacity(id, image, audio, SIDE_CAPACITY, write_protected)
+    }
+
+    /// [`Tape::new`] with `capacity` in place of [`SIDE_CAPACITY`], for a
+    /// fixture that needs a small block.
+    #[must_use]
+    pub fn with_capacity(
         id: MemId,
         image: Option<TapeImage>,
         audio: Option<Arc<[i16]>>,
@@ -444,7 +460,7 @@ mod tests {
     };
 
     fn blank(capacity: u64) -> Tape {
-        Tape::new(ID, None, None, capacity, false)
+        Tape::with_capacity(ID, None, None, capacity, false)
     }
 
     fn fill(tape: &mut Tape, range: core::ops::Range<u64>, mark: bool) {
@@ -484,9 +500,16 @@ mod tests {
     }
 
     #[test]
+    fn the_launch_capacity_is_a_side_or_the_source() {
+        let positions = (1_800 * UNIT_DEN).div_ceil(112);
+        assert_eq!(SIDE_CAPACITY, positions);
+        assert_eq!(bytes(SIDE_CAPACITY), 7_191_051);
+    }
+
+    #[test]
     fn read_only_tapes_have_no_block() {
         let image = TapeImage::parse(b"FUJI\0\0\0\0").unwrap();
-        let mut tape = Tape::new(ID, Some(image), None, 100_000, true);
+        let mut tape = Tape::new(ID, Some(image), None, true);
         assert!(!tape.writable());
         assert!(!tape.write(0, false));
         assert!(!tape.traverse(0));
@@ -504,7 +527,7 @@ mod tests {
     #[test]
     fn saved_revisions_are_exact_and_bound() {
         let audio: Arc<[i16]> = vec![8192; 100].into();
-        let mount = || Tape::new(ID, None, Some(audio.clone()), 1_000, false);
+        let mount = || Tape::with_capacity(ID, None, Some(audio.clone()), 1_000, false);
         let mut tape = mount();
         fill(&mut tape, 0..21, false);
         assert!(tape.traverse(3));

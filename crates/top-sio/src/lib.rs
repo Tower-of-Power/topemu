@@ -194,17 +194,19 @@
 //!     (pin 3), including during mark and space. Other SIO devices can still
 //!     pull SID low. The OS cannot sense the mechanical key positions and
 //!     the recorder gives no command acknowledgement. Play, Stop and seeks
-//!     leave record mode. The same-tick order in ADR-0039 §4 applies
-//!     (official for wires/keys \[8], single-source Altirra for SID and
-//!     transport \[5]; writable-media gating and seek behavior are project
-//!     choices).
+//!     leave record mode. So does ejecting or changing the tape, and a
+//!     newly mounted tape never starts out recording. The same-tick order
+//!     in ADR-0039 §4 applies (official for wires/keys \[8], single-source
+//!     Altirra for SID and transport \[5]; writable-media gating, seek and
+//!     eject behavior are project choices).
 //! 47. **From SOD to tape level.** In SKCTL two-tone mode the shifter bit
 //!     selects a tone, and Force BREAK selects space. At the stock timer
 //!     settings in quirk 39, SOD toggles every 168 slots for mark or 224
 //!     for space. The recorder's data head writes the waveform. The
 //!     playback discriminator recovers the logical level by comparing
 //!     the two tone bands. The transmitted byte uses 8N1 with nominal
-//!     600 baud (2,980 slots per cell at the stock divisor), independent
+//!     600 baud (2,982 slots per cell at the stock divisor,
+//!     2 × (1484 + 7)), independent
 //!     of the carrier frequency (official \[8], single-source manual
 //!     \[1 pp.115–116, §9.17, Appendix C]). Altirra's record path uses a
 //!     POKEY byte callback and the transmitted bit period to make nominal
@@ -222,11 +224,14 @@
 //!     of the 24 samples at offsets −12 through +11 from the position:
 //!     bin 4 is mark, bin 3 is space. Treat low and high as −1 and +1;
 //!     use zero for absent samples outside the current contiguous record
-//!     interval. For each bin k, sum the samples times cos(2πkj/24)
-//!     and sin(2πkj/24) separately for j = 0…23 in increasing sample
-//!     order. Round each coefficient times 32,768 to the nearest
-//!     signed integer, and compare the sums of squared components
-//!     using signed 64-bit arithmetic.
+//!     interval. The kernel is a constant integer table, with no float or
+//!     trigonometry at run time: `C[n] = round(32768 × cos(2πn/24))`,
+//!     whose first quarter, n = 0…6, is 32768, 31651, 28378, 23170,
+//!     16384, 8481, 0; the rest follows by cosine symmetry. For each bin
+//!     k and sample j = 0…23, oldest first, the cosine coefficient is
+//!     `C[kj mod 24]` and the sine coefficient `C[(kj + 18) mod 24]`.
+//!     Sum the samples times each separately and compare the sums of
+//!     squared components using signed 64-bit arithmetic.
 //!     The stronger band wins and a tie holds the previous decision,
 //!     initially mark. Delay the decision by 11 samples and flush the
 //!     outstanding positions with zero padding when the interval ends.
@@ -308,17 +313,21 @@
 //!     spans with blank/standard data representations; exact hardware
 //!     erasure, gain, filtering and motor clicks are U-3339
 //!     (single-source \[5]\[9]; project mixer policy).
-//! 52. **Bounded mutable media and confirmation.** For the writable
-//!     profile fix capacity at launch to at most
-//!     $1FFFFFFF − 63,921 = 536,806,990 positions. The subtracted
-//!     positions are the allowance for the reader's two-second trailer
-//!     (63,920 samples, rounded up here for the capacity calculation).
-//!     A larger image is playable read-only. Give each writable manifest
-//!     tape its own fixed-size media-backed block per ADR-0039 §§4 and 6.
-//!     One packed data bit per position needs at most 67,100,874 bytes.
-//!     If the immutable source has program audio, allow one extra bit
-//!     per position to mark overwritten audio (134,201,748 bytes total
-//!     maximum). This remains bounded even for transitions every sample.
+//! 52. **Bounded mutable media and confirmation.** No writable tape is
+//!     longer than $1FFFFFFF − 63,921 = 536,806,990 positions. The
+//!     subtracted positions are the allowance for the reader's two-second
+//!     trailer (63,920 samples, rounded up here for the capacity
+//!     calculation). A longer source is playable read-only. A working
+//!     block that large is not allocated: fix the capacity at launch to
+//!     the larger of the source's logical length and 30 minutes, one side
+//!     of a C-60, ceil(1800 × 3,579,545 / 112) = 57,528,402 positions
+//!     (the 30 minutes are a project choice). Give each writable manifest
+//!     tape its own fixed-size media-backed block per ADR-0039 §§4 and 6,
+//!     keyed by manifest index + 1, at most 255, on a block path of its
+//!     own chosen by the machine. At 30 minutes one packed data bit per
+//!     position is 7,191,051 bytes. Only a source with program audio has
+//!     as many bytes again, one bit per position to mark overwritten
+//!     audio.
 //!     WAV/other source PCM stays immutable. Empty writable media starts
 //!     with zero logical length; initial writable contents come from the
 //!     mounted base plus any validated saved revision. Mount identity and

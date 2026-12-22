@@ -28,13 +28,15 @@
 //! sample ticks and at transport changes, so the board mixer closes its
 //! interval whenever the value differs.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
+use core::fmt;
 
 use top_sio::{
     bus::{DataDrive, HostLines},
-    tape::Tape,
+    media::TapeImage,
+    tape::{SIDE_CAPACITY, Tape},
 };
-use top_state::{StateError, pod_struct};
+use top_state::{MemId, StateError, pod_struct};
 
 const SLOT_TICKS: u64 = 90;
 const SAMPLE_TICKS: u64 = 56 * SLOT_TICKS;
@@ -45,25 +47,36 @@ const WINDOW: u32 = 24;
 const DELAY: u8 = 11;
 const WINDOW_MASK: u32 = (1 << WINDOW) - 1;
 
-/// `cos` and `sin` of `2 pi k j / 24`, scaled by 32768, for one period of `j`.
-const MARK_BIN: [(i64, i64); 6] = [
-    (32_768, 0),
-    (16_384, 28_378),
-    (-16_384, 28_378),
-    (-32_768, 0),
-    (-16_384, -28_378),
-    (16_384, -28_378),
+/// `round(32768 * cos(2 pi n / 24))` (quirk 47).
+const COSINE: [i64; 24] = [
+    32_768, 31_651, 28_378, 23_170, 16_384, 8_481, 0, -8_481, -16_384, -23_170, -28_378, -31_651,
+    -32_768, -31_651, -28_378, -23_170, -16_384, -8_481, 0, 8_481, 16_384, 23_170, 28_378, 31_651,
 ];
-const SPACE_BIN: [(i64, i64); 8] = [
-    (32_768, 0),
-    (23_170, 23_170),
-    (0, 32_768),
-    (-23_170, 23_170),
-    (-32_768, 0),
-    (-23_170, -23_170),
-    (0, -32_768),
-    (23_170, -23_170),
-];
+/// Cycles per window of the two tones.
+const MARK_BIN: usize = 4;
+const SPACE_BIN: usize = 3;
+
+/// A tape of the session manifest, as it is given to a [`TapeShelf`].
+#[derive(Clone, Debug)]
+pub struct TapeMedia {
+    /// The data track; `None` for blank media.
+    pub image: Option<TapeImage>,
+    /// Program audio, one sample a position.
+    pub audio: Option<Arc<[i16]>>,
+    pub write_protected: bool,
+}
+
+/// A manifest with more tapes than block keys.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TooManyTapes(pub usize);
+
+impl fmt::Display for TooManyTapes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} tapes, at most {}", self.0, TapeShelf::MAX)
+    }
+}
+
+impl core::error::Error for TooManyTapes {}
 
 /// The tapes of the session manifest, in manifest order. Savestates visit
 /// [`TapeShelf::iter`]: each tape's [`Tape::state`] and, unless it is
@@ -77,11 +90,41 @@ impl TapeShelf {
     /// Block keys are non-zero bytes.
     pub const MAX: usize = 255;
 
-    /// Takes the mounted tapes, the block key of each being its position
-    /// counted from 1. `None` for more than [`TapeShelf::MAX`].
-    #[must_use]
-    pub fn new(tapes: Vec<Tape>) -> Option<Self> {
-        (tapes.len() <= Self::MAX).then_some(Self { tapes })
+    /// Mounts every tape of the manifest. `path` is the machine's path for
+    /// tape blocks, its own and not that of the disks.
+    ///
+    /// # Errors
+    /// Rejects more than [`TapeShelf::MAX`] tapes.
+    pub fn new(path: [u8; 4], media: Vec<TapeMedia>) -> Result<Self, TooManyTapes> {
+        Self::with_capacity(path, media, SIDE_CAPACITY)
+    }
+
+    /// [`TapeShelf::new`] with `capacity` in place of [`SIDE_CAPACITY`], for
+    /// a fixture that needs small blocks.
+    ///
+    /// # Errors
+    /// Rejects more than [`TapeShelf::MAX`] tapes.
+    pub fn with_capacity(
+        path: [u8; 4],
+        media: Vec<TapeMedia>,
+        capacity: u64,
+    ) -> Result<Self, TooManyTapes> {
+        if media.len() > Self::MAX {
+            return Err(TooManyTapes(media.len()));
+        }
+        let tapes = (1..=u8::MAX)
+            .zip(media)
+            .map(|(key, media)| {
+                Tape::with_capacity(
+                    MemId { path, key },
+                    media.image,
+                    media.audio,
+                    capacity,
+                    media.write_protected,
+                )
+            })
+            .collect();
+        Ok(Self { tapes })
     }
 
     #[must_use]
@@ -503,11 +546,12 @@ fn running(state: &RecorderState, tape: Option<&Tape>) -> bool {
 /// Compares the energy of the mark and space tones in the window; a tie holds
 /// `previous`. Bit 23 is the oldest sample, `j = 0`.
 fn discriminate(levels: u32, valid: u32, previous: bool) -> bool {
-    let power = |bin: &[(i64, i64)]| {
+    let power = |bin: usize| {
         let (mut cos, mut sin) = (0, 0);
         for (j, age) in (0..WINDOW).rev().enumerate() {
             if valid & (1 << age) != 0 {
-                let (c, s) = bin[j % bin.len()];
+                let angle = bin * j % COSINE.len();
+                let (c, s) = (COSINE[angle], COSINE[(angle + 18) % COSINE.len()]);
                 let polarity = if levels & (1 << age) != 0 { 1 } else { -1 };
                 cos += polarity * c;
                 sin += polarity * s;
@@ -515,7 +559,7 @@ fn discriminate(levels: u32, valid: u32, previous: bool) -> bool {
         }
         cos * cos + sin * sin
     };
-    let (mark, space) = (power(&MARK_BIN), power(&SPACE_BIN));
+    let (mark, space) = (power(MARK_BIN), power(SPACE_BIN));
     if mark == space {
         previous
     } else {
@@ -541,9 +585,6 @@ fn mark_count(tape: Option<&Tape>, position: u64) -> usize {
 mod tests {
     use alloc::{sync::Arc, vec};
 
-    use top_sio::media::TapeImage;
-    use top_state::MemId;
-
     use crate::sio_port::{SioPort, SioUnit};
 
     use super::*;
@@ -558,16 +599,15 @@ mod tests {
         TapeImage::parse(b"FUJI\0\0\0\0fsk \x06\0\0\0\0\0\x1f\0\x11\0").unwrap()
     }
 
-    fn mounted(image: Option<TapeImage>, audio: Option<Arc<[i16]>>, capacity: u64) -> Tape {
-        let id = MemId {
-            path: *b"TAPE",
-            key: 1,
-        };
-        Tape::new(id, image, audio, capacity, false)
-    }
+    const PATH: [u8; 4] = *b"TAPE";
 
-    fn shelf(tape: Tape) -> TapeShelf {
-        TapeShelf::new(vec![tape]).unwrap()
+    fn shelf(image: Option<TapeImage>, audio: Option<Arc<[i16]>>, capacity: u64) -> TapeShelf {
+        let media = TapeMedia {
+            image,
+            audio,
+            write_protected: false,
+        };
+        TapeShelf::with_capacity(PATH, vec![media], capacity).unwrap()
     }
 
     const fn tick(position: u64) -> u64 {
@@ -577,7 +617,7 @@ mod tests {
     fn running_port() -> SioPort {
         let mut port = SioPort::default();
         port.attach(SioUnit::Recorder(Recorder::default())).unwrap();
-        *port.tapes_mut() = shelf(mounted(Some(image()), None, 0));
+        *port.tapes_mut() = shelf(Some(image()), None, 0);
         port.load_tape(0).unwrap();
         assert!(port.receive(0, MOTOR_ON));
         port
@@ -640,7 +680,7 @@ mod tests {
     fn restore_in_fsk_at_either_side_of_a_pending_sample() {
         let target = tick(120);
         for cut in [target - 1, target, target + 1] {
-            let mut tapes = shelf(mounted(Some(image()), None, 0));
+            let mut tapes = shelf(Some(image()), None, 0);
             let mut original = Recorder::default();
             assert!(original.load(0, &tapes));
             original.receive(0, MOTOR_ON, &mut tapes);
@@ -701,7 +741,7 @@ mod tests {
     }
 
     fn recording(capacity: u64) -> (Recorder, TapeShelf) {
-        let mut tapes = shelf(mounted(None, None, capacity));
+        let mut tapes = shelf(None, None, capacity);
         let mut recorder = Recorder::default();
         assert!(recorder.load(0, &tapes));
         recorder.apply(0, RecorderEvent::Record, &mut tapes);
@@ -745,11 +785,12 @@ mod tests {
 
     #[test]
     fn a_write_protected_or_stopped_recording_writes_nothing() {
-        let id = MemId {
-            path: *b"TAPE",
-            key: 1,
+        let media = TapeMedia {
+            image: Some(image()),
+            audio: None,
+            write_protected: true,
         };
-        let mut tapes = shelf(Tape::new(id, Some(image()), None, 0, true));
+        let mut tapes = TapeShelf::new(PATH, vec![media]).unwrap();
         let mut recorder = Recorder::default();
         assert!(recorder.load(0, &tapes));
         recorder.apply(0, RecorderEvent::Record, &mut tapes);
@@ -780,7 +821,7 @@ mod tests {
     /// The bit of the recorder header's `CSAVE` vector at `now`: 20 s of mark,
     /// then $55, $00 and $FF at 600 baud.
     fn bit_at(now: u64, leader: u64) -> bool {
-        const CELL: u64 = 2_980 * SLOT_TICKS;
+        const CELL: u64 = 2_982 * SLOT_TICKS;
         let Some(into) = now.checked_sub(leader) else {
             return true;
         };
@@ -790,9 +831,9 @@ mod tests {
             .is_none_or(|&cell| cell == b'1')
     }
 
-    /// Plays `image` from the start and decodes 8N1 bytes at 2980 slots.
+    /// Plays `image` from the start and decodes 8N1 bytes at 2982 slots.
     fn play_back(image: TapeImage, count: usize) -> Vec<u8> {
-        let mut tapes = shelf(mounted(Some(image), None, 0));
+        let mut tapes = shelf(Some(image), None, 0);
         let mut recorder = Recorder::default();
         assert!(recorder.load(0, &tapes));
         recorder.receive(0, MOTOR_ON, &mut tapes);
@@ -800,7 +841,7 @@ mod tests {
             recorder.transmit(until, &mut tapes);
             recorder.output() == DataDrive::Release
         };
-        let cell = 2_980 * SLOT_TICKS;
+        let cell = 2_982 * SLOT_TICKS;
         let mut now = SLOT_TICKS;
         let mut bytes = Vec::new();
         while bytes.len() < count && recorder.deadline().is_some() {
@@ -861,7 +902,7 @@ mod tests {
         let tape = tapes.tape(0).unwrap();
         let (state, tape_state) = (recorder.state(), tape.state());
         let patch = tape.block().unwrap().export_media_patch().unwrap();
-        let mut other_tapes = shelf(mounted(None, None, 5_000));
+        let mut other_tapes = shelf(None, None, 5_000);
         let other = other_tapes.tape_mut(0).unwrap();
         other.restore_state(tape_state).unwrap();
         other
@@ -891,7 +932,7 @@ mod tests {
     #[test]
     fn program_audio_plays_only_while_the_tape_plays() {
         let audio: Arc<[i16]> = vec![8_192; 200].into();
-        let mut tapes = shelf(mounted(Some(image()), Some(audio), 0));
+        let mut tapes = shelf(Some(image()), Some(audio), 0);
         let mut recorder = Recorder::default();
         assert!(recorder.load(0, &tapes));
         recorder.receive(0, MOTOR_ON, &mut tapes);
