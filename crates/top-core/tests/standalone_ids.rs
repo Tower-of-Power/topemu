@@ -1860,3 +1860,38 @@ fn atari_7800_shared_registration() {
     assert_eq!(Time::a7800(4).domain, REFERENCE_DOMAIN);
     assert_eq!(MARIA_SOURCE as u8, 22);
 }
+
+#[test]
+fn atari_7800_board_chunk_registration() {
+    use top_core::a7800::{
+        BEHAVIOUR_EPOCH, FRAME_CUT_REVISION, MACHINE_TAG, POSITIONAL_REVISION, TIE_REVISION,
+        a7800_file_layouts,
+    };
+
+    assert_eq!(
+        (
+            MACHINE_TAG,
+            BEHAVIOUR_EPOCH,
+            TIE_REVISION,
+            POSITIONAL_REVISION,
+            FRAME_CUT_REVISION
+        ),
+        (*b"A780", 1, 1, 1, 3)
+    );
+    let layouts = a7800_file_layouts();
+    assert_eq!(
+        layouts.map(|(tag, version, _)| (tag, version)),
+        [
+            (*b"A7BD", 1),
+            (*b"A7CP", 1),
+            (*b"A7MA", 1),
+            (*b"A7TI", 1),
+            (*b"A7RI", 1),
+            (*b"A7IO", 1),
+            (*b"A7AU", 1)
+        ]
+    );
+    for (tag, version, layout) in layouts {
+        top_state::file::assert_locked_layout(tag, version, layout);
+    }
+}
