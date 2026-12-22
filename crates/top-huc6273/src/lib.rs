@@ -709,6 +709,8 @@
 //! was run during this task.
 
 #![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
 
 #[cfg(test)]
 extern crate std;

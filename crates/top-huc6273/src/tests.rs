@@ -266,6 +266,7 @@ fn irq_mask_clear_and_same_cycle_priority() {
     chip.write16(0x0e, RBDONE);
     assert!(!chip.irq_line());
     chip.write16(0x10, TESYNC | 1);
+    chip.write16(0x0e, TESYNC);
     chip.write16(0x12, 0x5678);
     assert_eq!(chip.read16(0x10), TESYNC);
     assert_eq!(chip.read16(0x12), 0x5678);

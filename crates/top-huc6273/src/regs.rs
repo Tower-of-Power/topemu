@@ -179,7 +179,9 @@ impl<B: Drawing> HuC6273<B> {
                 self.request_macro();
             }
             0x0c => regs.irq_mask = value & IRQ_BITS,
-            0x0e => regs.irq_status &= !(value & !self.front.timing.irq_set),
+            0x0e if !self.front.timing.irq_override => {
+                regs.irq_status &= !(value & !self.front.timing.irq_set);
+            }
             0x10 => {
                 regs.irq_status = value & IRQ_BITS;
                 self.front.timing.irq_override = true;

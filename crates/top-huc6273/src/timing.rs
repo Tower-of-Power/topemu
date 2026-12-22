@@ -423,7 +423,7 @@ impl<B: Drawing> HuC6273<B> {
             (self.memory_busy(), 6),
             (!t.facet_ready || t.te_cycles != 0, 5),
             (t.pixel_cycles == 0, 4),
-            (t.hold_latched || t.te_cycles != 0, 3),
+            (t.te_cycles != 0, 3),
             (t.facet_ready && t.te_cycles == 0, 2),
             (t.facet_ready, 1),
             (
