@@ -3261,6 +3261,9 @@ dependencies = [
 [[package]]
 name = "top-butch"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-cart"
@@ -3325,6 +3328,7 @@ dependencies = [
  "top-audio",
  "top-ay",
  "top-bus",
+ "top-butch",
  "top-cart",
  "top-cheats",
  "top-clio",
@@ -3500,6 +3504,9 @@ dependencies = [
 [[package]]
 name = "top-huc6273"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-huc6280"

@@ -360,3 +360,39 @@ text for the **Source** excerpt, **Interleave disassembly**, **Step source**
 (`StepUnit::Source`) and `file:line` breakpoints (`RuleSelector::SourceLine`).
 See [Atari Lynx debugger guide](debug-atari-lynx.md#names-and-source) and
 [ca65 CDL export](debug-atari-lynx.md#export-what-ran-as-ca65-source).
+
+# PC-FX debugger symbols and source
+
+The V810 reader is `top_probe::symbols::v810::V810Symbols`; the module header of
+`crates/top-probe/src/symbols/v810.rs` is its specification. The desktop app does
+not read these sidecars yet: the reader waits for the PC-FX debugger to call it,
+so there are no PC-FX names, source excerpts or `file:line` breakpoints in the UI.
+
+| Sidecar | Accepted output |
+| --- | --- |
+| `game.map`, `game.sym` | TopEmu text map: `v810 HEX name` per line, `#` starts a comment |
+| `game.elf` | Linked ELF of the [pinned GNU V810 tools](tools/V810-GCC.md): names, and DWARF source lines |
+
+Files take the base name of the image (`game.cue` or `game.chd` for a disc,
+`mailbox.bin` for a boot ROM). Text maps are read before the ELF file and their
+names win; a conflicting ELF binding is reported. A linker map is reported as
+not being a text map.
+
+```sh
+v810-as -mv810 --gdwarf-2 -o game.o game.s   # C: v810-gcc -gdwarf-2
+v810-ld -T game.ld -o game.elf game.o
+```
+
+- The ELF file is 32-bit little-endian with machine `0x9081`. The registry's
+  V800-series value, 36 (`EM_V800`), is accepted too.
+- Addresses are the full 32-bit CPU addresses. The 1 MiB boot ROM repeats over
+  `$F0000000..$FFFFFFFF`, and every address there is folded onto
+  `$FFF00000..$FFFFFFFF`, where programs normally link. Main RAM is not mirrored.
+- Lines resolve both ways: an address to `file:line`, and `file:line` to
+  addresses. A file can be named by a unique base name, and a line with no code
+  binds to the next line that has some.
+- Names come from allocated sections and DWARF. `.L` labels and absolute symbols
+  (a linker script's `mailbox = 0x1000`) are skipped; put those in a text map.
+- A name is the nearest symbol at or before an address, less than 64 KiB away.
+- Compressed DWARF and an unreadable line table keep the names and report why
+  there are no lines.

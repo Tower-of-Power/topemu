@@ -37,12 +37,15 @@ pub struct Parameters {
     pub(super) config: Config,
     cart: Cartridge,
     media: [Medium; 2],
-    geometry: [u8; 5],
+    /// Model, mapper, firmware role, jack signals, audio profile and, only
+    /// when one is plugged in, the jack adapters.
+    geometry: [u8; 6],
     tables: u64,
 }
 
 impl Parameters {
     pub(super) fn new(config: Config, cart: &Cartridge, role: FirmwareRole, bios: &[u8]) -> Self {
+        let [jacks, adapters] = config.jack_identity();
         Self {
             config,
             cart: cart.clone(),
@@ -54,14 +57,18 @@ impl Parameters {
                 config.model as u8,
                 cart.scheme() as u8,
                 role as u8,
-                // Two bits of device per jack, jack 1 lowest.
-                (0..4).fold(0, |packed, port| {
-                    packed | (config.device(port) as u8) << (2 * port)
-                }),
+                jacks,
                 PROFILE, // audio profile
+                adapters,
             ],
             tables: TABLE.fingerprint(),
         }
+    }
+
+    /// Adapter-free machines keep the five bytes they had before adapters.
+    fn geometry(&self) -> &[u8] {
+        let [.., adapters] = self.geometry;
+        &self.geometry[..5 + usize::from(adapters != 0)]
     }
 
     pub(super) fn machine_identity(&self) -> MachineIdentity<'static> {
@@ -69,7 +76,7 @@ impl Parameters {
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
         hash.update(COMPOSITION);
-        hash.update(self.geometry);
+        hash.update(self.geometry());
         hash.update(self.tables.to_be_bytes());
         hash.update([self.config.power.profile as u8, 7]);
         hash.update(self.config.power.seed.to_be_bytes());
@@ -104,7 +111,7 @@ impl Parameters {
                 },
                 IdentityField {
                     name: "geometry",
-                    bytes: &self.geometry,
+                    bytes: self.geometry(),
                 },
                 IdentityField {
                     name: "Exact table",
@@ -235,7 +242,11 @@ impl StampedInput {
                             ..Pad::EMPTY
                         }
             }
-            _ => self.pad.keys < 0x8000 && self.pad.motion == [0; 2],
+            device => {
+                device.produces(self.pad.axes)
+                    && self.pad.keys < 0x8000
+                    && self.pad.motion == [0; 2]
+            }
         }
     }
 }
@@ -353,8 +364,10 @@ impl BoardState {
                 .enumerate()
                 .all(|(port, pad)| match config.device(port) {
                     Device::Disconnected => *pad == Pad::EMPTY,
-                    Device::Cx52 => pad.keys < 0x8000 && pad.motion == [0; 2],
                     Device::Trackball => pad.keys < 0x8000,
+                    device => {
+                        device.produces(pad.axes) && pad.keys < 0x8000 && pad.motion == [0; 2]
+                    }
                 })
             && self.drive.valid(config, &self.pads, self.consol)
             && queue

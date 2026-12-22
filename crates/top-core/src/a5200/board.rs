@@ -290,7 +290,8 @@ impl System<A5200> {
     ///
     /// # Errors
     /// Rejects past or foreign ticks, a jack without a device for the input,
-    /// reserved bits and a full queue.
+    /// an axis position its device cannot produce, reserved bits and a full
+    /// queue.
     pub fn a5200_input(&mut self, at: Option<Time>, input: Input) -> Result<(), Error> {
         let cut = self.cut();
         let time = at.unwrap_or(cut);
@@ -301,7 +302,9 @@ impl System<A5200> {
         let config = machine.params.config;
         let accepted = match input {
             Input::Controller(pad) => {
-                config.device(usize::from(pad.port)) != Device::Disconnected
+                let device = config.device(usize::from(pad.port));
+                device != Device::Disconnected
+                    && device.produces(pad.axes)
                     && pad.keys & 0x8000 == 0
             }
             Input::Trackball { port, .. } => config.device(usize::from(port)) == Device::Trackball,
