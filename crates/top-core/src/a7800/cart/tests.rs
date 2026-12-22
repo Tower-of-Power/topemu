@@ -41,39 +41,15 @@ fn ram_config(capacity: u32, decode: ResolvedDecode, battery: bool) -> BoardConf
 }
 
 #[test]
-fn tier_two_returns_typed_unsupported() {
-    for config in [
-        BoardConfig {
-            bankset: true,
-            ..BoardConfig::default()
-        },
-        BoardConfig {
-            mapper: Mapper::Souper,
-            ..BoardConfig::default()
-        },
-        ram_config(32768, ResolvedDecode::MasterSelected, false),
-        BoardConfig {
-            mapper: Mapper::SuperGame,
-            ..ram_config(32768, ResolvedDecode::LatchSelected, false)
-        },
-        BoardConfig {
-            ym2151: true,
-            ..BoardConfig::default()
-        },
-    ] {
-        let payload = vec![
-            0;
-            if config.mapper == Mapper::SuperGame {
-                0x20000
-            } else {
-                0x8000
-            }
-        ];
-        assert!(matches!(
-            Slot::new(config, &payload, PowerOn::default(), None),
-            Err(PowerOnError::UnsupportedScheme(actual)) if actual == config
-        ));
-    }
+fn unfitted_ym2151_returns_typed_unsupported() {
+    let config = BoardConfig {
+        ym2151: true,
+        ..BoardConfig::default()
+    };
+    assert!(matches!(
+        Slot::new(config, &vec![0; 0x8000], PowerOn::default(), None),
+        Err(PowerOnError::UnsupportedScheme(actual)) if actual == config
+    ));
 }
 
 #[test]
@@ -148,6 +124,165 @@ fn cartridge_ram_mirrors_are_visible_to_both_masters() {
         }
         assert_eq!(slot.selected_bank(), Some(2));
     }
+}
+
+#[test]
+fn linear_bankset_uses_the_masters_half_up_to_52_kib() {
+    for (half, start) in [(0x8000, 0x8000), (0xc000, 0x4000), (0xd000, 0x3000)] {
+        let payload = [&vec![0x11; half][..], &vec![0x22; half][..]].concat();
+        let config = BoardConfig {
+            bankset: true,
+            ..BoardConfig::default()
+        };
+        let mut slot = Slot::new(config, &payload, PowerOn::default(), None).unwrap();
+        slot.write(0x8000, 0xff);
+        assert_eq!(slot.selected_bank(), None);
+        for (master, offset, expected) in
+            [(BusMaster::Sally, 0, 0x11), (BusMaster::Maria, half, 0x22)]
+        {
+            assert_eq!(slot.read(master, start - 1), None);
+            assert_eq!(slot.read(master, start), Some(expected));
+            assert_eq!(slot.read(master, 0xffff), Some(expected));
+            assert_eq!(slot.rom_offset(master, start), Some(offset));
+        }
+    }
+}
+
+#[test]
+fn bankset_supergame_shares_the_latch_and_m2_writes_target_either_page() {
+    for banks in [8_u8, 16] {
+        let payload: alloc::vec::Vec<_> = (0..2 * banks).flat_map(|bank| [bank; 0x4000]).collect();
+        let config = BoardConfig {
+            mapper: Mapper::SuperGame,
+            bankset: true,
+            ..ram_config(32768, ResolvedDecode::MasterSelected, false)
+        };
+        let mut slot = Slot::new(config, &payload, PowerOn::default(), None).unwrap();
+        assert_eq!(slot.read(BusMaster::Sally, 0x8000), Some(0));
+        assert_eq!(slot.read(BusMaster::Maria, 0x8000), Some(banks));
+        slot.write(0xbfff, 0xfe);
+        assert_eq!(slot.read(BusMaster::Sally, 0x8000), Some(banks - 2));
+        assert_eq!(slot.read(BusMaster::Maria, 0x8000), Some(2 * banks - 2));
+        slot.write(0x7fff, 0x51);
+        slot.write(0xffff, 0x61);
+        assert_eq!(slot.read(BusMaster::Sally, 0x7fff), Some(0x51));
+        assert_eq!(slot.read(BusMaster::Maria, 0x7fff), Some(0x61));
+        assert_eq!(slot.read(BusMaster::Sally, 0xffff), Some(banks - 1));
+        assert_eq!(slot.read(BusMaster::Maria, 0xffff), Some(2 * banks - 1));
+        assert_eq!(slot.selected_bank(), Some(banks - 2));
+    }
+}
+
+#[test]
+fn exrom_drives_reads_with_a_write_only_pokey_overlay() {
+    let config = BoardConfig {
+        mapper: Mapper::SuperGame,
+        window: Window::ExRom,
+        pokey: Pokey::At4000,
+        ..BoardConfig::default()
+    };
+    let mut payload = vec![0; 0x24000];
+    payload[0x3fff] = 0x41;
+    payload[0x4000] = 0x81;
+    let mut system = board(config, &payload, None);
+    let machine = &mut system.machine.sys;
+    let control = Control { bits: 2, writes: 1 };
+    machine.bus.control = control;
+    let sally = Decode::new(control, 0x7fff, BusMaster::Sally, true);
+    assert_eq!(machine.peek(sally, 0x7fff, BusMaster::Sally), 0x41);
+    let before = machine.bus.sound.snapshot();
+    let pokey_write = Decode::new(control, 0x7fff, BusMaster::Sally, false);
+    machine.transfer(pokey_write, 0x7fff, Direction::Write(3), 0);
+    assert_ne!(machine.bus.sound.snapshot(), before);
+    let bank_write = Decode::new(control, 0x8000, BusMaster::Sally, false);
+    machine.transfer(bank_write, 0x8000, Direction::Write(0), 0);
+    assert_eq!(system.a7800_peek(BusMaster::Maria, 0x7fff), 0x41);
+    assert_eq!(system.a7800_peek(BusMaster::Maria, 0x8000), 0x81);
+}
+
+#[test]
+fn exram_x2_page_select_is_independent_of_the_rom_bank_and_restores() {
+    for banks in [16_u8, 32] {
+        let payload: alloc::vec::Vec<_> = (0..banks).flat_map(|bank| [bank; 0x4000]).collect();
+        let config = BoardConfig {
+            mapper: Mapper::SuperGame,
+            ..ram_config(32768, ResolvedDecode::LatchSelected, false)
+        };
+        let mut slot = Slot::new(config, &payload, PowerOn::default(), None).unwrap();
+        slot.write(0x4000, 0x11);
+        slot.write(0x9fff, 0x3f);
+        slot.write(0x4000, 0x22);
+        let saved = slot.latches();
+        assert_eq!(slot.read(BusMaster::Sally, 0x8000), Some(banks - 1));
+        assert_eq!(slot.read(BusMaster::Maria, 0x4000), Some(0x22));
+        slot.write(0x8000, 0x1f);
+        assert_eq!(slot.read(BusMaster::Maria, 0x4000), Some(0x11));
+        assert_eq!(slot.selected_bank(), Some(banks - 1));
+        slot.restore_latches(saved);
+        assert_eq!(slot.read(BusMaster::Sally, 0x4000), Some(0x22));
+    }
+}
+
+#[test]
+fn souper_dma_modes_and_latches_survive_positional_and_file_restore() {
+    let config = BoardConfig {
+        mapper: Mapper::Souper,
+        ..ram_config(32768, ResolvedDecode::SouperPaged, false)
+    };
+    let mut payload = vec![0; 0x80000];
+    payload[0x00000] = 0x10;
+    payload[0x08000] = 0x12;
+    payload[0x7c000] = 0x31;
+    let mut system = board(config, &payload, None);
+    let slot = &mut system.machine.sys.bus.cart;
+    assert_eq!(slot.read(BusMaster::Maria, 0x8000), Some(0x10));
+    assert_eq!(slot.read(BusMaster::Maria, 0xc000), Some(0x31));
+    slot.write(0x8000, 0xe2);
+    slot.write(0x8001, 0x35);
+    slot.write(0x8002, 0xa2);
+    slot.write(0x8003, 2);
+    assert_eq!(slot.read(BusMaster::Maria, 0x8000), Some(0x12));
+    assert_eq!(slot.read(BusMaster::Maria, 0xc000), Some(0x31));
+    slot.write(0x8003, 1);
+    slot.write(0x6000, 0x23);
+    assert_eq!(slot.read(BusMaster::Maria, 0x8000), Some(0x12));
+    assert_eq!(slot.read(BusMaster::Maria, 0xe000), Some(0x23));
+    slot.write(0x8004, 0xfe);
+    slot.write(0x8005, 0x0f);
+    slot.write(0x8003, 7);
+    slot.write(0x6000, 0x26);
+    slot.write(0x7fff, 0x27);
+    slot.write(0xe000, 0xff);
+    slot.write(0x8007, 0xff);
+    assert_souper_views(slot);
+
+    let mut scratch = system.state_scratch();
+    let mut wire = vec![0; system.a7800_positional_len()];
+    system.a7800_encode(&mut wire, &mut scratch).unwrap();
+    let mut file_tools = system.a7800_file_tools().unwrap();
+    let mut file = vec![0; file_tools.bound];
+    let len = system.a7800_save_file(&mut file, &mut file_tools).unwrap();
+    system.machine.sys.bus.cart.restore_latches([0; 7]);
+    system.a7800_decode(&wire, &mut scratch).unwrap();
+    assert_souper_views(&system.machine.sys.bus.cart);
+    system.machine.sys.bus.cart.restore_latches([0; 7]);
+    system
+        .a7800_load_file(&file[..len], &mut file_tools)
+        .unwrap();
+    assert_souper_views(&system.machine.sys.bus.cart);
+}
+
+fn assert_souper_views(slot: &Slot) {
+    assert_eq!(slot.selected_bank(), Some(2));
+    assert_eq!(slot.read(BusMaster::Sally, 0x8000), Some(0x12));
+    assert_eq!(slot.read(BusMaster::Sally, 0xc000), Some(0x31));
+    assert_eq!(slot.read(BusMaster::Maria, 0x8000), Some(0x31));
+    assert_eq!(slot.rom_offset(BusMaster::Maria, 0xab07), Some(0x1ab87));
+    assert_eq!(slot.rom_offset(BusMaster::Maria, 0xab87), Some(0x51b07));
+    assert_eq!(slot.rom_offset(BusMaster::Maria, 0xe000), None);
+    assert_eq!(slot.read(BusMaster::Maria, 0x6000), Some(0x26));
+    assert_eq!(slot.read(BusMaster::Maria, 0xe000), Some(0x26));
+    assert_eq!(slot.read(BusMaster::Maria, 0xffff), Some(0x27));
 }
 
 #[test]

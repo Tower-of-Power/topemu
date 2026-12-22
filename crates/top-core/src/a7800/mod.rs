@@ -50,7 +50,7 @@ pub use video::{FrameBoundary, FrameEnd};
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
 pub const BEHAVIOUR_EPOCH: u32 = 2;
 pub const TIE_REVISION: u16 = 2;
-pub const POSITIONAL_REVISION: u16 = 3;
+pub const POSITIONAL_REVISION: u16 = 4;
 pub const FRAME_CUT_REVISION: u16 = 3;
 
 const POLICY: &[u8] = b"A780/cart-v1/tie-v2/inptctrl-v1/pokey-phi2-v1/pcm-v2/frame-cut-v3";
@@ -165,7 +165,7 @@ pub enum PowerOnError {
 impl fmt::Display for PowerOnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BiosMissing(role) => write!(f, "missing {}", role.slot()),
+            Self::BiosMissing(role) => write!(f, "BIOS missing: requires {}", role.slot()),
             Self::BiosWrong(role) => write!(
                 f,
                 "no candidate matches the {} length and SHA-1",

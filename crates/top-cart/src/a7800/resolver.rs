@@ -534,6 +534,16 @@ pub fn resolve(bytes: &[u8], choice: BoardChoice) -> Result<Resolution<'_>, Reso
     } else {
         (MediaRole::Game, Facts::default())
     };
+    resolve_with_evidence(image, role, facts, choice)
+}
+
+fn resolve_with_evidence(
+    image: Image<'_>,
+    role: MediaRole,
+    facts: Facts,
+    choice: BoardChoice,
+) -> Result<Resolution<'_>, ResolveError> {
+    let payload = image.payload;
     if let MediaRole::Firmware(firmware) = role {
         return Err(ResolveError::Firmware(firmware));
     }
@@ -612,6 +622,57 @@ mod tests {
     }
 
     #[test]
+    fn v4_options_compose_with_mapper_and_audio_selection() {
+        for (mapper, options, size, window) in [
+            (0, 0x80, 106_496, Window::Unclaimed),
+            (
+                0,
+                0x83,
+                65_536,
+                Window::Ram(Ram::new(32_768, RamDecode::MasterSelected)),
+            ),
+            (1, 0x80, 262_144, Window::Unclaimed),
+            (
+                1,
+                0x82,
+                262_144,
+                Window::Ram(Ram::new(8192, RamDecode::MirrorA8)),
+            ),
+            (
+                1,
+                0x83,
+                262_144,
+                Window::Ram(Ram::new(32_768, RamDecode::MasterSelected)),
+            ),
+            (1, 0x84, 294_912, Window::ExRom),
+            (1, 0x85, 524_288, Window::ExFix),
+            (
+                1,
+                6,
+                524_288,
+                Window::Ram(Ram::new(32_768, RamDecode::LatchSelected)),
+            ),
+            (
+                4,
+                0,
+                524_288,
+                Window::Ram(Ram::new(32_768, RamDecode::SouperPaged)),
+            ),
+        ] {
+            let mut bytes = image(4, size);
+            bytes[0x40] = mapper;
+            bytes[0x41] = options;
+            bytes[0x43] = 4;
+            bytes[0x45] = 1;
+            let result = resolve(&bytes, BoardChoice::Auto).unwrap();
+            assert_eq!(result.board().window, window);
+            assert_eq!(result.board().bankset, options & 0x80 != 0);
+            assert_eq!(result.board().pokey, Pokey::At0800);
+            assert!(result.board().irq.pokey_1);
+        }
+    }
+
+    #[test]
     fn unsupported_fields_and_malformed_envelopes_remain_distinct_with_override() {
         let mut bytes = image(4, 32_768);
         let choice = BoardChoice::Explicit(BoardConfig::default());
@@ -668,8 +729,7 @@ mod tests {
         );
     }
 
-    /// Donkey Kong XM demos: the header puts POKEY at `$4000` over EXROM.
-    const UNEXPRESSIBLE: [&str; 2] = [
+    const DONKEY_KONG_XM_DEMOS: [&str; 2] = [
         "65b723b470d287af51e9888813149c43fb11ac26",
         "7825c1946e3c7492fa9bbfae33029cd68c0d1135",
     ];
@@ -688,12 +748,80 @@ mod tests {
             } else {
                 // A game without a mapper claims no other board wiring either.
                 assert!(facts.window.is_none() && facts.pokey.is_none(), "{hash}");
-                assert!(
-                    role != MediaRole::Game || UNEXPRESSIBLE.contains(&hash),
-                    "{hash}"
+                assert_ne!(role, MediaRole::Game, "{hash}");
+            }
+        }
+    }
+
+    #[test]
+    fn donkey_kong_xm_demo_headers_and_catalogue_allow_write_only_pokey_over_exrom() {
+        for (hash, region) in DONKEY_KONG_XM_DEMOS
+            .into_iter()
+            .zip([Region::Pal, Region::Ntsc])
+        {
+            let (_, size, recipe) = rows().find(|&(key, _, _)| key == hash).unwrap();
+            let (role, facts) = decode_recipe(recipe).unwrap();
+            assert_eq!(role, MediaRole::Game);
+            let raw = select(None, facts, BoardChoice::Catalogue).unwrap().0;
+            assert_eq!(raw.mapper, Mapper::SuperGame);
+            assert_eq!(raw.window, Window::ExRom);
+            assert_eq!(raw.pokey, Pokey::At4000);
+            assert_eq!(raw.region, region);
+            assert_eq!(raw.expansion, Expansion::None);
+            let size = u32::try_from(size).unwrap();
+            assert!(raw.pokey_4000_write_only(size as usize));
+
+            let mut legacy = image(1, size);
+            legacy[0x36] = 0x0b;
+            legacy[0x37] = 1;
+            legacy[0x38] = 1;
+            legacy[0x39] = u8::from(region == Region::Pal);
+            let mut v4 = legacy.clone();
+            v4[0] = 4;
+            v4[0x40] = 1;
+            v4[0x41] = 4;
+            v4[0x43] = 5;
+            for bytes in [&legacy, &v4] {
+                let image = Image::parse(bytes).unwrap();
+                let resolved =
+                    resolve_with_evidence(image, role, facts, BoardChoice::Auto).unwrap();
+                assert_eq!(*resolved.board(), raw);
+            }
+        }
+    }
+
+    #[test]
+    fn known_bupchip_requirement_is_reported_for_raw_and_souper_envelopes() {
+        let mut known_revisions = 0;
+        for (_, bytes, recipe) in rows() {
+            let (role, facts) = decode_recipe(recipe).unwrap();
+            if role != MediaRole::BupChip {
+                continue;
+            }
+            known_revisions += 1;
+            let mut wrapped = image(4, u32::try_from(bytes).unwrap());
+            wrapped[0x40] = 4;
+            // The synthetic envelope agrees with the catalogue's default controllers.
+            wrapped[0x37] = 1;
+            wrapped[0x38] = 1;
+            let requested = select(None, facts, BoardChoice::Catalogue).unwrap().0;
+            assert_eq!(requested.mapper, Mapper::Souper);
+            assert_eq!(
+                resolve(&wrapped, BoardChoice::Auto).unwrap().board(),
+                &requested
+            );
+            for bytes in [&wrapped[HEADER_BYTES..], wrapped.as_slice()] {
+                let image = Image::parse(bytes).unwrap();
+                assert_eq!(
+                    resolve_with_evidence(image, role, facts, BoardChoice::Auto),
+                    Err(ResolveError::UnsupportedMedia {
+                        role: MediaRole::BupChip,
+                        requested: Some(requested),
+                    })
                 );
             }
         }
+        assert_eq!(known_revisions, 3);
     }
 
     #[test]

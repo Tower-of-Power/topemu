@@ -163,6 +163,7 @@ use top_core::{
     iso9660::{BLOCK, Block, DataTrack, Error as ProbeError, Extent, basename, primary_volume},
 };
 mod pce_cd;
+pub use pce_cd::{GamesExpressEvidence, PceCdEvidence};
 mod pcfx;
 pub use pcfx::{PcfxBoard, PcfxBootRecord, PcfxBootVerdict, PcfxDisc, PcfxRecordFault};
 
@@ -360,6 +361,8 @@ pub struct DiscEvidence {
     pub diagnostics: Vec<IsoDiagnostic>,
     pub sega_target_hint: Option<SegaDiscTargetHint>,
     pub opera: OperaProbe,
+    /// Boot evidence for the PC Engine CD candidate, including on ambiguous discs.
+    pub pce_cd: PceCdEvidence,
     /// Board and bootability of a PC-FX disc. Present exactly when
     /// [`DiscFamily::PcFx`] is a candidate.
     pub pcfx: Option<PcfxDisc>,
@@ -486,6 +489,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
         diagnostics: Vec::new(),
         sega_target_hint: None,
         opera: OperaProbe::default(),
+        pce_cd: PceCdEvidence::default(),
         pcfx: None,
         session_diagnostic: super::SessionDiagnostic::None,
         later_data: false,
@@ -532,12 +536,17 @@ pub(super) fn identify_tracks(
         if !evidence.later_data {
             bits |= probe_track_one(track.blocks, &mut read, &mut evidence)?;
         }
-        if pce_cd::matches(track.number, track.blocks, &mut read)? {
-            bits |= DiscFamily::PceCd.bit();
+        let pce_cd = pce_cd::probe(track.number, track.blocks, &mut read)?;
+        evidence.pce_cd.licensed |= pce_cd.licensed;
+        if pce_cd.games_express.is_some() {
+            evidence.pce_cd.games_express = pce_cd.games_express;
         }
         if evidence.pcfx.is_none() {
             evidence.pcfx = pcfx::probe(track.number, track.blocks, &mut read)?;
         }
+    }
+    if evidence.pce_cd.licensed || evidence.pce_cd.games_express.is_some() {
+        bits |= DiscFamily::PceCd.bit();
     }
     if evidence.pcfx.is_some() {
         bits |= DiscFamily::PcFx.bit();
