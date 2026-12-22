@@ -897,20 +897,20 @@ tdo-control-coin = Münze
 
 ## PC Engine CD.
 
-# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
-pce-card-v1 = CD-ROM² System Card 1.0
-# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
-pce-card-v2 = CD-ROM² System Card 2.x
-# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
-pce-card-v2-us = TurboGrafx CD System Card 2.0
-# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
-pce-card-v3 = Super CD-ROM² System Card 3.0
-# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
-pce-card-v3-us = Super System Card 3.0
-# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
-pce-card-gex-blue = Blaue Games-Express-Karte
-# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
-pce-card-gex-green = Grüne Games-Express-Karte
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard1 = CD-ROM² System Card 1.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2 = CD-ROM² System Card 2.x
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2-us = TurboGrafx CD System Card 2.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3 = Super CD-ROM² System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3-us = Super System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-blue = Blaue Games-Express-Karte
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-green = Grüne Games-Express-Karte
 # Context: BIOS list status of a PC Engine CD boot card with no file. Room: ~16 characters.
 pce-bios-missing = Nicht gefunden
 # Context: BIOS list status: the file has the wrong size; $expected is in KiB, $actual in bytes. Room: one line.

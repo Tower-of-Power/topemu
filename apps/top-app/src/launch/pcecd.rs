@@ -30,8 +30,8 @@ use top_content::{
 };
 use top_i18n::t;
 use top_runtime::{
-    CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError, PceAccessories, PceBase, PceError,
-    PceProfile, PceRegion, PreparedPceCd, config::Config,
+    CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError, PceBase, PceError, PceProfile,
+    PceRegion, PreparedPceCd, config::Config,
 };
 use top_ui::{
     game_list::System,
@@ -136,15 +136,28 @@ impl Card {
         }
     }
 
+    /// The English name of the BIOS slot; the page translates it by its key.
+    const fn slot_name(self) -> &'static str {
+        match self {
+            Self::V1 => "CD-ROM² System Card 1.0",
+            Self::V2 => "CD-ROM² System Card 2.x",
+            Self::V2Us => "TurboGrafx CD System Card 2.0",
+            Self::V3 => "Super CD-ROM² System Card 3.0",
+            Self::V3Us => "Super System Card 3.0",
+            Self::GamesExpressBlue => "Games Express blue card",
+            Self::GamesExpressGreen => "Games Express green card",
+        }
+    }
+
     fn label(self) -> String {
         match self {
-            Self::V1 => t!("pce-card-v1"),
-            Self::V2 => t!("pce-card-v2"),
-            Self::V2Us => t!("pce-card-v2-us"),
-            Self::V3 => t!("pce-card-v3"),
-            Self::V3Us => t!("pce-card-v3-us"),
-            Self::GamesExpressBlue => t!("pce-card-gex-blue"),
-            Self::GamesExpressGreen => t!("pce-card-gex-green"),
+            Self::V1 => t!("settings-bios-slot-pce-syscard1"),
+            Self::V2 => t!("settings-bios-slot-pce-syscard2"),
+            Self::V2Us => t!("settings-bios-slot-pce-syscard2-us"),
+            Self::V3 => t!("settings-bios-slot-pce-syscard3"),
+            Self::V3Us => t!("settings-bios-slot-pce-syscard3-us"),
+            Self::GamesExpressBlue => t!("settings-bios-slot-pce-gecard-blue"),
+            Self::GamesExpressGreen => t!("settings-bios-slot-pce-gecard-green"),
         }
     }
 
@@ -314,7 +327,7 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> Vec<BiosRow> {
             };
             BiosRow {
                 key: card.key(),
-                label: card.label(),
+                label: card.slot_name(),
                 status,
                 detail: card.dumps().join(", "),
                 overridden: explicit.is_some(),

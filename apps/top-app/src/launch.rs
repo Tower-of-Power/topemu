@@ -2374,7 +2374,7 @@ impl Staged {
     }
 
     /// The saves folder and installed memories of a PC Engine start.
-    pub(crate) fn pce_saves(&self) -> Option<(PathBuf, [Option<String>; 3])> {
+    pub(crate) fn pce_saves(&self) -> Option<(std::path::PathBuf, [Option<String>; 3])> {
         match &self.launch {
             Launch::Pce(pce) => Some(pce.saves()),
             _ => None,
