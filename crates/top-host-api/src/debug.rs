@@ -1507,7 +1507,7 @@ pub trait Probe {
         None
     }
 
-    /// Whether this CPU supports Over, Out and RunTo.
+    /// Whether this CPU supports `Over`, `Out` and `RunTo`.
     fn supports_navigation(&self, master: SourceId) -> bool {
         self.call_history(master).is_some()
     }

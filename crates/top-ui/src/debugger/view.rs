@@ -211,9 +211,11 @@ impl CpuView {
         let listing = listing_pc
             .ok_or(DebugError::Unavailable)
             .and_then(|pc| probe.listing(master, pc, LISTING_ROWS));
+        let history = probe.call_history(master);
+        let navigation = history.is_some() || probe.supports_navigation(master);
         Self {
-            history: probe.call_history(master),
-            navigation: probe.supports_navigation(master),
+            history,
+            navigation,
             conditional_access: probe.supports_conditional_access(master),
             io_mask: probe.io_address_mask(master),
             listing_pc,

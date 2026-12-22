@@ -310,17 +310,7 @@ impl Context<'_> {
                 operands,
             } => (*fact, *field, operands),
             Self::Nes(_) | Self::A7800(_) => return None,
-            Self::Pcfx(ctx) => {
-                return match key {
-                    Field::Pc => Some(i64::from(ctx.cpu.pc)),
-                    Field::Tick => Some(signed(ctx.tick)),
-                    Field::Address => ctx.address.map(i64::from),
-                    Field::Value => ctx.cpu.value.map(i64::from),
-                    Field::Status => ctx.status.map(i64::from),
-                    Field::Lanes => ctx.lanes.map(i64::from),
-                    _ => None,
-                };
-            }
+            Self::Pcfx(ctx) => return ctx.field(key),
             Self::SnesStop { system, cpu } => {
                 return match key {
                     Field::Cpu | Field::Source => Some(match cpu {

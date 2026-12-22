@@ -428,7 +428,7 @@ impl PcfxObserver {
     }
 
     pub(crate) fn active_rules(&self) -> impl Iterator<Item = &InstalledRule> {
-        self.rules.iter().filter_map(|(id, rule)| {
+        self.rules.iter().filter_map(move |(id, rule)| {
             self.runtime
                 .status
                 .get(id)

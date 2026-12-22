@@ -12,6 +12,21 @@ pub struct PcfxExpressionContext<'a> {
     pub lanes: Option<u8>,
 }
 
+impl PcfxExpressionContext<'_> {
+    pub(super) fn field(&self, key: super::context::Field) -> Option<i64> {
+        use super::context::Field;
+        match key {
+            Field::Pc => Some(i64::from(self.cpu.pc)),
+            Field::Tick => Some(i64::from_ne_bytes(self.tick.to_ne_bytes())),
+            Field::Address => self.address.map(i64::from),
+            Field::Value => self.cpu.value.map(i64::from),
+            Field::Status => self.status.map(i64::from),
+            Field::Lanes => self.lanes.map(i64::from),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Operand {
     Pc,

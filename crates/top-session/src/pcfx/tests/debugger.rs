@@ -76,11 +76,9 @@ fn accesses() -> PcfxSession {
     })
 }
 
-#[test]
-fn stops_publish_exact_addresses_values_and_owning_pc_then_resume() {
-    let mut session = accesses();
+fn install_access_rules(session: &mut PcfxSession) -> [u64; 5] {
     let pc = rule(
-        &mut session,
+        session,
         RuleSelector::Conditional {
             trigger: RuleTrigger::Pc(BASE + 6),
             options: RuleOptions {
@@ -91,7 +89,7 @@ fn stops_publish_exact_addresses_values_and_owning_pc_then_resume() {
         },
     );
     let pre = rule(
-        &mut session,
+        session,
         RuleSelector::ConditionalAccess {
             access: AccessFilter {
                 space: AccessSpace::Architectural(PCFX_MEMORY),
@@ -109,7 +107,7 @@ fn stops_publish_exact_addresses_values_and_owning_pc_then_resume() {
         },
     );
     let read = rule(
-        &mut session,
+        session,
         RuleSelector::Access {
             space: AccessSpace::Architectural(PCFX_MEMORY),
             addresses: u64::from(RAM)..=u64::from(RAM),
@@ -122,7 +120,7 @@ fn stops_publish_exact_addresses_values_and_owning_pc_then_resume() {
         },
     );
     let output = rule(
-        &mut session,
+        session,
         RuleSelector::Access {
             space: AccessSpace::Architectural(PCFX_IO),
             addresses: u64::from(PORT)..=u64::from(PORT),
@@ -135,7 +133,7 @@ fn stops_publish_exact_addresses_values_and_owning_pc_then_resume() {
         },
     );
     let input = rule(
-        &mut session,
+        session,
         RuleSelector::Access {
             space: AccessSpace::Architectural(PCFX_IO),
             addresses: u64::from(PORT)..=u64::from(PORT),
@@ -147,6 +145,13 @@ fn stops_publish_exact_addresses_values_and_owning_pc_then_resume() {
             action: RuleAction::Stop,
         },
     );
+    [pc, pre, read, output, input]
+}
+
+#[test]
+fn stops_publish_exact_addresses_values_and_owning_pc_then_resume() {
+    let mut session = accesses();
+    let [pc, pre, read, output, input] = install_access_rules(&mut session);
     session.set_last_writer_tracking(true).unwrap();
 
     let first = stop(&mut session);

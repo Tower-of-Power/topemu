@@ -3,16 +3,28 @@
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use top_core::{
-    SubmitError,
-    pcfx::{PcfxCpu, PcfxHostEvent, PcfxRegisterEdit, PcfxSaveStore, PcfxStorage, PcfxWidth},
+    SubmitError, System, Time,
+    pcfx::{
+        Pcfx, PcfxCpu, PcfxHostEvent, PcfxRegisterEdit, PcfxSaveStore, PcfxSpace, PcfxStorage,
+        PcfxWidth,
+    },
 };
-use top_host_api::{MutationChange, MutationOrigin, TranscriptEntry};
+use top_host_api::{
+    AddressSpace, DebugError, FreezeEntry, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchRevision, MemorySearchSummary, MutationChange, MutationOrigin, RegisterPoke,
+    TranscriptEntry,
+};
+use top_probe::listing::v810;
 
-use crate::debug::mutation::{
-    EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES,
+use crate::{
+    PhysicalMemorySearch, PhysicalWriters,
+    debug::mutation::{EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES},
 };
 
-use super::*;
+use super::{
+    ADDRESS_BYTES, PCFX_BIOS, PCFX_DRAM, PCFX_FXBMP, PCFX_INTERNAL_BACKUP, PCFX_IO, PCFX_MEMORY,
+    PCFX_V810, PcfxSession, cpu,
+};
 
 pub(super) const WRITABLE: [AddressSpace; 3] = [PCFX_DRAM, PCFX_INTERNAL_BACKUP, PCFX_FXBMP];
 

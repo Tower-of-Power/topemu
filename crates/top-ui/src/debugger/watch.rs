@@ -106,7 +106,7 @@ impl WatchEditor {
 
     fn native_rule(&self, cpu: &DebugCpu, ports: AddressSpace, port_mask: u64) -> Option<Rule> {
         let start = parse_address(&self.address)?;
-        let end = optional_hex(&self.end)?.unwrap_or(start);
+        let end = optional_hex(&self.end).ok()?.unwrap_or(start);
         let limit = if self.port {
             port_mask
         } else {
@@ -122,14 +122,14 @@ impl WatchEditor {
             self.phase
         };
         let value = if phase == AccessPhase::Post || self.kind == AccessKind::Write {
-            optional_hex(&self.value)?
+            optional_hex(&self.value).ok()?
         } else {
             None
         };
         let lanes = if execute {
             0
         } else {
-            optional_hex(&self.native.lanes)?.unwrap_or(0)
+            optional_hex(&self.native.lanes).ok()?.unwrap_or(0)
         };
         if lanes > 0xf || value.is_some_and(|value| value > u64::from(u32::MAX)) {
             return None;
@@ -168,11 +168,11 @@ fn hex_field(ui: &mut Ui, name: &str, value: &mut String, hint: &str) {
     .labelled_by(label.id);
 }
 
-fn optional_hex(text: &str) -> Option<Option<u64>> {
+fn optional_hex(text: &str) -> Result<Option<u64>, ()> {
     if text.trim().is_empty() {
-        Some(None)
+        Ok(None)
     } else {
-        parse_address(text).map(Some)
+        parse_address(text).map(Some).ok_or(())
     }
 }
 
