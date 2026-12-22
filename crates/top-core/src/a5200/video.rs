@@ -2,14 +2,16 @@
 //! Native, paired GTIA colour clocks (ADR-0036 §4).
 
 use top_antic::Beam;
-use top_bus::av::{Field, FieldWriter, PixelCode, SourceId};
+use top_bus::av::{Field, FieldWriter, FrameSink, PixelCode, SourceId};
 use top_gtia::{ColourClock, Resolved};
 use top_state::Pod;
 
-use super::{A5200, COLOUR_TICKS, LINE_TICKS, output::Output, run::A5200Field};
-use crate::System;
+use super::{A5200, COLOUR_TICKS, LINE_TICKS, run::A5200Field};
+use crate::{
+    System,
+    atari8_bus::{LINE_CLOCKS, Output},
+};
 
-pub(super) const LINE_CLOCKS: usize = 228;
 // T + 45/2 < stop on the integer board grid first holds at T + 23.
 const BOTH_HALVES: u64 = COLOUR_TICKS.div_ceil(2);
 
@@ -91,7 +93,7 @@ impl GtiaVideoState {
         at: u64,
         words: &[PixelCode],
         held: Option<ColourClock>,
-        output: &mut Output<'_>,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
         if let Some(pending) = self.take_pending(held) {
             output.pixel(

@@ -357,9 +357,10 @@ impl Render {
         first_from(now, [self.search_at, bg[0], bg[1]])
     }
 
-    /// First sprite search strobe at or after `now`.
-    pub(super) fn next_search_from(&self, now: u64) -> u64 {
-        first_from(now, [self.search_at])
+    /// First sprite search strobe or background-window close at or after `now`.
+    pub(super) fn next_non_slot_from(&self, now: u64) -> u64 {
+        let bg_end = if self.bg.live() { self.bg.end } else { NEVER };
+        first_from(now, [self.search_at, bg_end])
     }
 
     /// The next background slot, if it comes in `now..stop` and before the

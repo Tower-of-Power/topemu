@@ -45,7 +45,7 @@
 //!    bank translation. On a write, the command decoder can see a word
 //!    even with W off or the slot locked, and an ordinary forwarded write
 //!    can **also** update the underlying bank if writable, including the
-//!    direct port exception in `crates/top-core/src/x32cd/ram_cart.rs` \[1]
+//!    direct port exception in `crates/top-cart/src/x32cd/ram_cart.rs` \[1]
 //!    (`mega-32x.cpp:74–91`, `everdrive-pro.cpp:1359–1360,1521–1536,1572–1579`).
 //! 2. **Command processing.** At each `VBlank` assertion, process at most one
 //!    command before emitting audio; promote the waiting command without an

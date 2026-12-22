@@ -1233,7 +1233,7 @@ mod tests {
         );
     }
 
-    // Single-source F, crates/top-core/src/x32cd/ram_cart.rs §§2, 4.
+    // Single-source F, crates/top-cart/src/x32cd/ram_cart.rs §§2, 4.
     #[test]
     fn pro_ctrl0_protection_and_all_windows_reset() {
         let program = program();

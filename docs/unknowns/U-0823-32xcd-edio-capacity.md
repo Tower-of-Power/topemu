@@ -4,7 +4,7 @@ component: "PRO EDIO capacity"
 question: "Which replies, status, file position and partial data result when a write exceeds free space?"
 impact: high
 impact_note: silent save loss
-filed_from: "[32X CD RAM carts](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs) (reference 798, 2026-12-12)"
+filed_from: "[32X CD RAM carts](../../crates/top-cart/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs) (reference 798, 2026-12-12)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0823 — Mega EverDrive PRO EDIO writes on a full card
