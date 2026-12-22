@@ -1818,94 +1818,177 @@ shell-debugger-step-source-help = Run to the next source line, entering calls
 
 # Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
 debug-a7800-symbols = Symbols and source
+# Context: Atari 7800 debugger, Symbols and source panel: column header for the SALLY (6502) CPU address of each recently fetched opcode.
 debug-a7800-fetch-address = SALLY address
+# Context: Atari 7800 debugger, Symbols and source panel: column header for the cartridge ROM offset each recently fetched opcode was read from.
 debug-a7800-fetch-offset = ROM offset
+# Context: Atari 7800 debugger, Symbols and source panel: shown in place of the recent opcode fetches table when nothing was captured.
 debug-a7800-fetch-empty = No opcode fetches captured in this field.
 
 ## Atari 7800 graphics viewers
 
+# Context: Debugger tab that opens the Atari 7800 graphics viewers (frame, character sheet, palettes, line buffers).
 debug-a7800-gfx = Graphics
+# Context: Atari 7800 debugger, Graphics panel: shown when the emulator cannot provide the graphics view at the current stopping point.
 debug-a7800-gfx-unavailable = Graphics viewers are unavailable at this cut.
+# Context: Atari 7800 debugger, Graphics panel: tab showing the captured video frame.
 debug-a7800-gfx-frame = Frame
+# Context: Atari 7800 debugger, Graphics panel: tab showing cartridge graphics decoded from a chosen address, as pixels or as characters.
 debug-a7800-gfx-sheet = Graphics and characters
+# Context: Atari 7800 debugger, Graphics panel: tab showing the background colour and the eight MARIA palettes.
 debug-a7800-gfx-palettes = Palettes
+# Context: Atari 7800 debugger, Graphics panel: tab showing the contents of MARIA's two line RAM buffers.
 debug-a7800-gfx-lines = Line buffers
+# Context: Atari 7800 debugger, Graphics panel: warning that the capture buffer overflowed. { $count } is the number of records lost.
 debug-a7800-gfx-dropped = { $count } records did not fit in the capture.
+# Context: Atari 7800 debugger, Graphics panel: checkbox that draws an outline around each object on the captured frame.
 debug-a7800-gfx-objects = Object outlines
+# Context: Atari 7800 debugger, Graphics panel: checkbox that draws an outline around each display zone on the captured frame.
 debug-a7800-gfx-zones = Zone outlines
+# Context: Atari 7800 debugger, Graphics panel: note explaining black lines, which were displayed by the TIA (2600 video chip) and are not captured.
 debug-a7800-gfx-tia = Some captured lines showed TIA video and are black here.
+# Context: Atari 7800 debugger, Graphics panel: shown instead of the frame before any frame has been captured.
 debug-a7800-gfx-wait = Start capture, then run or step to see the frame.
+# Context: Atari 7800 debugger, Graphics panel: label above the checkboxes that hide palettes, zones or objects from the drawn image only, without changing the game.
 debug-a7800-gfx-hide = Hide in this view only
+# Context: Atari 7800 debugger, Graphics panel: button that unhides every hidden palette, zone and object.
 debug-a7800-gfx-show-all = Show all
+# Context: Atari 7800 debugger, Graphics panel: checkbox that hides one display zone. { $address } is the zone's hexadecimal address, such as $1F00.
 debug-a7800-gfx-zone = Zone { $address }
+# Context: Atari 7800 debugger, Graphics panel: checkbox that decodes the graphics as character (indirect) mode, where bytes are character codes.
 debug-a7800-gfx-characters = Characters
+# Context: Atari 7800 debugger, Graphics panel: label of the hexadecimal start address of the graphics being decoded.
 debug-a7800-gfx-address = Address
+# Context: Atari 7800 debugger, Graphics panel: label of the number input for how many bytes wide each decoded object is.
 debug-a7800-gfx-bytes = Bytes wide
+# Context: Atari 7800 debugger, Graphics panel: label of the number input for how many scan lines tall each decoded object is.
 debug-a7800-gfx-rows = Lines
+# Context: Atari 7800 debugger, Graphics panel: label of the number input choosing which palette (0 to 7) colours the decoded graphics.
 debug-a7800-gfx-palette = Palette
+# Context: Atari 7800 debugger, Graphics panel: tag beside the line RAM buffer MARIA is currently displaying.
 debug-a7800-gfx-shown = On screen
+# Context: Atari 7800 debugger, Graphics panel: tag beside the line RAM buffer MARIA is currently filling for a later line.
 debug-a7800-gfx-building = Being built
+# Context: Debugger tab that opens the Atari 7800 memory, trace, code/data and profiler views.
 debug-a7800-memory = Atari 7800 memory
+# Context: Atari 7800 debugger, memory panel: memory region choice for the console's work RAM, including its mirrored addresses.
 debug-a7800-ram = Console RAM and mirrors
+# Context: Atari 7800 debugger, memory panel: memory region choice for the RAM inside the RIOT (6532) chip.
 debug-a7800-riot-ram = RIOT RAM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the I/O and timer registers of the RIOT (6532) chip.
 debug-a7800-riot-io = RIOT registers
+# Context: Atari 7800 debugger, memory panel: memory region choice for the registers of the MARIA video chip.
 debug-a7800-maria = MARIA registers
+# Context: Atari 7800 debugger, memory panel: memory region choice for the recorded copy of values written to the write-only TIA registers.
 debug-a7800-tia-shadow = TIA write shadow
+# Context: Atari 7800 debugger, memory panel: memory region choice for the cartridge's ROM.
 debug-a7800-cart-rom = Cartridge ROM
+# Context: Atari 7800 debugger, memory panel: memory region choice for RAM on the cartridge.
 debug-a7800-cart-ram = Cartridge RAM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the console's BIOS ROM.
 debug-a7800-bios = BIOS ROM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the ROM of the High Score Cartridge (HSC).
 debug-a7800-hsc-rom = HSC ROM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the battery-backed save RAM of the High Score Cartridge (HSC).
 debug-a7800-hsc-sram = HSC SRAM
+# Context: Atari 7800 debugger, memory panel: memory region choice for the RAM of the XM expansion module.
 debug-a7800-xm-ram = XM RAM
+# Context: Atari 7800 debugger, memory panel: tab listing the captured execution and bus events.
 debug-a7800-trace = Trace
+# Context: Atari 7800 debugger, memory panel: tab of the code/data log, which marks how each cartridge byte was used.
 debug-a7800-cdl = Code / data
+# Context: Atari 7800 debugger, memory panel: legend of the code/data log; each two-digit hexadecimal value is a flag bit. DLL is display list list, DL is display list.
 debug-a7800-cdl-key = 01 CPU opcode · 02 CPU operand · 04 CPU data · 08 DLL · 10 DL · 20 MARIA map · 40 MARIA graphics
+# Context: Atari 7800 debugger, memory panel: column headings above the profiler rows: program counter, storage location, instruction count, clock ticks spent.
 debug-a7800-profile-columns = PC · Storage · Instructions · Ticks
+# Context: Atari 7800 debugger, memory panel: placeholder in the search box for finding a byte value, typed in hexadecimal, in the memory view.
 debug-a7800-find-byte = Find hex byte
+# Context: Atari 7800 debugger, memory panel: heading above the last recorded SALLY CPU write to the selected byte.
 debug-a7800-last-writer = Last writer
+# Context: Atari 7800 debugger, memory panel: shown when the captured history holds no write to the selected byte.
 debug-a7800-no-writer = No write in captured history
+# Context: Atari 7800 debugger, memory panel: label of the number input choosing which page of a long region or log is shown.
 debug-a7800-bank = Bank
+# Context: Atari 7800 debugger, memory panel: warning that trace records were lost; the number lost follows this text.
 debug-a7800-dropped = Dropped records
 ## Atari 7800 DMA budget and events
+# Context: Debugger tab and heading for MARIA's DMA time per scan line and the DMA and register events.
 debug-a7800-dma-budget = DMA budget / events
+# Context: Atari 7800 debugger, DMA budget panel: shown before any DMA or register events have been captured.
 debug-a7800-dma-wait = Run or step the Atari 7800 to capture DMA and register activity.
+# Context: Atari 7800 debugger, DMA budget panel: warning that the capture does not cover the whole frame. { $lost } is the number of records lost.
 debug-a7800-dma-partial = Partial capture · { $lost } records dropped
+# Context: Atari 7800 debugger, DMA budget panel: toggle that selects the grid of events by scan line and position, instead of the budget view.
 debug-a7800-dma-grid = Event grid
+# Context: Atari 7800 debugger, DMA budget panel: legend entry and event label for time the CPU is stopped by MARIA's HALT signal.
 debug-a7800-dma-halt = MARIA HALT
+# Context: Atari 7800 debugger, DMA budget panel: legend entry for where MARIA ran out of DMA time on a line.
 debug-a7800-dma-overrun = Budget cutoff
+# Context: Atari 7800 debugger, DMA budget panel: label of the slider choosing which scan line's figures are shown.
 debug-a7800-dma-line = Line
+# Context: Atari 7800 debugger, DMA budget panel: figures for the chosen line. { $dma } is MARIA DMA time in dots, { $cpu } CPU cycles granted, { $slow } slow CPU cycles, { $seen } clock ticks captured.
 debug-a7800-dma-line-budget = DMA { $dma } dots · CPU { $cpu } granted cycles · { $slow } slow cycles · { $seen } observed ticks
+# Context: Atari 7800 debugger, DMA budget panel: button that filters events to the line's display zone. { $address } is the hexadecimal DLL (display list list) entry address.
 debug-a7800-dma-zone = Show events for DLL { $address }
+# Context: Atari 7800 debugger, DMA budget panel: checkbox that shows DMA passes and CPU cycle events alongside register accesses.
 debug-a7800-dma-timing = DMA and CPU timing
+# Context: Atari 7800 debugger, DMA budget panel: button that removes the display zone filter. { $address } is the filtered hexadecimal DLL entry address.
 debug-a7800-dma-clear-zone = Clear DLL filter ({ $address })
+# Context: Atari 7800 debugger, DMA budget panel: caption of the event grid: rows are scan lines, columns are clock ticks from the start of the line.
 debug-a7800-dma-grid-axis = Line × reference tick within the line
+# Context: Atari 7800 debugger, DMA budget panel: button that clears the grid cell filter. { $line } is the selected scan line, { $tick } the selected tick within it.
 debug-a7800-dma-show-all = Show all events (selected { $line } × { $tick })
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the MARIA video chip.
 debug-a7800-dma-maria = MARIA
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the TIA chip.
 debug-a7800-dma-tia = TIA
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the RIOT (6532) chip.
 debug-a7800-dma-riot = RIOT
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering events of the POKEY sound chip.
 debug-a7800-dma-pokey = POKEY
+# Context: Atari 7800 debugger, DMA budget panel: checkbox filtering writes to the cartridge's bank switching registers.
 debug-a7800-dma-bank = Bank registers
+# Context: Atari 7800 debugger, DMA budget panel: why a DMA pass ended: it reached the end marker of the display list.
 debug-a7800-dma-terminator = Terminator
+# Context: Atari 7800 debugger, DMA budget panel: why a DMA pass ended: DMA time ran out before the next object header could be read.
 debug-a7800-dma-header-cutoff = Budget ended before the next header
+# Context: Atari 7800 debugger, DMA budget panel: why a DMA pass ended: DMA time ran out partway through an object's graphics.
 debug-a7800-dma-graphics-cutoff = Current object truncated
+# Context: Atari 7800 debugger, DMA budget panel: event row for one MARIA DMA pass. { $request } is when DMA was requested, { $dots } its duration in dots, { $release } when the CPU is due to be released, { $cutoff } the translated reason it ended.
 debug-a7800-dma-pass = DMA requested { $request } · { $dots } dots · release due { $release } · { $cutoff }
+# Context: Atari 7800 debugger, DMA budget panel: event row for MARIA letting the CPU run again.
 debug-a7800-dma-release = MARIA released HALT
+# Context: Atari 7800 debugger, DMA budget panel: event row for MARIA raising a display list interrupt (DLI).
 debug-a7800-dma-dli = DLI
+# Context: Atari 7800 debugger, DMA budget panel: event label for a CPU cycle run at the slow clock speed.
 debug-a7800-dma-slow = Slow CPU cycle
 
 # Atari 7800 guest observations
+# Context: Debugger tab listing likely programming faults found in the running game.
 debug-a7800-guest = Guest faults
+# Context: Atari 7800 debugger, Guest faults panel: button that clears what was already reported, so the faults can be reported again.
 debug-a7800-guest-again = Report again
+# Context: Atari 7800 debugger, Guest faults panel: hint that reads of uninitialised RAM are only tracked if the console is restarted while this panel is open.
 debug-a7800-guest-ram = Power-cycle with this panel open to track RAM initialisation.
+# Context: Atari 7800 debugger, Guest faults panel: shown when no faults have been found.
 debug-a7800-guest-empty = Nothing found yet.
+# Context: Atari 7800 debugger, Guest faults panel: button that copies a fault description as a prompt for an AI assistant.
 debug-a7800-guest-copy = Copy prompt
+# Context: Debugger tab and heading showing the state of the Atari 7800 sound chips.
 debug-a7800-audio = 7800 audio
+# Context: Atari 7800 debugger, audio panel: column header for the sound channel number.
 debug-a7800-channel = Channel
+# Context: Atari 7800 debugger, audio panel: column header for a POKEY channel's counter, also the label before the two YM2151 timer values.
 debug-a7800-timer = Timer
+# Context: Atari 7800 debugger, audio panel: column header for the value a POKEY channel currently feeds to the digital-to-analog converter.
 debug-a7800-dac = DAC
+# Context: Atari 7800 debugger, audio panel: column header for the note and frequency a POKEY channel is playing.
 debug-a7800-pitch = Pitch
+# Context: Atari 7800 debugger, audio panel: checkbox that silences one sound channel.
 debug-a7800-mute = Mute
+# Context: Atari 7800 debugger, audio panel: checkbox that plays only the checked sound channels.
 debug-a7800-solo = Solo
+# Context: Atari 7800 debugger, audio panel: footnote under the POKEY tables about the accuracy of the pitch column; Φ2 is the chip's clock.
 debug-a7800-pitch-hint = POKEY notes use the nominal fast Φ2 clock. Slow bus cycles can lower the pitch.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
@@ -2259,34 +2342,61 @@ debug-gba-offset = Byte offset (hex)
 debug-gba-word = Halfword (hex)
 ## Atari 7800 CPU and bus
 
+# Context: Debugger tab for the SALLY CPU's instructions and the bus events shared with MARIA.
 debug-a7800-cpu-bus = CPU and bus
+# Context: Atari 7800 debugger, CPU and bus panel: button that runs until MARIA starts the next display zone.
 debug-a7800-step-zone = Step zone
+# Context: Atari 7800 debugger, CPU and bus panel: button that runs until the next display list interrupt (DLI).
 debug-a7800-next-dli = Next DLI
+# Context: Atari 7800 debugger, CPU and bus panel: choice that lists individual bus events.
 debug-a7800-bus-events = Bus events
+# Context: Atari 7800 debugger, CPU and bus panel: choice that lists executed instructions.
 debug-a7800-instructions = Instructions
+# Context: Atari 7800 debugger, CPU and bus panel: shown before any activity has been captured.
 debug-a7800-cpu-bus-waiting = Run to capture CPU and bus activity.
+# Context: Atari 7800 debugger, CPU and bus panel: describes the capture. { $since } is the clock tick it starts at, { $dropped } the number of records lost.
 debug-a7800-bus-coverage = Capture from tick { $since } · { $dropped } dropped
+# Context: Atari 7800 debugger, CPU and bus panel: shown in an instruction row when the instruction's bytes could not be read, so it cannot be disassembled.
 debug-a7800-bytes-unavailable = Instruction bytes unavailable
+# Context: Atari 7800 debugger, CPU and bus panel: tag on an event row where the CPU was given the bus for one access.
 debug-a7800-grant = grant
+# Context: Atari 7800 debugger, CPU and bus panel: event row for the CPU being stopped. { $pin } is HALT or WSYNC, { $address } the hexadecimal address it was accessing, { $until } the tick it resumes.
 debug-a7800-hold = { $pin } holds ${ $address } until tick { $until }
+# Context: Atari 7800 debugger, CPU and bus panel: event row for MARIA giving the bus back to the CPU.
 debug-a7800-bus-release = MARIA releases the bus
+# Context: Atari 7800 debugger, CPU and bus panel: event row for a display list interrupt (DLI) reaching the CPU.
 debug-a7800-dli-delivered = DLI delivered
+# Context: Atari 7800 debugger, CPU and bus panel: event row for the CPU entering an interrupt. { $pin } is NMI or IRQ, { $ticks } the delay in clock ticks.
 debug-a7800-interrupt-latency = { $pin } entry · { $ticks } ticks
+# Context: Atari 7800 debugger, CPU and bus panel: event row for the CPU entering an interrupt whose delay is unknown. { $pin } is NMI or IRQ.
 debug-a7800-interrupt-unavailable = { $pin } entry · latency unavailable
+# Context: Instruction in the Remote debugger section for an Atari 7800 game, above the server address.
 debug-a7800-gdb-client = Connect with a local GDB client that supports MOS 6502.
 
+# Context: Atari 7800 debugger, memory panel: button in the code/data tab that copies the disassembled cartridge as DASM assembler source.
 debug-a7800-dasm-copy = Copy DASM source
+# Context: Atari 7800 debugger, memory panel: confirmation shown after the disassembly was copied to the clipboard.
 debug-a7800-dasm-copied = Copied the cartridge disassembly to the clipboard.
+# Context: Atari 7800 debugger, memory panel: error shown when the disassembly could not be produced.
 debug-a7800-dasm-error = Could not export the cartridge disassembly.
 
+# Context: Atari 7800 debugger, memory panel: heading shown when editing the High Score Cartridge save RAM.
 debug-a7800-score-editor = High-score editor
+# Context: Atari 7800 debugger, memory panel: warning under the high-score editor heading that all games use the same save and debugger edits are not kept afterwards.
 debug-a7800-score-sram = Games share this save. Debugger changes stay in this session.
+# Context: Atari 7800 debugger, memory panel: hint shown while the game is running and bytes cannot be edited.
 debug-a7800-pause-to-edit = Pause to edit or freeze bytes.
+# Context: Atari 7800 debugger, memory panel: hint shown when paused and no byte is selected.
 debug-a7800-select-to-edit = Select a byte in the grid to edit or freeze a range.
+# Context: Atari 7800 debugger, memory panel: placeholder in the text box for the new byte values in hexadecimal.
 debug-a7800-edit-bytes = Hex bytes
+# Context: Atari 7800 debugger, memory panel: button that writes the typed bytes starting at the selected address.
 debug-a7800-write-bytes = Write bytes
+# Context: Atari 7800 debugger, memory panel: label of the number input for how many bytes to freeze from the selected address.
 debug-a7800-freeze-length = Bytes to freeze
+# Context: Atari 7800 debugger, memory panel: button that locks the selected bytes at their current values.
 debug-a7800-freeze-bytes = Freeze current bytes
+# Context: Atari 7800 debugger, memory panel: button beside a frozen address range that releases it.
 debug-a7800-unfreeze = Remove freeze
 
 ## Atari Jaguar video viewers
@@ -2623,7 +2733,9 @@ debug-jag-bus-writer-unknown = The last write was recorded, but its source instr
 # Context: Bus timeline result: no write since recording began.
 debug-jag-bus-writer-missing = No write recorded for this byte since tick { $from }.
 
+# Context: Atari 7800 debugger, audio panel: label before the YM2151 status register value.
 debug-a7800-ym-status = Status
+# Context: Atari 7800 debugger, audio panel: column header for which operators of a YM2151 channel are keyed on (playing).
 debug-a7800-ym-key-on = Key on
 
 # Context: Button that starts the search for programming mistakes in the running game.
