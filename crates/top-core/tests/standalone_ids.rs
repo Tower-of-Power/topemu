@@ -1999,7 +1999,7 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 1, 1, 2, 3)
+        (*b"A780", 2, 2, 4, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
@@ -2012,7 +2012,8 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7RI", 1),
             (*b"A7IO", 1),
             (*b"A7AU", 1),
-            (*b"A7CT", 1)
+            (*b"A7CT", 2),
+            (*b"A7PK", 1),
         ]
     );
     for (tag, version, layout) in layouts {
