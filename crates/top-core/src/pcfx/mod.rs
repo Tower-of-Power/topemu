@@ -37,8 +37,10 @@ pub use machine::{
     PcfxProfile,
 };
 pub use state::{PcfxFileTools, PcfxScalars};
-pub use top_bus::{PcfxProbeContext, PcfxRetirement, PcfxStorage, PcfxStorageWrite};
-pub use top_v810::{Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth};
+pub use top_bus::{PcfxBusRegion, PcfxProbeContext, PcfxRetirement, PcfxStorage, PcfxStorageWrite};
+pub use top_v810::{
+    BusState as PcfxBusState, Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth,
+};
 
 pub use top_time::PcfxTimebase;
 
