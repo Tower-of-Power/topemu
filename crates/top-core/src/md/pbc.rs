@@ -1607,8 +1607,15 @@ mod tests {
             Host::Md1,
             false,
             false,
-            Some(top_vdp::VideoHacks::DEFAULT),
+            Some(top_vdp::VideoHacks::PBC_DEFAULT.with(top_bus::HackId::DisplayTransition, false)),
         ));
+        // The retired HACK-0012 bit is not part of the configuration.
+        let retired =
+            top_vdp::VideoHacks::PBC_DEFAULT.with(top_bus::HackId::PbcMode4SlotPhase, true);
+        assert_eq!(
+            boot(Host::Md1, false, false, Some(retired)).configuration_fingerprint(),
+            source.configuration_fingerprint()
+        );
         reject_invalid_pbc_blocks(&mut source, &mut tools, &mut file, used, boot);
     }
 
