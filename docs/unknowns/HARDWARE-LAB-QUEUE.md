@@ -188,7 +188,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0045 — MACH/MACL read spacing and MAC operand bus read order](U-0045-sh2-mac-spacing-and-read-order.md) (SH-2 MAC / multiplier; impact medium — DSP-style inner loops in 32X renderers)
 - [U-0046 — DIVU 6-cycle intermediate bit pattern and latency vectors](U-0046-sh2-divu-intermediate-and-timing-vectors.md) (SH-2 DIVU; impact medium — OVFIE handlers can read the partials)
 - [U-0048 — IRL noise-filter timing](U-0048-sh2-irl-noise-filter-timing.md) (SH-2 interrupts (IRL); impact low — sub-instruction interrupt edges only)
-- [U-0049 — Exact 32X bus contention: dual-SH-2, 68K, ROM RV=1, SDRAM budgets](U-0049-x32-bus-contention-exact-cycles.md) (32X bus contention; impact high — no emulator is a trustworthy 32X timing oracle today)
+- [U-0049 — Exact 32X bus contention: dual-SH-2, 68K, ROM RV=1, SDRAM budgets](U-0049-x32-bus-contention-exact-cycles.md) (32X bus contention; impact high — no emulator is a trustworthy 32X timing oracle today. Start with the uncontended FRT baseline for cartridge word reads and cold line fills)
 - [U-0050 — Framebuffer access while FEN/PEN is busy: stall, reject, or accept](U-0050-x32-framebuffer-access-fen-pen.md) (32X framebuffer / FEN-PEN; impact high — renderer correctness during line fill)
 - [U-0051 — MD-to-32X pixel-switch delay, H32 centring, and layer mixing](U-0051-x32-pixel-switch-delay-h32-mixing.md) (32X/MD video mixing; impact high — visible seam on every 32X title)
 - [U-0052 — 32X mask-ROM cartridge-header acceptance (module name at $3C0)](U-0052-x32-cartridge-header-mars-check.md) (32X boot header; impact high — it is a boot gate for homebrew)

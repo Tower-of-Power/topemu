@@ -228,7 +228,7 @@ id = "HACK-0027"
 title = "32X fast cartridge ROM access"
 status = "active"
 component = "top-core"
-issue = 794
+issue = 278
 default = false
 
 [[hacks]]
