@@ -285,10 +285,10 @@ so a poke whose masked value equals storage is a no-op.
   `crates/top-vdp/src/ports.rs:244`), and normal CRAM stores keep
   `& 0xeee` in the palette mirror
   (`crates/top-vdp/src/ports.rs:648-651`). `0x0eee` is the mask for the
-  whole word (all four nibbles contribute; it is **not** the Mode-4
-  `0xee` colour mask — `color_mask()` at
-  `crates/top-vdp/src/ports.rs:568-570` is used by guest stores, while the
-  debug path deliberately uses `0x0eee`). A0-mut CRAM writes, including
+  whole word (all four nibbles contribute). Guest stores with M5 clear
+  convert the Mode 4 packing to this same view first (`cram_word()` in
+  `crates/top-vdp/src/ports.rs`); the debug path always takes the Mode 5
+  view. A0-mut CRAM writes, including
   single-byte pokes, go through the word path: assemble the word from
   current bytes, replace the addressed byte lane, mask `& 0x0eee`,
   `set16` big-endian, update `palette[index]`. Index must be `< 64`

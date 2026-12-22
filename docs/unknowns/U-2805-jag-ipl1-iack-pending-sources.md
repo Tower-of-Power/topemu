@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "CPU interrupt routing"
 question: "When does IPL1 release or reassert across a level-2 acknowledge if two sources remain pending?"
 impact: medium

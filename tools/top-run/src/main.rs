@@ -419,7 +419,6 @@ fn run(opts: Options) -> Result<(), String> {
 #[derive(Clone, Copy, Default)]
 struct AdapterReports {
     adapter: Option<(u8, top_core::AdapterObservation, u32, u64)>,
-    hypothesis: Option<(u8, top_core::HackId, u64)>,
 }
 
 impl top_core::Rewind for AdapterReports {
@@ -436,11 +435,6 @@ impl top_core::Observer for AdapterReports {
     type Reason = core::convert::Infallible;
     const ENABLED: bool = true;
     fn event(&mut self, master: u8, event: &top_core::Event) {
-        if let top_core::Event::HardwareHypothesis { id, at } = *event
-            && self.hypothesis.is_none_or(|first| at < first.2)
-        {
-            self.hypothesis = Some((master, id, at));
-        }
         if let top_core::Event::Adapter {
             strict: true,
             observation,
@@ -516,14 +510,6 @@ fn run_serial(
             edge = edge.saturating_add(4096).min(ticks);
             let until = Time::md(edge);
             let outcome = system.run_until(&mut inspect, until, &mut recovery);
-            if let Some((master, id, at)) = inspect.obs.hypothesis
-                && inspect.obs.adapter.is_none_or(|first| at <= first.3)
-            {
-                return Err(format!(
-                    "32X U-0201 HACK-{:04} {id:?} at tick {at}, master {master}",
-                    id as u8
-                ));
-            }
             if let Some((master, observation, addr, at)) = inspect.obs.adapter {
                 return Err(format!(
                     "32X U-{:04} {observation:?} at tick {at}, master {master}, address ${addr:08x} ({})",

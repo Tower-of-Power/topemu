@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Tom raster"
 question: "What are the exact edge rules for VDE, VI, HDB2 and odd fields?"
 impact: high

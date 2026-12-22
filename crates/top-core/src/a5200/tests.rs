@@ -170,6 +170,23 @@ fn a5200_testboot_reset_and_pin_clocks() {
 }
 
 #[test]
+fn a5200_cold_dram_is_striped_for_every_seed() {
+    for seed in [1, 2] {
+        let sys = boot(Config {
+            power: top_state::file::PowerOn {
+                seed,
+                ..Default::default()
+            },
+            ..Config::default()
+        });
+        for address in 0..0x4000 {
+            let expected = if address % 8 < 4 { 0xff } else { 0 };
+            assert_eq!(sys.a5200_peek(address), expected, "${address:04X}");
+        }
+    }
+}
+
+#[test]
 fn a5200_power_seed_and_warm_reset() {
     let mut warm = boot(Config::default());
     let mut same = boot(Config::default());
@@ -457,8 +474,11 @@ fn a5200_dli_survives_a_real_dma_hold() {
     assert_eq!(sys.machine.sys.cpu.proposal(), Some(request));
     let mut inspect = Inspect::trace(BusTrace::default(), TableKind::Exact);
     let mut slot = sys.slot();
+    // SALLY gets every other slot until c19. Then the abnormal and the normal
+    // playfield clocks take one phase each, mid-entry, until past c100.
+    // Stop before line 10 can raise an NMI of its own.
     assert!(matches!(
-        sys.run_until(&mut inspect, Time::md(g(9, 60)), &mut slot),
+        sys.run_until(&mut inspect, Time::md(g(10, 8)), &mut slot),
         RunOutcome::Reached(_)
     ));
     assert!(
@@ -771,6 +791,27 @@ fn a5200_exclusive_stop_and_nominal_field_prediction() {
     assert!(sys.a5200_field_info(second).unwrap().aligned);
 }
 
+/// The probe cartridge's two VCOUNT polls: wait for zero, then for nonzero.
+const fn poll(pc: u16) -> Option<u8> {
+    match pc {
+        0x805f | 0x8062 => Some(0),
+        0x8067 | 0x806a => Some(1),
+        _ => None,
+    }
+}
+
+/// Keeps one entry for each stay in a poll. MAME starts the beam at another
+/// phase and steals fewer cycles on each line, so the turns cannot match.
+fn without_polls(entries: impl Iterator<Item = (u16, u8)>) -> Vec<(u16, u8)> {
+    let mut last = None;
+    entries
+        .filter(|&(pc, _)| {
+            let previous = core::mem::replace(&mut last, poll(pc));
+            last.is_none() || last != previous
+        })
+        .collect()
+}
+
 // Single-source (MAME). The ORACLE0 probe uses a prompt-entry trailer, so
 // the comparison uses that probe and a separate run checks the hello logo path.
 #[test]
@@ -799,39 +840,47 @@ fn a5200_stock_bios_pc_and_vcount_oracle() {
     );
     let mut sys = System::a5200_power_on(
         Config::default(),
-        Scheme::Linear16TwoChip,
+        Scheme::Linear16OneChip,
         &cart,
         FirmwareRole::Stock,
         Some(&bios),
         INSTANCE,
     )
     .unwrap();
+    let mut rows = core::str::from_utf8(&rows).unwrap().lines();
+    assert_eq!(rows.next(), Some("pc,vcount"));
+    let expected = without_polls(rows.map(|row| {
+        let (pc, vcount) = row.split_once(',').unwrap();
+        (
+            u16::from_str_radix(pc, 16).unwrap(),
+            u8::from_str_radix(vcount, 16).unwrap(),
+        )
+    }));
     let mut inspect = Inspect::trace(BusTrace::default(), TableKind::Exact);
     let mut slot = sys.slot();
-    let mut count = 0;
-    let mut expected = core::str::from_utf8(&rows).unwrap().lines();
-    for slot_index in 0..2 * FIELD_TICKS / SLOT_TICKS {
-        let at = slot_index * SLOT_TICKS;
-        let target = Time::md(at + 1);
+    let mut entries = Vec::new();
+    for slot_index in 0..3 * FIELD_TICKS / SLOT_TICKS {
+        let target = Time::md(slot_index * SLOT_TICKS + 1);
         assert!(matches!(
             sys.run_until(&mut inspect, target, &mut slot),
             RunOutcome::Reached(_)
         ));
         if let Some(ProbeEvent::Insn { pc, .. }) = inspect.obs.events.last() {
-            let actual = format!("{pc:04x},{:02x}", sys.a5200_peek(0xd40b));
-            assert_eq!(
-                expected.next().unwrap(),
-                actual,
-                "instruction {count}, tick {at}"
-            );
-            count += 1;
-            if count == 8474 {
-                break;
-            }
+            entries.push((u16::try_from(*pc).unwrap(), sys.a5200_peek(0xd40b)));
         }
         inspect.obs.events.clear();
     }
-    assert_eq!(count, 8474);
+    let mut actual = without_polls(entries.into_iter());
+    actual.truncate(expected.len());
+    let pcs = |flow: &[(u16, u8)]| flow.iter().map(|&(pc, _)| pc).collect::<Vec<_>>();
+    assert_eq!(pcs(&actual), pcs(&expected));
+    // The first poll aligns both machines to the start of a field.
+    let synced = expected.iter().position(|&(pc, _)| pc == 0x8064).unwrap();
+    for (ours, mame) in actual[synced..].iter().zip(&expected[synced..]) {
+        if poll(ours.0).is_none() {
+            assert_eq!(ours, mame);
+        }
+    }
 
     let mut logo = System::a5200_power_on(
         Config::default(),
@@ -864,7 +913,8 @@ fn a5200_open_bios_hands_off_to_the_hello_cartridge() {
         INSTANCE,
     )
     .unwrap();
-    run(&mut system, 600 * FIELD_TICKS);
+    // The monitor hands off when its low frame counter reaches 255.
+    run(&mut system, 270 * FIELD_TICKS);
     assert_eq!(system.a5200_peek(0x80), 0xa5);
     assert!((0xb004..0xb007).contains(&system.a5200_registers().pc));
 }

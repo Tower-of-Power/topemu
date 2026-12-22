@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Development board firmware"
 question: "Which visible reset-to-ready states and ordinary Alpine host responses differ across stock Stubulator revisions?"
 impact: low

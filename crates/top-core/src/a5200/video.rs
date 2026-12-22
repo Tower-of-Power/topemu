@@ -6,7 +6,7 @@ use top_bus::av::{Field, FieldWriter, PixelCode, SourceId};
 use top_gtia::{ColourClock, Resolved};
 use top_state::Pod;
 
-use super::{A5200, COLOUR_TICKS, LINE_TICKS, run::A5200Field};
+use super::{A5200, COLOUR_TICKS, LINE_TICKS, output::Output, run::A5200Field};
 use crate::System;
 
 pub(super) const LINE_CLOCKS: usize = 228;
@@ -35,7 +35,7 @@ pub(super) struct GtiaVideoState {
 const SOURCE: SourceId = SourceId::A5200Gtia;
 const SYNC: u32 = 1 << 19;
 
-fn pack(c: ColourClock) -> u32 {
+pub(super) fn pack(c: ColourClock) -> u32 {
     SOURCE.pixel_tag()
         | if c.blank {
             PixelCode::SOURCE_BLANK | (u32::from(c.vsync) * SYNC)
@@ -55,15 +55,7 @@ impl GtiaVideoState {
         resolved: Resolved,
         mut emit: impl FnMut(u16, u64, u64, PixelCode),
     ) {
-        if let Some(mut pending) = self.pending.take() {
-            if let Some(held) = resolved.held {
-                debug_assert_eq!(
-                    pending.at - pending.origin,
-                    u64::from(held.x) * COLOUR_TICKS
-                );
-                pending.code = pack(held);
-            }
-            debug_assert_ne!(pending.code, 0);
+        if let Some(pending) = self.take_pending(resolved.held) {
             emit(
                 pending.raster,
                 pending.origin,
@@ -77,6 +69,48 @@ impl GtiaVideoState {
             raster: beam.line,
             code: resolved.current.map_or(0, pack),
         });
+    }
+
+    fn take_pending(&mut self, held: Option<ColourClock>) -> Option<Clock> {
+        let mut pending = self.pending.take()?;
+        if let Some(held) = held {
+            debug_assert_eq!(
+                pending.at - pending.origin,
+                u64::from(held.x) * COLOUR_TICKS
+            );
+            pending.code = pack(held);
+        }
+        debug_assert_ne!(pending.code, 0);
+        Some(pending)
+    }
+
+    pub(super) fn clocks(
+        &mut self,
+        origin: u64,
+        raster: u16,
+        at: u64,
+        words: &[PixelCode],
+        held: Option<ColourClock>,
+        output: &mut Output<'_>,
+    ) {
+        if let Some(pending) = self.take_pending(held) {
+            output.pixel(
+                pending.raster,
+                pending.origin,
+                pending.at,
+                PixelCode(pending.code),
+            );
+        }
+        // The last clock still waits for the cut to include both halves.
+        if let Some((last, ready)) = words.split_last() {
+            output.pixels(raster, origin, at, ready);
+            self.pending = Some(Clock {
+                at: at + ready.len() as u64 * COLOUR_TICKS,
+                origin,
+                raster,
+                code: last.0,
+            });
+        }
     }
 
     pub(super) fn finish(&mut self, cut: u64, mut emit: impl FnMut(u16, u64, u64, PixelCode)) {

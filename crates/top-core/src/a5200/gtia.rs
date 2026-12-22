@@ -37,6 +37,14 @@ impl Machine {
         self.gtia.set_triggers(levels);
     }
 
+    pub(super) fn gtia_dma(&mut self, beam: Beam, pm: PmDelivery) {
+        let target = match pm.target {
+            PmTarget::Missiles => DmaSlot::Missiles,
+            PmTarget::Player(player) => DmaSlot::Player(player),
+        };
+        self.gtia.dma(beam.cycle, target, pm.byte, pm.odd_line);
+    }
+
     pub(super) fn gtia_clock(
         &mut self,
         beam: Beam,
@@ -47,11 +55,7 @@ impl Machine {
         tap: Option<impl FnOnce(Signals)>,
     ) {
         if let Some(pm) = pm {
-            let target = match pm.target {
-                PmTarget::Missiles => DmaSlot::Missiles,
-                PmTarget::Player(player) => DmaSlot::Player(player),
-            };
-            self.gtia.dma(beam.cycle, target, pm.byte, pm.odd_line);
+            self.gtia_dma(beam, pm);
         }
         let x = 2 * beam.cycle + u8::from(odd);
         let resolved = self.gtia.clock_tap(x, an, tap);

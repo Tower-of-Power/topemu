@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Firmware handoff"
 question: "How do stock K and M console ROMs differ in startup timing and register state at normal cartridge handoff?"
 impact: medium

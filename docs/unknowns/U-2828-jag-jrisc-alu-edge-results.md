@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "ALU edge results and flags"
 question: "Which flags and edge results do the saturation, multiply, floating-point helper and quick-shift instructions produce?"
 impact: medium

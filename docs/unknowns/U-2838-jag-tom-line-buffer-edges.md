@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Tom line buffers"
 question: "When do buffer aliases, 32-bit writes and BGEN clear take effect around HDB?"
 impact: medium

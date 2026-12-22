@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 //! 3DO Interactive Multiplayer (`tdo`) — board composition.
 //!
-//! Placeholder for M-3DO (epic #422). Research cuts place subsystem hardware
-//! specifications into the submodules below.
+//! | Physical unit or connector | Implementation | Kernel or shared core dependency |
+//! | --- | --- | --- |
+//! | Retail console board and reset decode | `board` (spec), `bus`, `config`, `machine` | Assembly uses the kernel. Board routing owns the XBUS fabric. Profile and firmware data are independent. |
+//! | ARM60, MADAM, CLIO, DSPP | `top-arm::armv3`, `top-madam`, `top-clio`, `top-dspp` | None in the chips |
+//! | DRAM, VRAM, Slow Bus NVRAM, ROM1 and optional Kanji ROM2 | `bus`, `config`, `nvram` | Board routing and NVRAM boot use the core. |
+//! | Video encoder input and audio DAC path | `top-clio`, `video`; `top-dspp`, `audio` | Video output uses the kernel. Audio conversion is independent. |
+//! | XBUS internal CD-ROM and external expansion connector | `xbus`, with host registers in `top-clio` | Fabric owns the core-dependent MEI drive. |
+//! | Matsushita/MEI CD-ROM drive, tray and disc | `drive` (spec), `drive_impl` | Shared core disc media and frame access |
+//! | DE-9 Control Port and downstream daisy-chain connectors | `pbus` (spec), `pbus_chain` | None in the link. MADAM DMA scheduling stays in the assembly. |
+//! | Standard pad and headphone controls, mouse/trackball, flightstick, fighting stick and arcade pod | `pbus_chain::devices` | None |
+//! | GameGun and optical timing | `pbus_chain::devices`, `pbus_chain::gun` | None |
+//! | FMV expansion connector and MPEG cartridge | `pbus` (survey only, #903) | No cartridge implementation |
 
-pub mod audio;
-mod audio_coeffs;
 pub mod board;
 pub mod bus;
-pub mod config;
 pub mod debug;
 pub mod drive;
 pub mod drive_impl;
@@ -35,6 +42,8 @@ mod opt_tests;
 mod tests;
 #[cfg(test)]
 mod video_tests;
+
+pub use top_tdo::{audio, config};
 
 pub use audio::{
     AUDIO_CHUNK, AUDIO_RATE, AUDIO_VERSION, RESAMPLER_DEN, RESAMPLER_NUM, TDO_AUDIO_SOURCE_ID,

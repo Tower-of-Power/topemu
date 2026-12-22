@@ -3124,6 +3124,7 @@ dependencies = [
  "top-bus",
  "top-cart",
  "top-cortexm",
+ "top-io",
  "top-state",
  "top-tia",
 ]
@@ -3373,6 +3374,7 @@ dependencies = [
  "top-mmi-synth",
  "top-music",
  "top-neogeo",
+ "top-nes",
  "top-ngcd",
  "top-ngp",
  "top-opn2",
@@ -3391,6 +3393,7 @@ dependencies = [
  "top-state",
  "top-suzy",
  "top-svp",
+ "top-tdo",
  "top-tia",
  "top-time",
  "top-tlcs900",
@@ -3736,6 +3739,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-nes"
+version = "0.1.0"
+dependencies = [
+ "top-apu",
+ "top-bus",
+ "top-cart",
+ "top-io",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-ngcd"
 version = "0.1.0"
 dependencies = [
@@ -3911,7 +3926,6 @@ dependencies = [
 name = "top-sdsp"
 version = "0.1.0"
 dependencies = [
- "top-spc700",
  "top-state",
 ]
 
@@ -4057,6 +4071,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-systems"
+version = "0.1.0"
+dependencies = [
+ "top-core",
+ "top-state",
+]
+
+[[package]]
+name = "top-tdo"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-audio",
+ "top-bus",
+ "top-clio",
+ "top-madam",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-test-pattern"
 version = "0.1.0"
 dependencies = [
@@ -4068,14 +4104,6 @@ name = "top-tia"
 version = "0.1.0"
 dependencies = [
  "top-bus",
- "top-state",
-]
-
-[[package]]
-name = "top-systems"
-version = "0.1.0"
-dependencies = [
- "top-core",
  "top-state",
 ]
 

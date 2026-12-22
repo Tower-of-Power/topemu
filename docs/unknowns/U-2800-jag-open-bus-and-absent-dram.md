@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Memory decode"
 question: "Which byte values and acknowledges appear on reads from unpopulated DRAM and undriven board addresses?"
 impact: medium

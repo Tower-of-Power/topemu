@@ -131,8 +131,9 @@ fn external_i2s_preserves_mid_word_continuation_and_keeps_rx_off_the_dac() {
             chip = restored;
         }
     }
-    assert_eq!(read(&chip, at, 0xa14e), word);
-    assert_eq!(read(&chip, at, 0xa14a), 0);
+    // The strobe is high for the first, left word.
+    assert_eq!(read(&chip, at, 0xa14a), word);
+    assert_eq!(read(&chip, at, 0xa14e), 0);
     assert_eq!(chip.sample(at, SYSTEM, None).pair, None);
 }
 

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Tom and Jerry host ports"
 question: "What happens if software uses a lone byte, an unpaired word or a reversed pair at a host port with width-sensitive staging?"
 impact: medium

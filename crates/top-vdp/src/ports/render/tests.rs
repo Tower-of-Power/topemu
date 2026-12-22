@@ -1546,13 +1546,8 @@ fn play<const SPANS: bool>(
                         Err(RenderError::DisabledHacks(missing)) if reports.is_some() => {
                             reports.as_mut().unwrap().push(missing);
                             hacks = hacks.union(missing);
-                            let dot = if p.raster.mode4() {
-                                let required = p.native_mode4_hypothesis(hacks).unwrap();
-                                p.native_mode4_dot(required, &mut (), |_| None)
-                            } else {
-                                let plan = p.sample_plan.clone().unwrap();
-                                p.dot(&plan, hacks, &mut (), |_| None).unwrap()
-                            };
+                            let plan = p.sample_plan.clone().unwrap();
+                            let dot = p.dot(&plan, hacks, &mut (), |_| None).unwrap();
                             sink.dot(sink.ticked, &dot);
                         }
                         Err(e) => return (sink.dots, Some(e)),
@@ -1602,7 +1597,7 @@ fn hypothesis_scenarios() -> Vec<(&'static str, Vec<Step>, VideoHacks)> {
         ("debug bit 6", debug(0x0040), forced),
         ("debug bit 7", debug(0x0080), forced),
         ("debug bit 8", debug(0x0100), forced),
-        ("native Mode 4", mode4, one(HackId::NativeMode4Timing)),
+        ("native Mode 4", mode4, VideoHacks::STRICT),
         ("all", all, VideoHacks::DEFAULT),
     ]
 }
