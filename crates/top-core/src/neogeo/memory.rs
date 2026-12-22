@@ -867,7 +867,7 @@ impl NeoGeoMachine {
             return None;
         }
         let req = *record.req();
-        let hooks = exec.exec.hooks();
+        let hooks = exec.policy().hooks();
         let (data, status) = if master == MAIN {
             let _scope = hooks.scope(match map::decode(req.addr) {
                 Region::Lspc | Region::Palette => Stage::LspcTiming,
@@ -880,6 +880,8 @@ impl NeoGeoMachine {
                 _ => Stage::BusDecode,
             });
             let result = self.sound_bus(&req, at, rom_from_cartridge);
+            // KERNEL-GAP: `Execution::{wants_neo_bus, neo_bus}` report a committed YM2610
+            // port write to the observer. They are crate-private and name this family.
             if exec.wants_neo_bus() && req.kind == CycleKind::IoWrite {
                 let port = req.addr.to_le_bytes()[0];
                 if (4..=7).contains(&port) {
