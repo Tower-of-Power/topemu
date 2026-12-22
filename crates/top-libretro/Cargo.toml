@@ -15,6 +15,8 @@ crate-type = ["cdylib", "staticlib"]
 loopback = []
 # Selects the NES / Famicom / FDS ABI surface for tower_nes_libretro.
 tower-nes = []
+# Selects the PC-FX / PC-FXGA ABI surface for tower_pcfx_libretro.
+tower-pcfx = []
 
 [dependencies]
 top-gfx = { path = "../top-gfx" }
