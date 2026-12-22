@@ -384,6 +384,7 @@ impl HscChoice {
 /// at boot; the crop and run-ahead apply at once. The jacks sit on the
 /// Controls tab, as the Atari 2600's do.
 #[must_use]
+#[allow(clippy::too_many_lines)] // One row per setting.
 pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let category = |key: &str, label: &str, description: &str| OptionCategory {
         key: key.into(),
@@ -663,7 +664,7 @@ impl Prepared {
         self.hsc_path.as_deref()
     }
 
-    /// The SaveKey or `AtariVox` memory, when one is in the right jack.
+    /// The `SaveKey` or `AtariVox` memory, when one is in the right jack.
     #[must_use]
     pub fn eeprom_path(&self) -> Option<&Path> {
         self.eeprom_path.as_deref()

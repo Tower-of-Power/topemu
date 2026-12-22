@@ -439,7 +439,7 @@ pub(crate) fn cartridge_page(page: &mut CartridgePage, config: &Config, key: &st
             (id.to_owned(), label)
         })
         .collect();
-    page.selected = saved.unwrap_or(AUTO_BOARD).to_owned();
+    saved.unwrap_or(AUTO_BOARD).clone_into(&mut page.selected);
     page.a7800 = true;
     page.launch_options.push((
         rt::sound_option(),
