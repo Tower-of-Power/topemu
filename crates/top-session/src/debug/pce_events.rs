@@ -139,7 +139,11 @@ impl EventCapture {
 
 impl Recording {
     fn raster(&mut self, field: u64, line: u16, at: u64) {
-        if field != self.current.index {
+        if self.line.is_none() {
+            // The field the capture starts in, which may be field 0.
+            self.current.index = field;
+            self.current.whole = line == 0;
+        } else if field != self.current.index {
             let mut done = core::mem::take(&mut self.current);
             // A capture that started at this boundary has no earlier field.
             let events = Arc::new(core::mem::take(&mut done.events));

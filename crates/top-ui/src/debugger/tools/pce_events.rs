@@ -275,7 +275,8 @@ const fn video_port(port: u8, supergrafx: bool) -> (&'static str, u8) {
         0x00 => ("VDC 1", port & 3),
         0x08 => ("VPC", port & 7),
         0x10 => ("VDC 2", port & 3),
-        _ => ("VDC", port),
+        // No chip decodes offsets 24 to 31.
+        _ => ("N/C", port),
     }
 }
 
@@ -371,6 +372,7 @@ mod tests {
     fn video_ports_name_the_supergrafx_chips() {
         assert_eq!(video_port(0x12, true), ("VDC 2", 2));
         assert_eq!(video_port(0x0e, true), ("VPC", 6));
+        assert_eq!(video_port(0x18, true), ("N/C", 0x18));
         assert_eq!(video_port(0x12, false), ("VDC", 2));
     }
 
