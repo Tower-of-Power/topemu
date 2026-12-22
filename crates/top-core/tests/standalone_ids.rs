@@ -1855,7 +1855,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 3);
+    assert_eq!(base.behaviour_epoch(), 5);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
