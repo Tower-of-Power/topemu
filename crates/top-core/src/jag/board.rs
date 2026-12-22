@@ -481,7 +481,7 @@ impl Board {
     }
 }
 
-fn undriven(len: u8) -> u64 {
+pub(super) fn undriven(len: u8) -> u64 {
     u64::MAX >> (8 * (8 - u32::from(len)))
 }
 

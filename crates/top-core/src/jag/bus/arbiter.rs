@@ -8,7 +8,7 @@ use top_time::Time;
 
 use crate::exec::{Exec, Execution, Resource};
 
-use super::super::board::{Board, DRAM_MASK};
+use super::super::board::{Board, DRAM_MASK, undriven};
 use super::super::debug::{Capture, DebugAccess, DebugEvent};
 use super::super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 
@@ -913,25 +913,27 @@ impl<F: FnMut(Beat, bool) -> Option<u64>> top_jrisc::Bus for RiscPort<'_, F> {
     fn local(&mut self, _: u64, r: top_jrisc::Request) -> u64 {
         let width = r.width as u8;
         let bytes = r.data.to_be_bytes();
-        let first = usize::from(8 - width);
-        let len = width.min(2);
-        (0..width)
-            .step_by(usize::from(len))
-            .fold(0, |value, offset| {
-                let mut data = [0; 8];
-                let from = first + usize::from(offset);
-                data[..usize::from(len)].copy_from_slice(&bytes[from..from + usize::from(len)]);
-                let beat = Beat {
-                    target: Target::Asic,
-                    addr: r.address + u32::from(offset),
-                    len,
-                    data,
-                    byte_enable: u8::MAX,
-                    ..Beat::default()
-                };
-                let word = (self.device)(beat, r.kind == top_jrisc::Kind::Write).unwrap_or(0);
-                value << (8 * len) | word
-            })
+        let (mut offset, mut value) = (0, 0);
+        while offset < width {
+            let addr = r.address + u32::from(offset);
+            let len = (width - offset).min(if addr & 1 == 0 { 2 } else { 1 });
+            let mut data = [0; 8];
+            let from = usize::from(8 - width + offset);
+            data[..usize::from(len)].copy_from_slice(&bytes[from..from + usize::from(len)]);
+            let beat = Beat {
+                target: Target::Asic,
+                addr,
+                len,
+                data,
+                byte_enable: u8::MAX,
+                ..Beat::default()
+            };
+            let part = (self.device)(beat, r.kind == top_jrisc::Kind::Write)
+                .unwrap_or_else(|| undriven(len));
+            value = value << (8 * len) | part;
+            offset += len;
+        }
+        value
     }
 
     fn access(&mut self, _: u64, r: top_jrisc::Request) -> Option<u64> {

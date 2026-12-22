@@ -408,8 +408,16 @@ fn flags_transfers_follow_the_preceding_alu_result() {
 #[test]
 fn own_device_registers_use_the_local_bus_and_keep_program_order() {
     for (variant, address) in [(Variant::Gpu, 0xf0_2238), (Variant::Dsp, 0xf1_a14c)] {
-        // LOAD (R1),R2, MOVEI #$4018,R2, STORE R2,(R1)
-        let words = [ins(41, 1, 2), ins(38, 0, 2), 0x4018, 0, ins(47, 1, 2), NOP];
+        // LOAD (R1),R2, MOVEI #$4018,R2, STORE R2,(R1), LOAD (R1),R5
+        let words = [
+            ins(41, 1, 2),
+            ins(38, 0, 2),
+            0x4018,
+            0,
+            ins(47, 1, 2),
+            ins(41, 1, 5),
+            NOP,
+        ];
         let mut cpu = program(variant, &words);
         cpu.set_register(0, 1, address);
         let mut bus = FixtureBus {
@@ -425,9 +433,14 @@ fn own_device_registers_use_the_local_bus_and_keep_program_order() {
             .collect();
         assert_eq!(
             seen,
-            [(Kind::Read, address, 0), (Kind::Write, address, 0x4018)]
+            [
+                (Kind::Read, address, 0),
+                (Kind::Write, address, 0x4018),
+                (Kind::Read, address, 0),
+            ]
         );
         assert_eq!(cpu.registers(0)[2], 0x4018);
+        assert_eq!(cpu.registers(0)[5], 0x805);
     }
 }
 
