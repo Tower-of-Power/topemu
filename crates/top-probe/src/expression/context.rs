@@ -77,6 +77,12 @@ pub enum Context<'a> {
     Pce(super::pce::PceExpressionContext<'a>),
     Nes(NesExpressionContext<'a>),
     Pcfx(super::pcfx::PcfxExpressionContext<'a>),
+    /// Immutable ARM cut. Slots 0–15 are the GPRs, slot 16 is CPSR.
+    Gba {
+        registers: [u32; 17],
+        tick: u64,
+        peek: &'a dyn Fn(u32) -> Option<u8>,
+    },
     A7800(&'a dyn top_bus::a7800::A7800Probe),
     SnesStop {
         system: &'a System<Snes>,
@@ -187,6 +193,7 @@ impl Context<'_> {
             | Self::A5200(_)
             | Self::Pce(_)
             | Self::A7800(_)
+            | Self::Gba { .. }
             | Self::Pcfx(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, .. } => system
                 .debug_storage_byte(master(space).ok_or(Unavailable::WrongCpu)?, addr)
@@ -243,6 +250,7 @@ impl Context<'_> {
             | Self::A5200(_)
             | Self::Pce(_)
             | Self::A7800(_)
+            | Self::Gba { .. }
             | Self::Pcfx(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, cpu } => {
                 if let Register::Vdp(n) = reg {
@@ -270,7 +278,14 @@ impl Context<'_> {
         let Self::A7800(probe) = self else {
             return Err(Unavailable::WrongCpu);
         };
+        if matches!(position, A7800Position::Frame) {
+            return probe
+                .frame()
+                .and_then(|frame| i64::try_from(frame).ok())
+                .ok_or(Unavailable::NotCaptured);
+        }
         let value = match position {
+            A7800Position::Frame => None,
             A7800Position::BeamX => probe.beam().map(|(x, _)| x),
             A7800Position::BeamY => probe.beam().map(|(_, y)| y),
             A7800Position::Zone => probe.zone(),
@@ -319,6 +334,7 @@ impl Context<'_> {
             } => (*fact, *field, operands),
             Self::A5200(_) | Self::Pce(_) | Self::Nes(_) | Self::A7800(_) => return None,
             Self::Pcfx(ctx) => return ctx.field(key),
+            Self::Gba { tick, .. } => return matches!(key, Field::Tick).then(|| signed(*tick)),
             Self::SnesStop { system, cpu } => {
                 return match key {
                     Field::Cpu | Field::Source => Some(match cpu {

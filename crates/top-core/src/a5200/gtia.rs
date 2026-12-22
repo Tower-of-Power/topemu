@@ -2,7 +2,7 @@
 //! ANTIC's output and the controller pins at the GTIA boundary.
 
 use top_antic::{Beam, PmDelivery, PmTarget};
-use top_gtia::{Config, DmaSlot, Standard, Variant};
+use top_gtia::{Config, DmaSlot, Signals, Standard, Variant};
 
 use super::{Machine, output::Output};
 
@@ -44,6 +44,7 @@ impl Machine {
         an: u8,
         pm: Option<PmDelivery>,
         output: &mut Output<'_>,
+        tap: Option<impl FnOnce(Signals)>,
     ) {
         if let Some(pm) = pm {
             let target = match pm.target {
@@ -53,7 +54,7 @@ impl Machine {
             self.gtia.dma(beam.cycle, target, pm.byte, pm.odd_line);
         }
         let x = 2 * beam.cycle + u8::from(odd);
-        let resolved = self.gtia.clock(x, an);
+        let resolved = self.gtia.clock_tap(x, an, tap);
         self.video.clock(
             self.board.next_half,
             beam,

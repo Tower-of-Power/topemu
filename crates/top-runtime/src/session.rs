@@ -1155,6 +1155,10 @@ fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, us
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }

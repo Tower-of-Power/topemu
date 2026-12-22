@@ -69,6 +69,11 @@ pub trait A7800Probe {
     /// Horizontal and vertical position in native clocks and lines.
     fn beam(&self) -> Option<(u16, u16)>;
 
+    /// Completed MARIA fields at the inspected tick, when available.
+    fn frame(&self) -> Option<u64> {
+        None
+    }
+
     /// The current MARIA display list list entry address, when DMA is enabled.
     fn zone(&self) -> Option<u16>;
 

@@ -8,8 +8,8 @@ use alloc::{
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagLoadView,
-    LastWriter, ListingLine, Location, Probe, ProfilerView, Register, Rule, RuleAction, RuleId,
-    RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
+    JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe, ProfilerView,
+    Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
 };
 use top_probe::listing;
 
@@ -17,6 +17,7 @@ use super::{
     JagSession,
     metrics::{Load, Profile},
     stops::{Step, Writes, covers},
+    video_debug::Recorder,
 };
 use crate::{M68K, M68K_SPACE, debug::m68k_registers};
 
@@ -410,6 +411,27 @@ impl Probe for JagSession {
             .as_ref()
             .and_then(|load| load.last)
             .ok_or(DebugError::Unavailable)
+    }
+
+    fn jag_video_tracking(&self) -> Option<bool> {
+        Some(self.debug.video.is_some())
+    }
+
+    fn set_jag_video(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled != self.debug.video.is_some() {
+            self.debug.video = enabled.then(Recorder::default);
+        }
+        Ok(())
+    }
+
+    fn clear_jag_video(&mut self) -> Result<(), DebugError> {
+        let video = self.debug.video.as_mut().ok_or(DebugError::Unavailable)?;
+        *video = Recorder::default();
+        Ok(())
+    }
+
+    fn jag_video_view(&self, request: JagVideoRequest) -> Result<JagVideoView, DebugError> {
+        Ok(self.video_view(request))
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {
