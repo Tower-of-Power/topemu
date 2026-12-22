@@ -151,6 +151,12 @@ impl Cpu {
         true
     }
 
+    /// Currently applied interrupt input levels.
+    #[must_use]
+    pub const fn interrupts(&self) -> InterruptLines {
+        self.s.lines
+    }
+
     /// Update the input pins at a board event. Update before a coincident CPU
     /// phase. Out-of-range IRQ levels are treated as deasserted.
     pub fn set_interrupts(&mut self, mut lines: InterruptLines) {
