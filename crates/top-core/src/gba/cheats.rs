@@ -29,10 +29,10 @@ const ROM_ACTIVE: u64 = 1 << 59;
 
 impl PatchList {
     pub(super) fn op(&self, index: usize) -> Option<(Operation, usize, bool)> {
-        let first = *self.records.get(index)?;
+        let first = *self.records.as_slice().get(index)?;
         let len = Operation::record_len(first);
         let mut record = [0; 3];
-        record[..len].copy_from_slice(self.records.get(index..index + len)?);
+        record[..len].copy_from_slice(self.records.as_slice().get(index..index + len)?);
         let rom = len == 1 && first >> 63 != 0;
         if rom {
             record[0] |= ROM_ACTIVE;
@@ -67,7 +67,7 @@ impl PatchList {
 
     pub(super) fn skip(&self, mut index: usize, count: u32) -> usize {
         for _ in 0..count {
-            let Some(&first) = self.records.get(index) else {
+            let Some(&first) = self.records.as_slice().get(index) else {
                 break;
             };
             index += Operation::record_len(first);
