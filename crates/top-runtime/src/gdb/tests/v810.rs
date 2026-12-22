@@ -40,6 +40,7 @@ fn session() -> PcfxSession {
         bios: PcfxBios::synthetic(bios).unwrap(),
         fxbmp: false,
         discs: Vec::new(),
+        program: None,
     };
     PcfxSession::boot(boot, NonZeroU64::MIN).unwrap()
 }
