@@ -75,6 +75,16 @@ impl SaveRam {
         }
     }
 
+    /// Publish every page on the next offer, for a store with no file yet.
+    pub(crate) const fn create_all(&mut self) {
+        self.create_pending = true;
+    }
+
+    /// Ask the host to preserve the existing file before the next write.
+    pub(crate) const fn request_backup(&mut self) {
+        self.backup = true;
+    }
+
     pub(crate) fn confirm(&mut self, image: &[u8]) {
         self.confirmed.copy_from_slice(image);
         self.create_pending |= self.create_on_confirmation;

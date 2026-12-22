@@ -371,6 +371,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod a2600;
+pub mod a5200;
 mod fm;
 pub mod md;
 pub mod neogeo;
@@ -383,7 +384,7 @@ pub use ngcd::NgcdMixer;
 mod pcm;
 mod snes;
 pub use fm::FmReconstruction;
-pub use pcm::PcmInput;
+pub use pcm::{PcmInput, StereoBox};
 pub use snes::{SnesMixer, SnesSample};
 mod psg;
 pub mod pwm;

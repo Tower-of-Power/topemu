@@ -2,10 +2,11 @@
 //! Immutable debugger views and the stopped-cut mutation path.
 
 use alloc::vec::Vec;
+use top_agb_ppu::ports::VideoSpace;
 use top_arm::gba::GbaSnapshot;
 use top_bus::{CycleKind, CycleReq, ProbeEvent, Size};
 
-use super::{Gba, GbaCut, RunError, System, board::reference};
+use super::{Gba, GbaCut, RunError, Sound, System, board::reference};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GbaRegion {
@@ -31,7 +32,8 @@ impl GbaIoView<'_> {
     /// CPU-effective I/O at the frozen cut, including open lanes.
     #[must_use]
     pub fn read(&self, offset: u16, size: Size) -> u32 {
-        self.0.peek(0x0400_0000 | u32::from(offset), size)
+        let at = GbaCut::new(reference(self.0.board.tick));
+        self.0.peek(at, 0x0400_0000 | u32::from(offset), size)
     }
 }
 
@@ -113,6 +115,8 @@ pub enum GbaEvent {
     Grant(GbaGrant),
     /// Physical beat about to sample or write its endpoint.
     BeforeBeat(GbaBeat),
+    /// A physical video-bank grant attempt denied by a PPU sample.
+    VideoRetry(GbaBeat),
     Beat(GbaBeat),
     /// Committed peripheral IRQ request, before publication latency.
     IrqRequest {
@@ -126,7 +130,7 @@ impl GbaEvent {
     pub const fn at(self) -> GbaCut {
         match self {
             Self::Arm { at, .. } | Self::Retired { at } | Self::IrqRequest { at, .. } => at,
-            Self::BeforeBeat(beat) | Self::Beat(beat) => beat.at,
+            Self::BeforeBeat(beat) | Self::VideoRetry(beat) | Self::Beat(beat) => beat.at,
             Self::Grant(receipt) => receipt.grant,
         }
     }
@@ -144,7 +148,7 @@ impl GbaEvent {
             Self::Arm {
                 committed: false, ..
             } => (GbaWriter::Arm, 0),
-            Self::BeforeBeat(beat) => (beat.writer, 1),
+            Self::BeforeBeat(beat) | Self::VideoRetry(beat) => (beat.writer, 1),
             Self::Beat(beat) => (beat.writer, 2),
             Self::Arm { .. } => (GbaWriter::Arm, 3),
             Self::Retired { .. } => (GbaWriter::Arm, 4),
@@ -266,6 +270,12 @@ impl System<Gba> {
         snapshot
     }
 
+    /// Board sound for observers: per-channel stems, FIFO levels and the PSG.
+    #[must_use]
+    pub const fn gba_sound(&self) -> &Sound {
+        &self.machine.sys.devices.sound
+    }
+
     /// Saved context for attaching an observer during a held transaction.
     #[must_use]
     pub fn gba_pending_grant(&self) -> Option<GbaGrant> {
@@ -279,9 +289,9 @@ impl System<Gba> {
             GbaRegion::Bios => &m.bios,
             GbaRegion::Ewram => m.ewram.bytes(),
             GbaRegion::Iwram => m.iwram.bytes(),
-            GbaRegion::Palette => m.devices.ppu.palette.bytes(),
-            GbaRegion::Vram => m.devices.ppu.vram.bytes(),
-            GbaRegion::Oam => m.devices.ppu.oam.bytes(),
+            GbaRegion::Palette => m.devices.ppu.video_memory(VideoSpace::Palette),
+            GbaRegion::Vram => m.devices.ppu.video_memory(VideoSpace::Vram),
+            GbaRegion::Oam => m.devices.ppu.video_memory(VideoSpace::Oam),
             GbaRegion::Rom => m.devices.cart.bytes(),
             GbaRegion::Io => return GbaDebugView::Io(GbaIoView(m)),
         })
@@ -293,7 +303,7 @@ impl System<Gba> {
         if at != self.gba_cut() {
             return Err(PeekError::WrongCut);
         }
-        Ok(self.machine.sys.peek(addr, width))
+        Ok(self.machine.sys.peek(at, addr, width))
     }
 
     /// Admit debugger mutations after a stopped run resumes to a canonical cut.

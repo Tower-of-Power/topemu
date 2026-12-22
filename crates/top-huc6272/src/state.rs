@@ -181,7 +181,9 @@ impl KingState {
         rainbow: Rainbow::IDLE,
     };
 
-    pub(crate) fn validate(&self) -> Result<(), StateError> {
+    /// # Errors
+    /// Rejects inconsistent register and transport continuations.
+    pub fn validate(&self) -> Result<(), StateError> {
         if self.regs.iter().enumerate().any(|(index, &value)| {
             let mask = if index == 0x0a { 0x3_ffff } else { crate::king::register_mask(index) };
             value & !mask != 0
@@ -209,6 +211,12 @@ impl KingState {
         }
         Ok(())
     }
+    /// The combined interrupt level carried by this continuation.
+    #[must_use]
+    pub const fn irq_level(&self) -> bool {
+        self.pending != 0 || self.scsi_lines & 0x80 != 0
+    }
+
     fn kram_continuation(&self, client: crate::KramClient, write: bool) -> bool {
         self.results[client as usize].is_some()
             || self.requests[client as usize].is_some_and(|request| request.data.is_some() == write)

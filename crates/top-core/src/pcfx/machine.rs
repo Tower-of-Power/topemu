@@ -6,6 +6,7 @@ use core::num::NonZeroU64;
 
 use sha1::{Digest, Sha1};
 use top_bus::av::{FrameSink, PcmBatch};
+use top_huc6272::{SCSI_PUMP_CLOCKS, SoundChannel, scsi::DriveOutput};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Synced};
 use top_time::{DomainId, PcfxTimebase, Time};
 use top_v810::{Beat, Bus, BusResult, Cpu, Event, ExceptionKind, Lock, Width, WordBus};
@@ -23,21 +24,22 @@ use super::{
     input::KPort,
     king::King,
     rainbow::Rainbow,
-    soundbox::SoundBoxSlot,
+    soundbox::{AdpcmGrant, SoundBox, mixer::Mixer},
     state::{Parameters, PcfxScalars, RAM_PATH},
     vdc::Vdc,
 };
 use crate::{
-    Composition, Exec, Execution, Resource, ResourceTable, System, TableKind,
+    CdMedia, Composition, Exec, Execution, Resource, ResourceTable, RunFault, System, TableKind,
     exec::register_masters,
     profile::{Hooks, Stage},
 };
 
 register_masters!(PcfxMaster { Cpu, Video, King });
 pub(super) const CPU: u8 = PcfxMaster::Cpu as u8;
+pub(super) const KING: u8 = PcfxMaster::King as u8;
 const VIDEO: u8 = PcfxMaster::Video as u8;
 
-pub(super) const POLICY: &[u8] = b"pcfx/core1/epoch-1/tie-1/video-1/silence-1";
+pub(super) const POLICY: &[u8] = b"pcfx/king-cd/epoch-2/tie-2/video-1/mixer-1";
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PcfxMaster::COUNT },
     { Resource::Global as usize + 1 },
@@ -65,6 +67,7 @@ pub enum PcfxBiosError {
     Unknown,
     FxgaBoard,
     FixtureOnly,
+    DiscSet,
     State(StateError),
 }
 
@@ -78,6 +81,7 @@ impl core::fmt::Display for PcfxBiosError {
             Self::FixtureOnly => {
                 out.write_str("this PC-FX composition only admits synthetic fixtures")
             }
+            Self::DiscSet => out.write_str("invalid PC-FX disc set"),
             Self::State(error) => write!(out, "PC-FX state initialization failed ({error:?})"),
         }
     }
@@ -178,6 +182,8 @@ pub(super) struct ClockState {
     pub host_ordinal: u64,
     #[id(8)]
     pub host: [Option<host::Event>; HOST_SLOTS],
+    #[id(9)]
+    pub king_at: u64,
 }
 
 pub struct PcfxMachine {
@@ -185,7 +191,7 @@ pub struct PcfxMachine {
     pub(super) clock: ClockState,
     pub(super) cpu: Cpu,
     pub(super) bus: BoardBus,
-    pub(super) pcm: u64,
+    pub(super) mixer: Mixer,
 }
 
 impl System<Pcfx> {
@@ -198,10 +204,33 @@ impl System<Pcfx> {
         bios: PcfxBios,
         instance: NonZeroU64,
     ) -> Result<Self, PcfxBiosError> {
+        Self::pcfx_power_on_with_discs(profile, bios, instance, Box::default())
+    }
+
+    /// Boot the fixture board with an ordered set of normalized discs.
+    /// The first disc starts mounted. Later swaps use a timed host event.
+    ///
+    /// # Errors
+    /// Refuses mismatched fixture firmware or malformed disc geometry.
+    pub fn pcfx_power_on_with_discs(
+        profile: PcfxProfile,
+        bios: PcfxBios,
+        instance: NonZeroU64,
+        discs: Box<[CdMedia]>,
+    ) -> Result<Self, PcfxBiosError> {
         if profile.bios != bios.revision || profile.bios != PcfxBiosRevision::Synthetic {
             return Err(PcfxBiosError::FixtureOnly);
         }
-        let params = Parameters::new(profile, bios.digest, &bios.bytes);
+        if discs.len() > 256
+            || discs.iter().any(|disc| {
+                disc.tracks().is_empty()
+                    || disc.tracks().len() > 99
+                    || disc.tracks().iter().any(|track| track.index_one < 150)
+            })
+        {
+            return Err(PcfxBiosError::DiscSet);
+        }
+        let params = Parameters::new(profile, bios.digest, &bios.bytes, &discs);
         let id = params.fingerprint();
         let machine = PcfxMachine {
             params,
@@ -224,20 +253,20 @@ impl System<Pcfx> {
                 encoder: Timing::new(0, 0),
                 vdc_a: Vdc,
                 vdc_b: Vdc,
-                king: King,
-                rainbow: Rainbow,
-                sound: SoundBoxSlot,
-                drive: Drive,
+                king: King::power_on(),
+                rainbow: Rainbow::default(),
+                sound: SoundBox::new(),
+                drive: Drive::new(discs),
                 part: ConsolePart,
             },
-            pcm: 1,
+            mixer: Mixer::default(),
         };
         let mut synced = Synced::new(
             machine,
             instance,
             &top_state::MachineIdentity {
                 fingerprint: id,
-                behaviour_epoch: 1,
+                behaviour_epoch: 2,
                 tables: TABLE.fingerprint(),
                 continuations: &[top_state::file::layout::<top_v810::Snapshot>()],
                 host_event_capacity: 32,
@@ -246,6 +275,12 @@ impl System<Pcfx> {
         .map_err(PcfxBiosError::State)?;
         synced.set_cut(Time::pcfx(0));
         Ok(Self::new(synced))
+    }
+
+    /// The media available to the board in disc-set order.
+    #[must_use]
+    pub fn pcfx_disc_set(&self) -> &[crate::CdMedia] {
+        &self.machine.sys.bus.drive.discs
     }
 
     /// Identity of the running console for same-instance snapshots.
@@ -282,7 +317,22 @@ impl Composition for Pcfx {
     }
 
     fn run<X: Exec>(machine: &mut PcfxMachine, run: &mut Execution<'_, X>, _: u64) {
-        machine.run_av(run, &mut (), false);
+        machine
+            .run_av(run, &mut (), false)
+            .expect("fallible PC-FX runs use run_interval");
+    }
+
+    fn device_can_stop(machine: &PcfxMachine) -> bool {
+        !machine.bus.drive.discs.is_empty()
+    }
+
+    fn run_interval<X: Exec>(
+        machine: &mut PcfxMachine,
+        run: &mut Execution<'_, X>,
+        _: u64,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        machine.run_av(run, &mut (), false)
     }
 }
 
@@ -300,15 +350,12 @@ impl PcfxMachine {
         [
             self.clock.cpu_at,
             self.clock.host[0].map_or(u64::MAX, |event| event.at),
-            self.pcm * PcfxTimebase::SAMPLE,
+            self.mixer.next_due(),
             bus.encoder.next_edge(),
             bus.vdc_a.next_edge(),
             bus.vdc_b.next_edge(),
-            bus.rainbow.next_edge(),
             bus.sound.next_edge(),
-            bus.sound.next_psg_edge(),
-            bus.drive.next_edge(),
-            bus.king.next_edge(),
+            self.clock.king_at,
             bus.gates.timer.next_edge(),
             bus.kport.next_edge(),
             bus.part.next_edge(),
@@ -323,7 +370,7 @@ impl PcfxMachine {
         run: &mut Execution<'_, X>,
         sink: &mut impl FrameSink,
         field: bool,
-    ) {
+    ) -> Result<(), (Time, RunFault)> {
         loop {
             let wrap = self.bus.encoder.wrap;
             if field && wrap > run.from {
@@ -334,34 +381,74 @@ impl PcfxMachine {
                 self.deadline()
             };
             if at >= run.stop_at {
-                return;
+                return Ok(());
             }
-            self.admit(at);
-            self.devices(run, at, sink);
+            // A tray change cancels pending target work at admission, even
+            // when the previous attempt at this edge reported a media fault.
+            let tray_change = self
+                .clock
+                .host
+                .iter()
+                .map_while(|event| *event)
+                .take_while(|event| event.at == at)
+                .any(|event| {
+                    matches!(event.decode(), super::PcfxHostEvent::Disc(disc)
+                    if self.bus.drive.selection_changes(disc))
+                });
+            if tray_change {
+                self.admit(at);
+            }
+            // Read media before publishing this edge. Bus and PCM effects
+            // are visible only when the drive stage runs.
+            let drive = if at == self.clock.king_at {
+                Some(
+                    self.bus
+                        .drive
+                        .clock()
+                        .map_err(|fault| (Time::pcfx(at), RunFault::Media(fault)))?,
+                )
+            } else {
+                None
+            };
+            if !tray_change {
+                self.admit(at);
+            }
+            self.devices(run, at, drive, sink);
             self.interrupts(run, at, 7);
+            if self.clock.host[0].is_some_and(|event| event.at == at) {
+                self.host_effects(at);
+                self.interrupts(run, at, 8);
+            }
             if self.clock.cpu_at == at {
                 self.cpu_edge(run, at);
             }
+            self.mixer.set_level(self.bus.sound.levels([0; 2]));
             run.through = Some(at);
         }
     }
 
-    fn devices<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, sink: &mut impl FrameSink) {
+    fn devices<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        drive: Option<DriveOutput>,
+        sink: &mut impl FrameSink,
+    ) {
         let hooks = run.exec.hooks();
-        if self.pcm * PcfxTimebase::SAMPLE == at {
+        {
             let _scope = hooks.scope(Stage::PcfxAudio);
-            sink.pcm(PcmBatch {
-                first: self.pcm - 1,
-                rate: 48_000,
-                frames: &[[0, 0]],
+            self.mixer.advance(at, |first, pair| {
+                sink.pcm(PcmBatch {
+                    first,
+                    rate: 48_000,
+                    frames: &[pair],
+                });
+                hooks.work(Stage::PcfxAudio, 1);
             });
-            self.pcm += 1;
-            hooks.work(Stage::PcfxAudio, 1);
         }
         service(&mut self.bus.vdc_a, at, hooks, Stage::PcfxVideo);
         service(&mut self.bus.vdc_b, at, hooks, Stage::PcfxVideo);
-        let encoder_due = self.bus.encoder.next_edge() == at;
-        if encoder_due {
+        if self.bus.encoder.next_edge() == at {
             let _scope = hooks.scope(Stage::PcfxVideo);
             let lower = self
                 .bus
@@ -373,50 +460,87 @@ impl PcfxMachine {
             let raster = self.bus.encoder.raster;
             match edge {
                 Edge::Latch => {
-                    self.bus.rainbow.latch_line(&self.bus.king, raster, at);
-                    self.bus.king.latch_line(raster, at);
+                    self.bus.king.board_rainbow(raster, &mut self.bus.rainbow);
+                    if raster != 262 {
+                        self.bus.rainbow.0.advance_output();
+                    }
+                    self.bus.king.board_latch_line();
                 }
-                Edge::Raster => self.bus.king.raster(raster, at),
+                Edge::Raster => self
+                    .bus
+                    .king
+                    .board_raster(raster, self.bus.encoder.long_field()),
                 Edge::Mix | Edge::Release => {}
             }
             let (hsync, vsync) = self.bus.encoder.sync();
             self.bus.vdc_a.sync(hsync, vsync, at);
             self.bus.vdc_b.sync(hsync, vsync, at);
             hooks.work(Stage::PcfxVideo, 1);
+            if X::OBSERVED {
+                let resource = if self.bus.encoder.opened == at {
+                    debug::FIELD_WRAP
+                } else {
+                    debug::VIDEO_TIMING
+                };
+                debug::signal(
+                    run,
+                    at,
+                    VIDEO,
+                    resource,
+                    3,
+                    u32::from(self.bus.encoder.raster),
+                );
+            }
         }
-        service(&mut self.bus.rainbow, at, hooks, Stage::PcfxVideo);
         if self.bus.sound.next_edge() == at {
             let _scope = hooks.scope(Stage::PcfxAudio);
-            self.bus.sound.service_adpcm(&mut self.bus.king, at);
+            let king = &mut self.bus.king;
+            let r50 = king.register_latch(0x50).to_le_bytes()[0];
+            self.bus.sound.tick(r50, |channel| {
+                let channel = [SoundChannel::Zero, SoundChannel::One][channel];
+                let (word, flags) = king.board_sound_word(channel)?;
+                Some(AdpcmGrant {
+                    word,
+                    end: flags & 1 != 0,
+                    intermediate: flags & 2 != 0,
+                })
+            });
         }
-        service(&mut self.bus.drive, at, hooks, Stage::PcfxKing);
-        if self.bus.king.next_edge() == at {
+        if let Some(output) = drive {
             let _scope = hooks.scope(Stage::PcfxKing);
-            self.bus.king.service_transport(&mut self.bus.drive, at);
+            self.king_clock(run, at, output);
             hooks.work(Stage::PcfxKing, 1);
         }
         service(&mut self.bus.part, at, hooks, Stage::Scheduler);
-        if self.bus.sound.next_psg_edge() == at {
-            let _scope = hooks.scope(Stage::Psg);
-            self.bus.sound.service_psg(at);
-            hooks.work(Stage::Psg, 1);
-        }
         self.bus.gates.timer.service(at);
         self.bus.kport.service(at);
-        if X::OBSERVED && encoder_due {
-            let resource = if self.bus.encoder.opened == at {
-                debug::FIELD_WRAP
-            } else {
-                debug::VIDEO_TIMING
-            };
-            debug::signal(
-                run,
-                at,
-                VIDEO,
-                resource,
-                3,
-                u32::from(self.bus.encoder.raster),
-            );
+    }
+
+    fn king_clock<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, output: DriveOutput) {
+        self.clock.king_at += Q;
+        let bus = &mut self.bus;
+        let mut target = bus.drive.bus();
+        bus.king.settle_scsi(&mut target);
+        if let Some(pair) = output.pcm {
+            bus.sound.set_line(pair);
+        }
+        if let Some(symbol) = output.subcode {
+            bus.king.capture_subcode(symbol);
+        }
+        let clocks = (at - bus.encoder.reset_edge()) / Q;
+        if clocks % u64::from(SCSI_PUMP_CLOCKS) == 0 {
+            bus.king.pump_scsi_pseudo_dma(&mut target);
+        }
+        bus.king
+            .board_clock(bus.encoder.position(at), &mut |event| {
+                if X::OBSERVED {
+                    debug::dma(run, at, event);
+                }
+            });
+        if let Some(event) = bus.king.service_scsi_dma(&mut target)
+            && X::OBSERVED
+        {
+            debug::dma(run, at, event);
         }
     }
 
@@ -437,10 +561,23 @@ impl PcfxMachine {
     }
 
     fn admit(&mut self, at: u64) {
-        while let Some(event) = self.clock.host[0].filter(|event| event.at == at) {
-            self.clock.host.rotate_left(1);
-            self.clock.host[HOST_SLOTS - 1] = None;
-            match event.decode() {
+        let mut index = 0;
+        while let Some(event) = self
+            .clock
+            .host
+            .as_slice()
+            .get(index)
+            .copied()
+            .flatten()
+            .filter(|e| e.at == at)
+        {
+            let event = event.decode();
+            if matches!(event, super::PcfxHostEvent::Write { .. }) {
+                index += 1;
+                continue;
+            }
+            self.remove_host(index);
+            match event {
                 super::PcfxHostEvent::Reset => {
                     self.clock.reset = true;
                     self.cpu.request_reset();
@@ -465,7 +602,26 @@ impl PcfxMachine {
                 } => {
                     self.bus.kport.ports[usize::from(port)].mouse(u16::from(buttons), dx, dy);
                 }
-                super::PcfxHostEvent::Write {
+                super::PcfxHostEvent::Disc(disc) => {
+                    if self.bus.drive.select(disc) {
+                        self.bus.sound.set_line([0; 2]);
+                    }
+                }
+                super::PcfxHostEvent::Write { .. } => unreachable!(),
+            }
+        }
+    }
+
+    fn remove_host(&mut self, index: usize) {
+        self.clock.host[index..].rotate_left(1);
+        self.clock.host[HOST_SLOTS - 1] = None;
+    }
+
+    fn host_effects(&mut self, at: u64) {
+        use super::PcfxHostEvent;
+        while let Some(mut event) = self.clock.host[0].filter(|event| event.at == at) {
+            match event.decode() {
+                PcfxHostEvent::Write {
                     space,
                     address,
                     width,
@@ -480,31 +636,63 @@ impl PcfxMachine {
                         write: Some(data),
                         ..Beat::default()
                     };
-                    if width == Width::Word
-                        && self.bus.word_bus(space, address, true) == WordBus::Split16
-                    {
+                    let split = width == Width::Word
+                        && (self.bus.word_bus(space, address, true) == WordBus::Split16
+                            || (space == top_v810::Space::Memory && address >> 26 == 0x2f));
+                    if split {
                         beat.width = Width::Half;
                         beat.write = Some(data & 0xffff);
-                        self.bus.access(beat, at);
+                        if self.bus.access(beat, at).is_none() {
+                            self.defer_host_effects(at);
+                            return;
+                        }
+                        event.high_half(space);
+                        self.clock.host[0] = Some(event);
                         beat.address = address.wrapping_add(2);
                         beat.write = Some(data >> 16);
                     }
-                    self.bus.access(beat, at);
+                    if self.bus.access(beat, at).is_none() {
+                        self.defer_host_effects(at);
+                        return;
+                    }
                 }
+                _ => unreachable!(),
             }
+            self.remove_host(0);
         }
     }
 
-    fn complete_due<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+    fn defer_host_effects(&mut self, at: u64) {
+        for event in self
+            .clock
+            .host
+            .iter_mut()
+            .flatten()
+            .take_while(|event| event.at == at)
+        {
+            event.at += Q;
+        }
+        self.clock
+            .host
+            .sort_unstable_by_key(|event| event.map_or((u64::MAX, 0), |e| (e.at, e.ordinal)));
+    }
+
+    fn complete_due<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) -> bool {
         if let Some(mut receipt) = self
             .clock
             .receipt
             .filter(|receipt| receipt.result.is_none() && receipt.effect == at)
         {
             let grant = receipt.grant();
-            let (result, open) = {
+            let result = {
                 let _scope = run.exec.hooks().scope(Stage::BusDecode);
-                self.bus.access(grant.beat, at)
+                self.bus.apply(&mut receipt, at)
+            };
+            let Some((result, open)) = result else {
+                receipt.effect = at + Q;
+                self.clock.cpu_at = receipt.effect;
+                self.clock.receipt = Some(receipt);
+                return false;
             };
             let sampled = match result {
                 BusResult::Read(data) => data,
@@ -521,11 +709,14 @@ impl PcfxMachine {
             }
             self.interrupts(run, at, 8);
         }
+        true
     }
 
     fn cpu_edge<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
         loop {
-            self.complete_due(run, at);
+            if !self.complete_due(run, at) {
+                return;
+            }
             let event = {
                 let _scope = run.exec.hooks().scope(Stage::PcfxCpu);
                 self.cpu.advance(&self.bus)

@@ -68,9 +68,21 @@ impl King {
         true
     }
 
+    /// Fetches a console nibble-tick word before any timed SCSI or CPU writes.
+    pub fn board_sound_word(&mut self, channel: SoundChannel) -> Option<(u16, u8)> {
+        if self.request_sound_word(channel) {
+            self.grant_line_reader(KramClient::SoundBox);
+        }
+        self.retire_sound_word(channel)
+    }
+
     /// Takes the granted word and retires its cursor and flags. Pass the word
     /// to the decoder even if this fetch clears its channel enable.
     pub fn take_sound_word(&mut self, channel: SoundChannel) -> Option<u16> {
+        self.retire_sound_word(channel).map(|(word, _)| word)
+    }
+
+    fn retire_sound_word(&mut self, channel: SoundChannel) -> Option<(u16, u8)> {
         let index = channel as usize;
         let enable = 1 << index;
         if self.state.sound.request != enable {
@@ -95,7 +107,7 @@ impl King {
             0
         };
         self.signal_sound(flags);
-        Some(word)
+        Some((word, flags >> (index * 2)))
     }
 
     pub(crate) fn sound_control_written(&mut self, old: u32) {

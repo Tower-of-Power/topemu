@@ -36,7 +36,7 @@ enum System {
 
 impl System {
     fn for_game(game: &super::Running, status: &Status) -> Self {
-        if status.cut.domain == top_core::Time::pcfx(0).domain {
+        if status.cut.domain == top_host_api::Time::pcfx(0).domain {
             Self::Pcfx
         } else if crate::launch::tdo::game_key(&game.key) {
             Self::Tdo

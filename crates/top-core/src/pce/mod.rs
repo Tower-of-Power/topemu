@@ -10,6 +10,7 @@ pub mod ld;
 pub use top_huc6280::{
     Mode as CpuMode, Opcode as CpuOpcode, opcode as cpu_opcode, translate as cpu_translate,
 };
+pub use top_hucpsg::{ChannelView as PcePsgChannel, NoiseView as PcePsgNoise};
 
 mod cpu_bus;
 mod debug;
@@ -24,10 +25,10 @@ mod state;
 mod video;
 
 pub use board::{Machine, Pce, PceError, PceHostInput};
-pub use debug::{PceCpuView, PcePeek, PceSpaceInfo};
+pub use debug::{PceCpuView, PcePeek, PcePsgView, PceSpaceInfo};
 pub use decode::PceSpace;
 pub use input::PceButtons;
-pub use profile::{PceBase, PceLinear, PceProfile, PceRegion, PceRevision};
+pub use profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
 pub use state::PceFileTools;
 pub use video::PCE_BLANK;
 

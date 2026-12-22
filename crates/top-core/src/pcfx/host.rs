@@ -16,6 +16,8 @@ pub(super) const HOST_SLOTS: usize = 32;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcfxHostEvent {
     Reset,
+    /// Eject the disc or mount a member of the configured disc set.
+    Disc(Option<u8>),
     Device {
         port: u8,
         device: PcfxPortDevice,
@@ -55,11 +57,12 @@ enum Kind {
     IoByte = 9,
     IoHalf = 10,
     IoWord = 11,
+    Disc = 12,
 }
 
 pod_enum!(Kind: u8 {
     Reset = 0, None = 1, PadDevice = 2, MouseDevice = 3, Pad = 4, Mouse = 5,
-    MemByte = 6, MemHalf = 7, MemWord = 8, IoByte = 9, IoHalf = 10, IoWord = 11,
+    MemByte = 6, MemHalf = 7, MemWord = 8, IoByte = 9, IoHalf = 10, IoWord = 11, Disc = 12,
 });
 
 #[derive(Clone, Copy, Default, Pod)]
@@ -82,6 +85,7 @@ impl Event {
     fn new(event: PcfxHostEvent, at: u64, ordinal: u64) -> Result<Self, SubmitError> {
         let (kind, address, data, motion) = match event {
             PcfxHostEvent::Reset => (Kind::Reset, 0, 0, [0; 2]),
+            PcfxHostEvent::Disc(disc) => (Kind::Disc, 0, disc.map_or(256, u32::from), [0; 2]),
             PcfxHostEvent::Device { port, device } => {
                 let kind = match device {
                     PcfxPortDevice::None => Kind::None,
@@ -117,7 +121,10 @@ impl Event {
                 (kind, address, data, [0; 2])
             }
         };
-        let at = if matches!(event, PcfxHostEvent::Reset | PcfxHostEvent::Write { .. }) {
+        let at = if matches!(
+            event,
+            PcfxHostEvent::Reset | PcfxHostEvent::Disc(_) | PcfxHostEvent::Write { .. }
+        ) {
             let rem = at % PcfxTimebase::CLOCK;
             if rem == 0 {
                 at
@@ -135,14 +142,30 @@ impl Event {
             data,
             motion,
         };
-        if !result.valid() {
+        if at >= super::RUN_HORIZON || !result.valid(256) {
             return Err(SubmitError::Invalid);
         }
         Ok(result)
     }
 
-    pub fn valid(self) -> bool {
-        if self.at >= super::RUN_HORIZON || (self.kind != Kind::Mouse && self.motion != [0; 2]) {
+    pub fn high_half(&mut self, space: Space) {
+        self.kind = if space == Space::Io {
+            Kind::IoHalf
+        } else {
+            Kind::MemHalf
+        };
+        self.address = self.address.wrapping_add(2);
+        self.data >>= 16;
+    }
+
+    pub fn valid(self, disc_count: usize) -> bool {
+        let limit = if matches!(self.decode(), PcfxHostEvent::Write { .. }) {
+            // A stalled debugger write can advance one retry beyond ingress.
+            super::RUN_HORIZON + PcfxTimebase::CLOCK
+        } else {
+            super::RUN_HORIZON
+        };
+        if self.at >= limit || (self.kind != Kind::Mouse && self.motion != [0; 2]) {
             return false;
         }
         match self.kind {
@@ -152,6 +175,11 @@ impl Event {
             Kind::None | Kind::PadDevice | Kind::MouseDevice => self.address < 2 && self.data == 0,
             Kind::Pad => self.address < 2 && self.data & !u32::from(PAD_MASK) == 0,
             Kind::Mouse => self.address < 2 && self.data <= 3,
+            Kind::Disc => {
+                self.address == 0
+                    && self.at % PcfxTimebase::CLOCK == 0
+                    && (self.data == 256 || (self.data as usize) < disc_count)
+            }
             _ => {
                 let PcfxHostEvent::Write { width, .. } = self.decode() else {
                     unreachable!()
@@ -172,6 +200,7 @@ impl Event {
         let [lo, hi, ..] = self.data.to_le_bytes();
         match self.kind {
             Kind::Reset => PcfxHostEvent::Reset,
+            Kind::Disc => PcfxHostEvent::Disc(if self.data < 256 { Some(lo) } else { None }),
             Kind::None => PcfxHostEvent::Device {
                 port,
                 device: PcfxPortDevice::None,
@@ -221,7 +250,7 @@ impl System<Pcfx> {
     #[must_use]
     pub fn pcfx_port_device(&self, port: u8, at: Time) -> Option<PcfxPortDevice> {
         let ports = &self.machine.sys.bus.kport.ports;
-        let mounted = ports.iter().nth(usize::from(port))?.device;
+        let mounted = ports.as_slice().get(usize::from(port))?.device;
         Some(
             self.machine
                 .sys
@@ -237,6 +266,28 @@ impl System<Pcfx> {
         )
     }
 
+    /// The mounted disc and whether the tray is open at `at`: the drive now,
+    /// then every queued disc change admitted by the next whole clock.
+    #[must_use]
+    pub fn pcfx_disc(&self, at: Time) -> (Option<u8>, bool) {
+        let drive = &self.machine.sys.bus.drive;
+        let by = at.edge.next_multiple_of(PcfxTimebase::CLOCK);
+        self.machine
+            .sys
+            .clock
+            .host
+            .iter()
+            .flatten()
+            .take_while(|event| event.at <= by)
+            .fold(
+                (drive.mounted, drive.chip.state().tray_open()),
+                |held, event| match event.decode() {
+                    PcfxHostEvent::Disc(disc) => (disc, disc.is_none()),
+                    _ => held,
+                },
+            )
+    }
+
     /// Queue for admission at the given stamp (reset and debug writes round up to a clock).
     ///
     /// # Errors
@@ -247,6 +298,11 @@ impl System<Pcfx> {
         }
         if time.edge < self.cut().edge {
             return Err(SubmitError::Past);
+        }
+        if let PcfxHostEvent::Disc(Some(disc)) = input
+            && usize::from(disc) >= self.machine.sys.bus.drive.discs.len()
+        {
+            return Err(SubmitError::Invalid);
         }
         let state = &mut self.machine.sys.clock;
         let ordinal = state.host_ordinal;

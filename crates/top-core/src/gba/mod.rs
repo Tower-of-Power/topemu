@@ -10,16 +10,17 @@ pub mod debug;
 mod devices;
 pub mod dma;
 pub mod firmware;
+mod frame;
 pub mod identity;
 pub mod irq;
 pub mod ports;
-mod ppu_shell;
 mod prefetch;
 pub mod sio;
 pub mod sound;
 pub mod state;
 pub mod timers;
 
+pub use frame::{GBA_LCD_HEIGHT, GBA_LCD_WIDTH, GbaField, GbaVideoArena};
 pub use identity::{
     BiosImage, CardId, CartInput, FlashId, GbaBoot, GbaConsole, GbaContent, GbaIdentity, GbaInput,
     GbaInputEvent, KeyMask, MediaId, SaveHardware, SeatId, SensorSample, Sha256, U12,
@@ -29,6 +30,7 @@ pub use ports::{
     PakInitiator, PakSequence, PakWindow, RomOp, RumbleTransition, SioDrive, SioPins, SioSignals,
     TimerId,
 };
+pub use sound::{DirectFifo, PcmSample, Sound, SoundState, SoundStems};
 pub use top_time::gba::{CutError, GbaCut, GbaTimebase, MasterCycle};
 
 /// Canonical native LCD and PCM source tags.
@@ -46,7 +48,7 @@ use crate::{
     exec::{Composition, Exec, Execution, ResourceTable, TableKind, static_table},
 };
 
-pub use board::{GbaConfig, GbaConfigError};
+pub use board::{GbaCartConfig, GbaConfig, GbaConfigError};
 pub use debug::{
     GbaBeat, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaIoView, GbaProbeSink, GbaRegion,
     GbaStop, GbaWait, GbaWriter, MutationError, PeekError,
@@ -59,7 +61,7 @@ pub use state::{
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
     { board::MASTER_COUNT },
     { crate::exec::Resource::Global as usize + 1 },
->(|seed| seed ^ 0x4742_4131_0001_0001));
+>(|seed| seed ^ 0x4742_4131_0002_0001));
 
 /// One standalone AGB system.
 pub struct Gba;
@@ -151,7 +153,7 @@ struct Resume {
 pub fn new_gba(config: GbaConfig) -> Result<System<Gba>, GbaConfigError> {
     let fingerprint = config.validate()?;
     let instance = config.instance;
-    let machine = board::Machine::mount(config, fingerprint);
+    let machine = board::Machine::mount(config, fingerprint)?;
     let mut synced = Synced::new(
         machine,
         instance,
@@ -160,7 +162,7 @@ pub fn new_gba(config: GbaConfig) -> Result<System<Gba>, GbaConfigError> {
             behaviour_epoch: GBA_BEHAVIOR_EPOCH,
             tables: TABLE.fingerprint(),
             continuations: &[gba_file_layouts()[0].2],
-            host_event_capacity: board::INPUT_CAPACITY as u16,
+            host_event_capacity: board::INPUT_CAPACITY,
         },
     )
     .map_err(GbaConfigError::State)?;
@@ -185,9 +187,34 @@ impl System<Gba> {
         self.machine.sys.identity
     }
 
+    /// Canonical backup payload of the Game Pak, for persistence. Empty
+    /// without writable backing.
+    #[must_use]
+    pub fn gba_backup_bytes(&self) -> &[u8] {
+        self.machine
+            .sys
+            .devices
+            .cart
+            .0
+            .as_ref()
+            .map_or(&[], cart::Cartridge::backup_bytes)
+    }
+
+    /// The running calendar, on boards with an RTC.
+    #[must_use]
+    pub fn gba_rtc(&self) -> Option<cart::RtcSeed> {
+        let pak = self.machine.sys.devices.cart.0.as_ref()?;
+        pak.rtc_at(self.gba_cut())
+    }
+
     #[must_use]
     pub fn next_frame_cut(&self) -> Time {
-        Time::gba(self.machine.sys.next_frame())
+        let target = self.machine.sys.next_frame();
+        if target <= self.gba_cut().edge() {
+            self.gba_field_target(self.gba_field()).into()
+        } else {
+            Time::gba(target)
+        }
     }
 
     #[must_use]

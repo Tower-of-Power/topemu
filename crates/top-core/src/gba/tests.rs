@@ -12,13 +12,27 @@ use top_bus::{CycleKind, ProbeEvent, Size};
 use top_state::file::Directory;
 use top_time::Time;
 
+mod sound;
+
 use super::{
-    Gba, GbaBoot, GbaConfig, GbaConsole, GbaContent, GbaCut, GbaEvent, GbaIdentity, GbaProbeSink,
-    GbaRegion, GbaWriter, MediaId, SaveHardware, System, board::reference, debug::GbaDebugView,
+    GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaConfig, GbaConfigError, GbaConsole,
+    GbaContent, GbaCut, GbaEvent, GbaIdentity, GbaProbeSink, GbaRegion, GbaWriter, MediaId,
+    SaveHardware, System,
+    board::reference,
+    cart::{CartError, FlashId},
+    debug::GbaDebugView,
     layout_identity,
 };
 
 fn synthetic(program: &[u16]) -> System<Gba> {
+    mounted(program, SaveHardware::None, GbaCartConfig::default()).unwrap()
+}
+
+fn mounted(
+    program: &[u16],
+    save: SaveHardware,
+    cartridge: GbaCartConfig,
+) -> Result<System<Gba>, GbaConfigError> {
     let bios = vec![0; 0x4000].into_boxed_slice();
     let rom = program
         .iter()
@@ -36,20 +50,20 @@ fn synthetic(program: &[u16]) -> System<Gba> {
                 sha256: rom_hash,
             }),
             wiring_sha256: [0; 32],
-            save_hardware: SaveHardware::None,
+            save_hardware: save,
             extensions_sha256: [0; 32],
             clock_rev: 1,
             tie_rev: 1,
             frame_cut_rev: 1,
             audio_rev: 1,
-            behavior_epoch: 1,
+            behavior_epoch: GBA_BEHAVIOR_EPOCH,
             schema_sha256: layout_identity(),
         },
         instance: NonZeroU64::MIN,
         bios,
         rom,
+        cartridge,
     })
-    .unwrap()
 }
 
 fn rom_cpu(program: &[u16], thumb: bool, prefetch: bool) -> System<Gba> {
@@ -378,4 +392,244 @@ fn post_effect_stop_retains_the_sample_prefix_and_admits_one_mutation() {
     let after = GbaCut::new(expected.edge() + 1);
     exact.run_to(after, &mut exact_pcm).unwrap();
     assert_eq!(exact.debug_peek(after, wram, Size::Word), Ok(0x4567));
+}
+
+#[test]
+fn startup_field_publishes_pairs_and_keeps_vblank_exclusive() {
+    let mut system = synthetic(&[0x46c0; 16]);
+    let field = system.gba_field();
+    let mut arena = super::GbaVideoArena::default();
+    let mut writer = arena.writer();
+    let first_pair = cut(2690 + 53);
+    system.run_to(first_pair, &mut writer).unwrap();
+    assert_eq!(writer.prefix().codes(), 0);
+    system
+        .run_to(GbaCut::new(first_pair.edge() + 1), &mut writer)
+        .unwrap();
+    assert_eq!(writer.prefix().codes(), 2);
+
+    let mut slot = system.gba_slot();
+    system.save_gba_slot(&mut slot).unwrap();
+    assert_eq!(
+        system.run_gba_field(field, &mut writer).unwrap(),
+        cut(199_810)
+    );
+    let frame = system.finish_gba_field(field, writer).unwrap();
+    assert!(frame.info.complete);
+    assert!(frame.info.aligned);
+    assert_eq!(frame.codes.len(), 240 * 160);
+    assert_eq!(frame.lines[0].origin, first_pair.edge());
+    assert_eq!((frame.spans[0].period, frame.spans[0].count), (0, 2));
+    assert_eq!(frame.spans[1].start, reference(8));
+    assert_eq!(
+        frame.codes[0],
+        PixelCode(super::GBA_VIDEO_SOURCE.pixel_tag())
+    );
+    assert!(frame.digest().is_some());
+
+    // The line-160 transition is still pending at the accepted cut.
+    assert_eq!(
+        system.debug_peek(system.gba_cut(), 0x0400_0006, Size::Word),
+        Ok(159)
+    );
+    system
+        .run_to(GbaCut::new(cut(199_810).edge() + 1), &mut ())
+        .unwrap();
+    assert_eq!(
+        system.debug_peek(system.gba_cut(), 0x0400_0006, Size::Word),
+        Ok(160)
+    );
+
+    // A restore into a fresh sink has no matching picture prefix.
+    system.load_gba_slot(&mut slot).unwrap();
+    let mut suffix = arena.writer();
+    system.run_gba_field(field, &mut suffix).unwrap();
+    let frame = system.finish_gba_field(field, suffix).unwrap();
+    assert_eq!(frame.codes.len(), 240 * 160 - 2);
+    assert!(!frame.info.complete);
+    assert!(frame.digest().is_none());
+}
+
+#[test]
+fn system_reset_retimes_the_field_and_ceiling_publishes_only_the_prefix() {
+    let mut system = synthetic(&[0x46c0; 16]);
+    let field = system.gba_field();
+    let reset = cut(150_000);
+    system
+        .queue_input(super::GbaInputEvent {
+            at: reset,
+            seat: super::SeatId(0),
+            seq: 0,
+            input: super::GbaInput::Reset,
+        })
+        .unwrap();
+    let mut arena = super::GbaVideoArena::default();
+    let mut writer = arena.writer();
+    assert_eq!(
+        system.run_gba_field(field, &mut writer).unwrap(),
+        cut(280_896)
+    );
+    let frame = system.finish_gba_field(field, writer).unwrap();
+    assert!(!frame.info.aligned);
+    assert!(frame.digest().is_none());
+    assert_eq!(system.gba_field_target(system.gba_field()), cut(349_810));
+}
+
+#[test]
+fn dma_video_retry_is_visible_and_restorable_before_the_effect() {
+    use top_agb_ppu::ports::{Mmio, PortOp, VideoBeat, VideoSpace};
+
+    let mut system = synthetic(&[0x46c0; 16]);
+    let ppu = &mut system.machine.sys.devices.ppu;
+    let at = super::MasterCycle(0);
+    for (offset, value) in [(0, 0x0100), (8, 0x0800)] {
+        ppu.mmio(
+            at,
+            Mmio::Write {
+                offset,
+                size: Size::Word,
+                value,
+            },
+        );
+    }
+    ppu.apply_port(
+        at,
+        VideoBeat {
+            addr: 4,
+            space: VideoSpace::Vram,
+            lanes: 3,
+            size: Size::Word,
+        },
+        PortOp::Write(0x1111),
+    );
+
+    let line = 2690 + 1232;
+    system.run_to(cut(line + 33), &mut ()).unwrap();
+    // Enable at c=32. The two-clock request and the one-clock DMA startup
+    // place the first video attempt at c=36, on the BG0 pattern fetch.
+    system
+        .machine
+        .sys
+        .seed_dma_fixture(line + 32, 0x0600_0004, 1);
+    let at_retry = GbaCut::new(cut(line + 36).edge() + 1);
+    let trace = traced(&mut system, at_retry);
+    assert!(trace.events.iter().any(|event| matches!(event,
+        GbaEvent::VideoRetry(beat) if beat.writer == GbaWriter::Dma(3)
+            && beat.at == cut(line + 36) && beat.address == 0x0600_0004)));
+    assert!(trace.physical(GbaWriter::Dma(3)).is_empty());
+
+    let mut slot = system.gba_slot();
+    system.save_gba_slot(&mut slot).unwrap();
+    let expected = [
+        (0x0600_0004, line + 37, 0x1111),
+        (0x0300_0100, line + 38, 0x1111),
+    ];
+    assert_eq!(
+        traced(&mut system, cut(line + 39)).physical(GbaWriter::Dma(3)),
+        expected
+    );
+    system.load_gba_slot(&mut slot).unwrap();
+    assert_eq!(
+        traced(&mut system, cut(line + 39)).physical(GbaWriter::Dma(3)),
+        expected
+    );
+}
+
+/// `movs r2,#14; lsls r2,r2,#24; strb r0,[r2]; b .` with r0 = 12345678h.
+const STORE_TO_BACKUP: [u16; 8] = [
+    0x220e, 0x0612, 0x7010, 0xe7fe, 0x46c0, 0x46c0, 0x46c0, 0x46c0,
+];
+
+#[test]
+fn cpu_store_reaches_sram_and_restores_in_all_forms() {
+    let mut system = mounted(
+        &STORE_TO_BACKUP,
+        SaveHardware::Sram32K,
+        GbaCartConfig::default(),
+    )
+    .unwrap();
+    system.machine.sys.seed_rom_fixture(true, false);
+    let mut slot = system.gba_slot();
+    system.save_gba_slot(&mut slot).unwrap();
+    assert_eq!(system.gba_backup_bytes().len(), 0x8000);
+    assert_eq!(system.gba_backup_bytes()[0], 0xff);
+
+    system.run_to(cut(100), &mut ()).unwrap();
+    assert_eq!(system.gba_backup_bytes()[0], 0x78);
+    // The eight-bit bus repeats one byte in every lane.
+    assert_eq!(
+        system.debug_peek(system.gba_cut(), 0x0e00_0000, Size::Long),
+        Ok(0x7878_7878)
+    );
+    assert_eq!(
+        system.debug_peek(system.gba_cut(), 0x0800_0000, Size::Long),
+        Ok(0x0612_220e)
+    );
+
+    let mut scratch = system.gba_state_scratch();
+    let mut positional = vec![0; system.gba_positional_size()];
+    system
+        .save_gba_positional(&mut positional, &mut scratch)
+        .unwrap();
+    let (len, chunks) = system.gba_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; len];
+    let len = system.save_gba_file(&mut file, &mut scratch).unwrap();
+
+    system.load_gba_slot(&mut slot).unwrap();
+    assert_eq!(system.gba_backup_bytes()[0], 0xff);
+    system
+        .load_gba_positional(&positional, &mut scratch)
+        .unwrap();
+    assert_eq!(system.gba_backup_bytes()[0], 0x78);
+    system.load_gba_slot(&mut slot).unwrap();
+    system
+        .load_gba_file(&file[..len], &mut scratch, &mut Directory::new(chunks))
+        .unwrap();
+    assert_eq!(system.gba_backup_bytes()[0], 0x78);
+
+    // The same media on another board is another machine.
+    let mirrored = GbaCartConfig {
+        mirroring: true,
+        ..GbaCartConfig::default()
+    };
+    let mut other = mounted(&STORE_TO_BACKUP, SaveHardware::Sram32K, mirrored).unwrap();
+    assert!(
+        other
+            .load_gba_file(&file[..len], &mut scratch, &mut Directory::new(chunks))
+            .is_err()
+    );
+}
+
+#[test]
+fn unusable_cartridge_boards_are_rejected_before_mounting() {
+    let short = GbaCartConfig {
+        save: Some(vec![0; 512].into_boxed_slice()),
+        ..GbaCartConfig::default()
+    };
+    assert_eq!(
+        mounted(&STORE_TO_BACKUP, SaveHardware::Sram32K, short).err(),
+        Some(GbaConfigError::Cartridge(CartError::SaveLength {
+            expected: 0x8000,
+            found: 512,
+        }))
+    );
+    assert_eq!(
+        mounted(
+            &STORE_TO_BACKUP,
+            SaveHardware::Flash64K(FlashId::ATMEL_512K),
+            GbaCartConfig::default(),
+        )
+        .err(),
+        Some(GbaConfigError::Cartridge(CartError::UnsupportedFlashChip(
+            FlashId::ATMEL_512K
+        )))
+    );
+    // An EEPROM of unknown size mounts without writable backing.
+    let unresolved = mounted(
+        &STORE_TO_BACKUP,
+        SaveHardware::EepromUnresolved,
+        GbaCartConfig::default(),
+    )
+    .unwrap();
+    assert!(unresolved.gba_backup_bytes().is_empty());
 }

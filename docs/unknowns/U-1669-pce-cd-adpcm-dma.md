@@ -19,3 +19,7 @@ Log $180B, $180C, ACK and REQ while enabling D0/D1 before the first byte, on the
 ## Current implementation choice
 
 Follow Mesen2 for queue qualification, the DMA delay and D0-only clearing.
+
+If another bus action withdraws the qualified REQ before DMA takes the
+byte, discard its delay and start a fresh delay on the next qualified byte.
+A CPU acknowledgement of the last latch also drops the block arm.

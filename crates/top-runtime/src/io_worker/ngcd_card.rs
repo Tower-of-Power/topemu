@@ -68,19 +68,33 @@ pub(super) struct ProfileCard {
 
 impl ProfileCard {
     pub(super) fn open(path: &Path) -> io::Result<(Self, Option<Vec<u8>>)> {
-        Self::open_store(path, None)
+        Self::open_sized(path, CARD_LEN, |len| {
+            format!("Neo Geo CD memory card must be {CARD_LEN} bytes, got {len}")
+        })
+    }
+
+    pub(super) fn open_sized(
+        path: &Path,
+        expected_len: usize,
+        length_error: impl FnOnce(u64) -> String,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::open_store(path, None, expected_len, length_error)
     }
 
     pub(super) fn open_pcfx(
         path: &Path,
         store: top_core::pcfx::PcfxSaveStore,
     ) -> io::Result<(Self, Option<Vec<u8>>)> {
-        Self::open_store(path, Some(store))
+        Self::open_store(path, Some(store), store.capacity(), |found| {
+            Self::pcfx_length_error(store, found)
+        })
     }
 
     fn open_store(
         path: &Path,
         pcfx: Option<top_core::pcfx::PcfxSaveStore>,
+        expected_len: usize,
+        length_error: impl FnOnce(u64) -> String,
     ) -> io::Result<(Self, Option<Vec<u8>>)> {
         let extension = if pcfx.is_some() { "bkp" } else { "srm" };
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -94,7 +108,7 @@ impl ProfileCard {
         let generation_path = path.with_extension(format!("{extension}.generation"));
         lock_exclusive(&lock)?;
         let expected = read_generation(&generation_path)?;
-        let initial = Self::read_image(path, pcfx)?;
+        let initial = Self::read_image(path, expected_len, length_error)?;
         unlock(&lock)?;
         Ok((
             Self {
@@ -109,31 +123,35 @@ impl ProfileCard {
 
     fn read_image(
         path: &Path,
-        pcfx: Option<top_core::pcfx::PcfxSaveStore>,
+        len: usize,
+        length_error: impl FnOnce(u64) -> String,
     ) -> io::Result<Option<Vec<u8>>> {
         let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let len = pcfx.map_or(CARD_LEN, top_core::pcfx::PcfxSaveStore::capacity);
         let mut bytes = Vec::with_capacity(len);
         (&file).take(len as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() != len {
-            let name = pcfx.map_or(
-                "Neo Geo CD memory card",
-                top_core::pcfx::PcfxSaveStore::name,
-            );
             let observed = bytes.len() as u64;
             let size = file
                 .metadata()
                 .map_or(observed, |meta| meta.len().max(observed));
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{name} must be {len} bytes, got {size}"),
+                length_error(size),
             ));
         }
         Ok(Some(bytes))
+    }
+
+    fn pcfx_length_error(store: top_core::pcfx::PcfxSaveStore, found: u64) -> String {
+        format!(
+            "{} must be {} bytes, got {found}",
+            store.name(),
+            store.capacity()
+        )
     }
 
     pub(super) fn replace(
@@ -193,7 +211,9 @@ impl ProfileCard {
             if image.len() != store.capacity() {
                 return Err(io::Error::from(io::ErrorKind::InvalidInput));
             }
-            Self::read_image(path, self.pcfx)?;
+            Self::read_image(path, store.capacity(), |found| {
+                Self::pcfx_length_error(store, found)
+            })?;
         }
         // Reserve the generation before replacing the card. If the second
         // rename fails, this writer can retry and older writers still detach.

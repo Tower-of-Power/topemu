@@ -126,16 +126,25 @@
 //! 5. **Image identity.** This loading policy is prescribed by #486. Strip
 //!    a 512-byte copier header when the input is at least one full 8 KiB
 //!    page plus 512 bytes and length modulo 8192 is 512. Header removal
-//!    precedes alias lookup. Identify CPU-order or reversed encoding by the
-//!    SHA-1 and length of the headerless bytes, using a known alias or the
-//!    explicit encoding selection for unknown input. Reverse the eight
-//!    bits of each byte in a reversed image: wire D0 exchanges with D7,
-//!    D1 with D6, D2 with D5, D3 with D4. Byte addresses stay in the same
-//!    order. Apply the selected patch to CPU-order, headerless content and
-//!    hash that final boot image before constructing address aliases. Region
-//!    strap and dump encoding are independent. Treat a known normalized US
-//!    dump as already in CPU order. No region, title, reset opcode, or
-//!    filename heuristic selects bit reversal (M2, M6, A1).
+//!    precedes alias lookup. Reverse the eight bits of each byte in a
+//!    reversed image: wire D0 exchanges with D7, D1 with D6, D2 with D5, D3
+//!    with D4. Byte addresses stay in the same order. The first of these
+//!    rules that applies decides the bit order, and the loader reports which:
+//!
+//!    1. an explicit user override;
+//!    2. a known SHA-1 and length of the headerless bytes;
+//!    3. the reset vector, bytes 1FFE/1FFF of the first 8 KiB page, little
+//!       endian, when exactly one bit order puts it in E000–FFEF. ROM page 0
+//!       is at logical page 7 at reset and the table starts at FFF6 (#519;
+//!       30 sampled retail dumps, 17 US and 13 Japanese, are all plausible
+//!       in CPU order and none reversed);
+//!    4. otherwise, both orders or neither, the user must choose.
+//!
+//!    Apply the selected patch to CPU-order, headerless content and hash that
+//!    final boot image before constructing address aliases. Region strap and
+//!    dump encoding are independent. A normalized image resolves to CPU
+//!    order again, so it is not reversed twice. Region, title and filename
+//!    never select bit reversal (M2, M6, A1).
 //!
 //! 6. **Linear `HuCard`.** Let `a = 8192 * p + o` in 000000–0FFFFF.
 //!    Select the source byte by this table, using the normalized length
@@ -462,11 +471,12 @@ use top_state::{MemBlock, MemClass, MemId, StateError, Synced};
 use top_time::{PceTimeError, PceTimebase as Grid, Time};
 
 use super::{
+    cd::{self, CdBoot, CdView, CommandRecord, TrayEvent},
     expansion::Expansion,
     input::{Input, PadState, PceButtons},
     mapper::{self, SlotCard},
     profile::PceProfile,
-    sound::{MixState, Sound},
+    sound::Sound,
     state::{BoardState, Parameters, StampedInput},
     video::{Raster, Video},
 };
@@ -513,11 +523,15 @@ pub struct Pce;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceError {
     RomSize,
+    /// The card needs hardware this board does not provide yet.
+    UnsupportedMapper,
     State(StateError),
     Time(PceTimeError),
     Past,
     QueueFull,
     OrdinalExhausted,
+    CdMedia,
+    CdUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -565,19 +579,51 @@ impl Devices {
 }
 
 impl System<Pce> {
-    /// Build a CORE1 fixture from a normalized synthetic HuCard image.
+    /// Build a CORE1 fixture from a normalized HuCard image and the mapper
+    /// named by the profile.
     /// CPU bootstrap and vector observations are due at the initial cut.
     ///
     /// # Errors
-    /// Rejects an image that cannot populate the selected linear aperture
-    /// or an invalid machine state layout.
+    /// Rejects an image the mapper cannot hold, a mapper without board
+    /// support or an invalid machine state layout.
     pub fn new_pce(
         profile: PceProfile,
         rom: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        let card = SlotCard::linear(rom, profile.linear).ok_or(PceError::RomSize)?;
-        let params = Parameters::new(profile, card.bytes());
+        Self::new_pce_board(profile, rom, instance, None)
+    }
+
+    /// Build a CD-capable board with normalized firmware and a fixed disc manifest.
+    ///
+    /// # Errors
+    /// Rejects incompatible firmware sizes, invalid disc descriptors or state layout.
+    pub fn new_pce_cd(
+        profile: PceProfile,
+        boot: CdBoot<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(profile, boot.firmware, instance, Some(boot))
+    }
+
+    fn new_pce_board(
+        profile: PceProfile,
+        rom: &[u8],
+        instance: NonZeroU64,
+        boot: Option<CdBoot<'_>>,
+    ) -> Result<Self, PceError> {
+        let card = SlotCard::new(rom, profile.mapper)?;
+        let mut params = Parameters::new(profile, card.bytes());
+        let expansion = if let Some(boot) = boot {
+            if !boot.board.accepts_firmware(rom.len()) {
+                return Err(PceError::RomSize);
+            }
+            params.install_cd(boot.board, &boot.discs)?;
+            Expansion::cd(boot)
+        } else {
+            Expansion::Absent
+        };
+        let sound = Sound::new(profile, params.mixer());
         let fingerprint = params.machine_identity();
         let sys = Machine {
             params,
@@ -588,9 +634,9 @@ impl System<Pce> {
                 wram: MemBlock::new(WRAM, MemClass::Volatile, mapper::PAGE),
                 card,
                 input: Input::Pad(PadState::default()),
-                expansion: Expansion::Absent,
+                expansion,
                 video: Video::Blank(Raster::default()),
-                sound: Sound::Silent(MixState::default()),
+                sound,
             },
         };
         let mut machine = Synced::new(sys, instance, &fingerprint).map_err(PceError::State)?;
@@ -612,11 +658,12 @@ impl System<Pce> {
         if !Machine::live_cut(tick) || !Machine::live_cut(tick + 1) {
             return Err(PceError::Time(PceTimeError::Horizon));
         }
+        let tray_queued = self.machine.sys.devices.expansion.queued_tray();
         let board = &mut self.machine.sys.board;
         let ordinal = board.ordinal;
         let next = ordinal.checked_add(1).ok_or(PceError::OrdinalExhausted)?;
         let len = board.queued();
-        if len == usize::from(QUEUE) {
+        if len + tray_queued == usize::from(QUEUE) {
             return Err(PceError::QueueFull);
         }
         let index = board.queue[..len].partition_point(|event| event.tick <= tick);
@@ -626,6 +673,152 @@ impl System<Pce> {
         board.ordinal = next;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(ordinal)
+    }
+
+    /// Queue a tray transition using a slot from the immutable boot manifest.
+    /// An omitted time means the current exclusive cut. `None` selects an empty tray.
+    ///
+    /// # Errors
+    /// Rejects absent CD hardware, invalid slots, inadmissible times and a full queue.
+    pub fn pce_set_cd_tray(
+        &mut self,
+        at: Option<Time>,
+        open: bool,
+        disc: Option<u8>,
+    ) -> Result<u64, PceError> {
+        let cut = self.cut();
+        let tick = Grid::edge(at.unwrap_or(cut)).map_err(PceError::Time)?;
+        if tick < cut.edge {
+            return Err(PceError::Past);
+        }
+        if !Machine::live_cut(tick) || !Machine::live_cut(tick + 1) {
+            return Err(PceError::Time(PceTimeError::Horizon));
+        }
+        let machine = &mut self.machine.sys;
+        let Expansion::Cd(cd) = &mut machine.devices.expansion else {
+            return Err(PceError::CdUnavailable);
+        };
+        if disc.is_some_and(|slot| usize::from(slot) >= machine.params.disc_count()) {
+            return Err(PceError::CdMedia);
+        }
+        let board = &mut machine.board;
+        if board.queued() + cd.queued() == usize::from(QUEUE) {
+            return Err(PceError::QueueFull);
+        }
+        let ordinal = board.ordinal;
+        board.ordinal = ordinal.checked_add(1).ok_or(PceError::OrdinalExhausted)?;
+        cd.enqueue(TrayEvent {
+            at: tick,
+            ordinal,
+            open,
+            disc,
+        });
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(ordinal)
+    }
+
+    #[must_use]
+    pub fn pce_cd_view(&self) -> Option<CdView> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(super::expansion::CdExpansion::view)
+    }
+
+    #[must_use]
+    pub fn pce_cd_board(&self) -> Option<cd::CdBoard> {
+        self.machine.sys.params.cd
+    }
+
+    /// Oldest first, up to 16 accepted commands. Restoring a cut clears the log.
+    pub fn pce_cd_commands(&self) -> impl Iterator<Item = &CommandRecord> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .into_iter()
+            .flat_map(|cd| cd.drive.commands())
+    }
+
+    /// Queued response bytes after the current bus latch.
+    #[must_use]
+    pub fn pce_cd_fifo(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.drive.pending_data())
+    }
+
+    /// Inspect a normalized disc frame by zero-based LBA without touching the bus.
+    pub fn pce_cd_peek_sector(&self, lba: u32, frame: &mut crate::Frame) -> bool {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .is_some_and(|cd| cd.drive.frame(lba, frame))
+    }
+
+    /// Working backup image, independent of the guest's BRAM gate.
+    #[must_use]
+    pub fn pce_bram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.bram.bytes())
+    }
+
+    /// Inspect the installed CD work RAM by linear offset.
+    #[must_use]
+    pub fn pce_cd_work_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.work.bytes())
+    }
+
+    /// Snapshot of the ADPCM registers, decoder and pending transfers.
+    #[must_use]
+    pub fn pce_adpcm_view(&self) -> Option<cd::AdpcmView> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.adpcm.state)
+    }
+
+    /// Inspect sample RAM without using the guest's delayed read port.
+    #[must_use]
+    pub fn pce_adpcm_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.adpcm.ram.bytes())
+    }
+
+    /// Inspect the installed Super RAM even when its CPU window is disabled.
+    #[must_use]
+    pub fn pce_super_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .super_ram
+            .as_ref()
+            .map(|ram| ram.ram.bytes())
     }
 
     #[must_use]

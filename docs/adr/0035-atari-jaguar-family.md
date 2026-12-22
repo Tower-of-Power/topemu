@@ -389,7 +389,7 @@ corresponding serializers land, with identity goldens in
 | `JG68` / `[2]` | 68000 registers, pipeline, interrupt continuation, pending CPU bus sequence and result. |
 | `JRIS` / `[3,1]`, `[4,1]` | GPU and DSP instances. Registers/banks, pipeline and delayed branch, scoreboard and unit progress, IRQ/host latches and outstanding transfer. Memory key 1 for local SRAM on each instance. |
 | `JTOM` / `[3]` | Raster counters, sampled span/bank and dot phase, PIT, INT1 and IRQ delivery. Memory keys 16–18 for CLUT and the two line buffers. |
-| `JOPR` / `[3,2]`, `JBLT` / `[3,3]` | OP cursor, fetch/writeback, captured pass and mid-line scaling. Blitter active command, counters, operands, slot/transfer progress and collision stop. |
+| `JOPR` / `[3,2]`, `JBLT` / `[3,3]` | OP cursor, fetch/writeback, captured pass and mid-line scaling. Blitter active command, counters, operands and slot progress. JBLT v2 adds the pending destination Z write. |
 | `JJRY` / `[4]` | Timer and UART state, JINTCTRL/DINT delivery, SSI shift/holding registers, pins, divider, word clock ownership and next edge. Wave backing stays external. |
 | `JPRT` / `[5]`, `JCRT` / `[6]` | Port topology, input/row latch, rotary/mouse armed state and queues. Cart/timing selection and Microwire command/write-enable/busy state. Cart EEPROM memory key 16. |
 | `JBUT` / `[7]`, `JDRV` / `[7,1]` | CD board selection, Butch command/reply handshake, FIFO and subcode, IRQs, serial route, tray, media generation, staged sector and pending drives/seek deadlines. Drive memory key 16 for staged sector data. |

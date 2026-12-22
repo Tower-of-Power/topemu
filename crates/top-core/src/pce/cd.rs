@@ -411,6 +411,7 @@
 //! [arcade]: https://github.com/pce-devel/huc/wiki/Arcade-Card
 //! [disc-id]: https://docs.retroachievements.org/developer-docs/game-identification
 
+pub(super) mod adpcm;
 pub mod audio;
 pub mod board;
 
@@ -418,3 +419,30 @@ pub mod board;
 pub(super) enum Channel {
     Adpcm,
 }
+
+mod playback;
+mod transport;
+
+pub use adpcm::AdpcmView;
+pub use board::{CdBoard, CdBoot, CdUnit, FirmwareRole, SuperProvider};
+pub use playback::PlayState;
+pub use transport::{BusPhase, CommandRecord};
+pub(super) use transport::{CHUNK, Drive, DriveState, PATH, TrayEvent};
+
+/// A read-only CD panel snapshot. The current target byte is represented by
+/// the register view and is distinct from the remaining FIFO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CdView {
+    pub phase: BusPhase,
+    pub registers: [u8; 16],
+    pub play_state: PlayState,
+    pub lba: u32,
+    pub frame: u16,
+    pub subcode_symbol: u8,
+    pub tray_open: bool,
+    pub disc: Option<u8>,
+    pub bram_locked: bool,
+}
+
+#[cfg(test)]
+mod tests;

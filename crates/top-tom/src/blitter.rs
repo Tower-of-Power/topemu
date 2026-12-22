@@ -62,7 +62,7 @@
 //! 20 select Y step enable, X subtraction and Y subtraction. Higher bits
 //! are unused. The step formulas and the Y enable bug are below.
 //!
-//! B_CMD write bits (official \[1\], reference deviations in the numbered
+//! `B_CMD` write bits (official \[1\], reference deviations in the numbered
 //! notes). Each control is independent except for the stated gates.
 //!
 //! ```text
@@ -140,11 +140,14 @@
 //! 3. **Writes while active** (official, single-source VJ) \[1\]\[2\].
 //!    Program data registers while idle. There is one engine and no second
 //!    command starts or queues while it owns an operation, including
-//!    a DMA write into its own B_CMD. In the VJ baseline those writes
+//!    a DMA write into its own `B_CMD`. In the VJ baseline those writes
 //!    still update programmed storage, while the running command uses
 //!    latched settings and active pointer writeback wins on completion.
+//!    Interpolation and fetched depth update the active working registers
+//!    across spans. The programmed data registers retain the guest's
+//!    writes when the operation completes.
 //!    Treat live changes to the running transfer as undefined pending
-//!    U-2842. B_STOP has its own live controls in note 10.
+//!    U-2842. `B_STOP` has its own live controls in note 10.
 //!
 //! 4. **Address calculation** (official, consensus for legal widths and
 //!    pitch, single-source VJ for truncation) \[1\]\[3\]\[4\].
@@ -186,12 +189,12 @@
 //!    VJ applies the integer step whenever UPDA1 or UPDA1F is set and
 //!    uses zero carry when UPDA1F is clear. A2 only adds its integer
 //!    STEP under UPDA2. The manual describes updates between spans.
-//!    VJ includes a final outer update and publishes A1_PIXEL,
-//!    A1_FPIXEL and A2_PIXEL at completion. Preserve that reference
+//!    VJ includes a final outer update and publishes `A1_PIXEL`,
+//!    `A1_FPIXEL` and `A2_PIXEL` at completion. Preserve that reference
 //!    writeback for chained blits (U-2843).
 //!
 //! 6. **Loop and transfer schedule** (official, single-source VJ)
-//!    \[1\]\[2\]\[3\]. Latch the high half of B_COUNT as O and
+//!    \[1\]\[2\]\[3\]. Latch the high half of `B_COUNT` as O and
 //!    reload the low half as C at each line. At entry, SRCENX issues
 //!    one extra colour read and SRCENZ attaches an extra Z read.
 //!    Each inner iteration performs, in order, S under SRCEN, SZ
@@ -222,7 +225,7 @@
 //!    bits are `r & 7` if SRCEN, otherwise zero, except that
 //!    BCOMPEN in phrase mode uses `Xdst mod P` for n=3,4,5 and zero
 //!    for sub-byte sizes. At every source read move current to previous
-//!    and latch the new data as current. Initially current is B_SRCD,
+//!    and latch the new data as current. Initially current is `B_SRCD`,
 //!    previous is zero. For shift `s > 0` the phrase is
 //!    `(previous << (64-s)) | (current >> s)`, reduced to 64 bits.
 //!    Shift zero selects current. Pixel reads right-justify the
@@ -290,7 +293,7 @@
 //!
 //! 9. **Inhibit and merge** (official, single-source VJ for additions)
 //!    \[1\]\[3\]\[4\]. Depth is unsigned. At 16bpp, OR the three
-//!    enabled Z predicates from B_CMD. Pixel comparisons use the low
+//!    enabled Z predicates from `B_CMD`. Pixel comparisons use the low
 //!    Z lane; phrase comparisons use four lanes. For colour compare,
 //!    let `A = D` for CMPDST or the unshaded `S` otherwise.
 //!    For each byte j the nominal match is `A[j] == PATD[j]`.
@@ -307,7 +310,7 @@
 //!    They end at `P`, limited on the final slot by
 //!    `C' & (P-1)` (zero encodes P in VJ), and at the right clip
 //!    boundary by `A1_CLIP.X & (P-1)` (zero again encodes P).
-//!    VJ activates the latter limit when CLIP_A1 is set and
+//!    VJ activates the latter limit when `CLIP_A1` is set and
 //!    `((q ^ A1_CLIP.X) & mask) == 0`, with mask `$7FFE` at
 //!    32bpp, `$7FFC` at 16bpp and `$7FF8` otherwise. This uses
 //!    destination X even with DSTA2 (quirk 13).
@@ -330,7 +333,7 @@
 //!     (bit_hit || data_hit || z_hit)`, where each hit includes its
 //!     enable. A clip inhibit alone does not stop. Hold the operation
 //!     with STOPPED=1, IDLE=0 and no writes while stopped. Writing
-//!     B_STOP bit 2 sets or clears STOPEN; bits 0 and 1 are strobes.
+//!     `B_STOP` bit 2 sets or clears STOPEN; bits 0 and 1 are strobes.
 //!     RESUME continues past the inhibited slot, with exactly one
 //!     count/pointer advance for it. ABORT discards pending writes and
 //!     returns idle without advancing any later slot. The resume edge,
@@ -381,11 +384,11 @@
 //!
 //! 13. **Clipping hazards** (official TOM #18/#20/#28/#29,
 //!     single-source VJ for modeled subset) \[1\]\[3\]. A non-phrase
-//!     clip width can clip the end of a phrase even with CLIP_A1 clear.
+//!     clip width can clip the end of a phrase even with `CLIP_A1` clear.
 //!     DSTA2 can apply the A1 edge mask at the A2 destination. With
 //!     A1 as destination, clipping may happen a write too early or
 //!     fail when the next position is in range. VJ gates the end mask
-//!     on CLIP_A1 and checks pre-step A1 for the full bounds decision.
+//!     on `CLIP_A1` and checks pre-step A1 for the full bounds decision.
 //!     Use deterministic VJ clipping pending U-2848.
 //!
 //! 14. **Unaligned colour/Z** (official TOM #19/#26/#27) \[1\]\[3\].
@@ -439,7 +442,7 @@
 //!   requests, grants and actual writes for each port/mode, including
 //!   first/last cycles, disabled DSTEN, and BUSHI during an OP header.
 //! - U-2848 — Clip timing and mask. Sweep A1/DSTA2, both sides of each
-//!   clip boundary, an unaligned clip width with CLIP_A1 clear,
+//!   clip boundary, an unaligned clip width with `CLIP_A1` clear,
 //!   DDA jumps and DSTWRZ, recording colour and Z independently.
 //! - U-2849 — Counter sign transition and continued hung transfers.
 //!   Capture zero, 1, $7FFF, $8000 and $FFFF counters with even/odd
@@ -479,3 +482,19 @@
 //!
 //! Research provenance: public Atari documentation and pinned emulator
 //! source only. The original vendor implementation was not consulted.
+
+// Expansion and bit/data-comparison commands are reported without launching
+// DMA. Collision stop and active register effects remain deferred to #630.
+
+mod address;
+mod colour;
+mod interpolate;
+mod registers;
+mod schedule;
+mod snapshot;
+
+pub use schedule::{Action, Blitter, Slot, Transfer, Unsupported};
+pub use snapshot::Image;
+
+#[cfg(test)]
+mod tests;

@@ -13,12 +13,12 @@ use top_state::{
 use top_time::{Ratio, Time};
 
 use super::{
-    Jag, JagMachine, JagStandard, JagTimebase, Profile,
+    Jag, JagMachine, JagStandard, JagTimebase, Profile, blitter,
     board::BoardState,
     bus::BusState,
     firmware::{Firmware, Image},
-    gpu,
-    machine::{EPOCH, POLICY, cpu_config},
+    gpu, jerry,
+    machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
     ports::Ports,
     tom::Tom,
 };
@@ -47,7 +47,7 @@ pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 14] = [
     super::cdunit::NVM_CHUNK,
 ];
 
-/// Canonical audio continuation reservation.
+/// Canonical audio continuation.
 pub const AUDIO_CHUNK: ([u8; 4], [u8; 4]) = super::jerry::AUDIO_CHUNK;
 
 pub struct Parameters {
@@ -152,6 +152,14 @@ pub struct JagScalars {
     gpu: top_jrisc::Continuation,
     #[id(6)]
     ports: Ports,
+    #[id(7)]
+    jerry: top_jerry::Jerry,
+    #[id(8)]
+    dsp: top_jrisc::Continuation,
+    #[id(9)]
+    audio: top_audio::StereoBox,
+    #[id(10)]
+    blitter: blitter::State,
 }
 
 impl JagMachine {
@@ -165,14 +173,18 @@ impl JagMachine {
             tom: self.board.tom,
             gpu: self.board.gpu.state().continuation(),
             ports: self.board.ports,
+            jerry: self.board.jerry.chip,
+            dsp: self.board.jerry.dsp.state().continuation(),
+            audio: self.board.jerry.audio,
+            blitter: self.board.blitter.state(),
         }
     }
 }
 
-fn describe<T: Pod>(w: &mut impl Put, (tag, path): ([u8; 4], [u8; 4])) {
+fn describe<T: Pod>(w: &mut impl Put, (tag, path): ([u8; 4], [u8; 4]), version: u16) {
     w.put(&path);
     w.put(&tag);
-    1u16.put(w);
+    version.put(w);
     T::describe(w);
 }
 
@@ -196,6 +208,8 @@ impl Stateful for JagMachine {
         self.cpu.load_scalars(&s.cpu);
         self.board.tom = s.tom;
         self.board.ports = s.ports;
+        self.board.blitter =
+            blitter::Blitter::from_state(&s.blitter).expect("validated blitter continuation");
         self.board.gpu_host_busy = false;
         let mut sram = [0; 2048];
         for (src, dst) in self.board.gpu_ram.bytes().chunks_exact(4).zip(&mut sram) {
@@ -203,15 +217,20 @@ impl Stateful for JagMachine {
         }
         self.board.gpu = top_jrisc::Cpu::from_state(&top_jrisc::State::with_sram(s.gpu, sram))
             .expect("validated GPU continuation");
+        self.board.jerry.restore(s.jerry, &s.dsp, s.audio);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe::<BoardState>(w, BOARD);
-        describe::<BusState>(w, BUS);
-        describe::<top_m68000::Scalars>(w, CPU);
-        describe::<Tom>(w, super::tom::CHUNK);
-        describe::<top_jrisc::Continuation>(w, gpu::CHUNK);
-        describe::<Ports>(w, super::ports::CHUNK);
+        describe::<BoardState>(w, BOARD, 1);
+        describe::<BusState>(w, BUS, 1);
+        describe::<top_m68000::Scalars>(w, CPU, 1);
+        describe::<Tom>(w, super::tom::CHUNK, super::tom::VERSION);
+        describe::<top_jrisc::Continuation>(w, gpu::CHUNK, 1);
+        describe::<blitter::State>(w, blitter::CHUNK, 1);
+        describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
+        describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
+        describe::<Ports>(w, super::ports::CHUNK, 1);
+        describe::<top_audio::StereoBox>(w, AUDIO_CHUNK, 1);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &JagScalars, mut f: F) {
@@ -226,15 +245,23 @@ impl Stateful for JagMachine {
         hash!(CPU, s.cpu);
         hash!(super::tom::CHUNK, s.tom);
         hash!(gpu::CHUNK, s.gpu);
+        hash!(blitter::CHUNK, s.blitter);
+        hash!(jerry::CHUNK, s.jerry);
+        hash!(jerry::DSP_CHUNK, s.dsp);
         hash!(super::ports::CHUNK, s.ports);
+        hash!(AUDIO_CHUNK, s.audio);
     }
 
     fn validate(s: &JagScalars, config: &Parameters) -> Result<(), StateError> {
         M68000::validate(&s.cpu, &cpu_config(config.grid))?;
         s.gpu.validate()?;
+        s.dsp.validate()?;
         if s.gpu.variant() != top_jrisc::Variant::Gpu
-            || !s.tom.valid()
+            || s.dsp.variant() != top_jrisc::Variant::Dsp
+            || !s.tom.valid(config.profile.region, config.grid)
+            || blitter::Blitter::from_state(&s.blitter).is_none()
             || !matches!(s.board.ipl.level, 0 | 2)
+            || s.board.dint != s.jerry.dint()
         {
             return Err(StateError::InvalidScalar);
         }
@@ -252,8 +279,14 @@ impl Stateful for JagMachine {
                 .is_some_and(|at| !(cut.edge..u64::MAX).contains(&at))
             || s.board.ipl.since > cut.edge
             || s.gpu.now() > cut.edge.div_ceil(period)
+            || s.dsp.now() > cut.edge.div_ceil(period)
             || !s.bus.valid_at(cut)
-            || !s.bus.matches_gpu(s.gpu.pending())
+            || !s.bus.matches_risc(GPU, s.gpu.pending())
+            || !s.bus.matches_risc(DSP, s.dsp.pending())
+            || !s.jerry.valid_at(cut.edge, period)
+            || !s.audio.valid_at(cut.edge, config.grid.audio_48k_period())
+            || !blitter::Blitter::from_state(&s.blitter)
+                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period, s.board.unlocked))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -264,19 +297,21 @@ impl Stateful for JagMachine {
     top_state::ordered_blocks!(
         board.dram => MemId { path: BOARD.1, key: 16 },
         board.gpu_ram => MemId { path: gpu::CHUNK.1, key: 1 },
+        board.jerry.ram => jerry::DSP_RAM,
     );
 }
 
 fn visit<T: Pod>(
     v: &mut impl Visitor,
     (tag, path): ([u8; 4], [u8; 4]),
+    version: u16,
     value: &mut T,
 ) -> Result<(), Error> {
     v.instance(
         path,
         &Schema {
             tag,
-            version: 1,
+            version,
             previous: None,
         },
         value,
@@ -285,8 +320,8 @@ fn visit<T: Pod>(
 
 impl FileMachine for JagMachine {
     fn visit<V: Visitor>(s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
-        visit(v, BOARD, &mut s.board)?;
-        visit(v, BUS, &mut s.bus)?;
+        visit(v, BOARD, 1, &mut s.board)?;
+        visit(v, BUS, 1, &mut s.bus)?;
         s.cpu.visit_cpu(
             CPU.1,
             &Schema {
@@ -296,9 +331,13 @@ impl FileMachine for JagMachine {
             },
             v,
         )?;
-        visit(v, super::tom::CHUNK, &mut s.tom)?;
-        visit(v, gpu::CHUNK, &mut s.gpu)?;
-        visit(v, super::ports::CHUNK, &mut s.ports)
+        visit(v, super::tom::CHUNK, super::tom::VERSION, &mut s.tom)?;
+        visit(v, gpu::CHUNK, 1, &mut s.gpu)?;
+        visit(v, blitter::CHUNK, blitter::VERSION, &mut s.blitter)?;
+        visit(v, jerry::CHUNK, 1, &mut s.jerry)?;
+        visit(v, jerry::DSP_CHUNK, 1, &mut s.dsp)?;
+        visit(v, super::ports::CHUNK, 1, &mut s.ports)?;
+        visit(v, AUDIO_CHUNK, 1, &mut s.audio)
     }
 }
 
@@ -357,17 +396,27 @@ impl System<Jag> {
         Ok(JagFileTools {
             bound,
             scratch,
-            directory: Directory::try_new(count)?,
+            directory: Directory::try_new(count.checked_add(3).ok_or(Error::Capacity)?)?,
         })
     }
 
     /// # Errors
     /// The schema, cut, or output buffer is invalid.
     pub fn jag_save_file(&self, out: &mut [u8], tools: &mut JagFileTools) -> Result<usize, Error> {
-        self.machine
-            .sys
-            .params
-            .with_identity(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+        self.jag_save_file_with_session(out, tools, &[])
+    }
+
+    /// # Errors
+    /// The schema, cut, output buffer or session chunk keys are invalid.
+    pub fn jag_save_file_with_session(
+        &self,
+        out: &mut [u8],
+        tools: &mut JagFileTools,
+        chunks: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        self.machine.sys.params.with_identity(|id| {
+            file::encode_with_session(&self.machine, id, out, &mut tools.scratch, chunks)
+        })
     }
 
     /// # Errors
@@ -411,10 +460,17 @@ fn registered_file_layouts_match_descriptors() {
         (BOARD.0, layout::<BoardState>()),
         (BUS.0, layout::<BusState>()),
         (CPU.0, layout::<CpuImage<top_m68000::Scalars>>()),
-        (super::tom::CHUNK.0, layout::<Tom>()),
         (gpu::CHUNK.0, layout::<top_jrisc::Continuation>()),
+        (jerry::CHUNK.0, layout::<top_jerry::Jerry>()),
+        (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
         (super::ports::CHUNK.0, layout::<Ports>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
+    assert_locked_layout(
+        blitter::CHUNK.0,
+        blitter::VERSION,
+        layout::<blitter::State>(),
+    );
 }

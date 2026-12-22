@@ -8,6 +8,6 @@
 
 **How it could be settled.** Use distinctive ramp patterns in both banks and record CPU window reads and audio samples when changing bank and dimension around fetch 32 and retrigger.
 
-**Current implementation choice.** Use the NanoBoyAdvance fetch order and trigger bank, and apply live bank writes to subsequent fetches without restarting phase.
+**Current implementation choice.** Use the NanoBoyAdvance fetch order and trigger bank, and apply live bank writes to subsequent fetches without restarting phase. Gain applies to the latched nibble as soon as it is written. A retrigger holds the previous nibble until its first fetch, and a channel that has not fetched since power-on is silent.
 
 Reference revisions and line numbers are in the [sound spec](../../crates/top-core/src/gba/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).

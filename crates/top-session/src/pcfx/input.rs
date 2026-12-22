@@ -94,7 +94,8 @@ pub(super) const fn pad_word(buttons: u16) -> u16 {
 }
 
 impl PcfxSession {
-    /// Queue a timed board input: pad, mouse, device swap or console reset.
+    /// Queue a timed board input: pad, mouse, device swap, disc change or
+    /// console reset.
     ///
     /// # Errors
     /// Refuses a foreign or past time, debug writes, a full queue, and live
@@ -116,17 +117,38 @@ impl PcfxSession {
     }
 
     pub(super) fn admit(&mut self, at: Time, event: PcfxHostEvent) -> Result<(), EventError> {
+        // An eject remembers what it removed; an insert what it mounted.
+        let selected = match event {
+            PcfxHostEvent::Disc(disc) => disc.or(self.system.pcfx_disc(at).0),
+            _ => None,
+        };
         self.system
             .submit_pcfx(at, event)
             .map_err(|error| match error {
                 SubmitError::Past => EventError::Past,
                 SubmitError::Full => EventError::Full,
                 SubmitError::Invalid => EventError::Unsupported,
-            })
+            })?;
+        self.selected = selected.unwrap_or(self.selected);
+        Ok(())
     }
 
-    /// The timed input for a host event, or `None` for a pad poll of a seat
-    /// that holds no pad (hosts poll both).
+    /// Choose the disc the next insert mounts. The tray must be open.
+    pub(super) fn select_disc(&mut self, at: Time, index: u32) -> Result<(), EventError> {
+        let index = u8::try_from(index)
+            .ok()
+            .filter(|&index| usize::from(index) < self.discs.len())
+            .ok_or(EventError::Unsupported)?;
+        if self.playback.is_some() || !self.system.pcfx_disc(at).1 {
+            return Err(EventError::Refused);
+        }
+        self.selected = index;
+        Ok(())
+    }
+
+    /// The timed input for a host event, or `None` when there is nothing to do:
+    /// a pad poll of a seat that holds no pad (hosts poll both), or a tray
+    /// already where it was asked to be.
     pub(super) fn host_input(
         &self,
         at: Time,
@@ -165,6 +187,10 @@ impl PcfxSession {
                     // The host counts up as positive, the mouse counts down.
                     dy: dy.saturating_neg(),
                 }))
+            }
+            HostEventKind::DiscEjected(ejected) if !self.discs.is_empty() => {
+                Ok((self.system.pcfx_disc(at).1 != ejected)
+                    .then(|| PcfxHostEvent::Disc((!ejected).then_some(self.selected))))
             }
             _ => Err(EventError::Unsupported),
         }

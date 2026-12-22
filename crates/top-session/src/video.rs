@@ -138,10 +138,36 @@ pub(crate) fn opening_cut_line<'a>(field: &Field<'a>) -> Option<(&'a Line, Field
     (first.raster == cut.raster && first.origin == field.info.start).then_some((first, cut))
 }
 
-/// Indexed (legacy) sources only: bit 18 is their blank flag. RGB888 sources
-/// (ADR-0030) carry colour data there and must be dispatched on the field
-/// source before this lookup. No profile holds a table for them.
-pub(crate) fn colour(table: Option<&DacTable>, code: PixelCode) -> [u8; 4] {
+const JAG_VIDEO: SourceId = SourceId(top_core::av::SourceId::JagTom as u32);
+
+#[derive(Clone, Copy)]
+enum Colour<'a> {
+    Indexed(Option<&'a DacTable>),
+    Jaguar,
+}
+
+impl<'a> Colour<'a> {
+    fn new(source: SourceId, table: Option<&'a DacTable>) -> Self {
+        if source == JAG_VIDEO {
+            Self::Jaguar
+        } else {
+            Self::Indexed(table)
+        }
+    }
+}
+
+pub(crate) fn colour(source: SourceId, table: Option<&DacTable>, code: PixelCode) -> [u8; 4] {
+    resolve_colour(Colour::new(source, table), code)
+}
+
+fn resolve_colour(colour: Colour<'_>, code: PixelCode) -> [u8; 4] {
+    let Colour::Indexed(table) = colour else {
+        let [red, green, blue] =
+            top_core::av::jag::JagSample::decode(top_core::av::PixelCode(code.0))
+                .map_or([0; 3], top_core::jag::present::rgb8);
+        return u32::from_be_bytes([0, red, green, blue]).to_ne_bytes();
+    };
+    // Indexed sources use bit 18 for blanking. Jaguar dispatch precedes it.
     if code.0 & (1 << 18) != 0 {
         return [0; 4];
     }
@@ -286,8 +312,7 @@ impl Surface {
             };
             // A stop inside the 24-tick portion of a normal H40 tail can
             // arrive before its stretched dots distinguish it from fast H40.
-            if period >= FINE
-                && period <= usize::MAX / 2
+            if (FINE..=usize::MAX / 2).contains(&period)
                 && !opening_cut_line(field).is_some_and(|(_, cut)| {
                     cut.line_ticks != (self.grid_width(period) * period) as u64
                 })
@@ -438,13 +463,26 @@ impl Surface {
         Some((head_ticks, tail))
     }
 
-    pub(crate) fn resolve_grid(&mut self, field: &Field<'_>, profile: DacProfile, period: usize) {
-        if self.profile != profile.id {
+    fn select_field_profile(&mut self, field: &Field<'_>, profile: DacProfile) -> bool {
+        let jaguar = field
+            .lines
+            .first()
+            .is_some_and(|line| line.source == JAG_VIDEO);
+        let id = if jaguar {
+            top_core::jag::present::PROFILE
+        } else {
+            profile.id
+        };
+        if self.profile != id {
             self.clear();
-            self.profile = profile.id;
+            self.profile = id;
         }
+        jaguar || !profile.tables.is_empty()
+    }
+
+    pub(crate) fn resolve_grid(&mut self, field: &Field<'_>, profile: DacProfile, period: usize) {
         let width = self.grid_width(period);
-        if profile.tables.is_empty() {
+        if !self.select_field_profile(field, profile) {
             self.width = width;
             self.period = period;
             return;
@@ -471,7 +509,7 @@ impl Surface {
                 row.fill(0);
                 self.seen[y] = true;
             }
-            let table = profile.table(line.source);
+            let colour = Colour::new(line.source, profile.table(line.source));
             let mut covered = 0;
             let Some(spans) = field
                 .spans
@@ -513,7 +551,7 @@ impl Surface {
                         let end = start.saturating_add(run.len as usize);
                         paint(
                             row,
-                            table,
+                            colour,
                             codes,
                             left,
                             dot,
@@ -528,7 +566,7 @@ impl Surface {
                     if covered < from {
                         row[covered * PIXEL_BYTES..from * PIXEL_BYTES].fill(0);
                     }
-                    paint(row, table, codes, left, dot, period, from..to);
+                    paint(row, colour, codes, left, dot, period, from..to);
                     covered = covered.max(to);
                 }
             }
@@ -552,7 +590,7 @@ impl Surface {
         {
             let pitch = self.width * PIXEL_BYTES;
             let row = &mut self.pixels[y * pitch..][..pitch];
-            let table = profile.table(line.source);
+            let colour = Colour::new(line.source, profile.table(line.source));
             for span in spans {
                 let first = span.first as usize;
                 let end = first.saturating_add(usize::from(span.count));
@@ -566,7 +604,7 @@ impl Surface {
                     let right = left.saturating_add(codes.len().saturating_mul(dot));
                     paint(
                         row,
-                        table,
+                        colour,
                         codes,
                         left,
                         dot,
@@ -704,7 +742,7 @@ pub(crate) const fn cells(ticks: usize, period: usize) -> usize {
 
 fn paint(
     row: &mut [u8],
-    table: Option<&DacTable>,
+    colour: Colour<'_>,
     codes: &[PixelCode],
     left: usize,
     dot: usize,
@@ -713,12 +751,14 @@ fn paint(
 ) {
     // Most spans need one table. Reduce tags without an early exit so this
     // check can vectorize; do not select a table and shift for every pixel.
-    if table.is_some_and(|table| table.colour_bits <= 12 && table.source == crate::MD_VIDEO)
+    if let Colour::Indexed(table @ Some(dac)) = colour
+        && dac.colour_bits <= 12
+        && dac.source == crate::MD_VIDEO
         && codes.iter().fold(0, |tags, code| tags | code.0) & PixelCode::MD_MODE4 != 0
     {
         paint_legacy(row, table, codes, left, dot, period, clip);
     } else {
-        paint_table(row, table, codes, left, dot, period, clip);
+        paint_table(row, colour, codes, left, dot, period, clip);
     }
 }
 
@@ -745,7 +785,7 @@ fn paint_legacy(
         };
         paint_table(
             row,
-            table,
+            Colour::Indexed(table),
             run,
             run_left,
             dot,
@@ -758,7 +798,7 @@ fn paint_legacy(
 
 fn paint_table(
     row: &mut [u8],
-    table: Option<&DacTable>,
+    colour: Colour<'_>,
     codes: &[PixelCode],
     left: usize,
     dot: usize,
@@ -773,27 +813,23 @@ fn paint_table(
     let dest = &mut row[from * PIXEL_BYTES..to * PIXEL_BYTES];
     if from == cells(left, period) && dest.len() == codes.len() * (dot / period) * 4 {
         match (dot, period) {
-            (a, b) if a == b => return paint_aligned::<4>(dest, table, codes),
-            (24, FINE) => return paint_aligned::<16>(dest, table, codes),
-            (30, FINE) => return paint_aligned::<20>(dest, table, codes),
+            (a, b) if a == b => return paint_aligned::<4>(dest, colour, codes),
+            (24, FINE) => return paint_aligned::<16>(dest, colour, codes),
+            (30, FINE) => return paint_aligned::<20>(dest, colour, codes),
             _ => {}
         }
     }
     for (x, pixel) in (from..to).zip(dest.chunks_exact_mut(PIXEL_BYTES)) {
         let centre = x * period + period / 2;
         let code = codes[(centre - left) / dot];
-        pixel.copy_from_slice(&colour(table, code));
+        pixel.copy_from_slice(&resolve_colour(colour, code));
     }
 }
 
 /// Only invoked for spans whose dots each cover an equal number of cells.
-fn paint_aligned<const BYTES: usize>(
-    dest: &mut [u8],
-    table: Option<&DacTable>,
-    codes: &[PixelCode],
-) {
+fn paint_aligned<const BYTES: usize>(dest: &mut [u8], colour: Colour<'_>, codes: &[PixelCode]) {
     for (run, &code) in dest.chunks_exact_mut(BYTES).zip(codes) {
-        let pixel = colour(table, code);
+        let pixel = resolve_colour(colour, code);
         for dst in run.chunks_exact_mut(PIXEL_BYTES) {
             dst.copy_from_slice(&pixel);
         }
@@ -884,7 +920,7 @@ impl GgComposite {
                 let destination = (left - usize::from(aperture.x)) * PIXEL_BYTES;
                 paint_aligned::<4>(
                     &mut row[destination..][..dots.len() * PIXEL_BYTES],
-                    table,
+                    Colour::Indexed(table),
                     dots,
                 );
                 lcd.span(
@@ -1005,8 +1041,11 @@ mod tests {
                     for (b, blue) in (0_u32..).zip(ramp) {
                         let code = (gain << 16) | (b << 9) | (g << 5) | (r << 1);
                         let expected = u32::from_be_bytes([0, red, green, blue]);
-                        assert_eq!(colour(table, PixelCode(code)), expected.to_ne_bytes());
-                        assert_eq!(colour(table, PixelCode(code | (1 << 18))), [0; 4]);
+                        assert_eq!(
+                            colour(SOURCE, table, PixelCode(code)),
+                            expected.to_ne_bytes()
+                        );
+                        assert_eq!(colour(SOURCE, table, PixelCode(code | (1 << 18))), [0; 4]);
                     }
                 }
             }
@@ -1022,7 +1061,7 @@ mod tests {
                 for (b, blue) in (0_u32..).zip(levels) {
                     let code = PixelCode::MD_MODE4 | (b << 9) | (g << 5) | (r << 1);
                     assert_eq!(
-                        colour(table, PixelCode(code)),
+                        colour(SOURCE, table, PixelCode(code)),
                         u32::from_be_bytes([0, red, green, blue]).to_ne_bytes()
                     );
                 }
@@ -1206,6 +1245,36 @@ mod tests {
             .chunks_exact(4)
             .map(|p| u32::from_ne_bytes(p.try_into().unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn jaguar_field_decodes_red_bit_18_and_native_words() {
+        let mut surface = Surface::new(NonZeroU16::new(24).unwrap(), NonZeroU16::MIN, ASPECT);
+        let field = Field {
+            info: INFO,
+            lines: &[Line {
+                source: JAG_VIDEO,
+                raster: 0,
+                origin: Time::jag(0),
+                spans: 0..1,
+            }],
+            spans: &[Span {
+                start: 0,
+                period: 6,
+                count: 4,
+                first: 0,
+            }],
+            codes: &[
+                PixelCode(0x1004_0000),
+                PixelCode(0x1100_f0ff),
+                PixelCode(0x1102_0001),
+                PixelCode(0x9000_0000),
+            ],
+            select: &[],
+        };
+        surface.resolve(&field, PLACEHOLDER);
+        assert_eq!(row(&surface, 0), [0x0004_0000, 0x00fe_0000, 0x0000_0400, 0]);
+        assert_eq!(surface.digest().profile, top_core::jag::present::PROFILE);
     }
 
     #[test]

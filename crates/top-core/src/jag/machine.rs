@@ -18,6 +18,7 @@ use super::{
     bus::{Arbiter, Port, RiscPort, deadline},
     device::{Device, Signals},
     firmware::{Firmware, Image},
+    ports::Pad,
     state::{JagScalars, Parameters},
 };
 use crate::{
@@ -25,8 +26,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-1/tie-1";
-pub(super) const EPOCH: u32 = 1;
+pub(super) const POLICY: &[u8] = b"jag/epoch-5/tie-1";
+pub const EPOCH: u32 = 5;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -135,7 +136,9 @@ impl JagMachine {
         d.include(board.tom.deadline());
         d.include(board.op.deadline());
         d.include(board.blitter.deadline());
-        d.include(board.jerry.deadline());
+        d.include(Some(
+            board.jerry.deadline(self.params.grid.audio_48k_period()),
+        ));
         d.include(board.ports.deadline());
         d.include(board.cart.deadline());
         d.include(board.cd.as_ref().and_then(Device::deadline));
@@ -143,11 +146,13 @@ impl JagMachine {
     }
 
     fn step<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
-        self.board.jerry.close_audio(at);
+        self.board
+            .jerry
+            .close_audio(at, self.params.grid.audio_48k_period(), &mut self.av.audio);
         if self.board.state.reset == Some(at) {
             let period = self.params.grid.m68000_period();
             let next_cpu = at.div_ceil(period).saturating_mul(period);
-            self.board.reset(self.board.state.next_system);
+            self.board.reset(at, self.board.state.next_system);
             self.bus = Arbiter::new(self.bus.period);
             self.cpu = M68000::power_on(
                 cpu_config(self.params.grid),
@@ -166,20 +171,24 @@ impl JagMachine {
             ..Inputs::default()
         };
         let mut signals = Signals::default();
-        board.tom.sample(at, &mut signals);
+        if board.state.next_system == at {
+            board.tom.sample_video(at, &mut signals, &mut self.av.video);
+        }
         board.op.sample(at, &mut signals);
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
         }
-        board.jerry.sample(at, &mut signals);
+        signals.jerry |= board
+            .jerry
+            .sample(at, self.bus.period, signals.jerry_serial);
         board.cart.sample(at, &mut signals);
         board.ports.sample(at, &mut signals);
 
         board.blitter.effects(at, &mut signals);
         self.bus.effect(at, board, run);
+        board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
         board.op.effects(at, &mut signals);
-        board.jerry.effects(at, &mut signals);
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
         if let Some(cd) = &mut board.cd {
@@ -207,6 +216,7 @@ impl JagMachine {
             if board.gpu.take_cpu_irq() {
                 signals.tom |= 1 << 1;
             }
+            board.jerry.tick(at, &mut self.bus);
         }
         board.settle(at, &mut signals, &mut self.bus);
         if !system_edge {
@@ -248,7 +258,6 @@ impl JagMachine {
                 Dma::Refresh => self
                     .bus
                     .refresh(at, !board.state.unlocked || board.op.idle()),
-                Dma::Dsp => board.jerry.post(at, &mut self.bus),
                 Dma::Blitter if board.state.unlocked => board.blitter.post(at, &mut self.bus),
                 Dma::Op if board.state.unlocked => board.op.post(at, &mut self.bus),
                 _ => {}
@@ -258,6 +267,7 @@ impl JagMachine {
         let hold = board
             .op
             .held_rank()
+            .or_else(|| board.jerry.held_rank())
             .or_else(|| super::gpu::held_rank(&board.gpu));
         if let Some(owner) = self.bus.winner(
             at,
@@ -293,6 +303,7 @@ impl Composition for Jag {
             machine.step(at, run);
             cursor = at + 1;
         }
+        machine.board.jerry.audio.advance(run.target);
     }
 }
 
@@ -347,6 +358,46 @@ impl System<Jag> {
     #[must_use]
     pub fn jag_timebase(&self) -> JagTimebase {
         self.machine.sys.params.grid
+    }
+
+    /// Nominal host pacing before Tom can report a programmed field.
+    #[must_use]
+    pub fn jag_nominal_field_ticks(&self) -> u64 {
+        let grid = self.jag_timebase();
+        match self.jag_profile().region {
+            super::JagStandard::Ntsc => grid.ticks_per_second() / 60,
+            super::JagStandard::Pal => grid.ticks_per_second() / 50,
+        }
+    }
+
+    /// The next candidate exclusive field cut under the current Tom timing.
+    #[must_use]
+    pub fn jag_field_candidate(&self) -> Time {
+        let cut = self.cut();
+        self.machine.sys.board.tom.field_timing(cut).map_or_else(
+            || {
+                let period = self.jag_nominal_field_ticks();
+                Time::jag((cut.edge - cut.edge % period).saturating_add(period))
+            },
+            |(candidate, _)| candidate,
+        )
+    }
+
+    /// Number of field boundaries reached, including nominal pacing cuts
+    /// on the timing stub.
+    #[must_use]
+    pub fn jag_fields_completed(&self) -> u64 {
+        let cut = self.cut();
+        self.machine.sys.board.tom.field_timing(cut).map_or_else(
+            || cut.edge / self.jag_nominal_field_ticks(),
+            |(_, complete)| complete,
+        )
+    }
+
+    /// Apply a standard pad sample at the current exclusive cut. During
+    /// reset the port adapter is responsible for preserving held switches.
+    pub fn jag_set_pad(&mut self, port: u8, pad: Pad) {
+        self.machine.sys.board.ports.set_pad(port, pad);
     }
 
     /// Schedule one reset before any other work at that reference tick.

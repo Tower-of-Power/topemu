@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Minimal native Jaguar session. The board owns guest time and devices.
+//! The session owns timed input, retained output and durable confirmation.
+
+use alloc::{collections::VecDeque, vec::Vec};
+use core::num::NonZeroU64;
+use top_core::{
+    Play, Slot, System,
+    jag::{Board, Firmware, Jag, JagBootError, JagMachine, JagStandard, SaveImage, SaveKind},
+};
+use top_host_api::{
+    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
+    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap,
+    OptionCategory, OptionDef, OptionSet, PortDevice, PortSet, Probe, ResetKind, RunControl,
+    RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
+    StopReason, Time, VideoOut,
+};
+
+use crate::{PauseHandle, WriteAck, md::NoMemory};
+
+mod debug;
+mod input;
+mod presentation;
+mod saves;
+mod state;
+
+const INPUT_LIMIT: usize = 1024;
+type InputQueue = VecDeque<(Time, Input)>;
+const CAPS: SessionCaps = SessionCaps {
+    probe: true,
+    layers: false,
+    timestamped_input: true,
+    managed_states: false,
+    determinism_claim: false,
+    preserves_state_on_load_failure: true,
+};
+
+#[derive(Clone, Copy)]
+enum Input {
+    Reset,
+    Pad { port: u8, buttons: u16 },
+}
+
+#[derive(Clone, Copy)]
+struct FieldRun {
+    start: Time,
+    count: u64,
+    cap: u64,
+}
+
+/// The native session for one Jaguar cartridge board or empty Jaguar CD.
+pub struct JagSession {
+    system: System<Jag>,
+    recovery: Slot<JagMachine>,
+    events: InputQueue,
+    field: Option<FieldRun>,
+    video: presentation::Video,
+    pause: PauseHandle,
+    private: bool,
+    saves: [Option<saves::Journal>; 3],
+    info: CoreInfo,
+    pad: PortDevice,
+}
+
+impl JagSession {
+    /// Start the resolved firmware with an optional native cartridge image.
+    ///
+    /// # Errors
+    /// The cartridge geometry or core state allocation was refused.
+    pub fn boot(
+        firmware: Firmware,
+        cartridge: Option<&[u8]>,
+        seed: u64,
+        instance: NonZeroU64,
+        label: &str,
+        pad_label: &str,
+    ) -> Result<Self, JagBootError> {
+        let system = System::jag_power_on(firmware, cartridge, seed, instance)?;
+        let saves = SaveKind::ALL.map(|kind| system.jag_save_image(kind).map(saves::Journal::new));
+        let board = system.jag_profile().board;
+        Ok(Self {
+            recovery: system.slot(),
+            system,
+            events: VecDeque::new(),
+            field: None,
+            video: presentation::Video::default(),
+            pause: PauseHandle::default(),
+            private: false,
+            saves,
+            info: CoreInfo {
+                name: label.into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: alloc::vec![if board == Board::Cart { "jag" } else { "jagcd" }.into()],
+                content_types: alloc::vec!["j64".into(), "rom".into()],
+            },
+            pad: PortDevice {
+                id: 1,
+                label: pad_label.into(),
+            },
+        })
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::new(self.system.jag_timebase().ticks_per_second()).unwrap_or(NonZeroU64::MIN)
+    }
+
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    #[must_use]
+    pub fn pause_handle(&self) -> PauseHandle {
+        self.pause.clone()
+    }
+
+    /// The fitted device's initial length, for the host's durable store.
+    #[must_use]
+    pub fn save_len(&self, kind: SaveKind) -> Option<usize> {
+        self.system
+            .jag_save_image(kind)
+            .map(|image| image.bytes.len())
+    }
+
+    /// Install a persisted image in the private device before starting it.
+    ///
+    /// # Errors
+    /// The image is incompatible with the fitted device or power-on cut.
+    pub fn initialize_save(&mut self, kind: SaveKind, bytes: &[u8]) -> Result<(), StateError> {
+        if self.save_len(kind) != Some(bytes.len()) || !self.system.jag_seed_save(kind, bytes) {
+            return Err(StateError::Incompatible);
+        }
+        let image = self
+            .system
+            .jag_save_image(kind)
+            .ok_or(StateError::Incompatible)?;
+        self.saves[kind as usize] = Some(saves::Journal::new(image));
+        Ok(())
+    }
+
+    /// Borrow the newest confirmed image for an atomic durable write.
+    pub fn save_offer(&mut self, kind: SaveKind) -> Option<SaveImage<'_>> {
+        self.saves[kind as usize].as_mut()?.offer()
+    }
+
+    pub fn acknowledge_save(&mut self, kind: SaveKind, generation: u64, ack: WriteAck) {
+        if let Some(journal) = &mut self.saves[kind as usize] {
+            journal.acknowledge(generation, ack);
+        }
+    }
+
+    pub fn detach_save(&mut self, kind: SaveKind) {
+        if let Some(journal) = &mut self.saves[kind as usize] {
+            journal.detach();
+        }
+    }
+
+    fn finish_saves(&mut self, phase: ExecutionPhase) {
+        if self.private {
+            return;
+        }
+        for kind in SaveKind::ALL {
+            if let Some(journal) = &mut self.saves[kind as usize]
+                && let Some(image) = self.system.jag_save_image(kind)
+            {
+                journal.completed(phase, image);
+            }
+        }
+    }
+
+    fn apply_inputs(&mut self) {
+        let cut = self.cut();
+        while let Some((at, input)) = self.events.front().copied() {
+            if at != cut {
+                break;
+            }
+            self.events.pop_front();
+            match input {
+                Input::Pad { port, buttons } => {
+                    self.system.jag_set_pad(port, input::standard_pad(buttons));
+                }
+                Input::Reset => {
+                    let _ = self.system.jag_schedule_reset(at);
+                }
+            }
+        }
+    }
+
+    fn stopped(&self, target: Time) -> RunOutcome {
+        RunOutcome::Stopped(StopReason {
+            cut: self.cut(),
+            stops: Vec::new(),
+            device_errors: Vec::new(),
+            step_pending: false,
+            field_target: target,
+            field_finalized: false,
+        })
+    }
+
+    fn advance(&mut self, ctl: RunControl, audio: &mut dyn top_host_api::AudioSink) -> RunOutcome {
+        let start = self.cut();
+        let initial_count = self.system.jag_fields_completed();
+        let cap = start
+            .edge
+            .saturating_add(2 * self.system.jag_nominal_field_ticks())
+            .min(u64::MAX - 1);
+        let field = *self.field.get_or_insert(FieldRun {
+            start,
+            count: initial_count,
+            cap,
+        });
+        let mut audio = presentation::Audio(ctl.audio.then_some(audio));
+        self.private |= ctl.phase != ExecutionPhase::Retained;
+        self.video
+            .enable(ctl.video, self.system.jag_timebase().system_period());
+        loop {
+            let from = self.cut();
+            let candidate = self.system.jag_field_candidate().edge;
+            let target = Time::jag(candidate.max(from.edge.saturating_add(1)).min(field.cap));
+            if self.pause.take_debug_pause() || from.edge >= field.cap {
+                return self.stopped(target);
+            }
+            self.apply_inputs();
+            // Debugger pausing occurs at deterministic exclusive subcuts.
+            let quantum = self.system.jag_nominal_field_ticks() / 64;
+            let mut end = target.edge.min(from.edge.saturating_add(quantum));
+            if let Some((next, _)) = self.events.front() {
+                end = end.min(next.edge);
+            }
+            let end = Time::jag(end);
+            let result = self.system.jag_run_until_av(
+                &mut Play,
+                end,
+                &mut self.recovery,
+                &mut self.video,
+                &mut audio,
+            );
+            if !matches!(result, top_core::RunOutcome::Reached(cut) if cut == end) {
+                return self.stopped(target);
+            }
+            let complete = self.system.jag_fields_completed() > field.count;
+            if complete || end.edge == field.cap {
+                self.video
+                    .finish(field, end, complete, self.system.jag_profile().region);
+                let _ = self.pause.take_field_pause();
+                if complete {
+                    self.finish_saves(ctl.phase);
+                }
+                self.field = None;
+                return RunOutcome::FrameDone;
+            }
+        }
+    }
+}
+
+impl CoreSession for JagSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+    fn caps(&self) -> &SessionCaps {
+        &CAPS
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let pal = self.system.jag_profile().region == JagStandard::Pal;
+        let (width, height) = self
+            .video
+            .size()
+            .unwrap_or((320, if pal { 288 } else { 240 }));
+        AvInfo {
+            width,
+            height,
+            max_width: presentation::MAX,
+            max_height: presentation::MAX,
+            aspect: presentation::ASPECT,
+            fps: presentation::ratio(if pal { 50 } else { 60 }, NonZeroU64::MIN),
+            sample_rate: presentation::PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+    fn memory(&self) -> &dyn MemoryMap {
+        &NoMemory
+    }
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        let at = event.at.unwrap_or(self.cut());
+        if !self.system.jag_timebase().is_live(at) {
+            return Err(EventError::Unsupported);
+        }
+        if at.edge < self.cut().edge {
+            return Err(EventError::Past);
+        }
+        let input = match event.kind {
+            HostEventKind::Pad { port, buttons } if port < 2 => Input::Pad {
+                port: u8::try_from(port).map_err(|_| EventError::Unsupported)?,
+                buttons,
+            },
+            HostEventKind::Reset(ResetKind::Soft) => Input::Reset,
+            _ => return Err(EventError::Unsupported),
+        };
+        if self.events.len() == INPUT_LIMIT {
+            return Err(EventError::Full);
+        }
+        let insert = self
+            .events
+            .partition_point(|(previous, _)| previous.edge <= at.edge);
+        self.events.insert(insert, (at, input));
+        Ok(())
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        let result = self.advance(ctl, out.audio);
+        out.video = if ctl.video && result == RunOutcome::FrameDone {
+            self.video
+                .frame()
+                .map_or(VideoOut::None, VideoOut::Software)
+        } else {
+            VideoOut::None
+        };
+        result
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        self.save_bytes(ctx, sink)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(bytes) = src else {
+            return Err(StateError::Unsupported);
+        };
+        self.load_bytes(ctx, bytes)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        self.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(kind),
+        })
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        IntegrityReport::default()
+    }
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        Some(self)
+    }
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+}
+
+impl OptionSet for JagSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &[]
+    }
+    fn schema(&self) -> &[OptionDef] {
+        &[]
+    }
+    fn value(&self, _: &str) -> Option<&str> {
+        None
+    }
+}
+
+impl PortSet for JagSession {
+    fn devices(&self, port: u32) -> &[PortDevice] {
+        if port < 2 {
+            core::slice::from_ref(&self.pad)
+        } else {
+            &[]
+        }
+    }
+
+    fn device(&self, port: u32) -> Option<u32> {
+        (port < 2).then_some(self.pad.id)
+    }
+
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        if self.device(port) == Some(device) {
+            Ok(())
+        } else {
+            Err(ControlError::Unsupported)
+        }
+    }
+}

@@ -22,6 +22,7 @@ enum SaveSource {
     Regular,
     ProfileCard,
     PcfxBackup(PcfxSaveStore),
+    Jag(usize),
     Pcb(usize),
 }
 
@@ -53,6 +54,10 @@ impl SaveWorker {
         store: PcfxSaveStore,
     ) -> io::Result<(Self, Option<Vec<u8>>)> {
         Self::start_impl(path, SaveSource::PcfxBackup(store), atomic_replace)
+    }
+
+    pub(crate) fn start_jag(path: PathBuf, len: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::Jag(len), atomic_replace)
     }
 
     pub(crate) fn start_pcb(path: PathBuf, capacity: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
@@ -110,6 +115,13 @@ impl SaveWorker {
                             bytes
                         })
                     }
+                    SaveSource::Jag(len) => ProfileCard::open_sized(&path, len, |found| {
+                        format!("Jaguar save length: {found} (expected {len})")
+                    })
+                    .map(|(store, bytes)| {
+                        card = Some(store);
+                        bytes
+                    }),
                     SaveSource::Pcb(capacity) => lock_pcb(&path).and_then(|lock| {
                         _pcb_lock = Some(lock);
                         let initial = read_pcb(&path, capacity)?;

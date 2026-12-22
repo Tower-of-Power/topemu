@@ -75,6 +75,7 @@ mod effects;
 pub mod gb;
 pub mod gb_pair;
 pub mod gb_quad;
+pub mod gba;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
@@ -95,6 +96,7 @@ pub use top_core::tdo::{
     TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError,
     qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
 };
+pub mod jag;
 pub mod lynx;
 pub use lynx::{
     LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,
@@ -144,7 +146,7 @@ pub use nes::{
     nes_option_schema, nes_port_device_from_option, nes_port_device_key,
 };
 pub use pcfx::{
-    PCFX_FXBMP_KEY, PCFX_RGB_REVISION, PcfxBoot, PcfxCheckpoint, PcfxLaunchError, PcfxMovie,
+    PCFX_FXBMP_KEY, PCFX_RGB_REVISION, PcfxBackupBootError, PcfxBoot, PcfxCheckpoint, PcfxMovie,
     PcfxMovieEntry, PcfxPresentation, PcfxSession,
 };
 pub use top_core::pcfx::{
@@ -230,7 +232,9 @@ mod x32cd;
 pub use x32cd::{X32CdAv, X32CdCapture, X32CdCheckpoint, X32CdField, X32CdRunError};
 mod memory;
 mod observe;
+pub mod pce;
 mod persistence;
+pub use pce::{PceCheckpoint, PceMovie, PceMovieEntry, PceSession, PceViewport, pce_option_schema};
 mod rewind;
 mod sms;
 mod snes;

@@ -99,6 +99,15 @@ impl King {
         }
     }
 
+    /// Runs a console raster and the on-demand block fetch at line latch.
+    pub fn board_rainbow(&mut self, raster: u16, port: &mut impl RainbowPort) {
+        self.rainbow_raster(raster, port);
+        while self.state.rainbow.requested {
+            self.grant_line_reader(KramClient::Rainbow);
+            self.service_rainbow(port);
+        }
+    }
+
     /// Consumes a granted word as low then high bytes and submits the next
     /// read when the decoder requests it. Call after due KRAM grants.
     pub fn service_rainbow(&mut self, port: &mut impl RainbowPort) {

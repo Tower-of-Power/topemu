@@ -247,7 +247,7 @@ impl MarsPicture {
                             }
                             .to_ne_bytes()
                         } else {
-                            colour(profile.table(crate::MD_VIDEO), code)
+                            colour(crate::MD_VIDEO, profile.table(crate::MD_VIDEO), code)
                         };
                         for pixel in row_pixels[left * 4..right * 4].chunks_exact_mut(4) {
                             pixel.copy_from_slice(&rgb);

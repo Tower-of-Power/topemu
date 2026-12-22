@@ -269,13 +269,34 @@ mod gpu;
 mod jerry;
 mod machine;
 mod op;
+mod save;
 mod state;
 mod tom;
 
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
-pub use machine::{Jag, JagBootError, JagMachine};
+pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
+pub use ports::Pad;
+pub use save::{SaveImage, SaveKind};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools};
 pub use top_time::{JagStandard, JagTimebase};
+pub use top_tom::colour as present;
 
 #[cfg(test)]
 mod tests;
+
+pub use top_tom::blitter::Unsupported as JagBlitterUnsupported;
+
+impl crate::System<Jag> {
+    /// Live `B_CMD` status at the current cut.
+    #[must_use]
+    pub fn jag_blitter_status(&self) -> u32 {
+        self.machine.sys.board.blitter.status()
+    }
+
+    /// The latest blitter launch rejected for deferred controls or reserved
+    /// address modes. The diagnostic remains available until reset.
+    #[must_use]
+    pub fn jag_blitter_unsupported(&self) -> Option<JagBlitterUnsupported> {
+        self.machine.sys.board.blitter.unsupported()
+    }
+}

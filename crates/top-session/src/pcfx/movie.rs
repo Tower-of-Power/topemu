@@ -15,6 +15,8 @@ use super::{
 const MAGIC: &[u8; 8] = b"TOPPCFXM";
 const VERSION: u8 = 1;
 const ENTRY_LEN: usize = 28;
+/// Entry value of an eject.
+const NO_DISC: u16 = 256;
 
 /// One admitted input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +87,7 @@ impl PcfxMovie {
                     dx,
                     dy,
                 } => (3, port, u16::from(buttons), [dx, dy]),
+                PcfxHostEvent::Disc(disc) => (4, 0, disc.map_or(NO_DISC, u16::from), [0; 2]),
                 PcfxHostEvent::Write { .. } => return Err(StateError::Invalid),
             };
             bytes.extend_from_slice(&entry.accepted_at.edge.to_le_bytes());
@@ -172,6 +175,7 @@ fn decode_entry(bytes: &[u8]) -> Result<PcfxMovieEntry, StateError> {
             dx,
             dy,
         },
+        4 if port == 0 && value <= NO_DISC => PcfxHostEvent::Disc(u8::try_from(value).ok()),
         _ => return Err(StateError::Invalid),
     };
     Ok(PcfxMovieEntry {
@@ -222,9 +226,10 @@ impl PcfxSession {
     /// fields. Live input is refused until playback passes the movie's end.
     ///
     /// # Errors
-    /// Refuses claims, another machine identity or an invalid checkpoint.
+    /// Refuses claims, an active recording or unfinished replay, another machine
+    /// identity and an invalid checkpoint.
     pub fn play_movie(&mut self, movie: &PcfxMovie) -> Result<(), StateError> {
-        if self.integrity_mode() {
+        if self.integrity_mode() || self.recording.is_some() || self.replaying() {
             return Err(StateError::Refused);
         }
         if movie.fingerprint != self.system.pcfx_replay_fingerprint() {
@@ -245,7 +250,12 @@ impl PcfxSession {
         self.playback.is_some()
     }
 
-    /// Whether a movie is replaying at or before the last cut it recorded.
+    /// Whether a movie still has something to replay.
+    pub(super) fn replaying(&self) -> bool {
+        self.playback.is_some() && !self.playback_finished()
+    }
+
+    /// Whether a movie has replayed all its inputs up to its end cut.
     pub(super) fn playback_finished(&self) -> bool {
         self.playback.as_ref().is_some_and(|playback| {
             playback.next().is_none() && self.cut().edge >= playback.movie.end.edge

@@ -9,8 +9,8 @@ use std::{fmt, path::Path};
 
 pub use top_cart::pce::{
     CardPlan, Digests, Encoding, EncodingSource, KNOWN_DUMPS, KnownDump, Mapper, MapperChoice,
-    Options, PageTarget, PlanError, PrepareError, Prepared, Region, known_dump, sf2_source_page,
-    suggest_encoding,
+    Options, PageTarget, PlanError, PrepareError, Prepared, Region, encoding_from_reset_vector,
+    known_dump, sf2_source_page,
 };
 
 use crate::{
@@ -29,6 +29,9 @@ pub fn is_hucard(path: &Path, head: &[u8], len: u64) -> bool {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HuCardError {
     Image(PlanError),
+    /// The bit order cannot be told from the image; set
+    /// [`Options::encoding`].
+    AmbiguousEncoding,
     Patch(PatchError),
 }
 
@@ -36,6 +39,9 @@ impl fmt::Display for HuCardError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Image(error) => error.fmt(f),
+            Self::AmbiguousEncoding => f.write_str(
+                "The bit order of this HuCard cannot be determined. Choose CPU order or bit-reversed.",
+            ),
             Self::Patch(error) => error.fmt(f),
         }
     }
@@ -61,6 +67,7 @@ pub fn prepare_hucard(
     })
     .map_err(|error| match error {
         PrepareError::Plan(error) => HuCardError::Image(error),
+        PrepareError::AmbiguousEncoding => HuCardError::AmbiguousEncoding,
         PrepareError::Patch(error) => HuCardError::Patch(error),
     })
 }
