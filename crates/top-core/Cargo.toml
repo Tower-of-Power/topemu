@@ -28,6 +28,7 @@ psg-coverage = ["top-psg/path-coverage"]
 
 [dependencies]
 top-mikey = { path = "../top-mikey" }
+top-maria = { path = "../top-maria" }
 top-suzy = { path = "../top-suzy" }
 top-6502 = { path = "../top-6502" }
 top-antic = { path = "../top-antic" }
@@ -78,6 +79,7 @@ top-sm83 = { path = "../top-sm83" }
 top-agb-ppu = { path = "../top-agb-ppu" }
 top-gb-ppu = { path = "../top-gb-ppu" }
 top-svp = { path = "../top-svp" }
+top-huc6271 = { path = "../top-huc6271" }
 top-huc6272 = { path = "../top-huc6272" }
 top-v810 = { path = "../top-v810" }
 top-vdp = { path = "../top-vdp" }
@@ -87,6 +89,7 @@ top-ngcd = { path = "../top-ngcd" }
 top-ngp = { path = "../top-ngp" }
 top-md = { path = "../top-md" }
 top-a2600 = { path = "../top-a2600" }
+top-a7800 = { path = "../top-a7800" }
 top-sms = { path = "../top-sms" }
 
 [dev-dependencies]

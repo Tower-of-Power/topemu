@@ -67,6 +67,16 @@ pub(super) struct ProfileCard {
 
 impl ProfileCard {
     pub(super) fn open(path: &Path) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::open_sized(path, CARD_LEN, |len| {
+            format!("Neo Geo CD memory card must be {CARD_LEN} bytes, got {len}")
+        })
+    }
+
+    pub(super) fn open_sized(
+        path: &Path,
+        expected_len: usize,
+        length_error: impl FnOnce(usize) -> String,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         fs::create_dir_all(parent)?;
         let lock = OpenOptions::new()
@@ -80,14 +90,11 @@ impl ProfileCard {
         let expected = read_generation(&generation_path)?;
         let initial = super::read_optional(path)?;
         if let Some(bytes) = &initial
-            && bytes.len() != CARD_LEN
+            && bytes.len() != expected_len
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "Neo Geo CD memory card must be {CARD_LEN} bytes, got {}",
-                    bytes.len()
-                ),
+                length_error(bytes.len()),
             ));
         }
         unlock(&lock)?;

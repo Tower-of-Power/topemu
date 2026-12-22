@@ -95,6 +95,7 @@ pub use top_core::tdo::{
     TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError,
     qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
 };
+pub mod jag;
 pub mod lynx;
 pub use lynx::{
     LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,
@@ -221,7 +222,9 @@ mod x32cd;
 pub use x32cd::{X32CdAv, X32CdCapture, X32CdCheckpoint, X32CdField, X32CdRunError};
 mod memory;
 mod observe;
+pub mod pce;
 mod persistence;
+pub use pce::{PceCheckpoint, PceMovie, PceMovieEntry, PceSession, PceViewport, pce_option_schema};
 mod rewind;
 mod sms;
 mod snes;

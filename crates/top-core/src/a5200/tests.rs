@@ -21,6 +21,8 @@ use crate::{
     TableKind,
 };
 
+mod controllers;
+
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 const RAM_CODE: u16 = 0x0600;
 const BIOS_GATE: &str = "TOPEMU_A5200_BIOS";

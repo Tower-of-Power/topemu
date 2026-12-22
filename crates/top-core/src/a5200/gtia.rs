@@ -22,7 +22,7 @@ impl Machine {
         }
         if let Some(latch) = change {
             self.board.consol = Some(latch);
-            self.update_pots();
+            self.drive_pots(0);
         }
     }
 

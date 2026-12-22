@@ -244,6 +244,12 @@ impl Rainbow {
         }
     }
 
+    /// Scalar continuation, separate from the decoded pixel blocks.
+    #[must_use]
+    pub const fn state(&self) -> RainbowState {
+        self.state
+    }
+
     pub fn reset(&mut self) {
         self.state = RainbowState::default();
         let _ = self.strips.fill(0, self.strips.len(), 0);
@@ -457,11 +463,16 @@ impl Rainbow {
     #[must_use]
     pub fn take_line(&mut self) -> Line {
         let line = self.peek_line();
+        self.advance_output();
+        line
+    }
+
+    /// Retires the raster's output row when no downstream mixer is mounted.
+    pub fn advance_output(&mut self) {
         self.state.read_row = (self.state.read_row + 1) & (ROWS - 1);
         if self.state.read_row == 0 {
             self.state.kind[usize::from(self.state.front)] = Kind::Invalid;
         }
-        line
     }
 
     /// The decoded height in the current transfer, including transparent strips.

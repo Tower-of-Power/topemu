@@ -85,7 +85,6 @@ impl Machine {
             cursor = at + 1;
             run.verify_cut(at);
         }
-        self.devices.sound.advance_cut(run.stop_at);
     }
 
     fn service<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, sink: &mut dyn FrameSink) {
@@ -201,11 +200,12 @@ impl Machine {
         if wire_due || dma_due {
             let hooks = run.exec.hooks();
             let _guard = hooks.scope(Stage::PceExpansion);
-            if wire_due && let Some(sample) = self.devices.expansion.service(at) {
-                self.devices.sound.set_cdda(at, sample);
+            let (adpcm, cdda) = self.devices.expansion.service(at);
+            if let Some(sample) = adpcm {
+                self.devices.sound.set_adpcm(at, sample);
             }
-            if dma_due {
-                self.devices.expansion.service_dma(CD_DMA, at);
+            if let Some(sample) = cdda {
+                self.devices.sound.set_cdda(at, sample);
             }
             hooks.work(Stage::PceExpansion, 1);
         }

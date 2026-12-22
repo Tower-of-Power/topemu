@@ -8,10 +8,11 @@ use top_6502::{Cpu, Registers, Sally};
 use top_antic::{Antic, Timing};
 use top_cart::a5200::{Cartridge, CartridgeError, Scheme};
 use top_gtia::Gtia;
-use top_pokey::{Pokey, PotInput};
+use top_pokey::Pokey;
 use top_state::{MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
 use top_time::Time;
 
+use super::controller::Device;
 use super::gtia::NTSC_GTIA;
 use super::state::{BoardState, Parameters, StampedInput};
 use super::{A5200, Controller, DOMAIN, SLOT_TICKS};
@@ -64,11 +65,13 @@ pub enum FirmwareRole {
     Testboot,
 }
 
-/// Cold-entry options. Installed jacks are wired for CX52 input in CORE1.
+/// Cold-entry options.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Config {
     pub model: Model,
     pub power: PowerOn,
+    /// The device on each jack. A two-port board ignores jacks 3 and 4.
+    pub jacks: [Device; 4],
 }
 
 /// Rejection at the board construction or timestamped input boundary.
@@ -79,6 +82,7 @@ pub enum Error {
     UnknownStockFirmware,
     Cartridge(CartridgeError),
     InputTime,
+    /// The jack is absent or empty, or its device does not send this input.
     ControllerPort,
     QueueFull,
     State(StateError),
@@ -88,6 +92,12 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     Controller(Controller),
+    /// CX53 motion for a zero-based jack, +X right and +Y down. The report
+    /// holds until the next one, so zeros bring the target back to centre.
+    Trackball {
+        port: u8,
+        delta: [i16; 2],
+    },
     WarmReset,
 }
 
@@ -183,26 +193,11 @@ impl Machine {
         }
     }
 
-    pub(super) fn update_pots(&mut self) {
-        let mut inputs = [PotInput::Open; 8];
-        if self.board.consol.unwrap_or(0) & 4 != 0 {
-            for (dst, pad) in inputs[..2 * self.params.config.model.ports()]
-                .chunks_exact_mut(2)
-                .zip(self.board.pads)
-            {
-                for (input, axis) in dst.iter_mut().zip(pad.axes) {
-                    let count = 1 + (u32::from(axis) * 226 + 127) / 255;
-                    *input = PotInput::from_position(count * 65536);
-                }
-            }
-        }
-        self.pokey.set_pot_inputs(inputs);
-    }
-
     pub(super) fn clock_pokey(&mut self) {
         let port = usize::from(self.board.consol.unwrap_or(0) & 3)
             & (self.params.config.model.ports() - 1);
         let pad = self.board.pads[port];
+        let input_clock = self.pokey.half_clock() & 1 != 0;
         self.pokey.clock_half(|code| {
             let key = (code >> 1) & 15;
             (
@@ -210,6 +205,9 @@ impl Machine {
                 pad.upper_fire,
             )
         });
+        if input_clock {
+            self.settle_pots();
+        }
     }
 }
 
@@ -263,7 +261,7 @@ impl System<A5200> {
             ..BoardState::COLD
         };
         let identity = params.machine_identity();
-        let machine = Machine {
+        let mut machine = Machine {
             params,
             dram,
             cpu,
@@ -278,6 +276,8 @@ impl System<A5200> {
             cart,
             bios: bios.into(),
         };
+        // A Trak-Ball ramps from the first input clock.
+        machine.drive_pots(0);
         let mut machine = Synced::new(machine, instance, &identity).map_err(Error::State)?;
         machine.set_cut(Time::md(0));
         Ok(Self::new(machine))
@@ -285,12 +285,12 @@ impl System<A5200> {
 
     /// Queue a host input on the NTSC grid in acceptance order at equal ticks.
     ///
-    /// CORE1 charges the pots on POKEY input clocks. An axis change between
-    /// those clocks supplies the rate for the next integration step. Fractional
-    /// charge integration at input timestamps is tracked in #502.
+    /// A pot keeps the old drive up to the timestamp and the new one from
+    /// there. A key or trigger change is visible to a scan at that tick.
     ///
     /// # Errors
-    /// Rejects past or foreign ticks, absent jacks, reserved bits and a full queue.
+    /// Rejects past or foreign ticks, a jack without a device for the input,
+    /// reserved bits and a full queue.
     pub fn a5200_input(&mut self, at: Option<Time>, input: Input) -> Result<(), Error> {
         let cut = self.cut();
         let time = at.unwrap_or(cut);
@@ -298,10 +298,16 @@ impl System<A5200> {
             return Err(Error::InputTime);
         }
         let machine = &mut self.machine.sys;
-        if let Input::Controller(pad) = input
-            && (usize::from(pad.port) >= machine.params.config.model.ports()
-                || pad.keys & 0x8000 != 0)
-        {
+        let config = machine.params.config;
+        let accepted = match input {
+            Input::Controller(pad) => {
+                config.device(usize::from(pad.port)) != Device::Disconnected
+                    && pad.keys & 0x8000 == 0
+            }
+            Input::Trackball { port, .. } => config.device(usize::from(port)) == Device::Trackball,
+            Input::WarmReset => true,
+        };
+        if !accepted {
             return Err(Error::ControllerPort);
         }
         machine

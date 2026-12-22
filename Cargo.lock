@@ -3128,6 +3128,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-a7800"
+version = "0.1.0"
+
+[[package]]
 name = "top-achievements"
 version = "0.1.0"
 dependencies = [
@@ -3313,6 +3317,7 @@ dependencies = [
  "tempfile",
  "top-6502",
  "top-a2600",
+ "top-a7800",
  "top-agb-ppu",
  "top-antic",
  "top-apu",
@@ -3329,6 +3334,7 @@ dependencies = [
  "top-gsu",
  "top-gtia",
  "top-hg51b",
+ "top-huc6271",
  "top-huc6272",
  "top-huc6280",
  "top-hucpsg",
@@ -3340,6 +3346,7 @@ dependencies = [
  "top-m68000",
  "top-m92",
  "top-madam",
+ "top-maria",
  "top-md",
  "top-mikey",
  "top-mmi-synth",
@@ -3856,6 +3863,7 @@ dependencies = [
  "top-mmi-synth",
  "top-probe",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3997,6 +4005,10 @@ dependencies = [
 [[package]]
 name = "top-tom"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+]
 
 [[package]]
 name = "top-ui"
