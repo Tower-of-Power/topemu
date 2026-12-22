@@ -3348,6 +3348,7 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-clio",
+ "top-disc",
  "top-dspp",
  "top-gb-apu",
  "top-gb-ppu",
@@ -3412,6 +3413,13 @@ name = "top-cortexm"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-disc"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

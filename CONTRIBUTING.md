@@ -41,6 +41,11 @@ foundation crates, chip crates, `top-audio` and `top-sio`, and never
 another family. Use the optional `foundation` list if the family needs fewer
 than the default four foundation crates. Chips may name only foundation crates.
 
+CD media types (`CdMedia`, `FrameSource`, `MediaFault`, disc layout, sector
+evidence, Mode 1 error correction and ISO 9660 discovery) live in `top-disc`,
+a chip-layer crate. Family and machine crates name it directly; `top-core`
+re-exports the same types.
+
 ## Machine assemblies and consumer imports
 
 A `top-machine-<family>` crate declares `layer = "machine"` under
