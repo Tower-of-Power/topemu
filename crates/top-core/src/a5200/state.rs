@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Lines, Sally, Snapshot, Timing as CpuTiming};
 use top_antic::{Antic, AnticState, Timing};
-use top_cart::a5200::Scheme;
+use top_cart::a5200::{CartState, Cartridge, Introspect};
 use top_gtia::{Gtia, State as GtiaState};
 use top_pokey::{Pokey, PokeyState};
 use top_state::{
@@ -32,28 +32,22 @@ const COMPOSITION: &[u8] =
 
 pub struct Parameters {
     pub(super) config: Config,
-    pub(super) scheme: Scheme,
+    cart: Cartridge,
     media: [Medium; 2],
     geometry: [u8; 5],
     tables: u64,
 }
 
 impl Parameters {
-    pub(super) fn new(
-        config: Config,
-        scheme: Scheme,
-        role: FirmwareRole,
-        cart: &[u8],
-        bios: &[u8],
-    ) -> Self {
+    pub(super) fn new(config: Config, cart: &Cartridge, role: FirmwareRole, bios: &[u8]) -> Self {
         Self {
             config,
-            scheme,
-            media: [bios, cart].map(|bytes| Medium {
+            cart: cart.clone(),
+            media: [bios, cart.rom()].map(|bytes| Medium {
                 hash: Sha256::digest(bytes).into(),
                 len: bytes.len() as u64,
             }),
-            geometry: [config.model as u8, scheme as u8, role as u8, 1, 0], // CX52 profile, audio profile
+            geometry: [config.model as u8, cart.scheme() as u8, role as u8, 1, 0], // CX52 profile, audio profile
             tables: TABLE.fingerprint(),
         }
     }
@@ -111,6 +105,7 @@ impl Parameters {
 
     fn duplicate(&self) -> Self {
         Self {
+            cart: self.cart.clone(),
             media: self.media.each_ref().map(|m| Medium {
                 hash: m.hash,
                 len: m.len,
@@ -298,11 +293,19 @@ impl BoardState {
     }
 }
 
+#[derive(Clone, Copy, Pod)]
+struct BoardScalars {
+    #[id(1)]
+    wiring: BoardState,
+    #[id(2)]
+    cart: CartState,
+}
+
 /// Board, CPU receipt and chip continuations in instance order.
 #[derive(Clone, Copy, Pod)]
 pub struct Scalars {
     #[id(1)]
-    board: BoardState,
+    board: BoardScalars,
     #[id(2)]
     cpu: Snapshot,
     #[id(3)]
@@ -317,7 +320,7 @@ type SallyCpu = Cpu<Sally>;
 
 macro_rules! instances {
     ($visit:ident) => {
-        $visit!(board, BoardState, [0, 0, 0, 0], CHUNK, VERSION);
+        $visit!(board, BoardScalars, [0, 0, 0, 0], CHUNK, VERSION);
         $visit!(
             cpu,
             Snapshot,
@@ -350,7 +353,10 @@ impl Machine {
         self.antic.save_scalars(&mut antic);
         self.pokey.save_scalars(&mut pokey);
         Scalars {
-            board: self.board,
+            board: BoardScalars {
+                wiring: self.board,
+                cart: self.cart.state(),
+            },
             cpu: self.cpu.snapshot(),
             antic,
             pokey,
@@ -374,14 +380,18 @@ impl Stateful for Machine {
     }
 
     fn load_scalars(&mut self, s: &Scalars) {
-        self.board = s.board;
+        self.board = s.board.wiring;
+        self.cart
+            .restore(s.board.cart)
+            .expect("validated cartridge continuation");
         self.cpu.load_scalars(&s.cpu);
         self.antic.load_scalars(&s.antic);
         self.pokey.load_scalars(&s.pokey);
         self.gtia.load_scalars(&s.gtia);
     }
 
-    fn validate(s: &Scalars, _: &Parameters) -> Result<(), StateError> {
+    fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
+        params.cart.clone().restore(s.board.cart)?;
         SallyCpu::validate(&s.cpu, &())?;
         Antic::validate(&s.antic, &Timing::ntsc(NTSC_SYNC))?;
         Pokey::validate(&s.pokey, &())?;
@@ -390,7 +400,7 @@ impl Stateful for Machine {
 
     fn validate_cut(s: &Scalars, config: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, config)?;
-        let board = &s.board;
+        let board = &s.board.wiring;
         let open = board.phase != SlotPhase::Closed;
         let mut pokey = Pokey::new();
         pokey.load_scalars(&s.pokey);
@@ -444,7 +454,7 @@ impl Stateful for Machine {
 
 impl Scalars {
     fn valid_cpu_cut(&self) -> bool {
-        let b = &self.board;
+        let b = &self.board.wiring;
         let mut cpu = SallyCpu::new(top_6502::Registers::ZERO);
         cpu.load_scalars(&self.cpu);
         let in_flight = cpu.in_flight();

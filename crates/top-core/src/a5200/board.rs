@@ -6,7 +6,7 @@ use core::num::NonZeroU64;
 use sha1::{Digest, Sha1};
 use top_6502::{Cpu, Registers, Sally};
 use top_antic::{Antic, Timing};
-use top_cart::a5200::Scheme;
+use top_cart::a5200::{Cartridge, CartridgeError, Scheme};
 use top_gtia::Gtia;
 use top_pokey::{Pokey, PotInput};
 use top_state::{MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
@@ -77,7 +77,7 @@ pub enum Error {
     MissingFirmware,
     FirmwareLength,
     UnknownStockFirmware,
-    CartridgeGeometry,
+    Cartridge(CartridgeError),
     InputTime,
     ControllerPort,
     QueueFull,
@@ -100,7 +100,7 @@ pub struct Machine {
     pub(super) gtia: Gtia,
     pub(super) board: BoardState,
     pub(super) dram: MemBlock,
-    cart: Box<[u8]>,
+    pub(super) cart: Cartridge,
     bios: Box<[u8]>,
     #[cfg(test)]
     pub(super) probe: Pins,
@@ -139,17 +139,22 @@ pub(super) const fn select(address: u16) -> Select {
 }
 
 impl Machine {
-    pub(super) fn bus_read(&self, address: u16) -> Option<u8> {
-        let [lo, _] = address.to_le_bytes();
+    pub(super) fn bus_read(&mut self, address: u16) -> Option<u8> {
         match select(address) {
+            Select::Cart => self.cart.read(address),
+            selected => self.peek_selected(selected, address),
+        }
+    }
+
+    pub(super) fn bus_peek(&self, address: u16) -> Option<u8> {
+        self.peek_selected(select(address), address)
+    }
+
+    fn peek_selected(&self, selected: Select, address: u16) -> Option<u8> {
+        let [lo, _] = address.to_le_bytes();
+        match selected {
             Select::Dram => self.dram.get(usize::from(address)),
-            // PLUMB's fixed mapper. A stateful mapper must give real CPU and
-            // ANTIC strobes a path distinct from this side-effect-free peek.
-            Select::Cart => self
-                .params
-                .scheme
-                .linear_offset(address)
-                .and_then(|i| self.cart.get(i).copied()),
+            Select::Cart => self.cart.peek(address),
             Select::Gtia => Some(self.gtia.read(address)),
             Select::Antic => Some(self.antic.read(address)),
             Select::Pokey => Some(self.pokey.read(lo & 0x0f)),
@@ -171,7 +176,8 @@ impl Machine {
             Select::Gtia => self.gtia_write(address, value),
             Select::Antic => self.antic.write(address, value),
             Select::Pokey => self.pokey.write(lo & 0x0f, value),
-            Select::Cart | Select::Bios | Select::Undriven => (),
+            Select::Cart => self.cart.write(address, value),
+            Select::Bios | Select::Undriven => (),
         }
     }
 
@@ -225,10 +231,9 @@ impl System<A5200> {
         if role == FirmwareRole::Stock && !STOCK_BIOS.contains(&Sha1::digest(bios).into()) {
             return Err(Error::UnknownStockFirmware);
         }
-        if scheme.linear_offset(0xbfff).is_none() || cart.len() != scheme.payload_len() {
-            return Err(Error::CartridgeGeometry);
-        }
-        let params = Parameters::new(config, scheme, role, cart, bios);
+        let mut cart = Cartridge::new(scheme, cart.into()).map_err(Error::Cartridge)?;
+        cart.power_on();
+        let params = Parameters::new(config, &cart, role, bios);
         let power = config.power;
         let mut dram = MemBlock::new(DRAM, MemClass::Volatile, DRAM_LEN);
         for offset in 0..DRAM_LEN {
@@ -266,7 +271,7 @@ impl System<A5200> {
             board,
             #[cfg(test)]
             probe: Pins::default(),
-            cart: cart.into(),
+            cart,
             bios: bios.into(),
         };
         let mut machine = Synced::new(machine, instance, &identity).map_err(Error::State)?;
@@ -309,7 +314,7 @@ impl System<A5200> {
         if select(address) == Select::Antic && address & 0x0f == 0x0b {
             return machine.antic.vcount_at(self.a5200_beam());
         }
-        machine.bus_read(address).unwrap_or(machine.board.cpu_bus)
+        machine.bus_peek(address).unwrap_or(machine.board.cpu_bus)
     }
 
     #[must_use]

@@ -196,7 +196,7 @@ impl Machine {
             // RDY leaves the address driven. Latch it once without asserting
             // the selected device's read strobe, even across intervening DMA.
             if self.board.held_read.is_none() {
-                self.board.held_read = self.bus_read(request.pin_address);
+                self.board.held_read = self.bus_peek(request.pin_address);
             }
             if let Some(byte) = self.board.held_read {
                 self.board.shared_bus = byte;

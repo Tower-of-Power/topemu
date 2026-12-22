@@ -1688,7 +1688,7 @@ fn atari_5200_core1_file_layout() {
     let len = system.a5200_save_file(&mut bytes, &mut tools).unwrap();
     let chunks = file_chunks(&bytes[..len]);
     for (tag, version, layout) in [
-        (*b"A5BD", 1, 0x6f59_de84_733f_c3cd),
+        (*b"A5BD", 1, 0xdb86_76e6_a78d_abdf),
         (*b"6502", 1, 0x0d08_9419_8535_c90f),
         (*b"ANTC", 1, 0xf112_b374_a108_93fc),
         (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
