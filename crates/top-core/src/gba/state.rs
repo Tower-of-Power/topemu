@@ -16,9 +16,10 @@ use top_state::{
 use top_time::Time;
 
 use super::{
-    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, MasterCycle, System,
+    BiosImage, CartInput, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaInput, MasterCycle,
+    System,
     board::{ARM, Board, Machine},
-    cart::{CartScalars, Cartridge, VideoPakState},
+    cart::{CartScalars, Cartridge, VideoPakState, ereader::ReaderState},
     cheats::Cheats,
     dma::Dma,
     firmware::Firmware,
@@ -42,6 +43,8 @@ const SERIAL: [u8; 4] = *b"GBAI";
 /// their layout and identity.
 const VIDEO_PAK: [u8; 4] = *b"GBAX";
 const VIDEO_PAK_VERSION: u16 = 1;
+pub(super) const READER: [u8; 4] = *b"GBAE";
+const READER_VERSION: u16 = 1;
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
@@ -77,6 +80,8 @@ pub struct Scalars {
     video_pak: Option<VideoPakState>,
     #[id(12)]
     cheats: Cheats,
+    #[id(13)]
+    reader: Option<ReaderState>,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
@@ -110,6 +115,12 @@ pub fn gba_video_pak_layout() -> ([u8; 4], u16, u64) {
         VIDEO_PAK_VERSION,
         file::layout::<VideoPakState>(),
     )
+}
+
+/// Optional e-Reader instance, selected by the machine wiring.
+#[must_use]
+pub fn gba_ereader_layout() -> ([u8; 4], u16, u64) {
+    (READER, READER_VERSION, file::layout::<ReaderState>())
 }
 
 #[must_use]
@@ -156,9 +167,76 @@ impl Machine {
             sio: self.devices.sio,
             video_pak: self.devices.cart.video_pak().copied(),
             cheats: self.cheats,
+            reader: self.devices.cart.0.as_ref().and_then(|cart| cart.reader),
         }
     }
 }
+impl Machine {
+    fn reader_state(&self) -> Option<ReaderState> {
+        self.devices.cart.0.as_ref().and_then(|cart| cart.reader)
+    }
+
+    pub(super) fn describe_reader<W: Put>(&self, w: &mut W) {
+        if self.reader_state().is_some() {
+            descriptor::<ReaderState, W>(READER, READER_VERSION, w);
+        }
+    }
+
+    pub(super) fn reader_wire_len(&self) -> usize {
+        self.reader_state().map_or(0, |_| ReaderState::WIRE_LEN)
+    }
+
+    pub(super) fn get_reader<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
+        s.reader = self.reader_state();
+        if let Some(reader) = &mut s.reader {
+            reader.get(r)?;
+        }
+        Ok(())
+    }
+}
+
+impl Scalars {
+    // The link composition keeps the pre-reader seat record byte-for-byte.
+    pub(super) const LINK_BASE_LEN: usize = Self::WIRE_LEN - <Option<ReaderState>>::WIRE_LEN;
+
+    pub(super) fn put_link<W: Put>(&self, w: &mut W) {
+        self.cpu.put(w);
+        self.board.put(w);
+        self.dma.put(w);
+        self.timers.put(w);
+        self.ppu.put(w);
+        self.sound.put(w);
+        self.psg.put(w);
+        self.cart.put(w);
+        self.firmware.put(w);
+        self.sio.put(w);
+        self.video_pak.put(w);
+        self.cheats.put(w);
+        self.put_reader(w);
+    }
+
+    pub(super) fn get_link<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        self.cpu.get(r)?;
+        self.board.get(r)?;
+        self.dma.get(r)?;
+        self.timers.get(r)?;
+        self.ppu.get(r)?;
+        self.sound.get(r)?;
+        self.psg.get(r)?;
+        self.cart.get(r)?;
+        self.firmware.get(r)?;
+        self.sio.get(r)?;
+        self.video_pak.get(r)?;
+        self.cheats.get(r)
+    }
+
+    fn put_reader<W: Put>(&self, w: &mut W) {
+        if let Some(reader) = &self.reader {
+            reader.put(w);
+        }
+    }
+}
+
 fn file_identity<T>(
     identity: GbaIdentity,
     fingerprint: &[u8; 16],
@@ -249,6 +327,9 @@ impl Stateful for Machine {
         if let Some(mapper) = &src.video_pak {
             self.devices.cart.load_video_pak(mapper);
         }
+        if let Some(cart) = &mut self.devices.cart.0 {
+            cart.reader = src.reader;
+        }
         self.cheats = src.cheats;
         if let Some(cart) = &mut self.devices.cart.0 {
             cart.install_overlay(&self.cheats.active);
@@ -259,7 +340,7 @@ impl Stateful for Machine {
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.ewram);
         f(&self.iwram);
-        // Blocks stay in ascending (path, key) order: GBAB, GBAC, GBAV.
+        // Blocks stay in ascending (path, key) order: GBAB, cartridge backing, GBAV.
         self.devices.cart.blocks(&mut f);
         self.devices.ppu.blocks(f);
     }
@@ -290,15 +371,18 @@ impl Stateful for Machine {
         if self.devices.cart.video_pak().is_some() {
             descriptor::<VideoPakState, W>(VIDEO_PAK, VIDEO_PAK_VERSION, w);
         }
+        self.describe_reader(w);
     }
 
     fn positional_scalar_len(&self) -> usize {
-        let base = Scalars::WIRE_LEN - <Option<VideoPakState>>::WIRE_LEN;
+        let base =
+            Scalars::WIRE_LEN - <Option<VideoPakState>>::WIRE_LEN - <Option<ReaderState>>::WIRE_LEN;
         base + self
             .devices
             .cart
             .video_pak()
             .map_or(0, |_| VideoPakState::WIRE_LEN)
+            + self.reader_wire_len()
     }
 
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -316,6 +400,7 @@ impl Stateful for Machine {
         if let Some(mapper) = &s.video_pak {
             mapper.put(w);
         }
+        s.put_reader(w);
     }
 
     fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
@@ -334,6 +419,7 @@ impl Stateful for Machine {
         if let Some(mapper) = &mut s.video_pak {
             mapper.get(r)?;
         }
+        self.get_reader(s, r)?;
         Ok(())
     }
 
@@ -366,6 +452,9 @@ impl Stateful for Machine {
         );
         f(SERIAL, SERIAL, scalar_hash(SERIAL, SERIAL, &s.sio));
         f(CHEATS, CHEATS, scalar_hash(CHEATS, CHEATS, &s.cheats));
+        if let Some(reader) = &s.reader {
+            f(READER, READER, scalar_hash(READER, READER, reader));
+        }
         if let Some(mapper) = &s.video_pak {
             f(
                 VIDEO_PAK,
@@ -382,12 +471,46 @@ impl Stateful for Machine {
         AgbApu::validate(&s.psg, &())?;
         s.cart.validate(config.save_hardware)?;
         if !s.cheats.valid(config, s.video_pak.is_some())
+            || s.reader.is_some_and(|reader| !reader.valid())
             || s.video_pak.is_some_and(|mapper| !mapper.valid())
         {
             return Err(StateError::InvalidScalar);
         }
         if !matches!(config.content, GbaContent::Cartridge(_))
             && s.cart != CartScalars::empty_slot()
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
+        if s.reader.is_some() != self.reader_state().is_some() {
+            return Err(StateError::InvalidScalar);
+        }
+        let scheduled = s.board.board.inputs.iter().flatten().filter_map(|input| {
+            match GbaInput::from_record(input.record) {
+                Some(GbaInput::Cartridge(CartInput::CardScan(card))) => Some(card),
+                _ => None,
+            }
+        });
+        let Some(reader) = &s.reader else {
+            return if scheduled.count() == 0 {
+                Ok(())
+            } else {
+                Err(StateError::InvalidScalar)
+            };
+        };
+        let cart = self
+            .devices
+            .cart
+            .0
+            .as_ref()
+            .ok_or(StateError::InvalidScalar)?;
+        if scheduled.clone().count() + reader.queued() > super::cart::ereader::QUEUE
+            || scheduled
+                .chain(reader.cards())
+                .any(|card| cart.card(card).is_none())
         {
             return Err(StateError::InvalidScalar);
         }
@@ -428,6 +551,9 @@ impl FileMachine for Machine {
         instance(v, GbaCpu::CHUNK, GbaCpu::VERSION, &mut s.cpu)?;
         instance(v, BOARD, BOARD_VERSION, &mut s.board)?;
         instance(v, DMA, 1, &mut s.dma)?;
+        if let Some(reader) = &mut s.reader {
+            instance(v, READER, READER_VERSION, reader)?;
+        }
         instance(v, TIMER, 1, &mut s.timers)?;
         v.instance(AgbPpu::CHUNK, &AgbPpu::SCHEMA, &mut s.ppu)?;
         instance(v, Sound::CHUNK, Sound::VERSION, &mut s.sound)?;

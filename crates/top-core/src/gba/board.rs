@@ -469,6 +469,7 @@ pub struct GbaCartConfig {
     pub rtc: RtcSeed,
     /// The board carries the 64 MiB Video Pak mapper.
     pub video_pak: bool,
+    pub ereader: Option<super::cart::EReader>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,7 +497,9 @@ fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
         1 | u8::from(gpio.rtc) << 1 | u8::from(gpio.readback == GpioReadback::Merged) << 2
     });
     // Board layout bits. The mapper bit leaves older fingerprints unchanged.
-    let layout = u8::from(cart.mirroring) | u8::from(cart.video_pak) << 1;
+    let layout = u8::from(cart.mirroring)
+        | u8::from(cart.video_pak) << 1
+        | cart.ereader.map_or(0, |reader| reader as u8) << 2;
     [chip, manufacturer, device, layout, gpio]
 }
 
@@ -585,6 +588,7 @@ impl GbaConfig {
             && !self.cartridge.mirroring
             && self.cartridge.gpio.is_none()
             && self.cartridge.save.is_none()
+            && self.cartridge.ereader.is_none()
             && !self.cartridge.video_pak
     }
 }
@@ -1127,13 +1131,18 @@ impl Machine {
                             mirroring: config.cartridge.mirroring,
                             gpio: config.cartridge.gpio,
                             video_pak: config.cartridge.video_pak,
+                            ereader: config.cartridge.ereader,
                         },
                         CartCold {
                             save: config.cartridge.save.as_deref(),
                             rtc: config.cartridge.rtc,
                         },
                         MemId {
-                            path: *b"GBAC",
+                            path: if config.cartridge.ereader.is_some() {
+                                super::state::READER
+                            } else {
+                                *b"GBAC"
+                            },
                             key: 1,
                         },
                     )

@@ -678,6 +678,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod debug;
+pub use debug::MemoryLayout;
 mod dma;
 mod sequencer;
 mod video;

@@ -23,6 +23,7 @@ const PLAIN: CartWiring = CartWiring {
     mirroring: false,
     gpio: None,
     video_pak: false,
+    ereader: None,
 };
 const RTC_BOARD: CartWiring = CartWiring {
     save: SaveHardware::None,
@@ -32,6 +33,7 @@ const RTC_BOARD: CartWiring = CartWiring {
         readback: GpioReadback::Device,
     }),
     video_pak: false,
+    ereader: None,
 };
 
 fn board(save: SaveHardware) -> CartWiring {
@@ -928,4 +930,43 @@ fn only_the_mapper_accepts_images_past_32_mib() {
     assert_eq!(mount(past, VIDEO_PAK), None);
     let over = video_pak::IMAGE_MAX + 2;
     assert_eq!(mount(over, VIDEO_PAK), Some(CartError::RomTooLarge(over)));
+}
+
+#[test]
+fn ereader_overlay_precedes_flash_and_keeps_user_storage() {
+    let save = vec![0x5a; 0x20_000];
+    let wiring = CartWiring {
+        save: EReader::JapanPlus.save(),
+        ereader: Some(EReader::JapanPlus),
+        ..PLAIN
+    };
+    let mut cart = mount_with(vec![0; 8], wiring, Some(&save), RtcSeed::default());
+    assert_eq!(cart.backup_bytes(), &save);
+    assert_eq!(read(&mut cart, 0x0dfa_0000), 4);
+    assert_eq!(load(&mut cart, 0x0e00_ffb1), 0x80);
+    write(&mut cart, 0x0dfb_fffe, 0x108);
+    assert_eq!(read(&mut cart, 0x0dfa_0000), 0x10c);
+    store(&mut cart, 0x0e00_ff80, 0xf0);
+    assert_eq!(load(&mut cart, 0x0e00_ffc0), 0x70);
+    assert_eq!(cart.backup_bytes(), &save);
+    assert_eq!(read(&mut cart, 0x0bfa_0000), 0);
+}
+
+#[test]
+fn ereader_cold_calibration_has_duplicate_sectors_and_valid_checksum() {
+    let cart = mount(
+        vec![0; 8],
+        CartWiring {
+            save: EReader::Japan.save(),
+            ereader: Some(EReader::Japan),
+            ..PLAIN
+        },
+    );
+    let save = cart.backup_bytes();
+    assert_eq!(save.len(), 65536);
+    assert_eq!(&save[0xd000..0xe000], &save[0xe000..0xf000]);
+    assert_eq!(&save[0xd000..0xd014], b"Card-E Reader 2001\0\0");
+    assert_eq!(&save[0xd016..0xd046], &[0x30; 48]);
+    assert_eq!(save[0x100], 0xff);
+    assert_eq!(&save[0xd014..0xd016], &[0x49, 0xa4]);
 }
