@@ -495,7 +495,9 @@ mod state;
 mod vdc;
 
 pub use state::StateError;
-pub use vdc::{Access, Beam, Layer, Pixel, Port, RasterTick, Vdc, VramGeometry, Wait};
+pub use vdc::{
+    Access, Beam, BusOwner, BusTransfer, Layer, Pixel, Port, RasterTick, Vdc, VramGeometry, Wait,
+};
 
 #[cfg(test)]
 mod tests;
