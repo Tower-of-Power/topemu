@@ -5,6 +5,7 @@
 //! it. The workspace keeps two things of its own: the stop log, which is a
 //! record of past answers, and the answers of the last stop, which only
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
+mod a7800_source;
 mod console;
 mod hardware;
 mod interrupt_breaks;
@@ -641,7 +642,7 @@ impl Debugger {
                 Vec::new()
             },
             storage: self.storage,
-            interleaved_source: self.source.interleaved,
+            interleaved_source: self.tools.source_interleaved().unwrap_or(self.source.interleaved),
             cpus,
             listing_at: self.listing_at,
             vdp: None,
@@ -1050,15 +1051,10 @@ impl Debugger {
                     top_host_api::WorkspaceCommand::NgpIterations(iterations),
                 ));
             }
-            // A raster machine that has the program's source lines can step by them.
-            if beam.is_some()
+            if (beam.is_some() || a7800_source::is_sally(&cpus[self.cpu]))
                 && probe.source_view(master, None, false).is_some()
-                && ui
-                    .add_enabled(stopped, Button::new("Step source"))
-                    .on_hover_text("Run to the next source line, entering calls")
-                    .clicked()
             {
-                cmd = Some(Command::Step(StepUnit::Source { master }));
+                cmd = a7800_source::step(ui, stopped, master).or(cmd.take());
             }
             if let Some(beam) = beam {
                 cmd = cmd.take().or(self.beam_controls(ui, stopped, beam));

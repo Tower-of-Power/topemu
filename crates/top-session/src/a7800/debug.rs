@@ -46,6 +46,12 @@ pub(super) enum Step {
         id: RuleId,
         target: Time,
     },
+    Opcode {
+        id: RuleId,
+        unit: StepUnit,
+        skip: Option<u16>,
+        line: Option<(usize, u32)>,
+    },
     Event {
         id: RuleId,
         unit: StepUnit,
@@ -56,7 +62,7 @@ pub(super) enum Step {
 impl Step {
     pub(super) const fn id(self) -> RuleId {
         match self {
-            Self::Field { id, .. } | Self::Event { id, .. } => id,
+            Self::Field { id, .. } | Self::Event { id, .. } | Self::Opcode { id, .. } => id,
         }
     }
 
@@ -89,20 +95,22 @@ pub struct A7800SharedObserver {
     pub(super) rules: BTreeMap<RuleId, RuleCapture>,
     pub(super) step: Option<Step>,
     waived: Vec<(BoardEvent, RuleId)>,
+    pub(super) symbols: symbols::A7800Symbols,
 }
 
 /// Reversible append positions for the registered collectors.
-pub struct ObserverMark(Marks);
+pub struct ObserverMark(Marks, Option<Step>);
 
 impl Rewind for A7800SharedObserver {
     type Mark = ObserverMark;
 
     fn mark(&mut self) -> Self::Mark {
-        ObserverMark(self.collectors.mark())
+        ObserverMark(self.collectors.mark(), self.step)
     }
 
     fn rewind(&mut self, mark: &Self::Mark) {
         self.collectors.rewind(&mark.0);
+        self.step = mark.1;
     }
 }
 
@@ -116,6 +124,25 @@ impl DebugObserver for A7800SharedObserver {
         matches: &mut Vec<DebugMatch<StopDetail>>,
     ) {
         self.collectors.record(event);
+        if let Some(Step::Opcode {
+            id,
+            unit,
+            skip,
+            line,
+        }) = &mut self.step
+            && let Some((pc, image)) = symbols::opcode(event)
+            && skip.take() != Some(pc)
+            && matching
+            && (line.is_none()
+                || symbols::line_key(&self.symbols, pc, image)
+                    .is_some_and(|next| Some(next) != *line))
+        {
+            matches.push(DebugMatch {
+                rule: *id,
+                phase: DebugPhase::Before,
+                reason: StopDetail::Step(*unit),
+            });
+        }
         if matching {
             if let Some(step) = self.step.and_then(|step| step.matches(event)) {
                 matches.push(step);
@@ -137,7 +164,8 @@ impl DebugObserver for A7800SharedObserver {
 
 impl A7800SharedObserver {
     fn stopping(&self) -> bool {
-        !self.rules.is_empty() || matches!(self.step, Some(Step::Event { .. }))
+        !self.rules.is_empty()
+            || matches!(self.step, Some(Step::Event { .. } | Step::Opcode { .. }))
     }
 
     fn active(&self) -> bool {

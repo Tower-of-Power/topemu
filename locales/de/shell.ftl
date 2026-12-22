@@ -1225,3 +1225,13 @@ debug-a5200-entry = Interrupt-Eintritt
 debug-a5200-screen = Bildschirm
 debug-a5200-budget-description = CPU-Zyklen / erfasste Zyklen. DLI-Zeilen zählen auch zum Bildschirmbudget.
 debug-a5200-no-events = Keine Registerschreibzugriffe oder Interrupts erfasst.
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = Quellschritt
+shell-debugger-step-source-help = Zur nächsten Quellzeile laufen und in Aufrufe einsteigen
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = Symbole und Quellcode
+debug-a7800-fetch-address = SALLY-Adresse
+debug-a7800-fetch-offset = ROM-Offset
+debug-a7800-fetch-empty = In diesem Halbbild wurden keine Opcode-Abrufe erfasst.

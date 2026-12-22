@@ -1277,3 +1277,13 @@ shell-debugger-jag-load-wait = Wait ticks
 shell-debugger-jag-load-waiting = Run through a complete video field to see bus load.
 shell-debugger-jag-object-processor = Object Processor
 shell-debugger-jag-blitter = Blitter
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = Step source
+shell-debugger-step-source-help = Run to the next source line, entering calls
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = Symbols and source
+debug-a7800-fetch-address = SALLY address
+debug-a7800-fetch-offset = ROM offset
+debug-a7800-fetch-empty = No opcode fetches captured in this field.

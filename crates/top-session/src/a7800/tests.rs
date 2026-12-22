@@ -494,3 +494,66 @@ fn tier_b_movies_replay_the_same_queued_input_edges() {
         assert_eq!(original.state_hash(), replay.state_hash());
     }
 }
+
+#[test]
+fn sally_source_step_runs_through_two_opcodes_on_the_initial_line() {
+    use super::debug::symbols;
+    use top_host_api::{A7800Page, Rule, RuleSelector, SourceId, StepUnit, StopDetail};
+
+    // The DMA fixture executes LDA at $F008 and STA at $F00A from its fixed
+    // bank, then begins its next source line at $F00D.
+    let mut session = fixture(|_| {});
+    let mut symbols = symbols::A7800Symbols::default();
+    symbols
+        .add_ld65(
+            "fixture.dbg",
+            "version\tmajor=2,minor=0\n\
+        seg\tid=0,name=\"CODE\",start=0xf008,size=7,ooffs=126984\n\
+        file\tid=0,name=\"fixture.s\"\n\
+        span\tid=0,seg=0,start=0,size=5\n\
+        span\tid=1,seg=0,start=5,size=2\n\
+        line\tid=0,file=0,line=1,span=0\n\
+        line\tid=1,file=0,line=2,span=1\n",
+        )
+        .unwrap();
+    session.set_symbols(symbols);
+    let probe = session.open_debugger().unwrap();
+    let master = SourceId(0);
+    probe.set_a7800_capture(A7800Page::Symbols, true).unwrap();
+    let first = probe
+        .set_rule(Rule {
+            source: master,
+            selector: RuleSelector::SourceLine {
+                file: "fixture.s".into(),
+                line: 1,
+                bound_line: None,
+            },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(start) = run_debug_frame(&mut session) else {
+        panic!("source breakpoint did not stop");
+    };
+    assert_eq!(start.stops[0].rule_id, first);
+    session.clear_rule(first).unwrap();
+    let unit = StepUnit::Source { master };
+    let step = session.step(unit).unwrap();
+    let RunOutcome::Stopped(next) = run_debug_frame(&mut session) else {
+        panic!("source step did not stop");
+    };
+    assert!(next.cut.edge > start.cut.edge);
+    assert_eq!(next.stops[0].rule_id, step);
+    assert_eq!(next.stops[0].detail, StopDetail::Step(unit));
+    assert_eq!(session.location(master).unwrap().pc, 0xf00d);
+
+    let capture = symbols::capture(Probe::a7800(&session).unwrap()).unwrap();
+    for (pc, offset) in [(0xf008, 0x1f008), (0xf00a, 0x1f00a)] {
+        assert_eq!(
+            capture
+                .events()
+                .iter()
+                .filter(|event| event.place() == Some((pc, Some(offset))))
+                .count(),
+            1
+        );
+    }
+}
