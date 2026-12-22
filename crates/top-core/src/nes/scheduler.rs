@@ -20,7 +20,7 @@ use super::{
         NesDebugHook, NesDebugView, NesEditError, NesMemory, NesMemoryChange, edit_byte,
         edit_target,
     },
-    dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
+    dma::{DmaState, ScriptedDmcRequester},
     ext::{NesDebugExt, NesExt},
     fault_probe::{self, NesFaultProbe},
     machine::{NesMachine, NesPowerOnError, NesRasterPosition},
@@ -724,10 +724,6 @@ impl NesDebugExt for System<Nes> {
 
     fn clear_scripted_dmc(&mut self) {
         with_live_machine(self, NesMachine::clear_scripted_dmc);
-    }
-
-    fn take_dmc_sample(&mut self) -> Option<DmcTransfer> {
-        with_live_machine(self, NesMachine::take_dmc_sample)
     }
 
     fn run_stoppable<O, R>(

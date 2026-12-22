@@ -253,7 +253,7 @@ fn write_cycles_are_never_halted_rmw_4014_latest_page_wins_and_stack_pushes_proc
         .collect();
     assert_eq!(dmc_grants, vec![12, 13, 14]);
     assert_eq!(
-        brk_sys.take_dmc_sample(),
+        tamper(&mut brk_sys, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc080,
             byte: 0x5c,
@@ -285,7 +285,7 @@ fn dmc_load_vs_reload_delays_and_ffff_to_8000_wrap() {
         .collect();
     assert_eq!(cycles_get, vec![12, 13, 14]);
     assert_eq!(
-        sys_load_get.take_dmc_sample(),
+        tamper(&mut sys_load_get, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xffff,
             byte: 0xc0,
@@ -308,7 +308,7 @@ fn dmc_load_vs_reload_delays_and_ffff_to_8000_wrap() {
         .collect();
     assert_eq!(cycles_put, vec![12, 13, 14]);
     assert_eq!(
-        sys_load_put.take_dmc_sample(),
+        tamper(&mut sys_load_put, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc080,
             byte: 0x7a,
@@ -330,7 +330,7 @@ fn dmc_load_vs_reload_delays_and_ffff_to_8000_wrap() {
         .collect();
     assert_eq!(cycles_reload, vec![9, 10, 11, 12]);
     assert_eq!(
-        sys_reload.take_dmc_sample(),
+        tamper(&mut sys_reload, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc080,
             byte: 0x7a,
@@ -357,7 +357,7 @@ fn dmc_disable_abort_zero_stolen_vs_one_stolen_cycle() {
         .map(|r| r.grant.edge / NTSC_CPU)
         .collect();
     assert_eq!(dmc_one, vec![9]);
-    assert_eq!(sys_one.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut sys_one, |m| m.dma.take_dmc_sample()), None);
     assert_eq!(sys_one.dma_state().dmc_phase, dma::DMC_IDLE);
 
     // 2. 0-stolen-cycle abort: same timing, but CPU executes `STA $00` whose Write lands on
@@ -380,7 +380,7 @@ fn dmc_disable_abort_zero_stolen_vs_one_stolen_cycle() {
             .iter()
             .all(|r| r.master != NES_MASTER_DMC_DMA)
     );
-    assert_eq!(sys_zero.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut sys_zero, |m| m.dma.take_dmc_sample()), None);
     assert_eq!(sys_zero.dma_state().dmc_phase, dma::DMC_IDLE);
 
     // 3. Real CPU `STA $4015` (#$00) on PUT m2_cycle 12 (+3 -> expires at end of PUT 14)
@@ -406,7 +406,7 @@ fn dmc_disable_abort_zero_stolen_vs_one_stolen_cycle() {
         .map(|r| r.grant.edge / NTSC_CPU)
         .collect();
     assert_eq!(dmc_put_dis, vec![14]);
-    assert_eq!(sys_put_dis.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut sys_put_dis, |m| m.dma.take_dmc_sample()), None);
 }
 
 #[test]
@@ -445,7 +445,7 @@ fn dmc_over_oam_priority_normal_plus2_penultimate_plus1_final_plus3() {
             "reload_cycle={reload_cycle} expected {expected_total_dma} DMA cycles"
         );
         assert_eq!(
-            sys.take_dmc_sample(),
+            tamper(&mut sys, |m| m.dma.take_dmc_sample()),
             Some(DmcTransfer {
                 address: 0xc080,
                 byte: 0x3c,
@@ -638,7 +638,7 @@ fn split_decode_4016_c016_and_merge_witness_plus_c017_and_c015() {
     assert_eq!(sys_nes.peek_cpu(0x0000) & 0x01, 1); // CPU still read A!
     // ROM $C016 = 0xAB (1010_1011), controller drives 0x01 on 0x1F -> (0xAB & 0xE0) | (0x01 & 0x0B) = 0xA1.
     assert_eq!(
-        sys_nes.take_dmc_sample(),
+        tamper(&mut sys_nes, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc016,
             byte: 0xa1,
@@ -656,7 +656,7 @@ fn split_decode_4016_c016_and_merge_witness_plus_c017_and_c015() {
     tamper(&mut sys_nes_low, |m| m.joy.shifts_done = [0, 0]);
     run_to(&mut sys_nes_low, 25 * NTSC_CPU);
     assert_eq!(
-        sys_nes_low.take_dmc_sample(),
+        tamper(&mut sys_nes_low, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc016,
             byte: 0xa0,
@@ -694,7 +694,7 @@ fn split_decode_4016_c016_and_merge_witness_plus_c017_and_c015() {
     assert_eq!(sys_c017.peek_cpu(0x0000) & 0x01, 1); // shifted to B on port 1
     // ROM $C017 = 0xCD (1100_1101), port 2 drives 0x01 on 0x1F -> 0xC1.
     assert_eq!(
-        sys_c017.take_dmc_sample(),
+        tamper(&mut sys_c017, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc017,
             byte: 0xc1,
@@ -715,7 +715,7 @@ fn split_decode_4016_c016_and_merge_witness_plus_c017_and_c015() {
     assert!(!sys_c015.machine().apu.irq_asserted());
     // External read of $C015 ($FF) sets open_bus bit 5 = 1, so APU status = 0x40 | 0x20 | 0x01 = 0x61.
     assert_eq!(
-        sys_c015.take_dmc_sample(),
+        tamper(&mut sys_c015, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc015,
             byte: 0x61,

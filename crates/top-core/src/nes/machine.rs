@@ -30,8 +30,8 @@ use super::{
         secondary_access,
     },
     dma::{
-        DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer,
-        NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
+        DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, NES_MASTER_DMC_DMA,
+        NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
         sample_joy_port_no_shift_at,
     },
     fault_probe::{BusAccess, NesFaultProbe},
@@ -428,12 +428,6 @@ impl NesMachine {
     /// Detach any scripted DMC requester.
     pub fn clear_scripted_dmc(&mut self) {
         self.dma.clear_scripted_dmc();
-    }
-
-    /// Consume and return the most recently completed DMC sample fetch, if any.
-    #[must_use]
-    pub fn take_dmc_sample(&mut self) -> Option<DmcTransfer> {
-        self.dma.take_dmc_sample()
     }
 
     /// Submit a DMC DMA request directly to the shared arbiter (for APU integration).

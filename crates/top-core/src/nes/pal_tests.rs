@@ -909,7 +909,7 @@ fn pal_rp2a07_oam_dmc_overlap_and_sync_gated_abort() {
             .count();
         assert_eq!(total_dma, expected_total_dma);
         assert_eq!(
-            sys.take_dmc_sample(),
+            tamper(&mut sys, |m| m.dma.take_dmc_sample()),
             Some(DmcTransfer {
                 address: 0xc080,
                 byte: 0x3c,
@@ -942,7 +942,7 @@ fn pal_rp2a07_oam_dmc_overlap_and_sync_gated_abort() {
             .iter()
             .all(|r| r.master != NES_MASTER_DMC_DMA)
     );
-    assert_eq!(pal_zero.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut pal_zero, |m| m.dma.take_dmc_sample()), None);
     assert_eq!(pal_zero.dma_state().dmc_phase, dma::DMC_IDLE);
 
     let mut dendy_one =
@@ -959,7 +959,7 @@ fn pal_rp2a07_oam_dmc_overlap_and_sync_gated_abort() {
         .map(|r| r.grant.edge / DENDY_CPU)
         .collect();
     assert_eq!(dendy_one_dmc, vec![9]);
-    assert_eq!(dendy_one.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut dendy_one, |m| m.dma.take_dmc_sample()), None);
 
     let mut pal_one = System::<Nes>::nes_power_on(NesConfig::pal(), &abort_rom, INSTANCE).unwrap();
     pal_one.attach_scripted_dmc(ScriptedDmcRequester::from_slice(&[
@@ -974,7 +974,7 @@ fn pal_rp2a07_oam_dmc_overlap_and_sync_gated_abort() {
         .map(|r| r.grant.edge / PAL_CPU)
         .collect();
     assert_eq!(pal_one_dmc, vec![11]);
-    assert_eq!(pal_one.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut pal_one, |m| m.dma.take_dmc_sample()), None);
 }
 
 #[test]
@@ -1021,7 +1021,7 @@ fn pal_phi2_gated_oe_and_io_exec_split_decode_vs_dendy_contiguous_oe() {
     tamper(&mut pal_sys, |m| m.joy.shifts_done = [0, 0]);
     run_to(&mut pal_sys, 14 * PAL_CPU);
     assert_eq!(
-        pal_sys.take_dmc_sample(),
+        tamper(&mut pal_sys, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc016,
             byte: 0xab,
@@ -1048,7 +1048,7 @@ fn pal_phi2_gated_oe_and_io_exec_split_decode_vs_dendy_contiguous_oe() {
         run_to(&mut dendy_sys, 25 * DENDY_CPU);
         assert_eq!(dendy_sys.machine().joy.shifts_done[0], 1);
         assert_eq!(
-            dendy_sys.take_dmc_sample(),
+            tamper(&mut dendy_sys, |m| m.dma.take_dmc_sample()),
             Some(DmcTransfer {
                 address: 0xc016,
                 byte: expected_dmc_byte,

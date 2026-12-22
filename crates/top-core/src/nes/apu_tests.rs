@@ -55,7 +55,7 @@ fn dmc_reader_halts_on_get_after_either_enable_phase_and_irq_is_acknowledged_by_
         let mut sys = new(config, &rom);
         run(&mut sys, (fetch + 1) * CPU);
         assert_eq!(
-            sys.take_dmc_sample(),
+            tamper(&mut sys, |m| m.dma.take_dmc_sample()),
             Some(DmcTransfer {
                 address: 0xc080,
                 byte: 0xff,
@@ -92,7 +92,7 @@ fn real_dmc_repeated_read_clocks_both_controller_wirings() {
             tamper(&mut sys, |m| m.joy.shift[port] = 0x02);
             run(&mut sys, 56 * CPU);
             assert_eq!(
-                sys.take_dmc_sample().map(|sample| sample.m2_cycle),
+                tamper(&mut sys, |m| m.dma.take_dmc_sample()).map(|sample| sample.m2_cycle),
                 Some(36)
             );
             assert_eq!(sys.machine().joy.shifts_done[port], shifts);
@@ -115,12 +115,12 @@ fn real_dmc_load_wins_an_overlapping_oam_get() {
     run(&mut system, 38 * CPU);
     assert_eq!(system.dma_state().oam_index, 1);
     assert_eq!(system.peek_oam(0), 3);
-    assert_eq!(system.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut system, |m| m.dma.take_dmc_sample()), None);
 
     run(&mut system, 40 * CPU);
     assert_eq!(system.dma_state().oam_index, 1);
     assert_eq!(
-        system.take_dmc_sample(),
+        tamper(&mut system, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc080,
             byte: 0xff,

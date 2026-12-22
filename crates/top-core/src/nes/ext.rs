@@ -16,8 +16,8 @@ use top_state::{
 use top_time::Time;
 
 use super::{
-    Core1Snapshot, Core1SnapshotError, DmaState, DmcTransfer, FdsBoard, NesBoard, NesBootMedia,
-    NesConfig, NesDebugHook, NesDebugView, NesEditError, NesFaultProbe, NesFileTools, NesFrameRun,
+    Core1Snapshot, Core1SnapshotError, DmaState, FdsBoard, NesBoard, NesBootMedia, NesConfig,
+    NesDebugHook, NesDebugView, NesEditError, NesFaultProbe, NesFileTools, NesFrameRun,
     NesFrameSteps, NesFrameWorkspace, NesHostEvent, NesHostEventError, NesMachine, NesMemory,
     NesMemoryChange, NesPowerOnError, NesRasterPosition, NromCart, ScriptedDmcRequester,
     Sunsoft5bAudio,
@@ -419,10 +419,6 @@ pub trait NesDebugExt: Sized {
 
     /// Detach any scripted DMC requester.
     fn clear_scripted_dmc(&mut self);
-
-    /// Consume and return the most recently completed DMC sample fetch, if any.
-    #[must_use]
-    fn take_dmc_sample(&mut self) -> Option<DmcTransfer>;
 
     /// Advance with ADR-0013 debugger stop discovery, replay, and tie collection
     /// up to `target` (exclusive).
