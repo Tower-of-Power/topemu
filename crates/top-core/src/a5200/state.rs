@@ -188,10 +188,9 @@ impl StampedInput {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum SlotPhase {
-    #[default]
     Closed,
     Dma,
     Rdy,
@@ -231,27 +230,23 @@ pub(super) struct BoardState {
     pub(super) retime: u64,
 }
 
-impl Default for BoardState {
-    fn default() -> Self {
-        Self {
-            next_half: 0,
-            cpu_bus: 0,
-            shared_bus: 0,
-            held_read: None,
-            phase: SlotPhase::Closed,
-            reset_pending: false,
-            reset_held: false,
-            pads: [Pad::EMPTY; 4],
-            consol: None,
-            queue_len: 0,
-            queue: [StampedInput::VACANT; QUEUE as usize],
-            fields: 0,
-            retime: 0,
-        }
-    }
-}
-
 impl BoardState {
+    pub(super) const COLD: Self = Self {
+        next_half: 0,
+        cpu_bus: 0,
+        shared_bus: 0,
+        held_read: None,
+        phase: SlotPhase::Closed,
+        reset_pending: false,
+        reset_held: false,
+        pads: [Pad::EMPTY; 4],
+        consol: None,
+        queue_len: 0,
+        queue: [StampedInput::VACANT; QUEUE as usize],
+        fields: 0,
+        retime: 0,
+    };
+
     pub(super) fn push_input(&mut self, event: StampedInput) -> Result<(), Error> {
         let len = usize::from(self.queue_len);
         if len == self.queue.len() {

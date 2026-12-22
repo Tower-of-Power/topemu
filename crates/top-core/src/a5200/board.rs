@@ -253,7 +253,7 @@ impl System<A5200> {
         let board = BoardState {
             cpu_bus: bus,
             shared_bus: bus,
-            ..BoardState::default()
+            ..BoardState::COLD
         };
         let identity = params.machine_identity();
         let machine = Machine {
