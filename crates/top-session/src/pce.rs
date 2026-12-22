@@ -33,6 +33,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod video;
+mod video_debug;
 
 pub use debug::{PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_PHYSICAL_SPACE, PCE_WRAM_SPACE};
 pub use movie::{PceMovie, PceMovieEntry};
@@ -615,7 +616,7 @@ impl CoreSession for PceSession {
             .filter(|_| ctl.phase == ExecutionPhase::Retained);
         // A stop that lands on the rollover itself: the field is delivered first.
         let mut boundary_stop = None;
-        let end = if ctl.phase == ExecutionPhase::Retained && self.debugger.armed() {
+        let end = if ctl.phase == ExecutionPhase::Retained && self.debugger.observing() {
             match self.run_armed(target) {
                 Ok(stop) => boundary_stop = stop,
                 Err(reason) => return RunOutcome::Stopped(reason),
@@ -667,7 +668,7 @@ impl CoreSession for PceSession {
             && !resumed
             && ctl.phase == ExecutionPhase::Retained
             && !paused
-            && !self.debugger.armed()
+            && !self.debugger.observing()
             && boundary_stop.is_none()
             && let Some(picture) = self.predict()
         {

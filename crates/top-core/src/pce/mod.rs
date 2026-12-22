@@ -36,7 +36,7 @@ pub use mapper::arcade::{PceArcadePort, PceArcadeView};
 pub use profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
 pub use state::PceFileTools;
 pub use top_bus::pce_observe::{
-    Address as PceAddress, PceFact, PceObservation, StorageByte, TransferPhase, VideoOwner,
+    Address as PceAddress, PceFact, PceObservation, StorageByte, TransferPhase, VdcLine, VideoOwner,
 };
 pub use video::PCE_BLANK;
 

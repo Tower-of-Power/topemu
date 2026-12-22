@@ -28,6 +28,7 @@ mod neo_events;
 mod neo_faults;
 mod neo_system;
 mod ngp;
+mod pce_video;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -57,6 +58,7 @@ pub use neo_events::*;
 pub use neo_faults::*;
 pub use neo_system::*;
 pub use ngp::*;
+pub use pce_video::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -2557,6 +2559,50 @@ pub trait Probe {
     /// # Errors
     /// Refuses cuts outside the supported capture window.
     fn snes_capture_spc(&self, _tags: &SnesSpcTags) -> Result<Vec<u8>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe provides the PC Engine video viewers (`#597`).
+    fn pce_video_supported(&self) -> bool {
+        false
+    }
+
+    /// Read VDC `chip` (0 or 1), the VCE and the VPC at the cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `InvalidTarget` for a VDC that
+    /// is not fitted.
+    fn pce_video_view(&self, _chip: u8) -> Result<PceVideoDebug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the PC Engine per-line raster log is recording, or `None`
+    /// without one.
+    fn pce_raster_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop the raster log. Stopping releases it.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn set_pce_raster_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Drop the recorded lines and keep recording.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn clear_pce_raster_history(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The recorded lines, while the log is recording.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` while off.
+    fn pce_raster_log(&self) -> Result<PceRasterLog, DebugError> {
         Err(DebugError::Unsupported)
     }
 

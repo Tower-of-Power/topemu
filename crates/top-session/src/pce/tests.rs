@@ -4,7 +4,7 @@ use alloc::{vec, vec::Vec};
 use top_core::av::{
     Aperture, FieldInfo, FrameSink, Parity, PixelCode, SourceId, Span, VideoStandard,
 };
-use top_host_api::{AudioSink, Effect, EffectSink};
+use top_host_api::{AudioSink, Effect, EffectSink, Probe};
 
 use super::*;
 
@@ -452,4 +452,27 @@ fn only_file_restore_detaches_and_the_notice_identifies_the_private_store() {
     assert_eq!(session.export_save(store).unwrap(), original);
     assert_eq!(session.primary_save(store).unwrap(), changed);
     assert!(session.save_write(store).is_none());
+}
+
+#[test]
+fn the_raster_log_records_each_line_once_and_changes_nothing() {
+    let mut plain = boot();
+    let mut logged = boot();
+    logged.set_pce_raster_tracking(true).unwrap();
+    for _ in 0..3 {
+        frame(&mut plain, &mut Audio::default());
+        frame(&mut logged, &mut Audio::default());
+    }
+    assert_eq!(logged.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(logged.digests(), plain.digests());
+    let log = logged.pce_raster_log().unwrap();
+    let field = log.fields.first().expect("a complete field");
+    let lines: Vec<_> = field.lines[0].iter().map(|row| row.line).collect();
+    assert_eq!(lines, (0..lines.len() as u16).collect::<Vec<_>>());
+    assert!(field.lines[1].is_empty());
+    let view = logged.pce_video_view(0).unwrap();
+    assert_eq!((view.chip, view.chips), (0, 1));
+    assert!(logged.pce_video_view(1).is_err());
+    logged.set_pce_raster_tracking(false).unwrap();
+    assert!(logged.pce_raster_log().is_err());
 }

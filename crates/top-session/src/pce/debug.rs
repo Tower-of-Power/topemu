@@ -12,7 +12,9 @@
 //! - **Views**: registers with the eight MPRs, the listing around the PC, and the
 //!   CPU logical, CPU physical and work RAM spaces.
 //!
-//! Writes, watchpoints, traces and the video views are not offered (#589).
+//! Writes, watchpoints and traces are not offered (#589). The video views and
+//! the raster log (#597) live in `video_debug`. The log records only while the
+//! run goes through this observer, and a load or rewind empties it.
 //!
 //! # Where a stop cuts
 //!
@@ -36,12 +38,12 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop, LastWriter,
-    ListingLine, Location, Probe, Register, Rule, RuleId, RuleSelector, SourceId, StepUnit,
-    StopDetail, StopReason, Time,
+    ListingLine, Location, PceRasterLog, PceVideoDebug, Probe, Register, Rule, RuleId,
+    RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
 };
 use top_probe::huc6280;
 
-use super::PceSession;
+use super::{PceSession, video_debug::RasterCapture};
 use crate::system::stopped;
 
 /// The `HuC6280`.
@@ -90,14 +92,19 @@ struct Watch {
     /// The instruction the last stop reported. Continuing must not report it
     /// again, even when the core dropped its resume keys.
     reported: Option<u64>,
+    /// The raster log while it records (#597).
+    raster: RasterCapture,
 }
 
 impl Observer for Watch {
     type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
-    const BUS_STREAMS: bool = false;
+    /// The raster log reads the board's video facts.
+    const BUS_STREAMS: bool = true;
 
-    fn event(&mut self, _: u8, _: &Event) {}
+    fn event(&mut self, _: u8, event: &Event) {
+        self.raster.event(event);
+    }
 
     fn apply(&mut self, _: u16, _: &Apply) {}
 
@@ -136,13 +143,17 @@ impl Observer for Watch {
     }
 }
 
-/// The observer keeps no history of its own, so a withdrawn pass restores nothing.
+/// A withdrawn pass also withdraws the lines it recorded.
 impl Rewind for Watch {
-    type Mark = ();
+    type Mark = RasterCapture;
 
-    fn mark(&mut self) {}
+    fn mark(&mut self) -> RasterCapture {
+        self.raster.clone()
+    }
 
-    fn rewind(&mut self, (): &()) {}
+    fn rewind(&mut self, mark: &RasterCapture) {
+        self.raster.clone_from(mark);
+    }
 }
 
 pub(super) struct Debugger {
@@ -162,8 +173,22 @@ impl Debugger {
         !self.exec.obs.rules.is_empty() || self.exec.obs.step.is_some()
     }
 
+    /// Whether the run must go through the observed path.
+    pub(super) fn observing(&self) -> bool {
+        self.armed() || self.exec.obs.raster.recording()
+    }
+
+    pub(super) fn raster(&self) -> &RasterCapture {
+        &self.exec.obs.raster
+    }
+
+    pub(super) fn raster_mut(&mut self) -> &mut RasterCapture {
+        &mut self.exec.obs.raster
+    }
+
     /// The timeline changed under the debugger: a load or a rewind. Rules stay.
     pub(super) fn timeline_changed(&mut self) {
+        self.exec.obs.raster.clear();
         self.exec.obs.step = None;
         self.exec.obs.reported = None;
     }
@@ -341,6 +366,35 @@ impl PceSession {
 }
 
 impl Probe for PceSession {
+    fn pce_video_supported(&self) -> bool {
+        self.system.pce_video().is_some()
+    }
+
+    fn pce_video_view(&self, chip: u8) -> Result<PceVideoDebug, DebugError> {
+        super::video_debug::snapshot(&self.system, chip)
+    }
+
+    fn pce_raster_tracking(&self) -> Option<bool> {
+        self.system
+            .pce_video()
+            .is_some()
+            .then(|| self.debugger.raster().recording())
+    }
+
+    fn set_pce_raster_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.debugger.raster_mut().set(enabled);
+        Ok(())
+    }
+
+    fn clear_pce_raster_history(&mut self) -> Result<(), DebugError> {
+        self.debugger.raster_mut().clear();
+        Ok(())
+    }
+
+    fn pce_raster_log(&self) -> Result<PceRasterLog, DebugError> {
+        self.debugger.raster().log().ok_or(DebugError::Refused)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

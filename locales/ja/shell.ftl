@@ -984,3 +984,130 @@ shell-chip-hosted-core-description = ホストされた libretro コア { $name 
 shell-chip-hosted-core-version-description = ホストされた libretro コア { $name } { $version } で実行中。
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
+
+## PC Engine video viewers (#597).
+
+# Context: Video debugger tab of a PC Engine game. Room: ~10 characters.
+shell-debugger-pce-tab = 映像
+# Context: PC Engine video panel while the other video chip is being read. Room: one line.
+shell-debugger-pce-reading = セッションを読み込み中…
+# Context: PC Engine video panel when the viewers cannot be read. Room: one line.
+shell-debugger-pce-unavailable = この停止位置では映像ビューアーを使用できません。
+# Context: Button that picks one of the two video chips of a SuperGrafx; VDC is the chip name. Room: ~8 characters.
+shell-debugger-pce-vdc = VDC { $number }
+# Context: Page button in the PC Engine video panel: tile graphics. Room: ~12 characters.
+shell-debugger-pce-tiles = タイル
+# Context: Page button and table column: color palette. Room: ~12 characters.
+shell-debugger-pce-palette = パレット
+# Context: Page button: chip registers. Room: ~12 characters.
+shell-debugger-pce-registers = レジスタ
+# Context: Page button: per-line raster information. Room: ~12 characters.
+shell-debugger-pce-raster = ラスター
+# Context: Choice of which tiles to show: the background's. Room: ~24 characters.
+shell-debugger-pce-background-tiles = 背景タイル
+# Context: Choice of which tiles to show: the 16×16 sprite blocks. Room: ~24 characters.
+shell-debugger-pce-sprite-cells = スプライトセル
+# Context: Palette picker entry; $number is 0–15. Room: ~14 characters.
+shell-debugger-pce-palette-number = パレット { $number }
+# Context: Checkbox: draw sprite cells from the second pair of bit planes. Room: ~28 characters.
+shell-debugger-pce-plane-pair = 2番目のプレーン組
+# Context: Tooltip of a sprite cell; $cell and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-cell-hover = セル { $cell } · VRAM ワード { $address }
+# Context: Tooltip of a background tile; $tile and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-tile-hover = タイル { $tile } · VRAM ワード { $address }
+# Context: Size of the background map (BAT) in tiles. Room: one line.
+shell-debugger-pce-bat-size = BAT: { $width }×{ $height } タイル
+# Context: Legend of the outline drawn on the map; BXR and BYR are register names. Room: one line.
+shell-debugger-pce-bat-window = 枠: BXR/BYR 位置の画面範囲（マップ端で折り返し）
+# Context: Tooltip of a map cell; $tile is a hexadecimal number. Room: one line.
+shell-debugger-pce-bat-hover = 列 { $column }、行 { $row } · タイル { $tile } · パレット { $palette }
+# Context: Sprite page: no screen line exceeds the sprite limit. Room: one line.
+shell-debugger-pce-no-overflow = スプライトセルが16個を超えるラインはありません。
+# Context: Sprite page warning; $lines is a list such as 3–5, 9. Room: one line.
+shell-debugger-pce-overflow-lines = スプライト上限を超えるライン: { $lines }
+# Context: Slider that picks the screen line to inspect. Room: ~20 characters.
+shell-debugger-pce-display-line = 画面ライン
+# Context: Sprite use of the chosen screen line. Room: one line.
+shell-debugger-pce-line-load = ライン { $line }: 必要セル { $cells }、表示は最大 { $limit }
+# Context: Note under the sprite counts; SATB is the sprite table. Room: two lines.
+shell-debugger-pce-selection-note = SATB の順に選択されます。ブランキングが短いと、さらにセルが欠けることがあります。
+# Context: Sprite table column: the sprite picture. Room: ~10 characters.
+shell-debugger-pce-image = 画像
+# Context: Sprite table column: width and height. Room: ~10 characters.
+shell-debugger-pce-size = サイズ
+# Context: Sprite table column: pattern number. Room: ~10 characters.
+shell-debugger-pce-pattern = パターン
+# Context: Sprite table column: priority over the background. Room: ~12 characters.
+shell-debugger-pce-priority = 優先度
+# Context: Sprite table column: mirroring. Room: ~10 characters.
+shell-debugger-pce-flip = 反転
+# Context: Sprite table column: state on the chosen screen line. Room: ~14 characters.
+shell-debugger-pce-on-line = このライン
+# Context: Sprite priority value: drawn over the background. Room: ~10 characters.
+shell-debugger-pce-front = 前面
+# Context: Sprite priority value: drawn behind the background. Room: ~10 characters.
+shell-debugger-pce-behind = 背面
+# Context: Sprite state on the line: displayed. Room: ~12 characters.
+shell-debugger-pce-shown = 表示
+# Context: Sprite state on the line: cut by the sprite limit. Room: ~12 characters.
+shell-debugger-pce-dropped = 除外
+# Context: Sprite state on the line: half cut by the sprite limit. Room: ~16 characters.
+shell-debugger-pce-partly-dropped = 半分除外
+# Context: Heading over the background colors. Room: ~28 characters.
+shell-debugger-pce-background-palettes = 背景パレット
+# Context: Heading over the sprite colors. Room: ~28 characters.
+shell-debugger-pce-sprite-palettes = スプライトパレット
+# Context: Tooltip of a color; $index and $value are hexadecimal numbers. Room: one line.
+shell-debugger-pce-entry = エントリ { $index } · 値 { $value }
+# Context: Raster page: where the beam stopped; clocks are master clocks. Room: one line.
+shell-debugger-pce-beam = ライン { $line }、クロック { $clocks }、ラスターカウンタ { $counter }
+# Context: Programmed horizontal display window in dots. Room: one line.
+shell-debugger-pce-horizontal = 水平: 同期 { $sync }、開始 { $start }、幅 { $width }、終了 { $end } ドット
+# Context: Programmed vertical display window in lines. Room: one line.
+shell-debugger-pce-vertical = 垂直: 同期 { $sync }、開始 { $start }、高さ { $height }、終了 { $end } ライン
+# Context: Burst mode (display off for the whole field) is active. Room: one line.
+shell-debugger-pce-burst-on = バーストモード: オン
+# Context: Burst mode is not active. Room: one line.
+shell-debugger-pce-burst-off = バーストモード: オフ
+# Context: Registers of the VRAM copy (DMA); values are hexadecimal. Room: one line.
+shell-debugger-pce-vram-dma = VRAM DMA: 転送元 { $source }、転送先 { $destination }、長さ { $length }
+# Context: Sprite table copy that runs when requested. Room: one line.
+shell-debugger-pce-satb-once = SATB DMA: 転送元 { $source }、要求時のみ
+# Context: Sprite table copy that runs every field. Room: one line.
+shell-debugger-pce-satb-repeat = SATB DMA: 転送元 { $source }、毎フィールド
+# Context: Button that starts recording per-line information. Room: ~20 characters.
+shell-debugger-pce-start-capture = 記録開始
+# Context: Button that stops the recording. Room: ~20 characters.
+shell-debugger-pce-stop-capture = 記録停止
+# Context: Button that empties the recording. Room: ~20 characters.
+shell-debugger-pce-clear-capture = 履歴を消去
+# Context: Note under the recording buttons. Room: two lines.
+shell-debugger-pce-capture-hint = 開始後に実行またはステップしてください。停止やステートの読み込みで記録は破棄されます。
+# Context: Checkbox: show the field before the one in progress. Room: ~28 characters.
+shell-debugger-pce-previous-field = 前のフィールドを表示
+# Context: Heading of the recorded lines; $field is the field number. Room: one line.
+shell-debugger-pce-field = フィールド { $field }
+# Context: Raster table column: video line. Room: ~8 characters.
+shell-debugger-pce-line = ライン
+# Context: Raster table column: the chip's raster counter. Room: ~10 characters.
+shell-debugger-pce-counter = カウンタ
+# Context: Raster table column: display, blanking or burst. Room: ~10 characters.
+shell-debugger-pce-state = 状態
+# Context: Raster table column: clock of the line where the raster interrupt fired. Room: ~12 characters.
+shell-debugger-pce-compare-clock = RCR クロック
+# Context: Raster table value: burst mode. Room: ~10 characters.
+shell-debugger-pce-burst = バースト
+# Context: Raster table value: picture lines. Room: ~10 characters.
+shell-debugger-pce-display = 表示
+# Context: Raster table value: lines outside the picture. Room: ~10 characters.
+shell-debugger-pce-blanking = ブランク
+# Context: SuperGrafx priority chip: width of one of its two windows. Room: one line.
+shell-debugger-pce-window = ウィンドウ { $number } の幅: { $width }
+# Context: SuperGrafx: which video chip the ST0, ST1 and ST2 instructions write. Room: one line.
+shell-debugger-pce-st-target = ST0～ST2 の書き込み先: VDC { $number }
+# Context: Button that saves the shown graphics as a PNG file. Room: ~16 characters.
+shell-debugger-pce-save-png = PNG を保存…
+# Context: Context menu item: copy the picture. Room: ~24 characters.
+shell-debugger-pce-copy-image = 画像をコピー
+# Context: Context menu item: save the picture. Room: ~24 characters.
+shell-debugger-pce-save-image = 画像を保存…

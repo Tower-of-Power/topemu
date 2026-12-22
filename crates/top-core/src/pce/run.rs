@@ -8,7 +8,7 @@ use top_bus::{
     Size, SourceId,
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
-    pce_observe::{PceFact, PceObservation, TransferPhase, VideoOwner},
+    pce_observe::{PceFact, PceObservation, TransferPhase, VdcLine, VideoOwner},
 };
 use top_huc6270::BusOwner;
 use top_huc6280::{Access, AccessKind, Direction, Event as CpuEvent, Phase, Retirement};
@@ -249,6 +249,30 @@ impl Machine {
         }
         if let Some((field, line)) = line {
             fact(run, at, VIDEO, PceFact::Raster { field, line });
+            if observe && let Some(chips) = self.devices.video.chips() {
+                for (chip, vdc) in (0u8..).zip(chips.vdcs()) {
+                    let Some(vdc) = vdc else { continue };
+                    let beam = vdc.beam();
+                    let register = |index| vdc.peek_register(index).unwrap_or_default();
+                    fact(
+                        run,
+                        at,
+                        VIDEO,
+                        PceFact::VdcLine {
+                            chip,
+                            line: VdcLine {
+                                relative: beam.relative_line,
+                                rcr: register(6),
+                                cr: register(5),
+                                bxr: register(7),
+                                byr: register(8),
+                                display: beam.vertical_display,
+                                burst: vdc.burst(),
+                            },
+                        },
+                    );
+                }
+            }
         }
     }
 
