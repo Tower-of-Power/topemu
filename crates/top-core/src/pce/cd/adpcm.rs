@@ -78,7 +78,7 @@ pub struct AdpcmView {
 }
 
 impl AdpcmView {
-    pub(in crate::pce) fn valid(self, cut: u64) -> bool {
+    pub(in crate::pce) fn valid(&self, cut: u64) -> bool {
         self.length <= LENGTH_MASK
             && self.flags & !(HALF | END) == 0
             && self.divider_minus_one < 16
@@ -109,11 +109,13 @@ impl AdpcmView {
             })
     }
 
-    const fn period(self) -> u64 {
+    const fn period(&self) -> u64 {
         BASE_PERIOD * (self.divider_minus_one as u64 + 1)
     }
 
-    fn next_sample(self) -> Option<u64> {
+    // Between nibble edges the service ticks only add credit. Catch that
+    // credit up before changing the divider, even if the old edge was far away.
+    fn next_sample(&self) -> Option<u64> {
         self.phase_at.map(|at| {
             at + self
                 .period()
