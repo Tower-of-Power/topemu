@@ -648,7 +648,27 @@ impl Ym2151 {
     }
 
     /// Advance by input clocks, emitting each completed frame as [left, right].
-    pub fn advance(&mut self, mut clocks: u64, mut output: impl FnMut([i16; 2])) {
+    pub fn advance(&mut self, clocks: u64, mut output: impl FnMut([i16; 2])) {
+        self.advance_frames::<false>(clocks, 0, |sample, _| output(sample));
+    }
+
+    /// Emit the canonical frame and an optional channel-masked listening frame.
+    /// The mask affects only the second output; all operators keep running.
+    pub fn advance_with_listening(
+        &mut self,
+        clocks: u64,
+        enabled: u8,
+        output: impl FnMut([i16; 2], [i16; 2]),
+    ) {
+        self.advance_frames::<true>(clocks, enabled, output);
+    }
+
+    fn advance_frames<const LISTENING: bool>(
+        &mut self,
+        mut clocks: u64,
+        enabled: u8,
+        mut output: impl FnMut([i16; 2], [i16; 2]),
+    ) {
         while clocks != 0 {
             let frame = CLOCKS_PER_FRAME - u32::from(self.frame_clocks);
             let mut step = frame.min(u32::try_from(clocks).unwrap_or(u32::MAX));
@@ -671,7 +691,8 @@ impl Ym2151 {
             }
             if step == frame {
                 self.frame_clocks = 0;
-                output(self.synthesize());
+                let (canonical, listening) = self.synthesize::<LISTENING>(enabled);
+                output(canonical, listening);
             } else {
                 self.frame_clocks += step.to_le_bytes()[0];
             }
@@ -699,6 +720,17 @@ impl Ym2151 {
     #[must_use]
     pub const fn registers(&self) -> &[u8; 256] {
         &self.registers
+    }
+
+    /// Current timer countdowns and per-channel operator key states.
+    /// Operators are in M1, M2, C1, C2 register order.
+    #[must_use]
+    pub fn debug_status(&self) -> ([u32; 2], [[bool; 4]; 8]) {
+        (
+            self.timers,
+            self.channels
+                .map(|channel| channel.operators.map(|op| op.manual || self.csm_key)),
+        )
     }
 
     /// Number of input edges since the last stereo frame.
