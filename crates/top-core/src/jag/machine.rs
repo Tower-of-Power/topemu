@@ -272,7 +272,10 @@ impl JagMachine {
             };
             let busy = core::mem::take(&mut board.gpu_host_busy);
             let tick = if D::ENABLED {
-                let (tick, trace) = board.gpu.tick_debug(&mut port, busy);
+                let (tick, trace) =
+                    board
+                        .gpu
+                        .tick_debug_faults(&mut port, busy, debug.faults_enabled());
                 observe_risc(debug, Variant::Gpu, tick, trace);
                 tick
             } else {

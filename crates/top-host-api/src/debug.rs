@@ -2693,6 +2693,29 @@ pub trait Probe {
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether Jaguar guest-fault diagnostics are enabled, if supported.
+    fn jag_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` for other systems or `Refused` during an integrity claim.
+    fn set_jag_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns `Unavailable` while diagnostics are disabled.
+    fn jag_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unavailable)
+    }
+
+    /// # Errors
+    /// Returns `Unavailable` while diagnostics are disabled.
+    fn clear_jag_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unavailable)
+    }
+
     /// `None` when the probe has no Jaguar video viewers; otherwise whether
     /// passes are being recorded.
     fn jag_video_tracking(&self) -> Option<bool> {

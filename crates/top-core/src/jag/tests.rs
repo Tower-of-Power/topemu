@@ -1558,12 +1558,17 @@ fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
 
 #[derive(Default)]
 struct DebugCapture {
+    faults: bool,
     start: bool,
     slot: bool,
     stop_on_gpu_write: bool,
     retained: Vec<(u64, DebugEvent)>,
 }
 impl super::debug::Debugger for DebugCapture {
+    fn faults_enabled(&self) -> bool {
+        self.faults
+    }
+
     fn check(&mut self, at: u64, events: &[DebugEvent]) -> Option<u64> {
         if self.start
             && events.iter().any(|event| {
@@ -1700,6 +1705,51 @@ fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
         DebugEvent::DramWrite { access, .. } if access.master == GPU && access.address == 0x1008
             && access.pc == Some(0xf0_3006) && access.data == 7
     )));
+}
+
+#[test]
+fn debugger_faults_observe_only_the_retained_taken_slot() {
+    use top_bus::guest::GuestDiagnosticKind;
+
+    let execute = |condition: u32, faults| {
+        let mut sys = system(0);
+        let period = sys.jag_timebase().system_period().get();
+        run(&mut sys, &mut Play, 512 * period);
+        debug_gpu_program(&mut sys);
+        let board = &mut sys.machine.sys.board;
+        // JR +3, MOVEI R0 with its two literal words, then a local loop.
+        for (addr, first, second) in [
+            (0xf0_3000, (53_u32 << 10) | (3 << 5) | condition, 38 << 10),
+            (0xf0_3004, 0x1234, 0xabcd),
+        ] {
+            board.gpu.write_local(addr, first << 16 | second);
+            board.sync_gpu_word(addr);
+        }
+        let mut capture = DebugCapture {
+            faults,
+            ..Default::default()
+        };
+        let mut slot = sys.slot();
+        let end = Time::jag(640 * period);
+        sys.jag_run_debug_until_av(end, &mut slot, &mut capture, &mut (), &mut ())
+            .unwrap();
+        let found = capture
+            .retained
+            .iter()
+            .filter_map(|&(_, event)| match event {
+                DebugEvent::GuestFault(diagnostic) => Some((diagnostic.kind, diagnostic.address)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (position(&sys), found)
+    };
+
+    let (observed, found) = execute(0, true);
+    assert_eq!(found, [(GuestDiagnosticKind::JagSlotMove, 0xf0_3002)]);
+    let (unobserved, found) = execute(0, false);
+    assert!(found.is_empty());
+    assert_eq!(observed, unobserved);
+    assert!(execute(3, true).1.is_empty());
 }
 
 #[test]

@@ -46,6 +46,7 @@ pub enum DebugEvent {
         handler: Option<u32>,
     },
     Reset,
+    GuestFault(top_bus::guest::GuestDiagnostic),
     FieldStart,
     FieldEnd {
         end: u64,
@@ -143,6 +144,10 @@ pub enum DebugEvent {
 /// A phase can be inspected at the current cut before it is retained.
 /// A returned stop edge may be this phase's edge or a later boundary.
 pub trait Debugger {
+    fn faults_enabled(&self) -> bool {
+        false
+    }
+
     fn bus_timeline_enabled(&self) -> bool {
         false
     }
@@ -156,6 +161,10 @@ pub trait Debugger {
 }
 
 pub(super) trait Capture {
+    fn faults_enabled(&self) -> bool {
+        false
+    }
+
     fn bus_timeline_enabled(&self) -> bool {
         false
     }
@@ -178,11 +187,16 @@ impl Capture for () {
 struct Phase {
     events: Vec<DebugEvent>,
     load: bool,
+    faults: bool,
     bus_timeline: bool,
     waiting: Option<u8>,
 }
 
 impl Capture for Phase {
+    fn faults_enabled(&self) -> bool {
+        self.faults
+    }
+
     fn bus_timeline_enabled(&self) -> bool {
         self.bus_timeline
     }
@@ -239,6 +253,9 @@ pub(super) fn observe_risc(
     tick: top_jrisc::Tick,
     trace: top_jrisc::DebugTick,
 ) {
+    if debug.faults_enabled() {
+        super::faults::risc(debug, variant, trace);
+    }
     let master = risc_master(variant);
     if let Some(pc) = trace.handler {
         debug.push(DebugEvent::RiscHandler { variant, pc });
@@ -330,6 +347,7 @@ impl JagMachine {
         let mut phase = Phase {
             events: Vec::new(),
             load: debugger.load_enabled(),
+            faults: debugger.faults_enabled(),
             bus_timeline: debugger.bus_timeline_enabled(),
             waiting: None,
         };

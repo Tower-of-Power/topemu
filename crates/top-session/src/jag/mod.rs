@@ -28,6 +28,7 @@ use crate::{PauseHandle, WriteAck, md::NoMemory};
 
 mod bus_debug;
 mod debug;
+mod faults;
 mod input;
 mod metrics;
 mod movie;
@@ -532,6 +533,7 @@ impl JagSession {
         });
         let mut audio = presentation::Audio(ctl.audio.then_some(audio));
         self.private |= ctl.phase != ExecutionPhase::Retained;
+        self.debug.retain_faults = ctl.phase == ExecutionPhase::Retained;
         self.video
             .enable(ctl.video, self.system.jag_timebase().system_period());
         loop {
@@ -851,6 +853,13 @@ impl CoreSession for JagSession {
         }
         report
     }
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debug
+            .faults
+            .as_deref_mut()
+            .map_or_else(Vec::new, faults::Faults::take)
+    }
+
     fn probe(&mut self) -> Option<&mut dyn Probe> {
         if self.integrity_mode() {
             None

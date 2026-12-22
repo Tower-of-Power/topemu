@@ -482,6 +482,9 @@ impl Arbiter {
         };
         let req = grant.req;
         let expired = req.owner == OP && board.op.expired_beat(req.ready);
+        if D::ENABLED && debug.faults_enabled() && !expired {
+            observe_fault(board, req, grant.beat, at, debug);
+        }
         let (data, status) = if expired {
             (0, CycleStatus::OpenBus)
         } else {
@@ -608,6 +611,60 @@ impl Arbiter {
     pub fn refresh_deadline(&self) -> Option<u64> {
         self.state.refresh_at
     }
+}
+
+fn observe_fault(board: &Board, req: Request, beat: Beat, at: u64, debug: &mut impl Capture) {
+    use super::super::faults::{diagnostic, dsp_dram_store};
+    use top_bus::guest::{GuestAccess, GuestCpu, GuestDiagnosticKind as Kind};
+
+    let write = req.kind.is_write();
+    let kind =
+        match beat.target {
+            Target::Dram0 | Target::Dram1
+                if req.owner == DSP
+                    && dsp_dram_store(req.kind, req.width, board.jerry.dma_enabled()) =>
+            {
+                Kind::JagDspDmaStore
+            }
+            // Blitter note 3, with B_STOP controls from note 10.
+            Target::Asic
+                if write
+                    && (0xf0_2200..=0xf0_229f).contains(&beat.addr)
+                    && board.blitter.debug_active_write(beat) =>
+            {
+                Kind::JagActiveBlitterWrite
+            }
+            // Microwire notes 3 and 4. Match the cartridge's real SK lane.
+            Target::Asic if beat.addr & !1 == 0xf1_4800 => {
+                let (data, mask) = beat.word();
+                if mask & 1 == 0
+                    || !board.cart.eeprom.as_ref().is_some_and(|eeprom| {
+                        eeprom.debug_protected_clock(write && data & 1 != 0, at)
+                    })
+                {
+                    return;
+                }
+                Kind::JagEepromProtected
+            }
+            _ => return,
+        };
+    let cpu = match req.owner {
+        CPU => GuestCpu::M68000,
+        GPU => GuestCpu::JagGpu,
+        DSP => GuestCpu::JagDsp,
+        OP => GuestCpu::JagOp,
+        BLITTER => GuestCpu::JagBlitter,
+        _ => return,
+    };
+    let access = if write {
+        GuestAccess::Write
+    } else {
+        GuestAccess::Read
+    };
+    let pc = risc_bus_pc(board, req.owner, req.seq);
+    debug.push(DebugEvent::GuestFault(diagnostic(
+        kind, cpu, access, beat.addr, pc,
+    )));
 }
 
 fn risc_bus_pc(board: &Board, master: u8, sequence: u32) -> Option<u32> {

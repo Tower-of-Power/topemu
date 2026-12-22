@@ -197,6 +197,9 @@
 //!
 //! ## Known unknowns
 //!
+//! - U-2809 — Guest diagnostics for host GPU SRAM contention and USP
+//!   provenance; see also U-2829 for DSP grant timing.
+//!
 //! - U-2800 — Board open-bus values and absent DRAM selects. Blocked on
 //!   hardware. Probe undriven addresses from both masters after alternating
 //!   known bus values, with byte, word and long reads.
@@ -273,6 +276,7 @@
 
 pub mod bus;
 pub mod debug;
+mod faults;
 pub mod ports;
 
 mod av;

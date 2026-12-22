@@ -386,6 +386,24 @@ impl Eeprom {
         }
     }
 
+    /// Whether this clock completes a programming command while protected
+    /// (notes 3 and 4). Partial commands and clocks during busy are ignored.
+    #[must_use]
+    pub fn debug_protected_clock(&self, di: bool, at: u64) -> bool {
+        if self.state.enabled || self.state.busy_until > at {
+            return false;
+        }
+        let width = self.part.address_bits();
+        match self.state.phase {
+            Phase::Write | Phase::WriteAll => self.state.bits == 15,
+            Phase::Command if self.state.bits + 1 == width + 2 => {
+                let command = (self.state.shift << 1) | u16::from(di);
+                command >> width == 3 || command >> (width - 2) == 2
+            }
+            _ => false,
+        }
+    }
+
     /// One clock pulse. A Jaguar read strobe supplies zero on DI.
     pub fn clock(&mut self, di: bool, at: u64) {
         self.advance(at);
@@ -521,6 +539,23 @@ mod tests {
         chip.clock(false, at);
         assert!(chip.data_out());
         word
+    }
+
+    #[test]
+    fn protected_clock_requires_a_complete_program_command() {
+        let mut eeprom = chip(Part::C46);
+        command(&mut eeprom, 1, 5, 0);
+        send(&mut eeprom, 0, 14, 0);
+        assert!(!eeprom.debug_protected_clock(false, 0));
+        eeprom.clock(false, 0);
+        assert!(eeprom.debug_protected_clock(false, 0));
+        eeprom.select();
+        assert!(!eeprom.debug_protected_clock(true, 0));
+
+        command(&mut eeprom, 0, 0x30, 0);
+        command(&mut eeprom, 1, 5, 0);
+        send(&mut eeprom, 0, 15, 0);
+        assert!(!eeprom.debug_protected_clock(false, 0));
     }
 
     #[test]
