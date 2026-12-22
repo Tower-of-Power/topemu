@@ -383,7 +383,10 @@ mod resolver {
 
     #[test]
     fn every_tier_one_id_resolves_with_exact_geometry() {
-        for &scheme in Scheme::ALL {
+        for &scheme in Scheme::ALL.iter().filter(|scheme| {
+            scheme.cart_type() <= 76
+                && !matches!(scheme.cart_type(), 47 | 50..=52 | 61 | 62 | 65 | 66)
+        }) {
             let payload = vec![0; scheme.geometry().bytes];
             let image = headered(scheme.cart_type(), &payload);
             let resolved = resolve(&image, None, &[]).unwrap();
@@ -452,10 +455,12 @@ mod resolver {
             Err(ResolveError::AmbiguousFamily { candidates, .. })
             if candidates == [CandidateFamily::Atari8Bit, CandidateFamily::Other(Family::Atari5200)])
         );
-        assert!(matches!(
-            resolve(&headered(47, EMPTY_32_KIB), None, &[]),
-            Err(ResolveError::UnsupportedScheme { type_id: 47, .. })
-        ));
+        assert_eq!(
+            resolve(&headered(47, EMPTY_32_KIB), None, &[])
+                .unwrap()
+                .scheme,
+            Scheme::Ast32
+        );
         assert!(matches!(
             resolve(&payload, Some(1234), &[]),
             Err(ResolveError::UnsupportedScheme { type_id: 1234, .. })

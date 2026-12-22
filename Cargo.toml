@@ -110,7 +110,7 @@ members = [
     "tools/top-music-cli",
 ]
 # Crates are created only when their first code lands (Fable review §5);
-# `tools/arch_lint.py` already knows the full planned layout.
+# Register new family and chip crates in their own manifests.
 
 # The machine is many small functions across a dozen crates, called once
 # per bus cycle and per dot. Without whole-program inlining the full

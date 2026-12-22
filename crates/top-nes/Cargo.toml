@@ -21,3 +21,7 @@ top-io = { path = "../top-io" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 top-ym2413 = { path = "../top-ym2413" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-6502", "top-apu", "top-ay", "top-cart", "top-io", "top-ym2413"]

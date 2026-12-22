@@ -1011,13 +1011,19 @@
 //!   referenced, or quoted.
 
 use alloc::boxed::Box;
-use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
+use top_state::{MemBlock, Pod, StateError};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+use top_state::{MemClass, MemId};
 
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+use super::mmc3::confirmed;
 use super::{
     board::{AudioStrobe, CpuReadResult, Mirroring, NesBoardTrait, ciram_index},
-    mmc3::{Mmc3State, acknowledge, confirmed, nvram_changed},
+    mmc3::{Mmc3State, acknowledge, nvram_changed},
 };
-use crate::eeprom::{Eeprom, Part, Serial, Wiring};
+use crate::eeprom::{Eeprom, Serial};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+use crate::eeprom::{Part, Wiring};
 
 mod bandai;
 mod discrete;
@@ -1066,6 +1072,7 @@ pub struct Tier2DebugSnapshot {
 }
 
 const KIB: usize = 1024;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 const CART_MEM_PATH: [u8; 4] = [3, 0, 0, 0];
 
 /// Shared register storage. Each group decodes its own register select and
@@ -1245,6 +1252,7 @@ pub struct Tier2Board {
 }
 
 impl Tier2Board {
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
     pub(super) fn new(
         prg: Box<[u8]>,
         chr: Box<[u8]>,
@@ -1808,6 +1816,7 @@ impl NesBoardTrait for Tier2Board {
     }
 }
 
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 fn ram_block(key: u8, battery: bool, len: usize) -> Option<MemBlock> {
     (len != 0).then(|| {
         MemBlock::new(
