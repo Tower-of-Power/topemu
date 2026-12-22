@@ -158,6 +158,8 @@ pub enum Command {
     UndoLoad,
     ImportCdBram(Vec<u8>),
     ExportCdBram,
+    /// Copy the fitted PC-FX external backup card (FX-BMP).
+    ExportPcfxCard,
     Rewind {
         fields: usize,
     },

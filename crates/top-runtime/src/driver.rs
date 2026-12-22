@@ -950,6 +950,13 @@ impl Driver<'_> {
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
+            Command::ExportPcfxCard => {
+                return self
+                    .session
+                    .export_pcfx_card()
+                    .map(|bytes| Reply::State(bytes.to_vec()))
+                    .ok_or(CommandError::State(StateError::Unsupported));
+            }
             Command::Save { label } => {
                 return self
                     .session
@@ -2122,6 +2129,7 @@ impl Driver<'_> {
     }
 }
 
+#[allow(clippy::large_enum_variant)] // Built once per frame and moved straight out.
 enum Delivery {
     None,
     Packet(Picture),
@@ -2685,7 +2693,7 @@ mod tests {
         let av = driver.status.av_info.unwrap();
         assert_eq!((av.width, av.height, av.aspect), (102, 160, rate(51, 80)));
         assert_eq!(driver.status.content_rate, Some(rate(200_000, 2667)));
-        assert_eq!(driver.field_period, Duration::from_nanos(13_335_000));
+        assert_eq!(driver.field_period, Duration::from_micros(13_335));
         assert_eq!(driver.status.pacing, PacingMode::Timer);
         assert!(!driver.cadence_locked);
         assert!(

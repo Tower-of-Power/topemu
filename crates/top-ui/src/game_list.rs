@@ -207,15 +207,17 @@ pub enum ConsoleBoot {
     MegaLdJapan,
     NeoGeoCd,
     Tdo,
+    PcFx,
 }
 
 impl ConsoleBoot {
     /// Every one, in the order the menus list them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::MegaLdUsa,
         Self::MegaLdJapan,
         Self::NeoGeoCd,
         Self::Tdo,
+        Self::PcFx,
     ];
 
     /// The catalogue message that names the item (`shell.ftl`).
@@ -226,6 +228,7 @@ impl ConsoleBoot {
             Self::MegaLdJapan => "shell-menu-console-mega-ld-japan",
             Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
             Self::Tdo => "tdo-start-console",
+            Self::PcFx => "pcfx-start-console",
         }
     }
 }
