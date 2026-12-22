@@ -43,7 +43,7 @@ pub(super) const CPU: u8 = PcfxMaster::Cpu as u8;
 pub(super) const KING: u8 = PcfxMaster::King as u8;
 const VIDEO: u8 = PcfxMaster::Video as u8;
 
-pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video-psg/epoch-4/tie-3/video-2/mixer-1";
+pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video-psg/epoch-5/tie-3/video-2/mixer-1";
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PcfxMaster::COUNT },
     { Resource::Global as usize + 1 },
@@ -70,7 +70,8 @@ pub enum PcfxBiosError {
     Size(usize),
     Unknown,
     FxgaBoard,
-    FixtureOnly,
+    Unqualified(PcfxBiosRevision),
+    ProfileMismatch,
     DiscSet,
     State(StateError),
 }
@@ -82,11 +83,31 @@ impl core::fmt::Display for PcfxBiosError {
             Self::Size(size) => write!(out, "expected a 1 MiB PC-FX BIOS, received {size} bytes"),
             Self::Unknown => out.write_str("unrecognized PC-FX BIOS SHA-1"),
             Self::FxgaBoard => out.write_str("PC-FXGA board is unsupported"),
-            Self::FixtureOnly => {
-                out.write_str("this PC-FX composition only admits synthetic fixtures")
+            Self::Unqualified(revision) => {
+                write!(out, "PC-FX BIOS {revision:?} is pending boot qualification")
             }
+            Self::ProfileMismatch => out.write_str("PC-FX BIOS does not match the console profile"),
             Self::DiscSet => out.write_str("invalid PC-FX disc set"),
             Self::State(error) => write!(out, "PC-FX state initialization failed ({error:?})"),
+        }
+    }
+}
+
+/// Retail firmware admission status, independent of integrity claim eligibility.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PcfxBiosQualification {
+    Admitted,
+    Pending,
+}
+
+impl PcfxBiosRevision {
+    /// Synthetic firmware has no retail qualification row.
+    #[must_use]
+    pub const fn qualification(self) -> Option<PcfxBiosQualification> {
+        match self {
+            Self::Synthetic => None,
+            Self::V100 => Some(PcfxBiosQualification::Admitted),
+            Self::V101 => Some(PcfxBiosQualification::Pending),
         }
     }
 }
@@ -101,22 +122,29 @@ impl PcfxBios {
     /// Resolve a retail console BIOS from the pinned SHA-1 table.
     ///
     /// # Errors
-    /// Refuses missing, wrong-sized, unrecognized or PC-FXGA firmware.
+    /// Refuses absent, wrong-sized, unrecognized, unqualified or PC-FXGA firmware.
     pub fn resolve(bytes: Option<Box<[u8]>>) -> Result<Self, PcfxBiosError> {
         let bytes = bytes.ok_or(PcfxBiosError::Missing)?;
-        let digest = Self::digest(&bytes)?;
-        let hex = alloc::format!("{:x}", Sha1::digest(&bytes));
-        let revision = match hex.as_str() {
+        let hash = Self::digest(&bytes)?;
+        let revision = Self::resolve_digest(&alloc::format!("{hash:x}"))?;
+        Ok(Self {
+            bytes,
+            digest: hash.into(),
+            revision,
+        })
+    }
+
+    fn resolve_digest(hex: &str) -> Result<PcfxBiosRevision, PcfxBiosError> {
+        let revision = match hex {
             hash if hash == PCFX_BIOS_SHA1[0] => PcfxBiosRevision::V100,
             hash if hash == PCFX_BIOS_SHA1[1] => PcfxBiosRevision::V101,
             "a9372202a5db302064c994fcda9b24d29bb1b41c" => return Err(PcfxBiosError::FxgaBoard),
             _ => return Err(PcfxBiosError::Unknown),
         };
-        Ok(Self {
-            bytes,
-            digest,
-            revision,
-        })
+        if revision.qualification() == Some(PcfxBiosQualification::Pending) {
+            return Err(PcfxBiosError::Unqualified(revision));
+        }
+        Ok(revision)
     }
 
     /// Use a project-authored fixture as boot firmware.
@@ -124,7 +152,7 @@ impl PcfxBios {
     /// # Errors
     /// Requires exactly 1 MiB.
     pub fn synthetic(bytes: Box<[u8]>) -> Result<Self, PcfxBiosError> {
-        let digest = Self::digest(&bytes)?;
+        let digest = Self::digest(&bytes)?.into();
         Ok(Self {
             bytes,
             digest,
@@ -132,9 +160,9 @@ impl PcfxBios {
         })
     }
 
-    fn digest(bytes: &[u8]) -> Result<[u8; 20], PcfxBiosError> {
+    fn digest(bytes: &[u8]) -> Result<sha1::digest::Output<Sha1>, PcfxBiosError> {
         if bytes.len() == PCFX_BIOS_SIZE {
-            Ok(Sha1::digest(bytes).into())
+            Ok(Sha1::digest(bytes))
         } else {
             Err(PcfxBiosError::Size(bytes.len()))
         }
@@ -202,10 +230,10 @@ pub struct PcfxMachine {
 }
 
 impl System<Pcfx> {
-    /// Boot with the resolver's console geometry and an explicit fixture BIOS.
+    /// Boot a console with resolved firmware and an empty tray.
     ///
     /// # Errors
-    /// CORE1 accepts fixture firmware and matching geometry only.
+    /// Refuses a profile mismatch or a state initialization failure.
     pub fn pcfx_power_on(
         profile: PcfxProfile,
         bios: PcfxBios,
@@ -214,19 +242,19 @@ impl System<Pcfx> {
         Self::pcfx_power_on_with_discs(profile, bios, instance, Box::default())
     }
 
-    /// Boot the fixture board with an ordered set of normalized discs.
+    /// Boot a console with an ordered set of normalized discs.
     /// The first disc starts mounted. Later swaps use a timed host event.
     ///
     /// # Errors
-    /// Refuses mismatched fixture firmware or malformed disc geometry.
+    /// Refuses a profile mismatch, malformed disc geometry or state initialization failure.
     pub fn pcfx_power_on_with_discs(
         profile: PcfxProfile,
         bios: PcfxBios,
         instance: NonZeroU64,
         discs: Box<[CdMedia]>,
     ) -> Result<Self, PcfxBiosError> {
-        if profile.bios != bios.revision || profile.bios != PcfxBiosRevision::Synthetic {
-            return Err(PcfxBiosError::FixtureOnly);
+        if profile.bios != bios.revision {
+            return Err(PcfxBiosError::ProfileMismatch);
         }
         if discs.len() > 256
             || discs.iter().any(|disc| {
@@ -275,7 +303,7 @@ impl System<Pcfx> {
             instance,
             &top_state::MachineIdentity {
                 fingerprint: id,
-                behaviour_epoch: 4,
+                behaviour_epoch: 5,
                 tables: TABLE.fingerprint(),
                 continuations: &[top_state::file::layout::<top_v810::Snapshot>()],
                 host_event_capacity: 32,
@@ -524,15 +552,22 @@ impl PcfxMachine {
             let _scope = hooks.scope(Stage::PcfxAudio);
             let king = &mut self.bus.king;
             let r50 = king.register_latch(0x50).to_le_bytes()[0];
+            let mut words = 0;
             self.bus.sound.tick(r50, |channel| {
                 let channel = [SoundChannel::Zero, SoundChannel::One][channel];
                 let (word, flags) = king.board_sound_word(channel)?;
+                if X::OBSERVED {
+                    words += 1;
+                }
                 Some(AdpcmGrant {
                     word,
                     end: flags & 1 != 0,
                     intermediate: flags & 2 != 0,
                 })
             });
+            if X::OBSERVED && words != 0 {
+                debug::signal(run, at, KING, debug::ADPCM_WORDS, 4, words);
+            }
         }
         if let Some(output) = drive {
             let _scope = hooks.scope(Stage::PcfxKing);
@@ -555,6 +590,16 @@ impl PcfxMachine {
         bus.king.settle_scsi(&mut target);
         if let Some(pair) = output.pcm {
             bus.sound.set_line(pair);
+            if X::OBSERVED {
+                debug::signal(
+                    run,
+                    at,
+                    KING,
+                    debug::CDDA_PAIR,
+                    5,
+                    u32::from(pair != [0; 2]),
+                );
+            }
         }
         if let Some(symbol) = output.subcode {
             bus.king.capture_subcode(symbol);
@@ -836,5 +881,34 @@ impl PcfxMachine {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retail_bios_rows_are_qualified_independently() {
+        assert_eq!(
+            PcfxBios::resolve_digest(PCFX_BIOS_SHA1[0]),
+            Ok(PcfxBiosRevision::V100)
+        );
+        assert_eq!(
+            PcfxBios::resolve_digest(PCFX_BIOS_SHA1[1]),
+            Err(PcfxBiosError::Unqualified(PcfxBiosRevision::V101))
+        );
+        assert!(matches!(
+            PcfxBios::resolve(None),
+            Err(PcfxBiosError::Missing)
+        ));
+        assert!(matches!(
+            PcfxBios::resolve(Some(Box::default())),
+            Err(PcfxBiosError::Size(0))
+        ));
+        assert!(matches!(
+            PcfxBios::resolve(Some(alloc::vec![0; PCFX_BIOS_SIZE].into_boxed_slice())),
+            Err(PcfxBiosError::Unknown)
+        ));
     }
 }

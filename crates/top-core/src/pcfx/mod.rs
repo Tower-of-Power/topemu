@@ -32,7 +32,10 @@ pub use debug::{
 pub use frame::{PcfxField, PcfxOutput};
 pub use host::PcfxHostEvent;
 pub use input::PcfxPortDevice;
-pub use machine::{Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxMachine, PcfxProfile};
+pub use machine::{
+    Pcfx, PcfxBios, PcfxBiosError, PcfxBiosQualification, PcfxBiosRevision, PcfxMachine,
+    PcfxProfile,
+};
 pub use state::{PcfxFileTools, PcfxScalars};
 pub use top_bus::{PcfxProbeContext, PcfxRetirement, PcfxStorage, PcfxStorageWrite};
 pub use top_v810::{Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth};

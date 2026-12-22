@@ -41,6 +41,10 @@ pub const VIDEO_TIMING: u16 = 0x4606;
 pub const SCSI_DMA_ACK_LOW: u16 = 0x4607;
 pub const SCSI_DMA_ACK_HIGH: u16 = 0x4608;
 pub const SCSI_DMA_KRAM: u16 = 0x4609;
+/// Each PCM pair (including mute) delivered by the drive to the SoundBox.
+pub const CDDA_PAIR: u16 = 0x460a;
+/// KING ADPCM words delivered to the SoundBox at a base tick.
+pub const ADPCM_WORDS: u16 = 0x460b;
 
 pub(super) fn dma<X: Exec>(run: &mut Execution<'_, X>, at: u64, event: top_huc6272::DmaEvent) {
     use top_huc6272::{DmaEffect, DmaInitiator, DmaLane, KramBank, KramPage};
