@@ -486,7 +486,7 @@ mod tests {
     fn a2600_controller_chunks_are_locked_at_their_versions() {
         for (tag, digest) in [
             (BOARD_CHUNK, file::layout::<A2600BoardState>()),
-            (JACK_CHUNK, file::layout::<Jack>()),
+            (JACK_CHUNK, file::layout::<top_a2600::io::Jack>()),
             (SOUND_CHUNK, file::layout::<TiaSound>()),
         ] {
             top_state::file::assert_locked_layout(tag, version(tag), digest);

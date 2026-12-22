@@ -13,9 +13,9 @@
 //! | ELF cartridge board | `top_a2600::cart::tier1::elfboard`, `cart::elf`, `top-cortexm` | No |
 //! | Supercharger, cassette player and tape input | `top_a2600::cart::tier1::supercharger`, `cart::tape`; `a2600::fastload` for console-side fast load | No for cartridge and tape; yes for console fast load |
 //! | Left and right DE-9 jacks and console switch pins | `top_a2600::io` (`Jack`, RC circuits and switch-pin helper), `a2600` (`Ports`, RIOT/TIA wiring) | No for jack and pin models; yes for board wiring |
-//! | Joystick, paddles, driving controller, keypad, Booster Grip, Mega Drive pad, Joy2B+, Trak-Ball, Atari mouse, Amiga mouse, MindLink | `top_a2600::io` (controller variants and pin models) | No |
-//! | CompuMate keyboard and its two plugs | `top_a2600::io` (paired jack pin model) | No |
-//! | SaveKey and AtariVox | `top_a2600::eeprom` (24LC256); `a2600` (right-jack wiring) | No for EEPROM; yes for board wiring |
+//! | Joystick, paddles, driving controller, keypad, Booster Grip, Mega Drive pad, `Joy2B+`, Trak-Ball, Atari mouse, Amiga mouse, `MindLink` | `top_a2600::io` (controller variants and pin models) | No |
+//! | `CompuMate` keyboard and its two plugs | `top_a2600::io` (paired jack pin model) | No |
+//! | `SaveKey` and `AtariVox` | `top_a2600::eeprom` (24LC256); `a2600` (right-jack wiring) | No for EEPROM; yes for board wiring |
 //!
 //! # Register map
 //!
