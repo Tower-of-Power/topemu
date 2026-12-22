@@ -487,6 +487,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
             self.debugger.set_ngp_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();
+        } else if let Some(sidecars) = staged.pcfx_symbols() {
+            self.debugger
+                .set_v810_symbols(top_session::PCFX_V810, &sidecars.symbols);
+            self.debugger
+                .symbol_diagnostics
+                .clone_from(&sidecars.diagnostics);
         } else if !has_disc && let Some(md) = staged.md() {
             self.debugger.set_symbols(md.symbols.symbols());
             self.debugger

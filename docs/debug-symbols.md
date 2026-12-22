@@ -364,9 +364,8 @@ See [Atari Lynx debugger guide](debug-atari-lynx.md#names-and-source) and
 # PC-FX debugger symbols and source
 
 The V810 reader is `top_probe::symbols::v810::V810Symbols`; the module header of
-`crates/top-probe/src/symbols/v810.rs` is its specification. The desktop app does
-not read these sidecars yet: the reader waits for the PC-FX debugger to call it,
-so there are no PC-FX names, source excerpts or `file:line` breakpoints in the UI.
+`crates/top-probe/src/symbols/v810.rs` is its specification. The desktop app
+loads the sidecars of the opened disc or `HuEXE` program at launch.
 
 | Sidecar | Accepted output |
 | --- | --- |
@@ -409,8 +408,10 @@ Place sidecars next to the disc image with the same base name. For
 
 Build with `-g` to get source lines. A text map's name wins over the ELF's.
 Import failures are reported in the debugger and the other files still load. A
-file named explicitly replaces the search beside the image. A file is a text
-map or an ELF by its content, whatever its extension.
+file named explicitly replaces the search beside the image: the headless `open`
+command takes a PC-FX disc or a `HuEXE` program (`game.ex`, `game.huexe`, whose
+sidecars are `game.map`, `game.sym` and `game.elf`) and its `symbols` field. A
+file is a text map or an ELF by its content, whatever its extension.
 
 Source files are read from the ELF's directory and the compilation directory it
 records, as for the other systems.

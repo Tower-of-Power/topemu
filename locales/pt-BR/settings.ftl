@@ -913,15 +913,31 @@ pcfx-bios-missing = Escolha um BIOS do PC-FX em Configurações → BIOS.
 pcfx-bios-size = Este arquivo tem { $bytes } bytes. Um BIOS do PC-FX tem 1 MiB.
 # Context: The chosen PC-FX BIOS file is not one of the recognised dumps.
 pcfx-bios-unknown = Este arquivo não é um BIOS do PC-FX conhecido.
-# Context: The chosen file is the ROM of the PC-FXGA expansion card for PCs.
-pcfx-bios-fxga = Este é o ROM da placa PC-FXGA, não o BIOS do console.
+# Context: The chosen console BIOS file is the ROM of the PC-FXGA expansion card for PCs, which has its own row.
+pcfx-bios-fxga = Este é o ROM da placa PC-FXGA. Escolha-o na linha BIOS do PC-FXGA.
 # Context: The chosen file is the ROM of the FX-SCSI adapter; FX-SCSI is its product name.
 pcfx-bios-scsi = Este é o ROM do FX-SCSI, não o BIOS do console.
 # Context: The chosen PC-FX BIOS file cannot be read; $error is the system's message.
 pcfx-bios-unreadable = Não foi possível ler o arquivo do BIOS: { $error }
-# Context: Launch refusal for a disc made for the PC-FXGA expansion card.
-pcfx-disc-fxga = Discos de PC-FXGA não são compatíveis.
 # Context: Launch refusal for a disc set that mixes PC-FX discs with another console's.
 pcfx-disc-foreign = Um disco deste conjunto pertence a outro sistema.
+# Context: BIOS settings row: the PC-FXGA card ROM. Room: ~28 characters.
+settings-bios-slot-pcfx-fxga = BIOS do PC-FXGA
+# Context: BIOS settings status when no PC-FXGA card ROM is chosen; the file is optional. Room: ~20 characters.
+pcfx-fxga-optional = Não informado
+# Context: BIOS settings note under the PC-FXGA BIOS row; says which files are accepted and when they are needed.
+pcfx-fxga-accepted = ROM da placa PC-FXGA, 1 MiB. Necessário para discos e programas de PC-FXGA.
+# Context: BIOS settings note and launch refusal when there is no PC-FXGA card ROM.
+pcfx-fxga-missing = Escolha um BIOS do PC-FXGA em Configurações → BIOS.
+# Context: The chosen PC-FXGA card ROM file has the wrong size; $bytes is its size.
+pcfx-fxga-size = Este arquivo tem { $bytes } bytes. O BIOS do PC-FXGA tem 1 MiB.
+# Context: The chosen file is not the recognised PC-FXGA card ROM.
+pcfx-fxga-unknown = Este arquivo não é um BIOS do PC-FXGA conhecido.
+# Context: The chosen PC-FXGA card ROM file is a console BIOS.
+pcfx-fxga-console = Este é o BIOS do console, não o ROM da placa PC-FXGA.
+# Context: The file chosen as PC-FXGA card ROM belongs to the FX-SCSI adapter; FX-SCSI is its product name.
+pcfx-fxga-scsi = Este é o ROM do FX-SCSI, não o ROM da placa PC-FXGA.
+# Context: Launch refusal for a PC-FXGA program (.ex or .huexe) that cannot be loaded; $error is the technical reason.
+pcfx-exe-invalid = Não foi possível carregar o programa de PC-FXGA: { $error }
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Escolha outro arquivo. O console grava a memória de backup neste.
