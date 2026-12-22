@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "How does silicon combine multiple selected MPRs during TMA?"
+impact: medium
+impact_note: "MMU diagnostics and noncanonical TMA masks."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1601 — HuC6280 tma multiple select
 
 ## Question

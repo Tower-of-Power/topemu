@@ -1712,6 +1712,10 @@ fn sample_md_dots_fifo<H: Hooks, const PRO: bool>(
             && let Some(emit) = raster.as_deref_mut()
         {
             vdp.sample_dots_raster(hacks, cur, cur + 1, sink, emit)
+        } else if H::VDP_LAYERS {
+            vdp.sample_dots_layers(hacks, cur, cur + 1, sink, &mut |event| {
+                hooks.vdp_layer(event);
+            })
         } else {
             vdp.sample_dots(hacks, cur, cur + 1, sink)
         };

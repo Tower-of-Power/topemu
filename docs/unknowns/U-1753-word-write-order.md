@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6273 32-bit write order"
+question: "Does the board exhibit the V810’s documented low-halfword-first bus sequence on the FIFO, and how do the texture apertures handle an instruction wider than one halfword?"
+impact: medium
+impact_note: "all 3D output in the card composition."
+filed_from: "[PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21"
+---
 # U-1753 — HuC6273 32-bit write order
 
 ## Question

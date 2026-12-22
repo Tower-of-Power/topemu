@@ -1,3 +1,11 @@
+---
+system: gba
+component: cheat encryption
+question: "Can `DEADFACE` reseeding be decoded without the device firmware tables?"
+impact: low
+impact_note: "lists that change seeds are rejected."
+filed_from: "[GBA cheat format spec](../../crates/top-cheats/src/gba.rs) (#633)"
+---
 # U-2607 — GBA cheat seed-change tables
 
 **Question.** Can `DEADFACE` lines be decoded without the two 256-byte translation tables held in the GameShark / Action Replay firmware, and does the reseed order match on real devices?

@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "TLCS-900/H synchronous exceptions"
+question: "What do dummy encodings save and how does software entry affect INTNEST?"
+impact: medium
+impact_note: affects trap handlers and diagnostics
+---
 # U-1303 — TLCS-900/H synchronous exceptions
 
 ## Question

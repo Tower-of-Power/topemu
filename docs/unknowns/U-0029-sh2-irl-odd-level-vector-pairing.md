@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 interrupts (IRL)"
+question: "Do odd IRL levels pair as vector = 64 + (level >> 1), as the surviving printed cells suggest, for levels 3, 5, 9, 11, 13 and 15?"
+impact: low
+impact_note: "32X uses only even levels 14/12/10/8/6"
+---
 # U-0029 — IRL odd-level auto-vector pairing in the printed tables
 
 - System: `32x`

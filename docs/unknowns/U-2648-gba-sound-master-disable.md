@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Direct Sound gain/control when master is off"
+question: "Which Direct Sound control bits are cleared by the falling master-enable edge?"
+impact: unrated
+filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+---
 # U-2648 — Direct Sound gain/control when master is off
 
 **Question.** Which Direct Sound control bits are cleared by the falling master-enable edge?

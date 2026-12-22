@@ -1,3 +1,11 @@
+---
+system: gb
+component: "DMG and MGB OAM corruption row/strobe rules"
+question: "Which row latch and data sources participate in each CPU read, write or combined IDU cycle, including start/end of scan and concurrent OAM DMA?"
+impact: high
+impact_note: "The CPU can change sprites without a successful OAM memory write"
+filed_from: "[DMG/CGB PPU spec](../../crates/top-gb-ppu/src/lib.rs) (issue #755)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2013 — DMG and MGB OAM corruption row/strobe rules
 

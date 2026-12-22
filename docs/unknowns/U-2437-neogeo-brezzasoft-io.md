@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "BrezzaSoft unclaimed reads and inputs"
+question: "What do unclaimed reads of the banked window return on the BrezzaSoft cartridges, what is the input at `$2C0000`, and what does a new battery RAM hold?"
+impact: low
+impact_note: "Jockey GP and V-Liner; MAME window, `$2C0000` idle `$0003`"
+filed_from: "[Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2437 — BrezzaSoft unclaimed reads and inputs
 

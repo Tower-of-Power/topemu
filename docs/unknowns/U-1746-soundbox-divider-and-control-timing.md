@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "ADPCM divider and R10 timing"
+question: "Which divider wins when KING and SoundBox disagree, and which edge applies an R10 write near HSYNC?"
+impact: medium
+impact_note: "Rate transitions can move nibbles between frames and change the last interpolated sample."
+---
 # U-1746 — ADPCM divider and R10 timing
 
 - System: `pcfx`

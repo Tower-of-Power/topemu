@@ -1,3 +1,10 @@
+---
+system: md
+component: "Unlicensed mappers"
+question: "Which bits and which 8 KiB boot slice do Realtec and the other unlicensed families use on the PCB?"
+impact: medium
+impact_note: each family boots from a different slice
+---
 # U-0165 — Realtec and other unlicensed cartridge PCB maps
 
 - System: `md`

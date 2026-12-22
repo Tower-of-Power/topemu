@@ -1,3 +1,10 @@
+---
+system: snes
+component: "ST018 ARM bus"
+question: "What are the hardware wait states, 8-bit data ROM word-read behaviour, mirroring masks, and unmapped region responses ($2000_0000/$6000_0000/$8000_0000/$C000_0000)?"
+impact: medium
+impact_note: "sets ST018 execution speed relative to S-CPU and unmapped-bus semantics."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3056 — ST018 internal ARM bus wait states, 8-bit data ROM width, and unmapped regions
 

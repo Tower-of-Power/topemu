@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Which real bus cycles arm WD, and at which boundary does what mapping take effect?"
+impact: high
+impact_note: "A wait boundary error can execute a byte from the wrong bank in Pink Panther."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1442 — Wickstead Design pending switch
 

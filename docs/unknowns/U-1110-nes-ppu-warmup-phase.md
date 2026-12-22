@@ -1,3 +1,11 @@
+---
+system: nes
+component: "PPU warm-up release phase"
+question: "At which master half-tick does the write gate release on RP2C02G and RP2C07 for each CPU/PPU alignment, and does the UA6538 Dendy profile use the same release event?"
+impact: medium
+impact_note: "determines the first accepted write after a shared CPU/PPU reset"
+filed_from: "NES PPU research (#499)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1110 — PPU warm-up release phase
 

@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Gate-array refresh / BIOS timing"
+question: "What is the real gate-array DRAM refresh interval, and what mechanism makes some Japanese Mega CD BIOS revisions race at boot?"
+impact: medium
+impact_note: "boot reliability per BIOS revision"
+---
 # U-0024 — Gate-array refresh interval and the Japanese BIOS timing race
 
 - System: `mcd`

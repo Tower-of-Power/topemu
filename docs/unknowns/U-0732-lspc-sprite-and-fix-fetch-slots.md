@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "CD sprite list and fix fetch deadlines"
+question: "At which slots does each CD ASIC read SCB3, write the parity list, consume SCB1–4, and fetch a fix cell? Can CPU list writes change that line's pixels?"
+impact: medium
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0732 — CD sprite list and fix fetch deadlines
 

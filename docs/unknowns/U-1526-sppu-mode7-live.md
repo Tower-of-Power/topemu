@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "When are Mode 7 offsets, center, matrix, flip and mosaic controls sampled, and can active affine fetches affect $2134–36?"
+impact: medium
+impact_note: "affine seams and product reads."
+---
 # U-1526 — Mode 7 live transform, mosaic and multiplier reuse
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "ADPCM-A flags and restart"
+question: "Can unmask expose an EOS reached while masked? Does an old EOS inhibit a new start? What are the reset pan/level defaults, and on which voice slot do dump, restart and terminal silence enter the DAC sum?"
+impact: medium
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0748 — ADPCM-A masked EOS and voice restart
 
 - **Question** — Can unmask expose an EOS reached while masked? Does an old EOS inhibit a new start? What are the reset pan/level defaults, and on which voice slot do dump, restart and terminal silence enter the DAC sum?

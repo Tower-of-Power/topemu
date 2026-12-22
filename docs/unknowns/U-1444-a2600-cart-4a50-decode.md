@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Which console-space selector aliases and previous-cycle qualifiers apply to each physical 4A50 board revision?"
+impact: medium
+impact_note: "One misdecoded cross-window branch or read can replace program code or work RAM."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1444 — 4A50 hardware revisions and aliases
 

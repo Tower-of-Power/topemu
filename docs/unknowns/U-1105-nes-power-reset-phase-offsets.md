@@ -1,3 +1,10 @@
+---
+system: nes
+component: "NES CPU/APU/PPU startup phases"
+question: "What are the joint CPU/PPU oscillator alignment, get/put phase, APU sequencer position and reset release offsets on each board, including recent power-off and CPU-only reset?"
+impact: medium
+impact_note: "Early PPU writes, first-frame NMI and DMA timing can distinguish these startup states."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1105 — NES CPU/APU/PPU startup phases
 

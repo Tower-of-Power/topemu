@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TopSound cartridge hardware"
+question: "Do exports play on real consoles and flash carts for F8, F6, F4 and PAL?"
+impact: medium
+impact_note: gates a hardware claim
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3132 — TopSound cartridge on real consoles and flash carts
 

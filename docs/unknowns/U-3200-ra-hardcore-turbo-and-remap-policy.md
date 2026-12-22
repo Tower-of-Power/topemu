@@ -1,3 +1,11 @@
+---
+system: all
+component: achievements / integrity policy
+question: "Partially settled (2026-12-18, #1230): single-button turbo explicitly allowed in Hardcore; 1-to-1 remap unstated in RA docs — confirm with RAdmin during approval."
+impact: low
+impact_note: "governs Hardcore input rules"
+filed_from: "E10.1-R1 (#1230, [ADR-0022](../adr/0022-retroachievements.md)) per [ADR-0005](../adr/0005-presentation-enhancement-integrity.md) §15"
+---
 # U-3200 — RetroAchievements: frontend turbo and controller remap policy in Hardcore mode
 
 - System: `all`

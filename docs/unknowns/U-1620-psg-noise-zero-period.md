@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 PSG noise"
+question: "What is the LFSR step period when the noise data is `$1F`, and where is the noise counter after reset?"
+impact: low
+impact_note: one noise pitch
+filed_from: "[HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1620 — HuC6280 PSG noise period at data 31 and counter phase
 

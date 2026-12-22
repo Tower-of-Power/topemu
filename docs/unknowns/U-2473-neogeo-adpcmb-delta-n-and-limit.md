@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "ADPCM-B Delta-N and limit"
+question: "What does the YM2610 do for Delta-N 0, does it have an address limit register that the generic chip has, and how does the 24-bit ADPCM-B address wrap?"
+impact: low
+impact_note: "very low Delta-N values and samples that cross 16 MiB"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2473 — ADPCM-B Delta-N and limit
 

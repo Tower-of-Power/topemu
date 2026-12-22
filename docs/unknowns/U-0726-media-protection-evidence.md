@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Media protection evidence"
+question: "Which original anomalies survive raw and cooked CUE/CHD, and can media identity keep what Protection On needs?"
+impact: high
+impact_note: "Protection On correctness"
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0726 — media protection evidence
 

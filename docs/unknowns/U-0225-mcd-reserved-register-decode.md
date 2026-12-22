@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Gate-array decode"
+question: "Which reserved or mirrored register selects and lanes respond, and which version nibble does each revision expose?"
+impact: medium
+impact_note: diagnostic reads and aliased writes
+---
 # U-0225 — Reserved gate-array selects and driven lanes
 
 ## Question

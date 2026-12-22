@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Tom colour"
+question: "What are the exact CRY coefficients, multiplier rounding and mixed-mode output bits?"
+impact: medium
+impact_note: "capture digital RGB for all chroma indices and intensity extremes."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2840 — Tom digital colour coefficients
 

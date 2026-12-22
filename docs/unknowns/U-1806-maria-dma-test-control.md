@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA CTRL DMA test encodings"
+question: "What do DM=00 and DM=01 do on retail parts, and when do normal mid-field enable and disable changes reach the sequencer?"
+impact: medium
+impact_note: "Test encodings and late writes may change when the bus first belongs to SALLY."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1806 — MARIA CTRL DMA test encodings
 
 **Question** — What do DM=00 and DM=01 do on retail parts, and when do normal mid-field enable and disable changes reach the sequencer?

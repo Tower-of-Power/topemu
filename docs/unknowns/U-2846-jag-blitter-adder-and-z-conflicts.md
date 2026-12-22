@@ -1,3 +1,9 @@
+---
+system: jaguar
+component: "Carry gates, arithmetic conflicts and pixel depth inhibit"
+question: "Which carry combinations and mixed colour/Z operations produce silicon results that differ from the reference?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2846 — Carry gates, arithmetic conflicts and pixel depth inhibit
 

@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "SaveKey / AtariVox EEPROM"
+question: "Falling-edge (Stella) vs rising-edge (Gopher2600) I²C sampling on simultaneous SDA+SCL writes: which do drivers/hardware require?"
+impact: medium
+impact_note: "lost EEPROM transactions corrupt saves"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1453 — SaveKey/AtariVox I²C sampling edge on simultaneous SWCHA writes
 

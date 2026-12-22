@@ -234,6 +234,12 @@ pub trait RuntimeSession {
     fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
         None
     }
+    /// Borrowed zero-copy view of a hosted libretro core's memory
+    /// (`SET_MEMORY_MAPS` + raw `SYSTEM_RAM`/`SAVE_RAM`) at a confirmed cut.
+    /// Native sessions return `None` and expose [`Self::achievement_memory`].
+    fn hosted_achievement_memory(&mut self) -> Option<top_libretro_host::HostedMemoryView<'_>> {
+        None
+    }
     /// Native sessions can hand the presenter a sealed MD field.
     fn presenter_session(&mut self) -> Option<&mut DebugSession> {
         None

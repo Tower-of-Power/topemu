@@ -1,3 +1,11 @@
+---
+system: nes
+component: "MMC3 / MC-ACC"
+question: "What is the exact `M2`-edge phase of the `A12` filter across Sharp/NEC MMC3 revisions, does `MC-ACC` count falling or rising `A12` edges, and what does back-to-back `$C001` corrupt?"
+impact: high
+impact_note: "scanline splits, manual `$2006` clocking (`mmc3_test_2`), and `MC-ACC` titles"
+filed_from: "NES tier-1 and tier-2 board research (#513)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1141 — MMC3 A12 M2-low filter phase, MC-ACC edge polarity, and consecutive $C001 writes
 

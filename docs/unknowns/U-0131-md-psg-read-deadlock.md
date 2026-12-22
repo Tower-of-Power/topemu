@@ -1,3 +1,10 @@
+---
+system: md
+component: "PSG-port reads and bus lockup"
+question: "Do ordinary PSG-port reads complete for either CPU, and what drives the bus if they do?"
+impact: medium
+impact_note: "capture completion and bus drive on each CPU"
+---
 # U-0131 — PSG-port reads and bus lockup
 
 - System: `md`

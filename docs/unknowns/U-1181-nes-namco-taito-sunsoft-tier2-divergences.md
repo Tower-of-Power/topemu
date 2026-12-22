@@ -1,3 +1,11 @@
+---
+system: nes
+component: "Tier-2 NES boards (`28`, `68`, `80`/`207`, `93`, `118`, `184`, `210`)"
+question: "What is hardware truth for `Namco 340` mirroring `2`/`3`, `Namco 175` `$C000.0`, `Sunsoft-4` NTB timer, `X1-005` `& $FE`, `Sunsoft-1` `H|4`, `Sunsoft-2` bus conflicts, `Action 53` power-on, and `TxSROM` `$8000.7`?"
+impact: low
+impact_note: "bounded per-board reference divergences and startup corners"
+filed_from: "NES tier-1 and tier-2 board research (#805)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1181 — Tier-2 board mirroring, banking, timer, bus-conflict, and power-on divergences
 

@@ -1,3 +1,10 @@
+---
+system: pce
+component: "NEC PAC tray open"
+question: "Does a register tray open also remove the medium from the CD-ROM² side?"
+impact: low
+impact_note: affects disc and side changes
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1685 — Guest tray open on the NEC PAC
 

@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "Which invalid-nibble decimal results are visible on silicon, and what is the bus strobe of SBC's decimal cycle when entering with T set?"
+impact: medium
+impact_note: "decimal edge cases and bus effects."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1604 — HuC6280 decimal invalid digits
 
 ## Question

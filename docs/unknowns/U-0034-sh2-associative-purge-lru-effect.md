@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 cache"
+question: "Does an associative purge of a cache line also clear or update that line's pseudo-LRU bits?"
+impact: low
+impact_note: affects only eviction order after purge
+---
 # U-0034 — Whether associative purge clears the line's LRU bits
 
 - System: `32x`

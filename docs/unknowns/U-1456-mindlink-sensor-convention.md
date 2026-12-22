@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "MindLink"
+question: "Are the Stella/z26 position range, trigger bit and handshake the real sensor values?"
+impact: low
+impact_note: two unreleased titles
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1456 — MindLink sensor word range, trigger bit and handshake
 

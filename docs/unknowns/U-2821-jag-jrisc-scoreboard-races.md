@@ -1,3 +1,11 @@
+---
+system: jaguar
+component: "Scoreboard collision windows"
+question: "Which physical register and raw index aliases stall, and when do indexed store data and write-only destinations race?"
+impact: high
+impact_note: "The program can store a stale value or lose an apparently later register write."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2821 — Jaguar RISC scoreboard collision windows
 
 **Question.** Which physical register and raw index aliases stall, and when do indexed store data and write-only destinations race?

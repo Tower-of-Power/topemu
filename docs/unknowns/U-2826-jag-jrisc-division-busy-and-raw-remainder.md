@@ -1,3 +1,11 @@
+---
+system: jaguar
+component: "Divider mode, remainder and restart"
+question: "What is the exact remainder/restart edge and what quotient and remainder survive the consecutive-divider fault?"
+impact: medium
+impact_note: "Divide pipelines affect both audio output and software that recovers the raw remainder or stores the quotient."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2826 — Jaguar RISC divider mode, remainder and restart
 
 **Question.** What is the exact remainder/restart edge and what quotient and remainder survive the consecutive-divider fault?

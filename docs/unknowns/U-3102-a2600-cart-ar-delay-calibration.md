@@ -1,3 +1,11 @@
+---
+system: a2600
+component: cartridge
+question: "What write-pulse delay bits (D7–D5 of RIOT RAM $80) does the real loader calibrate against our write model?"
+impact: low
+impact_note: "$80 is guest-visible at the handoff; the field has no other effect in the mapper."
+filed_from: "Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3102 — Write-pulse delay bits the loader calibrates
 

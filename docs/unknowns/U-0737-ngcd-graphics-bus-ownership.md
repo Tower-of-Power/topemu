@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "CD graphics ownership during CPU and DMA upload"
+question: "When does video lose or regain graphics RAM, are DMA and CPU transfers gated identically, and what do release aliases and outlying sprite bank values select?"
+impact: high
+impact_note: upload and streaming
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0737 — CD graphics ownership during CPU and DMA upload
 

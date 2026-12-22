@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Does $1FFC commit on both CPU directions on the underlying FC hardware image, and how should invalid high-bank data decode?"
+impact: high
+impact_note: "Amiga prototypes and menu code can use different instruction forms at the vector hotspot."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1441 — FC target bank commit
 

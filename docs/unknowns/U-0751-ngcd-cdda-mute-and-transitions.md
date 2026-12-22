@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "CD-DA mute and transitions"
+question: "How does each board route drive MUTE, what are the meanings of potential host control registers, and when do switching, pause/resume and access to a pre-emphasized disc affect audible output?"
+impact: medium
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0751 — CD-DA mute, transition and de-emphasis
 
 - **Question** — How does each board route drive MUTE, what are the meanings of potential host control registers, and when do switching, pause/resume and access to a pre-emphasized disc affect audible output?

@@ -1,3 +1,10 @@
+---
+system: snes
+component: "BS-X Type 1 flash command decode and timing"
+question: "Which byte addresses accept commands, how do sector erase and vendor or chip ID work outside the basic case, and what status and data are visible until each operation completes?"
+impact: high
+impact_note: "Stock pack writers and applications that poll status need the correct address, transfer mode and timing."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3047 — BS-X Type 1 flash command decode and timing
 

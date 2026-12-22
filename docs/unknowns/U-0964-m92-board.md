@@ -1,3 +1,9 @@
+---
+system: 32x
+component: "M92 cartridge scan timing and wide-map addressing"
+question: "How long do object DMA and IR2 last on a physical Leo-compatible PRO cartridge? Which tiles appear in the second half of a wide map starting at the last video RAM page? Which video latches survive a warm reset?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0964 · M92 cartridge scan timing and wide-map addressing
 

@@ -1,3 +1,9 @@
+---
+system: pce
+component: "Avenue Pad switches"
+question: "Which buttons do the Avenue Pad turbo switches gate, and how does their counter behave?"
+impact: low
+---
 # U-1654 — Avenue Pad switches
 
 ## Question

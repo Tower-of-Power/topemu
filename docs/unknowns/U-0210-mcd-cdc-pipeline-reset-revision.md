@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "CDC decoder / reset"
+question: "Which block first gives reliable HEAD/STAT/PT after each decoder transition, how long /DECI lasts, what reset keeps, and is the selector 4 or 5 bits per board?"
+impact: medium
+impact_note: "loaders time header reads from DECI"
+---
 # U-0210 — CDC decoder pipeline, reset state and selector width per silicon/board
 
 - System: `mcd`

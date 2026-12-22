@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Neo Geo CD no-media and lid-open board responses"
+question: "What register bits, status progression, IRQ cadence and transition timing does each board produce with the lid open, empty closed or a disc already inserted?"
+impact: high
+impact_note: "no-disc boot"
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0711 — Neo Geo CD no-media and lid-open board responses
 

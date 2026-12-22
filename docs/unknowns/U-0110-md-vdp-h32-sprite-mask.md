@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP sprites"
+question: "Does H32 sprite masking use the same X = 0 rule as H40? (Die model: yes, 2026-11-30; console pending.)"
+impact: medium
+impact_note: "Kabuto did not test H32"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0110 — H32 sprite masking
 
 - System: `md`

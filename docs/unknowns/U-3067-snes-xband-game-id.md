@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND game ID"
+question: "How do both BIOS versions choose a header, compute its CRC and resolve the two-field ID?"
+impact: high
+impact_note: correct title/revision match and safe patch selection
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3067 — Which SNES header probes and CRC parameters produce a guest game ID?
 

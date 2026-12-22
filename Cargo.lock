@@ -3132,6 +3132,17 @@ name = "top-a7800"
 version = "0.1.0"
 
 [[package]]
+name = "top-a8"
+version = "0.1.0"
+dependencies = [
+ "top-cart",
+ "top-pia",
+ "top-sio",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-achievements"
 version = "0.1.0"
 dependencies = [
@@ -3160,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "top-app"
-version = "0.0.32-dev"
+version = "0.0.33-dev"
 dependencies = [
  "crc32fast",
  "embed-resource",
@@ -3185,6 +3196,7 @@ dependencies = [
  "top-host-api",
  "top-i18n",
  "top-libretro-host",
+ "top-mcp",
  "top-mmi-synth",
  "top-music",
  "top-platform-sdl",
@@ -3407,6 +3419,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-enhance"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+]
+
+[[package]]
 name = "top-gb-apu"
 version = "0.1.0"
 dependencies = [
@@ -3568,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "top-libretro"
-version = "0.0.32-dev"
+version = "0.0.33-dev"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
@@ -3638,6 +3657,18 @@ name = "top-maria"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-mcp"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "png",
+ "serde_json",
+ "sha2 0.10.9",
+ "top-host-api",
+ "top-probe",
 ]
 
 [[package]]
@@ -3737,6 +3768,9 @@ dependencies = [
 [[package]]
 name = "top-pia"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-platform-sdl"
@@ -3887,6 +3921,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-cheats",
  "top-core",
+ "top-enhance",
  "top-host-api",
  "top-mmi-synth",
  "top-probe",
@@ -3928,6 +3963,10 @@ dependencies = [
 [[package]]
 name = "top-sio"
 version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-state",
+]
 
 [[package]]
 name = "top-sm83"

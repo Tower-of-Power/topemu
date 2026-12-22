@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC WSYNC held read and DMA"
+question: "Identify WSYNC held-read phase and side effects around DMA."
+impact: medium
+impact_note: "exact raster and side-effectful reads."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1910 — ANTIC WSYNC held read and DMA
 
 ## Question

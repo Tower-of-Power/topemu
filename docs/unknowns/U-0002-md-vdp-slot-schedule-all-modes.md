@@ -1,3 +1,10 @@
+---
+system: md
+component: "MD VDP slots"
+question: "What is the complete prose access-slot schedule of the 315-5313 VDP for H32/H40 switching mid-line, display disable mid-line, 128 KB VRAM mode, and..."
+impact: high
+impact_note: "every mid-line raster effect depends on it"
+---
 # U-0002 — Complete VDP access-slot schedule for every mode and edge case
 
 - System: `md`

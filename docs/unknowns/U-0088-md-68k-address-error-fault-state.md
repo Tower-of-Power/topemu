@@ -1,3 +1,11 @@
+---
+system: md
+component: "MC68000 address error"
+question: "Per instruction, what PC, IRD, SSW, and register commits does an address error stack?"
+impact: medium
+impact_note: "faulting MOVEM and predecrement frames the tests reject"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0088 — Address-error fault frame: stacked PC, IRD, SSW, register commits
 
 - System: `md`

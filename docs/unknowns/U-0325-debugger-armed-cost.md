@@ -1,3 +1,10 @@
+---
+system: md / 32x
+component: "Debugger stop and replay"
+question: "What do armed misses and canonical stops cost with the session anchor and real serial 32X composition?"
+impact: medium
+impact_note: debugger responsiveness
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0325 — Cost of stopping probes on MD and cartridge 32X
 

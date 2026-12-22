@@ -1,3 +1,10 @@
+---
+system: md
+component: "Integrated PSG attenuation DAC transfer"
+question: "What voltage and summation does each PSG DAC code produce under the board's actual loading?"
+impact: medium
+impact_note: "sweep DAC codes, loading and multi-channel summation"
+---
 # U-0136 — Integrated PSG attenuation DAC transfer
 
 - System: `md`

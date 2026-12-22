@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX cycle latencies"
+question: "What are real-hardware cycle counts for `MULT`/`UMULT`, RAM loads (`LDB`/`LDW`/`LM`/`LMS`), streaming cache-line fills and pixel-cache writeback overlap?"
+impact: medium
+impact_note: "polygon frame pacing and S-CPU/GSU synchronization."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3026 — Super FX cycle latencies: MULT, RAM loads, streaming cache fill and pixel writeback
 

@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Prefetch turnaround"
+question: "When do WAITCNT transitions or Game Pak data accesses cancel a partially completed prefetch?"
+impact: medium
+impact_note: "The extra wait changes ROM instruction and DMA timing."
+---
 # U-2616 — Prefetch turnaround
 
 **Question.** When do WAITCNT transitions or Game Pak data accesses cancel a partially
