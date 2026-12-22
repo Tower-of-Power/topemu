@@ -7,6 +7,11 @@
 //! `pce.memory_base`) are power-on identity: they apply when the game starts.
 //! The display area, the GT screen and run-ahead apply at once.
 //!
+//! What is in the controller port (`pce.port`, and `pce.tap1` to `pce.tap5`
+//! behind the `TurboTap`) is power-on identity too. The plain two-button pad is
+//! the default. The pad switches (turbo, Avenue Pad 3 wiring, Avenue Pad 6
+//! mode) apply at once and are the same for every fitted pad.
+//!
 //! With the console on Auto, a `SuperGrafx` card (a `.sgx` file, or one the
 //! player filed under that system) runs on the `SuperGrafx`. For any other card a
 //! known card's region decides, and otherwise a `(USA)` or `(U)` tag in the
@@ -34,9 +39,11 @@ use top_content::{
 };
 use top_host_api::{OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
-    Clock, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceAccessories, PceBase,
-    PceLaunchOptions, PceLiveOptions, PceRegion, PceSaveStore, PceViewport, PreparedPce,
-    PreparedPceCd, Runtime, RuntimeOptions, config::Config, pce_save_filename,
+    Clock, PCE_AVENUE3_SWITCH_KEY, PCE_AVENUE6_MODE_KEY, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY,
+    PCE_TURBO_I_KEY, PCE_TURBO_II_KEY, PCE_VIEWPORT_KEY, PceAccessories, PceBase, PceController,
+    PceDevice, PceLaunchOptions, PceLiveOptions, PcePadSwitches, PceRegion, PceSaveStore,
+    PceViewport, PreparedPce, PreparedPceCd, Runtime, RuntimeOptions, config::Config,
+    pce_save_filename,
 };
 use top_session::pce_symbols::{ImageLayout, PceSymbols};
 use top_ui::settings::DataFolder;
@@ -59,6 +66,12 @@ pub(crate) const PCE_ENCODING_KEY: &str = "pce.encoding";
 pub(crate) const PCE_TENNOKOE2_KEY: &str = "pce.tennokoe2";
 /// The Memory Base 128 on the controller port, a power-on choice.
 pub(crate) const PCE_MEMORY_BASE_KEY: &str = "pce.memory_base";
+
+/// The device in the controller port, a power-on choice.
+pub(crate) const PCE_PORT_KEY: &str = "pce.port";
+/// The device in each `TurboTap` socket, power-on choices.
+pub(crate) const PCE_TAP_KEYS: [&str; 5] =
+    ["pce.tap1", "pce.tap2", "pce.tap3", "pce.tap4", "pce.tap5"];
 
 /// A prepared `HuCard` or disc ready to start on the core thread.
 pub(crate) struct PceStart {
@@ -294,6 +307,50 @@ pub(super) fn chosen_console(config: &Config, key: &str) -> Option<PceBase> {
     }
 }
 
+/// What the player plugged into the controller port. Anything else is the
+/// plain two-button pad.
+pub(super) fn controller(config: &Config, key: &str) -> PceController {
+    match option(config, key, PCE_PORT_KEY) {
+        Some("turbo-pad") => PceController::Socket(PceDevice::Pad),
+        Some("avenue3") => PceController::Socket(PceDevice::AvenuePad3),
+        Some("avenue6") => PceController::Socket(PceDevice::AvenuePad6),
+        Some("mouse") => PceController::Socket(PceDevice::Mouse),
+        Some("multitap") => {
+            PceController::TurboTap(
+                PCE_TAP_KEYS.map(|socket| match option(config, key, socket) {
+                    Some("avenue3") => PceDevice::AvenuePad3,
+                    Some("avenue6") => PceDevice::AvenuePad6,
+                    Some("mouse") => PceDevice::Mouse,
+                    Some("empty") => PceDevice::Empty,
+                    _ => PceDevice::Pad,
+                }),
+            )
+        }
+        _ => PceController::Digital,
+    }
+}
+
+/// The pad switches as the player set them. The Avenue Pad 6 starts in its
+/// six-button position here, as choosing that pad asks for its buttons.
+fn switches(config: &Config, key: &str) -> PcePadSwitches {
+    let defaults = PcePadSwitches::default();
+    let six = defaults
+        .with(PCE_AVENUE6_MODE_KEY, "six")
+        .unwrap_or(defaults);
+    [
+        PCE_TURBO_I_KEY,
+        PCE_TURBO_II_KEY,
+        PCE_AVENUE3_SWITCH_KEY,
+        PCE_AVENUE6_MODE_KEY,
+    ]
+    .into_iter()
+    .fold(six, |switches, name| {
+        option(config, key, name)
+            .and_then(|value| switches.with(name, value))
+            .unwrap_or(switches)
+    })
+}
+
 /// The save devices the player plugged in.
 pub(super) fn accessories(config: &Config, key: &str) -> PceAccessories {
     PceAccessories {
@@ -319,6 +376,7 @@ pub(crate) fn live_options(config: &Config, key: &str) -> PceLiveOptions {
             .and_then(|depth| depth.parse().ok())
             .filter(|depth: &std::num::NonZeroU8| depth.get() <= 2),
         lcd: option(config, key, PCE_LCD_KEY) == Some("on"),
+        switches: switches(config, key),
     }
 }
 
@@ -386,7 +444,65 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             "Plug the extra save memory that some games use between the console and the controller. A new choice starts the game again.",
             &[("off", "Off"), ("on", "On")],
         ),
+        choice(
+            PCE_PORT_KEY,
+            "Controller port",
+            "What is plugged into the console. A new choice starts the game again.",
+            &[
+                ("pad", "Two-button pad"),
+                ("turbo-pad", "Turbo pad"),
+                ("avenue3", "Avenue Pad 3"),
+                ("avenue6", "Avenue Pad 6"),
+                ("multitap", "TurboTap"),
+                ("mouse", "Mouse"),
+            ],
+        ),
     ];
+    for (number, key) in (1..).zip(PCE_TAP_KEYS) {
+        rows.push(choice(
+            key,
+            &format!("TurboTap socket {number}"),
+            "What is plugged into this TurboTap socket. A new choice starts the game again.",
+            &[
+                ("pad", "Pad"),
+                ("avenue3", "Avenue Pad 3"),
+                ("avenue6", "Avenue Pad 6"),
+                ("mouse", "Mouse"),
+                ("empty", "Empty"),
+            ],
+        ));
+    }
+    let turbo: &[(&str, &str)] = &[("off", "Off"), ("fast", "Fast"), ("slow", "Slow")];
+    let live = [
+        choice(
+            PCE_TURBO_I_KEY,
+            "Turbo I",
+            "The turbo switch of button I, on every pad that has one.",
+            turbo,
+        ),
+        choice(
+            PCE_TURBO_II_KEY,
+            "Turbo II",
+            "The turbo switch of button II, on every pad that has one.",
+            turbo,
+        ),
+        choice(
+            PCE_AVENUE3_SWITCH_KEY,
+            "Avenue Pad 3 button III",
+            "Which button III presses.",
+            &[("select", "Select"), ("run", "Run")],
+        ),
+        choice(
+            PCE_AVENUE6_MODE_KEY,
+            "Avenue Pad 6 mode",
+            "Six buttons for games that read them, two for games that do not.",
+            &[("six", "6 buttons"), ("two", "2 buttons")],
+        ),
+    ];
+    rows.extend(live.map(|row| OptionDef {
+        takes_effect_on_load: false,
+        ..row
+    }));
     rows.extend(top_runtime::pce_option_schema());
     (categories, rows)
 }
@@ -471,6 +587,7 @@ pub(crate) fn launch_options(
             PceBase::PcEngine | PceBase::SuperGrafx => PceRegion::Japan,
         }),
         region_hint: us_name(source),
+        controller: controller(config, key),
         supergrafx: console.map_or(family == Family::SuperGrafx, |base| {
             base == PceBase::SuperGrafx
         }),
@@ -631,6 +748,18 @@ mod tests {
                 memory_base: true,
             }
         );
+        assert_eq!(controller(&config, "game"), PceController::Digital);
+        config
+            .options
+            .insert(PCE_PORT_KEY.into(), "multitap".into());
+        config
+            .options
+            .insert(PCE_TAP_KEYS[1].into(), "mouse".into());
+        let pad = PceDevice::Pad;
+        assert_eq!(
+            controller(&config, "game"),
+            PceController::TurboTap([pad, PceDevice::Mouse, pad, pad, pad])
+        );
         config.options.insert(PCE_LCD_KEY.into(), "on".into());
         config.options.insert(PCE_RUN_AHEAD_KEY.into(), "3".into());
         let live = live_options(&config, "game");
@@ -643,8 +772,10 @@ mod tests {
                 PCE_ENCODING_KEY,
                 PCE_TENNOKOE2_KEY,
                 PCE_MEMORY_BASE_KEY,
+                PCE_PORT_KEY,
             ]
-            .contains(&row.key.as_str());
+            .contains(&row.key.as_str())
+                || PCE_TAP_KEYS.contains(&row.key.as_str());
             assert_eq!(row.takes_effect_on_load, power_on, "{}", row.key);
         }
     }

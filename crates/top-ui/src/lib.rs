@@ -2,6 +2,7 @@
 //! Mesh-only egui integration. The presenter owns one painter per backend.
 pub mod achievements;
 mod bridge;
+pub mod calibration;
 pub mod debugger;
 pub mod design;
 pub mod events;
@@ -9,6 +10,7 @@ pub mod game_list;
 pub mod hacks;
 pub mod i18n;
 pub mod k2ge;
+pub mod keypad;
 pub mod layout_scale;
 pub mod libretro_picker;
 mod line_map;
@@ -348,7 +350,7 @@ pub fn blocks_game_input(ui: &Ui) -> bool {
 }
 pub use egui::Event as InputEvent;
 
-pub use egui::{Color32, ColorImage};
+pub use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
 
 /// Exclude floating viewers and interactive UI from game pointer presses.
 #[must_use]

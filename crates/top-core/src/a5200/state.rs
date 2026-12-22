@@ -635,6 +635,12 @@ pub struct A5200FileTools {
 }
 
 impl System<A5200> {
+    /// SHA-256 of the monitor mapped at cold entry.
+    #[must_use]
+    pub const fn a5200_bios_sha256(&self) -> [u8; 32] {
+        self.machine.sys.params.media[0].hash
+    }
+
     #[must_use]
     pub const fn a5200_fingerprint(&self) -> [u8; 16] {
         self.machine.identity_fingerprint()

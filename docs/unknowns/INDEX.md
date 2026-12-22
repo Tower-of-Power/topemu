@@ -50,7 +50,7 @@ U-1550 through U-1559 were filed from the [S-SMP (SPC700)](../../crates/top-spc7
 
 U-1600..U-1694 are reserved for M-PCE (PC Engine / TurboGrafx-16 family, epic #854, 2026-12-21): HuC6280 CPU U-1600..U-1614, PSG U-1615..U-1624, video U-1625..U-1644, system U-1645..U-1659, CD U-1660..U-1679, LD-ROM² U-1680..U-1694. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 
-U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472). U-1610 records the bare-chip NMI sample edge. U-1611..U-1614 remain available for HuC6280 implementation questions.
+U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472). U-1610 records the bare-chip NMI sample edge. U-1611 tracks remote debugger client qualification. U-1612..U-1614 remain available for HuC6280 implementation questions.
 
 U-1615 through U-1623 were filed from the [HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21; U-1624 stays free.
 
@@ -930,6 +930,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1608](U-1608-huc6280-io-buffer-reset-and-unused-writes.md) | pce | HuC6280 CPU | Which value is held in the I/O buffer immediately after /RESET, and do writes to the two unused IRQ slots charge the latch on all revisions? | low — diagnostics and initial held bits. |
 | [U-1609](U-1609-huc6280-video-wait-phase.md) | pce | HuC6280 CPU | What is the exact master-clock phase and duration of VDC/VCE WAIT, including block transfers and VRAM contention? | high — VDC/VCE streaming and IRQ phase. |
 | [U-1610](U-1610-huc6280-nmi-sample-edge.md) | pce | HuC6280 CPU | Which NMI edges qualify during final cycles, waits and interrupt entry? | low — bare-chip designs with NMI wired. |
+| [U-1611](U-1611-huc6280-gdb-client.md) | pce | HuC6280 remote debugging | Which 65xx debugger client accepts the HuC6280 RSP target description and banked code? | medium — packet clients have a documented layout, source debugging remains unqualified. |
 | [U-1615](U-1615-psg-lfo-trigger.md) | pce | HuC6280 PSG LFO | While `TRG` is set with `CTL` nonzero, does channel 1 entry 0 keep modulating channel 0, or does modulation stop? What is channel 1's counter phase on release, and does `TRG` reset channel 1 when `CTL` = 0? | low — vibrato and effect notes |
 | [U-1616](U-1616-psg-waveform-under-noise.md) | pce | HuC6280 PSG channels 4 and 5 | Do channel 4's and 5's frequency counter and wave address keep running while `NE` is set? | low — phase of a wave after noise |
 | [U-1617](U-1617-psg-enable-phase.md) | pce | HuC6280 PSG channels | When `ON` changes from 0 to 1, does the wave address advance, and is the frequency counter reloaded? Is the counter reloaded when `DDA` is cleared with `ON` still set? | low — sub-period phase |
@@ -958,6 +959,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1651](U-1651-pce-expansion-id-and-firmware.md) | pce | CD expansion signatures and firmware | Which CD and backup parts assert the presence strap, what is the real BRAM gate state at power-on, and which System Card and Arcade signature addresses and mirrors are driven by each revision? | medium |
 | [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Tennokoe Bank and any other Populous pressing? | medium |
 | [U-1653](U-1653-pce-pad-select-settling.md) | pce | Controller select settling | How long after changing SEL or CLR is the new pad nibble reliable? | medium |
+| [U-1654](U-1654-pce-avenue-turbo-switches.md) | pce | Avenue Pad switches | Which buttons do the Avenue Pad turbo switches gate, and how does their counter behave? | low |
+| [U-1655](U-1655-pce-turbotap-child-clear.md) | pce | CLR edges behind a TurboTap | Which levels does a TurboTap drive to unselected sockets, and which CLR rises does a mouse, turbo pad or Pad 6 behind it see? | medium |
 | [U-1660](U-1660-pce-cd-bus-timing.md) | pce | CD bus | Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo? | high — command selection and reset recovery. |
 | [U-1661](U-1661-pce-cd-irq-qualification.md) | pce | CD IRQ2 | At what bus events do transfer-ready and transfer-done set or clear, and which register accesses have independent IRQ effects? | high — data-transfer and status handlers. |
 | [U-1662](U-1662-pce-cdda-meter-latch.md) | pce | CD-DA meter | Which port toggles the channel and which captures the value, how long is re-latch inhibited, and what sample magnitude is returned? | low — sample displays and polling. |

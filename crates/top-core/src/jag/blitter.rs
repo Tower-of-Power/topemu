@@ -65,11 +65,11 @@ impl Device for Blitter {
 impl Blitter {
     pub const MASTER: u8 = BLITTER;
 
-    pub fn access(&mut self, beat: Beat, write: bool, unlocked: bool) -> Option<u64> {
+    pub fn access(&mut self, beat: Beat, write: bool) -> Option<u64> {
         let offset = beat.addr - 0xf0_2200;
         if write {
             let (data, mask) = beat.word();
-            self.engine.write_word(offset & !1, data, mask, unlocked);
+            self.engine.write_word(offset & !1, data, mask);
             None
         } else {
             Some(beat.select_word(self.engine.read_word(offset & !1)))
@@ -151,11 +151,9 @@ impl Blitter {
         })
     }
 
-    pub fn valid_at(&self, bus: &BusState, cut: u64, period: u64, unlocked: bool) -> bool {
-        (unlocked || self.engine.action() == Action::Idle)
-            && self
-                .next_local
-                .is_none_or(|t| t >= cut && t % period == 0 && t - cut < period)
+    pub fn valid_at(&self, bus: &BusState, cut: u64, period: u64) -> bool {
+        self.next_local
+            .is_none_or(|t| t >= cut && t % period == 0 && t - cut < period)
             && self.posted_at.is_none_or(|t| t < cut && t % period == 0)
             && bus.matches_dma(BLITTER, self.posted_at.and_then(|t| self.request(t)))
     }

@@ -215,6 +215,7 @@ settings-value-adapters = 自作ソフト / アダプター
 settings-cartridge-board-heading = { $kind ->
         [neogeo] 基板
         [a2600] カートリッジ方式
+        [a5200] カートリッジの種類
        *[cartridge] カートリッジ基板
     }
 # Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
@@ -957,3 +958,11 @@ pce-ld-bios-invalid = 検証済みの 512 KiB の NEC PAC ファームウェア�
 pce-ld-bios-region = 選択したファームウェア（{ $found }）は別の地域用です。
 pce-ld-bios-required = LD-ROM² にはこの地域用の NEC PAC ファームウェアが必要です。
 pce-ld-media-invalid = LD-ROM² イメージを開けませんでした。
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
+settings-cartridge-help-a5200 = 「自動」はファイルについて分かっている情報を使います。ゲームが起動しない、または表示がおかしい場合は種類を選んでください。
+# Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
+settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
+settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。

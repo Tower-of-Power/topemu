@@ -215,6 +215,7 @@ settings-value-adapters = Homebrew / adaptadores
 settings-cartridge-board-heading = { $kind ->
         [neogeo] Placa
         [a2600] Esquema del cartucho
+        [a5200] Tipo de cartucho
        *[cartridge] Placa del cartucho
     }
 # Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
@@ -957,3 +958,11 @@ pce-ld-bios-invalid = Elige una imagen verificada de 512 KiB del firmware del NE
 pce-ld-bios-region = El firmware seleccionado ({ $found }) pertenece a otra región.
 pce-ld-bios-required = LD-ROM² requiere el firmware del NEC PAC de esta región.
 pce-ld-media-invalid = No se pudo abrir la imagen de LD-ROM².
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
+settings-cartridge-help-a5200 = Auto usa lo que se sabe del archivo. Elige un tipo si el juego no arranca o se ve mal.
+# Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
+settings-bios-slot-a5200-stock-bios = BIOS original de Atari 5200
+settings-bios-detail-a5200-stock-bios = Necesaria para el modo BIOS original y las modalidades de integridad.

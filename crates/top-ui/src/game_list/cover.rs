@@ -62,6 +62,7 @@ impl BoxAspect {
             | System::Sg1000
             | System::Sc3000
             | System::Atari2600
+            | System::Atari5200
             | System::GameBoy
             | System::GameBoyColor
             | System::Nes
@@ -101,6 +102,7 @@ fn system_of(system: &str) -> System {
         "LD-ROM²" => System::PcEngineLd,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
+        "Atari 5200" | "Atari - 5200" => System::Atari5200,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
@@ -466,6 +468,7 @@ mod tests {
             System::Sg1000,
             System::Sc3000,
             System::Atari2600,
+            System::Atari5200,
             System::GameBoy,
             System::GameBoyColor,
             System::Nes,

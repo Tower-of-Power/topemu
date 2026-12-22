@@ -397,6 +397,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             staged.pce_disc_sha1().map(String::from).or(rom_sha1)
         };
+        if staged.a5200_bios_fallback() {
+            self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
+        }
         let pce_saves = staged.pce_saves();
         Running {
             live_m92,
@@ -417,6 +420,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             linked: staged.is_linked(),
             enhanced_psg: staged.enhanced_psg(),
             family: staged.family,
+            a5200: staged
+                .a5200_jacks()
+                .map(|(profiles, _)| super::a5200::A5200Running {
+                    profiles,
+                    labels: staged.a5200_labels(),
+                }),
             sc_capture: false,
             cd,
             palette_notice_seen: false,
@@ -539,6 +548,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &self.config.settings,
             &staged.key,
         ));
+        if let Some((profiles, sticks)) = staged.a5200_jacks() {
+            input = input.with_a5200(profiles, sticks);
+        }
         if !staged.is_libretro() {
             input.set_discrete_board(matches!(
                 staged.family,
@@ -608,7 +620,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(gdb) = self.gdb
             && let Some(game) = &self.game
         {
-            match game.core.runtime.start_gdb(gdb.addr, gdb.config) {
+            let mut config = gdb.config;
+            if game.input_layout() == top_runtime::input::Layout::PcEngine {
+                config.allow_writes = gdb.pce_writes;
+            }
+            match game.core.runtime.start_gdb(gdb.addr, config) {
                 Ok(bound) => {
                     let _ = writeln!(io::stdout().lock(), "gdb: listening on {bound}");
                     self.diagnostic(format_args!("gdb: listening on {bound}"));
@@ -700,6 +716,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.lynx_geometry_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(choice) = refusal.a5200_scheme.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for an Atari 5200 cartridge type: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.a5200_scheme_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            return;
+        }
         if let Some(choice) = refusal.libretro_choice.take() {
             self.log_launch(format_args!(
                 "Launch waiting for a libretro core choice: {} (.{}, {} cores)",
@@ -787,6 +813,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.session.reset();
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
+        self.a5200_scheme_prompt = None;
+        self.a5200 = super::a5200::A5200Desk::default();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.import = None;

@@ -31,7 +31,7 @@ use std::{
 use top_runtime::{Event, FrameReceiver, Runtime, config::Config};
 use top_session::{DebugSession, Format, MdLoadError, MdSettings};
 
-const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--living-room] [--core PATH]\n       \
+const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH]\n       \
 topemu --headless --script FILE\n       \
 topemu --headless-libretro CORE [ROM] [--fields N]\n       \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
@@ -40,7 +40,7 @@ topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n     
 topemu --headless ROM --device m92 [--cue PATH] [--fields N]\n       \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]";
 
-const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--living-room] [--core PATH], \
+const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH], \
 topemu --headless --script FILE, \
 topemu --headless-libretro CORE [ROM] [--fields N], \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
@@ -55,6 +55,7 @@ const DEFAULT_HEADLESS_LIBRETRO_FIELDS: u32 = 60;
 pub(crate) struct GdbLaunch {
     pub addr: SocketAddr,
     pub config: top_runtime::gdb::GdbConfig,
+    pub pce_writes: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -99,7 +100,9 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
         .any(|arg| arg.to_string_lossy().starts_with("--headless"));
     let has_gdb = args.iter().any(|arg| {
         let s = arg.to_string_lossy();
-        s == "--gdb" || s.starts_with("--gdb=") || s == "--gdb-read-only"
+        s == "--gdb"
+            || s.starts_with("--gdb=")
+            || matches!(s.as_ref(), "--gdb-read-only" | "--gdb-write")
     });
     if has_headless && has_gdb {
         return Err(io::Error::other(
@@ -115,6 +118,7 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
     let mut gdb_seen = false;
     let mut gdb_addr: Option<SocketAddr> = None;
     let mut gdb_read_only = false;
+    let mut gdb_write = false;
     let mut living_room = false;
 
     let mut index = 0;
@@ -192,6 +196,10 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
                 gdb_read_only = true;
                 continue;
             }
+            if text == "--gdb-write" {
+                gdb_write = true;
+                continue;
+            }
             if text == "--living-room" {
                 living_room = true;
                 continue;
@@ -209,6 +217,14 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
     if gdb_read_only && !gdb_seen {
         return Err(io::Error::other("gdb: --gdb-read-only requires --gdb"));
     }
+    if gdb_write && !gdb_seen {
+        return Err(io::Error::other("gdb: --gdb-write requires --gdb"));
+    }
+    if gdb_write && gdb_read_only {
+        return Err(io::Error::other(
+            "gdb: --gdb-write conflicts with --gdb-read-only",
+        ));
+    }
     let gdb = if gdb_seen {
         let addr = gdb_addr.unwrap_or_else(|| {
             top_runtime::gdb::DEFAULT_ADDR
@@ -217,6 +233,7 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
         });
         Some(GdbLaunch {
             addr,
+            pce_writes: gdb_write,
             config: top_runtime::gdb::GdbConfig {
                 allow_writes: !gdb_read_only,
             },
@@ -655,6 +672,7 @@ mod cli_tests {
                 core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
+                    pce_writes: false,
                     config: GdbConfig { allow_writes: true },
                 }),
                 living_room: false,
@@ -667,6 +685,7 @@ mod cli_tests {
                 core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
+                    pce_writes: false,
                     config: GdbConfig { allow_writes: true },
                 }),
                 living_room: false,
@@ -679,6 +698,7 @@ mod cli_tests {
                 core: None,
                 gdb: Some(GdbLaunch {
                     addr: "127.0.0.1:0".parse().unwrap(),
+                    pce_writes: false,
                     config: GdbConfig {
                         allow_writes: false,
                     },
@@ -693,6 +713,7 @@ mod cli_tests {
                 core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
+                    pce_writes: false,
                     config: GdbConfig { allow_writes: true },
                 }),
                 living_room: false,
@@ -705,6 +726,7 @@ mod cli_tests {
                 core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
+                    pce_writes: false,
                     config: GdbConfig { allow_writes: true },
                 }),
                 living_room: false,
@@ -717,6 +739,7 @@ mod cli_tests {
                 core: None,
                 gdb: Some(GdbLaunch {
                     addr: default_addr,
+                    pce_writes: false,
                     config: GdbConfig {
                         allow_writes: false,
                     },
@@ -731,11 +754,25 @@ mod cli_tests {
                 core: None,
                 gdb: Some(GdbLaunch {
                     addr: "[::1]:0".parse().unwrap(),
+                    pce_writes: false,
                     config: GdbConfig { allow_writes: true },
                 }),
                 living_room: false,
             }
         );
+    }
+
+    #[test]
+    fn desktop_pce_gdb_writes_require_explicit_opt_in() {
+        let defaults = parse(&["--gdb", "game.pce"]).unwrap().gdb.unwrap();
+        assert!(!defaults.pce_writes);
+        let writable = parse(&["--gdb", "--gdb-write", "game.pce"])
+            .unwrap()
+            .gdb
+            .unwrap();
+        assert!(writable.pce_writes);
+        assert!(parse(&["--gdb-write", "game.pce"]).is_err());
+        assert!(parse(&["--gdb", "--gdb-write", "--gdb-read-only"]).is_err());
     }
 
     #[test]

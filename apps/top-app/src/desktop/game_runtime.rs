@@ -648,6 +648,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     || matches!(
                         game.family,
                         top_content::Family::S32x
+                            | top_content::Family::Atari5200
                             | top_content::Family::Lynx
                             | top_content::Family::Snes
                             | top_content::Family::Nes
@@ -805,6 +806,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Service),
                 None,
             ),
+            ShellCommand::ToggleKeypad
+            | ShellCommand::OpenKeypadForPad
+            | ShellCommand::CalibrateStick => {
+                if game.a5200.is_none() {
+                    return Ok(());
+                }
+                let Some(top_ui::keypad::KeypadAction::Keys { port, keys }) =
+                    self.a5200.command(&command)
+                else {
+                    return Ok(());
+                };
+                (Command::A5200Keypad { port, keys }, None)
+            }
             ShellCommand::OpenNeoGeoManager => {
                 self.neogeo_manager.open();
                 return Ok(());

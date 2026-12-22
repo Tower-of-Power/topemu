@@ -165,6 +165,7 @@ impl PreparedPceCd {
         session.set_viewport(self.live.viewport);
         session.set_run_ahead(self.live.run_ahead);
         session.set_lcd(self.live.lcd);
+        let _ = session.set_pad_switches(self.live.switches);
         Ok(session)
     }
 }
