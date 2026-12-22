@@ -79,6 +79,10 @@ pub struct LayerView<'a> {
     pixels: &'a [u32; LINE_PIXELS],
 }
 
+/// Register view of the four layers, without pixels.
+pub(crate) type LineLayers = [LayerView<'static>; 4];
+static NO_PIXELS: [u32; LINE_PIXELS] = [0; LINE_PIXELS];
+
 impl LayerView<'_> {
     /// Returns fetched output at X. Unfetched and out-of-range pixels are transparent.
     #[must_use]
@@ -220,6 +224,13 @@ impl King {
     }
 
     pub(crate) fn layer(&self, layer: usize) -> LayerView<'_> {
+        LayerView {
+            pixels: &self.state.pixels[layer],
+            ..self.layer_registers(layer)
+        }
+    }
+
+    fn layer_registers(&self, layer: usize) -> LayerView<'static> {
         let scroll_bits = if layer == 0 { 11 } else { 10 };
         let scroll = |axis| {
             signed(self.latched(0x30 + layer * 2 + axis) << (16 - scroll_bits))
@@ -254,7 +265,33 @@ impl King {
             sub_bases: read_bases(if layer == 0 { 0x22 } else { base }),
             wraps: self.state.regs[0x16] & (1 << layer) != 0,
             affine,
-            pixels: &self.state.pixels[layer],
+            pixels: &NO_PIXELS,
+        }
+    }
+
+    /// The layers' registers alone, for a line of fetches.
+    pub(crate) fn line_layers(&self) -> LineLayers {
+        core::array::from_fn(|layer| self.layer_registers(layer))
+    }
+
+    /// Calls `emit` with the position, layer and value of each pixel that
+    /// [`King::front_pixel`] finds, from the left.
+    pub fn front_line(&self, mut emit: impl FnMut(usize, usize, BgPixel)) {
+        let mut order: [_; 4] = core::array::from_fn(|layer| {
+            let priority = (self.state.priority >> (layer * 3)) & 7;
+            (priority, layer)
+        });
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        let shown = order.iter().take_while(|(priority, _)| *priority != 0);
+        let shown = &order[..shown.count()];
+        for x in 0..LINE_PIXELS {
+            for &(_, layer) in shown {
+                let pixel = BgPixel::decode(self.state.pixels[layer][x]);
+                if pixel != BgPixel::Transparent {
+                    emit(x, layer, pixel);
+                    break;
+                }
+            }
         }
     }
 
@@ -286,6 +323,7 @@ impl King {
     pub(crate) fn fetch_dot(
         &mut self,
         clock: u16,
+        layers: &LineLayers,
         observe: &mut Option<&mut impl FnMut(BgFetch)>,
     ) -> u8 {
         if clock < FETCH_START || !self.visible_raster() || self.state.regs[0x15] == 0 {
@@ -302,7 +340,7 @@ impl King {
                 continue;
             };
             let bank = if index < 8 { KramBank::A } else { KramBank::B };
-            let fetch = self.describe_fetch(slot, dot);
+            let fetch = self.describe_fetch(&layers[slot.layer], slot, dot);
             let bank_matches = fetch.is_some_and(|(address, ..)| bank == address.bank());
             if let Some(emit) = observe.as_mut() {
                 emit(BgFetch {
@@ -323,20 +361,24 @@ impl King {
             }
         }
         if phase == 7 && dot >= 0 {
-            self.finish_group(dot / DOTS_PER_GROUP);
+            self.finish_group(layers, dot / DOTS_PER_GROUP);
         }
         occupied
     }
 
-    fn describe_fetch(&self, slot: Slot, dot: i16) -> Option<(KramAddress, Destination, Mode)> {
-        let view = self.layer(slot.layer);
+    fn describe_fetch(
+        &self,
+        view: &LayerView<'_>,
+        slot: Slot,
+        dot: i16,
+    ) -> Option<(KramAddress, Destination, Mode)> {
         let mode = Mode::decode(view.mode)?;
         let rotated = view.affine.is_some();
         if rotated != slot.rotated || (rotated && matches!(mode.format, Format::Yuv888)) {
             return None;
         }
         let line = signed(self.state.raster - FIRST_ACTIVE_RASTER);
-        let (x, tag) = fetch_coordinates(&view, mode, slot, dot)?;
+        let (x, tag) = fetch_coordinates(view, mode, slot, dot)?;
         let pos = view.map(x, line)?;
         let page = self.page(4);
         if slot.bat {
@@ -405,9 +447,8 @@ impl King {
         }
     }
 
-    fn finish_group(&mut self, group: i16) {
-        for layer in 0..4 {
-            let view = self.layer(layer);
+    fn finish_group(&mut self, layers: &LineLayers, group: i16) {
+        for (layer, view) in layers.iter().enumerate() {
             let start = group * DOTS_PER_GROUP - view.scroll[0].rem_euclid(DOTS_PER_GROUP);
             let mode = Mode::decode(view.mode);
             let rotated = view.affine.is_some();

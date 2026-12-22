@@ -10,7 +10,7 @@
 //!    `ooffs` before using it as a PRG offset. cc65 C rows take precedence
 //!    over the generated assembly they describe. Confidence: documented by
 //!    ld65 and observed in the in-repo cc65 fixtures.
-//! 2. Mesen labels use offsets into each memory space. FCEUX NameLists use a
+//! 2. Mesen labels use offsets into each memory space. FCEUX `NameList`s use a
 //!    CPU address and, for ROM, a hexadecimal physical 16 KiB page number.
 //!    Confidence: documented; these page numbers are independent of mapper
 //!    bank registers.
@@ -23,7 +23,7 @@
 //! References:
 //! - ld65 User's Guide: <https://cc65.github.io/doc/ld65.html>
 //! - Mesen label files: <https://www.mesen.ca/docs/debugging/debuggerintegration.html#mesen-label-files-mlb>
-//! - FCEUX NameLists: <https://fceux.com/web/help/NLFilesFormat.html>
+//! - FCEUX `NameList`s: <https://fceux.com/web/help/NLFilesFormat.html>
 //! - FCEUX physical page convention: <https://fceux.com/web/help/Debugger.html>
 
 mod elf;
@@ -239,7 +239,7 @@ impl NesSymbols {
         self.add_entries(labels::mlb(file, text)?)
     }
 
-    /// Import a FCEUX NameList. `None` selects the RAM file.
+    /// Import a FCEUX `NameList`. `None` selects the RAM file.
     ///
     /// # Errors
     /// Invalid records or debugger size limits.

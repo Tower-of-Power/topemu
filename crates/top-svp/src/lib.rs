@@ -38,7 +38,8 @@
 //! internal image in `corpus/firmware/svp-irom.toml` (provenance unknown,
 //! SHA-1 matching the hardware recovery \[7\] and M board \[13\]) preserves
 //! the hardware mapping; without an image, HACK-0010 in
-//! `docs/hacks/HACK-0010-svp-cartridge-boot.md` may be used.
+//! `docs/hacks/HACK-0010-svp-cartridge-boot.md` applies the documented
+//! bootstrap result below.
 //!
 //! Clocking summary: keep physical DSP clocks, instruction slots and MD
 //! bus beats as distinct units. On the measured PAL cartridge the
@@ -219,7 +220,18 @@
 //! sets r6 = `$FC`, and enters at the header address, with A zero, P
 //! following X/Y, and PM4's two cursors advanced independently (post-
 //! bootstrap observations; power-on RAM/stack/port retention and warm-reset
-//! preservation unmeasured).
+//! preservation unmeasured). PM4's write cursor is left just past the third
+//! interrupt stub (`$1C8400`) and its read cursor just past the entry word
+//! (`$0000E8`), both stepping by one. Each stub at IRAM `$03FA`, `$03FC` and
+//! `$03FE` loads PC with `$FC04`, the shared default handler: two idle
+//! slots, set IE, return. The failure loop is at `$FC00` \[7\]
+//! (`hw-measured` recovered code; the resulting state was read from that
+//! code, not captured, U-0197).
+//!
+//! Without an IROM image the crate applies this result on the reset edge
+//! and answers the failure loop, the default handler and the vectors as
+//! internal memory. It does not model the bootstrap's duration, its cartridge
+//! reads or the library in the rest of the region (HACK-0010).
 //!
 //! # Behaviour and quirks
 //!
@@ -317,7 +329,8 @@
 //!    post-entry IROM accesses 0 in both; each pair matched on every
 //!    field interval, VID2 and AUD1 digest. The candidate produced the
 //!    same reset access count and entry tick in each run. No retail
-//!    program in the measured paths used IROM after bootstrap (untraced
+//!    program in the measured paths used IROM after bootstrap. The direct
+//!    entry in these runs predates the header-checking boot result (untraced
 //!    paths and silicon timing open, U-0197). PMU counts over the 66.73349
 //!    s US runs were 25,756,805,114 (direct) vs 25,756,810,599 (candidate)
 //!    host user instructions per emulated second, including digest work.
@@ -401,6 +414,9 @@
 //!     introductory list; T's candidate ROM word `$00E7` is byte `$1CE`,
 //!     the header entry HB loads; P/G/M start at `$0400` (M maps cart ROM
 //!     over IROM despite declaring an image), A models separate IROM.
+//!     This crate without an image takes HB's bootstrap result instead of
+//!     the P/G/M fixed entry, and keeps an overlay like M's for the library
+//!     only.
 //!     A vs AL resolved for selector 3 = high word, F = low word (only
 //!     superseded T2007 disagrees). ST/arithmetic: HF establishes MACS,
 //!     six conditional flag/input selectors and some OP/L/OV; complete
@@ -456,8 +472,8 @@
 //!   INT0/INT2 triggers and INT1 edge, raw EXT0 bits 12:10 as interrupt
 //!   enables, priority/stack/sampling/timing, self-reset under continuous
 //!   interrupts, host gating, SS relation.
-//! - [U-0197] — Retail IROM coverage: untraced retail paths after boot and
-//!   replacement of the compatibility boot.
+//! - [U-0197] — Retail IROM coverage: untraced retail paths after boot,
+//!   bootstrap duration and a hardware capture of the post-boot state.
 //!
 //! # References
 //!
@@ -768,7 +784,8 @@ impl<'a> Svp<'a> {
         )
     }
 
-    /// Selects the HACK-0010 reset path without supplying internal ROM data.
+    /// Selects the HACK-0010 reset path without supplying internal ROM data:
+    /// RESET applies the documented bootstrap result (crate header, note 5).
     #[must_use]
     pub fn without_irom(
         config: Config,
@@ -822,7 +839,8 @@ impl<'a> Svp<'a> {
     }
 
     /// Assert RESET before the next DSP edge. The supplied IROM performs
-    /// the boot routine after the vector fetch.
+    /// the boot routine after the vector fetch; without one, that edge applies
+    /// the routine's result again (HACK-0010).
     pub fn reset(&mut self) {
         if self.config.retain_on_reset {
             self.s.st &= !dsp::IE;
