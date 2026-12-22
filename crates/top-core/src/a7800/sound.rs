@@ -288,6 +288,7 @@ pub(super) struct ConnectorSound {
     level: i32,
 }
 
+// Index 0 is POKEY 1. Index 1 is the $0440 device (POKEY 2).
 const fn fitted(fit: Fit) -> [bool; 2] {
     [
         matches!(
@@ -338,6 +339,7 @@ impl ConnectorSound {
 
     pub(super) fn clock_half(&mut self) {
         for chip in self.chips.iter_mut().flatten() {
+            // Both keyboard return pins are open (quirk 16).
             chip.clock_half(|_| (false, false));
         }
         self.refresh_audio();

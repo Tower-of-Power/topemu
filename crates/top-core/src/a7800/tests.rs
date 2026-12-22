@@ -374,6 +374,32 @@ mod cartridge_sound {
     }
 
     #[test]
+    fn pokey_write_only_overlay_leaves_rom_visible_to_both_masters() {
+        let config = config(A7800TimingProfile::Ntsc);
+        let mut system = sound_fixture(config, &[0xa9, 3, 0x85, 8, 0x4c, 4, 0xf0], 0xc000);
+        // CART2 will build the BankSet ROM. A 48 KiB flat ROM gives this
+        // witness the same low-window overlap through the board's bus path.
+        let overlay = BoardConfig {
+            bankset: true,
+            pokey: Pokey::At4000,
+            ..config.cartridge
+        };
+        assert!(overlay.pokey_4000_write_only(2 * 0xc000));
+        run(&mut system, 2000);
+        system.machine.sys.bus.sound =
+            super::super::sound::ConnectorSound::new(overlay, 2 * 0xc000);
+        write(&mut system, 0x7ff1, 0x1b);
+        assert_eq!(
+            system.a7800_cartridge_pokey_audio()[0].unwrap().stems,
+            [11, 0, 0, 0]
+        );
+        for master in [BusMaster::Sally, BusMaster::Maria] {
+            assert_eq!(system.a7800_peek(master, 0x400e), 0x5a);
+            assert_eq!(system.a7800_peek(master, 0x7ffe), 0x5a);
+        }
+    }
+
+    #[test]
     fn pokey_uses_one_clock_per_slow_and_fast_slot() {
         let mut system = fitted(
             Pokey::At0450,
