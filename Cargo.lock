@@ -3644,6 +3644,16 @@ name = "top-m92"
 version = "0.1.0"
 
 [[package]]
+name = "top-machine-a8"
+version = "0.1.0"
+dependencies = [
+ "top-a8",
+ "top-core",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-madam"
 version = "0.1.0"
 dependencies = [
@@ -4074,6 +4084,7 @@ name = "top-systems"
 version = "0.1.0"
 dependencies = [
  "top-core",
+ "top-machine-a8",
  "top-state",
 ]
 

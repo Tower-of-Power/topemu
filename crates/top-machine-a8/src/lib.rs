@@ -382,3 +382,6 @@
 //!     10 KiB image matching Atari800's PAL OS-A identification \[5].
 //! 12. Ian Chadwick, [Mapping the Atari, revised edition (1985)](https://www.atariarchives.org/mapping/appendix12.php),
 //!     app. 12 (HELPFG, PUPBT1–3, OS and self-test).
+
+#![no_std]
+#![forbid(unsafe_code)]

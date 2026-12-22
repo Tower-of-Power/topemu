@@ -2,7 +2,7 @@
 //! Atari 8-bit computer motherboard units, connectors and peripherals.
 //!
 //! ADR-0039 assigns these units to this crate and machine execution to
-//! `top-core::a8`.
+//! `top-machine-a8`.
 
 #![no_std]
 #![forbid(unsafe_code)]

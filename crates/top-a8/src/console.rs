@@ -10,7 +10,7 @@
 //!    of the 400/800 RNMI line is unresolved (U-3302).
 //!
 //! References: ADR-0039 §3 and the reset and keyboard panel notes in
-//! `top-core/src/a8/mod.rs`.
+//! `top-machine-a8/src/lib.rs`.
 
 /// Switches on the console panel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
