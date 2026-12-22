@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::registers::{ADDDSEL, PATDSEL, TOPBEN};
+use super::{
+    interpolate::{intensity, lanes},
+    registers::{
+        ADDDSEL, B_CMD, B_IINC, B_PATD, GOURD, GOURZ, PATDSEL, Registers, SRCSHADE, TOPBEN, halves,
+    },
+};
 
 pub(super) fn align(previous: u64, current: u64, shift: u32, phrase: bool) -> u64 {
     match (shift, phrase) {
@@ -10,12 +15,24 @@ pub(super) fn align(previous: u64, current: u64, shift: u32, phrase: bool) -> u6
     }
 }
 
-pub(super) fn select(cmd: u32, source: u64, destination: u64, pattern: u64) -> u64 {
+pub(super) fn select(regs: &Registers, source: u64, destination: u64) -> u64 {
+    let cmd = regs.0[B_CMD];
+    let (delta, _) = halves(regs.0[B_IINC]);
+    let source = if cmd & SRCSHADE != 0 {
+        lanes(source, |lane, _| adjust_intensity(lane, delta, 0))
+    } else {
+        source
+    };
     if cmd & ADDDSEL != 0 {
-        return add(cmd, source, destination);
+        return match cmd {
+            _ if cmd & GOURD != 0 => intensity(regs).0,
+            _ if cmd & SRCSHADE != 0 => add(cmd, u64::from(delta) * 0x0001_0001_0001_0001, source),
+            _ if cmd & GOURZ != 0 => lanes(source, |lane, _| lane.wrapping_add(lane)),
+            _ => add(cmd, source, destination),
+        };
     }
     if cmd & PATDSEL != 0 {
-        return pattern;
+        return regs.phrase(B_PATD);
     }
     let truth = [
         !source & !destination,
@@ -32,33 +49,30 @@ pub(super) fn select(cmd: u32, source: u64, destination: u64, pattern: u64) -> u
     })
 }
 
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "both add results are clamped to unsigned ranges"
-)]
 fn add(cmd: u32, source: u64, destination: u64) -> u64 {
-    let source = source.to_be_bytes();
-    let destination = destination.to_be_bytes();
-    let mut bytes = [0; 8];
-    for ((s, d), output) in source
-        .chunks_exact(2)
-        .zip(destination.chunks_exact(2))
-        .zip(bytes.chunks_exact_mut(2))
-    {
-        let lane = if cmd & TOPBEN != 0 {
-            let s = i32::from(i16::from_be_bytes([s[0], s[1]]));
-            let d = i32::from(u16::from_be_bytes([d[0], d[1]]));
-            (s + d).clamp(0, 65535) as u16
+    lanes(source, |s, shift| {
+        let d = ((destination >> shift) & 0xffff) as u16;
+        if cmd & TOPBEN != 0 {
+            saturate_word(d, s, 0)
         } else {
-            let intensity =
-                (i16::from(d[1]) + i16::from(i8::from_ne_bytes([s[1]]))).clamp(0, 255) as u8;
-            let c = ((s[0] & 15) + (d[0] & 15)) & 15;
-            let r = ((s[0] >> 4) + (d[0] >> 4)) << 4;
-            u16::from_be_bytes([r | c, intensity])
-        };
-        output.copy_from_slice(&lane.to_be_bytes());
-    }
-    u64::from_be_bytes(bytes)
+            let c = ((s & 0xf00) + (d & 0xf00)) & 0xf00;
+            let r = ((s & 0xf000).wrapping_add(d & 0xf000)) & 0xf000;
+            r | c | (adjust_intensity(d, s, 0) & 255)
+        }
+    })
+}
+
+#[expect(clippy::cast_sign_loss, reason = "clamped to the lane range")]
+pub(super) fn saturate_word(integer: u16, delta: u16, carry: i32) -> u16 {
+    (i32::from(integer) + i32::from(i16::from_ne_bytes(delta.to_ne_bytes())) + carry)
+        .clamp(0, 65535) as u16
+}
+
+#[expect(clippy::cast_sign_loss, reason = "clamped to the intensity range")]
+pub(super) fn adjust_intensity(lane: u16, delta: u16, carry: i32) -> u16 {
+    let signed = i32::from(i8::from_ne_bytes([delta.to_le_bytes()[0]]));
+    let low = (i32::from(lane & 255) + signed + carry).clamp(0, 255) as u16;
+    (lane & 0xff00) | low
 }
 
 pub(super) fn merge(result: u64, background: u64, mask: u64) -> u64 {
