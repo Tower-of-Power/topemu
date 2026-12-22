@@ -118,6 +118,10 @@ impl Rewind for A7800SharedObserver {
 impl DebugObserver for A7800SharedObserver {
     type Reason = StopDetail;
 
+    fn guest_evidence(&self) -> bool {
+        self.collectors.guest.active()
+    }
+
     fn event(
         &mut self,
         event: BoardEvent,
@@ -144,7 +148,7 @@ impl DebugObserver for A7800SharedObserver {
                 reason: StopDetail::Step(*unit),
             });
         }
-        if matching {
+        if matching && !matches!(event, BoardEvent::Guest { .. }) {
             if let Some(step) = self.step.and_then(|step| step.matches(event)) {
                 matches.push(step);
             }
@@ -216,6 +220,7 @@ impl Debugger {
         self.observer.collectors.memory.reset_history();
         self.clear_field(cut);
         self.mutation.restored();
+        self.observer.collectors.guest.restart(false);
         self.invalidate_resume();
         self.observer.step = None;
     }
@@ -224,8 +229,9 @@ impl Debugger {
         self.mutation.freezes.clear();
     }
 
-    pub(super) fn power_cycled(&mut self) {
+    pub(super) fn power_cycled(&mut self, unpatched: bool) {
         self.workspace = None;
+        self.observer.collectors.guest.restart(unpatched);
         self.mutation = mutation::Journal::default();
     }
 
@@ -332,10 +338,12 @@ impl A7800Session {
                 .as_ref()
                 .is_none_or(|debugger| !debugger.observer.collectors.dma_budget.active());
         if enabled || self.debugger.is_some() {
-            self.debugger()
-                .observer
-                .collectors
-                .set_enabled(page, enabled, cut);
+            let patched = !self.patches.is_empty();
+            let collectors = &mut self.debugger().observer.collectors;
+            collectors.set_enabled(page, enabled, cut);
+            if page == A7800Page::Guest && patched {
+                collectors.guest.forget_ram();
+            }
         }
         if start_dma {
             self.seed_dma_budget();
@@ -379,12 +387,13 @@ impl A7800Session {
                 workspace,
             )
         } else if debugger.observer.collectors.active() {
-            let run = self
-                .capture
-                .run_observed(&mut self.system, target, pixels, &mut |event| {
-                    debugger.observer.collectors.record(event);
-                    ControlFlow::Continue(())
-                });
+            let guest = debugger.observer.guest_evidence();
+            let run =
+                self.capture
+                    .run_observed(&mut self.system, target, pixels, guest, &mut |event| {
+                        debugger.observer.collectors.record(event);
+                        ControlFlow::Continue(())
+                    });
             DebugRun {
                 board: run,
                 hits: Vec::new(),
@@ -483,6 +492,7 @@ fn ordering(event: BoardEvent) -> (A7800Device, u8, u16) {
         BoardEvent::DmaRead { access, .. } => (Maria, 3, access.ordinal),
         BoardEvent::DmaComplete { .. } => (Maria, 4, 0),
         BoardEvent::Input { ordinal, .. } => (Riot, 0, u16::from(ordinal)),
+        BoardEvent::Guest { .. } => (Sally, 4, 0),
     }
 }
 

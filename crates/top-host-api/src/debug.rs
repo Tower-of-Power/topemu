@@ -1568,6 +1568,22 @@ pub trait Probe {
         None
     }
 
+    /// Passive observations from the Atari 7800 guest capture and resolver.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn a7800_guest_faults(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Re-arm the Atari 7800 report latch.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn clear_a7800_guest_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Stable for a debugger connection, even when history is exhausted.
     /// Field rewind alone cannot provide instruction history (#605).
     fn supports_reverse(&self, _master: SourceId, _action: ReverseAction) -> bool {

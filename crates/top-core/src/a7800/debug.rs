@@ -41,6 +41,11 @@ pub struct DebugHit<R> {
 pub trait DebugObserver: Rewind {
     type Reason: Copy;
 
+    /// Request the evidence used by guest diagnostics.
+    fn guest_evidence(&self) -> bool {
+        false
+    }
+
     /// Record the event. When matching is enabled, append every matching rule
     /// at this occurrence to the supplied scratch vector.
     fn event(
@@ -178,12 +183,14 @@ impl System<A7800> {
         }
 
         self.save(&mut workspace.entry).map_err(RunError::State)?;
+        let guest = observer.guest_evidence();
         let entry = observer.mark();
         let prefix = output.mark();
         let mut board = self.run_board(
             Some(output),
             Trace {
                 target: ceiling,
+                guest,
                 callback: Some(&mut |event| discovery.event(observer, event)),
             },
         );
@@ -197,6 +204,7 @@ impl System<A7800> {
                 Some(output),
                 Trace {
                     target: discovery.cut,
+                    guest,
                     callback: Some(&mut |event| {
                         observer.event(event, false, &mut unused);
                         TraceControl::Continue
@@ -224,6 +232,7 @@ impl System<A7800> {
                 Some(&mut EqualitySink(output.wants_pixels())),
                 Trace {
                     target: cut.edge + 1,
+                    guest,
                     callback: Some(&mut |event| discovery.event(observer, event)),
                 },
             );

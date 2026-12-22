@@ -5,6 +5,7 @@ mod a5200;
 mod a7800;
 mod a7800_graphics;
 mod a7800_memory;
+mod a7800_guest;
 mod beam;
 mod faults;
 mod gb_apu;
@@ -122,6 +123,7 @@ pub(super) enum Panel {
     /// Atari 7800 graphics viewers (`#763`).
     A7800Graphics,
     A7800Memory,
+    A7800Guest,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -269,6 +271,7 @@ pub(super) enum Data {
     GbMapper(Option<Box<GbMapperDebug>>),
     A7800Graphics(Option<Box<top_host_api::A7800GraphicsView>>),
     A7800Memory(Box<a7800_memory::Snapshot>),
+    A7800Guest(Box<GuestFaultsView>),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -416,6 +419,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::A7800Symbols);
         panels.push(Panel::A7800Graphics);
         panels.push(Panel::A7800Memory);
+        panels.push(Panel::A7800Guest);
     }
     panels
 }
@@ -431,6 +435,10 @@ impl Request {
 
     pub(super) fn a7800_dma_budget(&self) -> bool {
         self.panel == Panel::A7800DmaBudget
+    }
+
+    pub(super) fn a7800_guest(&self) -> bool {
+        self.panel == Panel::A7800Guest
     }
 
     pub(super) fn a5200_video(&self) -> bool {
@@ -740,6 +748,7 @@ impl Request {
                     .map(Box::new),
             ),
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
+            Panel::A7800Guest => Data::A7800Guest(Box::new(probe.a7800_guest_faults().ok()?)),
         })
     }
 }
@@ -1030,6 +1039,13 @@ impl Tools {
                     &mut self.panel,
                     Panel::A7800Graphics,
                     top_i18n::t!("debug-a7800-gfx"),
+                );
+            }
+            if self.panels.contains(&Panel::A7800Guest) {
+                ui.selectable_value(
+                    &mut self.panel,
+                    Panel::A7800Guest,
+                    top_i18n::t!("debug-a7800-guest"),
                 );
             }
         });
@@ -1337,6 +1353,7 @@ impl Tools {
                     ram_armed,
                 },
             ) => a5200::faults::show(ui, *on, *ram_armed, rows),
+            (Panel::A7800Guest, Data::A7800Guest(view)) => a7800_guest::show(ui, view),
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }

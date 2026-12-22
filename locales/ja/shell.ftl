@@ -1370,3 +1370,10 @@ debug-a7800-dma-pass = DMA 要求 { $request } · { $dots } ドット · 解放�
 debug-a7800-dma-release = MARIA が HALT を解除
 debug-a7800-dma-dli = DLI
 debug-a7800-dma-slow = 低速 CPU サイクル
+
+# Atari 7800 guest observations
+debug-a7800-guest = ゲストの問題
+debug-a7800-guest-again = 再度報告
+debug-a7800-guest-ram = RAM の初期化を追跡するには、このパネルを開いたまま本体の電源を入れ直してください。
+debug-a7800-guest-empty = まだ問題は見つかっていません。
+debug-a7800-guest-copy = プロンプトをコピー

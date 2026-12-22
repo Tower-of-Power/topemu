@@ -1373,3 +1373,10 @@ debug-a7800-dma-pass = DMA solicitado em { $request } · { $dots } pontos · lib
 debug-a7800-dma-release = MARIA liberou HALT
 debug-a7800-dma-dli = DLI
 debug-a7800-dma-slow = Ciclo lento de CPU
+
+# Atari 7800 guest observations
+debug-a7800-guest = Falhas do programa
+debug-a7800-guest-again = Relatar novamente
+debug-a7800-guest-ram = Desligue e ligue o console com este painel aberto para acompanhar a inicialização da RAM.
+debug-a7800-guest-empty = Nenhuma observação até agora.
+debug-a7800-guest-copy = Copiar prompt

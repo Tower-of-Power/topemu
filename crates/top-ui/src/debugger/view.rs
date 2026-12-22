@@ -31,6 +31,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a7800_dma_budget)
     }
 
+    /// Whether the Atari 7800 guest tool needs retained diagnostic evidence.
+    #[must_use]
+    pub fn a7800_guest(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_guest)
+    }
+
     /// Whether the Atari 5200 video pages need the field observer.
     #[must_use]
     pub fn a5200_video(&self) -> bool {

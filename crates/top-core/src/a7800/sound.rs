@@ -343,6 +343,20 @@ impl ConnectorSound {
             .is_some_and(|i| self.chips[i].is_some())
     }
 
+    /// Audio still configured to use the clocked generators while in INIT.
+    pub(super) fn debug_init_audio(&self, address: u16) -> Option<(usize, Option<u8>)> {
+        let index = self.select(address)?;
+        let view = self.chips[index].as_ref()?.debug_view();
+        let audc = (view.skctl & 3 == 0)
+            .then(|| {
+                view.audc
+                    .into_iter()
+                    .find(|value| value & 0x10 == 0 && value & 0x0f != 0)
+            })
+            .flatten();
+        Some((index, audc))
+    }
+
     pub(super) fn write(&mut self, address: u16, value: u8) -> bool {
         let Some(chip) = self.select(address).and_then(|i| self.chips[i].as_mut()) else {
             return false;
