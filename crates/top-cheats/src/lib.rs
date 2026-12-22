@@ -64,6 +64,9 @@
 //!   times bank size plus the in-bank offset. The console has no code
 //!   device, so Game Genie and PAR forms are refused, and a ROM patch
 //!   changes the cartridge image the session powers on with.
+//! * Atari 5200: byte codes use `ADDRESS:VALUE` for DRAM ($0000–$3FFF)
+//!   and `BANK:ADDRESS:VALUE` for cartridge ROM ($4000–$BFFF). The
+//!   hexadecimal bank is relative to the addressed mapper window.
 //! * Atari Lynx: raw RAM codes use `ADDRESS:VALUE` over physical DRAM and
 //!   write words little-endian. ROM codes use `BANK:PAGE:OFFSET:VALUE` in
 //!   hex, where banks 0 through 3 are RCART0, RCART0 AUDIN, RCART1 and
@@ -264,6 +267,8 @@ pub enum System {
     /// one `bank * size + offset` image address. The console has no code
     /// device and no compare byte, so no Game Genie or PAR form exists.
     Atari2600,
+    /// Atari 5200 physical DRAM and bank-selected cartridge ROM.
+    Atari5200,
     /// Neo Geo AES and MVS cartridges. RAM codes are `ADDRESS:VALUE` in the
     /// 68000 map; only canonical 64 KiB work RAM (`$100000..=$10FFFF`) is
     /// writable, and a word is big-endian. Game Genie, PAR and ROM code
@@ -306,6 +311,7 @@ impl System {
             Self::MasterSystem => "sms",
             Self::Lynx => "lynx",
             Self::Atari2600 => "a2600",
+            Self::Atari5200 => "a5200",
             Self::NeoGeo => "neogeo",
             Self::NeoGeoPocket => "ngp",
             Self::GameBoy => "gb",
@@ -323,6 +329,7 @@ impl System {
             "sms" => Some(Self::MasterSystem),
             "lynx" => Some(Self::Lynx),
             "a2600" => Some(Self::Atari2600),
+            "a5200" => Some(Self::Atari5200),
             "neogeo" => Some(Self::NeoGeo),
             "ngp" => Some(Self::NeoGeoPocket),
             "gb" => Some(Self::GameBoy),
@@ -476,14 +483,20 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         return Err(DecodeError::Empty);
     }
     match (system, kind) {
-        (System::Atari2600, Kind::Ram) => match decode_raw(system, code)? {
+        (System::Atari2600 | System::Atari5200, Kind::Ram) => match decode_raw(system, code)? {
             patch @ Patch::RamByte { .. } => Ok(patch),
             _ => Err(DecodeError::ValueTooWide),
         },
         (System::Atari2600, Kind::Rom) => decode_atari_rom(code),
+        (System::Atari5200, Kind::Rom) => decode_a5200_rom(code),
         (System::Lynx, Kind::Rom) => decode_lynx_rom(code),
         (
-            System::Atari2600 | System::NeoGeo | System::NeoGeoPocket | System::Lynx | System::Tdo,
+            System::Atari2600
+            | System::Atari5200
+            | System::NeoGeo
+            | System::NeoGeoPocket
+            | System::Lynx
+            | System::Tdo,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
@@ -611,6 +624,9 @@ const fn snes_same_ram_window(address: u32, last: u32) -> bool {
 /// # Errors
 /// Returns the range the address falls outside of.
 pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
+    if system == System::Atari5200 {
+        return validate_a5200(patch);
+    }
     let in_ram = |address: u32, last: u32| -> bool {
         match system {
             System::MegaDrive => {
@@ -620,6 +636,7 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
             System::Lynx => u16::try_from(last).is_ok(),
             System::GameBoy => last == address && gb_ram_address(address),
+            System::Atari5200 => false,
             System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
             // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
             // MVS backup RAM, cartridge RAM and the separate Z80 space are refused.
@@ -1147,6 +1164,36 @@ fn decode_atari_rom(code: &str) -> Result<Patch, DecodeError> {
     })
 }
 
+fn validate_a5200(patch: Patch) -> Result<(), DecodeError> {
+    match patch {
+        Patch::RamByte { address, .. } if address < 0x4000 => Ok(()),
+        Patch::RomByte {
+            address,
+            compare: None,
+            ..
+        } if address >> 16 < 16 && (0x4000..=0xbfff).contains(&(address & 0xffff)) => Ok(()),
+        _ => Err(DecodeError::OutOfRange("Atari 5200 DRAM or banked ROM")),
+    }
+}
+
+fn decode_a5200_rom(code: &str) -> Result<Patch, DecodeError> {
+    let (bank, write) = code.split_once(':').ok_or(DecodeError::MissingSeparator)?;
+    let bank = parse_hex(hex_text(bank), DecodeError::AddressTooWide)?;
+    let Patch::RamByte { address, value } = decode_raw(System::Atari5200, write)? else {
+        return Err(DecodeError::ValueTooWide);
+    };
+    if bank >= 16 {
+        return Err(DecodeError::OutOfRange("Atari 5200 ROM bank"));
+    }
+    let patch = Patch::RomByte {
+        address: (bank << 16) | address,
+        value,
+        compare: None,
+    };
+    validate(System::Atari5200, patch)?;
+    Ok(patch)
+}
+
 // The address uses a constant stride, independent of the installed bank geometry.
 // Bank order is RCART0, RCART0 AUDIN, RCART1, RCART1 AUDIN.
 fn decode_lynx_rom(code: &str) -> Result<Patch, DecodeError> {
@@ -1187,7 +1234,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
             !address_text.is_empty() && address_text.len() <= 6
         }
         System::MasterSystem | System::GameBoy => address_text.len() == 4,
-        System::Atari2600 | System::Lynx | System::Nes => {
+        System::Atari2600 | System::Atari5200 | System::Lynx | System::Nes => {
             !address_text.is_empty() && address_text.len() <= 4
         }
         System::Tdo => !address_text.is_empty() && address_text.len() <= 8,
@@ -1392,6 +1439,7 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
                     System::Lynx
                     | System::MasterSystem
                     | System::Atari2600
+                    | System::Atari5200
                     | System::NeoGeoPocket
                     | System::GameBoy
                     | System::Snes

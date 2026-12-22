@@ -294,6 +294,7 @@ impl CartScalars {
 pub struct Cartridge {
     rom: Box<[u8]>,
     mask: u32,
+    rom_overlay: alloc::collections::BTreeMap<u32, u8>,
     wiring: CartWiring,
     backup: Option<MemBlock>,
     scalars: CartScalars,
@@ -383,6 +384,7 @@ impl Cartridge {
         Ok(Self {
             rom,
             mask,
+            rom_overlay: alloc::collections::BTreeMap::new(),
             wiring,
             backup,
             scalars: CartScalars {
@@ -498,6 +500,37 @@ impl Cartridge {
         self.scalars.rtc.drive()
     }
 
+    pub(in crate::gba) fn cheat_address(
+        &self,
+        address: u32,
+        width: top_cheats::gba::Width,
+    ) -> Option<u32> {
+        // Raw overlays target an unbanked physical cartridge offset.
+        if self.video_pak.is_some() {
+            return None;
+        }
+        let offset = address & self.mask;
+        (offset as usize + usize::from(width as u8) <= self.rom.len())
+            .then_some(0x0800_0000 | offset)
+    }
+
+    // The enabled list lives in the machine image. This index is derived.
+    pub(in crate::gba) fn install_overlay(&mut self, list: &super::cheats::PatchList) -> bool {
+        use top_cheats::gba::Target;
+        let mut overlay = alloc::collections::BTreeMap::new();
+        for patch in list.patches().filter(|patch| patch.kind == Target::Rom) {
+            let start = patch.address & WINDOW_MASK;
+            for (lane, byte) in (0..u32::from(patch.width as u8)).zip(patch.value.to_le_bytes()) {
+                overlay.insert(start + lane, byte);
+            }
+        }
+        if self.rom_overlay == overlay {
+            return false;
+        }
+        self.rom_overlay = overlay;
+        true
+    }
+
     /// ROM data, or the address pattern where no chip drives the bus.
     fn rom_halfword(&self, offset: u32) -> u16 {
         if let Some(pak) = &self.video_pak {
@@ -507,8 +540,16 @@ impl Cartridge {
         let [a, b, ..] = (offset >> 1).to_le_bytes();
         let index = offset as usize;
         u16::from_le_bytes([
-            self.rom.get(index).copied().unwrap_or(a),
-            self.rom.get(index + 1).copied().unwrap_or(b),
+            self.rom_overlay
+                .get(&offset)
+                .copied()
+                .or_else(|| self.rom.get(index).copied())
+                .unwrap_or(a),
+            self.rom_overlay
+                .get(&(offset + 1))
+                .copied()
+                .or_else(|| self.rom.get(index + 1).copied())
+                .unwrap_or(b),
         ])
     }
 

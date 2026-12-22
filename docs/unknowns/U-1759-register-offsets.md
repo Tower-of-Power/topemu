@@ -20,4 +20,11 @@ Read the registers before initialization and probe reserved lanes, result writes
 
 ## Current implementation choice
 
-None yet. The specification defines the documented behavior.
+Undefined front-end latches and unsupported access reads return zero after
+power-on. Odd halfword writes, non-FIFO word writes, reserved offsets, and
+unsupported diagnostic writes have no effect. A full FIFO drops the incoming
+word and latches OVF. A zero-byte macro completes on its next service cycle.
+An invalid header starts header search at the next word. An invalid required
+terminator is consumed and sets CSE. A zero-length primitive keeps accepting
+vertices until restart. The guest must allow the documented wait after either
+reset. Writes during recovery are suppressed outside the reset register.

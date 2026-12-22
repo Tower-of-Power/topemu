@@ -122,11 +122,11 @@ impl Decode {
 }
 
 impl Bus {
-    fn peek(&self, decode: Decode, master: BusMaster, maria_status: u8) -> u8 {
+    fn peek(&self, decode: Decode, master: BusMaster, maria_status: u8, at: u64) -> u8 {
         match decode.target {
             Target::Sram => self.ram.bytes()[usize::from(decode.address)],
             Target::Bios => self.bios.read(decode.address),
-            Target::Tia => self.tia_read(decode.address),
+            Target::Tia => self.tia_read(decode.address, at),
             Target::Maria => {
                 if decode.address == 8 {
                     maria_status
@@ -146,10 +146,11 @@ impl Bus {
         }
     }
 
-    pub(super) fn dma_memory(&mut self, maria_status: u8) -> impl DmaMemory + '_ {
+    pub(super) fn dma_memory(&mut self, maria_status: u8, at: u64) -> impl DmaMemory + '_ {
         MariaMemory {
             bus: self,
             maria_status,
+            at,
         }
     }
 }
@@ -157,23 +158,27 @@ impl Bus {
 struct MariaMemory<'a> {
     bus: &'a mut Bus,
     maria_status: u8,
+    at: u64,
 }
 
 impl DmaMemory for MariaMemory<'_> {
     fn read_dma(&mut self, access: DmaAccess) -> u8 {
         let decode = Decode::new(self.bus.control, access.address, BusMaster::Maria, true);
-        let data = self.bus.peek(decode, BusMaster::Maria, self.maria_status);
+        let data = self
+            .bus
+            .peek(decode, BusMaster::Maria, self.maria_status, self.at);
         self.bus.residue = data;
         data
     }
 }
 
 impl Machine {
-    pub(super) fn peek(&self, decode: Decode, address: u16, master: BusMaster) -> u8 {
+    pub(super) fn peek(&self, decode: Decode, address: u16, master: BusMaster, at: u64) -> u8 {
         if matches!(master, BusMaster::Maria) && address < 0x20 {
             return 0;
         }
-        self.bus.peek(decode, master, self.maria.read_register(8))
+        self.bus
+            .peek(decode, master, self.maria.read_register(8), at)
     }
 
     pub(super) fn transfer(
@@ -189,7 +194,7 @@ impl Machine {
                 bus.riot
                     .read(decoded.address, bus.ports.swcha(), bus.ports.switches)
             }
-            Direction::Read => self.peek(decoded, address, BusMaster::Sally),
+            Direction::Read => self.peek(decoded, address, BusMaster::Sally, at),
             Direction::Write(data) => {
                 self.write(decoded, data, at);
                 data

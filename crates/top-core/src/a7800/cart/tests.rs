@@ -96,9 +96,9 @@ fn activision_write_under_bios_changes_the_following_dma_view() {
     let dma = Decode::new(machine.bus.control, 0xa000, BusMaster::Maria, true);
     let hotspot = Decode::new(machine.bus.control, 0xff8d, BusMaster::Sally, false);
     assert_eq!(hotspot.target, Target::Cart);
-    assert_eq!(machine.peek(dma, 0xa000, BusMaster::Maria), 0);
+    assert_eq!(machine.peek(dma, 0xa000, BusMaster::Maria, 0), 0);
     machine.transfer(hotspot, 0xff8d, Direction::Write(0), 0);
-    assert_eq!(machine.peek(dma, 0xa000, BusMaster::Maria), 5);
+    assert_eq!(machine.peek(dma, 0xa000, BusMaster::Maria, 0), 5);
     assert_eq!(system.a7800_peek(BusMaster::Maria, 0xff8d), 0xea);
     assert_eq!(system.a7800_cartridge().selected_bank(), Some(5));
 }
@@ -189,7 +189,7 @@ fn exrom_drives_reads_with_a_write_only_pokey_overlay() {
     let control = Control { bits: 2, writes: 1 };
     machine.bus.control = control;
     let sally = Decode::new(control, 0x7fff, BusMaster::Sally, true);
-    assert_eq!(machine.peek(sally, 0x7fff, BusMaster::Sally), 0x41);
+    assert_eq!(machine.peek(sally, 0x7fff, BusMaster::Sally, 0), 0x41);
     let before = machine.bus.sound.snapshot();
     let pokey_write = Decode::new(control, 0x7fff, BusMaster::Sally, false);
     machine.transfer(pokey_write, 0x7fff, Direction::Write(3), 0);
