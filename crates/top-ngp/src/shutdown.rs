@@ -103,6 +103,7 @@ impl OffState {
         })
     }
     /// Every recorded tick is before the exclusive cut.
+    #[must_use]
     pub fn valid_at(&self, cut: u64) -> bool {
         [self.request, self.marker, self.halt]
             .iter()
@@ -127,12 +128,20 @@ pub struct Off {
     state: OffState,
 }
 
+impl Default for Off {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Off {
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             state: OffState::NEW,
         }
     }
+    #[must_use]
     pub const fn state(&self) -> OffState {
         self.state
     }
@@ -145,14 +154,17 @@ impl Off {
     pub fn observe(&mut self, stopped: bool, pc: u32, at: u64) {
         self.state.observe(stopped, pc, at);
     }
+    #[must_use]
     pub fn report(&self) -> Option<Shutdown> {
         self.state.report()
     }
+    #[must_use]
     pub const fn on(&self) -> bool {
         self.state.on
     }
     /// Tick of a qualified marker that no wake write or shutdown has
     /// replaced yet. A halted sequence is no longer pending.
+    #[must_use]
     pub const fn marker(&self) -> Option<u64> {
         let s = &self.state;
         if s.marker != 0 && s.qualified && s.halt == 0 {
