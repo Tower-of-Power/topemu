@@ -59,7 +59,6 @@ top-jerry = { path = "../top-jerry" }
 top-jrisc = { path = "../top-jrisc" }
 top-tom = { path = "../top-tom" }
 top-state = { path = "../top-state" }
-top-tom = { path = "../top-tom" }
 top-time = { path = "../top-time" }
 top-z80 = { path = "../top-z80" }
 top-cart = { path = "../top-cart" }
