@@ -606,7 +606,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(gdb) = self.gdb
             && let Some(game) = &self.game
         {
-            match game.core.runtime.start_gdb(gdb.addr, gdb.config) {
+            let mut config = gdb.config;
+            if game.input_layout() == top_runtime::input::Layout::PcEngine {
+                config.allow_writes = gdb.pce_writes;
+            }
+            match game.core.runtime.start_gdb(gdb.addr, config) {
                 Ok(bound) => {
                     let _ = writeln!(io::stdout().lock(), "gdb: listening on {bound}");
                     self.diagnostic(format_args!("gdb: listening on {bound}"));

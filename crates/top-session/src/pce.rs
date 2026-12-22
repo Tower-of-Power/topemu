@@ -79,6 +79,7 @@ pub struct PceSession {
     lcd_shown: Option<Picture>,
     options: [OptionDef; 3],
     debugger: Box<debug::Debugger>,
+    integrity: bool,
     psg_muted: [bool; 6],
     cheats: Patches,
     devices: [PortDevice; 1],
@@ -148,6 +149,7 @@ impl PceSession {
             lcd_shown: None,
             options: pce_option_schema(),
             debugger,
+            integrity: false,
             psg_muted: [false; 6],
             cheats: Patches::default(),
             devices: [PortDevice {
@@ -777,7 +779,7 @@ impl CoreSession for PceSession {
         IntegrityReport::default()
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        Some(self)
+        (!self.integrity).then_some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
