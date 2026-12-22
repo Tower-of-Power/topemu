@@ -338,13 +338,20 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 2] {
 }
 
 /// The admitted BIOS of `board`, or the refusal naming what is wrong with it.
-fn admitted(config: &Config, folders: &Folders, board: PcfxBoard) -> Result<Arc<[u8]>, Problem> {
+fn admitted(
+    config: &Config,
+    folders: &Folders,
+    board: PcfxBoard,
+) -> Result<Arc<[u8]>, Box<Problem>> {
     let default = folders.default_bios();
     let folder = bios::path(config, bios::FOLDER).unwrap_or(&default);
     chosen(config, folder, board)
         .ok_or(BiosFault::Missing)
         .and_then(|path| admit(&path, board))
-        .map_err(|fault| firmware_problem(fault.message(board), folder.display().to_string()))
+        .map_err(|fault| {
+            let detail = folder.display().to_string();
+            Box::new(firmware_problem(fault.message(board), detail))
+        })
 }
 
 fn firmware_problem(summary: String, detail: String) -> Problem {
@@ -544,7 +551,7 @@ pub(crate) fn stage(
     );
     let board = disc_board(discs.first())
         .map_err(|error| refuse(Problem::new(error.to_string(), "Disc import")))?;
-    let bios = admitted(config, folders, board).map_err(refuse)?;
+    let bios = admitted(config, folders, board).map_err(|problem| refuse(*problem))?;
     let media = Media {
         board,
         bios,
@@ -580,7 +587,7 @@ pub(crate) fn stage_huexe(
     let program = HuExeProgram::parse([&image])
         .map_err(|error| refuse(Some(key.clone()), invalid(error.to_string())))?;
     let bios = admitted(config, folders, PcfxBoard::Fxga)
-        .map_err(|problem| refuse(Some(key.clone()), problem))?;
+        .map_err(|problem| refuse(Some(key.clone()), *problem))?;
     let media = Media {
         board: PcfxBoard::Fxga,
         bios,
