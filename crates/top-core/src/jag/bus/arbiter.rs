@@ -284,13 +284,17 @@ impl Arbiter {
         None
     }
 
-    pub fn take_blitter_result(&mut self, seq: u32) -> Option<u64> {
-        let receipt = &mut self.state.receipts[usize::from(BLITTER)];
+    pub fn take_dma_result(&mut self, owner: u8, seq: u32) -> Option<u64> {
+        let receipt = &mut self.state.receipts[usize::from(owner)];
         if receipt.is_some_and(|r| r.req.seq == seq) {
             receipt.take().map(|r| r.data)
         } else {
             None
         }
+    }
+
+    pub fn drop_pending_op(&mut self) -> bool {
+        self.state.pending[usize::from(OP)].take().is_some()
     }
 
     pub fn winner(
@@ -440,10 +444,15 @@ impl Arbiter {
             return;
         };
         let req = grant.req;
-        let (data, status) = board.effect(grant.beat, req.owner, req.kind, at, self);
+        let expired = req.owner == OP && board.op.expired_beat(req.ready);
+        let (data, status) = if expired {
+            (0, CycleStatus::OpenBus)
+        } else {
+            board.effect(grant.beat, req.owner, req.kind, at, self)
+        };
         grant.data = ((grant.data << (8 * u32::from(grant.beat.len - 1))) << 8) | data;
         grant.offset += grant.beat.len;
-        if grant.offset < req.width && status != CycleStatus::BusError {
+        if grant.offset < req.width && status != CycleStatus::BusError && !expired {
             let pause = u64::from(req.owner == DSP);
             (grant.beat, grant.effect) = self.beat(req, grant.offset, at, pause, board);
             self.state.active = Some(grant);
@@ -612,14 +621,17 @@ impl top_jrisc::Bus for RiscPort<'_> {
 }
 
 impl BusState {
-    pub fn matches_blitter(&self, request: Option<Request>) -> bool {
-        let master = usize::from(BLITTER);
-        let queued = self.pending[master].or_else(|| {
-            self.active
-                .filter(|g| g.req.owner == BLITTER)
-                .map(|g| g.req)
-        });
+    pub fn matches_dma(&self, owner: u8, request: Option<Request>) -> bool {
+        let master = usize::from(owner);
+        let queued = self.pending[master]
+            .or_else(|| self.active.filter(|g| g.req.owner == owner).map(|g| g.req));
         self.receipts[master].is_none() && queued == request
+    }
+
+    pub fn matches_expired_op(&self, ready: u64, seq: u32) -> bool {
+        self.active.is_some_and(|g| {
+            g.req.owner == OP && g.req.width == 8 && g.req.seq == seq && g.req.ready == ready
+        })
     }
 
     pub fn matches_risc(self, owner: u8, request: Option<top_jrisc::Request>) -> bool {
