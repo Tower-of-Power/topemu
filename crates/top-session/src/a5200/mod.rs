@@ -165,6 +165,8 @@ impl SessionSystem for System<A5200> {
                     Device::Disconnected => return None,
                     Device::Cx52 => (1, "CX52 Controller"),
                     Device::Trackball => (2, "CX53 Trak-Ball"),
+                    Device::Wico => (3, "Wico Command Control"),
+                    Device::Masterplay => (4, "Masterplay Interface"),
                 };
                 Some(PortDevice {
                     id,
