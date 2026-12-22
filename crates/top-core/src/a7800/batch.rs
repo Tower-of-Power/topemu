@@ -10,7 +10,7 @@ use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
 use top_maria::{ColourCode, DMA_DOT, DmaBus, DmaStep, LINE_CELLS, LINE_DOTS, PackedLineRam};
 use top_time::A7800Timebase as Clock;
 
-use super::{BusMaster, CpuSlot, CpuWait, Machine, Stop, Target, Trace, decode::Decode, video};
+use super::{BusMaster, CpuSlot, CpuWait, Decode, Machine, Stop, Target, Trace, video};
 
 const DOT: u64 = Clock::MARIA_DOT;
 const COLOUR: u64 = Clock::TIA_COLOUR;
