@@ -713,6 +713,82 @@ class CrateRegistrationTests(FixtureCase):
                 self.assertEqual(len(errors), 1)
                 self.assertIn(f"family crate 'top-family' top-arch deps edge '{dep}' is forbidden",
                               errors[0])
+                # Only a family target points to the containment key.
+                self.assertEqual("physically contains another family's hardware declares it "
+                                 "under `contains`" in errors[0], dep == "top-other-family")
+
+    def test_family_may_contain_another_family(self) -> None:
+        self.add_crate("top-inner", top_arch("family"))
+        dependency = '[dependencies]\ntop-inner = { path = "../top-inner" }\n'
+        self.add_crate("top-outer", dependency + top_arch("family", 'contains = ["top-inner"]\n'))
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        # The declaration is what allows the edge.
+        self.add_crate("top-outer", dependency + top_arch("family"))
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("'top-outer' may not depend on 'top-inner'", errors[0])
+
+    def test_contains_rejects_invalid_targets(self) -> None:
+        self.add_crate("top-core")
+        self.add_crate("top-time")
+        self.add_crate("top-session")
+        self.add_crate("top-device", top_arch("chip"))
+        self.add_crate("top-machine-test", top_arch("machine"))
+        forbidden = "contains edge '{}' is forbidden; contains may name only other family crates"
+        for target, expected in [
+            *((dep, forbidden.format(dep)) for dep in
+              ("top-core", "top-time", "top-session", "top-device", "top-machine-test")),
+            ("top-family", "family crate 'top-family' top-arch contains itself"),
+            ("top-missing", "contains edge 'top-missing' is not a workspace crate"),
+        ]:
+            with self.subTest(target=target):
+                self.add_crate("top-family", top_arch("family", f'contains = ["{target}"]\n'))
+                errors: list[str] = []
+                rules = arch_lint.architecture_rules(self.root, errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(expected, errors[0])
+                self.assertEqual(rules.allowed_workspace_deps["top-family"], arch_lint.FOUNDATION)
+
+    def test_contains_must_be_a_list_of_names(self) -> None:
+        for value in ('"top-inner"', "[8]"):
+            with self.subTest(value=value):
+                self.add_crate("top-family", top_arch("family", f"contains = {value}\n"))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("contains must be a list of family crate names", errors[0])
+
+    def test_contains_cycles_are_rejected_by_name(self) -> None:
+        for crates in (["top-a", "top-b"], ["top-a", "top-b", "top-c"]):
+            with self.subTest(crates=crates):
+                for name, dep in zip(crates, crates[1:] + crates[:1]):
+                    self.add_crate(name, top_arch("family", f'contains = ["{dep}"]\n'))
+                self.assertEqual(self.errors_of(arch_lint.check_crates),
+                                 ["top-arch contains cycle: " + " -> ".join(crates + crates[:1])])
+
+    def test_contains_accepts_a_shared_inner_family(self) -> None:
+        self.add_crate("top-d", top_arch("family"))
+        self.add_crate("top-b", top_arch("family", 'contains = ["top-d"]\n'))
+        self.add_crate("top-c", top_arch("family", 'contains = ["top-d"]\n'))
+        self.add_crate("top-a", top_arch("family", 'contains = ["top-b", "top-c"]\n'))
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+
+    def test_contains_is_a_family_key(self) -> None:
+        self.add_crate("top-inner", top_arch("family"))
+        for layer in ("chip", "machine"):
+            with self.subTest(layer=layer):
+                self.add_crate("top-fixture", top_arch(layer, 'contains = ["top-inner"]\n'))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"unknown key 'contains' for layer '{layer}'", errors[0])
+
+    def test_transitive_rules_hold_through_a_contains_edge(self) -> None:
+        dependency = '[dependencies]\n{0} = {{ path = "../{0}" }}\n'
+        self.add_crate("top-runtime")
+        self.add_crate("top-inner", dependency.format("top-runtime") + top_arch("family"))
+        self.add_crate("top-outer", dependency.format("top-inner")
+                       + top_arch("family", 'contains = ["top-inner"]\n'))
+        self.assertIn("'top-outer' must not depend on 'top-runtime' below the frontend boundary",
+                      self.errors_of(arch_lint.check_crates))
 
     def test_chip_declaration_rejects_chip_edges_without_dependencies(self) -> None:
         self.add_crate("top-other-chip", top_arch("chip"))
