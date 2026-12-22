@@ -808,7 +808,8 @@ fn a5200_stock_bios_pc_and_vcount_oracle() {
     let mut slot = sys.slot();
     let mut count = 0;
     let mut expected = core::str::from_utf8(&rows).unwrap().lines();
-    for at in (0..2 * FIELD_TICKS).step_by(SLOT_TICKS as usize) {
+    for slot_index in 0..2 * FIELD_TICKS / SLOT_TICKS {
+        let at = slot_index * SLOT_TICKS;
         let target = Time::md(at + 1);
         assert!(matches!(
             sys.run_until(&mut inspect, target, &mut slot),
