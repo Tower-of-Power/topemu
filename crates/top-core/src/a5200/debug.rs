@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{Exec, ProbeEvent, System, exec::Execution};
 
+#[derive(Clone, Copy)]
 pub(super) enum ProbePhase {
     Other,
     Transfer(AccessKind, Option<CycleBacking>),
