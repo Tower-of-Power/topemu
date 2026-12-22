@@ -704,6 +704,10 @@ impl Running {
         crate::launch::tdo::game_key(&self.key)
     }
 
+    fn is_pcfx(&self) -> bool {
+        crate::launch::pcfx::game_key(&self.key)
+    }
+
     /// Whether the game is paused once every Pause or Resume sent so far has
     /// reached the core: the pending intent, else the published status.
     fn paused(&self) -> bool {
@@ -724,6 +728,8 @@ impl Running {
             top_runtime::input::Layout::Libretro
         } else if self.is_tdo() {
             top_runtime::input::Layout::Snes
+        } else if self.is_pcfx() {
+            top_runtime::input::Layout::PcFx
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
@@ -1278,10 +1284,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();
         changed |= self.poll_compare_picker();
-        while let Ok((id, export, choice)) = self.bram_choices.1.try_recv() {
-            if let Err(error) = choice
-                .and_then(|path| path.map_or(Ok(()), |path| self.bram_choice(id, export, path)))
-            {
+        while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
+            if let Err(error) = choice.and_then(|path| {
+                path.map_or(Ok(()), |path| {
+                    if card {
+                        self.pcfx_card_choice(id, path)
+                    } else {
+                        self.bram_choice(id, export, path)
+                    }
+                })
+            }) {
                 self.report(error);
             }
             changed = true;
@@ -1447,7 +1459,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && self.game.as_ref().is_some_and(|game| game.hosted.is_none())
         {
             lines.push(cd.reading.detail.clone());
-            if cd.reading.kind != top_ui::shell::DiscKind::Fds {
+            // Rewind works on PC-FX, so the line would be false there.
+            if !matches!(
+                cd.reading.kind,
+                top_ui::shell::DiscKind::Fds | top_ui::shell::DiscKind::PcFx { .. }
+            ) {
                 lines.push(disc::UNAVAILABLE.into());
             }
         }
@@ -1711,9 +1727,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::RefreshLibrary => self.refresh_library(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
+            ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
             ShellCommand::OpenTdo => self.request_tdo(),
+            ShellCommand::OpenPcfx => self.request_pcfx(),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();

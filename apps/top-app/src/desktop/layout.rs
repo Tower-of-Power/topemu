@@ -57,14 +57,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.gb_pair.open {
             return (
                 self.layout_gb_pair(input, events),
-                Default::default(),
+                top_ui::shell::ShellOutput::default(),
                 Vec::new(),
             );
         }
         if self.lynx_link.open {
             return (
                 self.layout_lynx_link(input, events),
-                Default::default(),
+                top_ui::shell::ShellOutput::default(),
                 Vec::new(),
             );
         }
@@ -1319,6 +1319,7 @@ fn show_dialog(
     None
 }
 
+#[allow(clippy::option_option)] // Waiting, cancelled or chosen.
 fn select_disc_family(
     ui: &top_ui::Ui,
     source: &top_content::Source,
@@ -1332,6 +1333,7 @@ fn select_disc_family(
             DiscFamily::NeoGeoCd,
             DiscFamily::Sega,
             DiscFamily::Tdo,
+            DiscFamily::PcFx,
             DiscFamily::JaguarCd,
         ],
         _ => vec![DiscFamily::NeoGeoCd, DiscFamily::Sega, DiscFamily::Tdo],

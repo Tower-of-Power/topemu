@@ -39,6 +39,7 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         Some(ListedDisc::MegaLd) => crate::launch::mld::NAME,
         Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::NAME,
         Some(ListedDisc::Tdo) => "3DO",
+        Some(ListedDisc::PcFx) => crate::launch::pcfx::NAME,
         Some(ListedDisc::PceCd) => top_content::DiscFamily::PceCd.label(),
         Some(ListedDisc::JaguarCd) => top_content::DiscFamily::JaguarCd.label(),
         _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
@@ -374,6 +375,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(ListedDisc::MegaLd) => System::MegaLd,
                         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
                         Some(ListedDisc::Tdo) => System::Tdo,
+                        Some(ListedDisc::PcFx) => System::PcFx,
                         Some(ListedDisc::Ambiguous | ListedDisc::PceCd | ListedDisc::JaguarCd) => {
                             System::Unidentified
                         }
@@ -489,6 +491,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One settings key per kind of entry.
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
         let Some(game) = self.library.game_of(id) else {
@@ -553,6 +556,28 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         (key, source)
                     })
                     .map_err(io::Error::other),
+                    Some(ListedDisc::PcFx) => {
+                        // A playlist is keyed by the disc it boots.
+                        if crate::disc_target::is_playlist(&source.path) {
+                            top_content::read_disc_playlist(&source.path).and_then(|members| {
+                                members
+                                    .into_iter()
+                                    .next()
+                                    .ok_or_else(|| io::ErrorKind::NotFound.into())
+                            })
+                        } else {
+                            Ok(source.path.clone())
+                        }
+                        .and_then(|path| {
+                            crate::launch::ngcd::probe(
+                                &path,
+                                &top_content::ImportOptions::new(),
+                                &crate::launch::ngcd::stream_options(&folders, &config),
+                            )
+                            .map_err(io::Error::other)
+                        })
+                        .map(|probe| (crate::launch::pcfx::disc_key(&probe.disc), source))
+                    }
                     Some(ListedDisc::MegaLd) => {
                         crate::launch::mld::game_key(&source.path).map(|key| (key, source))
                     }
