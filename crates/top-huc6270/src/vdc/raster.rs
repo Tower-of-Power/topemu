@@ -182,6 +182,27 @@ impl Raster {
         self.now
     }
 
+    /// First raster edge that can raise an interrupt or schedule one.
+    pub(super) fn irq_quiet_until(&self) -> Option<u64> {
+        self.synced
+            .then(|| self.h_edge.min(self.irq_at).min(self.rcr_at))
+    }
+
+    /// First scheduled raster edge at or after `now`.
+    pub(super) fn next_event_from(&self, now: u64) -> u64 {
+        [
+            self.h_edge,
+            self.byr_at,
+            self.bxr_at,
+            self.irq_at,
+            self.render_at,
+            self.rcr_at,
+        ]
+        .into_iter()
+        .filter(|&at| at >= now)
+        .fold(NEVER, u64::min)
+    }
+
     pub(super) const fn synced(&self) -> bool {
         self.synced
     }
@@ -294,10 +315,16 @@ impl Vdc {
         tick.dot.then(|| self.dot())
     }
 
-    /// Assert the encoder's HSYNC. The exact pulse length gives the HSW
-    /// release deadline even when it is off the VDC dot grid.
+    /// Assert the encoder's HSYNC. HDS starts eight dots after the pulse
+    /// ends, which puts the display of `HSR = 0202` on KING dot 0 at 5 MHz.
+    /// The deadline is exact even when it is off the VDC dot grid.
     pub fn pcfx_hsync(&mut self, tick: RasterTick, clocks: u16) {
-        self.line_start(tick, Some(clocks));
+        // A full-width display ends on this clock. Finish it first, or the
+        // pulse would count as cutting it short and delay the sprite fetch.
+        if self.s.raster.h_edge == tick.master {
+            self.horizontal_edge(tick);
+        }
+        self.line_start(tick, Some(clocks + 8 * u16::from(tick.divider)));
     }
 
     /// Release the encoder's HSYNC after the edge's dot.
@@ -328,7 +355,7 @@ impl Vdc {
         }
     }
 
-    fn update_position(&mut self, tick: RasterTick) {
+    pub(super) fn update_position(&mut self, tick: RasterTick) {
         self.s.raster.now = tick.master;
         self.s.raster.divider = tick.divider;
         self.s.raster.h = tick.h;

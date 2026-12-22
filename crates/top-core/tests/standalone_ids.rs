@@ -2031,7 +2031,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 5);
+    assert_eq!(base.behaviour_epoch(), 6);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -2205,8 +2205,8 @@ fn pcfxga_standalone_identity_requires_aurora_and_parallel_state() {
     };
     let card = boot(true);
     let mut console = boot(false);
-    assert_eq!(console.behaviour_epoch(), 5);
-    assert_eq!(card.behaviour_epoch(), 1);
+    assert_eq!(console.behaviour_epoch(), 6);
+    assert_eq!(card.behaviour_epoch(), 2);
     assert_ne!(
         console.pcfx_replay_fingerprint(),
         card.pcfx_replay_fingerprint()
