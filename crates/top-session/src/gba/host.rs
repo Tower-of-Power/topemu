@@ -4,11 +4,11 @@
 use alloc::vec;
 use top_core::gba::{GbaContent, GbaCut, GbaDebugView, GbaInput, GbaRegion, InputError, KeyMask};
 use top_host_api::{
-    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, EnhancementClass, EventError,
-    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
-    PortDevice, PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, VideoOut,
+    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase,
+    FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
+    PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError,
+    StateSink, StateSource, StateToken, StopReason, VideoOut,
 };
 
 use super::{ASPECT, FPS, FRAME_HEIGHT, FRAME_WIDTH, GbaSession, JOYPAD, PCM_RATE};
@@ -92,6 +92,10 @@ impl CoreSession for GbaSession {
                 complete
             } else {
                 failed = true;
+                // A verification that cannot replay is over.
+                if self.verification.is_some() {
+                    self.leave_integrity_claim();
+                }
                 false
             }
         } else {
@@ -180,11 +184,7 @@ impl CoreSession for GbaSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        let mut report = IntegrityReport::default();
-        if self.live_cheats() {
-            report.enhancements.push(EnhancementClass::MachineAltering);
-        }
-        report
+        self.integrity_report()
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

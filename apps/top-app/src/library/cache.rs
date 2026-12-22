@@ -227,6 +227,7 @@ pub(super) mod family {
             Family::Lynx,
             Family::Atari5200,
             Family::PcEngine,
+            Family::SuperGrafx,
             Family::GameBoyAdvance,
         ]
         .into_iter()

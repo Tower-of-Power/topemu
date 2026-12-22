@@ -67,7 +67,7 @@ impl System {
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
-                Family::PcEngine => Self::PcEngine,
+                Family::PcEngine | Family::SuperGrafx => Self::PcEngine,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
                 }
@@ -534,6 +534,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::Fds, _) => "fds",
                 (Family::Lynx, _) => "lynx",
                 (Family::PcEngine, _) => "pce",
+                (Family::SuperGrafx, _) => "sgx",
                 (Family::Atari5200, _) => "a52",
             }
         };

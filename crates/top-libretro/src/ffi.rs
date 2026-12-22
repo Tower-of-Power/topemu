@@ -297,7 +297,8 @@ impl Core {
                 | Family::Fds
                 | Family::GameBoyAdvance
                 | Family::Atari7800
-                | Family::PcEngine => {
+                | Family::PcEngine
+                | Family::SuperGrafx => {
                     let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
                     self.diagnostic(abi::LogLevel::Error, &error.to_string());
                     return false;

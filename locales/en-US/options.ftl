@@ -609,6 +609,8 @@ option-pce-model-auto = Auto
 option-pce-model-japan = PC Engine (Japan)
 # Context: PC Engine console choice. Room: ~28 characters.
 option-pce-model-us = TurboGrafx-16 (US)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-sgx = SuperGrafx
 
 # Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
 option-pce-encoding = Card file order

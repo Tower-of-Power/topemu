@@ -58,6 +58,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Gba => "shader.nintendo.gba",
         System::Lynx => "shader.atari.lynx",
         System::PcEngine => "shader.nec.pce",
+        System::SuperGrafx => "shader.nec.sgx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
         System::GameGear => "shader.sega.gg",
@@ -265,6 +266,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
         Family::PcEngine => System::PcEngine,
+        Family::SuperGrafx => System::SuperGrafx,
         Family::GameBoyAdvance => System::Gba,
         Family::Atari5200 | Family::Atari7800 => System::Unidentified,
     }
@@ -733,7 +735,9 @@ impl DesktopOptions {
             ),
             System::Gba => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
-            System::PcEngine => (&self.pce, Layout::PcEngine, None, None, false),
+            System::PcEngine | System::SuperGrafx => {
+                (&self.pce, Layout::PcEngine, None, None, false)
+            }
             System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (
