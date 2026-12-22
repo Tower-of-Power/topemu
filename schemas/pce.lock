@@ -5,3 +5,5 @@
 50434d58 1 6b19a695b51e3b51
 50434542 1 add12aeafcf98c25
 50435654 1 968a694c59090c09
+# Mixer v2 holds the real sources and filter (#536); PSG0 PCPS is in shared.lock.
+50434d58 2 1572590b359f6fea

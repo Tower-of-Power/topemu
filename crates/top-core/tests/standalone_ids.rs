@@ -1617,12 +1617,12 @@ fn pce_core1_identity() {
     assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
     let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
     assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
-    assert_eq!(sys.pce_schema_digest(), 0x1abc_446c_b465_bf85);
+    assert_eq!(sys.pce_schema_digest(), 0x7d0f_7ac0_a931_2eed);
     assert_eq!(
         sys.pce_fingerprint(),
         [
-            0x61, 0x3e, 0xa0, 0x72, 0xfb, 0xdf, 0x31, 0xe9, 0xc9, 0x5a, 0x0a, 0x72, 0xc2, 0x13,
-            0x4a, 0x85
+            0xde, 0xec, 0x86, 0xd1, 0x3e, 0x13, 0xbf, 0xb0, 0xa8, 0x25, 0x7a, 0x64, 0xee, 0xc6,
+            0x55, 0x9e
         ]
     );
     let mut tools = sys.pce_file_tools().unwrap();
@@ -1633,7 +1633,8 @@ fn pce_core1_identity() {
         (*b"PCCA", 1, 0x5d48_b05d_66de_8786),
         (*b"6280", 1, 0x42bd_d9d4_2399_9c11),
         (*b"PCIO", 1, 0xc0d8_58c9_9802_f473),
-        (*b"PCMX", 1, 0x6b19_a695_b51e_3b51),
+        (*b"PCMX", 2, 0x1572_590b_359f_6fea),
+        (*b"PCPS", 1, 0x8693_b688_7efa_c34a),
         (*b"PCEB", 1, 0xadd1_2aea_fcf9_8c25),
         (*b"PCVT", 1, 0x968a_694c_5909_0c09),
     ] {

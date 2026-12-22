@@ -253,7 +253,9 @@ impl Psg {
     }
 
     /// Apply one register write. Only the low four offset bits are decoded.
-    pub fn write(&mut self, offset: u8, data: u8) {
+    /// Returns the waveform block offset when the write stored a wave entry.
+    pub fn write(&mut self, offset: u8, data: u8) -> Option<u16> {
+        let mut stored = None;
         match offset & REGISTER_MASK {
             0 => self.s.select = data & 7,
             1 => self.s.global = data,
@@ -262,7 +264,7 @@ impl Psg {
             register @ 2..=7 => {
                 let channel = usize::from(self.s.select);
                 if channel >= CHANNELS {
-                    return;
+                    return None;
                 }
                 match register {
                     2 => {
@@ -275,7 +277,7 @@ impl Psg {
                     }
                     4 => self.write_control(channel, data),
                     5 => self.s.channels[channel].balance = data,
-                    6 => self.write_data(channel, data & SAMPLE_MASK),
+                    6 => stored = self.write_data(channel, data & SAMPLE_MASK),
                     _ => {
                         if let Some(n) = channel.checked_sub(FIRST_NOISE_CHANNEL) {
                             self.s.noise[n].control = data & NOISE_CONTROL_MASK;
@@ -285,6 +287,7 @@ impl Psg {
             }
             _ => {}
         }
+        stored
     }
 
     /// Note 6.
@@ -302,11 +305,11 @@ impl Psg {
     }
 
     /// Note 7.
-    fn write_data(&mut self, channel: usize, value: u8) {
+    fn write_data(&mut self, channel: usize, value: u8) -> Option<u16> {
         let c = &mut self.s.channels[channel];
         if c.control & DDA != 0 {
             c.dda = value;
-            return;
+            return None;
         }
         let at = channel * WAVE_LENGTH + usize::from(c.address);
         if c.control & ON == 0 {
@@ -314,6 +317,7 @@ impl Psg {
         }
         let stored = self.wave.set(at, value);
         debug_assert!(stored);
+        u16::try_from(at).ok()
     }
 
     /// Note 14.
@@ -544,6 +548,29 @@ impl Psg {
             period: self.period(channel),
             noise,
         })
+    }
+
+    /// [`Psg::channel`] as it reads after `quiet` further ticks, which must be
+    /// fewer than [`Psg::ticks_to_event`]. A board that skips quiet ticks
+    /// uses this to show current counters.
+    #[must_use]
+    pub fn channel_after(&self, channel: usize, quiet: u64) -> Option<ChannelView> {
+        let mut view = self.channel(channel)?;
+        let quiet = u32::try_from(quiet).unwrap_or(u32::MAX);
+        if self.counting(channel) {
+            view.counter = view.counter.saturating_sub(quiet);
+        }
+        if let Some(noise) = &mut view.noise {
+            let quiet = u16::try_from(quiet).unwrap_or(u16::MAX);
+            noise.counter = noise.counter.saturating_sub(quiet);
+        }
+        Some(view)
+    }
+
+    /// The saved scalar state.
+    #[must_use]
+    pub const fn scalars(&self) -> PsgScalars {
+        self.s
     }
 
     /// The 32-entry waveform of `channel`, or `None` past the last one.

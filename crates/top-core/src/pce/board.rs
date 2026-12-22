@@ -466,7 +466,7 @@ use super::{
     input::{Input, PadState, PceButtons},
     mapper::{self, SlotCard},
     profile::PceProfile,
-    sound::{MixState, Sound},
+    sound::Sound,
     state::{BoardState, Parameters, StampedInput},
     video::{Raster, Video},
 };
@@ -590,7 +590,7 @@ impl System<Pce> {
                 input: Input::Pad(PadState::default()),
                 expansion: Expansion::Absent,
                 video: Video::Blank(Raster::default()),
-                sound: Sound::Silent(MixState::default()),
+                sound: Sound::new(profile),
             },
         };
         let mut machine = Synced::new(sys, instance, &fingerprint).map_err(PceError::State)?;

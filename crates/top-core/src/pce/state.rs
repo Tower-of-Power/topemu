@@ -3,8 +3,9 @@
 
 use sha2::{Digest, Sha256};
 use top_huc6280::{Cpu, Phase, Snapshot};
+use top_hucpsg::{Psg, PsgScalars};
 use top_state::{
-    Form, MachineIdentity, Pod, Put, Scratch, StateError, Stateful,
+    Form, MachineIdentity, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Medium, PowerOn, Schema, Visitor,
@@ -18,7 +19,7 @@ use super::{
     input::{self, Input, PadState, PceButtons},
     mapper::{self, CardState},
     profile::PceProfile,
-    sound::{self, MixState, Sound},
+    sound::{self, SoundState},
     video::{self, Raster, Video},
 };
 use crate::System;
@@ -53,6 +54,7 @@ impl Parameters {
         let medium = &self.media[0];
         let mut digest = Sha256::new();
         digest.update(board::POLICY);
+        digest.update(sound::POLICY);
         digest.update(self.table);
         digest.update(CPU_BEHAVIOUR.to_be_bytes());
         digest.update(CPU_CONTRACT.to_be_bytes());
@@ -91,6 +93,10 @@ impl Parameters {
                 IdentityField {
                     name: "parts and decode",
                     bytes: &self.profile.identity(),
+                },
+                IdentityField {
+                    name: "PSG and mixer",
+                    bytes: sound::POLICY,
                 },
                 IdentityField {
                     name: "Exact table",
@@ -252,11 +258,13 @@ pub struct PceScalars {
     #[id(3)]
     input: PadState,
     #[id(4)]
-    mix: MixState,
+    mix: SoundState,
     #[id(5)]
     board: BoardState,
     #[id(6)]
     video: Raster,
+    #[id(7)]
+    psg: PsgScalars,
 }
 
 macro_rules! instances {
@@ -264,8 +272,9 @@ macro_rules! instances {
         $visit!(card, CardState, mapper::PATH, mapper::CHUNK, VERSION);
         $visit!(cpu, Snapshot, CPU_PATH, Cpu::CHUNK, Cpu::VERSION);
         $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
-        $visit!(mix, MixState, sound::PATH, sound::CHUNK, VERSION);
+        $visit!(mix, SoundState, sound::PATH, sound::CHUNK, sound::VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
+        $visit!(psg, PsgScalars, Psg::PATH, Psg::CHUNK, Psg::VERSION);
         $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
     };
 }
@@ -279,6 +288,7 @@ impl Machine {
             mix: self.devices.sound.save(),
             board: self.board,
             video: self.devices.video.save(),
+            psg: self.devices.sound.save_psg(),
         }
     }
 }
@@ -300,13 +310,14 @@ impl Stateful for Machine {
     fn load_scalars(&mut self, s: &PceScalars) {
         self.cpu.load_scalars(&s.cpu);
         self.devices.input = Input::Pad(s.input);
-        self.devices.sound = Sound::Silent(s.mix);
+        self.devices.sound.load(s.mix, &s.psg);
         self.devices.video = Video::Blank(s.video);
         self.board = s.board;
     }
 
     fn validate(s: &PceScalars, config: &Parameters) -> Result<(), StateError> {
         Cpu::validate(&s.cpu, &())?;
+        s.mix.validate(&s.psg, config.profile)?;
         if s.card.linear != config.profile.linear as u8
             || s.input.pins > 3
             || s.board.irq != 0
@@ -325,7 +336,7 @@ impl Stateful for Machine {
             || Grid::align(edge, MASTER, 0) != Some(board.next_master)
             || board.cpu_edge != board.next_master.checked_sub(Grid::MASTER)
             || !s.video.valid(edge)
-            || !s.mix.valid(edge)
+            || !s.mix.valid_cut(&s.psg, config.profile, edge)
             || !board.valid_queue(edge)
             || !s.valid_cpu_cut(edge)
         {
@@ -334,7 +345,36 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    top_state::ordered_blocks!(devices.wram => WRAM);
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        const _: () = assert!(
+            MemId::ordered(&[WRAM, sound::WAVE]),
+            "unordered memory block IDs"
+        );
+        f(&self.devices.wram);
+        self.devices.sound.psg().blocks(f);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        f(&mut self.devices.wram);
+        self.devices.sound.psg_mut().blocks_mut(f);
+    }
+
+    fn validate_block_wire(
+        &self,
+        id: MemId,
+        wire: &[u8],
+        s: &PceScalars,
+        cut: Time,
+    ) -> Result<(), StateError> {
+        if id == sound::WAVE {
+            self.devices
+                .sound
+                .psg()
+                .validate_block_wire(id, wire, &s.psg, cut)
+        } else {
+            Ok(())
+        }
+    }
 
     fn describe_instances<W: Put>(w: &mut W) {
         macro_rules! describe {
@@ -416,6 +456,10 @@ impl PceScalars {
 }
 
 impl FileMachine for Machine {
+    fn needs_block_wire(&self, id: MemId) -> bool {
+        id == sound::WAVE
+    }
+
     fn visit<V: Visitor>(s: &mut PceScalars, visitor: &mut V) -> Result<(), Error> {
         macro_rules! visit {
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
