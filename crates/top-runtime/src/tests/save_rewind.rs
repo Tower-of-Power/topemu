@@ -457,6 +457,32 @@ fn pce_bram_survives_old_states_and_competing_writers() {
             .unwrap();
     };
 
+    let notified = |runtime: &Runtime, command| {
+        runtime.send(19, command).unwrap();
+        let mut completed = false;
+        let mut notified = false;
+        until(|| {
+            for event in runtime.events().try_iter() {
+                match event {
+                    Event::Command { tag: 19, result } => {
+                        result.unwrap();
+                        completed = true;
+                    }
+                    Event::Effect(Effect {
+                        kind: EffectKind::Message(message),
+                        ..
+                    }) => {
+                        assert_eq!(message.level, MessageLevel::Warn);
+                        assert!(message.text.contains("Backup RAM"));
+                        notified = true;
+                    }
+                    _ => {}
+                }
+            }
+            completed && notified
+        });
+    };
+
     let game_a = open(0x10, 0xa1).unwrap();
     send(&game_a, Command::RunField);
     let Reply::State(old_a) = send(&game_a, Command::Save { label: "A".into() }) else {
@@ -467,6 +493,7 @@ fn pce_bram_survives_old_states_and_competing_writers() {
     assert_eq!(bytes(&path)[0x10..0x12], [0xa1, 0]);
 
     let stale = open(0x10, 0xe7).unwrap();
+    let restore_racer = open(0x10, 0xa1).unwrap();
     let game_b = open(0x11, 0xb2).unwrap();
     send(&game_b, Command::RunField);
     flush(&game_b);
@@ -475,29 +502,9 @@ fn pce_bram_survives_old_states_and_competing_writers() {
     let generation_path = path.with_extension("srm.generation");
     let generation = bytes(&generation_path);
     assert_eq!(primary[0x10..0x12], [0xa1, 0xb2]);
-    stale.send(19, Command::RunField).unwrap();
-    let mut ran = false;
-    let mut notified = false;
-    until(|| {
-        for event in stale.events().try_iter() {
-            match event {
-                Event::Command { tag: 19, result } => {
-                    result.unwrap();
-                    ran = true;
-                }
-                Event::Effect(Effect {
-                    kind: EffectKind::Message(message),
-                    ..
-                }) => {
-                    assert_eq!(message.level, MessageLevel::Warn);
-                    assert!(message.text.contains("Backup RAM"));
-                    notified = true;
-                }
-                _ => {}
-            }
-        }
-        ran && notified
-    });
+    notified(&stale, Command::RunField);
+    notified(&restore_racer, Command::Load(old_a.clone()));
+    restore_racer.shutdown().unwrap();
     stale.shutdown().unwrap();
     assert_eq!(bytes(&path), primary);
     assert_eq!(bytes(&generation_path), generation);

@@ -111,10 +111,7 @@ impl SaveWorker {
                         card = Some(store);
                         bytes
                     }),
-                    SaveSource::Pce(length) => ProfileCard::open_sized(&path, length, |found| {
-                        format!("PC Engine save must be {length} bytes, got {found}")
-                    })
-                    .map(|(store, bytes)| {
+                    SaveSource::Pce(length) => open_pce(&path, length).map(|(store, bytes)| {
                         card = Some(store);
                         bytes
                     }),
@@ -267,6 +264,18 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+pub(crate) fn read_pce_primary(path: &Path, length: usize) -> io::Result<Option<Vec<u8>>> {
+    open_pce(path, length)
+        .map(|(_, image)| image)
+        .map_err(|error| at_path(path, error))
+}
+
+fn open_pce(path: &Path, length: usize) -> io::Result<(ProfileCard, Option<Vec<u8>>)> {
+    ProfileCard::open_sized(path, length, |found| {
+        format!("PC Engine save must be {length} bytes, got {found}")
+    })
 }
 
 pub(crate) fn card_conflict(error: &io::Error) -> Option<Option<Vec<u8>>> {

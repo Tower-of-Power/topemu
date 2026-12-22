@@ -188,8 +188,14 @@ impl PceSession {
         }
     }
 
-    pub(super) fn check_restored_saves(&mut self) {
-        for store in PceSaveStore::ALL {
+    pub(super) fn check_restored_saves(&mut self, primary: [Option<&[u8]>; 3]) {
+        for (store, primary) in PceSaveStore::ALL.into_iter().zip(primary) {
+            if let Some(bytes) = primary
+                && let Some(save) = &mut self.saves[store as usize]
+            {
+                save.image.confirmed.copy_from_slice(bytes);
+                save.image.persisted.copy_from_slice(bytes);
+            }
             if self.export_save(store) != self.primary_save(store) {
                 self.detach_save(store, PceSaveDetachReason::UserRestore);
             }

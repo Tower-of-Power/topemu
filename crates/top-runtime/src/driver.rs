@@ -244,6 +244,7 @@ fn setup<S: RuntimeSession + 'static>(
         fixed: session.fixed_vsync_field(),
         session: Box::new(session),
         saves,
+        pce_save_dir: None,
         rewind,
         status: Status {
             video_accuracy_label,
@@ -302,6 +303,7 @@ struct Driver<'a> {
     io: Endpoints,
     session: Box<dyn RuntimeSession>,
     saves: Vec<SaveRam>,
+    pce_save_dir: Option<PathBuf>,
     rewind: Option<RewindWorker>,
     status: Status,
     pacer: Pacer,
@@ -473,7 +475,35 @@ impl Driver<'_> {
             save.auxiliary = Some(AuxiliarySave::Pce(store));
             self.saves.push(save);
         }
+        self.pce_save_dir = Some(dir.to_owned());
         Ok(())
+    }
+
+    fn load_pce_file(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
+        use top_session::pce::PceSaveStore;
+
+        self.settle_save();
+        let dir = self
+            .pce_save_dir
+            .as_ref()
+            .ok_or(StateError::Invalid)
+            .map_err(CommandError::State)?;
+        let pce = self
+            .session
+            .pce_session()
+            .ok_or(StateError::Invalid)
+            .map_err(CommandError::State)?;
+        let mut primary = [None, None, None];
+        for store in PceSaveStore::ALL {
+            if let Some(name) = pce.save_filename(store) {
+                primary[store as usize] =
+                    io_worker::read_pce_primary(&dir.join(name), store.byte_len())
+                        .map_err(CommandError::Io)?;
+            }
+        }
+        pce.load_file_with_primary(bytes, primary.each_ref().map(Option::as_deref))
+            .map_err(GuardError::Load)
+            .map_err(CommandError::Load)
     }
 
     fn publish_save_failures(&mut self) {
@@ -861,7 +891,11 @@ impl Driver<'_> {
                 if self.integrity_active() {
                     return Err(CommandError::Load(GuardError::Load(StateError::Refused)));
                 }
-                self.session.load_user(&bytes).map_err(CommandError::Load)?;
+                if self.pce_save_dir.is_some() {
+                    self.load_pce_file(&bytes)?;
+                } else {
+                    self.session.load_user(&bytes).map_err(CommandError::Load)?;
+                }
                 self.settle_save();
                 self.status.rewinding = false;
                 self.loaded(Discontinuity::Load);
