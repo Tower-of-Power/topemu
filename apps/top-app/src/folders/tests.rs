@@ -8,6 +8,20 @@ fn layout(dir: &Path) -> Folders {
 }
 
 #[test]
+fn jaguar_cd_library_slots_accept_the_disc_fingerprint_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let folders = layout(temp.path());
+    let config = Config::default();
+    let key = format!("jag-disc-{}", "1a".repeat(32));
+    let files = folders.game(&config, &key, Some("Example")).unwrap();
+    fs::create_dir_all(files.slots[0].parent().unwrap()).unwrap();
+    fs::write(&files.slots[0], b"state").unwrap();
+    let names = folders.library_save_names(&config);
+    assert!(folders.library_has_save(&config, &key, names.get(&key).map(String::as_str)));
+    assert!(folders.game(&config, "jag-disc-../invalid", None).is_err());
+}
+
+#[test]
 fn uses_each_platforms_documents_directory() {
     let home = || Some(PathBuf::from("Home"));
     let redirected = || Some(PathBuf::from("Redirected"));

@@ -45,12 +45,37 @@ pub(super) enum Media {
     Saved(Option<Stamp>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum CartridgeLayout {
+    Raw,
+    Sega,
+    Snes,
+    Nes,
+    HuCard,
+    Jaguar,
+}
+
+impl From<Option<Family>> for CartridgeLayout {
+    fn from(family: Option<Family>) -> Self {
+        match family {
+            Some(Family::MegaDrive | Family::S32x) => Self::Sega,
+            Some(Family::Snes) => Self::Snes,
+            Some(Family::Nes) => Self::Nes,
+            Some(Family::PcEngine | Family::SuperGrafx) => Self::HuCard,
+            Some(Family::Jaguar) => Self::Jaguar,
+            _ => Self::Raw,
+        }
+    }
+}
+
 /// A versioned on-disk index. Keys include the full source path and archive
 /// member identity but store neither, so undecodable paths round-trip too.
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 struct CachedHash {
     stamp: Stamp,
     normalize_md: bool,
+    #[serde(default)]
+    cartridge_layout: Option<CartridgeLayout>,
     #[serde(default)]
     tdo: bool,
     #[serde(default)]
@@ -121,21 +146,11 @@ fn lookup_with(
         Media::Saved(stamp) => stamp,
     }
     .ok_or(io::ErrorKind::NotFound)?;
-    let normalize_md = matches!(
-        job.family,
-        Some(
-            Family::MegaDrive
-                | Family::S32x
-                | Family::Snes
-                | Family::Nes
-                | Family::PcEngine
-                | Family::SuperGrafx
-                | Family::Jaguar
-        )
-    );
+    let layout = CartridgeLayout::from(job.family);
     if let Some(prev) = prev.filter(|entry| {
         entry.stamp == stamp
-            && entry.normalize_md == normalize_md
+            && entry.cartridge_layout.unwrap_or(CartridgeLayout::Raw) == layout
+            && (!entry.normalize_md || entry.cartridge_layout.is_some())
             && entry.disc_kind() == job.disc
             // CUE/ISO file stamps only cover the sheet file, not sibling binary tracks,
             // so `Media::Read` re-probes discs instead of reusing a single-file stamp.
@@ -153,7 +168,7 @@ fn lookup_with(
     #[cfg(test)]
     PAYLOAD_READS.set(PAYLOAD_READS.get() + 1);
     let (bytes, _) = job.source.read_library_payload_bounded()?;
-    let payload = cartridge_payload(&bytes, &job.source, job.family)?;
+    let payload = cartridge_payload(&bytes, &job.source, layout)?;
     let CartridgeHashes { crc32, md5, sha1 } = digests(&payload);
     let save_key = crate::game_key(&bytes);
     if Some(stamp) != Stamp::read(&job.source.path) {
@@ -161,7 +176,8 @@ fn lookup_with(
     }
     Ok(CachedHash {
         stamp,
-        normalize_md,
+        normalize_md: layout != CartridgeLayout::Raw,
+        cartridge_layout: Some(layout),
         tdo: false,
         pce_cd: false,
         crc32,
@@ -218,6 +234,7 @@ fn hash_disc(
     Ok(CachedHash {
         stamp,
         normalize_md: false,
+        cartridge_layout: None,
         tdo: kind == DiscKind::Tdo,
         pce_cd: kind == DiscKind::PceCd,
         crc32: 0,
@@ -230,20 +247,18 @@ fn hash_disc(
 fn cartridge_payload<'a>(
     bytes: &'a [u8],
     source: &Source,
-    family: Option<Family>,
+    layout: CartridgeLayout,
 ) -> io::Result<Cow<'a, [u8]>> {
-    Ok(
-        if matches!(family, Some(Family::MegaDrive | Family::S32x)) {
-            Cow::Owned(
-                top_session::Image::load(bytes, top_session::Format::Auto)
-                    .map_err(|error| {
-                        io::Error::other(format!("Invalid cartridge image: {error:?}"))
-                    })?
-                    .into_bytes(),
-            )
-        } else if family == Some(Family::Jaguar) {
+    Ok(match layout {
+        CartridgeLayout::Sega => Cow::Owned(
+            top_session::Image::load(bytes, top_session::Format::Auto)
+                .map_err(|error| io::Error::other(format!("Invalid cartridge image: {error:?}")))?
+                .into_bytes(),
+        ),
+        CartridgeLayout::Jaguar => {
             Cow::Borrowed(top_runtime::launch::jag::Cartridge::normalized_bytes(bytes))
-        } else if family == Some(Family::Snes) {
+        }
+        CartridgeLayout::Snes => {
             let opts = top_content::snes::SnesLoadOptions {
                 file_name: source
                     .game_path()
@@ -256,14 +271,16 @@ fn cartridge_payload<'a>(
                 Ok(resolved) => Cow::Owned(resolved.rom.into_vec()),
                 Err(_) => Cow::Borrowed(bytes),
             }
-        } else if family.is_some_and(Family::is_pc_engine) {
+        }
+        CartridgeLayout::HuCard => {
             // Headerless CPU-order image; an ambiguous dump is hashed as stored.
             match top_content::pce::prepare_hucard(bytes, top_content::pce::Options::default(), &[])
             {
                 Ok(prepared) => Cow::Owned(prepared.rom),
                 Err(_) => Cow::Borrowed(bytes),
             }
-        } else if family == Some(Family::Nes) {
+        }
+        CartridgeLayout::Nes => {
             match top_content::nes::resolve(
                 bytes,
                 &top_content::nes::container::HardwareFields::default(),
@@ -281,10 +298,9 @@ fn cartridge_payload<'a>(
                 },
                 Err(_) => Cow::Borrowed(bytes),
             }
-        } else {
-            Cow::Borrowed(bytes)
-        },
-    )
+        }
+        CartridgeLayout::Raw => Cow::Borrowed(bytes),
+    })
 }
 
 struct Saves<'a> {
@@ -612,6 +628,29 @@ mod tests {
         file.set_modified(changed).unwrap();
         let new_size = lookup(&loose, Some(&new_date)).unwrap();
         assert_ne!(new_date.sha1, new_size.sha1);
+    }
+
+    #[test]
+    fn jaguar_payload_does_not_inherit_a_hash_from_another_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Fixture.j64");
+        let mut bytes = vec![0; 512 + 1024 * 1024];
+        bytes[0x600..0x604].fill(4);
+        fs::write(&path, &bytes).unwrap();
+        let mut job = Job {
+            id: GameId(1),
+            source: Source::file(path),
+            family: None,
+            disc: None,
+            media: Media::Read,
+        };
+        let mut cached = lookup(&job, None).unwrap();
+        cached.normalize_md = true;
+        cached.cartridge_layout = Some(CartridgeLayout::Sega);
+        job.family = Some(Family::Jaguar);
+        let identified = lookup(&job, Some(&cached)).unwrap();
+        assert_ne!(identified.sha1, cached.sha1);
+        assert_eq!(identified.sha1, digests(&bytes[512..]).sha1);
     }
 
     #[test]
