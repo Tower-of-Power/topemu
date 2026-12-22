@@ -106,6 +106,10 @@ impl PotDrive {
         done: 0,
     };
 
+    pub(super) const fn has_split(&self) -> bool {
+        self.done != 0
+    }
+
     pub(super) fn valid(&self, config: Config, pads: &[Pad; 4], consol: Option<u8>) -> bool {
         u64::from(self.done) < SLOT_TICKS
             && self.rate == pot_rates(config, pads, consol)

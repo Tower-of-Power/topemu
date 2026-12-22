@@ -174,7 +174,7 @@ pod_struct!(Pots {
 });
 
 // Derived from the saved inputs and charges at a cut.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PotClock {
     moving: u8,
     below: u8,
@@ -264,20 +264,40 @@ impl Pots {
         }
     }
 
+    pub(crate) fn quiet_without_tap(&self) -> bool {
+        self.mode_delay == 0 && (!self.active || !self.fast && self.count < 228)
+    }
+
+    pub(crate) const fn needs_tap(&self) -> bool {
+        self.active
+    }
+
+    pub(crate) fn advance_quiet(&mut self, mut clocks: u8, clock: &mut PotClock) {
+        if self.active && self.tracking != clock.below {
+            // A pin write or loaded cut can leave tracking behind the comparators.
+            self.clock(false, clock);
+            clocks -= 1;
+            if clocks == 0 {
+                return;
+            }
+        }
+        if clock.moving != 0 {
+            self.advance_charges(clocks, clock);
+        }
+        if self.active {
+            // With a fixed scan count, every falling tracking bit captures the same value.
+            self.capture_completed(clock.below);
+        }
+        self.start_delay = self.start_delay.saturating_sub(clocks);
+    }
+
     pub(crate) fn clock(&mut self, tap: bool, clock: &mut PotClock) {
         if clock.moving != 0 {
-            self.clock_charges(clock);
+            self.advance_charges(1, clock);
         }
 
         if self.active {
-            // Only high comparators that had been tracking capture this count.
-            let mut completed = self.tracking & !clock.below;
-            while completed != 0 {
-                let i = completed.trailing_zeros() as usize;
-                self.latches[i] = self.count;
-                completed &= completed - 1;
-            }
-            self.tracking = clock.below;
+            self.capture_completed(clock.below);
             self.clock_counter(tap);
             if self.discharge() {
                 clock.select_moving(self);
@@ -293,7 +313,18 @@ impl Pots {
         }
     }
 
-    fn clock_charges(&mut self, clock: &mut PotClock) {
+    fn capture_completed(&mut self, below: u8) {
+        let mut completed = self.tracking & !below;
+        while completed != 0 {
+            let i = completed.trailing_zeros() as usize;
+            self.latches[i] = self.count;
+            completed &= completed - 1;
+        }
+        self.tracking = below;
+    }
+
+    #[inline]
+    fn advance_charges(&mut self, clocks: u8, clock: &mut PotClock) {
         let discharge = self.discharge();
         let settled_charge = if discharge { 0 } else { POT_CAP };
         let mut moving = clock.moving;
@@ -302,9 +333,11 @@ impl Pots {
             let bit = 1 << i;
             moving &= moving - 1;
             let charge = if discharge {
-                self.charges[i].saturating_sub(DISCHARGE)
+                self.charges[i].saturating_sub(DISCHARGE.saturating_mul(u32::from(clocks)))
             } else {
-                self.charges[i].saturating_add(self.inputs[i]).min(POT_CAP)
+                self.charges[i]
+                    .saturating_add(self.inputs[i].saturating_mul(u32::from(clocks)))
+                    .min(POT_CAP)
             };
             self.charges[i] = charge;
             if charge == settled_charge {

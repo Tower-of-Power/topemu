@@ -122,6 +122,10 @@ impl Serial {
         }
     }
 
+    pub(crate) const fn quiet_without_pulses(&self, skctl: u8) -> bool {
+        self.tx_rising == 0 || in_init(skctl)
+    }
+
     pub(crate) fn clock(
         &mut self,
         pulses: [bool; 4],

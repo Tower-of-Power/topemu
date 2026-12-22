@@ -671,3 +671,106 @@ fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
     assert_eq!(observed.pcm, whole.pcm);
     assert_eq!(split.pcm, whole.pcm);
 }
+
+#[test]
+fn a5200_deferred_audio_matches_inspection_and_odd_cuts() {
+    use top_bus::av::{FrameSink, Span};
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Capture {
+        pcm: Pcm,
+        pixels: Vec<(u16, u64, u64, PixelCode)>,
+    }
+
+    impl FrameSink for Capture {
+        fn span(&mut self, span: Span, codes: &[PixelCode]) {
+            self.raster_span(span.start, span, codes);
+        }
+
+        fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
+            let ticks = (span.start..).step_by(usize::try_from(span.period).unwrap());
+            self.pixels.extend(
+                ticks
+                    .zip(codes.iter().copied())
+                    .map(|(at, code)| (span.raster, origin, at, code)),
+            );
+        }
+
+        fn pcm(&mut self, batch: PcmBatch<'_>) {
+            self.pcm.push(batch);
+        }
+    }
+
+    let setup = || {
+        let mut sys = boot(Config::default());
+        wide_scroll(&mut sys);
+        let mut code = vec![
+            0x78, // SEI
+            0xa9, 0x04, 0x8d, 0x00, 0xe8, // AUDF1
+            0xa9, 0xaf, 0x8d, 0x01, 0xe8, // AUDC1
+            0xa9, 0x03, 0x8d, 0x0f, 0xe8, // SKCTL
+            0xa9, 0x01, 0x8d, 0x0e, 0xe8, // IRQEN
+            0x8d, 0x09, 0xe8, // STIMER
+        ];
+        let [lo, hi] = (RAM_CODE + u16::try_from(code.len()).unwrap()).to_le_bytes();
+        code.extend_from_slice(&[
+            0xa9, 0x0c, 0x8d, 0x1f, 0xc0, // CONSOL with speaker and pots on
+            0x8d, 0x0b, 0xe8, // POTGO
+            0xa2, 0x00, // LDX #0
+            0xad, 0x0a, 0xe8, 0x4d, 0x00, 0xe8, 0x85, 0x80, // RANDOM xor POT0
+            0xca, 0xd0, 0xf5, // DEX / BNE back to RANDOM
+            0xa9, 0x04, 0x8d, 0x1f, 0xc0, // CONSOL with speaker off
+            0x4c, lo, hi,
+        ]);
+        program_at(&mut sys, &code);
+        for (tick, axes, upper_fire) in [
+            (g(9, 12) + 13, [32, 224], true),
+            (e(18, 19), [200, 64], false),
+        ] {
+            sys.a5200_input(
+                Some(Time::md(tick)),
+                Input::Controller(Controller {
+                    port: 0,
+                    axes,
+                    keys: 1 << 13,
+                    lower_fire: false,
+                    upper_fire,
+                }),
+            )
+            .unwrap();
+        }
+        sys.a5200_input(Some(Time::md(g(61, 3) + 5)), Input::WarmReset)
+            .unwrap();
+        sys
+    };
+    let saved = |sys: &System<A5200>| {
+        let mut state = vec![0; sys.a5200_positional_len()];
+        sys.a5200_encode(&mut state, &mut sys.state_scratch())
+            .unwrap();
+        state
+    };
+
+    let end = g(64, 19) + 13;
+    let (mut long, mut split, mut observed) = (setup(), setup(), setup());
+    let (mut expected, mut short_output, mut observed_output) =
+        (Capture::default(), Capture::default(), Capture::default());
+    capture(&mut long, &mut Play, end, &mut expected);
+    let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+    capture(&mut observed, &mut trace, end, &mut observed_output);
+    let mut cut = 0;
+    for step in [831, 1021, 1973].into_iter().cycle() {
+        cut = (cut + step).min(end);
+        capture(&mut split, &mut Play, cut, &mut short_output);
+        if cut == end {
+            break;
+        }
+    }
+
+    assert!(expected.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+    assert!(!expected.pixels.is_empty());
+    assert_eq!(short_output, expected);
+    assert_eq!(observed_output, expected);
+    let expected_state = saved(&long);
+    assert_eq!(saved(&split), expected_state);
+    assert_eq!(saved(&observed), expected_state);
+}

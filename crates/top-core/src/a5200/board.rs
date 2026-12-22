@@ -410,6 +410,7 @@ impl System<A5200> {
     }
 
     /// A side-effect-free inspect read using the CPU bus retain latch.
+    /// The execution pass settles all pending chip clocks before returning.
     #[must_use]
     pub fn a5200_peek(&self, address: u16) -> u8 {
         let machine = &self.machine.sys;

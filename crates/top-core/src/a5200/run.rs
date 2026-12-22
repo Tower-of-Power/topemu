@@ -69,6 +69,7 @@ impl Machine {
             while self.board.next_input() == at {
                 if !X::OBSERVED {
                     video.settle(self, &mut output);
+                    self.settle_audio(&mut output);
                 }
                 if self.board.pop_input().apply(&mut self.board) {
                     self.update_triggers();
@@ -90,7 +91,9 @@ impl Machine {
                 if X::OBSERVED {
                     self.observe_audio(run, at);
                 }
-                self.audio_edge(at, &mut output);
+                if X::OBSERVED || !output.lazy_audio.deferred_current {
+                    self.audio_edge(at, &mut output);
+                }
                 self.board.next_half += COLOUR_TICKS;
             }
         }
@@ -101,6 +104,7 @@ impl Machine {
     }
 
     fn lines(&self) -> Lines {
+        // Deferred clocks fit inside the bound that preserves the IRQ level.
         Lines {
             nmi_low: self.antic.nmi(),
             irq_low: self.pokey.irq_asserted(),
@@ -114,7 +118,11 @@ impl Machine {
         at: u64,
         address: u16,
         owner: Owner,
+        output: &mut Output<'_>,
     ) {
+        if !X::OBSERVED && select(address) == Select::Pokey {
+            self.settle_audio(output);
+        }
         let banks = if X::OBSERVED {
             self.cart.banks()
         } else {
@@ -148,6 +156,9 @@ impl Machine {
         self.complete_cpu(run, at, self.antic.beam());
         let reset = self.board.reset_pending;
         if reset {
+            if !X::OBSERVED {
+                self.settle_audio(output);
+            }
             if X::OBSERVED {
                 self.observe(run, at, self.antic.beam(), Detail::Reset);
             }
@@ -186,7 +197,7 @@ impl Machine {
                 if !X::OBSERVED && select(address) == Select::Gtia {
                     video.settle(self, output);
                 }
-                self.dma_read(run, at, address, opening.unwrap_or(Owner::Idle));
+                self.dma_read(run, at, address, opening.unwrap_or(Owner::Idle), output);
             }
             let pre = self.antic.complete_pre_cpu(self.board.shared_bus);
             (start, pre, opening)
@@ -228,7 +239,11 @@ impl Machine {
             }
             video.clock(self, output, beam, false, pre.even_an);
         }
-        self.clock_pokey();
+        if X::OBSERVED {
+            self.clock_pokey();
+        } else {
+            self.clock_lazy_audio(at, false, output);
+        }
         self.board.phase = match proposal {
             _ if start.halt => SlotPhase::Dma,
             None => SlotPhase::Reset,
@@ -331,13 +346,21 @@ impl Machine {
         if X::OBSERVED {
             run.a5200_timing(self.debug_position(beam), true, at, false);
         }
+        let grant = self.cpu.in_flight().map(|(request, _, _)| request);
         // The key scan sees newly accepted pins. The charge increment ends
         // at this edge with the old drive, before changing the POT inputs.
-        self.clock_pokey();
+        if X::OBSERVED {
+            self.clock_pokey();
+        } else {
+            let eager = pot_inputs_changed
+                || grant.is_some_and(|request| {
+                    super::lazy_audio::needs_eager_audio(request.pin_address, request.direction)
+                });
+            self.clock_lazy_audio(at, eager, output);
+        }
         if pot_inputs_changed {
             self.drive_pots(since_input_clock(at));
         }
-        let grant = self.cpu.in_flight().map(|(request, _, _)| request);
         if let Some(request) = grant
             && X::OBSERVED
         {
@@ -394,7 +417,7 @@ impl Machine {
             if !X::OBSERVED && select(address) == Select::Gtia {
                 video.settle(self, output);
             }
-            self.dma_read(run, at, address, owner);
+            self.dma_read(run, at, address, owner, output);
         } else if self.board.phase == SlotPhase::Rdy
             && let Some(request) = self.cpu.proposal()
         {
@@ -403,6 +426,9 @@ impl Machine {
             if self.board.held_read.is_none() {
                 if !X::OBSERVED && select(request.pin_address) == Select::Gtia {
                     video.settle(self, output);
+                }
+                if !X::OBSERVED && select(request.pin_address) == Select::Pokey {
+                    self.settle_audio(output);
                 }
                 self.board.held_read = self.bus_peek(request.pin_address);
             }

@@ -35,8 +35,39 @@ fn audio_taps(poly: [u32; 4]) -> u8 {
         | (u8::from(poly[3] & 0x100 != 0) << 3)
 }
 
-fn step<const TAP: u32, const TOP: u32>(state: u32) -> u32 {
+const fn step<const TAP: u32, const TOP: u32>(state: u32) -> u32 {
     (state >> 1) | ((!(state ^ (state >> TAP)) & 1) << TOP)
+}
+
+// The two short cycles fit in small tables indexed by shift count and old state.
+const fn small_jumps<const N: usize, const TAP: u32, const TOP: u32>() -> [[u8; N]; N] {
+    let mut jumps = [[0; N]; N];
+    let mut state = 0;
+    while state < N {
+        jumps[0][state] = state.to_le_bytes()[0];
+        let mut clocks = 1;
+        while clocks < N {
+            jumps[clocks][state] =
+                step::<TAP, TOP>(jumps[clocks - 1][state] as u32).to_le_bytes()[0];
+            clocks += 1;
+        }
+        state += 1;
+    }
+    jumps
+}
+
+static JUMPS4: [[u8; 15]; 15] = small_jumps::<15, 1, 3>();
+static JUMPS5: [[u8; 31]; 31] = small_jumps::<31, 2, 4>();
+
+// Within one chunk both feedback taps still come from the old word.
+fn jump<const WIDTH: u32, const TAP: u32>(mut state: u32, mut clocks: u32) -> u32 {
+    while clocks != 0 {
+        let n = clocks.min(WIDTH - TAP);
+        let feedback = !(state ^ (state >> TAP)) & ((1 << n) - 1);
+        state = (state >> n) | (feedback << (WIDTH - n));
+        clocks -= n;
+    }
+    state
 }
 
 impl Noise {
@@ -82,6 +113,45 @@ impl Noise {
         // Only the four retained samples move. The oldest is discarded.
         let [h0, h1, h2, h3, _] = self.history;
         self.history = [audio_taps(self.polynomials), h0, h1, h2, h3];
+    }
+
+    pub(crate) fn advance(&mut self, init: bool, clocks: u8) {
+        let clocks = if init {
+            clocks.min(9 - self.init_age)
+        } else {
+            clocks
+        };
+        if clocks <= 4 {
+            for _ in 0..clocks {
+                self.clock(init);
+            }
+            return;
+        }
+        if init {
+            self.init_age += clocks;
+        }
+        let skip = u32::from(clocks - 4);
+        let [p4, p5, p9, p17] = self.polynomials;
+        let p4 = u32::from(JUMPS4[skip as usize % 15][p4 as usize]);
+        let p5 = u32::from(JUMPS5[skip as usize % 31][p5 as usize]);
+        let p9 = jump::<9, 5>(p9, skip);
+        let p17 = jump::<17, 5>(p17, skip);
+        // The next five taps are consecutive bits, including the first feedback bit of poly4.
+        let taps4 = p4 | ((!(p4 ^ (p4 >> 1)) & 1) << 4);
+        self.history = core::array::from_fn(|i| {
+            let shift = 4 - i;
+            ((taps4 >> shift) & 1
+                | ((p5 >> shift) & 1) << 1
+                | ((p9 >> shift) & 1) << 2
+                | ((p17 >> (8 + shift)) & 1) << 3)
+                .to_le_bytes()[0]
+        });
+        self.polynomials = [
+            u32::from(JUMPS4[4][p4 as usize]),
+            u32::from(JUMPS5[4][p5 as usize]),
+            jump::<9, 5>(p9, 4),
+            jump::<17, 5>(p17, 4),
+        ];
     }
 
     pub(crate) fn random(&self, audctl: u8) -> u8 {
@@ -152,6 +222,10 @@ impl Audio {
                 *latch = true;
             }
         }
+    }
+
+    pub(crate) fn pipeline_empty(&self) -> bool {
+        self.waveform_pipeline == [[0; 4]; 3]
     }
 
     pub(crate) fn clock_waveform(&mut self, pulses: [bool; 4], noise: &Noise, init: bool) -> bool {

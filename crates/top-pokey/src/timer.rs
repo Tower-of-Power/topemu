@@ -30,6 +30,17 @@ pod_struct!(Timers {
     9 => paired_low_reload: [u8; 2],
 });
 
+fn advance_prescaler<const PERIOD: u8>(phase: &mut u8, clocks: u8) -> u8 {
+    let first = (*phase).max(1);
+    if clocks < first {
+        *phase -= clocks;
+        return 0;
+    }
+    let rest = clocks - first;
+    *phase = PERIOD - rest % PERIOD;
+    1 + rest / PERIOD
+}
+
 impl Timers {
     pub(crate) const fn strobe(&mut self) {
         self.stimer_delay = 3;
@@ -62,6 +73,57 @@ impl Timers {
             if taps[1] { 114 } else { long - 1 },
         ];
         taps
+    }
+
+    // Stop before a borrow starts so all divider visits commute.
+    pub(crate) fn quiet_clocks(&self, audctl: u8, init: bool, hold: bool, cap: u8) -> u8 {
+        if self.borrow != [0; 4]
+            || self.stimer_delay != 0
+            || self.stimer_reload.is_some()
+            || self.resync != 0
+            || hold
+        {
+            return 0;
+        }
+        let mut limit = u16::from(cap);
+        let slow = usize::from(audctl & 1);
+        let first = u16::from(self.prescale[slow].max(1));
+        let period = [28, 114][slow];
+        for (pair, counters) in self.counters.chunks_exact(2).enumerate() {
+            if audctl & (0x40 >> pair) != 0 {
+                limit = limit.min(u16::from(counters[0]));
+            } else if !init {
+                limit = limit.min(first - 1 + u16::from(counters[0]) * period);
+            }
+            if !init && audctl & (0x10 >> pair) == 0 {
+                limit = limit.min(first - 1 + u16::from(counters[1]) * period);
+            }
+        }
+        limit.to_le_bytes()[0]
+    }
+
+    pub(crate) fn before_long_tap(&self) -> u8 {
+        self.prescale[1].saturating_sub(1)
+    }
+
+    pub(crate) fn advance_quiet(&mut self, audctl: u8, init: bool, clocks: u8) {
+        let slow = if init {
+            0
+        } else {
+            let short = advance_prescaler::<28>(&mut self.prescale[0], clocks);
+            let long = advance_prescaler::<114>(&mut self.prescale[1], clocks);
+            if audctl & 1 == 0 { short } else { long }
+        };
+        for (pair, counters) in self.counters.chunks_exact_mut(2).enumerate() {
+            counters[0] -= if audctl & (0x40 >> pair) != 0 {
+                clocks
+            } else {
+                slow
+            };
+            if audctl & (0x10 >> pair) == 0 {
+                counters[1] -= slow;
+            }
+        }
     }
 
     pub(crate) fn clock(

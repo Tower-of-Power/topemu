@@ -12,7 +12,8 @@ const HZ: u64 = 161_079_525;
 pub const RATE: u32 = 48_000;
 pub const PROFILE: u8 = 1;
 const SPEAKER_GAIN: i32 = 2_048;
-const DC_SCALE: i64 = 1 << 24;
+const DC_SHIFT: u32 = 24;
+const DC_SCALE: i64 = 1 << DC_SHIFT;
 // A one-pole DC estimator at the 3,579,545 Hz half-clock rate.
 // 589 / 2^24 places the pole at approximately 20 Hz.
 const DC_COEFFICIENT: i64 = 589;
@@ -72,6 +73,42 @@ impl Mixer {
             self.advance(at, true, emit);
             self.held = level;
         }
+    }
+
+    /// Clock a fixed pin level at regularly spaced timestamps, starting at `first`.
+    ///
+    /// # Panics
+    /// Call in timestamp order, with the final timestamp representable in `u64`.
+    pub fn clock_constant(
+        &mut self,
+        first: u64,
+        period: u64,
+        clocks: u16,
+        pin: i16,
+        mut emit: impl FnMut(u64, [i16; 2]),
+    ) {
+        let input = i32::from(pin) + i32::from(self.speaker) * SPEAKER_GAIN;
+        let target = i64::from(input) * DC_SCALE;
+        let error = target - self.dc;
+        // The error cannot cross zero while the input is constant.
+        let sign = if error < 0 { -1 } else { 1 };
+        let mut magnitude = error * sign;
+        let mut held = i64::from(self.held) * sign;
+        for offset in 0..clocks {
+            let level = magnitude >> DC_SHIFT;
+            if level != held {
+                self.advance(first + u64::from(offset) * period, true, &mut emit);
+                held = level;
+                self.held = i32::try_from(level * sign).expect("bounded POKEY board excursion");
+            }
+            // Each clock truncates the update independently.
+            let step = (magnitude * DC_COEFFICIENT) >> DC_SHIFT;
+            if step == 0 {
+                break;
+            }
+            magnitude -= step;
+        }
+        self.dc = target - magnitude * sign;
     }
 
     /// Advance the held level to an exclusive cut and emit the closed boxes.
@@ -240,6 +277,62 @@ mod tests {
                 );
                 at += if d.trailing_zeros() >= 4 { 384 } else { 1 };
             }
+        }
+    }
+
+    #[test]
+    fn constant_pin_batches_match_single_clocks_and_full_state() {
+        let mut batch = Mixer::POWER_ON;
+        let mut single = batch;
+        let mut bulk_pcm = Vec::new();
+        let mut single_pcm = Vec::new();
+        let mut bits = 0x1aa3_88e7_u32;
+        // A 45-tick cadence crosses fractional box boundaries and exact ties.
+        let mut at = 0;
+        for run in 0..8192 {
+            bits ^= bits << 13;
+            bits ^= bits >> 17;
+            bits ^= bits << 5;
+            let [lo, hi, duration, control] = bits.to_le_bytes();
+            let pin = if control & 3 == 0 {
+                0
+            } else {
+                i16::from_le_bytes([lo, hi])
+            };
+            let clocks = u16::from(duration) + 1;
+            let speaker = control & 4 != 0;
+            batch.set_speaker(speaker);
+            single.set_speaker(speaker);
+            batch.clock_constant(at, 45, clocks, pin, |i, p| bulk_pcm.push((i, p)));
+            for _ in 0..clocks {
+                single.clock(at, pin, |i, p| single_pcm.push((i, p)));
+                at += 45;
+            }
+            if run % 7 == 0 {
+                batch.finish(at - 23, |i, p| bulk_pcm.push((i, p)));
+                single.finish(at - 23, |i, p| single_pcm.push((i, p)));
+            }
+            assert_eq!(bulk_pcm, single_pcm);
+            bulk_pcm.clear();
+            single_pcm.clear();
+            assert_eq!(
+                (
+                    batch.dc,
+                    batch.held,
+                    batch.at,
+                    batch.index,
+                    batch.area,
+                    batch.speaker
+                ),
+                (
+                    single.dc,
+                    single.held,
+                    single.at,
+                    single.index,
+                    single.area,
+                    single.speaker
+                ),
+            );
         }
     }
 

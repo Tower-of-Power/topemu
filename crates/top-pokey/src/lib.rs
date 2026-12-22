@@ -841,6 +841,47 @@ impl Pokey {
         }
     }
 
+    /// Number of upcoming half-clocks that can be advanced together without
+    /// changing the IRQ or audio output or calling the keyboard pin callback.
+    /// Query again after any bus or pin change.
+    #[must_use]
+    pub fn quiet_half_clocks(&self) -> u16 {
+        let st = &self.state;
+        if !st.audio.pipeline_empty() {
+            return 0;
+        }
+        let odd_edge = u16::from(st.half_clock & 1 == 0);
+        let init = in_init(st.skctl);
+        if !st.pots.quiet_without_tap() || !st.serial.quiet_without_pulses(st.skctl) {
+            return odd_edge;
+        }
+        let mut clocks =
+            st.timers
+                .quiet_clocks(st.audctl, init, st.serial.hold_timers(st.skctl), 64);
+        if !init && (st.skctl & 2 != 0 || st.pots.needs_tap()) {
+            clocks = clocks.min(st.timers.before_long_tap());
+        }
+        2 * u16::from(clocks) + odd_edge
+    }
+
+    /// Advance by at most the last queried quiet bound, with no intervening
+    /// register or pin changes.
+    ///
+    /// # Panics
+    /// Debug builds check the quiet bound.
+    pub fn advance_quiet(&mut self, halves: u16) {
+        debug_assert!(halves <= self.quiet_half_clocks());
+        let st = &mut self.state;
+        let clocks = ((halves + u16::from(st.half_clock & 1 != 0)) / 2).to_le_bytes()[0];
+        st.half_clock = st.half_clock.wrapping_add(u64::from(halves));
+        if clocks != 0 {
+            let init = in_init(st.skctl);
+            st.timers.advance_quiet(st.audctl, init, clocks);
+            st.noise.advance(init, clocks);
+            st.pots.advance_quiet(clocks, &mut self.pot_clock);
+        }
+    }
+
     /// Read a register at the current cut. Only the low four address bits are decoded.
     #[must_use]
     pub fn read(&self, address: u8) -> u8 {
@@ -1132,6 +1173,58 @@ mod tests {
                 assert_same(&fast, &reference);
             }
         }
+    }
+
+    #[test]
+    fn quiet_batches_match_single_half_clocks_with_register_and_pin_traffic() {
+        let mut batch = Pokey::new();
+        let mut single = Pokey::new();
+        let mut seed = 0x79c6_9a1d;
+        let mut advanced = 0;
+        for _ in 0..8192 {
+            let [register, value, pins, duration] = next(&mut seed);
+            for chip in [&mut batch, &mut single] {
+                chip.write(register, value);
+                chip.set_serial_inputs(pins & 1 != 0, pins & 2 != 0);
+                if register & 7 == 0 {
+                    let rate = u32::from(value) << 19;
+                    chip.set_pot_inputs([
+                        PotInput::Charge(rate),
+                        PotInput::Charge(rate >> 8),
+                        PotInput::Grounded,
+                        PotInput::Level(pins & 4 != 0),
+                        PotInput::Open,
+                        PotInput::Charge(rate >> 12),
+                        PotInput::Open,
+                        PotInput::Open,
+                    ]);
+                }
+            }
+
+            let keys = |code: u8| (code & pins != 0, pins & 128 != 0);
+            let mut left = u16::from(duration) + 1;
+            while left != 0 {
+                let quiet = batch.quiet_half_clocks().min(left);
+                let clocks = quiet.max(1);
+                let outputs = (batch.irq_asserted(), batch.audio());
+                if quiet != 0 {
+                    batch.advance_quiet(quiet);
+                    advanced += u32::from(quiet);
+                } else {
+                    batch.clock_half(keys);
+                }
+                for _ in 0..clocks {
+                    single.clock_half(keys);
+                    if quiet != 0 {
+                        assert_eq!((single.irq_asserted(), single.audio()), outputs);
+                    }
+                }
+                assert_same(&batch, &single);
+                assert_eq!(batch.pot_clock, single.pot_clock);
+                left -= clocks;
+            }
+        }
+        assert!(advanced > 100_000);
     }
 
     #[test]
