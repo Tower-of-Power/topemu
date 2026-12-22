@@ -55,6 +55,51 @@ fn system(seed: u64) -> System<Jag> {
 }
 
 #[test]
+fn play_dram_uses_the_same_rows_lanes_and_clock_costs_as_the_transfer_engine() {
+    let mut system = system(0);
+    let machine = &mut system.machine.sys;
+    machine.board.state.overlay_done = true;
+    for memcon1 in [0, 1, 0x61] {
+        for memcon2 in [0, 0x421, 0x10ff] {
+            for owner in [CPU, GPU, DSP, BLITTER, OP] {
+                for (offset, width) in [(0, 8), (1, 1), (2, 2), (5, 4), (0x1234, 4)] {
+                    for kind in [CycleKind::Read, CycleKind::Write] {
+                        let addr = if memcon1 & 1 == 0 { 0xc0_0000 } else { 0 } + offset;
+                        let mut reference = Arbiter::new(machine.bus.period);
+                        reference.state.memcon1 = memcon1;
+                        reference.state.memcon2 = memcon2;
+                        let mut fast = Arbiter::new(machine.bus.period);
+                        fast.state = reference.state;
+                        let data = 0x1122_3344_5566_7788;
+                        let req = Request {
+                            owner,
+                            kind,
+                            addr,
+                            width,
+                            data,
+                            byte_enable: u8::MAX,
+                            ..Request::default()
+                        };
+                        let (_, _, cold) =
+                            reference.play_transfer(req, &mut machine.board, 0, None);
+                        let (expected, _, warm) =
+                            reference.play_transfer(req, &mut machine.board, 0, None);
+                        let first =
+                            fast.play_dram(&mut machine.board, owner, kind, addr, width, data);
+                        let second =
+                            fast.play_dram(&mut machine.board, owner, kind, addr, width, data);
+                        if let Some(first) = first {
+                            assert_eq!(first, (expected, cold));
+                            assert_eq!(second, Some((expected, warm)));
+                            assert_eq!(fast.repeat_rows(0), reference.repeat_rows(0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
 fn play_turns_are_guest_anchored_across_cuts_and_file_restore() {
     let make = || {
         System::jag_power_on_with_options(

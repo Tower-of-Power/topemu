@@ -12,6 +12,8 @@ use super::super::board::{Board, DRAM_MASK, undriven};
 use super::super::debug::{Capture, DebugAccess, DebugEvent};
 use super::super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 
+mod play_dram;
+
 pub(in crate::jag) fn deadline(at: u64, ticks: u64, period: u64) -> u64 {
     ticks
         .checked_mul(period)
