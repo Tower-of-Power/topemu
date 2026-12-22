@@ -437,6 +437,7 @@ impl System<Pce> {
                 beam: vdc.beam(),
                 frame_lines: chips.vce.frame_lines(),
                 divider: chips.vce.divider(),
+                burst: vdc.burst(),
             },
         })
     }
@@ -542,6 +543,8 @@ pub struct PceRasterView {
     pub beam: Beam,
     pub frame_lines: u16,
     pub divider: u8,
+    /// Burst mode is latched.
+    pub burst: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -96,12 +96,6 @@ impl A7800Session {
         self.integrity_gate.active_claim()
     }
 
-    /// Writes from outside the machine, which end claim eligibility.
-    #[must_use]
-    pub const fn outside_writes(&self) -> u64 {
-        self.integrity_gate.outside_writes
-    }
-
     #[must_use]
     pub fn claim_identity(&self) -> A7800ClaimIdentity {
         A7800ClaimIdentity {
@@ -133,7 +127,11 @@ impl A7800Session {
             SEED
         } else if !self.patches.is_empty() {
             CHEATS
-        } else if self.movie.is_some() || self.speculative || self.debug_active() {
+        } else if self.movie.is_some()
+            || self.speculative
+            || self.debug_active()
+            || self.has_debug_freezes()
+        {
             BUSY
         } else if self.integrity_gate.is_tainted(self.cut().edge) || self.input_submitted {
             return Err(DebugError::IntegrityRequiresColdBoot);
@@ -307,13 +305,6 @@ impl A7800Session {
             self.leave_integrity_claim();
             Err(DebugError::Refused)
         }
-    }
-
-    /// A debugger or tool is about to change the machine: end any claim and
-    /// spend the cold boot.
-    pub fn record_debug_mutation(&mut self) {
-        self.leave_integrity_claim();
-        self.integrity_gate.record_outside_write();
     }
 
     /// End the claim. A new one needs a new cold boot.

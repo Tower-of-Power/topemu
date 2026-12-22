@@ -28,6 +28,7 @@ use top_probe::{
     symbols::pce::{PceSymbols, StorageAddress},
 };
 
+use super::super::video_debug::RasterCapture;
 use super::timing::Timing;
 use crate::debug::pce_code::PceCode;
 
@@ -378,6 +379,8 @@ pub(super) struct Watch {
     pub console: Option<super::console::Console>,
     pub timing: Option<Box<Timing>>,
     pub code: Option<Box<PceCode>>,
+    /// The raster log while it records (#597).
+    pub raster: RasterCapture,
     pub capture_only: bool,
     pub hits: VecDeque<RuleHit>,
     transitions: Vec<Transition>,
@@ -501,6 +504,7 @@ impl Watch {
     pub(super) fn restart(&mut self, cut: Time) {
         self.step = None;
         self.capture_gap();
+        self.raster.clear();
         self.reported.clear();
         if let Some(console) = &mut self.console {
             console.clear();
@@ -568,6 +572,7 @@ impl Observer for Watch {
     fn wants_pce_capture(&self) -> bool {
         self.timing.as_ref().is_some_and(|timing| timing.recording)
             || self.code.as_ref().is_some_and(|code| code.active())
+            || self.raster.recording()
     }
 
     fn wants_pce_detail(&self, detail: PceCaptureDetail) -> bool {
@@ -588,6 +593,7 @@ impl Observer for Watch {
     }
 
     fn pce_capture(&mut self, _: u8, observation: PceObservation) {
+        self.raster.observe(observation);
         if let Some(code) = &mut self.code
             && code.active()
         {

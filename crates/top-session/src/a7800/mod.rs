@@ -388,11 +388,11 @@ impl A7800Session {
         self.system = system;
         self.states.power_cycled(&self.system);
         self.input_submitted = false;
-        if let Some(debugger) = &mut self.debugger {
-            debugger.power_cycled();
-        }
         self.picture = Picture::default();
         self.after_restore();
+        if let Some(debugger) = &mut self.debugger {
+            debugger.power_cycled(self.patches.is_empty());
+        }
         Ok(())
     }
 
@@ -400,7 +400,10 @@ impl A7800Session {
         if ctl.audio
             && let Some(pcm) = self.native_pcm()
         {
-            out.audio.push(pcm);
+            out.audio.push(PcmBatch {
+                frames: self.capture.listening_frames(),
+                ..pcm
+            });
         }
         if ctl.phase == ExecutionPhase::Retained && !self.speculative {
             self.confirm_battery();
@@ -474,6 +477,9 @@ impl A7800Session {
         }
         if self.capture.prefix.is_none() && !self.capture.incomplete {
             Self::apply_ram(&mut self.system, &self.patches);
+            if ctl.phase == ExecutionPhase::Retained {
+                self.apply_debug_freezes();
+            }
         }
         // Capture MARIA independently of delivery. A headless caller can run
         // through a TIA selection with PCM only.
@@ -497,6 +503,9 @@ impl A7800Session {
             .a7800_boundary()
             .filter(|b| b.end == self.cut().edge && b.end > cut.edge);
         if let Some(boundary) = boundary {
+            if ctl.phase == ExecutionPhase::Retained {
+                self.apply_debug_freezes();
+            }
             let mut info = field_info(boundary, region);
             if let Some((codes, digests)) = self.capture.finish(boundary, region) {
                 self.picture.codes = codes;
@@ -673,8 +682,14 @@ impl CoreSession for A7800Session {
                 .options
                 .push(("a7800_claim".into(), alloc::format!("{claim:?}")));
         }
+        if self.capture.audio_mix().is_some() {
+            report
+                .enhancements
+                .push(EnhancementClass::InformedPresentation);
+        }
         if !self.patches.is_empty()
             || self.run_ahead.is_some()
+            || self.has_debug_freezes()
             || self.qualification.forced_standard
             || !self.qualification.stock_seed
             || self.outside_writes() != 0
