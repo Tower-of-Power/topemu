@@ -11,6 +11,7 @@ mod gb_ppu;
 mod guest_faults;
 mod huc6270;
 mod inspection;
+mod jag_metrics;
 mod lynx_audio;
 mod lynx_events;
 mod neo_bus;
@@ -55,6 +56,7 @@ pub(super) enum Panel {
     Bus,
     Raster,
     Profile,
+    JagLoad,
     Audio,
     Gdb,
     /// The Atari 2600 chip pages, one snapshot of both chips.
@@ -139,6 +141,11 @@ pub(super) enum Data {
     Bus(Option<Box<BusIrqView>>),
     Raster(Option<VdpRasterView>),
     Profile(Option<Box<top_host_api::MdProfilerView>>),
+    JagProfile(Option<Box<top_host_api::ProfilerView>>),
+    JagLoad {
+        on: bool,
+        view: Option<Box<top_host_api::JagLoadView>>,
+    },
     GenericProfile(Option<Box<top_host_api::ProfilerView>>, ProfileSymbols),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
@@ -265,6 +272,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.ngp_profiler_enabled().is_some()
     {
         panels.push(Panel::Profile);
+    }
+    if probe.jag_load_enabled().is_some() {
+        panels.push(Panel::JagLoad);
     }
     if probe.gb_ppu_supported() {
         panels.push(Panel::GbPpu);
@@ -427,6 +437,13 @@ impl Request {
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
             Panel::Bus => Data::Bus(probe.bus_irq_view().ok().map(Box::new)),
             Panel::Raster => Data::Raster(probe.vdp_raster_view().ok()),
+            Panel::JagLoad => Data::JagLoad {
+                on: probe.jag_load_enabled()?,
+                view: probe.jag_load_view().ok().map(Box::new),
+            },
+            Panel::Profile if probe.jag_load_enabled().is_some() => {
+                Data::JagProfile(probe.profiler_view().ok().map(Box::new))
+            }
             Panel::Profile if probe.profiler_enabled().is_some() => {
                 let view = probe.profiler_view().ok().map(Box::new);
                 let mut symbols = ProfileSymbols::new();
@@ -783,6 +800,8 @@ impl Tools {
             self.panel = Panel::Cpu;
         }
         let before = self.panel;
+        let profiler = top_i18n::t!("shell-debugger-profiler");
+        let jag_load = top_i18n::t!("shell-debugger-jag-load");
         ui.horizontal_wrapped(|ui| {
             for (panel, name) in [
                 (Panel::Cpu, "CPU"),
@@ -812,7 +831,8 @@ impl Tools {
                 (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
-                (Panel::Profile, "Profiler"),
+                (Panel::Profile, profiler.as_str()),
+                (Panel::JagLoad, jag_load.as_str()),
                 (Panel::Hardware, "Hardware"),
                 (Panel::GbPpu, "PPU"),
                 (Panel::SnesPpu, "PPU"),
@@ -914,6 +934,12 @@ impl Tools {
                     self.hardware.raster(ui, view);
                 }
                 cmd
+            }
+            (Panel::JagLoad, Data::JagLoad { on, view }) => {
+                jag_metrics::load(ui, *on, view.as_deref())
+            }
+            (Panel::Profile, Data::JagProfile(view)) => {
+                jag_metrics::profile(ui, cpu, view.as_deref())
             }
             (Panel::Profile, Data::Profile(view)) => {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
