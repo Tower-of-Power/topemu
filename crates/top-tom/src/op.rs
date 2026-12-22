@@ -97,7 +97,10 @@
 //!    HSCALE zero suppresses plotting and still allows vertical writeback.
 //!    VSCALE zero uses 32 for the vertical step. Its 24-bit path writes
 //!    unscaled pairs after its eligibility and clipping setup, with no
-//!    horizontal resampling. See U-2837. (official \[1], single-source
+//!    horizontal resampling. For the unresolved edges, this implementation
+//!    skips image reads at HSCALE zero, applies the fixed FIRSTPIX mask to
+//!    RGB24, and commits any changed header before the remainder phrase.
+//!    See U-2837. (official \[1], single-source
 //!    (Virtual Jaguar) \[2]; MAME differs on vertical zero and lacks a scaled
 //!    24-bit path \[4])
 //! 5. **GPU interrupt, branch and stop.** A type-2 object latches the phrase
@@ -233,7 +236,8 @@
 //!
 //! - U-2835: OP bus stalls, deadline and pending GPU continuation.
 //! - U-2836: Malformed list decoding, address/alignment and invalid depth.
-//! - U-2837: Scaler phase, zero-scale behavior and scaled RGB24.
+//! - [U-2837](../../../docs/unknowns/U-2837-jag-op-scaling-edges.md):
+//!   Scaler phase, zero-scale behavior and scaled RGB24.
 //! - U-2838: Buffer alias and clear ordering at a swap.
 //! - U-2839: Interlace, HDB2 split and VDE/VI edge cases.
 //! - U-2840: Exact CRY coefficient and mixed-mode output bits.
@@ -264,18 +268,21 @@ use crate::raster::{Pass, Raster};
 const ADDRESS_MASK: u32 = 0xff_ffff;
 const OBJECT_LIMIT: u16 = 30_000;
 const HEIGHT_MASK: u64 = 0x3ff << 14;
+const FLAG_REFLECT: u64 = 1 << 45;
+const FLAG_RMW: u64 = 1 << 46;
+const FLAG_TRANS: u64 = 1 << 47;
 const FLAG_RELEASE: u64 = 1 << 48;
-const DEFERRED_FLAGS: u64 = 0b111 << 45;
 const FIRSTPIX_MASKS: [u8; 6] = [0x3e, 0x3c, 0x38, 0x30, 0x30, 0x20];
+const SCALE_ONE: u16 = 32;
 
-/// The most recent object skipped because its format is outside this cut.
+/// The most recent active bitmap skipped for undefined depth or alignment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub struct Unsupported {
     #[id(1)]
     pub address: u32,
     #[id(2)]
     pub object_type: u8,
-    /// Bitmap attributes, when they were fetched. Bits 45–47 are deferred.
+    /// Bitmap attributes, when they were fetched.
     #[id(3)]
     pub attributes: Option<u64>,
 }
@@ -302,14 +309,8 @@ enum Phase {
     Pixels = 3,
     Writeback = 4,
     Suspended = 5,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-struct Plot {
-    #[id(1)]
-    phrase: u64,
-    #[id(2)]
-    bit: u8,
+    Scale = 6,
+    ScaleWriteback = 7,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
@@ -321,17 +322,31 @@ struct Row {
     #[id(3)]
     x: i32,
     #[id(4)]
-    plot: Option<Plot>,
+    plot: Option<u64>,
     #[id(5)]
     ahead: Option<u64>,
+    /// Absolute bit position within the logical row, independent of PITCH.
+    #[id(6)]
+    bit: u32,
+    #[id(7)]
+    scale: Option<u64>,
+    #[id(8)]
+    hphase: u8,
+    #[id(9)]
+    cooldown: bool,
 }
 
 impl Row {
     fn new(attributes: u64) -> Self {
         let x = (attributes & 0x0fff) as i16;
+        let depth = ((attributes >> 12) & 7) as usize;
         Self {
             attributes,
             x: i32::from((x << 4) >> 4),
+            bit: u32::from(
+                (attributes >> 49).to_le_bytes()[0]
+                    & FIRSTPIX_MASKS.get(depth).copied().unwrap_or(0),
+            ),
             ..Self::default()
         }
     }
@@ -352,58 +367,157 @@ impl Row {
         (self.attributes >> 18) & 0x3ff
     }
 
+    fn rmw(self) -> bool {
+        self.depth() < 5 && self.attributes & FLAG_RMW != 0
+    }
+
+    fn hscale(self) -> u16 {
+        u16::from(self.scale.map_or(32, |scale| scale.to_le_bytes()[0]))
+    }
+
+    fn vertical(self) -> (u64, u8) {
+        let Some(scale) = self.scale else {
+            return (1, 0);
+        };
+        let [_, step, remainder, ..] = scale.to_le_bytes();
+        let step = if step == 0 {
+            SCALE_ONE
+        } else {
+            u16::from(step)
+        };
+        if u16::from(remainder) >= SCALE_ONE {
+            return (0, remainder - 32);
+        }
+        let deficit = SCALE_ONE - u16::from(remainder);
+        let rows = deficit.div_ceil(step);
+        (u64::from(rows), (rows * step - deficit) as u8)
+    }
+
     fn fetch(&mut self, phrase: u64) {
         if self.plot.is_some() {
             self.ahead = Some(phrase);
-        } else {
-            let bit = if self.fetched == 0 {
-                (self.attributes >> 49).to_le_bytes()[0] & FIRSTPIX_MASKS[usize::from(self.depth())]
-            } else {
-                0
-            };
-            self.plot = Some(Plot { phrase, bit });
+        } else if self.bit / 64 == u32::from(self.fetched) {
+            self.plot = Some(phrase);
         }
         self.fetched += 1;
     }
 
     fn draw(&mut self, raster: &mut Raster, pass: Pass, at: u64) {
-        let Some(mut plot) = self.plot else {
+        if core::mem::take(&mut self.cooldown) {
+            return;
+        }
+        let Some(phrase) = self.plot else {
             return;
         };
         let depth = self.depth();
         let bits = 1 << depth;
-        let samples = if depth == 5 { 1 } else { 2 };
+        let scaled = self.scale.is_some();
+        let rmw = self.rmw();
+        let samples = if scaled || depth == 5 || rmw { 1 } else { 2 };
+        let stride = if depth == 5 { 2 } else { 1 };
         for _ in 0..samples {
-            let pixel = (plot.phrase >> (64 - bits - plot.bit)) & ((1 << bits) - 1);
-            if let Ok(word) = usize::try_from(self.x) {
-                let [_, _, _, _, a, b, c, d] = pixel.to_be_bytes();
-                if depth == 5 {
-                    raster.write_pass(
-                        pass,
-                        at,
-                        word,
-                        &[u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])],
-                    );
+            let pixel = (phrase >> (64 - bits - self.bit % 64)) & ((1 << bits) - 1);
+            self.composite(raster, pass, at, pixel, bits);
+            self.x += if self.attributes & FLAG_REFLECT == 0 {
+                stride
+            } else {
+                -stride
+            };
+            self.cooldown = scaled && rmw;
+
+            let advance = if scaled && depth < 5 {
+                let phase = u16::from(self.hphase) + SCALE_ONE;
+                let hscale = self.hscale();
+                self.hphase = (phase % hscale) as u8;
+                u32::from(phase / hscale)
+            } else {
+                1
+            };
+            let previous_phrase = self.bit / 64;
+            self.bit += advance * bits;
+            if self.bit / 64 != previous_phrase {
+                // Shrinking can skip even the prefetched phrase. The bus
+                // still reads every source phrase up to IWIDTH.
+                let ahead = self.ahead.take();
+                self.plot = if self.bit / 64 == previous_phrase + 1 {
+                    ahead
                 } else {
-                    let native = if depth < 4 {
-                        let mask = u8::MAX >> (8 - bits);
-                        let base = ((((self.attributes >> 38) & 0x7f) as u8) << 1) & !mask;
-                        raster.clut(base | d)
-                    } else {
-                        u16::from_be_bytes([c, d])
-                    };
-                    raster.write_pass(pass, at, word, &[native]);
-                }
-            }
-            self.x += if depth == 5 { 2 } else { 1 };
-            plot.bit += bits;
-            if plot.bit >= 64 {
-                self.plot = self.ahead.take().map(|phrase| Plot { phrase, bit: 0 });
+                    None
+                };
                 return;
             }
         }
-        self.plot = Some(plot);
     }
+
+    fn composite(&self, raster: &mut Raster, pass: Pass, at: u64, pixel: u64, bits: u32) {
+        if pixel == 0 && self.attributes & FLAG_TRANS != 0 {
+            return;
+        }
+        if let Ok(word) = usize::try_from(self.x) {
+            let [_, _, _, _, a, b, c, d] = pixel.to_be_bytes();
+            if bits == 32 {
+                raster.write_pass(
+                    pass,
+                    at,
+                    word,
+                    &[u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])],
+                );
+            } else {
+                let mut native = if bits <= 8 {
+                    let mask = u8::MAX >> (8 - bits);
+                    let base = ((self.attributes >> 38).to_le_bytes()[0] << 1) & !mask;
+                    raster.clut(base | d)
+                } else {
+                    u16::from_be_bytes([c, d])
+                };
+                if self.rmw() {
+                    let Some(dst) = raster.read_pass(pass, at, word) else {
+                        return;
+                    };
+                    native = add_cry(dst, native);
+                }
+                raster.write_pass(pass, at, word, &[native]);
+            }
+        }
+    }
+
+    fn finished(self) -> bool {
+        self.hscale() == 0 || (self.fetched == self.width() && self.plot.is_none())
+    }
+
+    fn valid(self) -> bool {
+        let depth = self.depth();
+        let fetched = u32::from(self.fetched);
+        let source = self.bit / 64;
+        let max_motion = 1023 * 64 * 8;
+        depth < 6
+            && self.fetched <= self.width()
+            && (-2048 - max_motion..=2047 + max_motion).contains(&self.x)
+            && self.bit % (1 << depth) == 0
+            && self.bit < u32::from(self.width()) * 64 + 32 * 16
+            && if self.plot.is_some() {
+                source + 1 + u32::from(self.ahead.is_some()) == fetched
+            } else {
+                self.ahead.is_none() && source >= fetched
+            }
+            && if self.scale.is_some() && depth < 5 && self.hscale() != 0 {
+                u16::from(self.hphase) < self.hscale() && (!self.cooldown || self.rmw())
+            } else {
+                self.hphase == 0 && !self.cooldown
+            }
+    }
+}
+
+fn add_cry(dst: u16, src: u16) -> u16 {
+    fn add(dst: u16, delta: i8, max: i16) -> u16 {
+        (i16::try_from(dst).unwrap_or_default() + i16::from(delta)).clamp(0, max) as u16
+    }
+    let [intensity, chroma] = src.to_le_bytes();
+    let chroma = i8::from_ne_bytes([chroma]);
+    let c = add(dst >> 12, chroma >> 4, 15);
+    let r = add((dst >> 8) & 15, (chroma << 4) >> 4, 15);
+    let y = add(dst & 255, i8::from_ne_bytes([intensity]), 255);
+    c << 12 | r << 8 | y
 }
 
 /// One display-start pass. The board supplies arbiter receipts and system
@@ -511,8 +625,10 @@ impl ObjectProcessor {
 
     #[must_use]
     pub fn holds_bus(&self) -> bool {
-        matches!(self.phase, Phase::Pixels | Phase::Writeback)
-            && self.row.attributes & FLAG_RELEASE == 0
+        matches!(
+            self.phase,
+            Phase::Pixels | Phase::Writeback | Phase::ScaleWriteback
+        ) && self.row.attributes & FLAG_RELEASE == 0
     }
 
     #[must_use]
@@ -520,17 +636,33 @@ impl ObjectProcessor {
         let address = match self.phase {
             Phase::Header | Phase::Writeback => self.cursor,
             Phase::Attributes => self.sequential(),
+            Phase::Scale | Phase::ScaleWriteback => (self.cursor + 16) & ADDRESS_MASK,
             Phase::Pixels if self.row.fetched < self.row.width() && self.row.ahead.is_none() => {
                 let data = (self.header >> 43) as u32;
                 ((data + u32::from(self.row.fetched) * self.row.pitch()) << 3) & ADDRESS_MASK
             }
             _ => return None,
         };
-        let write = (self.phase == Phase::Writeback).then(|| {
-            let height = ((self.header & HEIGHT_MASK) >> 14) - 1;
-            let data = (self.header >> 43) + self.row.row_stride();
-            (self.header & !(HEIGHT_MASK | (u64::MAX << 43))) | (height << 14) | (data << 43)
-        });
+        let write = match self.phase {
+            Phase::Writeback => {
+                let (rows, _) = self.row.vertical();
+                let height = ((self.header & HEIGHT_MASK) >> 14).saturating_sub(rows);
+                let data = (self.header >> 43) + rows * self.row.row_stride();
+                Some(
+                    (self.header & !(HEIGHT_MASK | (u64::MAX << 43)))
+                        | (height << 14)
+                        | (data << 43),
+                )
+            }
+            Phase::ScaleWriteback => {
+                let (_, remainder) = self.row.vertical();
+                Some(
+                    (self.row.scale.unwrap_or_default() & !(0xff << 16))
+                        | u64::from(remainder) << 16,
+                )
+            }
+            _ => None,
+        };
         Some(Transfer { address, write })
     }
 
@@ -542,15 +674,28 @@ impl ObjectProcessor {
             }
             Phase::Attributes => {
                 let row = Row::new(phrase);
-                if row.depth() >= 6 || phrase & DEFERRED_FLAGS != 0 {
-                    self.skip(0, Some(phrase));
+                if row.depth() >= 6 {
+                    self.skip(Some(phrase));
                 } else {
                     self.row = row;
+                    self.phase = if self.header & 1 == 0 {
+                        Phase::Pixels
+                    } else {
+                        Phase::Scale
+                    };
+                }
+            }
+            Phase::Scale => {
+                self.row.scale = Some(phrase);
+                if self.row.hscale() == 0 {
+                    self.begin_writeback();
+                } else {
                     self.phase = Phase::Pixels;
                 }
             }
             Phase::Pixels if self.transfer().is_some() => self.row.fetch(phrase),
-            Phase::Writeback => self.next(self.link(self.header)),
+            Phase::Writeback if self.row.scale.is_some() => self.phase = Phase::ScaleWriteback,
+            Phase::Writeback | Phase::ScaleWriteback => self.next(self.link(self.header)),
             Phase::Idle | Phase::Pixels | Phase::Suspended => {}
         }
         None
@@ -559,10 +704,18 @@ impl ObjectProcessor {
     pub fn tick_pixels(&mut self, raster: &mut Raster, at: u64) {
         if let Some(pass) = self.pass.filter(|_| self.phase == Phase::Pixels) {
             self.row.draw(raster, pass, at);
-            if self.row.fetched == self.row.width() && self.row.plot.is_none() {
-                self.phase = Phase::Writeback;
+            if self.row.finished() && !self.row.cooldown {
+                self.begin_writeback();
             }
         }
+    }
+
+    fn begin_writeback(&mut self) {
+        self.phase = if self.row.vertical().0 == 0 {
+            Phase::ScaleWriteback
+        } else {
+            Phase::Writeback
+        };
     }
 
     fn sequential(&self) -> u32 {
@@ -573,10 +726,10 @@ impl ObjectProcessor {
         (self.cursor & 0xc0_0000) | (((phrase >> 24) & 0x7ffff) as u32) << 3
     }
 
-    fn skip(&mut self, object_type: u8, attributes: Option<u64>) {
+    fn skip(&mut self, attributes: Option<u64>) {
         self.unsupported = Some(Unsupported {
             address: self.cursor,
-            object_type,
+            object_type: (self.header & 7) as u8,
             attributes,
         });
         self.next(self.link(self.header));
@@ -587,12 +740,10 @@ impl ObjectProcessor {
         match (phrase & 7) as u8 {
             kind @ (0 | 1) => {
                 self.header = phrase;
-                if kind == 1 {
-                    self.skip(kind, None);
-                } else if self.vc < y || phrase & HEIGHT_MASK == 0 {
+                if self.vc < y || phrase & HEIGHT_MASK == 0 {
                     self.next(self.link(phrase));
-                } else if self.cursor.trailing_zeros() < 4 {
-                    self.skip(kind, None);
+                } else if self.cursor.trailing_zeros() < 4 + u32::from(kind) {
+                    self.skip(None);
                 } else {
                     self.phase = Phase::Attributes;
                 }
@@ -631,8 +782,9 @@ impl ObjectProcessor {
 
     #[must_use]
     pub fn valid(&self) -> bool {
-        let bitmap = self.cursor.trailing_zeros() >= 4
-            && self.header.trailing_zeros() >= 3
+        let kind = (self.header & 7) as u32;
+        let bitmap = kind <= 1
+            && self.cursor.trailing_zeros() >= 4 + kind
             && self.header & HEIGHT_MASK != 0
             && self.vc >= ((self.header >> 3) & 0x7ff) as u16;
         self.olp <= ADDRESS_MASK
@@ -647,27 +799,28 @@ impl ObjectProcessor {
                 self.pass.is_some() && self.cursor != 0
             }
             && match self.phase {
-                Phase::Pixels | Phase::Writeback => {
+                Phase::Pixels | Phase::Writeback | Phase::ScaleWriteback => {
                     let row = self.row;
                     bitmap
-                        && row.depth() < 6
-                        && row.attributes & DEFERRED_FLAGS == 0
-                        && row.fetched <= row.width()
-                        && (-2048..=2047 + 1023 * 64).contains(&row.x)
-                        && row.plot.is_none_or(|plot| {
-                            let bits = 1 << row.depth();
-                            row.fetched != 0 && plot.bit < 64 && plot.bit % bits == 0
-                        })
-                        && row
-                            .ahead
-                            .is_none_or(|_| row.plot.is_some() && row.fetched >= 2)
-                        && if self.phase == Phase::Writeback {
-                            row.plot.is_none() && row.fetched == row.width()
-                        } else {
-                            row.plot.is_some() || row.fetched < row.width()
+                        && row.scale.is_some() == (kind == 1)
+                        && row.valid()
+                        && (row.hscale() != 0 || row.fetched == 0)
+                        && match self.phase {
+                            Phase::Pixels => row.hscale() != 0 && (kind == 1 || !row.finished()),
+                            Phase::Writeback => {
+                                row.finished() && !row.cooldown && row.vertical().0 != 0
+                            }
+                            Phase::ScaleWriteback => row.finished() && !row.cooldown && kind == 1,
+                            _ => false,
                         }
                 }
                 Phase::Attributes => bitmap && self.row == Row::default(),
+                Phase::Scale => {
+                    bitmap
+                        && kind == 1
+                        && self.row.depth() < 6
+                        && self.row == Row::new(self.row.attributes)
+                }
                 _ => self.header == 0 && self.row == Row::default(),
             }
     }

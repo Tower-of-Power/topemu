@@ -5,6 +5,11 @@ use crate::jag::device::Device;
 const LIST: u32 = 0x1100;
 const DATA: u32 = 0x1200;
 const STOP: u32 = LIST + 16;
+const SCALED_STOP: u32 = LIST + 32;
+const REFLECT: u64 = 1 << 45;
+const RMW: u64 = 1 << 46;
+const TRANS: u64 = 1 << 47;
+const RELEASE: u64 = 1 << 48;
 
 fn bitmap(data: u32, link: u32, y: u16, height: u16) -> u64 {
     u64::from(data / 8) << 43
@@ -59,6 +64,30 @@ fn words(sys: &System<Jag>, base: u16, first: u16, count: u16) -> Vec<u16> {
     (first..first + count)
         .map(|i| raster.read(base + 2 * i).unwrap())
         .collect()
+}
+
+fn read_phrase(sys: &System<Jag>, address: u32) -> u64 {
+    let start = address as usize;
+    u64::from_be_bytes(sys.jag_dram()[start..start + 8].try_into().unwrap())
+}
+
+fn seed_words(sys: &mut System<Jag>, first: u16, data: &[u16]) {
+    let end = first + u16::try_from(data.len()).unwrap();
+    for (word, &value) in (first..end).zip(data) {
+        sys.machine
+            .sys
+            .board
+            .tom
+            .raster
+            .write(0x800 + 2 * word, value, u16::MAX);
+    }
+}
+
+fn scaled(sys: &mut System<Jag>, attrs: u64, height: u16, scale: u64) {
+    phrase(sys, LIST, bitmap(DATA, SCALED_STOP, 0, height) | 1);
+    phrase(sys, LIST + 8, attrs);
+    phrase(sys, LIST + 16, scale);
+    phrase(sys, SCALED_STOP, 4);
 }
 
 fn run_ticks(sys: &mut System<Jag>, ticks: u64) {
@@ -231,7 +260,7 @@ fn gpu_object_suspends_releases_and_can_expire() {
 }
 
 #[test]
-fn list_end_mutations_and_deferred_formats() {
+fn list_end_mutations_and_undefined_bitmaps() {
     for (entry, target, expected) in [
         (3, 0, None),       // Null taken link.
         (3, LIST, None),    // Cyclic link, bounded by the raster.
@@ -249,29 +278,227 @@ fn list_end_mutations_and_deferred_formats() {
         );
     }
 
-    for (kind, flags) in [
-        (1, 0),
-        (0, 1 << 45),
-        (0, 1 << 46),
-        (0, 1 << 47),
-        (0, 6 << 12),
+    for (kind, address, attrs, reported) in [
+        (0, LIST, 6 << 12, Some(6 << 12)),
+        (1, LIST, 7 << 12, Some(7 << 12)),
+        (0, LIST + 8, 0, None),
+        (1, LIST + 16, 0, None),
     ] {
         let mut sys = fixture();
-        let header = bitmap(DATA, STOP, 0, 1) | kind;
-        phrase(&mut sys, LIST, header);
-        phrase(&mut sys, LIST + 8, flags);
-        phrase(&mut sys, STOP, 0x24);
+        let header = bitmap(DATA, SCALED_STOP, 0, 1) | kind;
+        op_mmio(&mut sys, 0x20, Some(u16::try_from(address).unwrap()));
+        phrase(&mut sys, address, header);
+        phrase(&mut sys, address + 8, attrs);
+        phrase(&mut sys, SCALED_STOP, 0x24);
         run_ticks(&mut sys, 150);
         let report = sys.jag_op_unsupported().unwrap();
-        assert_eq!(report.address, LIST);
+        assert_eq!(report.address, address);
         assert_eq!(u64::from(report.object_type), kind);
-        assert_eq!(report.attributes, (kind == 0).then_some(flags));
+        assert_eq!(report.attributes, reported);
         assert_eq!(words(&sys, 0x800, 0, 4), [0; 4]);
-        assert_eq!(
-            &sys.jag_dram()[LIST as usize..LIST as usize + 8],
-            &header.to_be_bytes()
-        );
+        assert_eq!(read_phrase(&sys, address), header);
         assert_eq!(op_mmio(&mut sys, 0x10, None), Some(0x24));
+    }
+}
+
+#[test]
+fn fractional_horizontal_phase_crosses_pitch_firstpix_and_clipping() {
+    // Both shrink cases begin with an offscreen sample. Changing HSCALE
+    // by one changes which source pixels remain after crossing the phrase.
+    for (hscale, x, firstpix, expected) in [
+        (
+            0x0c,
+            -1,
+            0,
+            [0x1002, 0x1005, 0x1008, 0x100a, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            0x0d,
+            -1,
+            0,
+            [0x1002, 0x1004, 0x1007, 0x1009, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            0x30,
+            -2,
+            0x1f,
+            [
+                0x1002, 0x1003, 0x1003, 0x1004, 0x1005, 0x1005, 0x1006, 0x1007, 0x1007, 0x1008,
+            ],
+        ),
+    ] {
+        let mut sys = fixture();
+        let attrs = attributes(x, 4, 2, 3) | firstpix << 49;
+        scaled(&mut sys, attrs, 1, 0x202000 | hscale);
+        phrase(&mut sys, DATA, 0x1000_1001_1002_1003);
+        phrase(&mut sys, DATA + 8, u64::MAX);
+        phrase(&mut sys, DATA + 16, 0x1004_1005_1006_1007);
+        phrase(&mut sys, DATA + 32, 0x1008_1009_100a_100b);
+        run_ticks(&mut sys, 220);
+        assert_eq!(words(&sys, 0x800, 0, 10), expected, "HSCALE {hscale:#04x}");
+        assert_eq!(sys.jag_op_unsupported(), None);
+    }
+}
+
+#[test]
+fn minimum_hscale_skips_whole_phrases_with_reflect() {
+    let mut sys = fixture();
+    // The sample at X=720 is clipped, but source motion continues from
+    // pixel 0 to pixel 32, which lands in phrase eight.
+    scaled(&mut sys, attributes(720, 4, 1, 10) | REFLECT, 1, 0x2001);
+    phrase(&mut sys, DATA, 0x1000_1001_1002_1003);
+    phrase(&mut sys, DATA + 64, 0x1020_1021_1022_1023);
+    run_ticks(&mut sys, 220);
+    assert_eq!(words(&sys, 0x800, 717, 3), [0, 0, 0x1020]);
+    assert_eq!(
+        read_phrase(&sys, LIST),
+        bitmap(DATA + 24, SCALED_STOP, 0, 0) | 1
+    );
+}
+
+#[test]
+fn scaled_indexed_firstpix_transparency_and_palette_base() {
+    for (depth, source, index, zero) in [
+        (0, 0b10, 0x20, 0x40),
+        (1, 0b0100, 0x21, 0x40),
+        (2, 0x10, 0x27, 0x40),
+        (3, 0x0100, 0x7f, 0x00),
+    ] {
+        let mut sys = fixture();
+        seed_words(&mut sys, 0, &[0x1111, 0x2222, 0x3333, 0x4444, 0x5555]);
+        let raster = &mut sys.machine.sys.board.tom.raster;
+        raster.write(0x400 + 2 * zero, 0xabcd, u16::MAX);
+        raster.write(0x400 + 2 * (zero + 1), 0x1234, u16::MAX);
+        let attrs = attributes(3, depth, 1, 1) | index << 38 | 0x3f << 49 | TRANS | REFLECT;
+        scaled(&mut sys, attrs, 1, 0x2040);
+        phrase(&mut sys, DATA, source);
+        run_ticks(&mut sys, 200);
+        assert_eq!(
+            words(&sys, 0x800, 0, 5),
+            [0x1111, 0x2222, 0x1234, 0x1234, 0x5555]
+        );
+        assert_eq!(sys.jag_op_unsupported(), None);
+    }
+}
+
+#[test]
+fn cry_rmw_composites_after_lookup_and_clamps_each_field() {
+    let mut sys = fixture();
+    phrase(&mut sys, LIST, bitmap(DATA, STOP, 0, 1));
+    phrase(&mut sys, LIST + 8, attributes(0, 4, 1, 1) | RMW | TRANS);
+    phrase(&mut sys, DATA, 0x787f_8780_fffe_0000);
+    phrase(&mut sys, STOP, bitmap(DATA + 8, SCALED_STOP, 0, 1));
+    phrase(&mut sys, STOP + 8, attributes(4, 3, 1, 1) | RMW | TRANS);
+    phrase(&mut sys, DATA + 8, 0x0100_0000_0000_0000);
+    phrase(&mut sys, SCALED_STOP, 4);
+    seed_words(
+        &mut sys,
+        0,
+        &[0xc7f0, 0x72a0, 0x6920, 0xabcd, 0x8820, 0xf0f0],
+    );
+    let raster = &mut sys.machine.sys.board.tom.raster;
+    raster.write(0x400, 0x117f, u16::MAX);
+    raster.write(0x402, 0x97ff, u16::MAX);
+    run_ticks(&mut sys, 220);
+    assert_eq!(
+        words(&sys, 0x800, 0, 6),
+        [0xf0ff, 0x0920, 0x581e, 0xabcd, 0x1f1f, 0xf0f0]
+    );
+    assert_eq!(sys.jag_op_unsupported(), None);
+}
+
+#[test]
+fn scaled_rgb24_keeps_pairs_spare_byte_and_reflected_stride() {
+    let mut sys = fixture();
+    seed_words(
+        &mut sys,
+        713,
+        &[0, 0, 0xabcd, 0x1234, 0xffff, 0xffff, 0xbeef],
+    );
+    let attrs = attributes(719, 5, 1, 2) | REFLECT | TRANS | RMW;
+    scaled(&mut sys, attrs, 1, 0x2040);
+    phrase(&mut sys, DATA, 0x1122_3344_0000_9900);
+    phrase(&mut sys, DATA + 8, 0x0000_0000_7788_99aa);
+    run_ticks(&mut sys, 200);
+    assert_eq!(
+        words(&sys, 0x800, 713, 7),
+        [0x7788, 0x99aa, 0xabcd, 0x1234, 0, 0x9900, 0xbeef]
+    );
+    assert_eq!(sys.jag_op_unsupported(), None);
+
+    let mut skipped = fixture();
+    let attrs = attributes(0, 5, 1, 1) | 0x3f << 49;
+    scaled(&mut skipped, attrs, 1, 0x2001);
+    phrase(&mut skipped, DATA, 0x1122_3344_5566_7788);
+    run_ticks(&mut skipped, 200);
+    assert_eq!(words(&skipped, 0x800, 0, 4), [0x5566, 0x7788, 0, 0]);
+}
+
+#[test]
+fn scaled_vertical_edges_mutate_only_data_height_and_remainder() {
+    const RESERVED: u64 = 0xabc0_1234_5600_0000;
+    let cases = [
+        (32_u8, 64, 32_u8, 2, 0, 2, 0_u8),
+        (32, 64, 31, 2, 24, 1, 63),
+        (32, 15, 0, 2, 72, 0, 13),
+        (32, 1, 31, 1, 24, 0, 0),
+        (0, 0, 0, 2, 24, 1, 0),
+        (0, 255_u8, 0, 2, 24, 1, 223),
+    ];
+    for (hs, vs, rem, height, advance, new_height, new_rem) in cases {
+        let mut sys = fixture();
+        // IWIDTH zero still supplies one phrase when HSCALE is nonzero.
+        let attrs = attributes(0, 4, 1, 0);
+        let steps = RESERVED | u64::from(vs) << 8 | u64::from(hs);
+        scaled(&mut sys, attrs, height, steps | u64::from(rem) << 16);
+        phrase(&mut sys, DATA, 0x1001_1002_1003_1004);
+        phrase(&mut sys, LIST + 24, u64::MAX);
+        run_ticks(&mut sys, 200);
+        let expected = if hs == 0 {
+            [0; 5]
+        } else {
+            [0x1001, 0x1002, 0x1003, 0x1004, 0]
+        };
+        assert_eq!(words(&sys, 0x800, 0, 5), expected);
+        assert_eq!(
+            read_phrase(&sys, LIST),
+            bitmap(DATA + advance, SCALED_STOP, 0, new_height) | 1
+        );
+        assert_eq!(read_phrase(&sys, LIST + 8), attrs);
+        assert_eq!(
+            read_phrase(&sys, LIST + 16),
+            steps | u64::from(new_rem) << 16
+        );
+        assert_eq!(read_phrase(&sys, LIST + 24), u64::MAX);
+        assert_eq!(sys.jag_op_unsupported(), None);
+    }
+}
+
+#[test]
+fn vertical_remainder_survives_multiple_display_starts() {
+    let mut sys = fixture();
+    sys.machine
+        .sys
+        .board
+        .tom
+        .raster
+        .write(0x3a, 0x400, u16::MAX);
+    scaled(&mut sys, attributes(0, 4, 1, 1), 2, 0x40_4040);
+    phrase(&mut sys, DATA, 0x1001_1002_1003_1004);
+    phrase(&mut sys, DATA + 24, 0x2001_2002_2003_2004);
+    for (tick, bank, expected, data, height, scale) in [
+        (200, 0x800, [0x1001, 0x1001], DATA, 2, 0x20_4040),
+        (440, 0x1000, [0x1001, 0x1001], DATA, 2, 0x4040),
+        (700, 0x800, [0x1001, 0x1001], DATA + 24, 1, 0x20_4040),
+        (950, 0x1000, [0x2001, 0x2001], DATA + 24, 1, 0x4040),
+    ] {
+        run_ticks(&mut sys, tick);
+        assert_eq!(words(&sys, bank, 0, 2), expected);
+        assert_eq!(
+            read_phrase(&sys, LIST),
+            bitmap(data, SCALED_STOP, 0, height) | 1
+        );
+        assert_eq!(read_phrase(&sys, LIST + 16), scale);
     }
 }
 
@@ -291,15 +518,17 @@ fn timed_bitmap() -> System<Jag> {
     sys
 }
 
-#[test]
-fn op_fetch_ahead_writeback_and_exact_play_restore() {
-    let mut dense = timed_bitmap();
-    let period = dense.jag_timebase().system_period().get();
-    let end = 200 * period;
-    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
-    run(&mut dense, &mut exact, end);
-    let transfers: Vec<_> = exact
-        .obs
+fn timed_scaled(release: bool) -> System<Jag> {
+    let mut sys = fixture();
+    let attrs = attributes(0, 4, 1, 2) | RMW | if release { RELEASE } else { 0 };
+    scaled(&mut sys, attrs, 3, 0x10ff);
+    phrase(&mut sys, DATA, 0x0101_0202_0303_0404);
+    phrase(&mut sys, DATA + 8, 0x0505_0606_0707_0808);
+    sys
+}
+
+fn op_transfers(trace: &Trace) -> Vec<(u32, u64, u64, CycleKind)> {
+    trace
         .0
         .iter()
         .filter_map(|&(master, event)| {
@@ -316,7 +545,136 @@ fn op_fetch_ahead_writeback_and_exact_play_restore() {
                 None
             }
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn scaled_slot_order_release_deadline_and_exact_play_restore() {
+    let mut dense = timed_scaled(false);
+    let period = dense.jag_timebase().system_period().get();
+    let end = 240 * period;
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut dense, &mut exact, end);
+    let transfers = op_transfers(&exact.obs);
+    assert_eq!(
+        transfers.iter().map(|t| (t.0, t.3)).collect::<Vec<_>>(),
+        [
+            (LIST, CycleKind::Read),
+            (LIST + 8, CycleKind::Read),
+            (LIST + 16, CycleKind::Read),
+            (DATA, CycleKind::Read),
+            (DATA + 8, CycleKind::Read),
+            (LIST, CycleKind::Write),
+            (LIST + 16, CycleKind::Write),
+            (SCALED_STOP, CycleKind::Read),
+        ]
+    );
+    assert_eq!(
+        words(&dense, 0x800, 0, 10),
+        [
+            0x0101, 0x0101, 0x0101, 0x0101, 0x0101, 0x0101, 0x0101, 0x0101, 0x0202, 0x0202
+        ]
+    );
+    assert_eq!(
+        read_phrase(&dense, LIST),
+        bitmap(DATA + 48, SCALED_STOP, 0, 1) | 1
+    );
+    assert_eq!(read_phrase(&dense, LIST + 16), 0x10ff);
+    // At 255/32 scale the eight source words yield 64 destination samples.
+    // Scaled RMW needs two system ticks per sample.
+    assert!(transfers[5].1 >= transfers[3].2 + 128 * period);
+
+    let mut play = timed_scaled(false);
+    run(&mut play, &mut Play, end);
+    assert_eq!(position(&play), position(&dense));
+    for cut in [
+        transfers[2].1 + 1,
+        transfers[3].2 + period + 1,
+        transfers[5].2 + 1,
+        transfers[6].2 + 1,
+    ] {
+        let mut sliced = timed_scaled(false);
+        run(&mut sliced, &mut Play, cut);
+        let mut restored = timed_scaled(false);
+        let mut tools = sliced.jag_file_tools().unwrap();
+        let mut file = vec![0; tools.bound];
+        let len = sliced.jag_save_file(&mut file, &mut tools).unwrap();
+        let mut tools = restored.jag_file_tools().unwrap();
+        restored.jag_load_file(&file[..len], &mut tools).unwrap();
+        run(&mut restored, &mut Play, end);
+        assert_eq!(position(&restored), position(&dense));
+    }
+
+    // At HDB, the earlier header write survives and the tied remainder
+    // write is revoked. Use a differing initial remainder to see the loss.
+    let mut cut_pass = timed_scaled(false);
+    phrase(&mut cut_pass, LIST + 16, 0x01_13ff);
+    let hdb = transfers[6].2 / period;
+    cut_pass
+        .machine
+        .sys
+        .board
+        .tom
+        .raster
+        .write(0x3a, u16::try_from(hdb).unwrap(), u16::MAX);
+    run_ticks(&mut cut_pass, hdb + 1);
+    assert_eq!(
+        read_phrase(&cut_pass, LIST),
+        bitmap(DATA + 48, SCALED_STOP, 0, 1) | 1
+    );
+    assert_eq!(read_phrase(&cut_pass, LIST + 16), 0x01_13ff);
+
+    let cpu_grants_in_gap = |trace: &Trace, transfers: &[(u32, u64, u64, CycleKind)]| {
+        trace.0.iter().any(|&(master, event)| {
+            matches!(event, Event::Cycle { grant, .. }
+                if master == CPU && grant > transfers[4].2 && grant < transfers[5].1)
+        })
+    };
+    assert!(!cpu_grants_in_gap(&exact.obs, &transfers));
+    let mut released = timed_scaled(true);
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut released, &mut exact, end);
+    assert!(cpu_grants_in_gap(&exact.obs, &op_transfers(&exact.obs)));
+    assert_eq!(words(&released, 0x800, 0, 64), words(&dense, 0x800, 0, 64));
+}
+
+#[test]
+fn inactive_scaled_and_horizontal_zero_differ_in_bus_writeback() {
+    for (y, expected) in [
+        (0, vec![LIST, LIST + 8, LIST + 16, LIST + 16, SCALED_STOP]),
+        (1, vec![LIST, SCALED_STOP]),
+    ] {
+        let mut sys = fixture();
+        scaled(&mut sys, attributes(0, 4, 1, 1), 2, 0x20_4000);
+        let header = bitmap(DATA, SCALED_STOP, y, 2) | 1;
+        phrase(&mut sys, LIST, header);
+        let period = sys.jag_timebase().system_period().get();
+        let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut sys, &mut exact, 200 * period);
+        assert_eq!(
+            op_transfers(&exact.obs)
+                .iter()
+                .map(|t| t.0)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(read_phrase(&sys, LIST), header);
+        assert_eq!(
+            read_phrase(&sys, LIST + 16),
+            if y == 0 { 0x4000 } else { 0x20_4000 }
+        );
+        assert_eq!(words(&sys, 0x800, 0, 4), [0; 4]);
+    }
+}
+
+#[test]
+fn op_fetch_ahead_writeback_and_exact_play_restore() {
+    let mut dense = timed_bitmap();
+    let period = dense.jag_timebase().system_period().get();
+    let end = 200 * period;
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut dense, &mut exact, end);
+    let transfers = op_transfers(&exact.obs);
     assert_eq!(
         transfers.iter().map(|t| t.0).collect::<Vec<_>>(),
         [LIST, LIST + 8, DATA, DATA + 8, LIST, STOP]
