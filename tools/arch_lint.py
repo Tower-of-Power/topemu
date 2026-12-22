@@ -263,7 +263,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-ngp": FOUNDATION,
     "top-md": {"top-bus", "top-state"},
     "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart", "top-cortexm"},
-    "top-sms": {"top-bus", "top-state", "top-time"},
+    "top-sms": {"top-audio", "top-bus", "top-cart", "top-io", "top-psg", "top-state", "top-time", "top-vdp", "top-z80"},
     "top-sio": set(FOUNDATION),
     "top-core": FOUNDATION | CHIP_CRATES | {"top-sio", "top-audio", "top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600", "top-sms"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
@@ -532,7 +532,7 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/pcfx/soundbox.rs": {"Channel", "GainFilter"},
     "crates/top-core/src/pcfx/soundbox/mixer.rs": {"Mixer"},
     "crates/top-core/src/pcfx/timer.rs": {"Timer"},
-    "crates/top-core/src/sms/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
+    "crates/top-sms/src/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
     "crates/top-core/src/snes/apu.rs": {"ApuPhase"},
     "crates/top-core/src/snes/dma.rs": {"Hdma"},
     "crates/top-core/src/snes/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
