@@ -1056,21 +1056,14 @@ fn jerry_dsp_wave_audio_exact_play_and_mid_word_restore() {
         top_bus::av::audio_digest(0, &pairs),
         Some(0x345c_9359_c764_1794)
     );
-    let wave_effect = exact
-        .obs
-        .0
-        .iter()
-        .find_map(|&(master, event)| match event {
-            Event::Cycle {
-                addr: 0xf1_d000,
-                effect,
-                ..
-            } if master == DSP => Some(effect),
-            _ => None,
-        })
-        .expect("DSP reads the synthetic wave coefficient");
+    assert!(
+        !exact.obs.0.iter().any(|&(master, _)| master == DSP),
+        "the DSP reaches the wave ROM and Jerry on its local bus"
+    );
 
-    for split in [wave_effect, period, frame, frame + 13 * 9 * system + 1] {
+    // The early cuts fall inside the wave load, the stores and the stop.
+    let program = (1..=8).map(|n| 4 * n * system);
+    for split in program.chain([period, frame, frame + 13 * 9 * system + 1]) {
         let mut play = jerry_program();
         let mut pcm = JerryPcm::default();
         jerry_audio(&mut play, &mut Play, split, &mut pcm);
@@ -1544,9 +1537,9 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
         [
             (BLITTER, 0x1701, 0, 0, 13),   // Five physical beats.
             (BLITTER, 0x1800, 13, 13, 24), // Implicit background read.
-            (OP, 0x1a00, 0, 24, 29),       // Arbitration can proceed on turnaround.
-            (BLITTER, 0x1800, 25, 29, 40), // New row after OP, four beats.
-            (CPU, 0x1c00, 0, 40, 47),      // Waits for the whole blit.
+            (BLITTER, 0x1800, 25, 25, 33), // BUSHI holds through the turnaround tick.
+            (OP, 0x1a00, 0, 33, 38),       // Waits for the whole high-priority blit.
+            (CPU, 0x1c00, 0, 38, 45),
         ]
     );
     assert_eq!(
@@ -2560,6 +2553,12 @@ mod cd {
                 let missing = status == CdRawStatus::Unavailable;
                 assert_eq!(pins.is_none(), missing);
                 assert_eq!(access(&mut sys, 0, None) & (1 << 14) != 0, missing);
+                // The first FIFO entry completes with the second left word.
+                assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
+                let half = sys.jag_timebase().external_half_period(false);
+                for edge in 1..=64 {
+                    sample(&mut sys, start + edge * half);
+                }
                 assert_eq!(access(&mut sys, 0x10, None) & 0x10 == 0, missing);
                 assert_eq!(access(&mut sys, 0x24, None), 0);
             }
