@@ -1146,6 +1146,63 @@ debug-fx-input = Controller ports
 debug-fx-system = System control
 debug-fx-timer = Timer
 
+## Atari 5200 video debugger
+
+debug-a5200-wait = Run or step the Atari 5200 to capture video activity.
+debug-a5200-screen-memory = LMS screen memory
+debug-a5200-charset = Character set
+debug-a5200-player-missile = Player/missile
+debug-a5200-single-line = Single-line resolution
+debug-a5200-double-line = Double-line resolution
+debug-a5200-missiles = Missiles
+debug-a5200-player = Player { $number }
+debug-a5200-blank = Blank × { $count }
+debug-a5200-mode = Mode { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = Refresh
+debug-a5200-dl = Display list
+debug-a5200-lms = LMS
+debug-a5200-name = Character code
+debug-a5200-data = Character data
+debug-a5200-name-data = Character code and data
+debug-a5200-playfield = Playfield
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = Idle
+debug-a5200-unobserved = Unobserved
+debug-a5200-register-write = Register write
+debug-a5200-nmi = NMI
+debug-a5200-irq = POKEY IRQ
+debug-a5200-grid = DMA map
+debug-a5200-dma = ANTIC DMA
+debug-a5200-events = Events
+debug-a5200-budget = Cycle budget
+debug-a5200-listing = Show in listing
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = NMI edge
+debug-a5200-entry = Interrupt entry
+debug-a5200-screen = Screen
+debug-a5200-budget-description = CPU cycles / observed cycles. DLI lines are also counted in the screen budget.
+debug-a5200-no-events = No register writes or interrupts captured.
+
+shell-debugger-profiler = Profiler
+shell-debugger-capture-start = Start capture
+shell-debugger-capture-stop = Stop capture
+shell-debugger-capture-clear = Clear history
+shell-debugger-jag-profile-totals = { $instructions } instructions · { $ticks } reference ticks
+shell-debugger-jag-profile-time = Counts time from instruction start to retirement. Instruction times can overlap.
+shell-debugger-jag-profile-loss = Partial profile · { $omitted } omitted executions · { $unpaired } unpaired retirements · { $abandoned } abandoned starts
+shell-debugger-jag-profile-columns = Address   Executions        Ticks
+shell-debugger-jag-load = Bus load
+shell-debugger-jag-load-field = Last complete video field · { $ticks } reference ticks
+shell-debugger-jag-load-master = Master
+shell-debugger-jag-load-busy = Bus share
+shell-debugger-jag-load-grants = Grants
+shell-debugger-jag-load-wait = Wait ticks
+shell-debugger-jag-load-waiting = Run through a complete video field to see bus load.
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
@@ -1173,7 +1230,7 @@ keypad-choose-picture = Choose picture…
 # Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
 keypad-remove-picture = Remove picture
 # Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
-keypad-pad-hint = Move with the D-pad. South button presses, East button closes.
+keypad-pad-hint = Move with the D-pad. South button presses the key and closes. East button just closes.
 # Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
 keypad-picture-unreadable = This picture cannot be shown. Choose a PNG file.
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.

@@ -764,6 +764,11 @@ pub(crate) const GB_SHADER_CONTEXT: &str = "gb";
 const LYNX_SHADER_CONTEXT: &str = "lynx";
 
 impl OptionSet for VideoOptions {
+    // Only the Atari 5200 has conditional rows among these pages.
+    fn visible_when(&self, key: &str) -> Option<(&str, &str)> {
+        crate::launch::a5200::visible_when(key)
+    }
+
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
         self.shader_context
             .filter(|_| key == SHADER_KEY && value.is_none())

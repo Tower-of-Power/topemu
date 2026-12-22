@@ -2083,7 +2083,7 @@ impl OpenSettings {
         model
             .options
             .visible_when(&option.key)
-            .is_none_or(|(parent, value)| {
+            .is_none_or(|(parent, values)| {
                 model
                     .options
                     .schema()
@@ -2091,9 +2091,11 @@ impl OpenSettings {
                     .find(|def| def.key == parent)
                     .is_some_and(|def| {
                         let local = overrides.and_then(|m| m.get(parent)).map(String::as_str);
-                        choice(def, local)
-                            .or_else(|| global_choice(model, def))
-                            .is_some_and(|v| v.key == value)
+                        // A row under a hidden parent is hidden too.
+                        self.option_visible(model, def, overrides)
+                            && choice(def, local)
+                                .or_else(|| global_choice(model, def))
+                                .is_some_and(|v| values.split('|').any(|value| v.key == value))
                     })
             })
     }

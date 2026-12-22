@@ -522,9 +522,10 @@ impl<B: GfxBackend> Runner<'_, B> {
                 .clone()
                 .unwrap_or_else(|| folders.path(DataFolder::Saves, config));
             let bios = folders.path(DataFolder::Bios, config);
-            let prepared = top_runtime::launch::a7800::Prepared::new(
+            let prepared = top_runtime::launch::a7800::Prepared::new_with_hsc(
                 rom,
                 top_runtime::launch::a7800::BoardChoice::Auto,
+                config.a7800_hsc,
                 |slot| crate::bios::path(config, slot.key()).map(Path::to_owned),
                 Some(&bios),
                 Some(&saves),

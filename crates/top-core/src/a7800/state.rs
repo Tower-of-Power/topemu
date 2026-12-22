@@ -23,6 +23,7 @@ use super::{
     board::{Bios, Tia, maria_region},
     cart::{self, CART_PATH},
     decode::{Control, Decode},
+    expansion::{HSC_PATH, HighScore},
     ports::{Device, Ports, jack_time},
     slots::{BoardState, CpuWait},
     sound::ConnectorSound,
@@ -43,6 +44,12 @@ const POKEY_SCHEMA: Schema<PokeyState> = Schema {
     previous: None,
 };
 
+const HSC_SCHEMA: Schema<u8> = Schema {
+    tag: *b"A7EX",
+    version: 1,
+    previous: None,
+};
+
 pub(super) const LINE_RAM: MemId = MemId {
     path: MARIA_PATH,
     key: 1,
@@ -51,26 +58,38 @@ pub(super) const LINE_RAM: MemId = MemId {
 pub struct Parameters {
     pub(super) timebase: A7800Timebase,
     config: Config,
-    media: [Medium; 2],
+    media: [Medium; 3],
+    initial_hsc: Option<[u8; 40]>,
     initial_battery: [u8; 40],
 }
 
 impl Parameters {
-    pub(super) fn new(config: Config, bios: &Bios, payload: &[u8], battery: Option<&[u8]>) -> Self {
-        let mut initial_battery = [0; 40];
-        if let Some(bytes) = battery {
-            initial_battery[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
-            initial_battery[8..].copy_from_slice(&Sha256::digest(bytes));
-        }
+    pub(super) fn new(
+        config: Config,
+        bios: &Bios,
+        payload: &[u8],
+        battery: Option<&[u8]>,
+        hsc: Option<&HighScore>,
+    ) -> Self {
         Self {
             timebase: A7800Timebase::new(config.timing()),
             config,
-            media: [bios.bytes(), payload].map(|bytes| Medium {
+            media: [
+                bios.bytes(),
+                payload,
+                hsc.and_then(HighScore::rom).unwrap_or_default(),
+            ]
+            .map(|bytes| Medium {
                 hash: Sha256::digest(bytes).into(),
                 len: bytes.len() as u64,
             }),
-            initial_battery,
+            initial_battery: battery.map_or([0; 40], durable_identity),
+            initial_hsc: hsc.map(|hsc| durable_identity(hsc.sram.bytes())),
         }
+    }
+
+    fn media(&self) -> &[Medium] {
+        &self.media[..2 + usize::from(self.media[2].len != 0)]
     }
 
     pub(super) fn power(&self) -> PowerOn {
@@ -146,7 +165,10 @@ impl Parameters {
         hash.update(self.cartridge_hardware());
         hash.update(self.initial_battery);
         hash.update(self.config.seed.to_le_bytes());
-        for medium in &self.media {
+        if let Some(initial_hsc) = self.initial_hsc {
+            hash.update(initial_hsc);
+        }
+        for medium in self.media() {
             hash.update(medium.hash);
             hash.update(medium.len.to_le_bytes());
         }
@@ -156,33 +178,41 @@ impl Parameters {
     }
 
     fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        let fields = [
+            IdentityField {
+                name: "machine",
+                bytes: &MACHINE_TAG,
+            },
+            IdentityField {
+                name: "board policy",
+                bytes: POLICY,
+            },
+            IdentityField {
+                name: "hardware",
+                bytes: &self.hardware(),
+            },
+            IdentityField {
+                name: "cartridge hardware",
+                bytes: &self.cartridge_hardware(),
+            },
+            IdentityField {
+                name: "initial cartridge battery",
+                bytes: &self.initial_battery,
+            },
+            IdentityField {
+                name: "initial HSC SRAM",
+                bytes: self
+                    .initial_hsc
+                    .as_ref()
+                    .map_or(&[][..], |bytes| bytes.as_slice()),
+            },
+        ];
         f(&Identity {
             major: 0,
             release: 1,
             power: self.power(),
-            fields: &[
-                IdentityField {
-                    name: "machine",
-                    bytes: &MACHINE_TAG,
-                },
-                IdentityField {
-                    name: "board policy",
-                    bytes: POLICY,
-                },
-                IdentityField {
-                    name: "hardware",
-                    bytes: &self.hardware(),
-                },
-                IdentityField {
-                    name: "cartridge hardware",
-                    bytes: &self.cartridge_hardware(),
-                },
-                IdentityField {
-                    name: "initial cartridge battery",
-                    bytes: &self.initial_battery,
-                },
-            ],
-            manifest: &self.media,
+            fields: &fields[..5 + usize::from(self.initial_hsc.is_some())],
+            manifest: self.media(),
         })
     }
 
@@ -191,12 +221,20 @@ impl Parameters {
             timebase: self.timebase,
             config: self.config,
             initial_battery: self.initial_battery,
+            initial_hsc: self.initial_hsc,
             media: self.media.each_ref().map(|m| Medium {
                 hash: m.hash,
                 len: m.len,
             }),
         }
     }
+}
+
+fn durable_identity(bytes: &[u8]) -> [u8; 40] {
+    let mut identity = [0; 40];
+    identity[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+    identity[8..].copy_from_slice(&Sha256::digest(bytes));
+    identity
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -229,6 +267,8 @@ pub struct Scalars {
     cart_latches: Latches,
     #[id(9)]
     pokeys: [Option<PokeyState>; 2],
+    #[id(10)]
+    hsc: u8,
 }
 
 // Single instance list for File traversal, Positional descriptors and scalar
@@ -302,7 +342,7 @@ fn migrate_cart_v1(prior: file::Prior<'_>, latches: &mut Latches) -> Result<(), 
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 9] {
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 10] {
     let [board, cpu, maria, tia, riot, io, audio, cart] = instances!(layouts);
     [
         board,
@@ -318,6 +358,7 @@ pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 9] {
             POKEY_SCHEMA.version,
             file::layout::<PokeyState>(),
         ),
+        (HSC_SCHEMA.tag, HSC_SCHEMA.version, file::layout::<u8>()),
     ]
 }
 
@@ -337,6 +378,7 @@ impl Machine {
             mixer: self.mixer,
             cart_latches: self.bus.cart.latches(),
             pokeys: self.bus.sound.snapshot(),
+            hsc: u8::from(self.bus.hsc.is_some()),
         }
     }
 }
@@ -375,7 +417,8 @@ impl Stateful for Machine {
         let control = s.board.control;
         let mut maria = s.maria;
         maria.set_board_enabled(control.dma_allowed());
-        if !valid_control(control)
+        if s.hsc != u8::from(parameters.initial_hsc.is_some())
+            || !valid_control(control)
             || maria != s.maria
             || maria.region() != maria_region(parameters.config.timing())
             || !maria.valid(&[[0; LINE_CELLS]; 2])
@@ -442,6 +485,9 @@ impl Stateful for Machine {
         if let Some(ram) = self.bus.cart.memory() {
             f(ram);
         }
+        if let Some(hsc) = self.bus.hsc.as_ref() {
+            f(&hsc.sram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -450,6 +496,9 @@ impl Stateful for Machine {
         f(&mut self.bus.riot.ram);
         if let Some(ram) = self.bus.cart.memory_mut() {
             f(ram);
+        }
+        if let Some(hsc) = self.bus.hsc.as_mut() {
+            f(&mut hsc.sram);
         }
     }
 
@@ -474,6 +523,10 @@ impl Stateful for Machine {
             POKEY_SCHEMA.version.put(w);
             <Option<PokeyState>>::describe(w);
         }
+        w.put(&HSC_PATH);
+        w.put(&HSC_SCHEMA.tag);
+        HSC_SCHEMA.version.put(w);
+        u8::describe(w);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -486,6 +539,13 @@ impl Stateful for Machine {
                     top_state::scalar_hash(path, POKEY_SCHEMA.tag, state),
                 );
             }
+        }
+        if s.hsc != 0 {
+            f(
+                HSC_PATH,
+                HSC_SCHEMA.tag,
+                top_state::scalar_hash(HSC_PATH, HSC_SCHEMA.tag, &s.hsc),
+            );
         }
     }
 }
@@ -682,6 +742,9 @@ impl FileMachine for Machine {
             if let Some(state) = state {
                 v.instance(path, &POKEY_SCHEMA, state)?;
             }
+        }
+        if s.hsc != 0 {
+            v.instance(HSC_PATH, &HSC_SCHEMA, &mut s.hsc)?;
         }
         Ok(())
     }
