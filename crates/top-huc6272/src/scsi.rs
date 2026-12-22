@@ -436,6 +436,10 @@ impl CdDrive {
     }
 
     /// Clocks that would only count down the sector and sample timers.
+    ///
+    /// No bus offer can be due here. [`CdDrive::clock`] ends with one, and
+    /// every initiator change, including KING dropping its own ACK, settles the
+    /// bus on the same clock through [`ScsiBus::drive`], which ends with one too.
     #[must_use]
     pub fn quiet_clocks(&self) -> u32 {
         let s = &self.state;
