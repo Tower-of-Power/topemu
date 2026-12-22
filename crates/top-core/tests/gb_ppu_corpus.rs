@@ -8,7 +8,7 @@
 //! Run with:
 //! `TOP_CORPUS_DIR=/path/to/corpus cargo test -p top-core --test gb_ppu_corpus -- --ignored --nocapture`
 
-use std::{num::NonZeroU64, path::PathBuf};
+use std::{fmt::Write as _, num::NonZeroU64, path::PathBuf};
 
 use sha1::{Digest, Sha1};
 use top_bus::av::{FieldWriter, PixelCode, SourceLine, SourceSpan};
@@ -417,7 +417,7 @@ fn read_vram_text(sys: &System<Gb>) -> String {
                     .map(|b| format!("{b:02x}"))
                     .collect::<Vec<_>>()
                     .join(" ");
-                out.push_str(&format!("row{row:02}: {hex}"));
+                write!(&mut out, "row{row:02}: {hex}").expect("writing to a String is infallible");
                 shown += 1;
                 if shown >= 3 {
                     break;
