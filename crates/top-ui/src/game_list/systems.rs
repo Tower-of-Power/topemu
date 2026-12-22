@@ -52,6 +52,7 @@ pub enum System {
     Atari5200,
     Jaguar,
     JaguarCd,
+    Atari8Bit,
 }
 
 pub struct SystemInfo {
@@ -79,12 +80,13 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 33] = [
+    pub const ROWS: [Self; 34] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
         Self::Atari7800,
+        Self::Atari8Bit,
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
@@ -155,6 +157,13 @@ impl System {
                 "Atari 5200",
                 Color32::from_rgb(192, 122, 110),
                 "5200",
+            ),
+            Self::Atari8Bit => info(
+                "atari.a8",
+                "Atari - 8-bit",
+                "Atari 8-bit",
+                Color32::from_rgb(192, 145, 105),
+                "A8",
             ),
             Self::Jaguar => info(
                 "atari.jaguar",
@@ -312,11 +321,12 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 31] = [
+    pub const CATALOG: [Self; 32] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
         Self::Atari7800,
+        Self::Atari8Bit,
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
