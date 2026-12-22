@@ -138,8 +138,9 @@ impl Bus {
                 .riot
                 .peek(decode.address, self.ports.swcha(), self.ports.switches),
             Target::Cart => self
-                .cart
-                .read(master, decode.address)
+                .sound
+                .read(decode.address)
+                .or_else(|| self.cart.read(master, decode.address))
                 .unwrap_or(self.residue),
             Target::Open => self.residue,
         }
@@ -231,8 +232,9 @@ impl Machine {
                 }
             }
             Target::Cart => {
-                self.bus.cart.write(decoded.address, data);
-                // #679 replaces the injected device with fitted POKEYs.
+                if !self.bus.sound.write(decoded.address, data) {
+                    self.bus.cart.write(decoded.address, data);
+                }
                 #[cfg(test)]
                 if let Some((pokey, _)) = &mut self.bus.test_pokey
                     && decoded.address == 0x044e
