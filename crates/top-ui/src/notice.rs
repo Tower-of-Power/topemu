@@ -290,8 +290,47 @@ pub fn choose_nes_board(
     detail: Option<&str>,
     choices: &[String],
 ) -> Option<Option<usize>> {
+    choose(
+        ui,
+        Id::unique("choose nes board"),
+        title,
+        body,
+        detail,
+        choices,
+    )
+}
+
+/// Ask which way round a PC Engine `HuCard` file was copied, when the image
+/// does not say. Answers as [`choose_nes_board`] does.
+#[must_use]
+pub fn choose_card_order(
+    ui: &Ui,
+    title: &str,
+    body: &str,
+    choices: &[String],
+) -> Option<Option<usize>> {
+    choose(
+        ui,
+        Id::unique("choose card order"),
+        title,
+        body,
+        None,
+        choices,
+    )
+}
+
+// The answer both public callers give; see `choose_nes_board`.
+#[allow(clippy::option_option)]
+fn choose(
+    ui: &Ui,
+    id: Id,
+    title: &str,
+    body: &str,
+    detail: Option<&str>,
+    choices: &[String],
+) -> Option<Option<usize>> {
     let mut picked = None;
-    let shown = Dialog::new(Id::unique("choose nes board"), title)
+    let shown = Dialog::new(id, title)
         .tone(Tone::Warning)
         .description(body)
         .show(
