@@ -222,8 +222,8 @@ fn is_gb_console(view: &View, console: &ConsoleView) -> bool {
 }
 
 fn is_gba_console(view: &View, console: &ConsoleView) -> bool {
-    view.cpus().iter().any(|cpu| cpu.name == "ARM7TDMI")
-        && !view.cpus().iter().any(|cpu| cpu.name == "SM83")
+    (view.cpus().iter().any(|cpu| cpu.name == "ARM7TDMI")
+        && !view.cpus().iter().any(|cpu| cpu.name == "SM83"))
         || console
             .lines
             .first()

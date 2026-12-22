@@ -154,6 +154,7 @@ pub(super) struct LogPorts {
 impl LogPorts {
     pub(super) fn reset(&mut self) {
         self.state = LogPortsState::default();
+        self.ready.clear();
     }
 
     /// One readable byte lane, or `None` where the port drives nothing.
@@ -176,7 +177,6 @@ impl LogPorts {
                     linefeed: offset == STRING_LINE,
                 });
             }
-            CHAR_OUT => self.push(value.to_le_bytes()[0]),
             _ => {
                 let mut keyed = false;
                 for (lane, byte) in (0..size as u16).zip(value.to_le_bytes()) {
@@ -187,6 +187,7 @@ impl LogPorts {
                         }
                         FLAGS if self.state.enabled => self.state.level = byte & 7,
                         SEND if self.state.enabled && byte & 1 != 0 => self.send(),
+                        CHAR_OUT => self.push(byte),
                         ENABLE | 0xf781 => {
                             let mut key = self.state.key.to_le_bytes();
                             key[usize::from(at - ENABLE)] = byte;
