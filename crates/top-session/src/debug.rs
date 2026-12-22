@@ -2074,7 +2074,7 @@ impl DebugSession {
                 id
             }
             RuleSelector::Field { .. } if rule.source == VDP => state.allocate()?,
-            RuleSelector::Field { .. } | RuleSelector::ConditionalAccess { .. } => {
+            RuleSelector::Field { .. } | RuleSelector::ConditionalAccess { .. } | RuleSelector::GbaWatch(_) => {
                 return Err(DebugError::Unsupported);
             }
         };

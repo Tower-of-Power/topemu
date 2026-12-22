@@ -10,7 +10,10 @@ mod arm;
 mod memory;
 mod thumb;
 
-use top_bus::arm::{ArmCycleKind, ArmInternalStep, ArmInternalWork, ArmMeta, arm_cycle_req};
+use top_bus::arm::{
+    ArmCycleKind, ArmDebugContext, ArmDebugEvent, ArmInternalStep, ArmInternalWork, ArmMeta,
+    arm_cycle_req,
+};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, Finish, Limit, Master, MasterId, ProbeEvent, Received,
     Size, Stop,
@@ -188,12 +191,17 @@ pub enum GbaBusReceipt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GbaSnapshot {
     pub architecture: State,
+    pub active_spsr: Option<u32>,
+    /// User R8–R12 even when the CPU is in an invalid GBA mode.
+    pub user_hi: [u32; 5],
     pub execute_address: u32,
     pub opcode: u32,
     pub next_fetch: u32,
     pub pending: Option<CycleReq>,
     pub internal: ArmInternalWork,
     pub at_boundary: bool,
+    /// The reported opcode can still be stepped over as a call.
+    pub at_dispatch: bool,
 }
 
 /// Clocked `ARMv4T` variant for the GBA. Owns no memory or DMA state.
@@ -276,6 +284,42 @@ impl GbaCpu {
         true
     }
 
+    /// Atomically apply debugger register edits at an instruction boundary.
+    /// Slots 0–15 are the visible registers and slot 16 is CPSR.
+    /// Returns false if execution is in flight or an edit is invalid.
+    pub fn debug_poke(&mut self, values: &[Option<u32>; 17]) -> bool {
+        let initial = self.s.refill == Refill::Initial && self.s.phase == Phase::RefillFirst;
+        if self.s.receipt != Receipt::Start || (!initial && self.s.phase != Phase::Boundary) {
+            return false;
+        }
+        let current = self.snapshot();
+        let cpsr = values[16].unwrap_or(self.s.regs.cpsr);
+        if values[16].is_some() && Mode::from_bits(cpsr).is_none() {
+            return false;
+        }
+        let pc = values[15].unwrap_or(current.execute_address);
+        let mask = if cpsr & BIT_T == 0 { 3 } else { 1 };
+        if pc & mask != 0 {
+            return false;
+        }
+        let refill = pc != current.execute_address || (cpsr ^ self.s.regs.cpsr) & BIT_T != 0;
+        if values[16].is_some() {
+            self.set_cpsr(cpsr);
+            self.s.irq_mask = cpsr & BIT_I != 0;
+        }
+        for (reg, value) in self.s.regs.r[..15].iter_mut().zip(values) {
+            if let Some(value) = value {
+                *reg = *value;
+            }
+        }
+        if refill {
+            self.s.insn_pc = pc;
+            self.s.opcode = 0;
+            self.refill(pc, Refill::Initial);
+        }
+        true
+    }
+
     /// Read the continuation without consulting the CPU bus.
     #[must_use]
     pub const fn save_state(&self) -> GbaState {
@@ -313,6 +357,23 @@ impl GbaCpu {
             && matches!(self.s.phase, Phase::RefillFirst | Phase::RefillSecond);
         GbaSnapshot {
             architecture: self.s.regs,
+            active_spsr: match Mode::from_bits(self.s.regs.cpsr) {
+                Some(Mode::Fiq) => Some(self.s.regs.spsr[0]),
+                Some(Mode::Supervisor) => Some(self.s.regs.spsr[1]),
+                Some(Mode::Abort) => Some(self.s.regs.spsr[2]),
+                Some(Mode::Irq) => Some(self.s.regs.spsr[3]),
+                Some(Mode::Undefined) => Some(self.s.regs.spsr[4]),
+                Some(Mode::User | Mode::System) => None,
+                None => Some(self.s.invalid_spsr),
+            },
+            user_hi: if self.s.regs.slot == 6 {
+                self.s.invalid_shared
+            } else if self.s.regs.slot == 1 {
+                self.s.regs.fiq_hi
+            } else {
+                let [_, _, _, _, _, _, _, _, r8, r9, r10, r11, r12, ..] = self.s.regs.r;
+                [r8, r9, r10, r11, r12]
+            },
             execute_address: if boundary {
                 self.s.regs.r[15].wrapping_sub(2 * self.width()) & !1
             } else {
@@ -327,6 +388,7 @@ impl GbaCpu {
             pending: self.s.request,
             internal: self.s.idle,
             at_boundary: boundary,
+            at_dispatch: boundary || matches!(self.s.phase, Phase::Lead),
         }
     }
 
@@ -467,6 +529,29 @@ impl GbaCpu {
         self.s.regs.pipe = [0; 2];
     }
 
+    fn debug_context(&self, pc: u32) -> ArmDebugContext {
+        let [r0, r1, r2, r3, ..] = self.s.regs.r;
+        ArmDebugContext {
+            pc,
+            cpsr: self.s.regs.cpsr,
+            sp: self.reg(13),
+            args: [r0, r1, r2, r3],
+        }
+    }
+
+    fn observe_call<B: Bus>(&self, bus: &mut B, edge: u64, target: u32, return_pc: u32) {
+        if bus.wants_arm_debug() {
+            bus.arm_debug(
+                edge,
+                ArmDebugEvent::Call {
+                    caller: self.debug_context(self.s.insn_pc),
+                    target,
+                    return_pc,
+                },
+            );
+        }
+    }
+
     fn exception<B: Bus>(&mut self, bus: &mut B, exception: Exception, edge: u64) {
         let (mode, vector, irq) = match exception {
             Exception::Irq => (Mode::Irq, 0x18, true),
@@ -488,6 +573,19 @@ impl GbaCpu {
             .s
             .insn_pc
             .wrapping_add(if irq { 4 } else { self.width() });
+        if bus.wants_arm_debug() {
+            let swi = (exception == Exception::Swi)
+                .then(|| self.s.opcode.to_le_bytes()[if self.thumb() { 0 } else { 2 }]);
+            bus.arm_debug(
+                edge,
+                ArmDebugEvent::Exception {
+                    caller: self.debug_context(self.s.insn_pc),
+                    vector,
+                    return_pc: if irq { self.s.insn_pc } else { lr },
+                    swi,
+                },
+            );
+        }
         let old = self.s.regs.cpsr;
         self.set_cpsr((old & !(BIT_T | 0x1f)) | mode as u32 | BIT_I);
         self.set_spsr(old);
@@ -526,12 +624,23 @@ impl GbaCpu {
                     at: self.s.now,
                 });
             }
-        } else if B::OBSERVED {
-            bus.probe(&ProbeEvent::Insn {
-                master: self.config.master,
-                pc: self.s.insn_pc,
-                at: self.s.now,
-            });
+        } else {
+            if B::OBSERVED {
+                bus.probe(&ProbeEvent::Insn {
+                    master: self.config.master,
+                    pc: self.s.insn_pc,
+                    at: self.s.now,
+                });
+            }
+            if bus.wants_arm_debug() {
+                bus.arm_debug(
+                    self.s.now,
+                    ArmDebugEvent::Instruction {
+                        context: self.debug_context(self.s.insn_pc),
+                        opcode: self.s.opcode,
+                    },
+                );
+            }
         }
     }
 
@@ -541,6 +650,10 @@ impl GbaCpu {
         self.s.idle = ArmInternalWork::default();
         self.s.regs.r[15] = self.s.next_fetch;
         bus.instruction_retired(self.s.now);
+        if bus.wants_arm_debug() {
+            let pc = self.s.next_fetch.wrapping_sub(self.width() * 2);
+            bus.arm_debug(edge, ArmDebugEvent::Retired(self.debug_context(pc)));
+        }
         bus.boundary(self.config.master, self.s.now, None, edge);
     }
 

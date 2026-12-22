@@ -1581,7 +1581,9 @@ impl Debugger {
                 }
             }
         });
-        if let Some(ports) = probe.io_space(cpu.source) {
+        if cpu.source == top_host_api::GBA_ARM {
+            cmd = self.watch.show_gba(ui, cpu).or(cmd);
+        } else if let Some(ports) = probe.io_space(cpu.source) {
             if probe.supports_conditional_access(cpu.source) {
                 cmd = self
                     .watch
@@ -2071,6 +2073,12 @@ fn describe_rule(probe: &dyn Probe, rule: &Rule) -> String {
             line,
             bound_line,
         } => source::rule_label(name, file, line, bound_line),
+        RuleSelector::GbaWatch(ref watch) => {
+            let start = watch.addresses.start();
+            let end = watch.addresses.end();
+            let value = watch.value.map_or_else(String::new, |value| format!(" = ${value:X}"));
+            format!("{name} {:?} ${start:08X}–${end:08X}{value} · {}", watch.kind, watch::gba_width_label(watch.width))
+        }
         RuleSelector::Field { index } => format!("{name}  end of field {index}"),
         RuleSelector::Conditional {
             trigger,

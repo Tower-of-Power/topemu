@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 use top_agb_ppu::ports::VideoSpace;
 use top_arm::gba::GbaSnapshot;
+use top_bus::arm::ArmDebugEvent;
 use top_bus::{CycleKind, CycleReq, ProbeEvent, Size};
 
 use super::{Gba, GbaCut, RunError, Sound, System};
@@ -109,6 +110,11 @@ pub enum GbaEvent {
         event: ProbeEvent,
         committed: bool,
     },
+    Flow {
+        at: GbaCut,
+        event: ArmDebugEvent,
+        committed: bool,
+    },
     Retired {
         at: GbaCut,
     },
@@ -129,15 +135,18 @@ impl GbaEvent {
     #[must_use]
     pub const fn at(self) -> GbaCut {
         match self {
-            Self::Arm { at, .. } | Self::Retired { at } | Self::IrqRequest { at, .. } => at,
+            Self::Arm { at, .. }
+            | Self::Flow { at, .. }
+            | Self::Retired { at }
+            | Self::IrqRequest { at, .. } => at,
             Self::BeforeBeat(beat) | Self::VideoRetry(beat) | Self::Beat(beat) => beat.at,
             Self::Grant(receipt) => receipt.grant,
         }
     }
 
-    pub(super) const fn committed(self) -> bool {
+    pub const fn committed(self) -> bool {
         match self {
-            Self::Arm { committed, .. } => committed,
+            Self::Arm { committed, .. } | Self::Flow { committed, .. } => committed,
             Self::BeforeBeat(_) => false,
             _ => true,
         }
@@ -147,10 +156,13 @@ impl GbaEvent {
         match self {
             Self::Arm {
                 committed: false, ..
+            }
+            | Self::Flow {
+                committed: false, ..
             } => (GbaWriter::Arm, 0),
             Self::BeforeBeat(beat) | Self::VideoRetry(beat) => (beat.writer, 1),
             Self::Beat(beat) => (beat.writer, 2),
-            Self::Arm { .. } => (GbaWriter::Arm, 3),
+            Self::Arm { .. } | Self::Flow { .. } => (GbaWriter::Arm, 3),
             Self::Retired { .. } => (GbaWriter::Arm, 4),
             Self::IrqRequest { .. } => (GbaWriter::Prefetch, 5),
             Self::Grant(receipt) => (receipt.writer, 6),
@@ -309,6 +321,41 @@ impl System<Gba> {
             return Err(PeekError::WrongCut);
         }
         Ok(self.machine.sys.peek(at, addr, width))
+    }
+
+    /// Admit writes at a host-paused canonical Exact cut.
+    ///
+    /// # Errors
+    /// The machine must be at the named non-terminal cut.
+    pub fn debug_pause(&mut self, at: GbaCut) -> Result<(), MutationError> {
+        if at != self.gba_cut() || self.machine.canonical().is_err() {
+            return Err(MutationError::WrongCut);
+        }
+        if at.edge() == u64::MAX {
+            return Err(MutationError::TerminalCut);
+        }
+        self.machine.sys.mutation_admitted = true;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Refuses unadmitted cuts, in-flight instructions and invalid register edits.
+    pub fn debug_poke_arm(
+        &mut self,
+        at: GbaCut,
+        values: &[Option<u32>; 17],
+    ) -> Result<(), MutationError> {
+        if at != self.gba_cut() {
+            return Err(MutationError::WrongCut);
+        }
+        if !self.machine.sys.mutation_admitted {
+            return Err(MutationError::NoAdmission);
+        }
+        if !self.machine.sys.cpu.debug_poke(values) {
+            return Err(MutationError::NoAdmission);
+        }
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
     }
 
     /// Admit debugger mutations after a stopped run resumes to a canonical cut.

@@ -247,3 +247,128 @@ fn debugger_admits_a_write_at_a_pc_stop_and_keeps_its_prefix() {
         0
     );
 }
+
+fn debugger_fixture(words: &[u32]) -> GbaSession {
+    let (boot, bytes) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+    let rom = words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>();
+    let pak = GbaGamePak::resolve(rom.into_boxed_slice(), Overrides::default(), None).unwrap();
+    GbaSession::launch(
+        GbaConsole::Agb001,
+        NonZeroU64::MIN,
+        GbaFirmware { boot, bytes },
+        Some(pak),
+        GbaCartInputs { save: None, rtc: RtcSeed::default() },
+    ).unwrap()
+}
+
+fn debug_stop(session: &mut GbaSession) -> top_host_api::StopReason {
+    let RunOutcome::Stopped(stop) = run(session, false).0 else {
+        panic!("expected a debugger stop");
+    };
+    stop
+}
+
+#[test]
+fn arm_watch_matches_the_logical_range_payload_and_width() {
+    use top_host_api::{AccessKind, CdlConfig, CdlFlags, GBA_ARM, GBA_ARM_BUS, GbaWatch, Probe, Rule, RuleSelector, StopDetail};
+    let mut session = debugger_fixture(&[
+        0xe3a0_0402, // mov r0, #0x02000000
+        0xe3a0_1012, // mov r1, #0x12
+        0xe5c0_1004, // strb r1, [r0, #4]
+        0xeaff_fffe, // b .
+    ]);
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    let mut watch = GbaWatch {
+        kind: AccessKind::Write,
+        addresses: 0x0200_0003..=0x0200_0007,
+        value: Some(0x12),
+        width: Some(Size::Word),
+    };
+    session.set_rule(Rule { source: GBA_ARM, selector: RuleSelector::GbaWatch(watch.clone()) }).unwrap();
+    watch.width = Some(Size::Byte);
+    let id = session.set_rule(Rule { source: GBA_ARM, selector: RuleSelector::GbaWatch(watch) }).unwrap();
+    let stop = debug_stop(&mut session);
+    assert_eq!(stop.stops.len(), 1);
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert_eq!(stop.cut.edge, stop.stops[0].at.edge + 1);
+    assert!(matches!(stop.stops[0].detail, StopDetail::Access { address: 0x0200_0004, value: Some(0x12), .. }));
+    assert_eq!(session.debug_peek(session.cut(), 0x0200_0004, Size::Byte), Ok(0x12));
+    let marks = session.cdl_read(GBA_ARM_BUS, 0x0800_0008, 4).unwrap();
+    assert_eq!(marks, [CdlFlags::CODE, CdlFlags::OPERAND, CdlFlags::OPERAND, CdlFlags::OPERAND]);
+}
+
+#[test]
+fn arm_step_over_and_out_follow_committed_calls_then_switch_to_thumb() {
+    use top_host_api::{GBA_ARM, Probe, Rule, RuleSelector, StepUnit, StopDetail};
+    use top_host_api::observe::StackFlow;
+    let rom = [
+        0xeb00_0004, // bl 0x08000018
+        0xeb00_0003, // bl 0x08000018
+        0xe28f_2015, // add r2, pc, #0x15 -> 0x08000025
+        0xe12f_ff12, // bx r2
+        0xeaff_fffe,
+        0xeaff_fffe,
+        0xe281_1001, // add r1, r1, #1
+        0xe12f_ff1e, // bx lr
+        0xeaff_fffe,
+        0xe7fe_2305, // movs r3, #5; b .
+    ];
+    let mut session = debugger_fixture(&rom);
+    let pc = |pc| Rule { source: GBA_ARM, selector: RuleSelector::Instruction { pc } };
+    let entry = session.set_rule(pc(0x0800_0000)).unwrap();
+    let stop = debug_stop(&mut session);
+    assert_eq!(stop.stops[0].rule_id, entry);
+    let over = StepUnit::Over { master: GBA_ARM };
+    session.step(over).unwrap();
+    assert_eq!(debug_stop(&mut session).stops[0].detail, StopDetail::Step(over));
+    assert_eq!(session.location(GBA_ARM).unwrap().pc, 0x0800_0004);
+
+    let in_call = session.set_rule(pc(0x0800_0018)).unwrap();
+    assert_eq!(debug_stop(&mut session).stops[0].rule_id, in_call);
+    let out = StepUnit::Out { master: GBA_ARM };
+    session.step(out).unwrap();
+    assert_eq!(debug_stop(&mut session).stops[0].detail, StopDetail::Step(out));
+    assert_eq!(session.location(GBA_ARM).unwrap().pc, 0x0800_0008);
+    let history = session.call_history(GBA_ARM).unwrap();
+    assert_eq!(history.events.len(), 4);
+    assert!(matches!(history.events[2].0.flow, StackFlow::Call { return_pc: 0x0800_0008, .. }));
+
+    let run_to = StepUnit::RunTo { master: GBA_ARM, pc: 0x0800_0024 };
+    session.step(run_to).unwrap();
+    assert_eq!(debug_stop(&mut session).stops[0].detail, StopDetail::Step(run_to));
+    let listing = session.listing(GBA_ARM, 0x0800_0024, 2).unwrap();
+    assert_eq!(listing[0].bytes, [0x05, 0x23]);
+    assert!(listing[0].text.contains("r3"));
+    assert_eq!(listing[1].pc, 0x0800_0026);
+    let regs = session.registers(GBA_ARM).unwrap();
+    assert!(regs.iter().any(|reg| reg.name == "cpsr" && reg.value & 0x20 != 0));
+    assert!(regs.iter().any(|reg| reg.name == "spsr_irq"));
+}
+
+#[test]
+fn open_bios_swi_records_arguments_then_the_observed_return() {
+    use top_host_api::{GBA_ARM, Probe, Rule, RuleSelector, StopDetail};
+    let mut session = debugger_fixture(&[
+        0xe3a0_0011, // mov r0, #17
+        0xe3a0_1005, // mov r1, #5
+        0xef06_0000, // ARM SWI #6 (Div)
+        0xeaff_fffe, // b .
+    ]);
+    session.set_gba_swi_tracking(true).unwrap();
+    session.set_gba_exception_stops(false, true).unwrap();
+    session.set_rule(Rule {
+        source: GBA_ARM,
+        selector: RuleSelector::Instruction { pc: 0x0800_000c },
+    }).unwrap();
+    assert!(matches!(debug_stop(&mut session).stops[0].detail, StopDetail::HandlerEntry { pc: 8, .. }));
+    let entry = session.gba_swi_log().unwrap().calls[0];
+    assert_eq!(entry.number, 6);
+    assert_eq!(entry.pc, 0x0800_0008);
+    assert_eq!(&entry.args[..2], &[17, 5]);
+    assert_eq!(entry.result, None);
+    assert_eq!(debug_stop(&mut session).stops[0].detail, StopDetail::Instruction { pc: 0x0800_000c });
+    let log = session.gba_swi_log().unwrap();
+    assert_eq!(log.calls.len(), 1);
+    assert_eq!(&log.calls[0].result.unwrap()[..2], &[3, 2]);
+}

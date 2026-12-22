@@ -14,6 +14,7 @@
 //! session locks and mutation history persist.
 
 pub mod arm;
+pub mod gba;
 pub mod live;
 pub mod m68k;
 pub mod protocol;

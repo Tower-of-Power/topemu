@@ -74,6 +74,12 @@ pub enum WorkspaceCommand {
     /// Report each element of a TLCS-900/H block repeat. See [`super::Probe::set_ngp_iterations`].
     NgpIterations(bool),
     /// Pocket BIOS system-call log.
+    GbaSwi(bool),
+    ClearGbaSwi,
+    GbaExceptionStops {
+        irq: bool,
+        exception: bool,
+    },
     NgpBios(bool),
     ClearNgpBios,
     /// Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline (`#828`).
@@ -144,6 +150,11 @@ impl WorkspaceCommand {
             Self::Profiler(on) => probe.set_md_profiler(on),
             Self::ClearProfile => probe.clear_md_profiler(),
             Self::NgpIterations(on) => probe.set_ngp_iterations(on),
+            Self::GbaSwi(on) => probe.set_gba_swi_tracking(on),
+            Self::ClearGbaSwi => probe.clear_gba_swi_log(),
+            Self::GbaExceptionStops { irq, exception } => {
+                probe.set_gba_exception_stops(irq, exception)
+            }
             Self::NgpBios(on) => probe.set_ngp_bios_log(on),
             Self::ClearNgpBios => probe.clear_ngp_bios_log(),
             Self::GbConsole(config) => probe.set_gb_console(config),
