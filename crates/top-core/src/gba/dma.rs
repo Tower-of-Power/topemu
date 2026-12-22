@@ -274,12 +274,13 @@ impl Dma {
         }
     }
 
-    pub fn capture_control(&mut self, _at: MasterCycle, cmd: CaptureControl) {
+    /// Apply capture control before bus effects and return the new arm latch.
+    pub fn capture_control(&mut self, _at: MasterCycle, cmd: CaptureControl) -> bool {
         let ch = &mut self.channels[3];
         match cmd {
             CaptureControl::SampleArm => self.capture_armed = ch.enabled() && ch.mode() == 3,
             CaptureControl::EndField => {
-                if self.capture_armed && ch.mode() == 3 {
+                if self.capture_armed && ch.enabled() {
                     ch.control &= !0x8000;
                     ch.ready = None;
                     ch.runnable = false;
@@ -287,6 +288,11 @@ impl Dma {
                 self.capture_armed = false;
             }
         }
+        self.capture_armed
+    }
+
+    pub(super) const fn capture_armed(&self) -> bool {
+        self.capture_armed
     }
 
     #[must_use]
@@ -339,7 +345,8 @@ impl Dma {
             lane => {
                 let old = u32::from(ch.count) | (u32::from(ch.control) << 16);
                 let next = merge_bytes(old, lane - 8, size, value);
-                ch.count = (next as u16) & if index == 3 { 0xffff } else { 0x3fff };
+                ch.count =
+                    super::board::low_halfword(next) & if index == 3 { 0xffff } else { 0x3fff };
                 if lane + size as u16 > 10 {
                     let enabled = ch.enabled();
                     ch.control = (next >> 16) as u16 & if index == 3 { 0xffe0 } else { 0xf7e0 };

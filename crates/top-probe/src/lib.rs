@@ -6,6 +6,7 @@
 
 extern crate alloc;
 pub mod a2600;
+pub mod a5200;
 pub mod access;
 pub mod expression;
 pub use expression::nes::{NesExpression, NesExpressionContext};

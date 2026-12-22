@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! DMG sound corpus and board-level PCM checks (R-APU §13 and ADR-0025 §2.1).
-//! SameSuite APU fixtures require `PCM12`/`PCM34` and are gated by the CGB profile.
+//! `SameSuite` APU fixtures require `PCM12`/`PCM34` and are gated by the CGB profile.
 
 use core::num::NonZeroU64;
-use std::path::PathBuf;
+use std::{fmt::Write as _, path::PathBuf};
 
 use sha1::{Digest, Sha1};
 use top_core::{
@@ -163,7 +163,7 @@ fn read_vram_text(sys: &System<Gb>) -> String {
                     .map(|b| format!("{b:02x}"))
                     .collect::<Vec<_>>()
                     .join(" ");
-                out.push_str(&format!("row{row:02}: {hex}"));
+                write!(&mut out, "row{row:02}: {hex}").expect("writing to a String is infallible");
                 shown += 1;
                 if shown >= 3 {
                     break;

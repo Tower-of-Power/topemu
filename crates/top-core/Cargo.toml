@@ -34,6 +34,7 @@ top-w65c816 = { path = "../top-w65c816" }
 top-gsu = { path = "../top-gsu" }
 top-hg51b = { path = "../top-hg51b" }
 top-huc6280 = { path = "../top-huc6280" }
+top-hucpsg = { path = "../top-hucpsg" }
 top-spc700 = { path = "../top-spc700" }
 top-upd77c25 = { path = "../top-upd77c25" }
 top-sdsp = { path = "../top-sdsp" }
@@ -55,7 +56,9 @@ top-audio = { path = "../top-audio" }
 top-ay = { path = "../top-ay" }
 top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
+top-jerry = { path = "../top-jerry" }
 top-jrisc = { path = "../top-jrisc" }
+top-tom = { path = "../top-tom" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 top-z80 = { path = "../top-z80" }
