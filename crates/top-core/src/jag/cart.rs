@@ -145,9 +145,10 @@ pub(super) struct Cart {
 }
 
 impl Cart {
-    pub fn new(cartridge: Option<Cartridge>, grid: JagTimebase) -> Self {
+    pub fn new(cartridge: Option<Cartridge>, grid: JagTimebase, has_memory_track: bool) -> Self {
         let eeprom = cartridge
             .as_ref()
+            .filter(|_| !has_memory_track)
             .and_then(|cart| cart.profile.eeprom)
             .map(|part| {
                 Eeprom::new(

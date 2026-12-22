@@ -209,10 +209,12 @@ error-libretro-core-incompatible = This libretro core is not compatible with { -
 jaguar-console = Jaguar
 jaguar-cd-console = Jaguar CD
 jaguar-standard-pad = Jaguar Control Pad
-jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-boot retail|developer] [--region ntsc|pal]
+jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-eeprom FILE] [--cd-boot retail|developer] [--memory-track atmel|amd] [--region ntsc|pal]
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
 jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.
 jaguar-firmware-expected = { $profile } requires { $role } ({ $image }, { $length } bytes)
 jaguar-firmware-missing = { $expected }. The image was not supplied.
 jaguar-firmware-mismatch = { $expected }. The supplied image has { $length } bytes and SHA-1 { $hash }.
 jaguar-start-failed = Could not start Jaguar. { $error }
+
+jaguar-cd-eeprom-size = The Jaguar CD EEPROM image must contain exactly 128 bytes.
