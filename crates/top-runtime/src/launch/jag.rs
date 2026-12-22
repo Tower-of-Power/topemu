@@ -226,26 +226,36 @@ mod tests {
         let mut console = vec![0xff; 0x100];
         console[..4].copy_from_slice(&0x20_0000_u32.to_be_bytes());
         console[4..8].copy_from_slice(&0xe0_0100_u32.to_be_bytes());
+        let move_word = |code: &mut Vec<u8>, addr: u32, data: u16| {
+            // MOVE.W #data,(addr).L
+            code.extend_from_slice(&[0x33, 0xfc]);
+            code.extend_from_slice(&data.to_be_bytes());
+            code.extend_from_slice(&addr.to_be_bytes());
+        };
         for (addr, data) in [
-            (0xf0_0000_u32, 0x001b), // ROMHI, 16-bit ROM1
-            (0xf0_0002, 0x100c),     // big endian
-            (0xf0_0028, 0),          // VMODE
-            (0xdf_ff00, 0),          // release CD ROM
+            (0xf0_0000, 0x001b), // ROMHI, 16-bit ROM1
+            (0xf0_0002, 0x100c), // big endian
+            (0xf0_0028, 0),      // VMODE
+            (0xdf_ff00, 0),      // release CD ROM
+        ] {
+            move_word(&mut console, addr, data);
+        }
+        // JMP $880000, the next cartridge ROM address above the flash window.
+        console.extend_from_slice(&[0x4e, 0xf9, 0, 0x88, 0, 0]);
+        let mut cart = vec![0xff; 0x8_0000];
+        for (addr, data) in [
             (0x81_5554, 0xaa),
             (0x80_aaa8, 0x55),
             (0x81_5554, 0xa0),
             (0x80_0000, value),
         ] {
-            // MOVE.W #data,(addr).L
-            console.extend_from_slice(&[0x33, 0xfc]);
-            console.extend_from_slice(&data.to_be_bytes());
-            console.extend_from_slice(&addr.to_be_bytes());
+            move_word(&mut cart, addr, data);
         }
-        console.extend_from_slice(&[0x60, 0xfe]);
+        cart.extend_from_slice(&[0x60, 0xfe]);
         JagLaunch {
             firmware: Firmware::synthetic_cd(&console, &[])
                 .with_memory_track(MemoryTrack::Am29f010),
-            cartridge: Some(Cartridge::parse(&[0x60, 0xfe], CartridgeFormat::Raw).unwrap()),
+            cartridge: Some(Cartridge::parse(&cart, CartridgeFormat::Raw).unwrap()),
             save_paths: [
                 "cart.srm",
                 "cd-eeprom.srm",
