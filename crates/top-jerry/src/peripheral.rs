@@ -187,6 +187,12 @@ impl Jerry {
         self.serial.debug_config(system)
     }
 
+    /// Whether Jerry supplies the serial bit clock.
+    #[must_use]
+    pub const fn serial_clock_internal(&self) -> bool {
+        self.serial.internal()
+    }
+
     #[must_use]
     pub fn serial_output(self) -> SerialOutput {
         self.serial.output()

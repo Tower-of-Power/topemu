@@ -29,6 +29,7 @@ pub(super) const DRIVE_CHUNK: ([u8; 4], [u8; 4]) = (*b"JDRV", [7, 1, 0, 0]);
 pub(super) const NVM_CHUNK: ([u8; 4], [u8; 4]) = (*b"JNVM", [7, 2, 0, 0]);
 
 pub(super) const NVM_VERSION: u16 = 1;
+pub(super) const DRIVE_VERSION: u16 = 2;
 
 pub(super) struct CdUnit {
     pub rom: Image,
@@ -38,15 +39,6 @@ pub(super) struct CdUnit {
 }
 
 impl Device for CdUnit {
-    fn deadline(&self) -> Option<u64> {
-        self.chip
-            .deadline()
-            .into_iter()
-            .chain(self.drive.deadline())
-            .chain(self.nvm.deadline())
-            .min()
-    }
-
     fn effects(&mut self, _at: u64, signals: &mut Signals) {
         signals.jerry |= u8::from(self.chip.take_irq());
     }
@@ -106,10 +98,30 @@ impl Device for CdUnit {
 }
 
 impl CdUnit {
-    pub fn sample_observed(&mut self, at: u64, signals: &mut Signals, debug: &mut impl Capture) {
+    fn serial_listening(&self, slave: bool) -> bool {
+        slave && self.chip.route_serial() && !self.chip.mechanism_reset()
+    }
+
+    pub fn deadline(&self, from: u64, slave: bool) -> Option<u64> {
+        self.chip
+            .deadline()
+            .into_iter()
+            .chain(self.drive.deadline(from, self.serial_listening(slave)))
+            .chain(self.nvm.deadline())
+            .min()
+    }
+
+    pub fn sample_observed(
+        &mut self,
+        at: u64,
+        slave: bool,
+        signals: &mut Signals,
+        debug: &mut impl Capture,
+    ) {
         self.nvm.advance(at);
         let turn = self.drive.turn();
-        signals.jerry_serial = self.drive.sample(at, &mut self.chip, debug);
+        let listening = self.serial_listening(slave);
+        signals.jerry_serial = self.drive.sample(at, &mut self.chip, listening, debug);
         if let Some(command) = self.chip.take_command(at) {
             if debug.cd_enabled() {
                 debug.push(DebugEvent::DsaCommand(command));

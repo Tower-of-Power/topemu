@@ -89,7 +89,7 @@ impl Default for Serial {
 }
 
 impl Serial {
-    const fn internal(self) -> bool {
+    pub(crate) const fn internal(&self) -> bool {
         self.mode & INTERNAL != 0
     }
 
