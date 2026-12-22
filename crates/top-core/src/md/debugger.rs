@@ -341,13 +341,6 @@ impl System<Md> {
         sys.debug_bus_byte(route, &req, self.cut(), storage_only)
     }
 
-    /// The debug epoch: bumped once per changing admitted mutation
-    /// transaction and by the other state-replacing operations.
-    #[must_use]
-    pub const fn debug_epoch(&self) -> u64 {
-        self.debug_epoch
-    }
-
     /// Atomically apply a batch of debug memory writes at the current
     /// canonical cut (A0-mut §§2–3, §4.1.2), through the state write
     /// barrier, and bump `debug_epoch` once when anything changed.
