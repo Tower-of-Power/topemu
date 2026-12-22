@@ -9,6 +9,9 @@
 
 use top_bus::av::jag::JagSample;
 
+mod table;
+pub use table::xrgb8888;
+
 /// Presentation profile for the OP spec's reference spectrum and rounding.
 pub const PROFILE: &str = "jag-cry-rgb/1";
 
@@ -20,18 +23,26 @@ pub fn rgb8(sample: JagSample) -> [u8; 3] {
         JagSample::Rgb(rgb) => rgb,
         JagSample::Rgb16(word) => rgb16(word),
         JagSample::Mixed(word) if word & 1 != 0 => rgb16(word),
-        JagSample::Cry16(word) | JagSample::Mixed(word) => {
-            let [chroma, intensity] = word.to_be_bytes();
-            let [_, r, g, b] = CRY_AT_FULL_INTENSITY[usize::from(chroma)].to_be_bytes();
-            [r, g, b].map(|channel| {
-                let gain = u16::from(channel) + u16::from(channel != 0);
-                (gain * u16::from(intensity)).to_be_bytes()[0]
-            })
-        }
+        JagSample::Cry16(word) | JagSample::Mixed(word) => cry16(word),
     }
 }
 
-fn rgb16(word: u16) -> [u8; 3] {
+const fn cry16(word: u16) -> [u8; 3] {
+    let [chroma, intensity] = word.to_be_bytes();
+    let [_, r, g, b] = CRY_AT_FULL_INTENSITY[chroma as usize].to_be_bytes();
+    [
+        cry_gain(r, intensity),
+        cry_gain(g, intensity),
+        cry_gain(b, intensity),
+    ]
+}
+
+const fn cry_gain(channel: u8, intensity: u8) -> u8 {
+    let gain = channel as u16 + (channel != 0) as u16;
+    (gain * intensity as u16).to_be_bytes()[0]
+}
+
+const fn rgb16(word: u16) -> [u8; 3] {
     let [high, low] = word.to_be_bytes();
     [high & 0xf8, low << 2, (word >> 3).to_le_bytes()[0] & 0xf8]
 }

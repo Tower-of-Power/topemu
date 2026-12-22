@@ -162,10 +162,7 @@ pub(crate) fn colour(source: SourceId, table: Option<&DacTable>, code: PixelCode
 
 fn resolve_colour(colour: Colour<'_>, code: PixelCode) -> [u8; 4] {
     let Colour::Indexed(table) = colour else {
-        let [red, green, blue] =
-            top_core::av::jag::JagSample::decode(top_core::av::PixelCode(code.0))
-                .map_or([0; 3], top_core::jag::present::rgb8);
-        return u32::from_be_bytes([0, red, green, blue]).to_ne_bytes();
+        return top_core::jag::present::xrgb8888(top_core::av::PixelCode(code.0));
     };
     // Indexed sources use bit 18 for blanking. Jaguar dispatch precedes it.
     if code.0 & (1 << 18) != 0 {
