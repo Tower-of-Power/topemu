@@ -206,3 +206,14 @@ error-libretro-load-game = Der libretro-Kern konnte diese Datei nicht laden. { $
 error-libretro-no-core = Kein installierter libretro-Kern unterstützt .{ $extension }-Dateien. Füge einen Kern unter Einstellungen → Libretro-Kerne hinzu.
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Dieser libretro-Kern ist nicht mit { -product-name } kompatibel. { $detail }
+
+## Game Boy Advance BIOS failures.
+
+# Context: Launch failure: the Game Boy Advance BIOS dump was asked for but not found; $slot is the BIOS slot name. Room: two lines.
+error-gba-bios-missing = { $slot } wurde nicht gefunden. Wählen Sie Ihren 16-KiB-Dump unter Einstellungen → BIOS oder stellen Sie BIOS auf Automatisch oder Offenes BIOS.
+# Context: Launch failure: the BIOS file has the wrong size; $slot is the slot name, $found and $expected are byte counts. Room: two lines.
+error-gba-bios-wrong-length = Die für { $slot } gewählte Datei hat { $found } Bytes, aber { $expected } Bytes sind erforderlich. Wählen Sie das passende Abbild unter Einstellungen → BIOS.
+# Context: Launch failure: the BIOS file is not a known dump; $slot is the slot name. Room: two lines.
+error-gba-bios-unknown = Die für { $slot } gewählte Datei stimmt mit keinem bekannten SHA-1-Digest überein. Wählen Sie ein verifiziertes Abbild unter Einstellungen → BIOS.
+# Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
+error-gba-bios-unreadable = { -product-name } konnte { $slot } nicht lesen. Prüfen Sie die Datei unter Einstellungen → BIOS. { $detail }

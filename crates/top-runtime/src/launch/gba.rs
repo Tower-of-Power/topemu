@@ -17,20 +17,19 @@ use std::{
 use sha1::{Digest, Sha1};
 use top_content::{
     firmware::{Folder, Slot, gba::BIOS_LEN},
-    gba::{
-        BoardProfile, FlashId, Overrides, SaveHardware, SaveSource, SaveStatus, catalog_record,
-    },
+    gba::{BoardProfile, FlashId, Overrides, SaveHardware, SaveSource, SaveStatus, catalog_record},
 };
-pub use top_core::gba::{GbaBoot, GbaEntry, GbaFirmwareSource};
 use top_core::gba::{
     BiosImage, GBA_BEHAVIOR_EPOCH, GbaConsole, GbaTimebase, cart::RtcSeed, resolve_gba_firmware,
 };
+pub use top_core::gba::{GbaBoot, GbaEntry, GbaFirmwareSource};
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, FrameOutputs, HostEvent,
     HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionCategory,
     OptionDef, OptionSet, OptionValue, PortSet, Probe, ResetKind, RunControl, RunOutcome,
     SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, Time,
 };
+pub use top_session::gba::{GbaPresentation, GbaScreen};
 use top_session::{
     WriteAck,
     gba::{
@@ -38,7 +37,6 @@ use top_session::{
         saves::{GbaSaves, RtcTrailer, rtc_seed},
     },
 };
-pub use top_session::gba::{GbaPresentation, GbaScreen};
 
 use super::gb::now_unix_seconds;
 use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
@@ -86,7 +84,9 @@ pub fn gba_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
                 label: label.into(),
             })
             .collect(),
-        default: values.first().map_or_else(String::new, |&(key, _)| key.into()),
+        default: values
+            .first()
+            .map_or_else(String::new, |&(key, _)| key.into()),
         takes_effect_on_load: true,
         enhancement: Some(EnhancementClass::Configuration),
     };
@@ -101,7 +101,11 @@ pub fn gba_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             GBA_BIOS_KEY,
             "BIOS",
             "Auto uses your BIOS dump when Settings → BIOS has one, and the built-in open BIOS otherwise.",
-            &[("auto", "Auto"), ("stock", "Stock BIOS"), ("open", "Open BIOS")],
+            &[
+                ("auto", "Auto"),
+                ("stock", "Stock BIOS"),
+                ("open", "Open BIOS"),
+            ],
         ),
         row(
             GBA_BOOT_KEY,
@@ -240,9 +244,18 @@ fn resolve_blend(choice: Option<&str>) -> u8 {
 pub enum GbaBiosError {
     /// `stock` was chosen and no dump is installed.
     Missing,
-    WrongLength { path: PathBuf, found: u64 },
-    UnknownDigest { path: PathBuf, sha1: String },
-    Unreadable { path: PathBuf, message: String },
+    WrongLength {
+        path: PathBuf,
+        found: u64,
+    },
+    UnknownDigest {
+        path: PathBuf,
+        sha1: String,
+    },
+    Unreadable {
+        path: PathBuf,
+        message: String,
+    },
 }
 
 impl fmt::Display for GbaBiosError {
@@ -304,11 +317,9 @@ pub fn resolve_firmware(
         GbaFirmwareSource::Open => None,
         GbaFirmwareSource::Auto | GbaFirmwareSource::Stock => {
             explicit.map(Path::to_path_buf).or_else(|| {
-                Folder::scan(bios_dir).ok().and_then(|folder| {
-                    folder
-                        .detected(Slot::GbaBios)
-                        .map(|dump| dump.path.clone())
-                })
+                Folder::scan(bios_dir)
+                    .ok()
+                    .and_then(|folder| folder.detected(Slot::GbaBios).map(|dump| dump.path.clone()))
             })
         }
     };
@@ -849,8 +860,7 @@ mod tests {
     #[test]
     fn missing_bios_runs_the_open_bios_unless_stock_is_required() {
         let dir = Path::new("/nonexistent");
-        let auto =
-            resolve_firmware(GbaFirmwareSource::Auto, GbaEntry::Intro, None, dir).unwrap();
+        let auto = resolve_firmware(GbaFirmwareSource::Auto, GbaEntry::Intro, None, dir).unwrap();
         assert!(auto.is_open());
         assert!(matches!(auto.boot, GbaBoot::OpenIntro(_)));
         assert_eq!(auto.bytes.len(), 16_384);
@@ -877,7 +887,12 @@ mod tests {
         );
         fs::write(&wrong, vec![0u8; 100]).unwrap();
         assert!(matches!(
-            resolve_firmware(GbaFirmwareSource::Stock, GbaEntry::Intro, Some(&wrong), &dir),
+            resolve_firmware(
+                GbaFirmwareSource::Stock,
+                GbaEntry::Intro,
+                Some(&wrong),
+                &dir
+            ),
             Err(GbaBiosError::WrongLength { found: 100, .. })
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -887,14 +902,19 @@ mod tests {
     fn save_and_clock_files_follow_the_board_and_the_override() {
         let rom = image(b"FLASH1M_V103");
         let detected = inspect_cartridge(&rom, Overrides::default()).unwrap();
-        assert!(detected.save_filename.unwrap().ends_with("-s0-flash128k-c209.sav"));
+        assert!(
+            detected
+                .save_filename
+                .unwrap()
+                .ends_with("-s0-flash128k-c209.sav")
+        );
         assert_eq!(detected.rtc_filename, None);
         let chosen = inspect_cartridge(&rom, overrides(Some("sram"), Some("on"))).unwrap();
         assert!(chosen.save_filename.unwrap().ends_with("-s0-sram32k.sav"));
         assert!(chosen.rtc_filename.unwrap().ends_with("-s0.rtc"));
         assert!(board_label(&chosen.profile).contains("SRAM 32 KiB (chosen) · clock"));
-        let unsized_eeprom = inspect_cartridge(&image(b"EEPROM_V124"), Overrides::default())
-            .unwrap();
+        let unsized_eeprom =
+            inspect_cartridge(&image(b"EEPROM_V124"), Overrides::default()).unwrap();
         assert_eq!(unsized_eeprom.save_filename, None);
         assert!(board_label(&unsized_eeprom.profile).contains("choose the EEPROM size"));
     }
@@ -913,9 +933,12 @@ mod tests {
     #[test]
     fn a_host_clock_is_recorded_at_a_commit_only() {
         let chosen = overrides(None, Some("on"));
-        let host = params(chosen, GbaClockStart::Host {
-            utc_offset_seconds: 0,
-        });
+        let host = params(
+            chosen,
+            GbaClockStart::Host {
+                utc_offset_seconds: 0,
+            },
+        );
         let mut desktop = GbaDesktop::open(host.clone(), image(b"SRAM_V113"), None, None).unwrap();
         assert_eq!(desktop.gba_rtc_write(false), None);
         let (_, record) = desktop.gba_rtc_write(true).unwrap();

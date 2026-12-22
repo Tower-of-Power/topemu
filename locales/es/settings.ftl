@@ -894,3 +894,8 @@ tdo-nvram-export-profile = Elige otro destino para la copia de trabajo. Esta rut
 tdo-control-fire = Disparar
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Moneda
+
+## Game Boy Advance BIOS (Settings → BIOS).
+
+# Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
+settings-bios-slot-gba-bios = BIOS de Game Boy Advance

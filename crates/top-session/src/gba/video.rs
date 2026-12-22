@@ -137,7 +137,9 @@ mod tests {
     }
 
     fn shown(display: &Display) -> Vec<u8> {
-        display.frame().map_or(vec![], |frame| frame.pixels.to_vec())
+        display
+            .frame()
+            .map_or(vec![], |frame| frame.pixels.to_vec())
     }
 
     #[test]

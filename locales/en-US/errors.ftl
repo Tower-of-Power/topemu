@@ -216,3 +216,14 @@ jaguar-firmware-expected = { $profile } requires { $role } ({ $image }, { $lengt
 jaguar-firmware-missing = { $expected }. The image was not supplied.
 jaguar-firmware-mismatch = { $expected }. The supplied image has { $length } bytes and SHA-1 { $hash }.
 jaguar-start-failed = Could not start Jaguar. { $error }
+
+## Game Boy Advance BIOS failures.
+
+# Context: Launch failure: the Game Boy Advance BIOS dump was asked for but not found; $slot is the BIOS slot name. Room: two lines.
+error-gba-bios-missing = { $slot } was not found. Choose your 16 KiB dump in Settings → BIOS, or switch BIOS to Auto or Open BIOS.
+# Context: Launch failure: the BIOS file has the wrong size; $slot is the slot name, $found and $expected are byte counts. Room: two lines.
+error-gba-bios-wrong-length = The file selected for { $slot } is { $found } bytes, but { $expected } bytes are required. Choose the matching image in Settings → BIOS.
+# Context: Launch failure: the BIOS file is not a known dump; $slot is the slot name. Room: two lines.
+error-gba-bios-unknown = The file selected for { $slot } does not match a known SHA-1 digest. Choose a verified image in Settings → BIOS.
+# Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
+error-gba-bios-unreadable = { -product-name } could not read { $slot }. Check the file in Settings → BIOS. { $detail }

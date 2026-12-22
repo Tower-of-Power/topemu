@@ -34,11 +34,11 @@ pub use netplay::{
 };
 pub use saves::GbaCartInputs;
 pub use state::GbaCheckpoint;
-pub use video::{GbaPresentation, GbaScreen};
 pub use top_cheats::gba::{
     RawPatch as GbaRawPatch, Target as GbaCheatTarget, Width as GbaCheatWidth,
 };
 pub use top_core::gba::{GbaCheatError, RunError as GbaRunError};
+pub use video::{GbaPresentation, GbaScreen};
 
 const WIDTH: usize = top_core::gba::GBA_LCD_WIDTH;
 const HEIGHT: usize = top_core::gba::GBA_LCD_HEIGHT;

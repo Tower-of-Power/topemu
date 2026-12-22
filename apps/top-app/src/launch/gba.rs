@@ -200,9 +200,18 @@ pub(super) fn stage(
         .map_err(|error| file_error(&error, rtc_path.as_deref().unwrap_or(&source.path)))?;
 
     // Preflight power-on and the stored files before touching a running session.
-    GbaDesktop::open(params.clone(), bytes.clone(), save.as_deref(), rtc.as_deref()).map_err(
-        |error| refuse(Problem::new(error.to_string(), "Game Boy Advance preflight")),
-    )?;
+    GbaDesktop::open(
+        params.clone(),
+        bytes.clone(),
+        save.as_deref(),
+        rtc.as_deref(),
+    )
+    .map_err(|error| {
+        refuse(Problem::new(
+            error.to_string(),
+            "Game Boy Advance preflight",
+        ))
+    })?;
 
     folders
         .game(config, &key, Some(&source.title()))

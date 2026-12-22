@@ -1049,7 +1049,8 @@ impl<B: GfxBackend> Runner<'_, B> {
         let (rom, source) = source.read(top_content::CartridgeKind::MegaDrive)?;
         if source.game_path().extension().is_some_and(|ext| {
             [
-                "sms", "gg", "sg", "sg1000", "sc", "sc3000", "gb", "gbc", "cgb", "sgb", "gba", "agb",
+                "sms", "gg", "sg", "sg1000", "sc", "sc3000", "gb", "gbc", "cgb", "sgb", "gba",
+                "agb",
             ]
             .into_iter()
             .any(|known| ext.eq_ignore_ascii_case(known))

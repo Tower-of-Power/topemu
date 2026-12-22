@@ -12,9 +12,10 @@ use crate::{
     AudioBufferTarget,
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_bindings,
-        default_gb_bindings, default_gba_bindings, default_gg_bindings, default_libretro_bindings, default_lynx_bindings,
-        default_neogeo_bindings, default_nes_bindings, default_ngcd_bindings, default_ngp_bindings,
-        default_pce_bindings, default_sms_bindings, default_snes_bindings,
+        default_gb_bindings, default_gba_bindings, default_gg_bindings, default_libretro_bindings,
+        default_lynx_bindings, default_neogeo_bindings, default_nes_bindings,
+        default_ngcd_bindings, default_ngp_bindings, default_pce_bindings, default_sms_bindings,
+        default_snes_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
 };
