@@ -66,6 +66,7 @@ pub(crate) enum ListedDisc {
     Tdo,
     PcFx,
     MegaLd,
+    PceLd,
     PceCd,
     JaguarCd,
     Ambiguous,
@@ -86,8 +87,10 @@ pub(crate) fn is_nsf_path(path: &Path) -> bool {
 
 impl Listed {
     pub fn title(&self) -> String {
-        if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::Tdo))
-            || is_spc_path(&self.source.path)
+        if (matches!(
+            self.disc,
+            Some(ListedDisc::MegaLd | ListedDisc::PceLd | ListedDisc::Tdo)
+        ) || is_spc_path(&self.source.path)
             || is_nsf_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
@@ -221,7 +224,11 @@ fn inspect(
                     None,
                     None,
                 );
-                game.disc = Some(ListedDisc::MegaLd);
+                game.disc = Some(if info.system == top_content::mmi::LdSystem::LdRom2 {
+                    ListedDisc::PceLd
+                } else {
+                    ListedDisc::MegaLd
+                });
                 game.details.header_name = Some(info.name);
                 game.details.code = info.catalog_id;
                 game.region = info.region_code.map(|code| match code.as_str() {

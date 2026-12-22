@@ -143,7 +143,24 @@ impl Devices {
 
     pub fn peek(&self, physical: u32, io: IoView) -> PortRead {
         match self.decode(physical) {
-            Target::Card(address) => self.card.peek(address),
+            Target::Card(address) => {
+                if let Some(pac) = self
+                    .expansion
+                    .installed_cd()
+                    .and_then(|cd| cd.drive.pac.as_ref())
+                {
+                    if let Some(card) = &pac.card {
+                        let value = card.peek(address);
+                        if matches!(value.value, Read::Driven(_)) {
+                            return value;
+                        }
+                    }
+                    if address >= super::ld::NEC_PAC_BIOS_LEN {
+                        return PortRead::OPEN;
+                    }
+                }
+                self.card.peek(address)
+            }
             Target::Wram(offset) => PortRead::stored(self.wram.bytes()[offset], wram_byte(offset)),
             Target::Video(port) => self.video.peek(port),
             Target::Psg(_) => Sound::peek(io.latch),
@@ -192,10 +209,13 @@ impl Devices {
             }
             Target::Expansion => {
                 let effect = self.expansion.write(physical, data, at);
-                if self.expansion.installed_cd().is_some()
-                    && physical == super::expansion::FADER_PORT
-                {
-                    self.sound.write_fader(at, data);
+                if let Some(cd) = self.expansion.installed_cd() {
+                    if cd.cd_alias(physical, false) == super::expansion::FADER_PORT {
+                        self.sound.write_fader(at, data);
+                    }
+                    if let Some(pac) = &cd.drive.pac {
+                        self.sound.set_ld_audio(at, pac.audio());
+                    }
                 }
                 effect
             }
