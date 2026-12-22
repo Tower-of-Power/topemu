@@ -4,6 +4,7 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use top_core::{
     System,
@@ -131,6 +132,7 @@ pub struct GbaFirmware {
 
 pub struct GbaSession {
     system: System<Gba>,
+    image_sha1: [u8; 20],
     cold: GbaCartInputs,
     scratch: top_core::gba::GbaStateScratch,
     hash: Option<top_state::HashCache>,
@@ -154,6 +156,12 @@ pub struct GbaSession {
     caps: top_host_api::SessionCaps,
     ports: [PortDevice; 1],
     memory: [top_host_api::MemoryDescriptor; 3],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GbaCheatImportError {
+    Import(top_cheats::AdmitError),
+    Session(GbaCheatError),
 }
 
 /// Canonical output evidence for the last completed host interval.
@@ -187,6 +195,11 @@ impl GbaSession {
         if !rtc.is_valid() {
             return Err(GbaConfigError::Cartridge(cart::CartError::InvalidRtcSeed));
         }
+        let image_sha1 = if matches!(config.identity.content, GbaContent::Cartridge(_)) {
+            Sha1::digest(&config.rom).into()
+        } else {
+            [0; 20]
+        };
         let qualification = integrity::Qualification::of(&config);
         let system = System::<Gba>::new_gba(config)?;
         let cold = GbaCartInputs {
@@ -197,6 +210,7 @@ impl GbaSession {
             scratch: system.gba_state_scratch(),
             memory: host::memory_descriptors(system.gba_identity().content),
             system,
+            image_sha1,
             cold,
             hash: None,
             capture: Capture::default(),
@@ -315,6 +329,43 @@ impl GbaSession {
         self.gate.invalidate_cold_boot();
         self.record(GbaMutation::Cheats(patches.into()));
         Ok(())
+    }
+
+    /// Replace the live set with a device program at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a claimed or replaying session, invalid targets, a foreign
+    /// cartridge ID marker, or a program exceeding machine capacity.
+    pub fn set_live_cheat_program(
+        &mut self,
+        at: GbaCut,
+        program: &top_cheats::gba::Program,
+    ) -> Result<(), GbaCheatError> {
+        self.gate.check().map_err(|_| GbaCheatError::Refused)?;
+        if self.replay.is_some() {
+            return Err(GbaCheatError::Refused);
+        }
+        self.system.queue_gba_cheat_program(at, program)?;
+        self.gate.invalidate_cold_boot();
+        if self.recording.is_some() {
+            self.record(GbaMutation::CheatProgram(program.operations().collect()));
+        }
+        Ok(())
+    }
+
+    /// Install one complete games-index list against the effective cartridge.
+    ///
+    /// # Errors
+    /// Returns hash, format, line or session admission errors atomically.
+    pub fn set_index_cheats(
+        &mut self,
+        entry: &top_cheats::IndexEntry<'_>,
+    ) -> Result<Vec<top_cheats::gba::ListNote>, GbaCheatImportError> {
+        let program = top_cheats::admit_gba_index_entry(&self.image_sha1, entry)
+            .map_err(GbaCheatImportError::Import)?;
+        self.set_live_cheat_program(self.cut(), &program)
+            .map_err(GbaCheatImportError::Session)?;
+        Ok(program.notes().to_vec())
     }
 
     #[must_use]

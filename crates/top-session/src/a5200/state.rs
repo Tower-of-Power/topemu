@@ -79,7 +79,7 @@ impl A5200Session {
         self.system
             .load(&mut checkpoint.slot)
             .map_err(positional_error)?;
-        self.discard_output();
+        self.discard_output(true);
         self.staging.partial = checkpoint.partial;
         self.capture.clone_from(&checkpoint.capture);
         self.digests = checkpoint.digests;
@@ -148,6 +148,26 @@ impl A5200Session {
         }
     }
 
+    /// Fields a rewind can step back from the present cut.
+    #[must_use]
+    pub fn rewind_available(&self) -> usize {
+        let current = self.cut();
+        let ring = &self.staging.rewind;
+        ring.len().saturating_sub(usize::from(
+            ring.back().is_some_and(|(cut, _)| *cut == current),
+        ))
+    }
+
+    /// Retained rewind points and the bytes they hold.
+    #[must_use]
+    pub fn rewind_storage(&self) -> (usize, usize) {
+        let cuts = self.staging.rewind.len();
+        (
+            cuts,
+            cuts.saturating_mul(self.system.a5200_positional_len()),
+        )
+    }
+
     /// Rewind by retained fields. From a partial field, one step returns
     /// to the last retained boundary.
     ///
@@ -170,7 +190,7 @@ impl A5200Session {
             .load(&mut ring[index].1)
             .map_err(positional_error)?;
         ring.truncate(index + 1);
-        self.discard_output();
+        self.discard_output(false);
         Ok(())
     }
 
@@ -225,7 +245,7 @@ impl A5200Session {
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
         self.staging.rewind.clear();
-        self.discard_output();
+        self.discard_output(true);
         self.remember_rewind();
         Ok(())
     }
@@ -240,18 +260,28 @@ impl A5200Session {
         Ok(())
     }
 
-    fn discard_output(&mut self) {
+    fn discard_output(&mut self, clear_freezes: bool) {
+        let cut = self.cut();
+        if clear_freezes {
+            self.staging.memory.clear_freezes();
+        }
         self.integrity_gate.invalidate_cold_boot();
         self.staging.partial = None;
         self.capture.view = None;
         self.field_info = None;
         self.digests = None;
         self.staging.picture.info = None;
-        if let Some(inspect) = &mut self.staging.inspect {
+        let staging = &mut *self.staging;
+        if let Some(inspect) = &mut staging.inspect {
+            staging
+                .memory
+                .timeline_changed(Some(&mut inspect.obs.memory), cut);
             inspect.invalidate_history();
             inspect.obs.clear_history();
             inspect.obs.statuses.clear();
             inspect.obs.hits.clear();
+        } else {
+            staging.memory.timeline_changed(None, cut);
         }
     }
 }

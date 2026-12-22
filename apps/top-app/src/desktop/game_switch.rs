@@ -373,6 +373,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let title = staged
             .tdo_titles()
+            .or_else(|| staged.pcfx().map(|(titles, _)| titles))
             .and_then(|titles| titles.first())
             .cloned()
             .unwrap_or_else(|| {
@@ -391,11 +392,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     |media| media.title.clone(),
                 )
             });
-        let cheat_sha1 = if staged.tdo_titles().is_some() {
+        let cheat_sha1 = if staged.tdo_titles().is_some() || staged.pcfx().is_some() {
             diagnostic_media.content_sha1()
         } else {
-            rom_sha1
+            staged.pce_disc_sha1().map(String::from).or(rom_sha1)
         };
+        if staged.a5200_bios_fallback() {
+            self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
+        }
+        let pce_saves = staged.pce_saves();
         Running {
             live_m92,
             diagnostic_run,
@@ -405,6 +410,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             no_disc: staged.no_disc().is_some()
                 || staged.ngcd_titles().is_some_and(<[String]>::is_empty)
                 || staged.tdo_titles().is_some_and(<[String]>::is_empty)
+                || staged.pcfx().is_some_and(|(titles, _)| titles.is_empty())
                 || staged.mld().is_some_and(|media| media.titles.is_empty()),
             ngcd: staged.ngcd_titles().is_some(),
             guest_rom: super::guest::rom(&staged),
@@ -414,6 +420,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             linked: staged.is_linked(),
             enhanced_psg: staged.enhanced_psg(),
             family: staged.family,
+            a5200: staged
+                .a5200_jacks()
+                .map(|(profiles, _)| super::a5200::A5200Running {
+                    profiles,
+                    labels: staged.a5200_labels(),
+                }),
             sc_capture: false,
             cd,
             palette_notice_seen: false,
@@ -433,6 +445,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             slots: std::array::from_fn(|_| None),
             pending_ra_save: HashMap::new(),
             pending: HashMap::new(),
+            pce_saves,
             pause_intent: None,
             stop: None,
             queued_save: None,
@@ -482,6 +495,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.debugger
                 .symbol_diagnostics
                 .clone_from(&neo.diagnostics);
+        } else if let Some((symbols, diagnostics)) = staged.pce_symbols() {
+            self.debugger.set_pce_symbols(symbols);
+            self.debugger.symbol_diagnostics = diagnostics.to_vec();
         } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
             self.debugger.set_ngp_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();
@@ -513,6 +529,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         audio_config.output.muted |= !audible;
         let layout = if staged.is_libretro() || staged.is_jag() {
             input::Layout::Libretro
+        } else if staged.pcfx().is_some() {
+            input::Layout::PcFx
         } else {
             super::controls::input_layout_or_default(Some(staged.family))
         };
@@ -530,6 +548,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &self.config.settings,
             &staged.key,
         ));
+        if let Some((profiles, sticks)) = staged.a5200_jacks() {
+            input = input.with_a5200(profiles, sticks);
+        }
         if !staged.is_libretro() {
             input.set_discrete_board(matches!(
                 staged.family,
@@ -599,7 +620,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(gdb) = self.gdb
             && let Some(game) = &self.game
         {
-            match game.core.runtime.start_gdb(gdb.addr, gdb.config) {
+            let mut config = gdb.config;
+            if game.input_layout() == top_runtime::input::Layout::PcEngine {
+                config.allow_writes = gdb.pce_writes;
+            }
+            match game.core.runtime.start_gdb(gdb.addr, config) {
                 Ok(bound) => {
                     let _ = writeln!(io::stdout().lock(), "gdb: listening on {bound}");
                     self.diagnostic(format_args!("gdb: listening on {bound}"));
@@ -691,6 +716,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.lynx_geometry_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(choice) = refusal.a5200_scheme.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for an Atari 5200 cartridge type: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.a5200_scheme_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            return;
+        }
         if let Some(choice) = refusal.libretro_choice.take() {
             self.log_launch(format_args!(
                 "Launch waiting for a libretro core choice: {} (.{}, {} cores)",
@@ -778,6 +813,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.session.reset();
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
+        self.a5200_scheme_prompt = None;
+        self.a5200 = super::a5200::A5200Desk::default();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.import = None;
@@ -834,6 +871,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
 /// The disc a staged launch mounts by itself, with no attached companion
 /// disc: a Mega CD, 32X CD, Neo Geo CD or Mega LD boot.
+#[allow(clippy::too_many_lines)] // One reading per disc system.
 pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounted> {
     let sega_cd = || {
         staged.sega_cd().map(|media| super::disc::Mounted {
@@ -905,6 +943,24 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
             x32cd: false,
         })
     };
+    // Mounted even without a disc: the menus and the debugger read the
+    // machine from the disc kind.
+    let pcfx = || {
+        staged.pcfx().map(|(titles, fxbmp)| super::disc::Mounted {
+            reading: top_ui::shell::DiscReading {
+                kind: top_ui::shell::DiscKind::PcFx { fxbmp },
+                video_fault: false,
+                tray: None,
+                titles: titles.to_vec(),
+                short: staged.board.short.clone(),
+                detail: staged.board.full.clone(),
+            },
+            slot_dir: String::new(),
+            warnings: false,
+            targets: Vec::new(),
+            x32cd: false,
+        })
+    };
     let fds = || {
         staged.fds_titles().map(|titles| super::disc::Mounted {
             reading: top_ui::shell::DiscReading {
@@ -928,6 +984,7 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
         .or_else(ngcd)
         .or_else(mld)
         .or_else(tdo)
+        .or_else(pcfx)
         .or_else(fds)
 }
 

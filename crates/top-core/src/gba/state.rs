@@ -36,6 +36,7 @@ const BOARD_VERSION: u16 = 6;
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
 const CHEATS: [u8; 4] = *b"GBAR";
+const CHEATS_VERSION: u16 = 2;
 const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
 const FIRMWARE: [u8; 4] = *b"GBAF";
 const SERIAL: [u8; 4] = *b"GBAI";
@@ -107,7 +108,7 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 11] {
         (CART, 1, file::layout::<CartScalars>()),
         (FIRMWARE, 1, file::layout::<Firmware>()),
         (SERIAL, 1, file::layout::<Sio>()),
-        (CHEATS, 1, file::layout::<Cheats>()),
+        (CHEATS, CHEATS_VERSION, file::layout::<Cheats>()),
     ]
 }
 
@@ -382,7 +383,7 @@ impl Stateful for Machine {
         descriptor::<CartScalars, W>(CART, 1, w);
         descriptor::<Firmware, W>(FIRMWARE, 1, w);
         descriptor::<Sio, W>(SERIAL, 1, w);
-        descriptor::<Cheats, W>(CHEATS, 1, w);
+        descriptor::<Cheats, W>(CHEATS, CHEATS_VERSION, w);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
@@ -603,7 +604,7 @@ impl FileMachine for Machine {
         instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)?;
         instance(v, FIRMWARE, 1, &mut s.firmware)?;
         instance(v, SERIAL, 1, &mut s.sio)?;
-        instance(v, CHEATS, 1, &mut s.cheats)?;
+        instance(v, CHEATS, CHEATS_VERSION, &mut s.cheats)?;
         if let Some(mapper) = &mut s.video_pak {
             instance(v, VIDEO_PAK, VIDEO_PAK_VERSION, mapper)?;
         }

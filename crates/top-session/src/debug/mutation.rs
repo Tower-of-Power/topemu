@@ -927,3 +927,48 @@ fn split_transcript_group(
     flush(&mut entries, &mut current, &mut used, cut, epoch, origin);
     entries
 }
+
+pub(crate) fn chunks(changes: Vec<MutationChange>) -> Vec<Vec<MutationChange>> {
+    let mut groups = Vec::new();
+    let mut group: Vec<MutationChange> = Vec::new();
+    let mut weight = 0;
+    for change in changes {
+        let bytes = match &change {
+            MutationChange::Memory { before, .. } => before.len(),
+            MutationChange::Register { .. } => 0,
+        };
+        if weight + bytes > MAX_SINGLE_TXN_BYTES && !group.is_empty() {
+            groups.push(core::mem::take(&mut group));
+            weight = 0;
+        }
+        weight += bytes;
+        group.push(change);
+    }
+    if !group.is_empty() {
+        groups.push(group);
+    }
+    groups
+}
+
+pub(crate) fn mos_register(name: &str) -> Result<top_core::a5200::DebugRegister, DebugError> {
+    Ok(match name {
+        "PC" => top_core::a5200::DebugRegister::Pc,
+        "A" => top_core::a5200::DebugRegister::A,
+        "X" => top_core::a5200::DebugRegister::X,
+        "Y" => top_core::a5200::DebugRegister::Y,
+        "S" => top_core::a5200::DebugRegister::S,
+        "P" => top_core::a5200::DebugRegister::P,
+        _ => return Err(DebugError::InvalidTarget),
+    })
+}
+
+pub(crate) const fn mos_register_name(register: top_core::a5200::DebugRegister) -> &'static str {
+    match register {
+        top_core::a5200::DebugRegister::Pc => "PC",
+        top_core::a5200::DebugRegister::A => "A",
+        top_core::a5200::DebugRegister::X => "X",
+        top_core::a5200::DebugRegister::Y => "Y",
+        top_core::a5200::DebugRegister::S => "S",
+        top_core::a5200::DebugRegister::P => "P",
+    }
+}

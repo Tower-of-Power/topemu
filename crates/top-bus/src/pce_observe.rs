@@ -112,6 +112,15 @@ pub enum PceFact {
         ordinal: u64,
         buttons: Option<u8>,
     },
+    /// A port topology admitted a device change. `code` and `data` are the
+    /// `PCIO` v2 event encoding, `motion` the mouse delta.
+    Device {
+        ordinal: u64,
+        slot: u8,
+        code: u8,
+        data: u16,
+        motion: [i16; 2],
+    },
     Reset,
     /// Internal timer request transition. Unlike the external pins, this
     /// latch can change as a CPU phase clocks or performs an I/O write.

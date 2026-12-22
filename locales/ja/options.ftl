@@ -394,6 +394,14 @@ option-gb-lcd-blend-three-quarters = 75%
 option-shader-for-gb = LCD 表示
     .help = メニューではなく画面上に適用するプリセットです。OpenGL が必要で、無い場合はそのまま描画します。DMG パレット・色補正・フレームブレンドはこのページの別項目です。
 
+## Atari 5200 BIOS settings.
+
+option-a5200-bios = 起動 BIOS
+    .help = 自動では、純正 BIOS が利用できる場合にそれを使用します。オープン BIOS は通常プレイ用です。
+option-a5200-bios-auto = 自動
+option-a5200-bios-stock = 純正 BIOS
+option-a5200-bios-open = オープン BIOS
+
 ## Atari Lynx settings.
 
 # Context: Atari Lynx General tab, hardware model choice. Room: ~24 characters.
@@ -604,6 +612,39 @@ option-pce-model-us = TurboGrafx-16（北米）
 # Context: PC Engine console choice. Room: ~28 characters.
 option-pce-model-sgx = SuperGrafx
 
+# Context: PC Engine General tab, which CD drive hardware the console has. Room: ~24 characters.
+option-pce-cd-unit = CDドライブ
+    .help = 本体のCDドライブの種類です。変更するとゲームは最初から始まります。
+# Context: PC Engine CD drive choice. Room: ~28 characters.
+option-pce-cd-unit-auto = 自動
+# Context: PC Engine CD drive choice; hardware names. Room: ~28 characters.
+option-pce-cd-unit-interface = CD-ROM² / TurboGrafx-CD
+# Context: PC Engine CD drive choice; hardware name. Room: ~28 characters.
+option-pce-cd-unit-super = Super CD-ROM²
+# Context: PC Engine CD drive choice; console names. Room: ~28 characters.
+option-pce-cd-unit-duo = Duo / TurboDuo
+# Context: PC Engine CD drive choice; a handheld console and its adapter. Room: ~28 characters.
+option-pce-cd-unit-lt = PC Engine LT + PI-AD18
+# Context: PC Engine General tab, which card boots the CD. Room: ~24 characters.
+option-pce-system-card = CDのシステムカード
+    .help = ディスクを起動するカードです。ファイルはBIOSで追加します。変更するとゲームは最初から始まります。
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-auto = 自動
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v1 = System Card 1.0
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v2 = System Card 2.x
+# Context: PC Engine CD boot card choice. Room: ~28 characters.
+option-pce-system-card-v3 = System Card 3.0
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-pro = Arcade Card Pro
+# Context: PC Engine CD boot card choice; product name. Room: ~28 characters.
+option-pce-system-card-arcade-duo = Arcade Card Duo
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-blue = Games Express 青
+# Context: PC Engine CD boot card choice; card of the publisher Games Express. Room: ~28 characters.
+option-pce-system-card-gex-green = Games Express 緑
+
 # Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
 option-pce-encoding = ファイルの並び
     .help = ゲームファイルがカードから吸い出されたときの並びです。黒い画面や乱れた表示になる場合は変更してください。
@@ -646,3 +687,294 @@ option-pce-lcd = GT液晶画面
 option-pce-lcd-off = オフ
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = オン
+
+## PC Engine controller port (#568).
+
+# Context: PC Engine settings, controller port device. Room: ~30 characters.
+option-pce-port = コントローラー端子
+    .help = 本体に接続する機器です。変更するとゲームが再起動します。
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-pad = 2ボタンパッド
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-turbo-pad = 連射パッド
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-avenue3 = Avenue Pad 3
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-avenue6 = Avenue Pad 6
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-multitap = TurboTap
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-mouse = マウス
+# Context: PC Engine settings, TurboTap socket 1 device. Room: ~30 characters.
+option-pce-tap1 = TurboTap 端子 1
+    .help = この TurboTap 端子に接続する機器です。変更するとゲームが再起動します。
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-pad = パッド
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-mouse = マウス
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-empty = なし
+# Context: PC Engine settings, TurboTap socket 2 device. Room: ~30 characters.
+option-pce-tap2 = TurboTap 端子 2
+    .help = この TurboTap 端子に接続する機器です。変更するとゲームが再起動します。
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-pad = パッド
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-mouse = マウス
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-empty = なし
+# Context: PC Engine settings, TurboTap socket 3 device. Room: ~30 characters.
+option-pce-tap3 = TurboTap 端子 3
+    .help = この TurboTap 端子に接続する機器です。変更するとゲームが再起動します。
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-pad = パッド
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-mouse = マウス
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-empty = なし
+# Context: PC Engine settings, TurboTap socket 4 device. Room: ~30 characters.
+option-pce-tap4 = TurboTap 端子 4
+    .help = この TurboTap 端子に接続する機器です。変更するとゲームが再起動します。
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-pad = パッド
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-mouse = マウス
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-empty = なし
+# Context: PC Engine settings, TurboTap socket 5 device. Room: ~30 characters.
+option-pce-tap5 = TurboTap 端子 5
+    .help = この TurboTap 端子に接続する機器です。変更するとゲームが再起動します。
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-pad = パッド
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-mouse = マウス
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-empty = なし
+# Context: PC Engine settings, turbo switch of button I. Room: ~30 characters.
+option-pce-turbo-i = 連射 I
+    .help = I ボタンの連射スイッチです。スイッチのあるすべてのパッドに適用されます。
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-off = オフ
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-fast = 高速
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-slow = 低速
+# Context: PC Engine settings, turbo switch of button II. Room: ~30 characters.
+option-pce-turbo-ii = 連射 II
+    .help = II ボタンの連射スイッチです。スイッチのあるすべてのパッドに適用されます。
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-off = オフ
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-fast = 高速
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-slow = 低速
+# Context: PC Engine settings, Avenue Pad 3 wiring. Room: ~30 characters.
+option-pce-avenue3-switch = Avenue Pad 3 の III ボタン
+    .help = III で押すボタンです。
+# Context: PC Engine Avenue Pad 3 wiring choice. Room: ~16 characters.
+option-pce-avenue3-switch-select = Select
+# Context: PC Engine Avenue Pad 3 wiring choice. Room: ~16 characters.
+option-pce-avenue3-switch-run = Run
+# Context: PC Engine settings, Avenue Pad 6 mode switch. Room: ~30 characters.
+option-pce-avenue6-mode = Avenue Pad 6 のモード
+    .help = 対応ゲームは6ボタン、非対応ゲームは2ボタンを選びます。
+# Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
+option-pce-avenue6-mode-six = 6ボタン
+# Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
+option-pce-avenue6-mode-two = 2ボタン
+
+## PC-FX settings and Controls tab.
+
+# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
+option-pcfx-fxbmp = FX-BMP メモリーカード
+    .help = 128 KiB のバックアップメモリーカードを装着します。
+
+# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-pcfx-port1 = コントローラーポート 1
+    .help = このポートに何を接続するかを選びます。
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-none = 未接続
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-pad = PC-FX パッド
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-mouse = PC-FX マウス
+
+# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-pcfx-port2 = コントローラーポート 2
+    .help = このポートに何を接続するかを選びます。
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-none = 未接続
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-pad = PC-FX パッド
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-mouse = PC-FX マウス
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Atari 5200 General tab: how many controller ports the console has. Room: ~24 characters.
+option-a5200-model = 本体
+    .help = 本体のコントローラー端子の数です。
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-four = コントローラー端子 4 つ
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-two = コントローラー端子 2 つ
+# Context: Atari 5200 Controls tab: what is plugged into port 1. Room: ~28 characters.
+option-a5200-port1 = ポート 1 のコントローラー
+    .help = 本体のこの端子に接続するものです。
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-cx52 = ジョイスティック（CX52）
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-wico = Wico アナログスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-masterplay = Masterplay とデジタルジョイスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-none = なし
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 1. Room: ~32 characters.
+option-a5200-port1-input = ポート 1 のジョイスティックを動かすもの
+    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-analog = アナログスティック
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-digital = 方向入力（オン/オフ）
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-mouse = マウス
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 1. Room: ~28 characters.
+option-a5200-port1-deadzone = ポート 1 のデッドゾーン
+    .help = ゲームが反応するまでにスティックを倒す量です。
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port1-deadzone-0 = オフ
+# Context: Atari 5200 Controls tab: what is plugged into port 2. Room: ~28 characters.
+option-a5200-port2 = ポート 2 のコントローラー
+    .help = 本体のこの端子に接続するものです。
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-cx52 = ジョイスティック（CX52）
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-wico = Wico アナログスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-masterplay = Masterplay とデジタルジョイスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-none = なし
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 2. Room: ~32 characters.
+option-a5200-port2-input = ポート 2 のジョイスティックを動かすもの
+    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-analog = アナログスティック
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-digital = 方向入力（オン/オフ）
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-mouse = マウス
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-right-stick = プレイヤー 1 の右スティック
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 2. Room: ~28 characters.
+option-a5200-port2-deadzone = ポート 2 のデッドゾーン
+    .help = ゲームが反応するまでにスティックを倒す量です。
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port2-deadzone-0 = オフ
+# Context: Atari 5200 Controls tab: what is plugged into port 3. Room: ~28 characters.
+option-a5200-port3 = ポート 3 のコントローラー
+    .help = 本体のこの端子に接続するものです。
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-cx52 = ジョイスティック（CX52）
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-wico = Wico アナログスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-masterplay = Masterplay とデジタルジョイスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-none = なし
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 3. Room: ~32 characters.
+option-a5200-port3-input = ポート 3 のジョイスティックを動かすもの
+    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-analog = アナログスティック
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-digital = 方向入力（オン/オフ）
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-mouse = マウス
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 3. Room: ~28 characters.
+option-a5200-port3-deadzone = ポート 3 のデッドゾーン
+    .help = ゲームが反応するまでにスティックを倒す量です。
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port3-deadzone-0 = オフ
+# Context: Atari 5200 Controls tab: what is plugged into port 4. Room: ~28 characters.
+option-a5200-port4 = ポート 4 のコントローラー
+    .help = 本体のこの端子に接続するものです。
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-cx52 = ジョイスティック（CX52）
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-wico = Wico アナログスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-masterplay = Masterplay とデジタルジョイスティック
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-none = なし
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 4. Room: ~32 characters.
+option-a5200-port4-input = ポート 4 のジョイスティックを動かすもの
+    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-analog = アナログスティック
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-digital = 方向入力（オン/オフ）
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-mouse = マウス
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 4. Room: ~28 characters.
+option-a5200-port4-deadzone = ポート 4 のデッドゾーン
+    .help = ゲームが反応するまでにスティックを倒す量です。
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port4-deadzone-0 = オフ
+# Context: Atari 5200 Video tab: which colors the picture uses. Room: ~24 characters.
+option-a5200-palette = パレット
+    .help = 画面に使う色の組です。
+# Context: Palette choice: colors measured from a real console. Room: ~24 characters.
+option-a5200-palette-measured = 実機のような色合い
+# Context: Palette choice: the standard comparison colors. Room: ~24 characters.
+option-a5200-palette-reference = 標準
+# Context: Atari 5200 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a5200-artifact = アーティファクトカラー
+    .help = 一部のゲームが古いテレビで利用していた追加の色を表示します。
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-off = オフ
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-normal = オン
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a5200-artifact-reversed = オン（色を入れ替え）
+# Context: Atari 5200 Video tab: whether the border around the picture is shown. Room: ~24 characters.
+option-a5200-crop = 枠
+    .help = 画面の周りの枠を隠すか、全体を表示します。
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-active = 隠す
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-full = 表示
+# Context: Atari 5200 Video tab: the shape of the picture. Room: ~24 characters.
+option-a5200-aspect = 画面の比率
+    .help = 画面の形です。
+# Context: Aspect choice: as on a television. Room: ~24 characters.
+option-a5200-aspect-television = テレビ
+# Context: Aspect choice. Room: ~24 characters.
+option-a5200-aspect-square = 正方形ピクセル

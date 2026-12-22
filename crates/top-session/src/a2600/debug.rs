@@ -893,9 +893,11 @@ impl Probe for A2600Session {
 
     fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
         self.admit()?;
-        self.debug
-            .collected
-            .set_trace(&mut self.debug.exec.obs, config)
+        self.debug.collected.set_trace(
+            &mut self.debug.exec.obs.collect,
+            config,
+            TraceCpuMask::M6507,
+        )
     }
 
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
@@ -909,7 +911,7 @@ impl Probe for A2600Session {
     }
 
     fn cdl_config(&self) -> Option<CdlConfig> {
-        Collected::cdl(&self.debug.exec.obs).map(Cdl::config)
+        Collected::cdl(self.debug.exec.obs.collect.as_deref()).map(Cdl::config)
     }
 
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
@@ -918,7 +920,7 @@ impl Probe for A2600Session {
         let ram = self.system.a2600_cart_ram().len();
         self.debug
             .collected
-            .set_cdl(&mut self.debug.exec.obs, config, rom, ram)
+            .set_cdl(&mut self.debug.exec.obs.collect, config, rom, ram)
     }
 
     fn cdl_read(
@@ -928,24 +930,28 @@ impl Probe for A2600Session {
         len: usize,
     ) -> Result<Vec<CdlFlags>, DebugError> {
         self.admit()?;
-        Collected::cdl(&self.debug.exec.obs)
+        Collected::cdl(self.debug.exec.obs.collect.as_deref())
             .ok_or(DebugError::Unavailable)?
             .read(space, offset, len)
     }
 
     fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
         self.admit()?;
-        Ok(Collected::cdl(&self.debug.exec.obs).map_or_else(CdlSummary::default, Cdl::summary))
+        Ok(Collected::cdl(self.debug.exec.obs.collect.as_deref())
+            .map_or_else(CdlSummary::default, Cdl::summary))
     }
 
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         self.admit()?;
-        self.debug.collected.clear_cdl(&mut self.debug.exec.obs)
+        self.debug
+            .collected
+            .clear_cdl(&mut self.debug.exec.obs.collect)
     }
 
     fn cdl_export_source(&self) -> Result<String, DebugError> {
         self.admit()?;
-        let cdl = Collected::cdl(&self.debug.exec.obs).ok_or(DebugError::Unavailable)?;
+        let cdl = Collected::cdl(self.debug.exec.obs.collect.as_deref())
+            .ok_or(DebugError::Unavailable)?;
         let image = self.system.a2600_cartridge().rom();
         // The logger's bits are the bits the exporter reads.
         let flags: Vec<u8> = cdl
@@ -971,7 +977,7 @@ impl Probe for A2600Session {
         self.admit()?;
         self.debug
             .collected
-            .set_profiler(&mut self.debug.exec.obs, enabled);
+            .set_profiler(&mut self.debug.exec.obs.collect, enabled);
         Ok(())
     }
 
@@ -990,7 +996,7 @@ impl Probe for A2600Session {
         self.admit()?;
         self.debug
             .collected
-            .clear_profiler(&mut self.debug.exec.obs)
+            .clear_profiler(&mut self.debug.exec.obs.collect)
     }
 
     fn clear_freezes(&mut self) -> Result<(), DebugError> {

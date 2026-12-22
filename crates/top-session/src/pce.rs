@@ -7,7 +7,8 @@ use top_cheats::{DecodeError, Memory, Patches, apply_ram, pce_wram_offset};
 use top_core::{
     Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System,
     pce::{
-        Machine, Pce, PceAccessories, PceButtons, PceError, PceHostInput, PceProfile, cd::CdBoot,
+        Machine, Pce, PceAccessories, PceButtons, PceController, PceDevice, PceDeviceInput,
+        PceError, PceHostInput, PcePad3Switch, PcePad6Mode, PceProfile, PceTurbo, cd::CdBoot,
     },
 };
 use top_host_api::{
@@ -35,7 +36,7 @@ mod tests;
 mod video;
 
 pub use movie::{PceMovie, PceMovieEntry};
-pub use save::{PceSaveDetach, PceSaveDetachReason};
+pub use save::{PceSaveDetach, PceSaveDetachReason, pce_save_filename};
 pub use state::PceCheckpoint;
 pub use top_core::pce::PceSaveStore;
 pub use top_host_api::{PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_PHYSICAL_SPACE, PCE_WRAM_SPACE};
@@ -44,7 +45,81 @@ pub use video::{PCE_CROP_REVISION, PCE_PIXEL_ASPECT, PCE_RASTER_WIDTH, PceViewpo
 pub const PCE_VIEWPORT_KEY: &str = "pce.viewport";
 pub const PCE_RUN_AHEAD_KEY: &str = "pce.run_ahead";
 pub const PCE_LCD_KEY: &str = "pce.lcd";
+/// Port devices. The first is the two-button pad, with or without turbo
+/// switches. The last two are the `TurboTap`, apart when it holds a mouse so
+/// the host knows to take the pointer.
 pub const PCE_JOYPAD: u32 = 1;
+pub const PCE_AVENUE3: u32 = 2;
+pub const PCE_AVENUE6: u32 = 3;
+pub const PCE_MULTITAP: u32 = 4;
+pub const PCE_MOUSE: u32 = 5;
+pub const PCE_MULTITAP_MOUSE: u32 = 6;
+pub const PCE_TURBO_I_KEY: &str = "pce.turbo_i";
+pub const PCE_TURBO_II_KEY: &str = "pce.turbo_ii";
+pub const PCE_AVENUE3_SWITCH_KEY: &str = "pce.avenue3_switch";
+pub const PCE_AVENUE6_MODE_KEY: &str = "pce.avenue6_mode";
+
+/// The physical switches of the fitted pads. The default is the position the
+/// devices power on in.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PcePadSwitches {
+    /// The I and II turbo switches.
+    pub turbo: [PceTurbo; 2],
+    pub avenue3: PcePad3Switch,
+    pub avenue6: PcePad6Mode,
+}
+
+impl PcePadSwitches {
+    /// Apply one setting. `None` for a key or value this does not know.
+    #[must_use]
+    pub fn with(mut self, key: &str, value: &str) -> Option<Self> {
+        let turbo = |value| match value {
+            "off" => Some(PceTurbo::Off),
+            "fast" => Some(PceTurbo::Fast),
+            "slow" => Some(PceTurbo::Slow),
+            _ => None,
+        };
+        match key {
+            PCE_TURBO_I_KEY => self.turbo[0] = turbo(value)?,
+            PCE_TURBO_II_KEY => self.turbo[1] = turbo(value)?,
+            PCE_AVENUE3_SWITCH_KEY => {
+                self.avenue3 = match value {
+                    "select" => PcePad3Switch::Select,
+                    "run" => PcePad3Switch::Run,
+                    _ => return None,
+                };
+            }
+            PCE_AVENUE6_MODE_KEY => {
+                self.avenue6 = match value {
+                    "two" => PcePad6Mode::TwoButton,
+                    "six" => PcePad6Mode::SixButton,
+                    _ => return None,
+                };
+            }
+            _ => return None,
+        }
+        Some(self)
+    }
+}
+
+const fn port_device(controller: PceController) -> (u32, &'static str) {
+    match controller {
+        PceController::TurboTap(devices) => {
+            let mut index = 0;
+            while index < devices.len() {
+                if matches!(devices[index], PceDevice::Mouse) {
+                    return (PCE_MULTITAP_MOUSE, "TurboTap");
+                }
+                index += 1;
+            }
+            (PCE_MULTITAP, "TurboTap")
+        }
+        PceController::Socket(PceDevice::AvenuePad3) => (PCE_AVENUE3, "Avenue Pad 3"),
+        PceController::Socket(PceDevice::AvenuePad6) => (PCE_AVENUE6, "Avenue Pad 6"),
+        PceController::Socket(PceDevice::Mouse) => (PCE_MOUSE, "PC Engine Mouse"),
+        PceController::Digital | PceController::Socket(_) => (PCE_JOYPAD, "PC Engine Controller"),
+    }
+}
 const TICK_RATE: NonZeroU64 = NonZeroU64::new(Grid::TICKS_PER_SECOND).unwrap();
 const PCM_RATE: Ratio = ratio(48_000, 1);
 const CAPS: SessionCaps = SessionCaps {
@@ -79,9 +154,11 @@ pub struct PceSession {
     lcd_shown: Option<Picture>,
     options: [OptionDef; 3],
     debugger: Box<debug::Debugger>,
+    integrity: bool,
     psg_muted: [bool; 6],
     cheats: Patches,
     devices: [PortDevice; 1],
+    switches: PcePadSwitches,
     info: CoreInfo,
 }
 
@@ -125,6 +202,7 @@ impl PceSession {
         let saves =
             PceSaveStore::ALL.map(|store| system.pce_save_image(store).map(save::Store::new));
         let states = state::States::new(&system);
+        let (device, label) = port_device(system.pce_profile().controller);
         let debugger = debug::Debugger::new(&system);
         Self {
             system,
@@ -148,12 +226,14 @@ impl PceSession {
             lcd_shown: None,
             options: pce_option_schema(),
             debugger,
+            integrity: false,
             psg_muted: [false; 6],
             cheats: Patches::default(),
             devices: [PortDevice {
-                id: PCE_JOYPAD,
-                label: "PC Engine Controller".into(),
+                id: device,
+                label: label.into(),
             }],
+            switches: PcePadSwitches::default(),
             info: CoreInfo {
                 name: "TopEmu PC Engine".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -218,6 +298,82 @@ impl PceSession {
         self.prediction = depth.map(|depth| (depth, self.system.slot()));
     }
 
+    /// Move the fitted pads' switches. Movies record each change. The digital
+    /// pad has none.
+    ///
+    /// # Errors
+    /// Refuses a full queue.
+    pub fn set_pad_switches(&mut self, switches: PcePadSwitches) -> Result<(), EventError> {
+        let controller = self.profile().controller;
+        let old = core::mem::replace(&mut self.switches, switches);
+        if controller == PceController::Digital {
+            return Ok(());
+        }
+        for (slot, device) in (0..).zip(controller.slots()) {
+            let turbo = (old.turbo != switches.turbo && device.buttons() > 3).then_some(
+                PceDeviceInput::Turbo {
+                    one: switches.turbo[0],
+                    two: switches.turbo[1],
+                },
+            );
+            let own = match device {
+                PceDevice::AvenuePad3 if old.avenue3 != switches.avenue3 => {
+                    Some(PceDeviceInput::Pad3Switch(switches.avenue3))
+                }
+                PceDevice::AvenuePad6 if old.avenue6 != switches.avenue6 => {
+                    Some(PceDeviceInput::Pad6Mode(switches.avenue6))
+                }
+                _ => None,
+            };
+            for input in [turbo, own].into_iter().flatten() {
+                self.push_input(None, PceHostInput::Device { slot, input })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Host pad levels for one slot. A mouse or an empty socket takes none.
+    fn pad_input(&mut self, at: Time, slot: u8, buttons: u16) -> Result<(), EventError> {
+        let device = self.profile().controller.slots()[usize::from(slot)];
+        if matches!(device, PceDevice::Mouse | PceDevice::Empty) {
+            return Ok(());
+        }
+        let pressed = PceButtons(pce_pad_from_host_buttons(buttons).0 & device.buttons());
+        let input = if self.profile().controller == PceController::Digital {
+            PceHostInput::Pad(pressed)
+        } else {
+            PceHostInput::Device {
+                slot,
+                input: PceDeviceInput::Buttons(pressed),
+            }
+        };
+        self.submit(at, input)
+    }
+
+    /// Relative movement, down positive, for every fitted mouse.
+    fn mouse_input(&mut self, at: Time, dx: i32, dy: i32, buttons: u8) -> Result<(), EventError> {
+        let narrow = |value: i32| {
+            i16::try_from(value.clamp(i16::MIN.into(), i16::MAX.into())).unwrap_or_default()
+        };
+        for (slot, device) in (0..).zip(self.profile().controller.slots()) {
+            if device == PceDevice::Mouse {
+                let input = PceDeviceInput::Mouse {
+                    dx: narrow(dx),
+                    dy: narrow(dy),
+                    buttons: buttons & 3,
+                };
+                self.submit(at, PceHostInput::Device { slot, input })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The device id of the controller port.
+    #[must_use]
+    pub const fn port_device(&self) -> u32 {
+        self.devices[0].id
+    }
+
     pub const fn set_viewport(&mut self, viewport: PceViewport) {
         self.viewport = viewport;
     }
@@ -266,6 +422,17 @@ impl PceSession {
     #[must_use]
     pub const fn machine(&self) -> &System<Pce> {
         &self.system
+    }
+
+    /// Admit a typed core input, such as a change to the device in a tap slot,
+    /// at `at` or at the current cut. Movies record it like any pad event.
+    ///
+    /// # Errors
+    /// Refuses past times, a full queue and inputs the fitted device does not
+    /// take.
+    pub fn push_input(&mut self, at: Option<Time>, input: PceHostInput) -> Result<(), EventError> {
+        let at = at.unwrap_or_else(|| self.cut());
+        self.submit(at, input)
     }
 
     /// Advance to an admission cut inside the current field, retaining its A/V
@@ -346,6 +513,14 @@ impl PceSession {
             let cut = self.cut();
             Some(Capture::new(cut, self.system.pce_field_info(cut)?.start))
         })
+    }
+
+    fn record_field_cadence(&mut self, info: top_core::av::FieldInfo, complete: bool) {
+        let period = info.end - info.start;
+        if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
+            self.field_ticks = period;
+        }
+        self.cadence = Some((period, complete && info.aligned));
     }
 
     fn capture_frame(
@@ -527,6 +702,10 @@ pub const fn pce_pad_from_host_buttons(buttons: u16) -> PceButtons {
         (0, PceButtons::II),
         (2, PceButtons::SELECT),
         (3, PceButtons::RUN),
+        (1, PceButtons::III),
+        (10, PceButtons::IV),
+        (9, PceButtons::V),
+        (11, PceButtons::VI),
         (4, PceButtons::UP),
         (5, PceButtons::DOWN),
         (6, PceButtons::LEFT),
@@ -600,8 +779,26 @@ impl CoreSession for PceSession {
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         let at = ev.at.unwrap_or_else(|| self.cut());
         let input = match ev.kind {
-            HostEventKind::Pad { port: 0, buttons } => {
-                PceHostInput::Pad(pce_pad_from_host_buttons(buttons))
+            HostEventKind::Pad { port: 0, buttons } => return self.pad_input(at, 0, buttons),
+            HostEventKind::TapPad {
+                port: 0,
+                socket,
+                buttons,
+                ..
+            } if socket < 5 && matches!(self.profile().controller, PceController::TurboTap(_)) => {
+                return self.pad_input(at, socket, buttons);
+            }
+            HostEventKind::Mouse {
+                port: 0,
+                dx,
+                dy,
+                buttons,
+            } => return self.mouse_input(at, dx, dy, buttons),
+            HostEventKind::Option { key, value }
+                if self.switches.with(&key, &value).is_some() && at == self.cut() =>
+            {
+                let switches = self.switches.with(&key, &value).unwrap_or(self.switches);
+                return self.set_pad_switches(switches);
             }
             HostEventKind::Reset(ResetKind::Soft) => PceHostInput::Reset,
             HostEventKind::Option { key, value } if key == PCE_VIEWPORT_KEY => {
@@ -684,11 +881,7 @@ impl CoreSession for PceSession {
                 self.confirm_saves();
             }
         }
-        let period = info.end - info.start;
-        if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
-            self.field_ticks = period;
-        }
-        self.cadence = Some((period, complete && info.aligned));
+        self.record_field_cadence(info, complete);
         self.digests = field
             .digest()
             .zip(capture.audio_digest(info.end))
@@ -773,7 +966,7 @@ impl CoreSession for PceSession {
         IntegrityReport::default()
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        Some(self)
+        (!self.integrity).then_some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
@@ -807,10 +1000,10 @@ impl PortSet for PceSession {
         if port == 0 { &self.devices } else { &[] }
     }
     fn device(&self, port: u32) -> Option<u32> {
-        (port == 0).then_some(PCE_JOYPAD)
+        (port == 0).then_some(self.port_device())
     }
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if (port, device) == (0, PCE_JOYPAD) {
+        if (port, device) == (0, self.port_device()) {
             Ok(())
         } else {
             Err(ControlError::Unsupported)

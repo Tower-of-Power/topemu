@@ -282,7 +282,9 @@ impl LynxCpuDebugger {
                 ))
             }
             RuleSelector::Access { .. } => Ok((compile_host_access_rule(rule)?, None)),
-            RuleSelector::ConditionalAccess { .. } => Err(DebugError::Unsupported),
+            RuleSelector::ConditionalAccess { .. } | RuleSelector::GbaWatch(_) => {
+                Err(DebugError::Unsupported)
+            }
             RuleSelector::Field { .. } => {
                 if rule.source != api::MIKEY {
                     return Err(DebugError::InvalidTarget);
