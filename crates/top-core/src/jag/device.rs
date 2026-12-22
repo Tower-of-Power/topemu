@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Hooks shared by the independent peripheral board adapters.
 
+use top_time::Time;
+
 use super::{
     SaveImage, SaveKind,
     bus::{Arbiter, Beat},

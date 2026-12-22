@@ -11,7 +11,7 @@ use top_core::{
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
     HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
+    OptionCategory, OptionDef, OptionSet, PortDevice, PortSet, Probe, ResetKind, RunControl,
     RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
     StopReason, Time, VideoOut,
 };
@@ -186,7 +186,7 @@ impl JagSession {
                     self.system.jag_set_pad(port, input::standard_pad(buttons))
                 }
                 Input::Reset => {
-                    let _accepted = self.system.jag_schedule_reset(at);
+                    let _ = self.system.jag_schedule_reset(at);
                 }
             }
         }
