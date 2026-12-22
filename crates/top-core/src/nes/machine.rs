@@ -17,13 +17,17 @@ use top_bus::{
 };
 use top_cart::nes::{fme7::Sunsoft5bState, loader::LoadError};
 use top_io::nes::NesPortDevice;
+use top_ppu::{Ppu, PpuRevision};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::Time;
 
 use super::{
     AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait, RicohCpu,
     apu_stub::{self, ApuFrameState},
-    debug::{NesDebugEvent, NesDebugHook, NesDebugView, ppu_register_effect},
+    debug::{
+        NesDebugEvent, NesDebugHook, NesDebugView, NesMemory, ppu_capture, ppu_register_effect,
+        secondary_access,
+    },
     dma::{
         DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer,
         NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
@@ -189,6 +193,109 @@ pub struct NesMachine {
     #[cfg(test)]
     pub(super) mapper_irq_at_m2: Option<u64>,
     pub(crate) board: NesBoardScalars,
+}
+
+impl NesMachine {
+    pub(super) fn debug_raster<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        hook: NesDebugHook<X>,
+        at: u64,
+    ) {
+        if !X::OBSERVED {
+            return;
+        }
+        let line = self.ppu.state.line;
+        let dot = self.ppu.state.dot;
+        if hook(
+            exec.exec,
+            NesDebugView(self),
+            NesDebugEvent::Raster { line, dot },
+            at,
+        ) {
+            exec.probe(&top_bus::ProbeEvent::Before {
+                master: 0,
+                addr: (u32::from(line) << 16) | u32::from(dot),
+                kind: top_bus::CycleKind::Read,
+                at,
+            });
+        }
+    }
+
+    pub(super) fn debug_after<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        hook: NesDebugHook<X>,
+        at: u64,
+        event: NesDebugEvent,
+    ) {
+        if !X::OBSERVED {
+            return;
+        }
+        if hook(exec.exec, NesDebugView(self), event, at) {
+            let (addr, value) = event.operand().unwrap_or_default();
+            let kind = if matches!(
+                event,
+                NesDebugEvent::Cpu { write: true, .. }
+                    | NesDebugEvent::Ppu { write: true, .. }
+                    | NesDebugEvent::Storage { write: true, .. }
+            ) {
+                top_bus::CycleKind::Write
+            } else {
+                top_bus::CycleKind::Read
+            };
+            exec.probe(&top_bus::ProbeEvent::After {
+                master: 0,
+                addr,
+                size: top_bus::Size::Byte,
+                pc: Some(u32::from(self.registers().pc)),
+                data: u32::from(value),
+                kind,
+                at,
+            });
+        }
+    }
+}
+
+impl NesMachine {
+    pub(super) fn debug_dot<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        hook: NesDebugHook<X>,
+        at: u64,
+        output: &mut impl top_bus::av::FrameSink,
+        journal: &mut alloc::vec::Vec<NesDebugEvent>,
+    ) -> super::ppu_regs::DotEvent {
+        let revision = PpuRevision::from_timing(self.config.profile.timing());
+        let secondary = secondary_access(&self.ppu.state, revision);
+        let rendering_dot = (self.ppu.state.line < 240
+            || self.ppu.state.line == revision.pre_render_line())
+            && self.ppu.state.effective_rendering();
+        let (state, mut bus) =
+            ppu_capture(&mut self.ppu, &mut self.cart, self.board.m2_cycle, journal);
+        bus.render = rendering_dot;
+        let dot = Ppu::tick_dot(state, revision, at, &mut bus, output);
+        for event in journal.drain(..) {
+            self.debug_after(exec, hook, at, event);
+        }
+        if let Some((offset, count, write)) = secondary {
+            for index in offset..offset + count {
+                let value = self.ppu.state.secondary_oam[index];
+                self.debug_after(
+                    exec,
+                    hook,
+                    at,
+                    NesDebugEvent::Storage {
+                        space: NesMemory::SecondaryOam,
+                        offset: index,
+                        value,
+                        write,
+                    },
+                );
+            }
+        }
+        dot
+    }
 }
 
 impl NesMachine {

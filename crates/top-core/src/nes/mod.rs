@@ -12,16 +12,17 @@
 //!
 //! | Physical unit | Implementation | Needs the kernel? |
 //! | --- | --- | --- |
-//! | NES-001, NES-101, PAL NES, HVC-001, HVC-101, Dendy boards | `machine`, `profile`, `scheduler`, `state` | Assembly only |
-//! | Ricoh CPU, APU and OAM/DMC DMA | `top-6502`, `top-apu`, `machine`, `apu_stub`, `dma` | Scheduler hookup only |
+//! | NES-001, NES-101, PAL NES, HVC-001, HVC-101, Dendy boards | `machine`, `top_nes::profile`, `scheduler`, `state` | Assembly only |
+//! | Ricoh CPU, APU and OAM/DMC DMA | `top-6502`, `top-apu`, `top_nes::cpu`, `apu_stub`, `dma` | Scheduler hookup only |
 //! | PPU and CIRAM | `top-ppu`, `ppu_regs` | No |
 //! | NES 72-pin / Famicom 60-pin cartridge slot | `board::NesBoard` | No in production |
 //! | NROM, discrete, MMC1/2/3/4/5, FME-7, VRC2/4/6/7, Namco 163 and tier-2 cartridges | `top-cart::nes` | No |
-//! | Sunsoft 5B PSG and VRC7 OPLL | `sunsoft5b`, `vrc7_audio` | No |
+//! | Sunsoft 5B PSG and VRC7 OPLL | `top_nes::{sunsoft5b, vrc7_audio}` | No |
+//! | Game Genie pass-through | `top_nes::game_genie`, `machine` | Board routing only |
 //! | FDS HVC-023 RAM adapter, HVC-022 drive, drive connection and Quick Disk | `top-cart::nes::fds` | No |
-//! | NES/Famicom 7-pin controller ports, hardwired pad leads, DA-15 and bottom expansion wiring | `joy`, `profile`, `machine`, `top_io::nes` | Board routing only |
-//! | Standard pads and RF Famicom pad 2 microphone | `joy` | No |
-//! | Zapper, Four Score, Hori 4 Players, Vaus, Power Pad, Family Trainer, SNES Mouse and passive adapter | `top_io::nes`, `joy` | No |
+//! | NES/Famicom 7-pin controller ports, hardwired pad leads, DA-15 and bottom expansion wiring | `top_nes::{joy, profile}`, `machine`, `top_io::nes` | Board routing only |
+//! | Standard pads and RF Famicom pad 2 microphone | `top_nes::joy` | No |
+//! | Zapper, Four Score, Hori 4 Players, Vaus, Power Pad, Family Trainer, SNES Mouse and passive adapter | `top_io::nes`, `top_nes::joy` | No |
 //! | HVC-007 Family BASIC keyboard and HVC-008 Data Recorder | `family_basic`, `top_io::nes_famibasic`, `top_io::cassette` | No; WAV import uses the Atari 2600 tape decoder |
 //! | HVC-031 3D glasses and HVC-032 adapter | `shutter` | No; depends on Sega's shared eye type |
 //!
