@@ -18,7 +18,7 @@ fn after(cycle: u64) -> GbaCut {
     GbaCut::new(cut(cycle).edge() + 1)
 }
 
-fn link(count: usize, cold_receiver: bool) -> System<GbaLink> {
+fn link(count: usize) -> System<GbaLink> {
     let (boot, bios) =
         resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::Intro, None).unwrap();
     let mut system = System::new_gba_link(GbaLinkConfig {
@@ -29,21 +29,12 @@ fn link(count: usize, cold_receiver: bool) -> System<GbaLink> {
             GbaLinkTopology::Chain
         },
         seats: (0..count)
-            .map(|i| {
-                let mut config = fixture_config(vec![0; 4].into_boxed_slice(), boot, bios.clone());
-                if i == 1 && cold_receiver {
-                    config.identity.content = GbaContent::NoPak;
-                    config.rom = Vec::new().into_boxed_slice();
-                }
-                config
-            })
+            .map(|_| fixture_config(vec![0; 4].into_boxed_slice(), boot, bios.clone()))
             .collect(),
     })
     .unwrap();
-    for (i, seat) in system.machine.sys.seats.iter_mut().enumerate() {
-        if i != 1 || !cold_receiver {
-            seat.bios.fill(0);
-        }
+    for seat in &mut system.machine.sys.seats {
+        seat.bios.fill(0);
     }
     system
 }
@@ -81,7 +72,7 @@ fn normal8_and_normal32_crossed_data_and_exclusive_completion() {
         (0, Size::Word, 0x12a, 512, [0x12a5, 0x563c]),
         (0x1002, Size::Long, 0x120, 256, [0x0123_4567, 0x89ab_cdef]),
     ] {
-        let mut system = link(2, false);
+        let mut system = link(2);
         for i in 0..2 {
             write_control(&mut system, i, 0, mode);
         }
@@ -150,7 +141,7 @@ fn positional(system: &System<GbaLink>) -> Vec<u8> {
 fn multiplayer_order_and_atomic_midround_restore() {
     for (count, budget) in [(2, 5755), (3, 8376), (4, 10_486)] {
         let words = [0x1234, 0x5678, 0x9abc, 0xdef0];
-        let mut system = link(count, false);
+        let mut system = link(count);
         start_multi(&mut system, &words[..count]);
         run(&mut system, cut(3000));
         let mut slot = system.gba_link_slot();
@@ -201,7 +192,7 @@ fn multiplayer_order_and_atomic_midround_restore() {
 
 #[test]
 fn gpio_falling_si_wakes_only_the_stopped_seat() {
-    let mut system = link(2, false);
+    let mut system = link(2);
     write(&mut system, 0, 1, 0x134, Size::Word, 0x8088);
     write(&mut system, 1, 1, 0x134, Size::Word, 0x8100);
     run(&mut system, after(1));
@@ -229,29 +220,118 @@ fn gpio_falling_si_wakes_only_the_stopped_seat() {
     assert_eq!(read(&system, 1, 0x202, Size::Byte), 0);
 }
 
+const PARAM: u32 = 0x0200_2000;
+const PAYLOAD: u32 = 0x0200_1000;
+const ENTRY: u32 = 0x0200_00c0;
+const SPIN: u32 = 0xeaff_fffe;
+
+fn wait_receiver(system: &mut System<GbaLink>, cycle: &mut u64) {
+    // The guest must rearm between rounds. The upper bound allows for the
+    // BIOS's startup and its polling/response work.
+    for _ in 0..128 {
+        if read(system, 1, 0x128, Size::Word) & 0x3081 == 0x1080 {
+            return;
+        }
+        *cycle += 256;
+        run(system, after(*cycle));
+    }
+    panic!("empty-slot BIOS did not arm Normal32");
+}
+
+fn exchange(system: &mut System<GbaLink>, cycle: &mut u64, word: u16) -> u16 {
+    wait_receiver(system, cycle);
+    *cycle += 1;
+    write(system, 0, *cycle, 0x120, Size::Long, u32::from(word));
+    run(system, after(*cycle));
+    *cycle += 1;
+    write_control(system, 0, *cycle, 0x1081);
+    *cycle += 2048;
+    run(system, after(*cycle));
+    crate::gba::board::low_halfword(read(system, 0, 0x120, Size::Long) >> 16)
+}
+
+fn send_header(system: &mut System<GbaLink>, cycle: &mut u64, header: &[u16]) {
+    // The caller-owned discovery and header sequence from the open BIOS
+    // spec. SWI 25 owns the payload transfer on the sender.
+    assert_eq!(exchange(system, cycle, 0x6200), 0);
+    for _ in 0..16 {
+        assert_eq!(exchange(system, cycle, 0x6200), 0x7202);
+    }
+    assert_eq!(exchange(system, cycle, 0x6102), 0x7202);
+    for (index, word) in (0u16..).zip(header) {
+        assert_eq!(exchange(system, cycle, *word), ((0x60 - index) << 8) | 2);
+    }
+    assert_eq!(exchange(system, cycle, 0x6200), 0x0002);
+    assert_eq!(exchange(system, cycle, 0x6202), 0x7202);
+    assert_eq!(exchange(system, cycle, 0x6381), 0x7202);
+    assert_eq!(exchange(system, cycle, 0x6381), 0x735a);
+    assert_eq!(exchange(system, cycle, 0x6469), 0x735a);
+}
+
 #[test]
-fn cartridge_less_receiver_executes_bios_and_arms_the_cable() {
-    let mut system = link(2, true);
+fn single_pak_boots_downloaded_code_through_guest_bios() {
+    let (sender_boot, bios) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+    let (receiver_boot, receiver_bios) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::Intro, None).unwrap();
+    let rom = [
+        0xe59f_0014, // ldr r0, =PARAM
+        0xe590_2048, // ldr r2, [r0, #0x48]
+        0xe352_0000, // cmp r2, #0
+        0x0aff_fffc, // beq to poll
+        0xe3a0_1000, // mov r1, #0 (slow Normal32)
+        0xef25_0000, // swi MultiBoot
+        SPIN,
+        PARAM,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let mut receiver = fixture_config(Vec::new().into_boxed_slice(), receiver_boot, receiver_bios);
+    receiver.identity.content = GbaContent::NoPak;
+    let mut system = System::new_gba_link(GbaLinkConfig {
+        instance: NonZeroU64::MIN,
+        topology: GbaLinkTopology::Crossed,
+        seats: vec![fixture_config(rom, sender_boot, bios), receiver],
+    })
+    .unwrap();
     assert_eq!(system.gba_link_identities()[1].content, GbaContent::NoPak);
     assert_eq!(system.gba_link_backup(SeatId(1)), None);
+    assert_eq!(system.gba_link_peek(SeatId(1), ENTRY, Size::Long), Some(0));
+
+    write_control(&mut system, 0, 10, 0x1000);
+    let mut cycle = 20_000;
+    run(&mut system, after(cycle));
+    let header: Vec<u16> = (0..0x60).map(|i| 0x1100 ^ i * 19).collect();
+    send_header(&mut system, &mut cycle, &header);
+    let sender = &mut system.machine.sys.seats[0];
+    let mut params = [0; 0x4c];
+    params[0x14] = 0x69;
+    params[0x19..0x1c].copy_from_slice(&[0x5a, 0xff, 0xff]);
+    params[0x1c] = 0x81;
+    params[0x1e] = 2;
+    params[0x20..0x24].copy_from_slice(&PAYLOAD.to_le_bytes());
+    params[0x24..0x28].copy_from_slice(&(PAYLOAD + 0x100).to_le_bytes());
+    params[0x48] = 1; // release the caller's poll loop
+    let mut payload = [0; 0x100];
+    let mark = 0xe3a0_8042u32; // mov r8, #0x42
+    // The BIOS writes mode and slot metadata at ENTRY+4. Skip this word
+    // and loop at ENTRY+8 after executing a register sentinel.
+    payload[..4].copy_from_slice(&0xea00_0000u32.to_le_bytes());
+    payload[8..12].copy_from_slice(&mark.to_le_bytes());
+    payload[12..16].copy_from_slice(&SPIN.to_le_bytes());
+    assert!(sender.ewram.write(0x1000, &payload));
+    assert!(sender.ewram.write(0x2000, &params));
+
+    run(&mut system, cut(cycle + 500_000));
+    let sender = system.machine.sys.seats[0].cpu.snapshot();
+    let receiver = system.machine.sys.seats[1].cpu.snapshot();
+    assert_eq!(sender.execute_address, 0x0800_0018);
+    assert_eq!(sender.architecture.r[0], 0);
+    assert_eq!(receiver.execute_address, ENTRY + 12);
+    assert_eq!(receiver.architecture.r[8], 0x42);
     assert_eq!(
-        system.gba_link_peek(SeatId(1), 0x0200_0000, Size::Long),
-        Some(0)
+        system.gba_link_peek(SeatId(1), ENTRY + 4, Size::Word),
+        Some(0x0102)
     );
-
-    // The open BIOS polls Normal32 first. Leave the external clock absent
-    // through reset and check that actual BIOS instructions armed the port.
-    run(&mut system, cut(20_000));
-    let seat = &system.machine.sys.seats[1];
-    assert!(seat.cpu.snapshot().execute_address < 0x4000);
-    assert_eq!(read(&system, 1, 0x128, Size::Word) & 0x3081, 0x1080);
-
-    write_control(&mut system, 0, 20_000, 0x1000);
-    run(&mut system, after(20_000));
-    write(&mut system, 0, 20_001, 0x120, Size::Long, 0x0123_4567);
-    run(&mut system, after(20_001));
-    write_control(&mut system, 0, 20_002, 0x1083);
-    run(&mut system, after(20_258));
-    assert_eq!(read(&system, 1, 0x120, Size::Long), 0x0123_4567);
-    assert_eq!(read(&system, 1, 0x128, Size::Word) & 0x80, 0);
 }
