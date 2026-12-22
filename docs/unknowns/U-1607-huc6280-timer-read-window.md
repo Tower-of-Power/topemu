@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "What does the timer return just before and after underflow and immediately after stopping it?"
+impact: high
+impact_note: "timer polling and timing diagnostics."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1607 — HuC6280 timer read window
 
 ## Question

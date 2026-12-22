@@ -1,3 +1,11 @@
+---
+system: sms
+component: "SMS1 sprite zoom"
+question: "For N=1…8 selected sprites at R1.D0=1, which SAT ranks double in width on the 315-5124?"
+impact: medium
+impact_note: sprite widths
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0410 — SMS1 horizontal sprite zoom by scanline occupancy
 

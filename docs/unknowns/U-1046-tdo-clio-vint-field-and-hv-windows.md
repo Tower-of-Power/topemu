@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "CLIO video sync / VINT"
+question: "Are `VINT0`/`VINT1` field-gated by `F0` or fired every field, what is their exact `HCNT` phase, and do `VCNT` values 0..3 exist across NTSC/PAL sync windows?"
+impact: high
+impact_note: "frame pacing, tearing and VDLP alignment"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1046 — CLIO VINT0/VINT1 field gating, HCNT trigger phase, and H/V wrap windows
 

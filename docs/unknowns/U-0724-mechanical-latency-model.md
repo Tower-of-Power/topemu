@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Seek latency"
+question: "What determines the physical seek-to-first-sector time (distance, mode, rotation, spindle)?"
+impact: medium
+impact_note: "small-file load times"
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0724 — mechanical latency model
 

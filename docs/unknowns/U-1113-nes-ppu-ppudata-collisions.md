@@ -1,3 +1,11 @@
+---
+system: nes
+component: "PPUDATA and palette access collisions"
+question: "Which byte and address reach the PPU bus on coincident CPU $2007 accesses and fetch strobes, and which CPU/PPU alignments corrupt palette reads or palette RAM?"
+impact: high
+impact_note: "DMA-induced reads and raster effects can change buffered data, mapper traffic and palette contents"
+filed_from: "NES PPU research (#499)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1113 — PPUDATA and palette access collisions
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "Board revision behaviours"
+question: "How do TAS behaviour on later revisions, VSRAM size, Z80 open-bus reads, and VRAM mapping differ across MD board revisions?"
+impact: medium
+impact_note: "one ROM should fingerprint the revision"
+---
 # U-0012 — Revision fingerprint behaviours: TAS, VSRAM size, Z80 open bus, VRAM mapping
 
 - System: `md`

@@ -1,3 +1,10 @@
+---
+system: all
+component: "Bus arbitration (all systems)"
+question: "When two masters request a shared bus (or a line changes) on the same clock edge, who wins on real hardware — and what is the physical clock phase ..."
+impact: high
+impact_note: determinism claims rest on unmeasured ties
+---
 # U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board
 
 - System: `all`

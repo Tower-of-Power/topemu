@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF direct GPIO and peripherals"
+question: "What should happen when a program reads or writes the address, data-in, data-out and mode registers directly, or touches the clock, timer, random-number or flash-size registers a startup library reads?"
+impact: medium
+impact_note: "direct bus-driving programs."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3119 — ELF direct GPIO and peripherals
 

@@ -1,3 +1,9 @@
+---
+system: jag
+component: controller ports
+question: "Do lines glitch during insertion or removal, and does any program depend on it?"
+impact: low
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2876 — Reads while a controller is inserted or removed
 

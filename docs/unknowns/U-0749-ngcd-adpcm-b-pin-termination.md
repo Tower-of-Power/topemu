@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "ADPCM-B pins on CD"
+question: "What happens electrically on the PAD, PA, PMPX and /POE pins of the discrete OPNB on CD boards? Are any pulled or tied, and what do YSA/YSA2 feed to their integrated equivalent after Start?"
+impact: low
+impact_note: "no B playback on CD"
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0749 — Neo Geo CD unused ADPCM-B bus
 
 - **Question** — What happens electrically on the PAD, PA, PMPX and /POE pins of the discrete OPNB on CD boards? Are any pulled or tied, and what do YSA/YSA2 feed to their integrated equivalent after Start?

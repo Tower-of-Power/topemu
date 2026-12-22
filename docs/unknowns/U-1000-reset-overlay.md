@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Reset ROM overlay decode"
+question: "Which low-address reads mirror ROM at reset, which write drops the overlay, and does that store reach RAM? (Stage 2 contract settled: `0x0000_0000..=0x00FF_FFFF` write clears regardless of `MSYSBits` and forwards to decoded RAM; hardware confirmation open.)"
+impact: high
+impact_note: "determines the reset vector and when the firmware can first write RAM"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1000 — Reset ROM overlay decode
 

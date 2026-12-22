@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "VDP status"
+question: "What five low bits are returned before, during and after overflow in each mode and on each family?"
+impact: medium
+impact_note: sprite polling
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0406 — Status D4–0 versus sprite evaluation
 

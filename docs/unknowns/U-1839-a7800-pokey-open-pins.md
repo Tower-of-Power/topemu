@@ -1,3 +1,10 @@
+---
+system: a7800
+component: "Unconnected POKEY pins on cartridge boards"
+question: "Do other boards leave the pot, keyboard and serial pins open, and what do the read registers return?"
+impact: low
+filed_from: "[S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585)"
+---
 # U-1839 — Unconnected POKEY pins on cartridge boards
 
 - System: `a7800`

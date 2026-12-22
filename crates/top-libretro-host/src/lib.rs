@@ -24,6 +24,30 @@ pub use ffi::*;
 
 use top_host_api::{CoreSession, EventError, HostEvent, HostEventKind};
 
+/// Borrowed view of one `SET_MEMORY_MAPS` descriptor and its readable slice,
+/// valid only between frames while the session is borrowed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MemoryRegionView<'a> {
+    pub flags: u64,
+    pub offset: usize,
+    pub start: usize,
+    pub select: usize,
+    pub disconnect: usize,
+    pub len: usize,
+    pub data: &'a [u8],
+    pub addrspace: &'a str,
+}
+
+/// Borrowed snapshot of a hosted core's guest memory between runs:
+/// `SET_MEMORY_MAPS` descriptors (when published) plus fallback raw
+/// `SYSTEM_RAM` and `SAVE_RAM` buffers.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HostedMemoryView<'a> {
+    pub regions: Vec<MemoryRegionView<'a>>,
+    pub system_ram: &'a [u8],
+    pub save_ram: &'a [u8],
+}
+
 /// Sparse pad changes indexed by the caller's run number. Each scripted
 /// port is neutral before its first change. Applying a run after a restore
 /// reconstructs that run's inputs even if the script has no change there.

@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "DPC+"
+question: "Beyond the four known driver digests, which DPC+ drivers clear the fractional counter on FRACLOW writes, and how should an unknown driver behave?"
+impact: medium
+impact_note: "playfield stability of bB games depends on it."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1486 — DPC+ driver variants
 

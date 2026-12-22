@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Matrix mapper edge cases"
+question: "What are the physical Matrix lane decode, startup aperture, transfer latency and invalid-command results?"
+impact: unrated
+filed_from: "S-GBA-CART (#471)"
+---
 # U-2664 — GBA Matrix mapper edge cases
 
 **Question.** What are the physical Matrix lane decode, startup aperture, transfer latency and invalid-command results?

@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "CPU VRAM access slots on CD"
+question: "Which slow and fast VRAM slots accept a CPU access on GRC and GRZ, and what happens to early reads or overlapping writes?"
+impact: medium
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0730 — CPU VRAM access slots on CD
 

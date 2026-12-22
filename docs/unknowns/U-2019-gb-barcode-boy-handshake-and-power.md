@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Barcode Boy discovery and power"
+question: "How does the reader respond to malformed discovery, reset, interrupted connections and later adapters?"
+impact: medium
+impact_note: "Discovery gates games that require the scanner"
+filed_from: "[Barcode Boy](../../crates/top-core/src/gb/barcode.rs) and [Pocket Sonar](../../crates/top-core/src/gb/cart/sonar.rs) specs (issue #821)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2019 — Barcode Boy discovery errors, idle levels and power
 

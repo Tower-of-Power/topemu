@@ -1,3 +1,11 @@
+---
+system: mcd
+component: "Internal backup RAM"
+question: "What does a never-written or battery-dead internal BRAM hold?"
+impact: low
+impact_note: first boot with no save file
+filed_from: "Mega CD disc-boot spec (`crates/top-core/src/mcd/mod.rs`) on 2026-12-10"
+---
 # U-0551 — Contents of a never-written or battery-dead internal backup RAM
 
 - System: `mcd`

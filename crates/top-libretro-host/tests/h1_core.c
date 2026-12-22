@@ -7,7 +7,8 @@
 
 enum scenario {
     FRONTEND, OPTIONS_V0, OPTIONS_V1, OPTIONS_V2, VARIABLE_SIZE,
-    SINGLE_SESSION, INCOMPLETE, MUST_INITIALIZE, VFS, HARDWARE
+    SINGLE_SESSION, INCOMPLETE, MUST_INITIALIZE, VFS, HARDWARE,
+    SPARSE_PORTS, MEMORY_MAP, VFS_SYMLINK
 };
 
 enum lifecycle { CLOSED, REGISTERED, INITIALIZED, LOADED, AV_QUERIED, UNLOADED };
@@ -18,6 +19,7 @@ static unsigned ports;
 static unsigned options_version;
 static uint8_t frames;
 static uint8_t sram[32];
+static uint8_t sys_ram[16];
 static retro_environment_t env;
 static retro_video_refresh_t video;
 static retro_input_poll_t poll;
@@ -66,6 +68,8 @@ void retro_init(void)
     assert(phase == REGISTERED && video && poll && input);
     phase = INITIALIZED;
     memset(sram, 0, sizeof(sram));
+    for (unsigned i = 0; i < sizeof(sys_ram); i++)
+        sys_ram[i] = (uint8_t)(0x10u + i);
     frames = 0;
     ports = 0;
     disc = 0;
@@ -215,11 +219,15 @@ static bool messages(bool loading)
 
 static bool register_frontend(void)
 {
+    static const struct retro_controller_description port0_devices[] = {
+        { "RetroPad", RETRO_DEVICE_JOYPAD },
+        { "Analog", RETRO_DEVICE_ANALOG },
+    };
     static const struct retro_controller_description joypad[] = {
         { "RetroPad", RETRO_DEVICE_JOYPAD },
     };
     struct retro_controller_info controllers[] = {
-        { joypad, 1 }, { joypad, 1 }, { joypad, 1 }, { 0 },
+        { port0_devices, 2 }, { joypad, 1 }, { joypad, 1 }, { 0 },
     };
     struct retro_disk_control_ext_callback disk = {
         .set_eject_state = set_eject, .get_eject_state = get_eject,
@@ -281,11 +289,52 @@ bool retro_load_game(const struct retro_game_info *game)
     case VARIABLE_SIZE: case SINGLE_SESSION: case INCOMPLETE: case MUST_INITIALIZE:
         loaded = register_quirks();
         break;
-    case VFS: {
+    case VFS:
+    case VFS_SYMLINK: {
         struct retro_vfs_interface_info info = { .required_interface_version = 3 };
         loaded = env(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &info)
             && info.required_interface_version == 3 && info.iface;
         vfs = info.iface;
+        break;
+    }
+    case SPARSE_PORTS: {
+        static const struct retro_controller_description joypad[] = {
+            { "RetroPad", RETRO_DEVICE_JOYPAD },
+        };
+        struct retro_controller_info controllers[] = {
+            { joypad, 1 }, { joypad, 0 }, { joypad, 1 }, { 0 },
+        };
+        loaded = env(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, controllers);
+        break;
+    }
+    case MEMORY_MAP: {
+        static const struct retro_memory_descriptor descriptors[] = {
+            {
+                .flags = RETRO_MEMDESC_SYSTEM_RAM,
+                .ptr = sys_ram,
+                .offset = 4,
+                .start = 0x00ff0000u,
+                .select = 0,
+                .disconnect = 0,
+                .len = 8,
+                .addrspace = "wram",
+            },
+            {
+                .flags = RETRO_MEMDESC_SAVE_RAM,
+                .ptr = NULL,
+                .offset = 0,
+                .start = 0,
+                .select = 0,
+                .disconnect = 0,
+                .len = 4,
+                .addrspace = "null",
+            },
+        };
+        struct retro_memory_map map = {
+            .descriptors = descriptors,
+            .num_descriptors = 2,
+        };
+        loaded = env(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
         break;
     }
     case HARDWARE: {
@@ -314,8 +363,9 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
-    assert(phase == AV_QUERIED && port < (mode == FRONTEND ? 3u : 2u));
-    assert(device == RETRO_DEVICE_JOYPAD || device == RETRO_DEVICE_NONE);
+    assert(phase == AV_QUERIED && port < (mode == FRONTEND || mode == SPARSE_PORTS ? 3u : 2u));
+    assert(device == RETRO_DEVICE_JOYPAD || device == RETRO_DEVICE_ANALOG
+        || device == RETRO_DEVICE_NONE);
     ports |= 1u << port;
 }
 
@@ -368,6 +418,10 @@ static void run_frontend(void)
     const char *user = NULL;
     sram[10] = env(RETRO_ENVIRONMENT_GET_USERNAME, &user) && user
         && strcmp(user, "Fixture Player") == 0;
+    sram[11] = (uint8_t)input(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A);
+    const uint16_t mask = (uint16_t)input(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+    sram[12] = (uint8_t)(mask & 0xffu);
+    sram[13] = (uint8_t)((mask >> 8) & 0xffu);
 }
 
 /* Each byte reports one result, in the order checked by h1.rs. */
@@ -441,9 +495,36 @@ static void run_vfs(void)
     sram[STAT_REMOVED] = vfs->stat(renamed, NULL) == 0;
 }
 
+static void run_vfs_symlink(void)
+{
+    const char *save = NULL;
+    if (!env(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save) || !save)
+        return;
+    struct retro_vfs_dir_handle *listing = vfs->opendir(save, false);
+    if (!listing)
+        return;
+    while (vfs->readdir(listing)) {
+        const char *name = vfs->dirent_get_name(listing);
+        const bool is_dir = vfs->dirent_is_dir(listing);
+        if (!name)
+            continue;
+        if (strcmp(name, "link_to_dir") == 0) {
+            sram[0] = 1;
+            sram[1] = is_dir;
+        } else if (strcmp(name, "link_to_file") == 0) {
+            sram[2] = 1;
+            sram[3] = is_dir;
+        } else if (strcmp(name, "dangling_link") == 0) {
+            sram[4] = 1;
+            sram[5] = is_dir;
+        }
+    }
+    (void)vfs->closedir(listing);
+}
+
 void retro_run(void)
 {
-    assert(phase == AV_QUERIED && ports == (mode == FRONTEND ? 7u : 3u));
+    assert(phase == AV_QUERIED && ports == (mode == FRONTEND || mode == SPARSE_PORTS ? 7u : 3u));
     poll();
     if (mode == FRONTEND)
         run_frontend();
@@ -452,6 +533,8 @@ void retro_run(void)
             mutate_option();
         if (mode == VFS)
             run_vfs();
+        if (mode == VFS_SYMLINK)
+            run_vfs_symlink();
     }
     frames++;
     const uint16_t pixels[4] = { frames, 0, 0, 0 };
@@ -460,7 +543,7 @@ void retro_run(void)
 
 size_t retro_serialize_size(void)
 {
-    assert(phase == AV_QUERIED && ports == (mode == FRONTEND ? 7u : 3u));
+    assert(phase == AV_QUERIED && ports == (mode == FRONTEND || mode == SPARSE_PORTS ? 7u : 3u));
     if (mode == MUST_INITIALIZE && frames == 0)
         return 0;
     return mode == VARIABLE_SIZE && (frames & 1) != 0 ? 8 : 4;
@@ -487,8 +570,23 @@ bool retro_unserialize(const void *data, size_t size)
     return true;
 }
 
-void *retro_get_memory_data(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM ? sram : NULL; }
-size_t retro_get_memory_size(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM ? sizeof(sram) : 0; }
+void *retro_get_memory_data(unsigned id)
+{
+    if (id == RETRO_MEMORY_SAVE_RAM)
+        return sram;
+    if (id == RETRO_MEMORY_SYSTEM_RAM && mode == MEMORY_MAP)
+        return sys_ram;
+    return NULL;
+}
+
+size_t retro_get_memory_size(unsigned id)
+{
+    if (id == RETRO_MEMORY_SAVE_RAM)
+        return sizeof(sram);
+    if (id == RETRO_MEMORY_SYSTEM_RAM && mode == MEMORY_MAP)
+        return sizeof(sys_ram);
+    return 0;
+}
 
 void retro_cheat_reset(void) { sram[31] = 0; }
 

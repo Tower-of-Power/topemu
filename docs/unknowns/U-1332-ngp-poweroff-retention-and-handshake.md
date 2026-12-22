@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Power retention"
+question: "What exact B6/HALT sequence completes shutdown and what RAM domains survive battery and switch transitions?"
+impact: high
+impact_note: "reliable profile commits and wake-up"
+---
 # U-1332 — Power retention
 
 ## Question

@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC light-pen and RNMI inputs on the 5200"
+question: "Trace LP/RNMI input paths on the three 5200 boards."
+impact: low
+impact_note: "optional input and reset paths."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1917 — ANTIC light-pen and RNMI inputs on the 5200
 
 ## Question

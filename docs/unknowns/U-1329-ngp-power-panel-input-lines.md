@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Power and panel"
+question: "What are the Power polarity, debounce, sampling and the full meaning of $B0/$B1 high bits?"
+impact: medium
+impact_note: power event delivery and backup checks
+---
 # U-1329 — Power and panel
 
 ## Question

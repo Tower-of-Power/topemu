@@ -268,6 +268,9 @@ pub trait Hooks: Copy {
         Self::VDP_RASTER
     }
     fn vdp_raster(self, _event: top_bus::av::md_raster::MdRasterEvent) {}
+    /// Compile-time gate for presentation layer records (`vdp_layer`).
+    const VDP_LAYERS: bool = false;
+    fn vdp_layer(self, _event: top_bus::av::md_layers::MdLayerEvent<'_>) {}
     /// Attribute direct SH turns to the individual CPUs and count Sub
     /// retirements on the combined Play path.
     const SPLIT_SH: bool = false;
@@ -318,6 +321,10 @@ impl<H: Hooks> Hooks for Inclusive<H> {
     }
     fn vdp_raster(self, event: top_bus::av::md_raster::MdRasterEvent) {
         self.0.vdp_raster(event);
+    }
+    const VDP_LAYERS: bool = H::VDP_LAYERS;
+    fn vdp_layer(self, event: top_bus::av::md_layers::MdLayerEvent<'_>) {
+        self.0.vdp_layer(event);
     }
     fn cause(self) -> top_bus::observe::Cause {
         self.0.cause()

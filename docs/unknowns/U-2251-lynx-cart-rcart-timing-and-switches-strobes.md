@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Cartridge bus / `RCART0`–`RCART1`"
+question: "What are the exact 16 MHz costs of `RCART0`/`RCART1` reads/writes, `SWITCHES` (`$FCB1`) strobe bits 1–2, and unpopulated `RCART1` readback?"
+impact: medium
+impact_note: "streaming loader timing and `RCART1` probes; Gearlynx +7/0 cycles, bits 1–2=0, `$FF`"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2251 — `RCART0`/`RCART1` cycle timing, `SWITCHES` strobe bits and unpopulated `RCART1` readback
 

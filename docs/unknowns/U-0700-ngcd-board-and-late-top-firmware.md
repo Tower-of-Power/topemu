@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD PCB assignments and late top-loader ROMs"
+question: "What implements DMA/IRQ on CDZ and the CDROM-1 prototype board, and which original hashes and regions go with TOP-SP1-2 and TOP-SP1-3?"
+impact: medium
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0700 — Neo Geo CD PCB assignments and late top-loader ROMs
 

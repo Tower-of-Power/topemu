@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Cartridge `AUDIN` wiring"
+question: "What level does an `AUDIN`-banked cartridge see when `IODIR` bit 4 is input, and how does it interact with dual `AUDIN` + EEPROM boards?"
+impact: medium
+impact_note: "*Alpine Games* and 1 MiB carts; Gearlynx clears cart AUDIN to 0 when `IODIR.4 = 0`, undriven readback 1"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2253 — `AUDIN` bank-select level when `IODIR` bit 4 is input
 

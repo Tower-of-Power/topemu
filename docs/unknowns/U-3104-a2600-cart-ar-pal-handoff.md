@@ -1,3 +1,11 @@
+---
+system: a2600
+component: cartridge
+question: "Does the PAL BIOS leave the same finished-load state as the NTSC BIOS?"
+impact: medium
+impact_note: "Note 20 rests on a static reading of the NTSC image only."
+filed_from: "Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3104 — Supercharger finished-load state of the PAL BIOS
 

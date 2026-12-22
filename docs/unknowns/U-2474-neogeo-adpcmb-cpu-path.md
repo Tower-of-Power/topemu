@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "ADPCM-B CPU data path"
+question: "What do writes to $18, to the record and speaker bits of $10 and to the low bits of $11 do on a YM2610, and are the generic chip's CPU-driven and record modes reachable?"
+impact: low
+impact_note: "drivers that write $18 or set ignored bits of $10 and $11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2474 — ADPCM-B CPU data path
 

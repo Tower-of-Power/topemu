@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 PSG channels 4 and 5"
+question: "Do channel 4's and 5's frequency counter and wave address keep running while `NE` is set?"
+impact: low
+impact_note: phase of a wave after noise
+filed_from: "[HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1616 — HuC6280 PSG waveform address while noise is enabled
 

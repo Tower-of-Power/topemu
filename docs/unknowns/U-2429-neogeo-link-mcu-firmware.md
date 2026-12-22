@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Link MCU firmware identity and availability"
+question: "Is the HD6301V1 firmware the same on all three linkable cartridges, which image shipped on final boards, and can a user obtain it for a model of the part?"
+impact: low
+impact_note: "a level-2 link model"
+filed_from: "link-cable section of the [Neo Geo MVS specification](../../crates/top-neogeo/src/mvs.rs) (issue #974) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2429 — Link MCU firmware identity and availability
 

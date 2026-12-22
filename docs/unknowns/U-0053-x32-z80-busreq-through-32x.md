@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Z80 bus with 32X attached"
+question: "With the 32X enabled, does the 68K-to-Z80 bus-request/acknowledge path behave exactly as on a bare Mega Drive, or does the 32X I/O mapping alter it?"
+impact: medium
+impact_note: "32X titles still use Z80 sound drivers"
+---
 # U-0053 — 68K-to-Z80 bus request behaviour with the 32X attached
 
 - System: `32x`

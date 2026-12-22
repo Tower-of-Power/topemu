@@ -6,7 +6,10 @@
 //! Atari 400, 800, XL, XE and XEGS. Only the original 800 has the second,
 //! right-hand slot. The left slot can drive either memory window. The
 //! right-hand slot can drive the lower window and respond to cartridge
-//! control cycles. \[1] \[9] (consensus for the left slot and window decode).
+//! control cycles. On the 800 use the primary slot ahead of the right slot
+//! for overlapping reads, as in Altirra's separate layer priorities. CCTL
+//! write strobes reach both slots subject to downstream gating. \[1] \[9]
+//! (consensus for window decode; single-source \[12] for priority).
 //!
 //! ## Overview
 //!
@@ -279,3 +282,5 @@
 //!     and `crates/top-cart/src/a5200/mod.rs:89–112` (local CART policy).
 //! 11. [M-A8 epic #1805](https://github.com/Tower-of-Power/topemu/issues/1805),
 //!     D11 and the repository's determinism rule.
+//! 12. Altirra 4.40, `src/Altirra/source/simulator.cpp:3098–3104` and
+//!     `src/Altirra/h/memorymanager.h:110–125` (primary/right slot priorities).

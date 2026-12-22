@@ -1,3 +1,9 @@
+---
+system: md / pbc
+component: "PBC extended height"
+question: "What does an MD/PBC draw for the SMS2 extended-height selections?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0500 — What does an MD/PBC draw for the SMS2 extended-height selections?
 

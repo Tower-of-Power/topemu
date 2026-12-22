@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "DMA channels"
+question: "Which DMA bits are stored and when do reload, exhaustion and FIFO completion become visible?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1037 — DMA register masks, reload and completion semantics
 
 - **Question** — Which DMA bits are stored and when do reload, exhaustion and FIFO completion become visible?

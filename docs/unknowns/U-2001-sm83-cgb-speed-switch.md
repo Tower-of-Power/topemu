@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CGB speed switch"
+question: "How long does the CPU pause after STOP with KEY1 armed, in which cycle does the speed bit flip, what are the PPU and APU alignment modes after the switch (including..."
+impact: medium
+impact_note: "Every CGB game that changes speed pauses; titles that switch with the LCD on or time the pause with DIV or..."
+filed_from: "[SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2001 — CGB speed-switch pause and transient
 

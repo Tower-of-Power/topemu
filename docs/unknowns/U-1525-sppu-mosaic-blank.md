@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "What mosaic counter and held index survive a size/enable change, and which partial fetches survive force blank or a mode change?"
+impact: medium
+impact_note: "blank release and mosaic raster effects."
+---
 # U-1525 — Live mosaic and the fetch pipeline after force blank
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

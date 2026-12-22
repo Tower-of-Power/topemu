@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX MMIO mirrors and gating"
+question: "What are the exact `$3000–$34FF` mirrors across MC1 vs GSU-2, what byte returns on gated `G == 1` reads, does `$3000–$301F` use an even-byte latch with `$301D`-only prefetch, and is `$3031` writable?"
+impact: medium
+impact_note: "single-byte host writes and MMIO polling while GSU runs."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3021 — Super FX MMIO mirrors, GO=1 gating, byte latching and SFR high writes
 

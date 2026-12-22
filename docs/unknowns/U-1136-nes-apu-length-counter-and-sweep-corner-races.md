@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Length / sweep / `$4015`"
+question: "Does a coincident half-frame length reload commit when nonzero and halted, can sweep update at `t == 8`, and what supplies `$4015` bit 5 across consecutive reads?"
+impact: low
+impact_note: "cycle-exact APU race tests and internal open-bus readback"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1136 — Length-counter halted reload race, `t == 8` sweep boundary, and `$4015` bit-5 internal open bus
 

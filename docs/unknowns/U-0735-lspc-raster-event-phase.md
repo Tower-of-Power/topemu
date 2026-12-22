@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "CD raster counter, VBlank and animation phase"
+question: "Where do CD ASICs step the readable V count, update animation phase and latch VBlank and its timer reload relative to /HSYNC and blanking?"
+impact: high
+impact_note: shifts the boot trace
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0735 — CD raster counter, VBlank and animation phase
 

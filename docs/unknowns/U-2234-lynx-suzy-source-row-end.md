@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy sprite source decode"
+question: "Does the last-bit drop apply equally to packet headers, literal indices and RLE indices at all four depths and page phases?"
+impact: medium
+impact_note: "Final-byte truncation and malformed packet edges"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2234 — Final-byte truncation and malformed packet edges
 

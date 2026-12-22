@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "FX-BMP"
+question: "What are the FX-BMP aperture, capacities, speed and battery window?"
+impact: low
+filed_from: "[PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1717 — What are the FX-BMP aperture, capacities, speed and battery window
 

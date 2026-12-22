@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "CD-DA line gain and mixer headroom"
+question: "What are the measured gain, slew, mute and headroom of the line input and the complete analog mix?"
+impact: medium
+impact_note: "The relative level of disc music and generated sounds is audible. Large simultaneous signals expose clipping and fade differences."
+---
 # U-1750 — CD-DA line gain and mixer headroom
 
 - System: `pcfx`

@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Sound DMA pending requests and channel routing"
+question: "How are repeated assertions handled while activation or a burst is outstanding, and does switching the programmed destination alter request routing?"
+impact: unrated
+filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+---
 # U-2649 — Sound DMA pending requests and channel routing
 
 **Question.** How are repeated assertions handled while activation or a burst is outstanding, and does switching the programmed destination alter request routing?

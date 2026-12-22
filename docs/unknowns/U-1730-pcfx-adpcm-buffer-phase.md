@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING SoundBox transfer"
+question: "Does the half interrupt occur before or after its addressed word, and what happens when half and end coincide?"
+impact: medium
+impact_note: "Producers use these events to refill ring buffers without corrupting the decoded stream."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1730 — KING SoundBox transfer
 
 **Question**

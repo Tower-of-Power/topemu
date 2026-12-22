@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Four-Player Adapter (`DMG-07`)"
+question: "Can 6-wire third-party cables back-power `DMG-07` via ports 2–4, what electrical mechanism causes powered-off GBA/GBA SP false `$FF` restarts, and what happens on mid-byte hot-plug?"
+impact: low
+impact_note: "Power-loss reset rules and mixed DMG/GBA hardware pitfalls"
+filed_from: "[Game Boy Four-Player Adapter (`DMG-07`) spec](../../crates/top-core/src/gb/dmg07.rs) (issue #839) on 2026-12-20 (remapped from issue text `U-2065..U-2071`, which were already allocated by `#769` R-LINK)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2079 — DMG-07 power-pin back-feeding, powered-off GBA bleed and hot-plug transients
 

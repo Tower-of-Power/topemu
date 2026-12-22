@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Unlicensed mappers"
+question: "What are the unconfirmed BBD/Sintax permutation modes, register protocols of out-of-scope bootleg boards, and the exact `A15` transition count unlocking Sachen MMC2?"
+impact: low
+impact_note: "Affects obscure unlicensed/bootleg cartridges and Sachen MMC2 boot-ROM compatibility."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2063 — Unlicensed mapper gaps: BBD/Sintax unconfirmed modes, out-of-scope bootlegs and Sachen MMC2 unlock
 

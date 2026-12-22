@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC player/missile enable and phantom sampling"
+question: "Measure late enables and phantom player sample cycles."
+impact: medium
+impact_note: "P/M raster edge effects."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1909 — ANTIC player/missile enable and phantom sampling
 
 ## Question
