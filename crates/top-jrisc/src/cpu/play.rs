@@ -19,6 +19,9 @@ use crate::decode::{Decoded, Op, decode, signed};
 use crate::state::{ADDRESS, IMASK, Memory, NO_REG, ResultLatch, STEP};
 use crate::{Kind, Variant, Width};
 
+mod dispatch;
+use dispatch::{Form, Instruction, Operand};
+
 /// A board access issued during one architectural retirement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlayAccess {
@@ -77,7 +80,7 @@ pub enum PlayStep {
 /// Derived Play decode entries. The raw word is checked on every hit,
 /// including after a host write, self-modifying store or state restore.
 pub struct PlayCache {
-    entries: [Option<(Variant, u16, Decoded)>; 128],
+    entries: [Option<(Variant, u16, Instruction)>; 128],
 }
 
 impl Default for PlayCache {
@@ -89,7 +92,7 @@ impl Default for PlayCache {
 }
 
 impl PlayCache {
-    fn decode(&mut self, variant: Variant, pc: u32, word: u16) -> Decoded {
+    fn decode(&mut self, variant: Variant, pc: u32, word: u16) -> Instruction {
         let entry = &mut self.entries[(pc as usize >> 1) & 127];
         if let Some((chip, raw, inst)) = *entry
             && chip == variant
@@ -97,7 +100,7 @@ impl PlayCache {
         {
             return inst;
         }
-        let inst = decode(variant, word);
+        let inst = Instruction::new(decode(variant, word));
         *entry = Some((variant, word, inst));
         inst
     }
@@ -200,8 +203,8 @@ impl Cpu {
         } else {
             let at = self.pc();
             let (word, fetch) = self.play_fetch(bus, at);
-            let inst = decode(self.variant(), word);
-            fetch.saturating_add(self.play_instruction(bus, at, inst, None))
+            let inst = Instruction::new(decode(self.variant(), word));
+            fetch.saturating_add(self.play_instruction(bus, at, inst, None, None))
         };
         self.st.now = self.st.now.saturating_add(clocks);
         PlayStep::Retired { clocks }
@@ -223,79 +226,96 @@ impl Cpu {
             self.st.refill = 0;
         }
         let mut repeat: Option<WaitLoop> = None;
-        while self.st.now < until {
-            let pc = self.pc();
+        let mut clock = self.st.now;
+        let mut pc = self.pc();
+        while clock < until {
             let Some(word) = self.peek_play_code(bus, pc) else {
                 break;
             };
             let inst = cache.decode(self.variant(), pc, word);
-            if !self.quiet_instruction(bus, pc, inst) {
+            let Some(operand) = self.turn_prepare(bus, pc, inst) else {
                 break;
-            }
-            let slot =
-                if matches!(inst.op, Op::Jump | Op::Jr) && alu::condition(inst.b, self.flags()) {
-                    let slot_pc = pc.wrapping_add(2) & ADDRESS;
-                    let Some(raw) = self.peek_play_code(bus, slot_pc) else {
-                        break;
-                    };
-                    let slot = cache.decode(self.variant(), slot_pc, raw);
-                    if self.st.old_bank.is_some() || !self.quiet_instruction(bus, slot_pc, slot) {
-                        break;
-                    }
-                    Some(slot)
-                } else {
-                    None
-                };
-            let fetch = if self.own_sram(pc) {
-                0
-            } else {
-                self.play_fetch(bus, pc).1
             };
-            let writes = is_store(inst.op) || slot.is_some_and(|inst| is_store(inst.op));
-            if writes {
+            let slot = if matches!(inst.form, Form::Branch)
+                && alu::condition(inst.decoded.b, self.flags())
+            {
+                let slot_pc = pc.wrapping_add(2) & ADDRESS;
+                let Some(raw) = self.peek_play_code(bus, slot_pc) else {
+                    break;
+                };
+                let slot = cache.decode(self.variant(), slot_pc, raw);
+                let Some(arg) = self.turn_prepare(bus, slot_pc, slot) else {
+                    break;
+                };
+                if self.st.old_bank.is_some() {
+                    break;
+                }
+                Some((slot, arg))
+            } else {
+                None
+            };
+            let external_code = !self.own_sram(pc);
+            if external_code
+                || operand.is_some()
+                || slot.is_some()
+                || matches!(inst.form, Form::Literal)
+            {
+                self.st.now = clock;
+            }
+            let fetch = if external_code {
+                self.play_fetch(bus, pc).1
+            } else {
+                0
+            };
+            if inst.writes_memory || slot.is_some_and(|(slot, _)| slot.writes_memory) {
                 repeat = None;
             }
-            let cost = self.play_instruction(bus, pc, inst, slot);
-            self.st.now = self.st.now.saturating_add(fetch.saturating_add(cost));
+            let cost = self.play_instruction(bus, pc, inst, operand, slot);
+            clock = clock.saturating_add(fetch.saturating_add(cost));
+            let branch = pc;
+            pc = self.pc();
             if slot.is_some()
-                && self.pc() <= pc
-                && let Some(rows) = bus.repeat_stamp(self.now())
+                && pc <= branch
+                && let Some(rows) = bus.repeat_stamp(clock)
             {
+                self.st.now = clock;
                 if let Some(head) = &repeat
-                    && head.repeats(self, pc, rows)
+                    && head.repeats(self, branch, rows)
                 {
-                    let iteration = self.now() - head.start;
-                    self.st.now += (until.saturating_sub(self.now()) / iteration) * iteration;
+                    let iteration = clock - head.start;
+                    clock += (until.saturating_sub(clock) / iteration) * iteration;
                     repeat = None;
                 } else {
-                    repeat = Some(WaitLoop::new(self, pc, rows));
+                    repeat = Some(WaitLoop::new(self, branch, rows));
                 }
             }
         }
+        self.st.now = clock;
     }
 
     fn play_instruction(
         &mut self,
         bus: &mut impl PlayMemory,
         pc: u32,
-        inst: Decoded,
-        cached_slot: Option<Decoded>,
+        inst: Instruction,
+        operand: Option<Operand>,
+        cached_slot: Option<(Instruction, Option<Operand>)>,
     ) -> u64 {
-        let retired = self.play_execute(bus, pc, inst, false);
+        let retired = self.play_execute(bus, pc, inst, operand, false);
         if let Some((target, refill)) = retired.branch {
             let slot = self.pc();
-            let (inst, fee) = if let Some(inst) = cached_slot {
+            let (inst, operand, fee) = if let Some((inst, operand)) = cached_slot {
                 let fee = if self.own_sram(slot) {
                     0
                 } else {
                     self.play_fetch(bus, slot).1
                 };
-                (inst, fee)
+                (inst, operand, fee)
             } else {
                 let (word, fee) = self.play_fetch(bus, slot);
-                (decode(self.variant(), word), fee)
+                (Instruction::new(decode(self.variant(), word)), None, fee)
             };
-            let result = self.play_execute(bus, slot, inst, true);
+            let result = self.play_execute(bus, slot, inst, operand, true);
             self.st.pc = target & ADDRESS & !1;
             return retired
                 .clocks
@@ -318,56 +338,6 @@ impl Cpu {
             Some(u16::from_be_bytes([row[half], row[half + 1]]))
         } else {
             bus.peek_code(address)
-        }
-    }
-
-    fn quiet_instruction(&self, bus: &impl PlayMemory, pc: u32, inst: Decoded) -> bool {
-        match inst.op {
-            Op::Movei => [2, 4].into_iter().all(|d| {
-                self.peek_play_code(bus, pc.wrapping_add(d) & ADDRESS)
-                    .is_some()
-            }),
-            Op::Loadb
-            | Op::Loadw
-            | Op::Load
-            | Op::Loadp
-            | Op::Load14
-            | Op::Load15
-            | Op::Load14q
-            | Op::Load15q
-            | Op::Storeb
-            | Op::Storew
-            | Op::Store
-            | Op::Storep
-            | Op::Store14
-            | Op::Store15
-            | Op::Store14q
-            | Op::Store15q => {
-                let bank = self.active_bank() << 5;
-                let register = bank | inst.b;
-                let s = self.register(bank | inst.a);
-                let d = self.register(register);
-                let result = ResultLatch {
-                    pc,
-                    register,
-                    ..ResultLatch::default()
-                };
-                self.memory_for(inst, s, d, result, false)
-                    .is_some_and(|(m, _)| {
-                        self.own_sram(m.address)
-                            || (m.kind == Kind::Read
-                                && self.local_device(m.address)
-                                && bus.stable_local_read(m.address, m.width))
-                            || (!self.local_device(m.address)
-                            && self.control_offset(m.address).is_none()
-                            && bus.quiet_operand(m.address, m.width, m.kind)
-                            // An adjacent WAW MOVEI can need two literal
-                            // fetches past the end of SRAM.
-                            && (!self.own_sram(pc.wrapping_add(2) & ADDRESS)
-                                || self.own_sram(pc.wrapping_add(6) & ADDRESS)))
-                    })
-            }
-            _ => true,
         }
     }
 
@@ -396,58 +366,64 @@ impl Cpu {
         &mut self,
         bus: &mut impl PlayMemory,
         pc: u32,
-        inst: Decoded,
+        inst: Instruction,
+        operand: Option<Operand>,
         slot: bool,
     ) -> Retired {
-        let bank = self.active_bank() << 5;
-        let s = self.register(
-            if inst.op == Op::Movefa {
-                bank ^ 32
-            } else {
-                bank
-            } | inst.a,
-        );
-        let reg = bank | inst.b;
+        let [source, reg] = self.turn_registers(inst);
+        let s = self.register(source);
         let d = self.register(reg);
+        // Resolving a non-batched operand has to happen before old_bank is
+        // consumed, including indexed operations and a standalone slot.
+        let memory = match inst.form {
+            Form::Plain(_) | Form::Memory => operand.or_else(|| self.turn_operand(inst, pc, slot)),
+            _ => None,
+        };
+        let op = inst.decoded.op;
         self.st.pc = pc.wrapping_add(2) & ADDRESS;
         self.st.old_bank = None;
-        self.st.mac_chain = inst.op == Op::Imultn || (inst.op == Op::Imacn && self.st.mac_chain);
+        self.st.mac_chain = op == Op::Imultn || (op == Op::Imacn && self.st.mac_chain);
         let mut retired = Retired {
-            clocks: instruction_cost(inst.op),
+            clocks: inst.cost,
             branch: None,
             external_load: None,
         };
-        if let Some(value) = alu::execute(inst, s, d, self.st.flags, self.st.modulo, self.st.acc) {
-            if inst.op == Op::Imultn {
-                self.st.acc = i64::from(alu::product(s, d));
-            }
-            self.st.flags = (self.st.flags & !u32::from(value.mask)) | u32::from(value.flags);
-            if value.write {
-                self.play_write(reg, value.value);
-            }
-        } else if let Some((memory, _)) = self.memory_for(
-            inst,
-            s,
-            d,
-            ResultLatch {
-                pc,
-                register: reg,
-                ..ResultLatch::default()
-            },
-            slot,
-        ) {
-            let (data, fee, external) = self.play_memory(bus, memory);
-            retired.clocks = retired.clocks.saturating_add(fee);
-            if memory.kind == Kind::Read {
-                let [lo0, lo1, lo2, lo3, hi0, hi1, hi2, hi3] = data.to_le_bytes();
-                if memory.width == Width::Phrase {
-                    self.st.hidata = u32::from_le_bytes([hi0, hi1, hi2, hi3]);
+        match inst.form {
+            Form::Alu => {
+                if let Some(value) = alu::execute(
+                    inst.decoded,
+                    s,
+                    d,
+                    self.st.flags,
+                    self.st.modulo,
+                    self.st.acc,
+                ) {
+                    if op == Op::Imultn {
+                        self.st.acc = i64::from(alu::product(s, d));
+                    }
+                    self.st.flags =
+                        (self.st.flags & !u32::from(value.mask)) | u32::from(value.flags);
+                    if value.write {
+                        self.play_write(reg, value.value);
+                    }
                 }
-                self.play_write(reg, u32::from_le_bytes([lo0, lo1, lo2, lo3]));
-                retired.external_load = (external && !slot).then_some(reg);
             }
-        } else {
-            self.play_control(bus, inst, reg, [s, d], slot, &mut retired);
+            Form::Plain(_) | Form::Memory => {
+                let Some(memory) = memory else { return retired };
+                let (data, fee, external) = self.turn_access(bus, memory, slot);
+                retired.clocks = retired.clocks.saturating_add(fee);
+                if memory.kind == Kind::Read {
+                    let [lo0, lo1, lo2, lo3, hi0, hi1, hi2, hi3] = data.to_le_bytes();
+                    if memory.width == Width::Phrase {
+                        self.st.hidata = u32::from_le_bytes([hi0, hi1, hi2, hi3]);
+                    }
+                    self.play_write(reg, u32::from_le_bytes([lo0, lo1, lo2, lo3]));
+                    retired.external_load = (external && !slot).then_some(reg);
+                }
+            }
+            Form::Control | Form::Literal | Form::Branch => {
+                self.play_control(bus, inst.decoded, reg, [s, d], slot, &mut retired);
+            }
         }
         retired
     }
@@ -531,7 +507,7 @@ impl Cpu {
             return 0;
         }
         let value = self.register(reg);
-        let retired = self.play_execute(bus, pc, inst, false);
+        let retired = self.play_execute(bus, pc, Instruction::new(inst), None, false);
         self.play_write(reg, value);
         retired.clocks
     }
@@ -584,39 +560,17 @@ impl Cpu {
         self.set_register(0, 31, sp);
         self.set_register(0, 30, vector);
         self.st.pc = vector;
-        let (_, fee, _) = self.play_memory(bus, memory);
+        let (_, fee, _) = self.turn_access(
+            bus,
+            Operand {
+                address: memory.address,
+                kind: memory.kind,
+                width: memory.width,
+                data: memory.data,
+            },
+            false,
+        );
         5_u64.saturating_add(fee)
-    }
-
-    fn play_memory(&mut self, bus: &mut impl PlayMemory, memory: Memory) -> (u64, u64, bool) {
-        let own = self.own_sram(memory.address);
-        if own || self.control_offset(memory.address).is_some() {
-            let data = self.service_local(memory);
-            if own && memory.kind == Kind::Write {
-                self.play_mirror(bus, memory.address);
-                if memory.width == Width::Phrase {
-                    self.play_mirror(bus, memory.address + 4);
-                }
-            }
-            return (data, 0, false);
-        }
-        let local_device = self.local_device(memory.address);
-        let access = PlayAccess {
-            variant: self.variant(),
-            kind: memory.kind,
-            width: memory.width,
-            address: memory.address,
-            data: memory.data,
-            local_device,
-        };
-        let reply = bus.transfer(self, access);
-        let mask = match memory.width {
-            Width::Byte => 0xff,
-            Width::Word => 0xffff,
-            Width::Long => 0xffff_ffff,
-            Width::Phrase => u64::MAX,
-        };
-        (reply.data & mask, reply.clocks, !local_device)
     }
 
     fn play_mirror(&self, bus: &mut impl PlayMemory, address: u32) {
@@ -624,20 +578,6 @@ impl Cpu {
             bus.sram_write(address, value);
         }
     }
-}
-
-const fn is_store(op: Op) -> bool {
-    matches!(
-        op,
-        Op::Store
-            | Op::Storeb
-            | Op::Storew
-            | Op::Storep
-            | Op::Store14
-            | Op::Store15
-            | Op::Store14q
-            | Op::Store15q
-    )
 }
 
 fn low_word(value: i64) -> u32 {
