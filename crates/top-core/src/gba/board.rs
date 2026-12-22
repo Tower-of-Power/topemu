@@ -126,8 +126,9 @@
 //! 256 clocks. The hardware-only rows have open-bus reads and ignored
 //! writes in this reference model. The prototype IR slot reads zero
 //! because the serial decoder supplies a zero upper halfword with RCNT.
-//! Route the hardware-only rows to `sio.rs` when its device is present. That
-//! header defines serial register behavior and pin timing for TopEmu. \[2\]\[8\]
+//! The `sio.rs` device defines the implemented register masks and wire timing
+//! for Normal, Multiplayer and GPIO. The board supplies wait states and
+//! lane ordering. UART and JOY Bus are separate cuts. \[2\]\[8\]
 //!
 //! ## Behaviour and quirks
 //!
