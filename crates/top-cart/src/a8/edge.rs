@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Connector signals. The board owns slot priority and open-bus resolution.
 
+use alloc::boxed::Box;
 use top_time::Time;
 
-use super::Cartridge;
+use super::{Cartridge, RTime8};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Select {
@@ -69,6 +70,7 @@ pub enum Slot {
     #[default]
     Empty,
     Mounted(Cartridge),
+    Clock(Box<RTime8>),
 }
 
 impl Slot {
@@ -77,6 +79,15 @@ impl Slot {
         match self {
             Self::Empty => Claims::NONE,
             Self::Mounted(cart) => cart.claims(),
+            Self::Clock(clock) => clock.claims(),
+        }
+    }
+
+    pub fn advance(&mut self, time: Time) {
+        match self {
+            Self::Empty => {}
+            Self::Mounted(cart) => cart.advance(time),
+            Self::Clock(clock) => clock.advance(time),
         }
     }
 
@@ -84,12 +95,15 @@ impl Slot {
         match self {
             Self::Empty => Driven::OPEN,
             Self::Mounted(cart) => cart.read(edge),
+            Self::Clock(clock) => clock.read(edge),
         }
     }
 
     pub fn write(&mut self, edge: CartEdge, value: u8) {
-        if let Self::Mounted(cart) = self {
-            cart.write(edge, value);
+        match self {
+            Self::Empty => {}
+            Self::Mounted(cart) => cart.write(edge, value),
+            Self::Clock(clock) => clock.write(edge, value),
         }
     }
 
@@ -98,6 +112,7 @@ impl Slot {
         match self {
             Self::Empty => Driven::OPEN,
             Self::Mounted(cart) => cart.peek(address),
+            Self::Clock(clock) => clock.peek(address),
         }
     }
 }
