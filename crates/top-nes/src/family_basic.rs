@@ -10,9 +10,9 @@ use top_io::{
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::NesTimebase;
 
-pub(super) const PATH: [u8; 4] = [7, 0, 0, 0];
-pub(super) const CHUNK: [u8; 4] = *b"NESK";
-pub(super) const VERSION: u16 = 1;
+pub const PATH: [u8; 4] = [7, 0, 0, 0];
+pub const CHUNK: [u8; 4] = *b"NESK";
+pub const VERSION: u16 = 1;
 const TAPE_BYTES: usize = 1024 * 1024;
 const TAPE_SAMPLES: u64 = 8 * 1024 * 1024;
 const RECORDING_RATE: CassetteRate = CassetteRate::Hertz(NonZeroU32::new(44_100).unwrap());
@@ -134,7 +134,7 @@ pub struct FamilyBasicState {
 }
 
 impl FamilyBasicState {
-    pub(super) const ABSENT: Self = Self {
+    pub const ABSENT: Self = Self {
         matrix: FamilyBasicMatrix::cold(),
         deck: CassetteState::cold(RECORDING_RATE, 0),
         connection: 0,
@@ -142,16 +142,11 @@ impl FamilyBasicState {
     const ATTACHED: u8 = 1;
     const UNPLUGGED: u8 = 2;
 
-    pub(super) const fn fitted(self) -> bool {
+    pub const fn fitted(self) -> bool {
         self.connection != 0
     }
 
-    pub(super) fn validate(
-        self,
-        fitted: bool,
-        timebase: NesTimebase,
-        at: u64,
-    ) -> Result<(), StateError> {
+    pub fn validate(self, fitted: bool, timebase: NesTimebase, at: u64) -> Result<(), StateError> {
         if !fitted {
             return if self == Self::ABSENT {
                 Ok(())
@@ -170,14 +165,14 @@ impl FamilyBasicState {
     }
 }
 
-pub(super) struct FamilyBasic {
+pub struct FamilyBasic {
     pub state: FamilyBasicState,
     pub tape: MemBlock,
     clock: CassetteClock,
 }
 
 impl FamilyBasic {
-    pub(super) fn new(timebase: NesTimebase, image: Option<&NesTapeImage>) -> Self {
+    pub fn new(timebase: NesTimebase, image: Option<&NesTapeImage>) -> Self {
         let mut tape = MemBlock::new(MemId { path: PATH, key: 1 }, MemClass::Volatile, TAPE_BYTES);
         let mut deck = CassetteState::cold(RECORDING_RATE, 0);
         if let Some(image) = image {
@@ -198,7 +193,7 @@ impl FamilyBasic {
 
     // Disconnecting releases keyboard contacts and drives the deck input low.
     // The independently operated deck keeps its current transport mode.
-    pub(super) fn connect(&mut self, at: u64, pins: u8, attached: bool) {
+    pub fn connect(&mut self, at: u64, pins: u8, attached: bool) {
         let connection = if attached {
             FamilyBasicState::ATTACHED
         } else {
@@ -211,13 +206,13 @@ impl FamilyBasic {
         }
     }
 
-    pub(super) fn key(&mut self, contact: u8, pressed: bool) {
+    pub fn key(&mut self, contact: u8, pressed: bool) {
         if self.state.connection == FamilyBasicState::ATTACHED {
             self.state.matrix.set_key(contact, pressed);
         }
     }
 
-    pub(super) fn commit(&mut self, at: u64, previous: u8, pins: u8) {
+    pub fn commit(&mut self, at: u64, previous: u8, pins: u8) {
         let connected = self.state.connection == FamilyBasicState::ATTACHED;
         if connected {
             self.state.matrix.commit(previous, pins);
@@ -227,7 +222,7 @@ impl FamilyBasic {
             .output(&mut self.tape, self.clock, at, connected && pins & 1 != 0);
     }
 
-    pub(super) fn read(&self, port: usize, pins: u8, at: u64) -> u8 {
+    pub fn read(&self, port: usize, pins: u8, at: u64) -> u8 {
         if self.state.connection != FamilyBasicState::ATTACHED {
             return 0;
         }
@@ -238,17 +233,17 @@ impl FamilyBasic {
         }
     }
 
-    pub(super) fn transport(&mut self, at: u64, key: CassetteKey) {
+    pub fn transport(&mut self, at: u64, key: CassetteKey) {
         self.state
             .deck
             .transport(&mut self.tape, self.clock, at, key);
     }
 
-    pub(super) fn flush(&mut self, at: u64) {
+    pub fn flush(&mut self, at: u64) {
         self.state.deck.flush(&mut self.tape, self.clock, at);
     }
 
-    pub(super) fn image(&self) -> Option<NesTapeImage> {
+    pub fn image(&self) -> Option<NesTapeImage> {
         let len = self.state.deck.len_samples();
         let size = usize::try_from(len.div_ceil(8)).ok()?;
         NesTapeImage::from_packed(self.state.deck.rate(), len, self.tape.bytes().get(..size)?)

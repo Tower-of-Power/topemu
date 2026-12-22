@@ -184,7 +184,7 @@ CHIP_CRATES = {
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
-CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-sio", "top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600", "top-sms", "top-audio", "top-core", "top-sound-rig"}
+CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-sio", "top-neogeo", "top-ngcd", "top-ngp", "top-nes", "top-md", "top-a2600", "top-sms", "top-audio", "top-core", "top-sound-rig"}
 
 # Frontend plan §1.4. The resolved package/licence gate of §2.6 is F7.
 PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern"}
@@ -261,11 +261,12 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
     "top-ngcd": FOUNDATION,
     "top-ngp": FOUNDATION,
+    "top-nes": FOUNDATION | {"top-apu", "top-cart", "top-io"},
     "top-md": {"top-bus", "top-state"},
     "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart", "top-cortexm"},
     "top-sms": {"top-bus", "top-state", "top-time"},
     "top-sio": set(FOUNDATION),
-    "top-core": FOUNDATION | CHIP_CRATES | {"top-sio", "top-audio", "top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600", "top-sms"},
+    "top-core": FOUNDATION | CHIP_CRATES | {"top-sio", "top-audio", "top-neogeo", "top-ngcd", "top-ngp", "top-nes", "top-md", "top-a2600", "top-sms"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
     # workspace dependencies, outside CORE_LAYER.
     DERIVE_CRATE: set(),
