@@ -604,6 +604,7 @@
 
 mod audio;
 mod input;
+mod inspect;
 mod serial;
 mod timer;
 
@@ -613,8 +614,9 @@ use serial::Serial;
 use timer::Timers;
 use top_state::{StateError, Stateful, pod_struct};
 
-pub use audio::AudioOutput;
+pub use audio::{AudioOutput, mix_dac};
 pub use input::{PotInput, PotState};
+pub use inspect::{Channel, Distortion, DividerClock, Inspection, channel};
 
 const fn in_init(skctl: u8) -> bool {
     // Both SKCTL keyboard bits must be clear.

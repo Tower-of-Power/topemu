@@ -59,6 +59,7 @@ pub enum Selector {
     A5200,
     A7800,
     Pcfx,
+    Gba,
     Pce,
 }
 
@@ -112,6 +113,7 @@ enum Op {
     A5200Operand(a5200::Operand),
     PceOperand(pce::Operand),
     PcfxOperand(pcfx::Operand),
+    GbaRegister(usize),
     A7800Position(A7800Position),
     Unary(Unary, u8),
     Binary(Binary, u8, u8),
@@ -139,6 +141,7 @@ enum PeekSpace {
     A7800(A7800Device),
     Pcfx { io: bool },
     Pce { physical: bool },
+    Gba,
 }
 
 impl PeekSpace {
@@ -147,7 +150,9 @@ impl PeekSpace {
             Self::Md(cpu) => cpu.mask(),
             Self::Snes(space) => space.mask(),
             Self::A5200 => 0xffff,
-            Self::Nes(_) | Self::A7800(_) | Self::Pcfx { .. } | Self::Pce { .. } => u32::MAX,
+            Self::Nes(_) | Self::A7800(_) | Self::Pcfx { .. } | Self::Pce { .. } | Self::Gba => {
+                u32::MAX
+            }
         }
     }
 }
@@ -288,6 +293,10 @@ impl Expression {
                 Context::Pcfx(ctx) => Ok(operand.read(ctx)),
                 _ => Err(error(Unavailable::WrongCpu)),
             },
+            Op::GbaRegister(index) => match ctx {
+                Context::Gba { registers, .. } => Ok(i64::from(registers[index])),
+                _ => Err(error(Unavailable::WrongCpu)),
+            },
             Op::A7800Position(position) => ctx.a7800_position(position).map_err(error),
             Op::Unary(op, inner) => Ok(op.apply(child(inner)?)),
             Op::Binary(op, lhs, rhs) => {
@@ -333,6 +342,12 @@ impl Expression {
                         },
                         PeekSpace::Nes(space) => ctx.nes_byte(space, address),
                         PeekSpace::A7800(device) => ctx.a7800_byte(device, address),
+                        PeekSpace::Gba => match ctx {
+                            Context::Gba { peek, .. } => {
+                                peek(address).ok_or(Unavailable::NotCaptured)
+                            }
+                            _ => Err(Unavailable::WrongCpu),
+                        },
                         PeekSpace::Pcfx { io } => match ctx {
                             Context::Pcfx(ctx) => (ctx.cpu.peek)(io, address)
                                 .ok_or(Unavailable::Storage(top_core::PeekError::Unmapped)),

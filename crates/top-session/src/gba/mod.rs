@@ -27,6 +27,7 @@ mod movie;
 mod netplay;
 pub mod saves;
 mod state;
+mod video;
 
 pub use debug::{GbaDebugMux, GbaDebugRule};
 pub use host::gba_keys_from_host_buttons;
@@ -42,6 +43,7 @@ pub use top_cheats::gba::{
     RawPatch as GbaRawPatch, Target as GbaCheatTarget, Width as GbaCheatWidth,
 };
 pub use top_core::gba::{GbaCheatError, RunError as GbaRunError};
+pub use video::{GbaPresentation, GbaScreen};
 
 const WIDTH: usize = top_core::gba::GBA_LCD_WIDTH;
 const HEIGHT: usize = top_core::gba::GBA_LCD_HEIGHT;
@@ -134,10 +136,17 @@ pub struct GbaSession {
     capture: Capture,
     picture: Picture,
     predicted: Picture,
+    presentation: GbaPresentation,
+    display: video::Display,
+    /// Edges of the last retained field and whether it closed on a sync.
+    cadence: Option<(u64, bool)>,
     prediction: Option<(NonZeroU8, top_core::gba::GbaSlot)>,
     history: Option<crate::rewind::Ring<Picture>>,
     stats: GbaFieldEvidence,
     debugger: Option<GbaDebugMux>,
+    freezes: alloc::vec::Vec<top_host_api::FreezeEntry>,
+    next_freeze: u64,
+    symbols: alloc::sync::Arc<top_probe::symbols::gba::GbaSymbols>,
     debug_state: Option<top_core::gba::GbaRunState>,
     recording: Option<GbaMovie>,
     replay: Option<movie::Playback>,
@@ -211,10 +220,16 @@ impl GbaSession {
             capture: Capture::default(),
             picture: Picture::default(),
             predicted: Picture::default(),
+            presentation: GbaPresentation::default(),
+            display: video::Display::default(),
+            cadence: None,
             prediction: None,
             history: None,
             stats: GbaFieldEvidence::default(),
             debugger: None,
+            freezes: alloc::vec::Vec::new(),
+            next_freeze: 0,
+            symbols: alloc::sync::Arc::default(),
             debug_state: None,
             recording: None,
             replay: None,
@@ -378,9 +393,33 @@ impl GbaSession {
         self.prediction = depth.map(|depth| (depth, self.system.gba_slot()));
     }
 
+    /// The canonical picture of the last complete field, without presentation.
     #[must_use]
     pub fn video(&self) -> Option<FrameRef<'_>> {
         self.picture.frame()
+    }
+
+    /// The picture as last shown, with the live presentation applied.
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        self.display.frame().or_else(|| self.picture.frame())
+    }
+
+    #[must_use]
+    pub const fn presentation(&self) -> GbaPresentation {
+        self.presentation
+    }
+
+    /// Replace the live display settings. The blending history starts over, and
+    /// the retained picture is shown again under the new settings.
+    pub fn set_presentation(&mut self, settings: GbaPresentation) {
+        self.presentation = settings;
+        self.display.invalidate();
+    }
+
+    /// Duration and alignment of the latest retained field for host pacing.
+    pub fn take_field_cadence(&mut self) -> Option<(u64, bool)> {
+        self.cadence.take()
     }
 
     fn adopt_field(&mut self) -> Option<GbaFieldEvidence> {
@@ -391,6 +430,7 @@ impl GbaSession {
         let writer = self.capture.writer();
         let output = self.system.finish_gba_field(field, writer)?;
         let video = output.digest();
+        self.cadence = Some((output.info.end - output.info.start, output.info.aligned));
         self.picture.render(&output);
         self.capture.field = None;
         self.capture.prefix = None;

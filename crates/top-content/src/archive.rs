@@ -512,7 +512,7 @@ impl Source {
     pub(crate) fn read_gba(&self, choice: FamilyChoice) -> io::Result<(Vec<u8>, Self)> {
         self.read_kind(
             ReadKind::Gba(choice),
-            Some(top_core::gba::cart::ROM_MAX as u64),
+            Some(crate::gba::VIDEO_PAK_BYTES as u64),
         )
     }
 

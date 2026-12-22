@@ -292,6 +292,7 @@ pub enum FirmwareRole {
     GamesExpressGreen = 11,
     /// Integrated System 3 with an Arcade Card Duo in the slot.
     ArcadeDuo = 12,
+    NecPac = 13,
 }
 
 /// SHA-1 of the Japanese Super System Card 3.0 image. A host fits
@@ -360,6 +361,7 @@ impl CdBoard {
     pub(in crate::pce) const fn accepts_firmware(self, len: usize) -> bool {
         match self.firmware {
             FirmwareRole::HuCard => true,
+            FirmwareRole::NecPac => len == crate::pce::ld::NEC_PAC_BIOS_LEN,
             FirmwareRole::GamesExpressBlue => len == 0x8000,
             FirmwareRole::GamesExpressGreen => len == 0x4000,
             FirmwareRole::IntegratedSystem3 | FirmwareRole::ArcadeDuo => {
