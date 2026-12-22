@@ -828,10 +828,10 @@ impl Cpu {
     /// Pending physical register destinations, one bit per register in each bank.
     #[must_use]
     pub fn debug_scoreboard(&self) -> [u32; 2] {
-        let [a, b, c, d, e, f, g, h] = self.pending_registers().to_le_bytes();
+        let [lo0, lo1, lo2, lo3, hi0, hi1, hi2, hi3] = self.pending_registers().to_le_bytes();
         [
-            u32::from_le_bytes([a, b, c, d]),
-            u32::from_le_bytes([e, f, g, h]),
+            u32::from_le_bytes([lo0, lo1, lo2, lo3]),
+            u32::from_le_bytes([hi0, hi1, hi2, hi3]),
         ]
     }
 
