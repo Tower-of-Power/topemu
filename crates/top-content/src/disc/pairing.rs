@@ -118,7 +118,7 @@ pub fn open_paired_disc(
     if evidence.identification == DiscIdentification::Identified(DiscFamily::PceCd) {
         return Err(DiscError::new(
             ErrorKind::IdentityMismatch,
-            "PC Engine CD is not supported yet.",
+            "This disc is a PC Engine CD. Open it separately to play it.",
         ));
     }
     evidence.check_track_one_layout()?;

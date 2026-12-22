@@ -726,10 +726,8 @@ fn pce_disc_scan_and_launch_match_resident_cue_streaming_cue_and_chd() {
             assert_eq!(probe.evidence, evidence, "{path:?}");
             let refusal = app.stage(&top_content::Source::file(&path)).err().unwrap();
             if identification == DiscIdentification::Identified(DiscFamily::PceCd) {
-                assert_eq!(
-                    refusal.problem.summary,
-                    "PC Engine CD is not supported yet."
-                );
+                // No System Card is at hand, so the disc asks for one.
+                assert!(refusal.problem.firmware, "{}", refusal.problem.summary);
                 assert!(refusal.disc_choice.is_none());
                 let hash =
                     sha1::digest::Output::<sha1::Sha1>::from(resident.pce_cd_sha1().unwrap());
@@ -799,9 +797,6 @@ fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
         )
         .err()
         .unwrap();
-        assert_eq!(
-            refusal.problem.summary,
-            "PC Engine CD is not supported yet."
-        );
+        assert!(refusal.problem.firmware, "{}", refusal.problem.summary);
     }
 }

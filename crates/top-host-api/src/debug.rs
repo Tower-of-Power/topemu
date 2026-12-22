@@ -17,6 +17,7 @@ mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod gba;
 mod huc6270;
 mod jag_load;
 mod lspc;
@@ -36,6 +37,7 @@ mod pce_audio_cd;
 mod pce_faults;
 mod pce_timing;
 mod pcfx;
+mod pcfx_audio_cd;
 mod pcfx_aurora;
 mod profiler;
 mod snes_events;
@@ -55,6 +57,7 @@ pub use gb_apu::*;
 pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
+pub use gba::*;
 pub use huc6270::*;
 pub use jag_load::*;
 pub use lspc::*;
@@ -74,6 +77,7 @@ pub use pce_audio_cd::*;
 pub use pce_faults::*;
 pub use pce_timing::*;
 pub use pcfx::*;
+pub use pcfx_audio_cd::*;
 pub use pcfx_aurora::*;
 pub use profiler::*;
 pub use snes_events::*;
@@ -138,6 +142,8 @@ pub enum RuleSelector {
         access: AccessFilter,
         options: RuleOptions,
     },
+    /// GBA logical ARM access, with an optional exact transfer width.
+    GbaWatch(GbaWatch),
     Field {
         index: u64,
     },
@@ -1507,6 +1513,40 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    /// Game Boy Advance BIOS logging support and current capture state.
+    fn gba_swi_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// The current session must admit GBA debug observation.
+    fn set_gba_swi_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// The current session must admit GBA debug observation.
+    fn clear_gba_swi_log(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Capture must be enabled in an admitted GBA session.
+    fn gba_swi_log(&self) -> Result<GbaSwiLog, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// GBA stops at IRQ and synchronous exception entry, respectively.
+    fn gba_exception_stops(&self) -> Option<(bool, bool)> {
+        None
+    }
+
+    /// # Errors
+    /// The current session must admit GBA debug observation.
+    fn set_gba_exception_stops(&mut self, _irq: bool, _exception: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether Atari 5200 video observations are enabled, if supported.
     fn a5200_video_tracking(&self) -> Option<bool> {
         None
@@ -1668,6 +1708,44 @@ pub trait Probe {
     /// # Errors
     /// Returns an error when the session does not provide PCE timing.
     fn clear_pce_timing(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether passive `SoundBox` and KING views are available.
+    fn pcfx_audio_cd_supported(&self) -> bool {
+        false
+    }
+
+    /// Inspect the `SoundBox` at the current cut.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn pcfx_audio_view(&self) -> Result<PcfxAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Inspect the KING CD interface and target at the current cut.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn pcfx_cd_view(&self) -> Result<PcfxCdView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Set which PSG voices are muted in PC-FX host playback.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn set_pcfx_psg_mute(&mut self, _muted: [bool; 6]) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable PC-FX audio/CD counters while a monitor panel is visible.
+    /// Disabling the monitor also clears its PSG mutes.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn set_pcfx_audio_cd_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -2108,6 +2186,20 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if tracking is unsupported or admission is refused.
     fn set_last_writer_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Address of the active PC Engine guest print rule.
+    fn pce_print_address(&self) -> Option<PceCodeAddress> {
+        None
+    }
+    /// Observe writes at this logical or physical address as console bytes.
+    ///
+    /// # Errors
+    /// The target is invalid or the probe does not support this feature.
+    fn set_pce_print_address(
+        &mut self,
+        _address: Option<PceCodeAddress>,
+    ) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// An owned view of the retained `KDebug` console, if supported.

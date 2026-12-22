@@ -213,6 +213,33 @@ impl DriveState {
     }
 }
 
+/// Passive target status for a debugger read at the current cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DriveView {
+    pub phase: ScsiPhase,
+    pub status: u8,
+    pub sense: [u8; 3],
+    pub tray_open: bool,
+    pub cdb: [u8; 12],
+    pub cdb_len: u8,
+    pub next_read_lba: u32,
+    pub sectors_remaining: u32,
+    pub read_timer: u32,
+    pub fifo_bytes: u32,
+    pub playback: Playback,
+    pub next_audio_lba: u32,
+    pub sample_index: u16,
+}
+
+/// The target's CD-DA transport mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Playback {
+    Stopped,
+    Playing,
+    Paused,
+    Scanning,
+}
+
 /// CD transport and target state. The board supplies the mounted disc at the
 /// bus/clock boundary and validates its identity before restoring a snapshot.
 pub struct CdDrive {
@@ -241,6 +268,32 @@ impl CdDrive {
     #[must_use]
     pub const fn state(&self) -> DriveState {
         self.state
+    }
+
+    /// Observe the target without consuming FIFO bytes or acknowledging REQ.
+    #[must_use]
+    pub const fn debug_view(&self) -> DriveView {
+        let s = &self.state;
+        DriveView {
+            phase: self.phase(),
+            status: s.status,
+            sense: s.sense,
+            tray_open: s.tray_open,
+            cdb: s.cdb,
+            cdb_len: s.cdb_pos,
+            next_read_lba: s.read_lba,
+            sectors_remaining: s.read_left,
+            read_timer: s.read_timer,
+            fifo_bytes: s.fifo_len,
+            playback: match s.audio_state {
+                PLAYING => Playback::Playing,
+                PAUSED => Playback::Paused,
+                SCANNING => Playback::Scanning,
+                _ => Playback::Stopped,
+            },
+            next_audio_lba: s.audio_next,
+            sample_index: s.sample_index,
+        }
     }
 
     #[must_use]

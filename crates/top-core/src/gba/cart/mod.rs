@@ -570,9 +570,8 @@ impl Cartridge {
 
     // The enabled list lives in the machine image. This index is derived.
     pub(in crate::gba) fn install_overlay(&mut self, list: &super::cheats::PatchList) -> bool {
-        use top_cheats::gba::Target;
         let mut overlay = alloc::collections::BTreeMap::new();
-        for patch in list.patches().filter(|patch| patch.kind == Target::Rom) {
+        for patch in list.rom_patches() {
             let start = patch.address & WINDOW_MASK;
             for (lane, byte) in (0..u32::from(patch.width as u8)).zip(patch.value.to_le_bytes()) {
                 overlay.insert(start + lane, byte);
