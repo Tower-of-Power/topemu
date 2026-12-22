@@ -33,16 +33,23 @@ pub struct Mixer {
     index: u64,
     #[id(5)]
     area: i64,
+    #[id(6)]
+    speaker: bool,
 }
 
 impl Mixer {
+    /// Apply the separate board source driven by a CONSOL write.
+    pub const fn set_speaker(&mut self, enabled: bool) {
+        self.speaker = enabled;
+    }
+
     /// Update the coupled level after all bus and chip effects at a native
     /// POKEY edge. An output edge at the same time belongs to the old hold.
     ///
     /// # Panics
     /// Call in timestamp order with POKEY's signed pin excursion.
-    pub fn clock(&mut self, at: u64, pin: i16, speaker: bool, emit: impl FnMut(u64, [i16; 2])) {
-        let input = i32::from(pin) + i32::from(speaker) * SPEAKER_GAIN;
+    pub fn clock(&mut self, at: u64, pin: i16, emit: impl FnMut(u64, [i16; 2])) {
+        let input = i32::from(pin) + i32::from(self.speaker) * SPEAKER_GAIN;
         let error = i64::from(input) * DC_SCALE - self.dc;
         let level = i32::try_from(error / DC_SCALE).expect("bounded POKEY board excursion");
         self.dc += error * DC_COEFFICIENT / DC_SCALE;
@@ -84,7 +91,7 @@ impl Mixer {
         let now = u128::from(cut) * u128::from(RATE);
         let start = u128::from(self.index.saturating_sub(1)) * u128::from(HZ);
         self.at == cut
-            && (cut != 0 || (self.dc, self.held) == (0, 0))
+            && (cut != 0 || (self.dc, self.held, self.speaker) == (0, 0, false))
             && u128::from(self.index) == now.div_ceil(u128::from(HZ))
             && (i64::from(LOW) * DC_SCALE..=i64::from(HIGH) * DC_SCALE).contains(&self.dc)
             && (-RANGE..=RANGE).contains(&self.held)

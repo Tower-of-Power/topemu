@@ -14,10 +14,13 @@ pub(super) const NTSC_GTIA: Config = Config {
 impl Machine {
     pub(super) fn gtia_write(&mut self, address: u16, value: u8) {
         let change = self.gtia.write(self.antic.beam().cycle, address, value);
-        // The effective board source starts low. A first write of the GTIA's
-        // cold latch value still drives the board even without a latch change.
-        let first = self.board.consol.is_none() && address & 0x1f == 0x1f;
-        if let Some(latch) = change.or_else(|| first.then(|| self.gtia.console_output())) {
+        // A write of the cold latch value also drives the separate audio
+        // source, which powers on low.
+        if address & 0x1f == 0x1f {
+            let latch = change.unwrap_or_else(|| self.gtia.console_output());
+            self.audio.set_speaker(latch & 8 != 0);
+        }
+        if let Some(latch) = change {
             self.board.consol = Some(latch);
             self.update_pots();
         }

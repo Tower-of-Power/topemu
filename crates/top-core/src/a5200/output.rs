@@ -96,12 +96,10 @@ impl<'a> Output<'a> {
 
 impl Machine {
     pub(super) fn audio_edge(&mut self, at: u64, output: &mut Output<'_>) {
-        self.audio.clock(
-            at,
-            self.pokey.audio().mixed,
-            self.board.consol.is_some_and(|latch| latch & 8 != 0),
-            |index, pcm| output.pcm(index, pcm),
-        );
+        self.audio
+            .clock(at, self.pokey.audio().mixed, |index, pcm| {
+                output.pcm(index, pcm)
+            });
     }
 
     pub(super) fn finish_output(&mut self, cut: u64, output: &mut Output<'_>) {

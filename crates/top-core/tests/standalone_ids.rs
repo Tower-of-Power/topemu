@@ -1702,7 +1702,7 @@ fn atari_5200_file_layout() {
         (*b"ANTC", 1, 0xf112_b374_a108_93fc),
         (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
         (*b"GTIA", 1, 0x60f4_6ab2_0957_77cf),
-        (*b"A5AV", 1, 0x338b_846a_9934_1081),
+        (*b"A5AV", 1, 0x63df_7f76_d79e_5591),
     ] {
         assert!(chunks.contains(&(tag, version, layout)));
         file::assert_locked_layout(tag, version, layout);
