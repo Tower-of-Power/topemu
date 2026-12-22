@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 use top_bus::av::{AudioSink, PcmBatch};
 use top_state::Pod;
 
-pub(super) const MIXER_CHUNK: [u8; 4] = *b"LMXR";
-pub(super) const MIXER_VERSION: u16 = 1;
+pub const MIXER_CHUNK: [u8; 4] = *b"LMXR";
+pub const MIXER_VERSION: u16 = 1;
 /// Canonical Lynx 48 kHz integer mixer revision bound into machine identity.
 pub const MIXER_REV: u32 = 1;
 
@@ -22,13 +22,13 @@ pub fn boundary(n: u64) -> u64 {
 
 /// Exact rational remainder `((index + 1) * 1_000) % 3` in `{0, 1, 2}`.
 #[must_use]
-pub(super) fn expected_phase_rem(index: u64) -> u16 {
+pub fn expected_phase_rem(index: u64) -> u16 {
     u16::try_from(((u128::from(index) + 1) * 1_000) % 3).expect("mod 3 fits in u16")
 }
 
 /// Exact rational 48 kHz integer mixer state (`LMXR` v1, mixer revision 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-pub(super) struct LynxMixer {
+pub struct LynxMixer {
     #[id(1)]
     index: u64,
     #[id(2)]
@@ -45,7 +45,7 @@ pub(super) struct LynxMixer {
 
 impl LynxMixer {
     #[must_use]
-    pub(super) const fn power_on(weights: [[u8; 4]; 2]) -> Self {
+    pub const fn power_on(weights: [[u8; 4]; 2]) -> Self {
         Self {
             index: 0,
             at: 0,
@@ -57,43 +57,43 @@ impl LynxMixer {
     }
 
     #[must_use]
-    pub(super) const fn index(&self) -> u64 {
+    pub const fn index(&self) -> u64 {
         self.index
     }
 
     #[must_use]
-    pub(super) const fn at(&self) -> u64 {
+    pub const fn at(&self) -> u64 {
         self.at
     }
 
     #[must_use]
-    pub(super) const fn phase_rem(&self) -> u16 {
+    pub const fn phase_rem(&self) -> u16 {
         self.phase_rem
     }
 
     #[must_use]
-    pub(super) const fn partial_area(&self) -> [i64; 2] {
+    pub const fn partial_area(&self) -> [i64; 2] {
         self.partial_area
     }
 
     #[must_use]
-    pub(super) const fn stems(&self) -> [i8; 4] {
+    pub const fn stems(&self) -> [i8; 4] {
         self.stems
     }
 
     #[must_use]
-    pub(super) const fn weights(&self) -> [[u8; 4]; 2] {
+    pub const fn weights(&self) -> [[u8; 4]; 2] {
         self.weights
     }
 
     #[must_use]
-    pub(super) fn next_edge(&self) -> u64 {
+    pub fn next_edge(&self) -> u64 {
         boundary(self.index.saturating_add(1))
     }
 
     /// Instantaneous signed integer ear levels (`4 * sum_c(stem[c] * w_ear[c])`).
     #[must_use]
-    pub(super) fn ear_levels(&self) -> [i64; 2] {
+    pub fn ear_levels(&self) -> [i64; 2] {
         core::array::from_fn(|ear| {
             let sum: i64 = self
                 .stems
@@ -106,7 +106,7 @@ impl LynxMixer {
     }
 
     /// Replace held stems and active ear weights from the current tick onward.
-    pub(super) const fn set_state(&mut self, stems: [i8; 4], weights: [[u8; 4]; 2]) {
+    pub const fn set_state(&mut self, stems: [i8; 4], weights: [[u8; 4]; 2]) {
         self.stems = stems;
         self.weights = weights;
     }
@@ -126,7 +126,7 @@ impl LynxMixer {
 
     /// Integrate held stems over `[self.at, to)` using caller-cached ear levels.
     #[inline]
-    pub(super) fn integrate_to_cached(&mut self, to: u64, powered: bool, levels: [i64; 2]) {
+    pub fn integrate_to_cached(&mut self, to: u64, powered: bool, levels: [i64; 2]) {
         debug_assert!(to >= self.at);
         let ticks = to - self.at;
         if ticks != 0 && powered {
@@ -139,7 +139,7 @@ impl LynxMixer {
 
     /// Phase 1 lazy close: returns `None` immediately when `at != *next_edge`.
     #[inline]
-    pub(super) fn close_due_cached(
+    pub fn close_due_cached(
         &mut self,
         at: u64,
         next_edge: &mut u64,
@@ -169,7 +169,7 @@ impl LynxMixer {
 
     /// Flush `[self.at, at)` and refresh cached ear levels when stems or weights change.
     #[inline]
-    pub(super) fn sync_state(
+    fn sync_state(
         &mut self,
         at: u64,
         powered: bool,
@@ -186,7 +186,7 @@ impl LynxMixer {
     }
 
     /// Phase 1: integrate up to `at` and close the due sample if `B(index + 1) == at`.
-    pub(super) fn close_due(
+    pub fn close_due(
         &mut self,
         at: u64,
         next_edge: &mut u64,
@@ -214,7 +214,7 @@ impl LynxMixer {
     }
 
     /// End of tick `at`: latch post-tick stems/weights and integrate `[at, at + 1)`.
-    pub(super) fn integrate_tick(
+    pub fn integrate_tick(
         &mut self,
         at: u64,
         stems: [i8; 4],
@@ -233,7 +233,7 @@ impl LynxMixer {
 
     /// Validate mixer invariants against the audio chip's current stems and active weights.
     #[must_use]
-    pub(super) fn valid(&self, stems: [i8; 4], weights: [[u8; 4]; 2]) -> bool {
+    pub fn valid(&self, stems: [i8; 4], weights: [[u8; 4]; 2]) -> bool {
         if self.phase_rem >= 3
             || self.phase_rem != expected_phase_rem(self.index)
             || self.stems != stems
@@ -254,13 +254,13 @@ impl LynxMixer {
     }
 
     #[must_use]
-    pub(super) const fn valid_cut(&self, cut: u64) -> bool {
+    pub const fn valid_cut(&self, cut: u64) -> bool {
         self.at == cut
     }
 }
 
 /// Non-serialized staged PCM capture buffer and cached next-sample edge.
-pub(super) struct PcmCapture {
+pub struct PcmCapture {
     next_edge: u64,
     levels: [i64; 2],
     armed: bool,
@@ -269,7 +269,7 @@ pub(super) struct PcmCapture {
 }
 
 impl PcmCapture {
-    pub(super) fn new(mixer: &LynxMixer) -> Self {
+    pub fn new(mixer: &LynxMixer) -> Self {
         Self {
             next_edge: mixer.next_edge(),
             levels: mixer.ear_levels(),
@@ -279,7 +279,7 @@ impl PcmCapture {
         }
     }
 
-    pub(super) fn sync_edge(&mut self, mixer: &LynxMixer) {
+    pub fn sync_edge(&mut self, mixer: &LynxMixer) {
         self.next_edge = mixer.next_edge();
         self.levels = mixer.ear_levels();
         if self.armed {
@@ -289,22 +289,22 @@ impl PcmCapture {
     }
 
     #[inline]
-    pub(super) fn sync_levels(&mut self, mixer: &LynxMixer) {
+    pub fn sync_levels(&mut self, mixer: &LynxMixer) {
         self.levels = mixer.ear_levels();
     }
 
     #[inline]
-    pub(super) const fn next_edge(&self) -> u64 {
+    pub const fn next_edge(&self) -> u64 {
         self.next_edge
     }
 
     #[inline]
-    pub(super) const fn levels(&self) -> [i64; 2] {
+    pub const fn levels(&self) -> [i64; 2] {
         self.levels
     }
 
     #[inline]
-    pub(super) fn close_due_cached(&mut self, mixer: &mut LynxMixer, at: u64, powered: bool) {
+    pub fn close_due_cached(&mut self, mixer: &mut LynxMixer, at: u64, powered: bool) {
         if let Some(frame) = mixer.close_due_cached(at, &mut self.next_edge, powered, self.levels)
             && self.armed
         {
@@ -313,7 +313,7 @@ impl PcmCapture {
     }
 
     #[inline]
-    pub(super) fn sync_mixer_state(
+    pub fn sync_mixer_state(
         &mut self,
         mixer: &mut LynxMixer,
         at: u64,
@@ -324,13 +324,13 @@ impl PcmCapture {
         mixer.sync_state(at, powered, stems, weights, &mut self.levels);
     }
 
-    pub(super) fn arm(&mut self, first: u64) {
+    pub fn arm(&mut self, first: u64) {
         self.armed = true;
         self.first = first;
         self.frames.clear();
     }
 
-    pub(super) fn close_due(&mut self, mixer: &mut LynxMixer, at: u64, powered: bool) {
+    pub fn close_due(&mut self, mixer: &mut LynxMixer, at: u64, powered: bool) {
         if let Some(frame) = mixer.close_due(at, &mut self.next_edge, powered)
             && self.armed
         {
@@ -338,7 +338,7 @@ impl PcmCapture {
         }
     }
 
-    pub(super) fn finish(&mut self, keep: bool, sink: &mut impl AudioSink) {
+    pub fn finish(&mut self, keep: bool, sink: &mut impl AudioSink) {
         self.armed = false;
         if keep && !self.frames.is_empty() {
             sink.push(PcmBatch {
@@ -350,17 +350,17 @@ impl PcmCapture {
         self.frames.clear();
     }
 
-    pub(super) fn steal(&mut self) -> (u64, Vec<[i16; 2]>) {
+    pub fn steal(&mut self) -> (u64, Vec<[i16; 2]>) {
         self.armed = false;
         (self.first, core::mem::take(&mut self.frames))
     }
 
-    pub(super) fn discard(&mut self) {
+    pub fn discard(&mut self) {
         self.armed = false;
         self.frames.clear();
     }
 
-    pub(super) fn publish(first: u64, frames: &[[i16; 2]], sink: &mut dyn AudioSink) {
+    pub fn publish(first: u64, frames: &[[i16; 2]], sink: &mut dyn AudioSink) {
         if !frames.is_empty() {
             sink.push(PcmBatch {
                 first,
@@ -370,3 +370,7 @@ impl PcmCapture {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "audio_tests.rs"]
+mod tests;

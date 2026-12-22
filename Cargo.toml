@@ -19,6 +19,7 @@ members = [
     "crates/top-enhance",
     "crates/top-neogeo",
     "crates/top-ngcd",
+    "crates/top-lynx",
     "crates/top-ngp",
     "crates/top-md",
     "crates/top-a2600",
