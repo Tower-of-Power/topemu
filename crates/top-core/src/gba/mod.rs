@@ -55,7 +55,7 @@ pub use debug::{
 };
 pub use state::{
     GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_file_layouts,
-    layout_identity,
+    gba_video_pak_layout, layout_identity,
 };
 
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<

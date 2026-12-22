@@ -13,14 +13,15 @@
 //! - Cartridge: `cart_edge`, `rom`, `prefetch_edge` and `effect` deliver
 //!   deadlines, ROM and backup beats to [`Cartridge`] through [`Slot`], which
 //!   answers like the open Game Pak bus when empty. `gba::state` registers
-//!   its latches as GBAC and its backup chip as a durable block.
+//!   its latches as GBAC, a Video Pak mapper as GBAX and its backup chip as a
+//!   durable block.
 
 use top_agb_ppu::AgbPpu;
 use top_state::{MemBlock, Stateful};
 
 use super::{
     GbaCut,
-    cart::{CartScalars, Cartridge},
+    cart::{CartScalars, Cartridge, VideoPakState},
     ports::{ByteOp, CartAccess, CartSignals, PakBeat, RomOp},
     sio::SerialBaseline,
     sound::Sound,
@@ -113,6 +114,16 @@ impl Slot {
     pub(super) fn load_scalars(&mut self, src: &CartScalars) {
         if let Some(pak) = &mut self.0 {
             pak.load_scalars(src);
+        }
+    }
+
+    pub(super) fn video_pak(&self) -> Option<&VideoPakState> {
+        self.0.as_ref().and_then(Cartridge::video_pak_state)
+    }
+
+    pub(super) fn load_video_pak(&mut self, src: &VideoPakState) {
+        if let Some(pak) = &mut self.0 {
+            pak.load_video_pak(src);
         }
     }
 

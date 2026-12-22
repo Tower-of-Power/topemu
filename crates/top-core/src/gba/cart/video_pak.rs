@@ -7,6 +7,9 @@
 //! the original image exceeds 32 MiB and byte `ACh` of the ROM header is ASCII
 //! M. This is a catalog/loader heuristic. NanoBoyAdvance rejects files larger
 //! than 32 MiB, so mGBA supplies the mapper baseline. \[1]\[2]
+//! TopEmu uses no heuristic: `top_cart::gba::catalog_record` lists the seven
+//! 64 MiB GBA Video dumps (Shrek, Shrek 2, Shark Tale and their double pack)
+//! by SHA-256, and only those boards get the mapper.
 //!
 //! ## Overview
 //!
@@ -76,6 +79,18 @@
 //!    force. For a command with destination 1F00h or with destination
 //!    1E00h plus two pages, all previously visible bytes stay intact.
 //!
+//! ## Implementation
+//!
+//! [`VideoPakState`] holds the four latches and the source offset of each of
+//! the sixteen window pages. The image never changes, so a page table stands in
+//! for a copy of the window. [`super::Cartridge`] owns it on boards whose
+//! catalog record names this mapper, and `gba::state` saves it as the optional
+//! `GBAX` chunk. A word write acts once, at its second bus beat, at the address
+//! latched for its first. Byte writes are ignored. A halfword write keeps the
+//! high half of the register it touches. A rejected command leaves every page
+//! unchanged. Every cartridge write already stops the board's prefetch, so no
+//! opcode buffered before a remap survives it.
+//!
 //! ## Known unknowns
 //!
 //! - U-2664 — Electrical register write lanes and aliases, hardware latency
@@ -92,3 +107,150 @@
 //!
 //! [NanoBoyAdvance]: https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
+
+use top_state::Pod;
+
+/// Largest image the mapper addresses.
+pub const IMAGE_MAX: usize = 64 << 20;
+const PAGE: u32 = 0x200;
+const PAGES: usize = 16;
+const WINDOW: u32 = 0x2000;
+/// ROM offsets from the window up to here read as zero.
+const BACKED_SPAN: u32 = 0x0100_0000;
+const REGISTERS: core::ops::Range<u32> = 0x0080_0100..0x0080_0200;
+const SOURCE_MASK: u32 = 0x03ff_ffff;
+const DESTINATION_MASK: u32 = 0x007f_ffff;
+/// Bits a legal transfer length in bytes may have set: 1 to 15 pages.
+const LENGTH_MASK: u32 = 0x1e00;
+
+/// Payload of one register write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RegisterWrite {
+    Word(u32),
+    /// Replaces the low half and keeps the high half.
+    Half(u16),
+}
+
+impl RegisterWrite {
+    fn merge(self, old: u32) -> u32 {
+        match self {
+            Self::Word(value) => value,
+            Self::Half(value) => (old & 0xffff_0000) | u32::from(value),
+        }
+    }
+}
+
+/// Mapper latches and window mapping, the `GBAX` record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct VideoPakState {
+    #[id(1)]
+    command: u32,
+    #[id(2)]
+    source: u32,
+    #[id(3)]
+    destination: u32,
+    /// Transfer length in bytes.
+    #[id(4)]
+    length: u32,
+    /// Physical byte offset behind each 512-byte window page.
+    #[id(5)]
+    pages: [u32; PAGES],
+}
+
+impl Default for VideoPakState {
+    fn default() -> Self {
+        Self::cold()
+    }
+}
+
+impl VideoPakState {
+    /// The mapping at power-on and after a console reset.
+    #[must_use]
+    pub fn cold() -> Self {
+        let mut pages = [0; PAGES];
+        for (page, source) in (0_u32..).zip(&mut pages) {
+            *source = if page < 8 {
+                page * PAGE
+            } else {
+                PAGE + (page - 8) * PAGE
+            };
+        }
+        Self {
+            command: 0,
+            source: 0x200,
+            destination: 0x1000,
+            length: 0x1000,
+            pages,
+        }
+    }
+
+    /// Whether the record is one the registers can latch.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let last = SOURCE_MASK + 1 - PAGE;
+        self.source <= SOURCE_MASK
+            && self.destination <= DESTINATION_MASK
+            && self.pages.iter().all(|&source| source <= last)
+    }
+
+    /// One write at `offset` in the ROM window. Offsets outside the register
+    /// block are ignored.
+    pub(super) fn write(&mut self, image_len: usize, offset: u32, write: RegisterWrite) {
+        if !REGISTERS.contains(&offset) {
+            return;
+        }
+        match offset & 0x3c {
+            0x0 => {
+                self.command = write.merge(self.command);
+                if matches!(self.command, 0x01 | 0x11) {
+                    self.apply(image_len);
+                }
+            }
+            0x4 => self.source = write.merge(self.source) & SOURCE_MASK,
+            0x8 => self.destination = write.merge(self.destination) & DESTINATION_MASK,
+            0xc => {
+                let pages = write.merge(self.length);
+                if pages != 0 {
+                    self.length = pages.wrapping_mul(PAGE);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply(&mut self, image_len: usize) {
+        let (source, destination, length) = (self.source, self.destination, self.length);
+        if destination % PAGE != 0
+            || destination >= WINDOW
+            || length == 0
+            || length & !LENGTH_MASK != 0
+            || destination + length > WINDOW
+            || u64::from(source) + u64::from(length) > image_len as u64
+        {
+            return;
+        }
+        let first = (destination / PAGE) as usize;
+        let count = (length / PAGE) as usize;
+        for (index, page) in (0_u32..).zip(self.pages.iter_mut().skip(first).take(count)) {
+            *page = source + index * PAGE;
+        }
+    }
+
+    /// The halfword at an even `offset` in the ROM window.
+    pub(super) fn read(&self, image: &[u8], offset: u32) -> u16 {
+        let [a, b, ..] = (offset >> 1).to_le_bytes();
+        let pattern = [a, b];
+        if offset >= WINDOW {
+            return if offset < BACKED_SPAN {
+                0
+            } else {
+                u16::from_le_bytes(pattern)
+            };
+        }
+        let at = (self.pages[(offset / PAGE) as usize] + offset % PAGE) as usize;
+        u16::from_le_bytes([
+            image.get(at).copied().unwrap_or(pattern[0]),
+            image.get(at + 1).copied().unwrap_or(pattern[1]),
+        ])
+    }
+}

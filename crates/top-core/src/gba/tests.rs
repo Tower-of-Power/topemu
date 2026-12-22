@@ -600,6 +600,66 @@ fn cpu_store_reaches_sram_and_restores_in_all_forms() {
     );
 }
 
+/// Thumb code that maps physical 1200h over window offset 1A00h.
+const REMAP: [u16; 14] = [
+    0x2088, 0x0500, 0x30ff, 0x3001, // r0 = 08800100h
+    0x2112, 0x0209, 0x6041, // source = 1200h
+    0x211a, 0x0209, 0x6081, // destination = 1A00h
+    0x2101, 0x60c1, 0x6001, // one page, apply
+    0xe7fe, // b .
+];
+
+#[test]
+fn video_pak_remap_restores_in_all_forms() {
+    let mut program = vec![0; 0x0a00];
+    program[..REMAP.len()].copy_from_slice(&REMAP);
+    program[0x0c00 / 2] = 0x1111;
+    program[0x1200 / 2] = 0x2222;
+    let video_pak = GbaCartConfig {
+        video_pak: true,
+        ..GbaCartConfig::default()
+    };
+    let mut system = mounted(&program, SaveHardware::None, video_pak).unwrap();
+    system.machine.sys.seed_rom_fixture(true, false);
+    let mapped =
+        |system: &System<Gba>| system.debug_peek(system.gba_cut(), 0x0800_1a00, Size::Word);
+    assert_eq!(mapped(&system), Ok(0x1111));
+
+    let mut slot = system.gba_slot();
+    system.save_gba_slot(&mut slot).unwrap();
+    let mut scratch = system.gba_state_scratch();
+    let mut positional = vec![0; system.gba_positional_size()];
+    system
+        .save_gba_positional(&mut positional, &mut scratch)
+        .unwrap();
+    let (len, chunks) = system.gba_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; len];
+    let len = system.save_gba_file(&mut file, &mut scratch).unwrap();
+
+    system.run_to(cut(500), &mut ()).unwrap();
+    assert_eq!(mapped(&system), Ok(0x2222));
+    system.load_gba_slot(&mut slot).unwrap();
+    assert_eq!(mapped(&system), Ok(0x1111));
+    system.run_to(cut(500), &mut ()).unwrap();
+    system
+        .load_gba_positional(&positional, &mut scratch)
+        .unwrap();
+    assert_eq!(mapped(&system), Ok(0x1111));
+    system.run_to(cut(500), &mut ()).unwrap();
+    system
+        .load_gba_file(&file[..len], &mut scratch, &mut Directory::new(chunks))
+        .unwrap();
+    assert_eq!(mapped(&system), Ok(0x1111));
+
+    // The same image on a plain board is another machine.
+    let mut plain = mounted(&program, SaveHardware::None, GbaCartConfig::default()).unwrap();
+    assert!(
+        plain
+            .load_gba_file(&file[..len], &mut scratch, &mut Directory::new(chunks))
+            .is_err()
+    );
+}
+
 #[test]
 fn unusable_cartridge_boards_are_rejected_before_mounting() {
     let short = GbaCartConfig {

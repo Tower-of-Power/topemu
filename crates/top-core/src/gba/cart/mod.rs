@@ -95,13 +95,13 @@
 //! byte lanes for wide accesses. The RTC is a function of the cut. The end of
 //! an EEPROM write is the only deadline, and an access also settles it. The
 //! board mounts the pak in its slot (`gba::devices`). The resolver and header
-//! reader are in `top_cart::gba`.
+//! reader are in `top_cart::gba`. A [`video_pak`] board replaces the ROM data
+//! path with its mapper and accepts images up to [`video_pak::IMAGE_MAX`].
 //!
 //! Extension points: sensors (#515) add fields to [`GpioWiring`], drive and
 //! sample pins beside the RTC, take `apply_input` samples and decode tilt
 //! before the backup chip. The e-Reader (#527) overlays both buses at the
-//! same two places. The Video Pak (#532) lifts the 32 MiB limit and remaps
-//! the ROM offset.
+//! same two places.
 //!
 //! ## Independent test vectors
 //!
@@ -162,6 +162,7 @@ mod tests;
 
 use alloc::boxed::Box;
 
+use top_bus::Size;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
 
 use self::{
@@ -169,12 +170,14 @@ use self::{
     flash::Flash,
     gpio::{Gpio, GpioRegister},
     rtc::Rtc,
+    video_pak::RegisterWrite,
 };
 use super::{
-    ByteOp, CartAccess, CartInput, CartSignals, DmaChannel, GbaCut, PakBeat, PakInitiator, RomOp,
+    ByteOp, CartAccess, CartInput, CartSignals, DmaChannel, GbaCut, PakBeat, PakInitiator,
+    PakWindow, RomOp,
 };
 
-pub use self::{gpio::GpioReadback, rtc::RtcSeed};
+pub use self::{gpio::GpioReadback, rtc::RtcSeed, video_pak::VideoPakState};
 pub use top_cart::gba::{
     BoardProfile, CatalogRecord, FlashId, Header, Overrides, SaveHardware, SaveMarker,
     SaveResolution, SaveSource, SaveStatus, header, resolve, scan_markers,
@@ -201,6 +204,8 @@ pub struct CartWiring {
     pub mirroring: bool,
     /// `None` leaves the overlay addresses as ordinary ROM.
     pub gpio: Option<GpioWiring>,
+    /// The 64 MiB mapper of [`video_pak`] sits in front of the image.
+    pub video_pak: bool,
 }
 
 impl From<&BoardProfile> for CartWiring {
@@ -212,6 +217,7 @@ impl From<&BoardProfile> for CartWiring {
                 rtc: true,
                 readback: GpioReadback::Device,
             }),
+            video_pak: profile.video_pak,
         }
     }
 }
@@ -291,6 +297,7 @@ pub struct Cartridge {
     wiring: CartWiring,
     backup: Option<MemBlock>,
     scalars: CartScalars,
+    video_pak: Option<VideoPakState>,
     /// Loader diagnostic, outside the machine state.
     eeprom_hint: Option<SaveHardware>,
 }
@@ -332,7 +339,12 @@ impl Cartridge {
         if rom.is_empty() {
             return Err(CartError::EmptyRom);
         }
-        if rom.len() > ROM_MAX {
+        let limit = if wiring.video_pak {
+            video_pak::IMAGE_MAX
+        } else {
+            ROM_MAX
+        };
+        if rom.len() > limit {
             return Err(CartError::RomTooLarge(rom.len()));
         }
         if let Some((id, _)) = flash_chip(wiring.save)
@@ -383,6 +395,7 @@ impl Cartridge {
                     Rtc::default()
                 },
             },
+            video_pak: wiring.video_pak.then(VideoPakState::cold),
             eeprom_hint: None,
         })
     }
@@ -395,6 +408,19 @@ impl Cartridge {
     #[must_use]
     pub const fn wiring(&self) -> CartWiring {
         self.wiring
+    }
+
+    /// The mapper record, on Video Pak boards.
+    #[must_use]
+    pub const fn video_pak_state(&self) -> Option<&VideoPakState> {
+        self.video_pak.as_ref()
+    }
+
+    /// Assign a validated mapper record. Boards without a mapper ignore it.
+    pub fn load_video_pak(&mut self, src: &VideoPakState) {
+        if let Some(pak) = &mut self.video_pak {
+            *pak = *src;
+        }
     }
 
     /// The canonical backup payload, empty without writable backing.
@@ -425,6 +451,9 @@ impl Cartridge {
         self.scalars.flash = Flash::COLD;
         self.scalars.eeprom.reset();
         self.scalars.rtc.deselect();
+        if let Some(pak) = &mut self.video_pak {
+            *pak = VideoPakState::cold();
+        }
         self.eeprom_hint = None;
     }
 
@@ -471,6 +500,9 @@ impl Cartridge {
 
     /// ROM data, or the address pattern where no chip drives the bus.
     fn rom_halfword(&self, offset: u32) -> u16 {
+        if let Some(pak) = &self.video_pak {
+            return pak.read(&self.rom, offset);
+        }
         let offset = offset & self.mask;
         let [a, b, ..] = (offset >> 1).to_le_bytes();
         let index = offset as usize;
@@ -478,6 +510,28 @@ impl Cartridge {
             self.rom.get(index).copied().unwrap_or(a),
             self.rom.get(index + 1).copied().unwrap_or(b),
         ])
+    }
+
+    /// Decode a native halfword or word write once, at its last beat. Byte
+    /// writes and halfwords outside WS0 reach no register.
+    fn mapper_write(&mut self, beat: PakBeat, value: u16) {
+        let Some(pak) = &mut self.video_pak else {
+            return;
+        };
+        let (first, write) = match beat.logical_size {
+            Size::Word if beat.window == PakWindow::Ws0 => {
+                (beat.halfword_addr, RegisterWrite::Half(value))
+            }
+            Size::Byte | Size::Word => return,
+            Size::Long => match beat.logical_write {
+                Some(word) if beat.beat_index + 1 == beat.beat_count => (
+                    beat.halfword_addr.wrapping_sub(u32::from(beat.beat_index)),
+                    RegisterWrite::Word(word),
+                ),
+                _ => return,
+            },
+        };
+        pak.write(self.rom.len(), bus_offset(first), write);
     }
 
     fn note_eeprom_frame(&mut self, beat: PakBeat) {
@@ -512,6 +566,7 @@ impl Cartridge {
                 _ => self.rom_halfword(offset),
             },
             RomOp::Write(value) => {
+                self.mapper_write(beat, value);
                 if self.eeprom_selected(offset) {
                     self.note_eeprom_frame(beat);
                     if let Some((width, blocks)) =
