@@ -756,8 +756,10 @@ pub(crate) fn stage(
     let machine = machine(config, folder, &key, source, choice.probe.evidence.pce_cd)
         .map_err(|problem| refuse(*problem))?;
     let disc_sha1 = key.strip_prefix("pcecd-").unwrap_or_default().to_owned();
+    let mut profile = machine.profile;
+    profile.controller = pce::controller(config, &key);
     let prepared = PreparedPceCd::new(
-        machine.profile,
+        profile,
         machine.board,
         machine.firmware,
         choice.probe.disc.into_parts().0,

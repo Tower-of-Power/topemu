@@ -516,6 +516,8 @@ fn open_monitor_pins_boot_identity_and_refuses_every_claim() {
 }
 mod debugger;
 
+mod memory_tools;
+
 #[test]
 fn video_debug_capture_is_read_only_and_detaches_when_disabled() {
     let mut plain = fixture();

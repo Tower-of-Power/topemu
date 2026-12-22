@@ -142,6 +142,7 @@ unsafe extern "C" fn integrity_mode(value: *mut u64) -> i32 {
                 Session::Ngcd(_) => false,
                 Session::NeoGeo(session) => session.integrity_mode(),
                 Session::Nes(nes) => nes.session.integrity_mode(),
+                Session::Pcfx(pcfx) => pcfx.session.integrity_mode(),
             })
         })
     }
@@ -161,6 +162,7 @@ unsafe extern "C" fn outside_writes(value: *mut u64) -> i32 {
             Session::Sms(session) => session.outside_writes(),
             Session::Ngcd(_) | Session::NeoGeo(_) => 0,
             Session::Nes(nes) => nes.session.outside_writes(),
+            Session::Pcfx(pcfx) => pcfx.session.outside_writes(),
         })
     }
 }

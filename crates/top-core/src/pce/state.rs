@@ -18,6 +18,7 @@ use top_state::{
 use top_time::{PceTimebase as Grid, Time};
 
 use super::{
+    PceController,
     board::{self, MASTER, Machine, Pce, PceAccessories, PceError, PceHostInput, QUEUE},
     cd::{
         self, AdpcmView, CdBoard, adpcm,
@@ -26,9 +27,11 @@ use super::{
     debug::cpu_timing,
     expansion::{CdState, Expansion},
     input::{
-        self, Input, PadState, PceButtons,
+        self, PadState, PceButtons,
         memory_base::{self, MemoryBaseState},
+        port::PortState,
     },
+    ld::{self, PacState},
     mapper::{
         self, CardState,
         arcade::{self, PceArcadeView},
@@ -42,6 +45,8 @@ use crate::System;
 const ROOT: [u8; 4] = *b"PCEB";
 const CPU_PATH: [u8; 4] = *b"CPU0";
 const VERSION: u16 = 1;
+/// `PCIO` version of a port topology.
+const PORT_VERSION: u16 = 2;
 const EPOCH: u32 = 1;
 const CD_EPOCH: u32 = 2;
 const CD_POLICY: &[u8] = b"PCE CD data and audio v2";
@@ -59,6 +64,8 @@ pub struct Parameters {
     media: Vec<Medium>,
     pub(super) cd: Option<CdBoard>,
     pub(super) accessories: PceAccessories,
+    ld_pictures: Option<Vec<u32>>,
+    ld_card: bool,
     table: [u8; 8],
 }
 
@@ -77,13 +84,17 @@ impl Parameters {
                 len: bytes.len() as u64,
             }],
             cd: None,
+            ld_pictures: None,
+            ld_card: false,
             accessories,
             table: board::TABLE.fingerprint().to_be_bytes(),
         }
     }
 
     const fn policy(&self) -> &'static [u8] {
-        if self.profile.dual_video() {
+        if self.ld_pictures.is_some() {
+            b"pce-laseractive-nec-pac-v1"
+        } else if self.profile.dual_video() {
             SGX_POLICY
         } else if self.single_video {
             SINGLE_POLICY
@@ -108,8 +119,27 @@ impl Parameters {
         Ok(())
     }
 
+    pub(super) fn install_ld(&mut self, sides: &[crate::LdSide], card: Option<&[u8]>) {
+        self.ld_pictures = Some(
+            sides
+                .iter()
+                .map(|side| side.regions.total().unwrap_or_default())
+                .collect(),
+        );
+        for (medium, side) in self.media[1..].iter_mut().zip(sides) {
+            medium.hash = crate::mld::manifest_digest(core::slice::from_ref(side));
+        }
+        if let Some(card) = card {
+            self.media.push(Medium {
+                hash: Sha256::digest(card).into(),
+                len: card.len() as u64,
+            });
+            self.ld_card = true;
+        }
+    }
+
     pub(super) fn disc_count(&self) -> usize {
-        self.media.len() - 1
+        self.media.len() - 1 - usize::from(self.ld_card)
     }
 
     /// The configuration's power-on mixer.
@@ -150,6 +180,9 @@ impl Parameters {
         digest.update(CPU_BEHAVIOUR.to_be_bytes());
         digest.update(CPU_CONTRACT.to_be_bytes());
         digest.update(self.parts());
+        if !self.profile.controller.is_digital() {
+            digest.update(self.profile.controller.slots().map(|device| device as u8));
+        }
         digest.update(self.profile.boot_seed.to_be_bytes());
         digest.update(medium.hash);
         digest.update(medium.len.to_be_bytes());
@@ -173,6 +206,7 @@ impl Parameters {
         MachineIdentity {
             fingerprint: self.fingerprint(),
             behaviour_epoch: epoch
+                + u32::from(self.ld_pictures.is_some())
                 + u32::from(self.single_video)
                 + u32::from(self.profile.dual_video()),
             tables: u64::from_be_bytes(self.table),
@@ -240,6 +274,8 @@ impl Parameters {
                 })
                 .collect(),
             cd: self.cd,
+            ld_pictures: self.ld_pictures.clone(),
+            ld_card: self.ld_card,
             accessories: self.accessories,
             table: self.table,
         }
@@ -259,16 +295,15 @@ pub(super) struct StampedInput {
 }
 
 impl StampedInput {
-    pub fn new(tick: u64, ordinal: u64, input: PceHostInput) -> Self {
-        let (reset, buttons) = match input {
-            PceHostInput::Pad(pressed) => (false, pressed.0),
-            PceHostInput::Reset => (true, 0),
-        };
+    /// The CORE1 pad's buttons, or `None` for a reset. Port inputs stay in the
+    /// port's own queue.
+    pub fn new(tick: u64, ordinal: u64, pressed: Option<PceButtons>) -> Self {
         Self {
             tick,
             ordinal,
-            reset,
-            buttons,
+            reset: pressed.is_none(),
+            // The CORE1 pad has only the low byte.
+            buttons: pressed.map_or(0, |pressed| pressed.0.to_le_bytes()[0]),
         }
     }
 
@@ -276,7 +311,7 @@ impl StampedInput {
         if self.reset {
             PceHostInput::Reset
         } else {
-            PceHostInput::Pad(PceButtons(self.buttons))
+            PceHostInput::Pad(PceButtons(u16::from_le_bytes([self.buttons, 0])))
         }
     }
 }
@@ -399,6 +434,10 @@ struct CoreScalars {
     memory_base: Option<MemoryBaseState>,
     #[id(14)]
     arcade: PceArcadeView,
+    #[id(15)]
+    port: PortState,
+    #[id(16)]
+    pac: Option<PacState>,
 }
 
 #[derive(Clone, Copy)]
@@ -407,20 +446,22 @@ enum ExpansionLayout {
     Backup,
     Cd,
     SuperCd,
+    LaserActive,
 }
 
 impl ExpansionLayout {
-    fn new(bram: bool, cd: bool, super_ram: bool) -> Self {
-        match (bram, cd, super_ram) {
-            (_, true, true) => Self::SuperCd,
-            (_, true, false) => Self::Cd,
-            (true, false, _) => Self::Backup,
-            _ => Self::Absent,
+    fn new(bram: bool, cd_super_ram: Option<bool>, pac: bool) -> Self {
+        match (pac, cd_super_ram, bram) {
+            (true, _, _) => Self::LaserActive,
+            (_, Some(true), _) => Self::SuperCd,
+            (_, Some(false), _) => Self::Cd,
+            (_, None, true) => Self::Backup,
+            (_, None, false) => Self::Absent,
         }
     }
 
     fn has_cd(self) -> bool {
-        matches!(self, Self::Cd | Self::SuperCd)
+        matches!(self, Self::Cd | Self::SuperCd | Self::LaserActive)
     }
 
     fn has_bram(self) -> bool {
@@ -433,6 +474,8 @@ struct Layout {
     expansion: ExpansionLayout,
     memory_base: bool,
     card_version: u16,
+    /// The CORE1 pad, as opposed to a port topology.
+    digital: bool,
     arcade: bool,
 }
 
@@ -441,6 +484,7 @@ impl Layout {
         expansion: ExpansionLayout::Absent,
         memory_base: false,
         card_version: mapper::VERSION,
+        digital: true,
         arcade: false,
     };
 }
@@ -450,11 +494,12 @@ impl Parameters {
         Layout {
             expansion: ExpansionLayout::new(
                 self.accessories.tennokoe2,
-                self.cd.is_some(),
-                self.has_super_ram(),
+                self.cd.map(|_| self.has_super_ram()),
+                self.ld_pictures.is_some(),
             ),
             memory_base: self.accessories.memory_base,
             card_version: mapper::version(self.profile.mapper),
+            digital: self.profile.controller.is_digital(),
             arcade: self.has_arcade(),
         }
     }
@@ -488,14 +533,22 @@ macro_rules! instances {
             $visit!(optional cd, CdState, cd::PATH, cd::CHUNK, VERSION);
         }
         $visit!(cpu, Snapshot, CPU_PATH, Cpu::CHUNK, Cpu::VERSION);
-        $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
+        // Both forms use the socket's `PCIO` chunk and exactly one is present.
+        if layout.digital {
+            $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
+        } else {
+            $visit!(port, PortState, input::PATH, input::CHUNK, PORT_VERSION);
+        }
         if layout.memory_base {
             $visit!(optional memory_base, MemoryBaseState, memory_base::PATH, memory_base::CHUNK, VERSION);
+        }
+        if matches!(layout.expansion, ExpansionLayout::LaserActive) {
+            $visit!(optional pac, PacState, ld::PATH, ld::TAG, ld::VERSION);
         }
         $visit!(mix, SoundState, sound::PATH, sound::CHUNK, sound::VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
         $visit!(psg, PsgScalars, Psg::PATH, Psg::CHUNK, Psg::VERSION);
-        if matches!(layout.expansion, ExpansionLayout::SuperCd) {
+        if matches!(layout.expansion, ExpansionLayout::SuperCd | ExpansionLayout::LaserActive) {
             $visit!(super_ram, SuperState, SUPER_PATH, SUPER_CHUNK, VERSION);
         }
     };
@@ -522,15 +575,18 @@ macro_rules! append_video {
 impl Machine {
     pub(super) fn scalars(&self) -> PceScalars {
         let cd = self.devices.expansion.installed_cd();
+        let (input, port) = self.devices.input.save();
         let core = CoreScalars {
             memory_base: self.devices.memory_base.as_ref().map(|base| base.state),
             card: self.devices.card.save(),
             cpu: self.cpu.snapshot(),
-            input: self.devices.input.save(),
+            input,
+            port,
             mix: self.devices.sound.save(),
             board: self.board,
             video: self.devices.video.save(),
             cd: cd.map(super::expansion::CdExpansion::save),
+            pac: cd.and_then(|cd| cd.drive.pac.as_ref()).map(|pac| pac.state),
             bram: self.devices.expansion.bram().map(|(_, gate)| gate),
             adpcm: cd.map_or_else(AdpcmView::default, |cd| cd.adpcm.state),
             super_ram: cd
@@ -572,16 +628,23 @@ impl Stateful for Machine {
         let core = &s.core;
         self.devices.card.load(core.card);
         self.cpu.load_scalars(&core.cpu);
-        self.devices.input = Input::Pad(core.input);
+        self.devices.input.load(core.input, &core.port);
         self.devices.sound.load(core.mix, &core.psg);
         match &mut self.devices.expansion {
-            Expansion::Cd(cd) => cd.restore(
-                core.cd.as_ref().expect("validated CD state"),
-                core.bram.expect("validated CD BRAM state"),
-                core.adpcm,
-                core.super_ram,
-                core.arcade,
-            ),
+            Expansion::Cd(cd) => {
+                cd.restore(
+                    core.cd.as_ref().expect("validated CD state"),
+                    core.bram.expect("validated CD BRAM state"),
+                    core.adpcm,
+                    core.super_ram,
+                    core.arcade,
+                );
+                let slot = cd.drive.pac_slot();
+                if let Some(pac) = &mut cd.drive.pac {
+                    pac.restore(core.pac.as_ref().expect("validated NEC PAC state"), slot);
+                    self.devices.sound.restore_ld_audio(pac.audio());
+                }
+            }
             Expansion::Tennokoe2(backup) => {
                 backup.gate = core.bram.expect("validated backup state");
             }
@@ -604,20 +667,33 @@ impl Stateful for Machine {
     fn validate(s: &PceScalars, config: &Parameters) -> Result<(), StateError> {
         let core = &s.core;
         Cpu::validate(&core.cpu, &())?;
+        let controller = config.profile.controller;
+        let socket = if controller.is_digital() {
+            core.input.pins <= 3 && core.port == PortState::default()
+        } else {
+            // Ticks and ordinals are bounded against the cut in `validate_cut`.
+            core.input == PadState::default() && core.port.topology == controller.code()
+        };
         core.mix
             .validate(&core.psg, config.profile, config.mixer())?;
         if !core.card.fits(config.profile.mapper)
-            || core.input.pins > 3
+            || !socket
             || s.single.is_some() != config.single_video
             || s.secondary.is_some() != config.profile.dual_video()
             || core.cd.is_some() != config.cd.is_some()
+            || core.pac.is_some() != config.ld_pictures.is_some()
             || !core.super_ram.valid(config.cd)
             || !core.arcade.valid(config.has_arcade())
             || core.bram.is_some() != config.layout().expansion.has_bram()
             || core.memory_base.is_some() != config.accessories.memory_base
-            || core
-                .memory_base
-                .is_some_and(|base| !base.valid(core.input.pins))
+            || core.memory_base.is_some_and(|base| {
+                // The accessory follows the lines of whichever form is fitted.
+                !base.valid(if controller.is_digital() {
+                    core.input.pins
+                } else {
+                    core.port.pins
+                })
+            })
         {
             return Err(StateError::InvalidScalar);
         }
@@ -650,6 +726,7 @@ impl Stateful for Machine {
                 .valid_cut(&s.core.psg, config.profile, config.mixer(), edge)
             || !board.valid_queue(edge)
             || !s.valid_expansion(config, edge)
+            || !s.valid_port(config.profile.controller, edge)
             || !s.valid_cpu_cut(edge)
         {
             return Err(StateError::InvalidScalar);
@@ -818,8 +895,13 @@ impl Stateful for Machine {
     fn get_positional<R: Get>(&self, s: &mut PceScalars, r: &mut R) -> Result<(), StateError> {
         let layout = self.params.layout();
         s.core.cd = layout.expansion.has_cd().then(CdState::default);
+        s.core.pac =
+            matches!(layout.expansion, ExpansionLayout::LaserActive).then(PacState::default);
         s.core.bram = layout.expansion.has_bram().then(BramState::default);
         s.core.memory_base = layout.memory_base.then(MemoryBaseState::default);
+        // Only one of the two socket forms is on the wire.
+        s.core.input = PadState::default();
+        s.core.port = PortState::default();
         s.single = self.params.single_video.then(Saved::default);
         s.secondary = self
             .params
@@ -892,11 +974,12 @@ impl Stateful for Machine {
             Layout {
                 expansion: ExpansionLayout::new(
                     s.core.bram.is_some(),
-                    s.core.cd.is_some(),
-                    s.core.super_ram.present()
+                    s.core.cd.as_ref().map(|_| s.core.super_ram.present()),
+                    s.core.pac.is_some()
                 ),
                 memory_base: s.core.memory_base.is_some(),
                 card_version: mapper::VERSION,
+                digital: s.core.port.topology == 0,
                 arcade: s.core.arcade.present(),
             }
         );
@@ -924,6 +1007,12 @@ impl PceScalars {
         };
         let board = &self.core.board;
         self.core.adpcm.valid(edge)
+            && self
+                .core
+                .pac
+                .as_ref()
+                .zip(config.ld_pictures.as_deref())
+                .is_none_or(|(pac, pictures)| pac.valid(edge, pictures))
             && cd.valid(edge, config.disc_count(), board.ordinal)
             && cd.queued().len() + board.queued() <= usize::from(QUEUE)
             && cd.queued().iter().all(|e| {
@@ -938,6 +1027,26 @@ impl PceScalars {
             })
     }
 
+    /// The port against its topology, and against the queue bounds and
+    /// acceptance ordinals it shares with the board and the tray.
+    fn valid_port(&self, controller: PceController, cut: u64) -> bool {
+        if controller.is_digital() {
+            return true;
+        }
+        let board = &self.core.board;
+        let queued = &board.queue[..board.queued()];
+        let tray = self.core.cd.as_ref().map_or(&[][..], |cd| cd.queued());
+        self.core.port.valid(controller, cut, board.ordinal)
+            && (cut != 0 || self.core.port.pristine(controller))
+            && board.queued() + tray.len() + self.core.port.queued() <= usize::from(QUEUE)
+            && self.core.port.events().iter().all(|event| {
+                Machine::live_cut(event.tick)
+                    && Machine::live_cut(event.tick + 1)
+                    && queued.iter().all(|other| other.ordinal != event.ordinal)
+                    && tray.iter().all(|other| other.ordinal != event.ordinal)
+            })
+    }
+
     fn valid_cpu_cut(&self, cut: u64) -> bool {
         let board = &self.core.board;
         if cut == 0 {
@@ -947,8 +1056,7 @@ impl PceScalars {
                 && !board.pending_reset
                 && board.accepted_irq.is_none()
                 && self.core.card.latch == 0
-                && self.core.input.pins == 0
-                && self.core.input.pressed == 0
+                && self.core.input == PadState::default()
                 && self
                     .core
                     .memory_base

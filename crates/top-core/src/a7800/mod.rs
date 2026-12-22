@@ -4,6 +4,7 @@
 mod board;
 mod cart;
 mod expansion;
+mod guest;
 mod gun;
 mod io;
 mod sound;
@@ -17,6 +18,7 @@ mod audio;
 mod debug;
 mod decode;
 mod eeprom;
+mod mutation;
 mod ports;
 mod session;
 mod slots;
@@ -48,9 +50,14 @@ pub use cart::{CartridgeInspect, cartridge_battery_key};
 pub use debug::{
     DebugHit, DebugMatch, DebugObserver, DebugPhase, DebugRun, DebugWorkspace, InputPins,
 };
-pub use decode::Target as BoardTarget;
+pub use decode::{MemoryLocation, Target as BoardTarget};
 pub use eeprom::EEPROM_LEN;
 pub use expansion::HscMedia;
+pub use guest::{GuestBoardEvent, GuestRam, GuestStrobe};
+pub use mutation::{
+    A7800Memory, A7800MemoryChange, A7800MemoryWrite, A7800MutationError, A7800RegisterChange,
+    DebugRegister,
+};
 pub use ports::Input;
 pub use slots::{BoardEvent, CpuWait, DmaTarget};
 pub use state::{A7800FileTools, a7800_file_layouts};
@@ -59,8 +66,14 @@ pub use top_6502::{
     Registers as SallyRegisters,
 };
 pub use top_a7800::BusMaster;
+pub use top_bus::a7800::MemoryRegion;
 pub use top_cart::a7800::BoardConfig;
-pub use top_maria::{Beam as MariaBeam, Zone as MariaZone};
+pub use top_maria::{
+    ACTIVE_DOT as MARIA_ACTIVE_DOT, Beam as MariaBeam, Cutoff as MariaCutoff,
+    DMA_DOT as MARIA_DMA_DOT, DmaAccess as MariaDmaAccess, DmaPass as MariaDmaPass,
+    FetchKind as MariaFetchKind, LINE_CELLS as MARIA_LINE_CELLS, Zone as MariaZone, byte_cells,
+    palette_index,
+};
 pub use top_pokey::DebugView as PokeyDebugView;
 pub use top_tia::SoundView as TiaSoundView;
 pub use top_time::A7800TimingProfile;
@@ -323,6 +336,7 @@ impl Composition for A7800 {
                 proposal,
                 data,
                 target,
+                ..
             } = event
             {
                 let (class, written) = match proposal.direction {
@@ -353,6 +367,7 @@ impl Composition for A7800 {
                 slots::Trace {
                     target: limit,
                     callback: observe.then_some(&mut trace),
+                    guest: false,
                 },
             )
             .map(|_| ())
@@ -679,6 +694,7 @@ impl System<A7800> {
             slots::Trace {
                 target: self.live_target(target)?,
                 callback: None,
+                guest: false,
             },
         )
     }
@@ -698,6 +714,7 @@ impl System<A7800> {
             slots::Trace {
                 target: self.live_target(target)?,
                 callback: None,
+                guest: false,
             },
         )
     }
@@ -717,6 +734,21 @@ impl System<A7800> {
         output: Option<&mut dyn FrameSink>,
         observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
     ) -> Result<Time, RunError> {
+        self.a7800_run_observed_with_guest(target, output, false, observe)
+    }
+
+    /// Stream board events with optional guest diagnostic evidence.
+    ///
+    /// # Errors
+    /// Returns the same typed stops and validation errors as
+    /// [Self::a7800_run_observed].
+    pub fn a7800_run_observed_with_guest(
+        &mut self,
+        target: Time,
+        output: Option<&mut dyn FrameSink>,
+        guest: bool,
+        observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
+    ) -> Result<Time, RunError> {
         let target = self.live_target(target)?;
         let mut callback = |event| match observe(event) {
             ControlFlow::Continue(()) => slots::TraceControl::Continue,
@@ -727,6 +759,7 @@ impl System<A7800> {
             slots::Trace {
                 target,
                 callback: Some(&mut callback),
+                guest,
             },
         )
     }

@@ -939,18 +939,41 @@ pcfx-bios-missing = 設定 → BIOS で PC-FX の BIOS を選んでください�
 pcfx-bios-size = このファイルは { $bytes } バイトです。PC-FX の BIOS は 1 MiB です。
 # Context: The chosen PC-FX BIOS file is not one of the recognised dumps.
 pcfx-bios-unknown = このファイルは既知の PC-FX BIOS ではありません。
-# Context: The chosen file is the ROM of the PC-FXGA expansion card for PCs.
-pcfx-bios-fxga = これは PC-FXGA ボードの ROM で、本体の BIOS ではありません。
+# Context: The chosen console BIOS file is the ROM of the PC-FXGA expansion card for PCs, which has its own row.
+pcfx-bios-fxga = これは PC-FXGA ボードの ROM です。PC-FXGA BIOS の行で選んでください。
 # Context: The chosen file is the ROM of the FX-SCSI adapter; FX-SCSI is its product name.
 pcfx-bios-scsi = これは FX-SCSI の ROM で、本体の BIOS ではありません。
 # Context: The chosen PC-FX BIOS file cannot be read; $error is the system's message.
 pcfx-bios-unreadable = BIOS ファイルを読み込めませんでした: { $error }
-# Context: Launch refusal for a disc made for the PC-FXGA expansion card.
-pcfx-disc-fxga = PC-FXGA 用ディスクには対応していません。
 # Context: Launch refusal for a disc set that mixes PC-FX discs with another console's.
 pcfx-disc-foreign = このセットに別の機種用のディスクが含まれています。
+# Context: BIOS settings row: the PC-FXGA card ROM. Room: ~28 characters.
+settings-bios-slot-pcfx-fxga = PC-FXGA BIOS
+# Context: BIOS settings status when no PC-FXGA card ROM is chosen; the file is optional. Room: ~20 characters.
+pcfx-fxga-optional = 未指定
+# Context: BIOS settings note under the PC-FXGA BIOS row; says which files are accepted and when they are needed.
+pcfx-fxga-accepted = PC-FXGA ボードの ROM（1 MiB）。PC-FXGA 用のディスクとプログラムに必要です。
+# Context: BIOS settings note and launch refusal when there is no PC-FXGA card ROM.
+pcfx-fxga-missing = 設定 → BIOS で PC-FXGA の BIOS を選んでください。
+# Context: The chosen PC-FXGA card ROM file has the wrong size; $bytes is its size.
+pcfx-fxga-size = このファイルは { $bytes } バイトです。PC-FXGA の BIOS は 1 MiB です。
+# Context: The chosen file is not the recognised PC-FXGA card ROM.
+pcfx-fxga-unknown = このファイルは既知の PC-FXGA BIOS ではありません。
+# Context: The chosen PC-FXGA card ROM file is a console BIOS.
+pcfx-fxga-console = これは本体の BIOS で、PC-FXGA ボードの ROM ではありません。
+# Context: The file chosen as PC-FXGA card ROM belongs to the FX-SCSI adapter; FX-SCSI is its product name.
+pcfx-fxga-scsi = これは FX-SCSI の ROM で、PC-FXGA ボードの ROM ではありません。
+# Context: Launch refusal for a PC-FXGA program (.ex or .huexe) that cannot be loaded; $error is the technical reason.
+pcfx-exe-invalid = PC-FXGA のプログラムを読み込めませんでした: { $error }
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = 別のファイルを選んでください。このファイルには本体がバックアップメモリを保存しています。
+
+settings-bios-slot-pce-nec-pac = LaserActive NEC PAC
+pce-ld-bios-missing = NEC PAC のファームウェアが見つかりません。
+pce-ld-bios-invalid = 検証済みの 512 KiB の NEC PAC ファームウェアイメージを選択してください。
+pce-ld-bios-region = 選択したファームウェア（{ $found }）は別の地域用です。
+pce-ld-bios-required = LD-ROM² にはこの地域用の NEC PAC ファームウェアが必要です。
+pce-ld-media-invalid = LD-ROM² イメージを開けませんでした。
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -959,3 +982,8 @@ settings-cartridge-help-a5200 = 「自動」はファイルについて分かっ
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
 settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
 settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。
+
+## Game Boy Advance BIOS (Settings → BIOS).
+
+# Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
+settings-bios-slot-gba-bios = Game Boy Advance BIOS
