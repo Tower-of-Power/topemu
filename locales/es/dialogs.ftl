@@ -83,3 +83,22 @@ dialog-libretro-picker-launch = Iniciar
 dialog-nes-board-title = Elegir placa de cartucho para { $title }
 # Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
 dialog-nes-board-body = Esta imagen antigua de cartucho coincide con más de una placa ({ $reason }). Elige su placa para iniciarlo.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Title of the dialog asking which kind of Atari 5200 cartridge a file is; $title is the game's title. Room: one line.
+dialog-a5200-type-title = Elige el tipo de cartucho de { $title }
+# Context: Body of the Atari 5200 cartridge type dialog. Room: three lines.
+dialog-a5200-type-body = Este archivo encaja en dos tipos de cartucho. Si el juego no arranca o se ve mal, cambia el tipo en sus ajustes.
+# Context: Atari 5200 cartridge type; $size is in KB. Room: ~32 characters.
+dialog-a5200-type-plain = { $size } KB
+# Context: Atari 5200 cartridge type: a board with one memory chip; $size is in KB. Room: ~32 characters.
+dialog-a5200-type-one-chip = { $size } KB, un chip
+# Context: Atari 5200 cartridge type: a board with two memory chips; $size is in KB. Room: ~32 characters.
+dialog-a5200-type-two-chip = { $size } KB, dos chips
+# Context: Atari 5200 cartridge type made for the game Bounty Bob (a game name, not translated). Room: ~32 characters.
+dialog-a5200-type-bounty-bob = Bounty Bob
+# Context: The second arrangement of the Bounty Bob cartridge type. Room: ~32 characters.
+dialog-a5200-type-bounty-bob-alt = Bounty Bob (otro orden)
+# Context: Atari 5200 cartridge type for large modern cartridges; Super Cart is a product name, $size is in KB. Room: ~32 characters.
+dialog-a5200-type-super-cart = Super Cart { $size } KB

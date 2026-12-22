@@ -215,6 +215,7 @@ settings-value-adapters = 自作ソフト / アダプター
 settings-cartridge-board-heading = { $kind ->
         [neogeo] 基板
         [a2600] カートリッジ方式
+        [a5200] カートリッジの種類
        *[cartridge] カートリッジ基板
     }
 # Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
@@ -894,3 +895,10 @@ tdo-nvram-export-profile = 作業コピーには別の保存先を選んでく�
 tdo-control-fire = 発射
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = コイン
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
+settings-cartridge-help-a5200 = 「自動」はファイルについて分かっている情報を使います。ゲームが起動しない、または表示がおかしい場合は種類を選んでください。
+# Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
+settings-bios-slot-a5200-stock-bios = Atari 5200 BIOS

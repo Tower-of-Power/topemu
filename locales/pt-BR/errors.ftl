@@ -206,3 +206,18 @@ error-libretro-load-game = O núcleo libretro não pôde carregar este arquivo. 
 error-libretro-no-core = Nenhum núcleo libretro instalado suporta arquivos .{ $extension }. Adicione um núcleo em Configurações → Núcleos Libretro.
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Este núcleo libretro não é compatível com { -product-name }. { $detail }
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.
+error-a5200-bios-missing = { $slot } não foi encontrada. Escolha a sua cópia em Configurações → BIOS.
+# Context: Launch-failure reason: the chosen Atari 5200 BIOS file cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.
+error-a5200-bios-unusable = O { -product-name } não conseguiu usar { $slot }. Verifique o arquivo em Configurações → BIOS. { $detail }
+# Context: Launch-failure reason: an incomplete Atari 5200 .car file. Room: a paragraph.
+error-a5200-cart-truncated = Este arquivo está incompleto. Consiga uma cópia completa do jogo.
+# Context: Launch-failure reason: the cartridge type saved for this game does not match the file. Auto is the menu choice. Room: a paragraph.
+error-a5200-cart-wrong-choice = O tipo de cartucho escolhido para este jogo não serve para o arquivo. Nas configurações do jogo, coloque Tipo de cartucho em Automático.
+# Context: Launch-failure reason: the file is not the size of any Atari 5200 cartridge; $bytes is the size in bytes as plain digits. Room: a paragraph.
+error-a5200-cart-size = Este arquivo tem { $bytes } bytes, que não é o tamanho de um cartucho de Atari 5200.
+# Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
+error-a5200-cart-ambiguous = Este arquivo serve em dois tipos de cartucho. Escolha o tipo nas configurações do jogo.

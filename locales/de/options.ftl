@@ -589,3 +589,153 @@ option-nes-port2-family-trainer-b = Family Trainer (Seite B)
 option-nes-port2-family-trainer-a = Family Trainer (Seite A)
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = SNES-Maus
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Atari 5200 General tab: how many controller ports the console has. Room: ~24 characters.
+option-a5200-model = Konsole
+    .help = Wie viele Controller-Anschlüsse die Konsole hat.
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-four = Vier Controller-Anschlüsse
+# Context: Console choice. Room: ~32 characters.
+option-a5200-model-two = Zwei Controller-Anschlüsse
+# Context: Atari 5200 Controls tab: what is plugged into port 1. Room: ~28 characters.
+option-a5200-port1 = Controller an Port 1
+    .help = Was an diesem Anschluss der Konsole steckt.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-wico = Wico-Analogstick
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-masterplay = Masterplay mit Digital-Joystick
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port1-none = Nichts
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 1. Room: ~32 characters.
+option-a5200-port1-input = Joystick-Steuerung an Port 1
+    .help = Womit du den Joystick steuerst. Die Richtungstasten von Tastatur und Steuerkreuz funktionieren immer.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-analog = Analogstick
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-digital = Nur Richtungen
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port1-input-mouse = Maus
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 1. Room: ~28 characters.
+option-a5200-port1-deadzone = Totzone des Sticks an Port 1
+    .help = Wie weit sich der Stick bewegen muss, bevor das Spiel reagiert.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port1-deadzone-0 = Aus
+# Context: Atari 5200 Controls tab: what is plugged into port 2. Room: ~28 characters.
+option-a5200-port2 = Controller an Port 2
+    .help = Was an diesem Anschluss der Konsole steckt.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-wico = Wico-Analogstick
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-masterplay = Masterplay mit Digital-Joystick
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port2-none = Nichts
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 2. Room: ~32 characters.
+option-a5200-port2-input = Joystick-Steuerung an Port 2
+    .help = Womit du den Joystick steuerst. Die Richtungstasten von Tastatur und Steuerkreuz funktionieren immer.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-analog = Analogstick
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-digital = Nur Richtungen
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-mouse = Maus
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port2-input-right-stick = Rechter Stick von Spieler 1
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 2. Room: ~28 characters.
+option-a5200-port2-deadzone = Totzone des Sticks an Port 2
+    .help = Wie weit sich der Stick bewegen muss, bevor das Spiel reagiert.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port2-deadzone-0 = Aus
+# Context: Atari 5200 Controls tab: what is plugged into port 3. Room: ~28 characters.
+option-a5200-port3 = Controller an Port 3
+    .help = Was an diesem Anschluss der Konsole steckt.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-wico = Wico-Analogstick
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-masterplay = Masterplay mit Digital-Joystick
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port3-none = Nichts
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 3. Room: ~32 characters.
+option-a5200-port3-input = Joystick-Steuerung an Port 3
+    .help = Womit du den Joystick steuerst. Die Richtungstasten von Tastatur und Steuerkreuz funktionieren immer.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-analog = Analogstick
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-digital = Nur Richtungen
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port3-input-mouse = Maus
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 3. Room: ~28 characters.
+option-a5200-port3-deadzone = Totzone des Sticks an Port 3
+    .help = Wie weit sich der Stick bewegen muss, bevor das Spiel reagiert.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port3-deadzone-0 = Aus
+# Context: Atari 5200 Controls tab: what is plugged into port 4. Room: ~28 characters.
+option-a5200-port4 = Controller an Port 4
+    .help = Was an diesem Anschluss der Konsole steckt.
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-cx52 = Joystick (CX52)
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-trakball = Trak-Ball
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-wico = Wico-Analogstick
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-masterplay = Masterplay mit Digital-Joystick
+# Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
+option-a5200-port4-none = Nichts
+# Context: Atari 5200 Controls tab: how the player steers the joystick in port 4. Room: ~32 characters.
+option-a5200-port4-input = Joystick-Steuerung an Port 4
+    .help = Womit du den Joystick steuerst. Die Richtungstasten von Tastatur und Steuerkreuz funktionieren immer.
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-analog = Analogstick
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-digital = Nur Richtungen
+# Context: Joystick control choice. Room: ~32 characters.
+option-a5200-port4-input-mouse = Maus
+# Context: Atari 5200 Controls tab: dead zone of the stick for port 4. Room: ~28 characters.
+option-a5200-port4-deadzone = Totzone des Sticks an Port 4
+    .help = Wie weit sich der Stick bewegen muss, bevor das Spiel reagiert.
+# Context: Dead zone choice: no dead zone. Room: ~10 characters.
+option-a5200-port4-deadzone-0 = Aus
+# Context: Atari 5200 Video tab: which colors the picture uses. Room: ~24 characters.
+option-a5200-palette = Palette
+    .help = Welche Farben das Bild verwendet.
+# Context: Palette choice: colors measured from a real console. Room: ~24 characters.
+option-a5200-palette-measured = Gemessen
+# Context: Palette choice: the standard comparison colors. Room: ~24 characters.
+option-a5200-palette-reference = Referenz
+# Context: Atari 5200 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a5200-artifact = Artefaktfarben
+    .help = Die zusätzlichen Farben, die ein Fernseher bei feinen Details zeigt.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-off = Aus
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a5200-artifact-normal = An
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a5200-artifact-reversed = An, Farben getauscht
+# Context: Atari 5200 Video tab: whether the border around the picture is shown. Room: ~24 characters.
+option-a5200-crop = Ränder
+    .help = Blendet die Ränder aus oder zeigt das ganze Bild.
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-active = Ausgeblendet
+# Context: Border choice. Room: ~16 characters.
+option-a5200-crop-full = Sichtbar
+# Context: Atari 5200 Video tab: the shape of the picture. Room: ~24 characters.
+option-a5200-aspect = Seitenverhältnis
+    .help = Die Form des Bildes.
+# Context: Aspect choice: as on a television. Room: ~24 characters.
+option-a5200-aspect-television = Fernseher
+# Context: Aspect choice. Room: ~24 characters.
+option-a5200-aspect-square = Quadratische Pixel
