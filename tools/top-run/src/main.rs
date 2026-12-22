@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a2600;
+mod a5200;
 mod a7800;
 mod gb;
 mod gdb;
@@ -133,13 +134,16 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
     let (bytes, selected) = match source.read(kind) {
         Ok(content) => content,
         Err(error) => {
-            if error
-                .get_ref()
-                .is_some_and(|inner| inner.is::<top_content::ArchiveError>())
+            if let Some(inner) = error.get_ref()
+                && inner.is::<top_content::ArchiveError>()
                 && let Ok((_, _, resolution)) = source.read_family(FamilyChoice::Auto, None)
                 && matches!(
                     resolution.family,
-                    Family::Lynx | Family::Atari5200 | Family::Atari7800
+                    Family::Lynx
+                        | Family::Atari5200
+                        | Family::Atari7800
+                        | Family::PcEngine
+                        | Family::SuperGrafx
                 )
             {
                 return Err(unsupported_family(resolution.family));
@@ -152,7 +156,11 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
             .and_then(|candidates| candidates.resolve(FamilyChoice::Auto))
         && matches!(
             resolution.family,
-            Family::Lynx | Family::Atari5200 | Family::Atari7800
+            Family::Lynx
+                | Family::Atari5200
+                | Family::Atari7800
+                | Family::PcEngine
+                | Family::SuperGrafx
         )
     {
         return Err(unsupported_family(resolution.family));
@@ -550,6 +558,15 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--a7800").is_some() {
         return a7800::dispatch(args);
     }
+    if args.next_if(|arg| arg == "--a5200").is_some()
+        || args.peek().is_some_and(|arg| {
+            std::path::Path::new(arg)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("a52"))
+        })
+    {
+        return a5200::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--a2600").is_some() {
         return a2600::dispatch(args);
     }
@@ -612,7 +629,7 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|arg| arg == "--help") {
         println!(
-            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
+            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
             ngcd::USAGE,
             neogeo::USAGE,
             neogeo_qualify::USAGE,
@@ -620,6 +637,7 @@ fn main() -> ExitCode {
             a2600::USAGE,
             gb::USAGE,
             lynx::USAGE,
+            a5200::USAGE,
             pce::USAGE
         );
         println!("       {}", a7800::USAGE);

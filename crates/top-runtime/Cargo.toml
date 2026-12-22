@@ -18,6 +18,7 @@ toml = "0.9"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 roxmltree = "0.21"
 sha1 = { version = "0.10", default-features = false }
+getrandom = "0.4"
 top-gfx = { path = "../top-gfx" }
 top-host-api = { path = "../top-host-api" }
 top-libretro-host = { path = "../top-libretro-host" }

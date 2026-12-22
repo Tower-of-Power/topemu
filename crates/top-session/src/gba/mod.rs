@@ -1,4 +1,562 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Game Boy Advance session services (M-GBA). The session itself lands with #503.
+//! Standalone Game Boy Advance host session (ADR-0034).
 
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::{NonZeroU8, NonZeroU64};
+
+use sha2::{Digest, Sha256};
+use top_core::{
+    System,
+    av::{self, FrameSink},
+    gba::{
+        GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaConfig, GbaConfigError, GbaConsole,
+        GbaContent, GbaCut, GbaField, GbaIdentity, GbaInput, GbaInputEvent, GbaVideoArena,
+        InputError, MediaId, SeatId,
+        cart::{self, BoardProfile, CartWiring},
+    },
+};
+use top_host_api::{FieldInfo, FrameLayout, FrameRef, PixelFormat, PortDevice, Ratio, Time};
+
+mod debug;
+mod host;
+mod integrity;
+mod movie;
+mod netplay;
 pub mod saves;
+mod state;
+
+pub use debug::{GbaDebugMux, GbaDebugRule};
+pub use host::gba_keys_from_host_buttons;
+pub use integrity::{GbaClaimError, GbaClaimEvidence};
+pub use movie::{GbaMovie, GbaMovieError, GbaMovieEvent, GbaMovieManifest, GbaMutation};
+pub use netplay::{
+    GbaConfirmedField, GbaNetplay, GbaNetplayError, GbaNetplayOutcome, GbaNetplayPolicy,
+    GbaPeerIdentity, GbaResync,
+};
+pub use saves::GbaCartInputs;
+pub use state::GbaCheckpoint;
+pub use top_cheats::gba::{
+    RawPatch as GbaRawPatch, Target as GbaCheatTarget, Width as GbaCheatWidth,
+};
+pub use top_core::gba::{GbaCheatError, RunError as GbaRunError};
+
+const WIDTH: usize = top_core::gba::GBA_LCD_WIDTH;
+const HEIGHT: usize = top_core::gba::GBA_LCD_HEIGHT;
+const FRAME_WIDTH: u32 = 240;
+const FRAME_HEIGHT: u32 = 160;
+const _: () = assert!(WIDTH == FRAME_WIDTH as usize && HEIGHT == FRAME_HEIGHT as usize);
+const PIXELS: usize = WIDTH * HEIGHT;
+const ASPECT: Ratio = ratio(3, 2);
+const PCM_RATE: Ratio = ratio(48_000, 1);
+const FPS: Ratio = ratio(16_777_216, 280_896);
+const JOYPAD: u32 = 1;
+
+const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    Ratio {
+        numerator,
+        denominator: NonZeroU64::new(denominator).unwrap(),
+    }
+}
+
+/// Effective ROM plus the board choices for that exact payload.
+/// Resolve after applying any imported content patch.
+pub struct GbaGamePak {
+    rom: Box<[u8]>,
+    media: MediaId,
+    profile: BoardProfile,
+}
+
+impl GbaGamePak {
+    /// # Errors
+    /// The effective payload must fit the Game Pak ROM aperture.
+    pub fn resolve(
+        rom: Box<[u8]>,
+        overrides: cart::Overrides,
+        catalog: Option<cart::CatalogRecord>,
+    ) -> Result<Self, GbaConfigError> {
+        let limit = if catalog.is_some_and(|record| record.video_pak) {
+            cart::video_pak::IMAGE_MAX
+        } else {
+            cart::ROM_MAX
+        };
+        if rom.is_empty() || rom.len() > limit {
+            return Err(GbaConfigError::Rom);
+        }
+        let profile = cart::resolve(&rom, overrides, catalog);
+        let media = MediaId {
+            len: rom.len() as u64,
+            sha256: Sha256::digest(&rom).into(),
+        };
+        Ok(Self {
+            rom,
+            media,
+            profile,
+        })
+    }
+
+    #[must_use]
+    pub const fn media(&self) -> MediaId {
+        self.media
+    }
+
+    #[must_use]
+    pub const fn profile(&self) -> &BoardProfile {
+        &self.profile
+    }
+
+    #[must_use]
+    pub fn save_key(&self) -> saves::GbaSaveKey {
+        saves::GbaSaveKey {
+            media_sha256: self.media.sha256,
+            hardware: self.profile.save.hardware,
+            seat: SeatId(0),
+        }
+    }
+}
+
+/// A host-resolved firmware image and launch mode.
+pub struct GbaFirmware {
+    pub boot: GbaBoot,
+    pub bytes: Box<[u8]>,
+}
+
+pub struct GbaSession {
+    system: System<Gba>,
+    cold: GbaCartInputs,
+    scratch: top_core::gba::GbaStateScratch,
+    hash: Option<top_state::HashCache>,
+    capture: Capture,
+    picture: Picture,
+    predicted: Picture,
+    prediction: Option<(NonZeroU8, top_core::gba::GbaSlot)>,
+    history: Option<crate::rewind::Ring<Picture>>,
+    stats: GbaFieldEvidence,
+    debugger: Option<GbaDebugMux>,
+    debug_state: Option<top_core::gba::GbaRunState>,
+    recording: Option<GbaMovie>,
+    replay: Option<movie::Playback>,
+    saves_detached: bool,
+    retained_cut: GbaCut,
+    inspected: bool,
+    gate: crate::IntegrityGate,
+    qualification: integrity::Qualification,
+    verification: Option<integrity::Verification>,
+    info: top_host_api::CoreInfo,
+    caps: top_host_api::SessionCaps,
+    ports: [PortDevice; 1],
+    memory: [top_host_api::MemoryDescriptor; 3],
+}
+
+/// Canonical output evidence for the last completed host interval.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GbaFieldEvidence {
+    pub video: Option<u64>,
+    pub audio: Option<u64>,
+}
+
+impl GbaSession {
+    /// Construct a standalone session from resolved immutable media.
+    ///
+    /// # Errors
+    /// Refuses incompatible firmware, media and cold inputs before construction.
+    pub fn launch(
+        console: GbaConsole,
+        instance: NonZeroU64,
+        firmware: GbaFirmware,
+        pak: Option<GbaGamePak>,
+        cold: GbaCartInputs,
+    ) -> Result<Self, GbaConfigError> {
+        let (rom, content, wiring) = pak.map_or_else(
+            || {
+                (
+                    Box::default(),
+                    GbaContent::NoPak,
+                    CartWiring {
+                        save: cart::SaveHardware::None,
+                        mirroring: false,
+                        gpio: None,
+                        video_pak: false,
+                    },
+                )
+            },
+            |pak| {
+                (
+                    pak.rom,
+                    GbaContent::Cartridge(pak.media),
+                    CartWiring::from(&pak.profile),
+                )
+            },
+        );
+        let cartridge = GbaCartConfig {
+            mirroring: wiring.mirroring,
+            gpio: wiring.gpio,
+            video_pak: wiring.video_pak,
+            save: cold.save,
+            rtc: cold.rtc,
+        };
+        Self::from_config(GbaConfig {
+            identity: GbaIdentity {
+                console,
+                boot: firmware.boot,
+                content,
+                wiring_sha256: GbaConfig::wiring_digest(wiring.save, &cartridge),
+                save_hardware: wiring.save,
+                extensions_sha256: [0; 32],
+                clock_rev: 1,
+                tie_rev: 1,
+                frame_cut_rev: 1,
+                audio_rev: 1,
+                behavior_epoch: GBA_BEHAVIOR_EPOCH,
+                schema_sha256: top_core::gba::layout_identity(),
+            },
+            instance,
+            bios: firmware.bytes,
+            rom,
+            cartridge,
+        })
+    }
+
+    /// Construct a session from an already assembled native configuration.
+    ///
+    /// # Errors
+    /// Returns any core configuration or cold RTC validation error.
+    pub fn from_config(config: GbaConfig) -> Result<Self, GbaConfigError> {
+        let rtc = config.cartridge.rtc;
+        if !rtc.is_valid() {
+            return Err(GbaConfigError::Cartridge(cart::CartError::InvalidRtcSeed));
+        }
+        let qualification = integrity::Qualification::of(&config);
+        let system = System::<Gba>::new_gba(config)?;
+        let cold = GbaCartInputs {
+            save: (!system.gba_backup_bytes().is_empty()).then(|| system.gba_backup_bytes().into()),
+            rtc,
+        };
+        Ok(Self {
+            scratch: system.gba_state_scratch(),
+            memory: host::memory_descriptors(system.gba_identity().content),
+            system,
+            cold,
+            hash: None,
+            capture: Capture::default(),
+            picture: Picture::default(),
+            predicted: Picture::default(),
+            prediction: None,
+            history: None,
+            stats: GbaFieldEvidence::default(),
+            debugger: None,
+            debug_state: None,
+            recording: None,
+            replay: None,
+            saves_detached: false,
+            retained_cut: GbaCut::new(0),
+            inspected: false,
+            gate: crate::IntegrityGate::default(),
+            qualification,
+            verification: None,
+            info: top_host_api::CoreInfo {
+                name: "TopEmu Game Boy Advance".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["Game Boy Advance".into()],
+                content_types: vec!["gba".into(), "agb".into(), "bin".into()],
+            },
+            caps: top_host_api::SessionCaps {
+                timestamped_input: true,
+                determinism_claim: true,
+                preserves_state_on_load_failure: true,
+                ..Default::default()
+            },
+            ports: [PortDevice {
+                id: JOYPAD,
+                label: "Game Boy Advance controls".into(),
+            }],
+        })
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> GbaIdentity {
+        self.system.gba_identity()
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> GbaCut {
+        self.system.gba_cut()
+    }
+
+    #[must_use]
+    pub const fn cold_inputs(&self) -> &GbaCartInputs {
+        &self.cold
+    }
+
+    #[must_use]
+    pub const fn field_evidence(&self) -> GbaFieldEvidence {
+        self.stats
+    }
+
+    #[must_use]
+    pub fn confirmed_save(&self) -> Option<(&[u8], Option<cart::RtcSeed>)> {
+        (!self.saves_detached
+            && self.cut() == self.retained_cut
+            && self.capture.field.is_none()
+            && self.replay.is_none())
+        .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
+    }
+
+    /// Queue a checked input with the caller's exact timestamp and sequence.
+    /// Card records reach the cartridge port. The reader cut owns attachment
+    /// verification and scan admission.
+    ///
+    /// # Errors
+    /// Refuses invalid input, a session currently replaying a movie, and
+    /// cable, sensor or card input under an integrity claim.
+    pub fn queue_input(&mut self, input: GbaInputEvent) -> Result<(), InputError> {
+        if self.replay.is_some() || (self.gate.forced && !integrity::claim_input(input.input)) {
+            return Err(InputError::UnsupportedInput);
+        }
+        self.system.queue_input(input)?;
+        self.record(GbaMutation::Input(input));
+        Ok(())
+    }
+
+    /// Assign the next standalone sequence and queue a typed input.
+    ///
+    /// # Errors
+    /// Refuses unsupported, unordered or out-of-range events.
+    pub fn push_input(&mut self, at: GbaCut, input: GbaInput) -> Result<(), InputError> {
+        self.queue_input(GbaInputEvent {
+            at,
+            seat: SeatId(0),
+            seq: self.next_seq()?,
+            input,
+        })
+    }
+
+    fn next_seq(&self) -> Result<u64, InputError> {
+        self.system.gba_last_input_seq().map_or(Ok(0), |seq| {
+            seq.checked_add(1).ok_or(InputError::OutOfOrder)
+        })
+    }
+
+    /// Replace the live cheat set at the current cut and record the mutation.
+    ///
+    /// # Errors
+    /// Refuses a claimed or replaying session, or an invalid cheat set.
+    pub fn set_live_cheats(
+        &mut self,
+        at: GbaCut,
+        patches: &[GbaRawPatch],
+    ) -> Result<(), GbaCheatError> {
+        self.gate.check().map_err(|_| GbaCheatError::Refused)?;
+        if self.replay.is_some() {
+            return Err(GbaCheatError::Refused);
+        }
+        self.system.queue_gba_cheats(at, patches)?;
+        self.gate.invalidate_cold_boot();
+        self.record(GbaMutation::Cheats(patches.into()));
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn live_cheats(&self) -> bool {
+        self.system.gba_live_cheats()
+    }
+
+    #[must_use]
+    pub const fn inspected(&self) -> bool {
+        self.inspected
+    }
+
+    /// Enable future-picture prediction using a private recovery Slot.
+    pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
+        self.prediction = depth.map(|depth| (depth, self.system.gba_slot()));
+    }
+
+    #[must_use]
+    pub fn video(&self) -> Option<FrameRef<'_>> {
+        self.picture.frame()
+    }
+
+    fn adopt_field(&mut self) -> Option<GbaFieldEvidence> {
+        let field = self.capture.field?;
+        if self.system.gba_field_target(field) != self.cut() {
+            return None;
+        }
+        let writer = self.capture.writer();
+        let output = self.system.finish_gba_field(field, writer)?;
+        let video = output.digest();
+        self.picture.render(&output);
+        self.capture.field = None;
+        self.capture.prefix = None;
+        let audio = av::audio_digest(self.capture.first_pcm, &self.capture.pcm);
+        let stats = GbaFieldEvidence { video, audio };
+        self.stats = stats;
+        Some(stats)
+    }
+
+    fn run_unobserved(&mut self, limit: Option<GbaCut>) -> Result<(), GbaRunError> {
+        let field = *self
+            .capture
+            .field
+            .get_or_insert_with(|| self.system.gba_field());
+        let mut sink = self.capture.sink();
+        if let Some(limit) = limit {
+            self.system.run_gba_field_prefix(field, limit, &mut sink)?;
+        } else {
+            self.system.run_gba_field(field, &mut sink)?;
+        }
+        Ok(())
+    }
+
+    fn predict(&mut self) -> Result<bool, GbaRunError> {
+        let Some((depth, slot)) = &mut self.prediction else {
+            return Ok(false);
+        };
+        if self.gate.check().is_err()
+            || self.debugger.is_some()
+            || self.recording.is_some()
+            || self.replay.is_some()
+        {
+            return Ok(false);
+        }
+        self.system.save_gba_slot(slot)?;
+        let result = (|| {
+            for _ in 0..depth.get() {
+                let field = self.system.gba_field();
+                let mut writer = self.capture.arena.writer();
+                self.system.run_gba_field(field, &mut writer)?;
+                if let Some(output) = self.system.finish_gba_field(field, writer) {
+                    self.predicted.render(&output);
+                }
+            }
+            Ok(true)
+        })();
+        self.system.load_gba_slot(slot)?;
+        result
+    }
+}
+
+#[derive(Clone, Default)]
+struct Capture {
+    field: Option<GbaField>,
+    arena: GbaVideoArena,
+    prefix: Option<av::FieldPrefix>,
+    pcm: Vec<[i16; 2]>,
+    first_pcm: u64,
+}
+
+impl Capture {
+    fn writer(&mut self) -> av::FieldWriter<'_> {
+        let mut writer = self.arena.writer();
+        if let Some(prefix) = self.prefix {
+            writer.resume(prefix);
+        }
+        writer
+    }
+
+    fn sink(&mut self) -> CaptureSink<'_> {
+        let mut writer = self.arena.writer();
+        if let Some(prefix) = self.prefix {
+            writer.resume(prefix);
+        } else {
+            self.pcm.clear();
+        }
+        CaptureSink {
+            writer,
+            prefix: &mut self.prefix,
+            pcm: &mut self.pcm,
+            first: &mut self.first_pcm,
+        }
+    }
+}
+
+struct CaptureSink<'a> {
+    writer: av::FieldWriter<'a>,
+    prefix: &'a mut Option<av::FieldPrefix>,
+    pcm: &'a mut Vec<[i16; 2]>,
+    first: &'a mut u64,
+}
+
+impl Drop for CaptureSink<'_> {
+    fn drop(&mut self) {
+        *self.prefix = Some(self.writer.prefix());
+    }
+}
+
+impl FrameSink for CaptureSink<'_> {
+    fn span(&mut self, span: av::Span, codes: &[av::PixelCode]) {
+        self.writer.span(span, codes);
+    }
+
+    fn raster_span(&mut self, origin: u64, span: av::Span, codes: &[av::PixelCode]) {
+        self.writer.raster_span(origin, span, codes);
+    }
+
+    fn pcm(&mut self, batch: av::PcmBatch<'_>) {
+        if self.pcm.is_empty() {
+            *self.first = batch.first;
+        }
+        self.pcm.extend_from_slice(batch.frames);
+    }
+}
+
+#[derive(Clone, Default)]
+struct Picture {
+    pixels: Vec<u8>,
+    layout: Option<FrameLayout>,
+}
+
+impl Picture {
+    fn frame(&self) -> Option<FrameRef<'_>> {
+        Some(self.layout.as_ref()?.view(&self.pixels))
+    }
+
+    fn render(&mut self, field: &av::Field<'_>) {
+        self.pixels.resize(PIXELS * 2, 0);
+        self.pixels.fill(0);
+        // Each span holds one pixel pair. Its timestamp is relative to the
+        // captured line origin.
+        for line in field.lines {
+            let start = line.first_span as usize;
+            let end = start + line.span_count as usize;
+            for span in &field.spans[start..end] {
+                let y = usize::from(line.raster);
+                let x = usize::try_from(span.start / 1500).unwrap_or(usize::MAX);
+                for (offset, code) in field.codes[span.first as usize..][..usize::from(span.count)]
+                    .iter()
+                    .enumerate()
+                {
+                    let x = x.saturating_add(offset);
+                    if y < HEIGHT && x < WIDTH {
+                        let index = y * WIDTH + x;
+                        let [a, b, ..] = code.0.to_le_bytes();
+                        let bgr = u16::from_le_bytes([a, b]);
+                        let rgb = (bgr & 0x001f) << 10 | bgr & 0x03e0 | (bgr >> 10) & 0x001f;
+                        self.pixels[index * 2..index * 2 + 2].copy_from_slice(&rgb.to_ne_bytes());
+                    }
+                }
+            }
+        }
+        let info = field.info;
+        self.layout = Some(FrameLayout {
+            width: FRAME_WIDTH,
+            height: FRAME_HEIGHT,
+            pitch: FRAME_WIDTH * 2,
+            format: PixelFormat::Rgb1555,
+            aspect: ASPECT,
+            field: Some(FieldInfo {
+                start: Time::gba(info.start),
+                end: Time::gba(info.end),
+                index: info.index,
+                parity: info.parity,
+                aligned: info.aligned,
+                start_cut: info.start_cut,
+                complete: info.complete,
+                standard: info.standard,
+                aperture: info.aperture,
+            }),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;

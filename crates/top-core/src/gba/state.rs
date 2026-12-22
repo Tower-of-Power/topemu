@@ -19,6 +19,7 @@ use super::{
     BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, MasterCycle, System,
     board::{ARM, Board, Machine},
     cart::{CartScalars, Cartridge, VideoPakState},
+    cheats::Cheats,
     dma::Dma,
     firmware::Firmware,
     sio::Sio,
@@ -27,11 +28,12 @@ use super::{
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 5;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 6;
 const BOARD: [u8; 4] = *b"GBAB";
-const BOARD_VERSION: u16 = 5;
+const BOARD_VERSION: u16 = 6;
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
+const CHEATS: [u8; 4] = *b"GBAR";
 const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
 const FIRMWARE: [u8; 4] = *b"GBAF";
 const SERIAL: [u8; 4] = *b"GBAI";
@@ -72,11 +74,13 @@ pub struct Scalars {
     pub(super) sio: Sio,
     #[id(11)]
     video_pak: Option<VideoPakState>,
+    #[id(12)]
+    cheats: Cheats,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
 #[must_use]
-pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 10] {
+pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 11] {
     [
         (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
         (BOARD, BOARD_VERSION, file::layout::<BoardChunk>()),
@@ -92,6 +96,7 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 10] {
         (CART, 1, file::layout::<CartScalars>()),
         (FIRMWARE, 1, file::layout::<Firmware>()),
         (SERIAL, 1, file::layout::<Sio>()),
+        (CHEATS, 1, file::layout::<Cheats>()),
     ]
 }
 
@@ -149,6 +154,7 @@ impl Machine {
             firmware: self.firmware,
             sio: self.devices.sio,
             video_pak: self.devices.cart.video_pak().copied(),
+            cheats: self.cheats,
         }
     }
 }
@@ -242,6 +248,10 @@ impl Stateful for Machine {
         if let Some(mapper) = &src.video_pak {
             self.devices.cart.load_video_pak(mapper);
         }
+        self.cheats = src.cheats;
+        if let Some(cart) = &mut self.devices.cart.0 {
+            cart.install_overlay(&self.cheats.active);
+        }
         self.mutation_admitted = false;
     }
 
@@ -271,6 +281,7 @@ impl Stateful for Machine {
         descriptor::<CartScalars, W>(CART, 1, w);
         descriptor::<Firmware, W>(FIRMWARE, 1, w);
         descriptor::<Sio, W>(SERIAL, 1, w);
+        descriptor::<Cheats, W>(CHEATS, 1, w);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
@@ -300,6 +311,7 @@ impl Stateful for Machine {
         s.cart.put(w);
         s.firmware.put(w);
         s.sio.put(w);
+        s.cheats.put(w);
         if let Some(mapper) = &s.video_pak {
             mapper.put(w);
         }
@@ -316,6 +328,7 @@ impl Stateful for Machine {
         s.cart.get(r)?;
         s.firmware.get(r)?;
         s.sio.get(r)?;
+        s.cheats.get(r)?;
         s.video_pak = self.devices.cart.video_pak().copied();
         if let Some(mapper) = &mut s.video_pak {
             mapper.get(r)?;
@@ -351,6 +364,7 @@ impl Stateful for Machine {
             scalar_hash(FIRMWARE, FIRMWARE, &s.firmware),
         );
         f(SERIAL, SERIAL, scalar_hash(SERIAL, SERIAL, &s.sio));
+        f(CHEATS, CHEATS, scalar_hash(CHEATS, CHEATS, &s.cheats));
         if let Some(mapper) = &s.video_pak {
             f(
                 VIDEO_PAK,
@@ -366,7 +380,9 @@ impl Stateful for Machine {
         Sound::validate(&s.sound, &())?;
         AgbApu::validate(&s.psg, &())?;
         s.cart.validate(config.save_hardware)?;
-        if s.video_pak.is_some_and(|mapper| !mapper.valid()) {
+        if !s.cheats.valid(config, s.video_pak.is_some())
+            || s.video_pak.is_some_and(|mapper| !mapper.valid())
+        {
             return Err(StateError::InvalidScalar);
         }
         if !matches!(config.content, GbaContent::Cartridge(_))
@@ -389,6 +405,9 @@ impl Stateful for Machine {
             || !s.sio.valid(b.tick)
             || !s.sound.valid_at(b.tick, cut.edge(), s.firmware.power)
             || s.cart.deadline().is_some_and(|due| due < cut)
+            || s.cheats
+                .pending
+                .is_some_and(|pending| pending.at != cut.edge() || cut.edge() == u64::MAX)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -415,6 +434,7 @@ impl FileMachine for Machine {
         instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)?;
         instance(v, FIRMWARE, 1, &mut s.firmware)?;
         instance(v, SERIAL, 1, &mut s.sio)?;
+        instance(v, CHEATS, 1, &mut s.cheats)?;
         if let Some(mapper) = &mut s.video_pak {
             instance(v, VIDEO_PAK, VIDEO_PAK_VERSION, mapper)?;
         }

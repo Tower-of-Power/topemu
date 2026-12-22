@@ -52,7 +52,7 @@ pub use audio::{
     AudioStatus, AudioTargetFallback, MasterVolume, NullAudioDevice, StereoFrame,
 };
 pub use clock::{Clock, MonotonicClock};
-pub use content::{PceLaunchOptions, PreparedPce};
+pub use content::{PceLaunchOptions, PceLiveOptions, PreparedPce};
 pub use events::EventReceiver;
 pub use io_worker::{
     A7800BatteryFile, atomic_replace, ngcd_card_is_blank, save_error_path,
@@ -68,9 +68,10 @@ pub use pacing::vsync_interval;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
-pub use top_core::pce::PceAccessories;
+pub use top_core::pce::{PceAccessories, PceBase, PceRegion};
 pub use top_session::pce::{
-    PceSaveDetach, PceSaveDetachReason, PceSaveStore, PceSession, PceViewport, pce_option_schema,
+    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceSaveDetach, PceSaveDetachReason,
+    PceSaveStore, PceSession, PceViewport, pce_option_schema,
 };
 pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
