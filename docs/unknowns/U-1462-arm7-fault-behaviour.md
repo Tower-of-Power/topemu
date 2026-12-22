@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ARM7TDMI faults"
+question: "What does the real chip do on misaligned halfword loads, undefined instructions, SWI and unmapped accesses made by custom code (abort, trap, or a plain value), and does the driver install handlers?"
+impact: low
+impact_note: "only malformed homebrew reaches it."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1462 — Faults raised by cartridge code
 

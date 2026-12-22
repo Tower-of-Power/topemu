@@ -1,3 +1,9 @@
+---
+system: sg1000 / sc3000
+component: "SG palette levels"
+question: "What are the measured palette levels at each stock Sega video output?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0527 · What are the measured palette levels at each stock Sega video output?
 

@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "Pipeline readiness and pairing"
+question: "Which producer/consumer pairs delay issue, and how do bus activity and instruction alignment affect that delay?"
+impact: high
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1700 — Pipeline readiness and pairing
 

@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 PSG LFO"
+question: "While `TRG` is set with `CTL` nonzero, does channel 1 entry 0 keep modulating channel 0, or does modulation stop? What is channel 1's counter phase on release, and does `TRG` reset channel 1 when `CTL` = 0?"
+impact: low
+impact_note: vibrato and effect notes
+filed_from: "[HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1615 — HuC6280 PSG LFO trigger hold and phase
 

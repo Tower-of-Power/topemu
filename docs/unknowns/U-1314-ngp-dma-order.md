@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "DMA arbitration boundary"
+question: "Can terminal count interrupt before the next opcode and how do same-tick requests arbitrate?"
+impact: high
+impact_note: "raster writes and CPU ordering"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1314 · DMA arbitration boundary
 

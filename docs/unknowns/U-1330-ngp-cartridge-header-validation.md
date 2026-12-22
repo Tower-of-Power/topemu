@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Cartridge header"
+question: "Which malformed licence, ID, mode and entry fields are accepted by each retail BIOS?"
+impact: low
+impact_note: homebrew and unusual cartridges
+---
 # U-1330 — Cartridge header
 
 ## Question

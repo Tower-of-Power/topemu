@@ -1,3 +1,10 @@
+---
+system: md
+component: "Unclassified (known-bugs MD-072)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: High-pitched static in the BlastE..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0061 — Undiagnosed divergence: Lotus Turbo Challenge [MD-072]
 
 - System: `md`

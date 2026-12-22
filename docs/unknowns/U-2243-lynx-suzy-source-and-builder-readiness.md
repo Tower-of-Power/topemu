@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy sprite timing"
+question: "Which FIFO fill, packet mix and byte-tail phases account for the per-row timing slopes, including withheld and irregular rows?"
+impact: high
+impact_note: "Source FIFO, packed readiness and literal tails"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2243 — Source FIFO, packed readiness and literal tails
 

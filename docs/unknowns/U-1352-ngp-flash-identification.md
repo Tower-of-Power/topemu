@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Flash identification"
+question: "Which retail revisions use each ID pair, and how do array/ID aliases and absent selects read?"
+impact: medium
+impact_note: wrong topology or sector geometry can lose saves
+---
 # U-1352 — Flash identification
 
 ## Question

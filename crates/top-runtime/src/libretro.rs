@@ -286,6 +286,10 @@ mod native {
             &mut self.session
         }
 
+        fn hosted_achievement_memory(&mut self) -> Option<top_libretro_host::HostedMemoryView<'_>> {
+            Some(self.session.hosted_memory_view())
+        }
+
         fn cut(&self) -> Time {
             Time {
                 edge: self.frame_index,

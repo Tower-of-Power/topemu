@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "TLCS-900/H repeat restart"
+question: "Which accesses and saved PC occur around an interrupted or zero-count repeat?"
+impact: medium
+impact_note: "affects memory-mapped data and long copies"
+---
 # U-1302 — TLCS-900/H repeat restart
 
 ## Question

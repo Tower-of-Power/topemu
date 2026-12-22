@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Pocket Sonar address and write decoding"
+question: "Which addresses mirror the sample register and which write bits qualify ping, mode and ROM banking?"
+impact: high
+impact_note: "Decode affects sample advancement and mapper access"
+filed_from: "[Barcode Boy](../../crates/top-core/src/gb/barcode.rs) and [Pocket Sonar](../../crates/top-core/src/gb/cart/sonar.rs) specs (issue #821)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2021 — Pocket Sonar bus address and write decoding
 

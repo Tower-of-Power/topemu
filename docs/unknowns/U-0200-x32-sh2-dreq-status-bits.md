@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X SH-2 DREQ control"
+question: "Do SH-2 $4006 bits 15/14 report the DREQ FIFO or the frame-buffer write cache Sega names, and at what granularity?"
+impact: medium
+impact_note: "SH-2 polling code reads them"
+---
 # U-0200 — What the SH-2 side of the DREQ control register reports in bits 15/14
 
 - System: `32x`

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 BSC"
+question: "Do the SH-2 BSC reset defaults insert waits on top of external WAIT in the window before the boot ROM programs them (if it does)?"
+impact: medium
+impact_note: "boot-window timing only"
+---
 # U-0039 — Whether BSC reset defaults add waits before boot-ROM programming
 
 - System: `32x`

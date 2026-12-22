@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Portfolio OS `KernelBase` discovery"
+question: "Do all stock 3DO ROM revisions (FZ-1, FZ-10, GoldStar, Sanyo) populate `MAGIC_KERNELADR` (`0x28`) in both disc-boot and ROM-app modes, and do early V20–V22 kernels place `KernelBase` at `+0x100`?"
+impact: medium
+impact_note: "governs primary vs SWI-vector fallback `KernelBase` discovery"
+filed_from: "[Portfolio OS debugging spec](../specs/3do-portfolio-os-debug.md) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1082 — Low-memory `MAGIC_KERNELADR` (`0x28`) and boot-handoff vector stability across stock 3DO ROM revisions
 

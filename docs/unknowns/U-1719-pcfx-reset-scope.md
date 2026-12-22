@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: reset
+question: "What does a reset clear?"
+impact: low
+filed_from: "[PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1719 — What does a reset clear
 

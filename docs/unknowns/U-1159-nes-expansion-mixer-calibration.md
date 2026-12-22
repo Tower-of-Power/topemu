@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Expansion mixer"
+question: "What are absolute calibrated gain, sign and load-dependent attenuation for each audible cartridge on early RF, GPM, AV and Twin machines?"
+impact: medium
+impact_note: "The relative level and polarity belong to the canonical audio identity. Resistor values alone leave the source/load transfer uncertain."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1159 — Expansion mixing matrix by console and cartridge
 

@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SNES Mouse"
+question: "What is the minimum `SNS-016` Mouse inter-byte MCU settling delay, and do all retail revisions share the Sensitivity 1/2 LUTs and zero-motion sign retention?"
+impact: medium
+impact_note: "fast manual mouse polling and *Mario Paint* cursor acceleration feel."
+filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1591 — SNES Mouse MCU settling delay, zero-motion sign retention, and acceleration LUTs
 

@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Jerry: wave ROM"
+question: "Do `NTRI`, `NOISE` and the one `CHIRP16` outlier have a generator, and does every console carry the same ROM?"
+impact: low
+impact_note: "the ROM is a user-supplied role"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2855 — Wave ROM: undefined tables and revisions
 

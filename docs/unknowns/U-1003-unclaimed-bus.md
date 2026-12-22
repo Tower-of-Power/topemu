@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Unclaimed addresses and physical aliases"
+question: "Where do mirrors end, and what data, wait and abort behavior follows unclaimed accesses, unpopulated `SlowBus` slots, or SPORT holes? (Stage 2 contract settled: unclaimed RAM/unpopulated VRAM set 1 returns `0xBADA_CCE5` with emulator-consensus no-abort, diverging from manual pp. 25–26; retail `SlowBus` slot 0 keeps Brooktree write-ok / Opera `0xBADA_CCE5` readback, slots 2/3 return idle `0x0000_0000` per Opera; silicon abort, slot 0 readback, and electrical edges open.)"
+impact: medium
+impact_note: "important for cold-boot probe loops, exception vectors, and ensuring a peripheral address does not accidentally select another device"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1003 — Unclaimed addresses and physical aliases
 

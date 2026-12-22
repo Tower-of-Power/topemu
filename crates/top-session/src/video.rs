@@ -644,6 +644,87 @@ impl Surface {
         (start..start + pitch * height, width, height, pitch)
     }
 
+    /// Pixels per surface column at an enlargement of `scale`. The fine grid
+    /// already holds four or five columns per dot.
+    fn columns_per_cell(&self, scale: usize) -> usize {
+        if self.period == FINE { 1 } else { scale }
+    }
+
+    /// Copy the presented view with `scale` rows per row. Returns its width
+    /// and height in pixels.
+    pub(crate) fn enlarge(&self, scale: usize, out: &mut Vec<u8>) -> [usize; 2] {
+        let (view, width, height, pitch) = self.frame_view();
+        let columns = self.columns_per_cell(scale);
+        out.clear();
+        for row in self.pixels[view].chunks_exact(pitch).take(height) {
+            let start = out.len();
+            for pixel in row[..width * PIXEL_BYTES].chunks_exact(PIXEL_BYTES) {
+                for _ in 0..columns {
+                    out.extend_from_slice(pixel);
+                }
+            }
+            let end = out.len();
+            for _ in 1..scale {
+                out.extend_from_within(start..end);
+            }
+        }
+        [width * columns, out.len() / (width * columns * PIXEL_BYTES)]
+    }
+
+    /// Paint `scale` by `scale` codes over each patched dot of an enlarged view.
+    /// Lines with another active width than `columns` keep the native pixels,
+    /// as `area` does not describe them.
+    pub(crate) fn patch<'a>(
+        &self,
+        scale: usize,
+        out: &mut [u8],
+        profile: DacProfile,
+        (area, columns): (&Range<u16>, u16),
+        patches: impl Iterator<Item = top_enhance::Patch<'a>>,
+    ) {
+        let source = SourceId(top_core::av::SourceId::MegaDrive as u32);
+        let table = profile.table(source);
+        let (left, top, width, height) = self.bounds();
+        let per_cell = self.columns_per_cell(scale);
+        let pitch = width * per_cell * PIXEL_BYTES;
+        let start = usize::from(area.start);
+        let dot = usize::from(area.end - area.start) / usize::from(columns.max(1));
+        if dot == 0 {
+            return;
+        }
+        for patch in patches.filter(|patch| patch.columns == columns) {
+            let Some(y) = self
+                .order
+                .row(usize::from(patch.line))
+                .and_then(|row| row.checked_sub(top))
+                .filter(|&y| y < height)
+            else {
+                continue;
+            };
+            let from = start + usize::from(patch.x) * dot;
+            for cell in cells(from, self.period)..cells(from + dot, self.period) {
+                let Some(column) = cell.checked_sub(left).filter(|&c| c < width) else {
+                    continue;
+                };
+                for part in 0..per_cell {
+                    // The centre of the pixel, in halves of a cell part.
+                    let centre = (2 * (cell * per_cell + part) + 1) * self.period;
+                    let i = (centre.saturating_sub(2 * per_cell * from) * scale
+                        / (2 * per_cell * dot))
+                        .min(scale - 1);
+                    for (j, codes) in patch.codes.chunks_exact(scale).enumerate() {
+                        let at = (y * scale + j) * pitch + (column * per_cell + part) * PIXEL_BYTES;
+                        out[at..at + PIXEL_BYTES].copy_from_slice(&colour(
+                            source,
+                            table,
+                            PixelCode(codes[i].0),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub fn frame<'a>(&'a self, info: &'a FieldInfo) -> FrameRef<'a> {
         let (view, width, height, pitch) = self.frame_view();

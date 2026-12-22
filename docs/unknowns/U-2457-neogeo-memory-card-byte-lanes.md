@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Memory card byte-lane access"
+question: "What does a byte read or write at an even or odd address in the card window do on hardware, given that the 8-bit card sits on the low data byte but is enabled b..."
+impact: low
+impact_note: software that accesses the card with byte instructions
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2457 — Memory card byte-lane access
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "Power-on state"
+question: "What do work RAM, VRAM, VSRAM, HSCROLL and stale sprite-attribute entries contain at power-on and after reset, per board, and how are they distribu..."
+impact: high
+impact_note: uninitialised reads are a top homebrew bug class
+---
 # U-0010 — Power-on contents of RAM, VSRAM, HSCROLL and sprite table
 
 - System: `md`

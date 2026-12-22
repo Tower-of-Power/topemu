@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "System latch power-on state and write widths"
+question: "What are the eight latch bits and the battery-RAM and card locks at power-on and after a reset, and what do word writes, even-byte writes and reads do on the 3A0000..."
+impact: low
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2413 — System latch power-on state and write widths
 

@@ -1,3 +1,11 @@
+---
+system: nes
+component: "Discrete boards (`UxROM`/`CNROM`/`AxROM`/`Color Dreams`/`BNROM`/`GxROM`)"
+question: "What is the analog pull-down contention behaviour across ROM types, and should submapper 0 default to conflict-free or AND-conflict semantics without a hash override?"
+impact: medium
+impact_note: "bus-conflict-sensitive titles vs legacy iNES 1.0 ROMs"
+filed_from: "NES tier-1 and tier-2 board research (#513)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1143 — Discrete-board bus conflicts default (submapper 0) and analog pull-down dominance
 

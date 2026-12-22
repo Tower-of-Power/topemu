@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SA-1 bus contention"
+question: "What are the exact silicon SA-1 bus-contention stall cycles for ROM, I-RAM, and BW-RAM, does DRAM refresh or S-CPU idle cause conflicts, and do odd ROM branches conflict?"
+impact: high
+impact_note: "tight SA-1 loops, inter-CPU sync budgets, and ADR-0008 lookahead proofs"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3000 — Exact silicon SA-1 bus-contention stalls, DRAM-refresh masking, and ROM prefetch penalties
 

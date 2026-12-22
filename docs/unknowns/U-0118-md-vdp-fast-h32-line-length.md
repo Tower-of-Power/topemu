@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP horizontal timing"
+question: "Is a fast H32 line 2736 or 2795 master clocks?"
+impact: medium
+impact_note: "register $0C = $80"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0118 — Fast H32 line length: 2736 or 2795 master clocks
 
 - System: `md`

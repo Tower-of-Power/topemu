@@ -1,3 +1,11 @@
+---
+system: mcd
+component: "Reset wiring"
+question: "Does the MD front-panel reset touch the Mega CD side (Sub, gate array, drive, PCM, vector latch)? G/B say no, A says yes."
+impact: medium
+impact_note: "what survives a reset in Mode 2"
+filed_from: "Mega CD disc-boot spec (`crates/top-core/src/mcd/mod.rs`) on 2026-12-10"
+---
 # U-0550 — What the MD front-panel reset does to the Mega CD side
 
 - System: `mcd`

@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey DRAM refresh"
+question: "What are the exact standalone DRAM refresh cadence, stall duration (4 vs 5 ticks), visible-line DMA coalescing, and CPU page-mode row invalidation rules?"
+impact: medium
+impact_note: "Tight timing loops and VBlank throughput (`page-mode.lnx`)"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2216 — DRAM refresh cadence, duration, DMA coalescing, and CPU page-mode invalidation
 

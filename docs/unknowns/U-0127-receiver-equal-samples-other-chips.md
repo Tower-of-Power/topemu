@@ -1,3 +1,11 @@
+---
+system: all
+component: interrupt inputs
+question: "Do other receivers need an equal-samples filter?"
+impact: low
+impact_note: model shape
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0127 — Do receivers other than the 68000 need an equal-samples input filter?
 
 - System: `all`

@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "Reliance on title-screen state"
+question: "Does software depend on incidental state left by the original screen?"
+impact: low
+impact_note: documented addresses are kept
+filed_from: "[open BIOS contract](../../firmware/a5200-open/README.md) (#469)"
+---
 # U-1957 — reliance on state left by the 5200 title screen
 
 ## Question

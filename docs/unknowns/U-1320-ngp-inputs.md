@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Power, serial and analog inputs"
+question: "How are Power edges sampled across gating, what drives AN1–3, what is the disconnected link level, what does the Dreamcast cable do to SIO0 levels, baud and sense, and what bytes and radio framing does the NEOP21020 wireless unit use?"
+impact: medium
+impact_note: "power, no-peer detection, the Dreamcast lead and the wireless unit"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1320 · Power, serial and analog inputs
 

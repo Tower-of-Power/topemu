@@ -1,3 +1,11 @@
+---
+system: gb
+component: "MBC5 RAM enable"
+question: "Do all physical MBC5 silicon revisions compare all 8 data bits (`value == $0A`) for `$0000–$1FFF` RAM enable, or do some compare only the low nibble?"
+impact: low
+impact_note: "Homebrew or test ROMs writing `$1A`/`$FA` to enable MBC5 SRAM."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2055 — MBC5 `RAMG` (`$0000–$1FFF`) 8-bit vs 4-bit comparison across revisions
 

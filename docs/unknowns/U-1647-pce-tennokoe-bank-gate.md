@@ -1,3 +1,9 @@
+---
+system: pce
+component: "Tennokoe Bank card gates"
+question: "Which addresses, values and transitions enable the SRAM on the Tennokoe Bank card, and what are the exact ROM and SRAM aliases?"
+impact: medium
+---
 # U-1647 — Tennokoe Bank card gates
 
 ## Question

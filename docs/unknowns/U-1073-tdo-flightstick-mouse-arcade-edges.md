@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "PBUS peripherals (Flightstick, Mouse, Arcade)"
+question: "What are the Flightstick 10-bit calibration range and 24-bit output bits, Mouse 10-bit delta overflow/sign polarity vs Orbatak trackball, and retail 6-button/arcade stick IDs?"
+impact: low
+impact_note: edge cases in analog calibration, fast mouse motion, and rare controllers
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1073 — Analog Flightstick calibration/output, Mouse overflow/sign, and 6-button/arcade pad IDs
 

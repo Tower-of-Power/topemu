@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "HALT / DMA"
+question: "Corner cases of the `HALT` gate, DMA reads of I/O and the MARIA-enable clock stall"
+impact: low
+impact_note: "start-up corners"
+filed_from: "[Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1825 — `HALT` gate, DMA view of I/O and clock stall
 

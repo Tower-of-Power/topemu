@@ -861,12 +861,24 @@ pub struct Inspect<O: Observer>  // observer, step limit honoured, table chosen 
   struct holding the built-in observers of §9 with an enable flag each.
   Other observer types are for test crates. The code-size job counts the
   instantiations.
+
+  *Amendment (2026-12-22).* `Mux` serves the Mega Drive. Every other
+  family debugger ships its own observer, still exactly one per
+  composition, so the two-copies budget holds. `INSPECT_OBSERVERS` in
+  `tools/arch_lint.py` names each observer and the files that may use it.
 - **No `dyn` in the core layer** except for items in an allowlist with a
   reason each. A lint is to enforce it (§17); it does not today. Expected
   entries: the frame, audio and effect sinks, called a few times per
   frame; and `LineSink` at `Target::change` and `Device::advance`, called
   once per line transition (§19, item 3). `CoreSession` (ADR-0006) is
   above the core layer.
+
+  *Amendment (2026-12-22).* The allowlist also takes media providers
+  (one call per disc frame, audio frame or data-port byte), debugger
+  views and the callbacks of observed runs, none of which Play calls per
+  bus cycle. A callback (`Fn`, `FnMut`) or a trait with a common name is
+  allowed per file, in `DYN_SITES`. Entries marked #1919 do run on a hot
+  path. They are debt, not permission.
 - **`Play` and `Inspect` share the state type.** A session switches
   between them at any cut: attaching a debugger does not reload anything.
 - **Exact mode** is `Inspect` with `TableKind::Exact` and `steps = 1`. It
@@ -912,6 +924,12 @@ pub trait Observer {
   `Play` both constants are false and the code is not generated. A lint
   is to reject a hook call outside such a guard (§17), and §12 checks the
   generated code.
+
+  *Amendment (2026-12-22).* `X::STEPPED` is a guard too: it is also false
+  under `Play`, and a composition stops on it at an instruction boundary.
+  Under `||`, each side needs a guard. A function whose signature names
+  `ProbeEvent` converts or forwards an event and is exempt. The guard
+  belongs where the event is first built and where it reaches a hook.
 - **A probe cannot change the machine.** It receives values. Writes go
   through host events and the integrity gate (ADR-0006 §1.6). A debugger
   reads memory and registers through side-effect-free peeks, never

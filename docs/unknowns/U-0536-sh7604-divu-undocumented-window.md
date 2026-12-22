@@ -1,3 +1,9 @@
+---
+system: 32x
+component: "SH7604 DIVU undocumented result window"
+question: "Are FFFFFF18/1C result latches or direct DVDNTH/DVDNTL aliases? Does writing 1C start division? Do they stall while busy? Does FFFFFF20–3F mirror 00–1F for reads, writes, supported widths and start detection? What are alias overflow results, narrow-access effects, and the interrupt transition when OVFIE is enabled with OVF already set?"
+impact: unrated
+---
 # U-0536 — SH7604 DIVU undocumented result window
 
 - **Question:** Are FFFFFF18/1C result latches or direct DVDNTH/DVDNTL

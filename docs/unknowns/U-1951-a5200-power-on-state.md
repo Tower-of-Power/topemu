@@ -1,3 +1,10 @@
+---
+system: a5200
+component: 5200 physical cold state
+question: "What initial DRAM distributions, register or latch values and bus retention patterns recur on each board before the BIOS executes?"
+impact: unrated
+filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
+---
 # U-1951 — 5200 physical cold state
 
 ## Question

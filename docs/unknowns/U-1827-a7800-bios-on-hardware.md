@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "BIOS behaviour"
+question: "Do consoles match the emulated BIOS timing, hand-off state and rejection rules?"
+impact: medium
+impact_note: "start-up beam phase"
+filed_from: "[Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1827 — BIOS timing, hand-off state and rejection rules on hardware
 

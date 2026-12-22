@@ -1,3 +1,10 @@
+---
+system: md
+component: "Arbiter / I/O / TMSS decode"
+question: "Which ASICs mirror the I/O tail, how do TMSS tails and wrong strobes terminate, and when is /DTACK sampled?"
+impact: medium
+impact_note: "hang versus a 4-clock or 5-clock beat"
+---
 # U-0141 — Per-ASIC decode, wrong-strobe termination, and /DTACK sample offset
 
 - System: `md`

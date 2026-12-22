@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Blanking polarity and capture"
+question: "Which blank transitions reach TI0 and INT4, including at wrap, and do shared pins latch captures?"
+impact: high
+impact_note: "scanline effects and frame IRQ"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1318 · Blanking polarity and capture
 

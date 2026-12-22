@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "RF5C164 PCM"
+question: "How does the RF5C164 differ internally from its documented relative the RF5C68A: address width, DAC width, and loop-end edge cases?"
+impact: medium
+impact_note: "PCM glitches trace to loop and width edges"
+---
 # U-0022 — RF5C164 internals versus the RF5C68A datasheet
 
 - System: `mcd`

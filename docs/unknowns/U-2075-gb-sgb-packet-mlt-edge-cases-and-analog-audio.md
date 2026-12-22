@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Super Game Boy (ICD2)"
+question: "What are the exact hardware rules for malformed `JOYP` packet pulses/stop bit `1`, `$6003[5:4]` mode `2` (`MLT_REQ`), and calibrated SNES cartridge-pin (31/62) analog audio mix gain and filtering?"
+impact: medium
+impact_note: "Fast packet senders, multiplayer edge cases, and GB+SPC audio balance"
+filed_from: "[Super Game Boy (ICD2) spec](../../crates/top-core/src/gb/sgb.rs) (issue #780) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2075 — SGB JOYP packet error edges, MLT_REQ code 2, and SNES cartridge-pin analog audio mix
 

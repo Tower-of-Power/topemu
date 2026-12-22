@@ -1,3 +1,10 @@
+---
+system: jag
+component: "cartridge EEPROM"
+question: "Do retail parts stop, repeat or continue with the next word when clocked past D0?"
+impact: low
+impact_note: the common driver sends one command per word
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2877 — DO after the sixteenth data bit
 

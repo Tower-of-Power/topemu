@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX clock pins and selection"
+question: "Which Super FX PCB revisions route a local oscillator, and how do MARIO CHIP 1 and later GSU revisions respond to clock-select writes on NTSC and PAL?"
+impact: medium
+impact_note: "Correct crystal and divider behavior controls execution and ROM/RAM arbitration independently of console speed."
+---
 # U-1577 — Super FX clock pins and selection
 
 ## Question

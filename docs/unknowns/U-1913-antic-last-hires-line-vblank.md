@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC hires on line 247"
+question: "Measure sync and collision output when line 247 is hires."
+impact: low
+impact_note: "oversize and deliberately extended lists."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1913 — ANTIC hires on line 247
 
 ## Question

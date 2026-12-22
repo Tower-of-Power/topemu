@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 MAC / multiplier"
+question: "What spacing is required before reading MACH/MACL after MAC operations, and in what order do MAC.W/MAC.L operands appear on the bus (including cach..."
+impact: medium
+impact_note: "DSP-style inner loops in 32X renderers"
+---
 # U-0045 — MACH/MACL read spacing and MAC operand bus read order
 
 - System: `32x`

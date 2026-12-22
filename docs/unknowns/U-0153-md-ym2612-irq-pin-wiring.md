@@ -1,3 +1,11 @@
+---
+system: md
+component: "YM2612 / YM3438 IRQ pin"
+question: "Is the IRQ pin unconnected on every stock board? The pin equation is the OR of the sticky flags."
+impact: low
+impact_note: stock software polls status
+filed_from: "YM2612 spec review on 2026-11-30"
+---
 # U-0153 — Is the YM2612 IRQ pin unconnected on every stock board?
 
 - System: `md`

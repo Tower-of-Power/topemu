@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP FIFO / DMA"
+question: "Is the FIFO pop delay 2 or 3 slots, and the DMA preload 3 or 7?"
+impact: high
+impact_note: "every mid-line write and every DMA startup is timed by these delays"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0102 — FIFO pop delay and DMA startup delay
 
 - System: `md`

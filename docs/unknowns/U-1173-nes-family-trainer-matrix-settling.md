@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Family Trainer"
+question: "How long do column levels take to settle after a row select change?"
+impact: medium
+impact_note: fast matrix scans
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1173 — Family Trainer matrix settling
 

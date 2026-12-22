@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: expansion boot
+question: "What is the FX-SCSI adapter ROM and how does the firmware use it?"
+impact: low
+filed_from: "[PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1720 — What is the FX-SCSI adapter ROM and how does the firmware use it
 

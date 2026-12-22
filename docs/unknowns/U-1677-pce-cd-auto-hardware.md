@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Automatic CD hardware"
+question: "Which discs need other hardware than a Super CD-ROM² unit or Duo with System Card 3.0?"
+impact: medium
+impact_note: "such a disc needs a manual choice."
+filed_from: "issue #570"
+---
 # U-1677: discs that need other hardware than the desktop's Auto choice
 
 ## Question

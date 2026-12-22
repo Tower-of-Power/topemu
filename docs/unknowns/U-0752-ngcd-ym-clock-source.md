@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "YM2610 clock source"
+question: "Is the physical YM input nominal 8 MHz across front, top and CDZ boards, or does it follow the board master or a separate oscillator with a distinct value?"
+impact: high
+impact_note: audio pitch and timing
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0752 — Neo Geo CD sound clock by board
 
 - **Question** — Is the physical YM input nominal 8 MHz across front, top and CDZ boards, or does it follow the board master or a separate oscillator with a distinct value?
