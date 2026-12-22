@@ -53,7 +53,7 @@
 //! 2. `crates/top-cart/src/microwire.rs:57` (EEPROM protocol and timing).
 //! 3. Atmel, *AT29C010: 1-Megabit (128K × 8) 5-Volt Only CMOS Flash*,
 //!    command, product ID and timing tables (Butch reference 10).
-//! 4. AMD, *Am29F010: 1 Megabit (128 K × 8-Bit) CMOS 5.0 Volt-Only
+//! 4. AMD, *`Am29F010`: 1 Megabit (128 K × 8-Bit) CMOS 5.0 Volt-Only
 //!    Uniform Sector Flash Memory*, command and status tables (Butch reference 11).
 
 use top_cart::microwire::{Continuation, Eeprom, Part, Timing};
@@ -154,18 +154,24 @@ impl Default for FlashState {
 
 impl FlashState {
     fn valid_at(&self, part: MemoryTrack, cut: u64, rate: u64) -> bool {
-        use Phase::*;
         let max_micros = match (self.phase, part) {
-            (LoadPage, MemoryTrack::At29c010) => 150,
-            (ProgramPage | EnterId | ExitId, MemoryTrack::At29c010) => 10_000,
-            (ProgramByte, MemoryTrack::Am29f010) => 14,
-            (EraseSector | EraseChip, MemoryTrack::Am29f010) => 1_000_000,
-            (EraseUnlock1 | EraseUnlock2 | EraseCommand, MemoryTrack::Am29f010)
-            | (Idle | Unlock2 | Command | Program, _) => 0,
+            (Phase::LoadPage, MemoryTrack::At29c010) => 150,
+            (Phase::ProgramPage | Phase::EnterId | Phase::ExitId, MemoryTrack::At29c010) => 10_000,
+            (Phase::ProgramByte, MemoryTrack::Am29f010) => 14,
+            (Phase::EraseSector | Phase::EraseChip, MemoryTrack::Am29f010) => 1_000_000,
+            (
+                Phase::EraseUnlock1 | Phase::EraseUnlock2 | Phase::EraseCommand,
+                MemoryTrack::Am29f010,
+            )
+            | (Phase::Idle | Phase::Unlock2 | Phase::Command | Phase::Program, _) => 0,
             _ => return false,
         };
         (self.address as usize) < FLASH_LEN
-            && (!self.toggle || matches!(self.phase, ProgramByte | EraseSector | EraseChip))
+            && (!self.toggle
+                || matches!(
+                    self.phase,
+                    Phase::ProgramByte | Phase::EraseSector | Phase::EraseChip
+                ))
             && match self.deadline {
                 None => max_micros == 0,
                 Some(at) => {
@@ -220,27 +226,26 @@ impl Flash {
     }
 
     fn advance(&mut self, at: u64) {
-        use Phase::*;
         while let Some(due) = self.state.deadline.filter(|&due| due <= at) {
             let address = self.state.address as usize;
             let changed = match self.state.phase {
-                LoadPage => {
-                    self.schedule(ProgramPage, due, 10_000);
+                Phase::LoadPage => {
+                    self.schedule(Phase::ProgramPage, due, 10_000);
                     continue;
                 }
-                ProgramPage => {
+                Phase::ProgramPage => {
                     let start = address & !(PAGE_LEN - 1);
                     let page = self.state.page;
                     self.replace(start, &page)
                 }
-                ProgramByte => {
+                Phase::ProgramByte => {
                     let data = self.memory.bytes()[address] & self.state.data;
                     self.replace(address, &[data])
                 }
-                EraseSector => self.erase(address & !(SECTOR_LEN - 1), SECTOR_LEN),
-                EraseChip => self.erase(0, FLASH_LEN),
-                EnterId | ExitId => {
-                    self.state.product_id = self.state.phase == EnterId;
+                Phase::EraseSector => self.erase(address & !(SECTOR_LEN - 1), SECTOR_LEN),
+                Phase::EraseChip => self.erase(0, FLASH_LEN),
+                Phase::EnterId | Phase::ExitId => {
+                    self.state.product_id = self.state.phase == Phase::EnterId;
                     false
                 }
                 _ => unreachable!("only timed flash operations have deadlines"),
@@ -275,13 +280,12 @@ impl Flash {
     }
 
     fn read(&mut self, address: usize) -> u8 {
-        use Phase::*;
         let base = self.memory.bytes()[address];
         match self.state.phase {
-            ProgramPage => (base & 0x7f) | (!self.state.data & 0x80),
-            ProgramByte | EraseSector | EraseChip => {
+            Phase::ProgramPage => (base & 0x7f) | (!self.state.data & 0x80),
+            Phase::ProgramByte | Phase::EraseSector | Phase::EraseChip => {
                 self.state.toggle = !self.state.toggle;
-                let dq7 = if self.state.phase == ProgramByte {
+                let dq7 = if self.state.phase == Phase::ProgramByte {
                     !self.state.data & 0x80
                 } else {
                     0
@@ -300,57 +304,66 @@ impl Flash {
     }
 
     fn write(&mut self, address: u32, data: u8, at: u64) {
-        use Phase::*;
         let atmel = self.part == MemoryTrack::At29c010;
         let phase = self.state.phase;
-        if phase == LoadPage || (phase == Program && atmel) {
-            if phase == Program
+        if phase == Phase::LoadPage || (phase == Phase::Program && atmel) {
+            if phase == Phase::Program
                 || address as usize / PAGE_LEN == self.state.address as usize / PAGE_LEN
             {
                 self.state.page[address as usize % PAGE_LEN] = data;
                 self.state.address = address;
                 self.state.data = data;
-                self.schedule(LoadPage, at, 150);
+                self.schedule(Phase::LoadPage, at, 150);
             }
             return;
         }
         if self.state.deadline.is_some() {
             return;
         }
-        if phase == Program {
+        if phase == Phase::Program {
             self.state.address = address;
             self.state.data = data;
-            self.schedule(ProgramByte, at, 14);
+            self.schedule(Phase::ProgramByte, at, 14);
             return;
         }
 
         self.state.phase = match (phase, address, data) {
             (_, _, 0xf0) if !atmel => {
                 self.state.product_id = false;
-                Idle
+                Phase::Idle
             }
-            (Idle, UNLOCK1, 0xaa) => Unlock2,
-            (Unlock2, UNLOCK2, 0x55) => Command,
-            (Command, UNLOCK1, 0x90 | 0xf0) if atmel => {
-                let mode = if data == 0x90 { EnterId } else { ExitId };
+            (Phase::Idle, UNLOCK1, 0xaa) => Phase::Unlock2,
+            (Phase::Unlock2, UNLOCK2, 0x55) => Phase::Command,
+            (Phase::Command, UNLOCK1, 0x90 | 0xf0) if atmel => {
+                let mode = if data == 0x90 {
+                    Phase::EnterId
+                } else {
+                    Phase::ExitId
+                };
                 self.schedule(mode, at, 10_000);
                 return;
             }
-            (Command, UNLOCK1, 0x90) => {
+            (Phase::Command, UNLOCK1, 0x90) => {
                 self.state.product_id = true;
-                Idle
+                Phase::Idle
             }
-            (Command, UNLOCK1, 0xa0) if !self.state.product_id => Program,
-            (Command, UNLOCK1, 0x80) if !atmel && !self.state.product_id => EraseUnlock1,
-            (EraseUnlock1, UNLOCK1, 0xaa) => EraseUnlock2,
-            (EraseUnlock2, UNLOCK2, 0x55) => EraseCommand,
-            (EraseCommand, UNLOCK1, 0x10) | (EraseCommand, _, 0x30) => {
-                let phase = if data == 0x10 { EraseChip } else { EraseSector };
+            (Phase::Command, UNLOCK1, 0xa0) if !self.state.product_id => Phase::Program,
+            (Phase::Command, UNLOCK1, 0x80) if !atmel && !self.state.product_id => {
+                Phase::EraseUnlock1
+            }
+            (Phase::EraseUnlock1, UNLOCK1, 0xaa) => Phase::EraseUnlock2,
+            (Phase::EraseUnlock2, UNLOCK2, 0x55) => Phase::EraseCommand,
+            (Phase::EraseCommand, UNLOCK1, 0x10) | (Phase::EraseCommand, _, 0x30) => {
+                let phase = if data == 0x10 {
+                    Phase::EraseChip
+                } else {
+                    Phase::EraseSector
+                };
                 self.state.address = address;
                 self.schedule(phase, at, 1_000_000);
                 return;
             }
-            _ => Idle,
+            _ => Phase::Idle,
         };
     }
 
