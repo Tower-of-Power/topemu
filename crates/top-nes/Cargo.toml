@@ -17,3 +17,7 @@ top-cart = { path = "../top-cart", default-features = false }
 top-io = { path = "../top-io" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-apu", "top-cart", "top-io"]
