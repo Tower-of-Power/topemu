@@ -1054,6 +1054,82 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = Arcade Card RAM
 shell-pce-arcade-ports = Arcade Card ports
 
+## PC Engine bus and IRQ timing.
+
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing = Bus / IRQ
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-record = Record timing
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-clear = Clear history
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-counts = Gaps { $gaps } · Evicted rows { $waits } waits, { $instructions } instructions, { $irqs } IRQs
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-unit = Times in master clocks. Newest rows first.
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-waits = Video waits
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-instructions = Speed changes and block transfers
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-irqs = IRQ latency
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-access = Access
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-request = Request
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-strobe = Strobe
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-end = End
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-fixed = Fixed
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-contention = Contention
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-read = Read
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-write = Write
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-start = Start
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-duration = Duration
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-cycle = Initial cycle
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-block-bytes = Read / written bytes
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-source = Source
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-asserted = Asserted
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-eligible = Eligible
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-accepted = Accepted
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-handler = Handler
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-timer = Timer
+
+## PC Engine debugger diagnostics and coverage export.
+
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults = Guest faults
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-record = Run detectors
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-empty = No findings yet.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-pad = Pad read { $clocks } master clocks after selection. Software typically waits about 27 clocks. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-palette = Palette write during active display. This can cause visible artifacts on hardware. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-block = { $irq } was sampled and then withdrawn during a block transfer. Observed for { $clocks } master clocks. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-copy = Copy ca65 source
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-copied = Copied the banked coverage as ca65 source.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-export-error = Could not export the coverage.
+
 ## PC-FX debugger
 
 debug-fx-video = Video

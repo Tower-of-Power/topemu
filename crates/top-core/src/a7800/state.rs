@@ -23,6 +23,7 @@ use super::{
     board::{Bios, Tia, maria_region},
     cart::{self, CART_PATH},
     decode::{Control, Decode},
+    eeprom::{self, Serial},
     expansion::{HSC_PATH, HighScore},
     ports::{Device, Ports, jack_time},
     slots::{BoardState, CpuWait},
@@ -35,6 +36,7 @@ pub(super) const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
 const MARIA_PATH: [u8; 4] = [2, 0, 0, 0];
 const TIA_PATH: [u8; 4] = [3, 0, 0, 0];
 pub(super) const RIOT_PATH: [u8; 4] = [4, 0, 0, 0];
+const EEPROM_PATH: [u8; 4] = eeprom::PATH;
 const IO_PATH: [u8; 4] = [6, 0, 0, 0];
 const AUDIO_PATH: [u8; 4] = [10, 0, 0, 0];
 const POKEY_PATHS: [[u8; 4]; 2] = [[CART_PATH[0], 1, 0, 0], [CART_PATH[0], 2, 0, 0]];
@@ -61,6 +63,7 @@ pub struct Parameters {
     media: [Medium; 3],
     initial_hsc: Option<[u8; 40]>,
     initial_battery: [u8; 40],
+    initial_eeprom: [u8; 40],
 }
 
 impl Parameters {
@@ -70,6 +73,7 @@ impl Parameters {
         payload: &[u8],
         battery: Option<&[u8]>,
         hsc: Option<&HighScore>,
+        eeprom: Option<&[u8]>,
     ) -> Self {
         Self {
             timebase: A7800Timebase::new(config.timing()),
@@ -84,6 +88,7 @@ impl Parameters {
                 len: bytes.len() as u64,
             }),
             initial_battery: battery.map_or([0; 40], durable_identity),
+            initial_eeprom: eeprom.map_or([0; 40], durable_identity),
             initial_hsc: hsc.map(|hsc| durable_identity(hsc.sram.bytes())),
         }
     }
@@ -164,6 +169,7 @@ impl Parameters {
         hash.update(self.hardware());
         hash.update(self.cartridge_hardware());
         hash.update(self.initial_battery);
+        hash.update(self.initial_eeprom);
         hash.update(self.config.seed.to_le_bytes());
         if let Some(initial_hsc) = self.initial_hsc {
             hash.update(initial_hsc);
@@ -200,6 +206,10 @@ impl Parameters {
                 bytes: &self.initial_battery,
             },
             IdentityField {
+                name: "initial controller EEPROM",
+                bytes: &self.initial_eeprom,
+            },
+            IdentityField {
                 name: "initial HSC SRAM",
                 bytes: self
                     .initial_hsc
@@ -211,7 +221,7 @@ impl Parameters {
             major: 0,
             release: 1,
             power: self.power(),
-            fields: &fields[..5 + usize::from(self.initial_hsc.is_some())],
+            fields: &fields[..6 + usize::from(self.initial_hsc.is_some())],
             manifest: self.media(),
         })
     }
@@ -221,6 +231,7 @@ impl Parameters {
             timebase: self.timebase,
             config: self.config,
             initial_battery: self.initial_battery,
+            initial_eeprom: self.initial_eeprom,
             initial_hsc: self.initial_hsc,
             media: self.media.each_ref().map(|m| Medium {
                 hash: m.hash,
@@ -269,6 +280,8 @@ pub struct Scalars {
     pokeys: [Option<PokeyState>; 2],
     #[id(10)]
     hsc: u8,
+    #[id(11)]
+    serial: Serial,
 }
 
 // Single instance list for File traversal, Positional descriptors and scalar
@@ -282,9 +295,10 @@ macro_rules! instances {
             maria: Maria, MARIA_PATH, b"A7MA", 1;
             tia: Tia, TIA_PATH, b"A7TI", 1;
             riot: top_riot::Registers, RIOT_PATH, b"A7RI", 1;
-            ports: Ports, IO_PATH, b"A7IO", 2;
+            ports: Ports, IO_PATH, b"A7IO", 3;
             mixer: Mixer, AUDIO_PATH, b"A7AU", 1;
             cart_latches: Latches, CART_PATH, b"A7CT", 2 => migrate_cart_v1;
+            serial: Serial, EEPROM_PATH, b"A7EX", 2;
         }
     };
 }
@@ -342,8 +356,8 @@ fn migrate_cart_v1(prior: file::Prior<'_>, latches: &mut Latches) -> Result<(), 
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 10] {
-    let [board, cpu, maria, tia, riot, io, audio, cart] = instances!(layouts);
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 11] {
+    let [board, cpu, maria, tia, riot, io, audio, cart, serial] = instances!(layouts);
     [
         board,
         cpu,
@@ -353,6 +367,7 @@ pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 10] {
         io,
         audio,
         cart,
+        serial,
         (
             POKEY_SCHEMA.tag,
             POKEY_SCHEMA.version,
@@ -378,6 +393,7 @@ impl Machine {
             mixer: self.mixer,
             cart_latches: self.bus.cart.latches(),
             pokeys: self.bus.sound.snapshot(),
+            serial: self.bus.serial,
             hsc: u8::from(self.bus.hsc.is_some()),
         }
     }
@@ -406,6 +422,7 @@ impl Stateful for Machine {
         self.bus.tia = s.tia;
         self.bus.riot.registers = s.riot;
         self.bus.ports = s.ports;
+        self.bus.serial = s.serial;
         self.mixer = s.mixer;
         self.bus.sound.restore(&s.pokeys);
         self.bus.cart.restore_latches(s.cart_latches);
@@ -432,9 +449,11 @@ impl Stateful for Machine {
             })
             || !s.ports.valid(
                 parameters.devices(),
+                s.riot.port_a_outputs(),
                 s.tia.timing.vblank_pins() & 0x80 != 0,
                 u64::MAX,
             )
+            || !s.valid_serial(parameters, u64::MAX)
             || !parameters.valid_cart_latches(s.cart_latches)
         {
             return Err(StateError::InvalidScalar);
@@ -466,9 +485,11 @@ impl Stateful for Machine {
             )
             || !s.ports.valid(
                 parameters.devices(),
+                s.riot.port_a_outputs(),
                 s.tia.timing.vblank_pins() & 0x80 != 0,
                 jack_time(consumed_through),
             )
+            || !s.valid_serial(parameters, consumed_through)
             || !s.valid_dma(cut.edge)
             || !s.valid_slot(cut.edge, partial)
             || !s.valid_pokey_clock(consumed_through)
@@ -485,6 +506,9 @@ impl Stateful for Machine {
         if let Some(ram) = self.bus.cart.memory() {
             f(ram);
         }
+        if let Some(image) = self.bus.eeprom.as_ref() {
+            f(image);
+        }
         if let Some(hsc) = self.bus.hsc.as_ref() {
             f(&hsc.sram);
         }
@@ -496,6 +520,9 @@ impl Stateful for Machine {
         f(&mut self.bus.riot.ram);
         if let Some(ram) = self.bus.cart.memory_mut() {
             f(ram);
+        }
+        if let Some(image) = self.bus.eeprom.as_mut() {
+            f(image);
         }
         if let Some(hsc) = self.bus.hsc.as_mut() {
             f(&mut hsc.sram);
@@ -555,6 +582,18 @@ const fn valid_control(control: Control) -> bool {
 }
 
 impl Scalars {
+    fn valid_serial(&self, parameters: &Parameters, at: u64) -> bool {
+        if parameters.devices()[1] == Device::Eeprom {
+            self.serial.valid(
+                self.riot.port_a_outputs(),
+                at,
+                eeprom::busy_ticks(parameters.timebase),
+            )
+        } else {
+            self.serial == Serial::COLD
+        }
+    }
+
     fn valid_pokey_clock(&self, cut: u64) -> bool {
         let Some(state) = self.pokeys.iter().flatten().next() else {
             return true;

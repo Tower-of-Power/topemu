@@ -25,6 +25,7 @@ pub(super) struct Inspection {
     start: String,
     /// What the last source export did.
     export_note: String,
+    pce_cdl_export: bool,
 }
 
 fn name(probe: &dyn Probe, space: AddressSpace) -> &'static str {
@@ -339,7 +340,6 @@ impl Inspection {
                     let cpu_info = probe.cpus().iter().find(|c| c.source == entry.source);
                     let name =
                         cpu_info.map_or_else(|| source_name(probe, entry.source), |c| c.name);
-                    let digits = cpu_info.map_or(6, |c| c.address_digits);
                     let (decoded_text, cached_symbol) = meta
                         .get(raw_index)
                         .map_or((None, None), |(text, sym)| (text.as_deref(), sym.as_ref()));
@@ -377,13 +377,37 @@ impl Inspection {
                             let _ = write!(timing, "  {ticks} ticks");
                         }
                     }
+                    let address = trace_address(cpu_info, entry);
                     ui.monospace(format!(
-                        "{:>12}  {name:5}  ${:0digits$X}  {instruction}{timing}{regs}{symbol}",
-                        entry.cut.edge, entry.pc
+                        "{:>12}  {name:5}  {address}  {instruction}{timing}{regs}{symbol}",
+                        entry.cut.edge
                     ));
                 }
             });
         action
+    }
+
+    pub(super) const fn pce_cdl_export_requested(&self) -> bool {
+        self.pce_cdl_export
+    }
+
+    pub(super) fn pce_cdl_export_result(
+        &mut self,
+        ui: &Ui,
+        result: Option<&Result<String, top_host_api::DebugError>>,
+    ) {
+        if self.pce_cdl_export
+            && let Some(result) = result
+        {
+            self.pce_cdl_export = false;
+            self.export_note = match result {
+                Ok(source) => {
+                    ui.ctx().copy_text(source.clone());
+                    top_i18n::t!("shell-pce-cdl-copied")
+                }
+                Err(_) => top_i18n::t!("shell-pce-cdl-export-error"),
+            };
+        }
     }
 
     pub(super) fn cdl_request(&self) -> Option<(Option<AddressSpace>, u64)> {
@@ -423,6 +447,20 @@ impl Inspection {
                 }
                 if ui.button("Clear coverage").clicked() {
                     action = Some(Action::ClearCdl);
+                }
+                if probe
+                    .cpus()
+                    .iter()
+                    .any(|cpu| cpu.name == top_host_api::PCE_CPU_NAME)
+                    && ui
+                        .add_enabled(
+                            !self.pce_cdl_export,
+                            egui::Button::new(top_i18n::t!("shell-pce-cdl-copy")),
+                        )
+                        .clicked()
+                {
+                    self.pce_cdl_export = true;
+                    self.export_note.clear();
                 }
                 // The Atari 2600 exports what it logged as assembler source.
                 if supported == TraceCpuMask::M6507 && ui.button("Copy DASM source").clicked() {
@@ -473,6 +511,17 @@ impl Inspection {
             ui.weak("Choose a valid offset in the selected space.");
         }
         action
+    }
+}
+
+fn trace_address(cpu: Option<&DebugCpu>, entry: &top_host_api::TraceEntry) -> String {
+    if cpu.is_some_and(|cpu| cpu.name == top_host_api::PCE_CPU_NAME)
+        && let Some(bank) = entry.bank
+    {
+        format!("{bank:02X}:{:04X}", entry.pc)
+    } else {
+        let digits = cpu.map_or(6, |cpu| cpu.address_digits);
+        format!("${:0digits$X}", entry.pc)
     }
 }
 
@@ -630,6 +679,12 @@ fn register_summary(registers: top_host_api::TraceRegisters) -> String {
         }
         TraceRegisters::V810 { gpr, psw } => {
             return format!("SP={:08X} LP={:08X} PSW={psw:08X}", gpr[3], gpr[31]);
+        }
+        TraceRegisters::Huc6280 { a, x, y, s, p, mpr } => {
+            return format!(
+                "A={a:02X} X={x:02X} Y={y:02X} S={s:02X} P={p:02X} MPR={}",
+                hex(&mpr)
+            );
         }
         TraceRegisters::Mos6502 { a, x, y, s, p } => {
             return format!("A={a:02X} X={x:02X} Y={y:02X} S={s:02X} P={p:02X}");
