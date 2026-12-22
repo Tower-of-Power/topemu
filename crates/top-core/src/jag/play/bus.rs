@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Inline Play transfers through the exact board's decode and byte lanes.
 
-use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, Finish, SampleAt};
+use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, SampleAt};
 use top_jrisc::{Cpu, Kind, PlayAccess, PlayMemory, PlayReply, Variant, Width};
 
 use super::video;
@@ -87,14 +87,33 @@ impl PlayMemory for Risc<'_> {
             );
             return PlayReply { data, clocks: 0 };
         }
+        let owner = match self.variant {
+            Variant::Dsp => DSP,
+            Variant::Gpu => GPU,
+        };
+        let kind = risc_kind(access.kind);
+        let width = access.width as u8;
+        let rank = if access.kind != Kind::Fetch && source.flags() & 0x8000 != 0 {
+            4
+        } else {
+            9
+        };
+        let at = source.now().saturating_mul(self.bus.period).max(self.at);
+        let wait = self.bus.play_wait(at, rank);
+        if let Some((data, clocks)) =
+            self.bus
+                .play_dram(self.board, owner, kind, access.address, width, access.data)
+        {
+            return PlayReply {
+                data,
+                clocks: clocks + wait,
+            };
+        }
         let req = Request {
-            owner: match self.variant {
-                Variant::Dsp => DSP,
-                Variant::Gpu => GPU,
-            },
+            owner,
+            kind,
+            width,
             addr: access.address,
-            width: access.width as u8,
-            kind: risc_kind(access.kind),
             data: access.data,
             byte_enable: u8::MAX,
             ..Request::default()
@@ -106,13 +125,6 @@ impl PlayMemory for Risc<'_> {
             sync_video(self.board, self.bus, self.at, self.video);
         }
         self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
-        let rank = if access.kind != Kind::Fetch && source.flags() & 0x8000 != 0 {
-            4
-        } else {
-            9
-        };
-        let at = source.now().saturating_mul(self.bus.period).max(self.at);
-        let wait = self.bus.play_wait(at, rank);
         let (data, _, clocks) = self.bus.play_transfer(req, self.board, at, Some(source));
         PlayReply {
             data,
@@ -166,36 +178,49 @@ impl<const QUIET: bool> Bus for Main<'_, QUIET> {
         } else {
             self.at
         };
-        let request = Request::cpu(*req);
-        let target = self.board.decode(
-            request.addr,
-            request.owner,
-            request.kind,
-            req.fc,
-            self.bus.state.memcon1,
-        );
-        let immutable_rom = !req.kind.is_write()
-            && (target == Target::Expansion
-                || (target == Target::Cart
-                    && (self.board.cd.is_none() || self.bus.state.memcon1 & 7 != 3)));
-        if QUIET
-            && !immutable_rom
-            && !matches!(
-                target,
-                Target::Dram0 | Target::Dram1 | Target::Console | Target::Hole
-            )
-        {
-            return Access::Posted;
-        }
         if QUIET && !matches!(req.kind, CycleKind::Fetch | CycleKind::Read) {
             self.writes += 1;
         }
-        self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
-        if video_access(target, request.addr) {
-            sync_video(self.board, self.bus, at, self.video);
-        }
         let wait = self.bus.play_wait(at, 11);
-        let (data, status, clocks) = self.bus.play_transfer(request, self.board, at, None);
+        let (data, status, clocks) = if req.fc != 7
+            && !matches!(req.kind, CycleKind::Iack | CycleKind::Pin)
+            && let Some((data, clocks)) = self.bus.play_dram(
+                self.board,
+                req.master,
+                req.kind,
+                req.addr & 0xff_ffff,
+                req.size as u8,
+                u64::from(req.data),
+            ) {
+            (data, CycleStatus::Ok, clocks)
+        } else {
+            let request = Request::cpu(*req);
+            let target = self.board.decode(
+                request.addr,
+                request.owner,
+                request.kind,
+                req.fc,
+                self.bus.state.memcon1,
+            );
+            let immutable_rom = !req.kind.is_write()
+                && (target == Target::Expansion
+                    || (target == Target::Cart
+                        && (self.board.cd.is_none() || self.bus.state.memcon1 & 7 != 3)));
+            if QUIET
+                && !immutable_rom
+                && !matches!(
+                    target,
+                    Target::Dram0 | Target::Dram1 | Target::Console | Target::Hole
+                )
+            {
+                return Access::Posted;
+            }
+            self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
+            if video_access(target, request.addr) {
+                sync_video(self.board, self.bus, at, self.video);
+            }
+            self.bus.play_transfer(request, self.board, at, None)
+        };
         let clocks = clocks + wait;
         // The 68000 has a four-clock minimum, two clocks of controller
         // synchronisation, and ends each cycle on its own clock grid.
