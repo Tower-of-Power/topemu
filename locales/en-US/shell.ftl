@@ -1670,9 +1670,13 @@ debug-a5200-budget-description = CPU cycles / observed cycles. DLI lines are als
 # Context: Atari 5200 ANTIC DMA debugger: empty state of the event list. Room: one line.
 debug-a5200-no-events = No register writes or interrupts captured.
 
+# Context: Title and menu item of the debugger panel that measures where the processors spend time.
 shell-debugger-profiler = Profiler
+# Context: Debugger panels, button that starts recording. Room: ~20 characters.
 shell-debugger-capture-start = Start capture
+# Context: Debugger panels, button that stops recording. Room: ~20 characters.
 shell-debugger-capture-stop = Stop capture
+# Context: Debugger panels, button that empties the record. Room: ~20 characters.
 shell-debugger-capture-clear = Clear history
 # Context: Profiler summary line. Both values are counts.
 shell-debugger-jag-profile-totals = { $instructions } instructions · { $ticks } reference ticks
@@ -1738,6 +1742,7 @@ debug-fxga-command = Aurora command { $code } · { $words } body words
 
 ## Atari 5200 guest diagnostics
 
+# Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = Guest faults
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = Copy MADS source
@@ -1812,8 +1817,9 @@ debug-a7800-objects = Objects
 # Context: Heading above the indexed-colour object preview.
 debug-a7800-object-preview = Object preview (palette indices)
 
-# Context: Debugger source-line step button and tooltip.
+# Context: Atari 7800 debugger toolbar: button that runs to the next line of the loaded source file.
 shell-debugger-step-source = Step source
+# Context: Atari 7800 debugger toolbar: tooltip of the "Step source" button. It follows calls into subroutines.
 shell-debugger-step-source-help = Run to the next source line, entering calls
 
 # Context: Atari 7800 debugger tab and headings above the recent opcode fetches.

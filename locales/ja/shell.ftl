@@ -1705,6 +1705,7 @@ debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワ�
 
 ## Atari 5200 guest diagnostics
 
+# Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = プログラムの不具合
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = MADS ソースをコピー
@@ -1779,8 +1780,9 @@ debug-a7800-objects = オブジェクト
 # Context: Heading above the indexed-colour object preview.
 debug-a7800-object-preview = オブジェクトのプレビュー（パレット番号）
 
-# Context: Debugger source-line step button and tooltip.
+# Context: Atari 7800 debugger toolbar: button that runs to the next line of the loaded source file.
 shell-debugger-step-source = ソースステップ
+# Context: Atari 7800 debugger toolbar: tooltip of the "Step source" button. It follows calls into subroutines.
 shell-debugger-step-source-help = 呼び出し先に入り、次のソース行まで実行
 
 # Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
@@ -2838,9 +2840,13 @@ shell-performance-jag-wait = 待ち { $percent }% · 転送 { $transfers } 回
 
 ## Atari Jaguar, strings from earlier issues of the epic.
 
+# Context: Title and menu item of the debugger panel that measures where the processors spend time.
 shell-debugger-profiler = プロファイラー
+# Context: Debugger panels, button that starts recording. Room: ~20 characters.
 shell-debugger-capture-start = 記録を開始
+# Context: Debugger panels, button that stops recording. Room: ~20 characters.
 shell-debugger-capture-stop = 記録を停止
+# Context: Debugger panels, button that empties the record. Room: ~20 characters.
 shell-debugger-capture-clear = 履歴を消去
 # Context: Profiler summary line. Both values are counts.
 shell-debugger-jag-profile-totals = { $instructions } 命令 · 基準ティック { $ticks }
