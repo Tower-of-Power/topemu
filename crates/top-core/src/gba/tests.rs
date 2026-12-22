@@ -3,7 +3,7 @@
 //! notes 6 and 8–10, DMA notes 2–3, and ADR-0034's 375-edge clock.
 //! Each fixture has a fixed exclusive horizon and requires no stock media.
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
@@ -24,33 +24,20 @@ use super::{
     layout_identity,
 };
 
-fn synthetic(program: &[u16]) -> System<Gba> {
-    mounted(program, SaveHardware::None, GbaCartConfig::default()).unwrap()
-}
+mod boot;
 
-fn mounted(
-    program: &[u16],
-    save: SaveHardware,
-    cartridge: GbaCartConfig,
-) -> Result<System<Gba>, GbaConfigError> {
-    let bios = vec![0; 0x4000].into_boxed_slice();
-    let rom = program
-        .iter()
-        .flat_map(|x| x.to_le_bytes())
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    let bios_hash = Sha256::digest(&bios).into();
+fn fixture_config(rom: Box<[u8]>, boot: GbaBoot, bios: Box<[u8]>) -> GbaConfig {
     let rom_hash = Sha256::digest(&rom).into();
-    System::new_gba(GbaConfig {
+    GbaConfig {
         identity: GbaIdentity {
             console: GbaConsole::Agb001,
-            boot: GbaBoot::OpenIntro(bios_hash),
+            boot,
             content: GbaContent::Cartridge(MediaId {
                 len: rom.len() as u64,
                 sha256: rom_hash,
             }),
             wiring_sha256: [0; 32],
-            save_hardware: save,
+            save_hardware: SaveHardware::None,
             extensions_sha256: [0; 32],
             clock_rev: 1,
             tie_rev: 1,
@@ -62,8 +49,30 @@ fn mounted(
         instance: NonZeroU64::MIN,
         bios,
         rom,
-        cartridge,
-    })
+        cartridge: GbaCartConfig::default(),
+    }
+}
+
+fn synthetic(program: &[u16]) -> System<Gba> {
+    mounted(program, SaveHardware::None, GbaCartConfig::default()).unwrap()
+}
+
+fn mounted(
+    program: &[u16],
+    save: SaveHardware,
+    cartridge: GbaCartConfig,
+) -> Result<System<Gba>, GbaConfigError> {
+    let (boot, bios) =
+        super::resolve_gba_firmware(super::GbaFirmwareSource::Open, super::GbaEntry::Intro, None)
+            .unwrap();
+    let rom = program.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut config = fixture_config(rom, boot, bios);
+    config.identity.save_hardware = save;
+    config.cartridge = cartridge;
+    let mut system = System::new_gba(config)?;
+    // These board fixtures exercise the startup grid with inert BIOS code.
+    system.machine.sys.bios.fill(0);
+    Ok(system)
 }
 
 fn rom_cpu(program: &[u16], thumb: bool, prefetch: bool) -> System<Gba> {
@@ -632,4 +641,34 @@ fn unusable_cartridge_boards_are_rejected_before_mounting() {
     )
     .unwrap();
     assert!(unresolved.gba_backup_bytes().is_empty());
+}
+
+#[test]
+fn raw_rom_overlay_refreshes_an_uncommitted_prefetch_and_dma_reads() {
+    use top_cheats::{Kind, gba::decode_raw};
+    let rom = [0x0000, 0xe1a0, 0x0000, 0xe1a0, 0x0000, 0xe1a0, 0x0000, 0xe1a0];
+    let mut system = rom_cpu(&rom, false, true);
+    // The second fetch is held awaiting the second half of prefetch.
+    let mutation = cut(14);
+    system.run_to(mutation, &mut ()).unwrap();
+    let replacement = decode_raw(Kind::Rom, "0A000004:E3A00007").unwrap();
+    system.queue_gba_cheats(mutation, &[replacement]).unwrap();
+    let end = GbaCut::new(mutation.edge() + 1);
+    let trace = traced(&mut system, end);
+    assert!(trace.events.iter().any(|event| matches!(event,
+        GbaEvent::Arm { event: ProbeEvent::After {
+            addr: 0x0800_0004, data: 0xe3a0_0007, kind: CycleKind::Fetch, ..
+        }, .. }
+    )));
+    for address in [0x0800_0004, 0x0a00_0004, 0x0c00_0004] {
+        assert_eq!(system.debug_peek(end, address, Size::Long).unwrap(), 0xe3a0_0007);
+    }
+
+    let mut dma = rom_cpu(&rom, false, false);
+    dma.queue_gba_cheats(dma.gba_cut(), &[replacement]).unwrap();
+    dma.run_to(cut(4), &mut ()).unwrap();
+    dma.machine.sys.seed_dma_fixture(3, 0x0c00_0004, 1);
+    let trace = traced(&mut dma, cut(100));
+    assert!(trace.physical(GbaWriter::Dma(3)).iter().any(|&(address, _, value)|
+        address == 0x0c00_0004 && value == 7));
 }

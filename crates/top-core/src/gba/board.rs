@@ -394,17 +394,18 @@ use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::{DomainId, Time};
 
 use super::{
-    GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaTimebase, MasterCycle, SaveHardware,
-    SeatId,
+    BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
+    MasterCycle, SaveHardware, SeatId,
     cart::{CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, RtcSeed},
     debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
     devices::{Devices, Slot},
     dma::Dma,
+    firmware::{self, Firmware},
     frame::PixelOutput,
     irq::Irq,
     ports::{ByteOp, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow, RomOp},
+    power::{GAME_PAK, Power},
     prefetch::Prefetch,
-    sio::SerialBaseline,
     timers::Timers,
 };
 
@@ -494,51 +495,59 @@ fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
 impl GbaConfig {
     pub(super) fn validate(&self) -> Result<[u8; 16], GbaConfigError> {
         let id = self.identity;
-        if matches!(id.content, GbaContent::Multiboot(_)) {
-            return Err(GbaConfigError::UnsupportedDevice);
-        }
         if (
             id.behavior_epoch,
             id.clock_rev,
             id.tie_rev,
             id.frame_cut_rev,
             id.audio_rev,
-        ) != (super::state::GBA_BEHAVIOR_EPOCH, 1, 1, 1, 1)
+        ) != (super::GBA_BEHAVIOR_EPOCH, 1, 1, 1, 1)
             || id.schema_sha256 != super::state::layout_identity()
+            || id
+                .boot
+                .entry()
+                .is_some_and(|(_, rev)| rev != firmware::DIRECT_PRESET_REV)
         {
             return Err(GbaConfigError::Revisions);
         }
-        let (boot, bios) = match id.boot {
-            GbaBoot::StockIntro(hash) => (0, hash),
-            GbaBoot::OpenIntro(hash) => (1, hash),
-            _ => return Err(GbaConfigError::UnsupportedDevice),
+        let (kind, bios) = match id.boot.image() {
+            BiosImage::Stock(hash) if hash == firmware::STOCK_BIOS_SHA256 => (0, hash),
+            BiosImage::Open(hash) if hash == firmware::OPEN_BIOS_SHA256 => (1, hash),
+            _ => return Err(GbaConfigError::Firmware),
         };
-        if self.bios.len() != 0x4000 || <[u8; 32]>::from(Sha256::digest(&self.bios)) != bios {
+        if !firmware::verifies(&self.bios, bios) {
             return Err(GbaConfigError::Firmware);
         }
+        let boot = match (id.boot, id.content) {
+            (
+                GbaBoot::StockIntro(_) | GbaBoot::OpenIntro(_),
+                GbaContent::NoPak | GbaContent::Cartridge(_),
+            ) => 0,
+            (GbaBoot::DirectCart { .. }, GbaContent::Cartridge(_)) => 1,
+            (GbaBoot::DirectMultiboot { .. }, GbaContent::Multiboot(_)) => 2,
+            _ => return Err(GbaConfigError::Rom),
+        };
         if !match id.content {
-            GbaContent::NoPak => {
-                self.rom.is_empty()
-                    && id.save_hardware == SaveHardware::None
-                    && !self.cartridge.mirroring
-                    && self.cartridge.gpio.is_none()
-                    && self.cartridge.save.is_none()
-            }
+            GbaContent::NoPak => self.rom.is_empty() && self.empty_pak(),
             GbaContent::Cartridge(media) => {
-                !self.rom.is_empty()
-                    && self.rom.len() <= 32 * 1024 * 1024
-                    && media.len == self.rom.len() as u64
-                    && <[u8; 32]>::from(Sha256::digest(&self.rom)) == media.sha256
+                (1..=super::cart::ROM_MAX).contains(&self.rom.len())
+                    && media_matches(media, &self.rom)
             }
-            GbaContent::Multiboot(_) => false,
+            GbaContent::Multiboot(media) => {
+                self.empty_pak()
+                    && (0xc8..=256 * 1024).contains(&self.rom.len())
+                    && self.rom.len() % 4 == 0
+                    && media_matches(media, &self.rom)
+            }
         } {
             return Err(GbaConfigError::Rom);
         }
         let mut h = Sha256::new();
         h.update(b"GBA1");
-        h.update([id.console as u8, boot]);
+        h.update([id.console as u8, kind, boot]);
+        h.update(id.boot.entry().map_or(0, |(_, rev)| rev).to_le_bytes());
         h.update(bios);
-        if let GbaContent::Cartridge(media) = id.content {
+        if let GbaContent::Cartridge(media) | GbaContent::Multiboot(media) = id.content {
             h.update(media.len.to_le_bytes());
             h.update(media.sha256);
             h.update(wiring_record(id.save_hardware, &self.cartridge));
@@ -550,6 +559,17 @@ impl GbaConfig {
         out.copy_from_slice(&h.finalize()[..16]);
         Ok(out)
     }
+
+    fn empty_pak(&self) -> bool {
+        self.identity.save_hardware == SaveHardware::None
+            && !self.cartridge.mirroring
+            && self.cartridge.gpio.is_none()
+            && self.cartridge.save.is_none()
+    }
+}
+
+fn media_matches(media: super::MediaId, bytes: &[u8]) -> bool {
+    media.len == bytes.len() as u64 && <[u8; 32]>::from(Sha256::digest(bytes)) == media.sha256
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Pod)]
@@ -600,7 +620,11 @@ pub(super) struct Input {
 
 impl Default for Input {
     fn default() -> Self {
-        Self { edge: 0, seq: 0, record: [0; 41] }
+        Self {
+            edge: 0,
+            seq: 0,
+            record: [0; 41],
+        }
     }
 }
 
@@ -610,8 +634,7 @@ impl Input {
     }
 
     fn valid(self) -> bool {
-        super::GbaInput::from_record(self.record)
-            .is_some_and(|input| !matches!(input, super::GbaInput::ExternalSio(_)))
+        GbaInput::from_record(self.record).is_some()
     }
 }
 
@@ -666,10 +689,7 @@ struct Transfer {
 }
 
 #[derive(Clone, Copy, Pod)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "The board retains independently driven latches and pins"
-)]
+#[retired(4, 5, 15, 16, 17)]
 pub(super) struct Board {
     #[id(1)]
     pub(super) tick: u64,
@@ -677,10 +697,6 @@ pub(super) struct Board {
     waitcnt: u16,
     #[id(3)]
     wram: u32,
-    #[id(4)]
-    bios_latch: u32,
-    #[id(5)]
-    post: bool,
     #[id(6)]
     last_dma: bool,
     #[id(7)]
@@ -699,12 +715,6 @@ pub(super) struct Board {
     held: Option<Transfer>,
     #[id(14)]
     lock: bool,
-    #[id(15)]
-    halt_at: Option<u64>,
-    #[id(16)]
-    halted: bool,
-    #[id(17)]
-    wake_at: Option<u64>,
     #[id(18)]
     pub(super) inputs: [Option<Input>; INPUT_SLOTS],
     #[id(19)]
@@ -725,6 +735,8 @@ pub struct Machine {
     pub(super) ewram: MemBlock,
     pub(super) iwram: MemBlock,
     pub(super) bios: Box<[u8]>,
+    pub(super) firmware: Firmware,
+    multiboot: Option<Box<[u8]>>,
     pub(super) devices: Devices,
     pub(super) dma: Dma,
     pub(super) timers: Timers,
@@ -883,15 +895,15 @@ impl Transfer {
         }
     }
 
-    fn grant_receipt(self) -> super::debug::GbaGrant {
+    fn grant_receipt(self, power: Power) -> super::debug::GbaGrant {
         super::debug::GbaGrant {
             writer: self.writer(),
             request: CycleReq {
-                request: Time::gba(reference(self.req.request.edge)),
+                request: Time::gba(power.edge(self.req.request.edge)),
                 ..self.req
             },
-            grant: GbaCut::new(reference(self.grant)),
-            end: self.end.map(|end| GbaCut::new(reference(end))),
+            grant: GbaCut::new(power.edge(self.grant)),
+            end: self.end.map(|end| GbaCut::new(power.edge(end))),
         }
     }
 
@@ -906,8 +918,6 @@ impl Board {
             tick,
             waitcnt: 0,
             wram: HOT_WRAM,
-            bios_latch: 0,
-            post: false,
             last_dma: false,
             dma_latch: 0,
             pak_latch: 0,
@@ -917,9 +927,6 @@ impl Board {
             posted: None,
             held: None,
             lock: false,
-            halt_at: None,
-            halted: false,
-            wake_at: None,
             inputs: [None; INPUT_SLOTS],
             last_input: None,
             mutation: None,
@@ -1083,32 +1090,36 @@ impl Board {
 
 impl Machine {
     pub(super) fn mount(config: GbaConfig, fingerprint: [u8; 16]) -> Result<Self, GbaConfigError> {
-        let pak = match config.identity.content {
-            GbaContent::Cartridge(_) => Some(
-                Cartridge::new(
-                    config.rom,
-                    CartWiring {
-                        save: config.identity.save_hardware,
-                        mirroring: config.cartridge.mirroring,
-                        gpio: config.cartridge.gpio,
-                    },
-                    CartCold {
-                        save: config.cartridge.save.as_deref(),
-                        rtc: config.cartridge.rtc,
-                    },
-                    MemId {
-                        path: *b"GBAC",
-                        key: 1,
-                    },
-                )
-                .map_err(GbaConfigError::Cartridge)?,
+        let (pak, multiboot) = match config.identity.content {
+            GbaContent::Cartridge(_) => (
+                Some(
+                    Cartridge::new(
+                        config.rom,
+                        CartWiring {
+                            save: config.identity.save_hardware,
+                            mirroring: config.cartridge.mirroring,
+                            gpio: config.cartridge.gpio,
+                        },
+                        CartCold {
+                            save: config.cartridge.save.as_deref(),
+                            rtc: config.cartridge.rtc,
+                        },
+                        MemId {
+                            path: *b"GBAC",
+                            key: 1,
+                        },
+                    )
+                    .map_err(GbaConfigError::Cartridge)?,
+                ),
+                None,
             ),
-            GbaContent::NoPak | GbaContent::Multiboot(_) => None,
+            GbaContent::NoPak => (None, None),
+            GbaContent::Multiboot(_) => (None, Some(config.rom)),
         };
-        let cpu = GbaCpu::new(ARM, 0);
+        let (firmware, cpu) = Firmware::boot(config.identity.boot, 0);
         let mut board = Board::cold(0);
         board.context = cpu.snapshot().into();
-        Ok(Self {
+        let mut machine = Self {
             identity: config.identity,
             fingerprint,
             cpu,
@@ -1116,21 +1127,30 @@ impl Machine {
             ewram: ram(1, 256 * 1024),
             iwram: ram(2, 32 * 1024),
             bios: config.bios,
+            firmware,
+            multiboot,
             devices: Devices::new(pak),
             dma: Dma::default(),
             timers: Timers::default(),
             mutation_admitted: false,
             cheats: super::cheats::Cheats::default(),
-        })
+        };
+        machine.apply_boot_preset();
+        Ok(machine)
     }
 
     pub(super) fn grant(&self) -> Option<super::debug::GbaGrant> {
-        self.board.held.map(Transfer::grant_receipt)
+        self.board
+            .held
+            .map(|tx| tx.grant_receipt(self.firmware.power))
     }
 
     pub(super) fn next(&self) -> u64 {
-        reference(self.board.tick)
+        self.firmware
+            .power
+            .next(self.board.tick)
             .min(self.devices.sound.next_sample_edge().edge())
+            .min(self.devices.sound.next_area_edge().edge())
             .min(
                 self.devices
                     .cart
@@ -1153,7 +1173,10 @@ impl Machine {
 
     pub(super) fn next_frame(&self) -> u64 {
         let ceiling = self.board.field_start.saturating_add(reference(FIELD));
-        let live = reference(self.devices.ppu.next_field_edge().0);
+        let live = self
+            .firmware
+            .power
+            .next(self.devices.ppu.next_field_edge().0);
         if self.resets_at(live) {
             ceiling
         } else {
@@ -1161,23 +1184,53 @@ impl Machine {
         }
     }
 
-    fn reset(&mut self) {
+    fn apply_boot_preset(&mut self) {
+        if self.firmware.post {
+            assert!(self.iwram.fill(0x7e00, 0x200, 0));
+            self.devices.ppu.mmio(
+                MasterCycle(self.board.tick),
+                Mmio::Write {
+                    offset: 0,
+                    size: Size::Word,
+                    value: 0x80,
+                },
+            );
+        }
+        if let Some(image) = &self.multiboot {
+            assert!(self.ewram.write(0, image));
+            // Preset v1 models a preloaded Multiplayer child in slot 1.
+            assert!(self.ewram.write(0xc4, &[3, 1]));
+            assert!(self.iwram.write(0x7ffa, &[1]));
+        }
+    }
+
+    fn reset(&mut self, edge: u64) {
         let at = self.board.tick;
-        self.cpu = GbaCpu::new(ARM, at);
+        let mut power = self.firmware.power;
+        if power.stopped {
+            power.resume(edge, at);
+        }
+        (self.firmware, self.cpu) = Firmware::boot(self.identity.boot, at);
+        self.firmware.power.adopt_clock(power);
         self.board = Board {
             inputs: self.board.inputs,
             last_input: self.board.last_input,
             mutation: self.board.mutation,
             field_start: self.board.field_start,
             fields: self.board.fields,
+            context: self.cpu.snapshot().into(),
+            irq: self.board.irq.reset(),
             ..Board::cold(at)
         };
         self.devices.ppu.reset_raster(MasterCycle(at));
-        self.devices.sio = SerialBaseline::default();
-        self.devices.sound.reset(MasterCycle(at));
+        self.devices.sio.reset();
+        self.devices
+            .sound
+            .reset_at(MasterCycle(at), GbaCut::new(edge));
         self.devices.cart.reset();
         self.dma = Dma::default();
         self.timers = Timers::default();
+        self.apply_boot_preset();
     }
 
     pub(super) fn step(
@@ -1187,48 +1240,60 @@ impl Machine {
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
     ) {
         let at = self.board.tick;
-        let cycle = MasterCycle(at);
-        let oscillator = edge == reference(at);
         self.publish_audio(edge, out);
-        let mut input_irq = 0;
-        while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
-            self.board.inputs.rotate_left(1);
-            self.board.inputs[INPUT_SLOTS - 1] = None;
-            use super::GbaInput;
-            match GbaInput::from_record(input.record) {
-                Some(GbaInput::Keys(keys)) => self.board.irq.set_keys(keys.bits()),
-                Some(GbaInput::Reset) => self.reset(),
-                Some(GbaInput::Cartridge(input)) => {
-                    if let Some(cart) = &mut self.devices.cart.0 {
-                        let signals = cart.apply_input(GbaCut::new(edge), &input);
-                        input_irq |= u16::from(signals.game_pak_irq) << 13;
-                    }
-                }
-                Some(GbaInput::ExternalSio(_)) | None => {}
-            }
-        }
-        let field = oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == cycle);
+        let input_irq = self.apply_inputs(edge);
+        let oscillator = edge == self.firmware.power.next(at);
+        let field =
+            oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(at));
         self.apply_cheats(edge, field, &mut trace);
-        if !oscillator {
-            // Key levels and stopped debugger effects are reference events.
-            // Their device-local consequences start at the next oscillator edge.
-            let cart_irq = input_irq | self.cart_edge(edge);
-            self.board.irq.request(cart_irq);
+        let was_stopped = self.firmware.power.stopped;
+        if oscillator {
+            self.step_oscillator(edge, at, input_irq, out, trace);
+        } else {
+            let cart_irq = self.cart_edge(edge);
+            if self.firmware.power.waiting() {
+                let sources = self.board.irq.take_key_compare() | cart_irq | input_irq;
+                self.firmware
+                    .power
+                    .wake(edge, at, self.board.irq.enabled(), sources);
+            } else {
+                self.board.irq.request(cart_irq | input_irq);
+            }
             self.mutate(edge, at, &mut trace);
-            return;
         }
+        if !was_stopped && self.firmware.power.stopped {
+            self.devices.sound.enter_stop_at(GbaCut::new(edge));
+        }
+    }
 
+    /// The reference scheduler enters here only on a running oscillator edge.
+    fn step_oscillator(
+        &mut self,
+        edge: u64,
+        at: u64,
+        input_irq: u16,
+        out: &mut dyn FrameSink,
+        mut trace: Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        let cycle = MasterCycle(at);
+        if self.firmware.power.waiting() {
+            self.devices.sound.leave_stop(cycle, GbaCut::new(edge));
+        }
         // Capture the publication from the preceding clock before collecting
         // new device requests. Expose the resulting pin only in phase four.
         let mut irq = self.board.irq;
         irq.step(at);
-        let mut raises = input_irq;
+        let wake = self.firmware.power.take_wake();
+        if wake != 0 {
+            self.cpu.wake_at(at);
+        }
+        let mut raises = input_irq | wake;
         if self.devices.ppu.next_deadline() == Some(cycle) {
             let field = self.devices.ppu.next_field_edge() == cycle;
             let signals = self
                 .devices
                 .ppu
-                .advance_edge(cycle, &mut PixelOutput::new(out));
+                .advance_edge(cycle, &mut PixelOutput::new(out, edge));
             if field {
                 self.board.fields += 1;
                 self.board.field_start = edge;
@@ -1296,21 +1361,49 @@ impl Machine {
                 self.arm_step(at, Some((tx.req.seq, cycle)), true, &mut trace);
             }
         }
-        self.start_new(
-            at,
-            result.is_some_and(|(tx, _)| tx.dma_channel.is_none()),
-            &mut trace,
-        );
+        if !self.firmware.power.stopped {
+            self.start_new(
+                at,
+                result.is_some_and(|(tx, _)| tx.dma_channel.is_none()),
+                &mut trace,
+            );
+        }
         self.board.tick += 1;
+    }
+
+    fn apply_inputs(&mut self, edge: u64) -> u16 {
+        let mut input_irq = 0;
+        while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
+            self.board.inputs.rotate_left(1);
+            self.board.inputs[INPUT_SLOTS - 1] = None;
+            match GbaInput::from_record(input.record) {
+                Some(GbaInput::Keys(keys)) => self.board.irq.set_keys(keys.bits()),
+                Some(GbaInput::ExternalSio(pins)) => input_irq |= self.devices.sio.receive(pins),
+                Some(GbaInput::Reset) => {
+                    self.reset(edge);
+                    input_irq = 0;
+                }
+                Some(GbaInput::Cartridge(input)) => {
+                    if let Some(cart) = &mut self.devices.cart.0 {
+                        let signals = cart.apply_input(GbaCut::new(edge), &input);
+                        input_irq |= u16::from(signals.game_pak_irq) << 13;
+                    }
+                }
+                None => {}
+            }
+        }
+        input_irq
     }
 
     /// Row 1 of the same-edge table: close the audio window and publish the
     /// sample due at `edge`.
     fn publish_audio(&mut self, edge: u64, out: &mut dyn FrameSink) {
-        if self.devices.sound.next_sample_edge().edge() != edge {
+        let cut = GbaCut::new(edge);
+        self.devices.sound.close_area(cut);
+        if self.devices.sound.next_sample_edge() != cut {
             return;
         }
-        if let Some(sample) = self.devices.sound.publish_sample(GbaCut::new(edge)) {
+        if let Some(sample) = self.devices.sound.publish_sample(cut) {
             out.pcm(PcmBatch {
                 first: sample.index,
                 rate: 48_000,
@@ -1322,19 +1415,34 @@ impl Machine {
     fn cart_edge(&mut self, edge: u64) -> u16 {
         let cut = GbaCut::new(edge);
         if self.devices.cart.next_deadline() == Some(cut) {
-            u16::from(self.devices.cart.advance(cut).game_pak_irq) << 13
+            if self.devices.cart.advance(cut).game_pak_irq {
+                GAME_PAK
+            } else {
+                0
+            }
         } else {
             0
         }
     }
 
-    fn apply_cheats(&mut self, edge: u64, field: bool, trace: &mut Option<&mut dyn FnMut(GbaEvent)>) {
+    fn apply_cheats(
+        &mut self,
+        edge: u64,
+        field: bool,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
         use top_cheats::gba::{Target, Width};
         let pending = self.cheats.pending.filter(|pending| pending.at == edge);
         if let Some(pending) = pending {
             self.cheats.pending = None;
             self.cheats.active = pending.patches;
-            if self.devices.cart.0.as_mut().is_some_and(|cart| cart.install_overlay(&pending.patches)) {
+            if self
+                .devices
+                .cart
+                .0
+                .as_mut()
+                .is_some_and(|cart| cart.install_overlay(&pending.patches))
+            {
                 self.board.prefetch.stop(false, false);
                 if let Some(tx) = self.board.held.as_mut().filter(|tx| tx.prefetch) {
                     // Preserve the accepted grant, but refresh the uncommitted opcode.
@@ -1351,7 +1459,12 @@ impl Machine {
         if !field && pending.is_none() {
             return;
         }
-        for patch in self.cheats.active.patches().filter(|patch| patch.kind == Target::Ram) {
+        for patch in self
+            .cheats
+            .active
+            .patches()
+            .filter(|patch| patch.kind == Target::Ram)
+        {
             let (block, addr) = if patch.address < 0x0300_0000 {
                 (&mut self.ewram, patch.address - 0x0200_0000)
             } else {
@@ -1364,13 +1477,23 @@ impl Machine {
             };
             ram_access(block, addr as usize, size, Some(patch.value));
             let cut = GbaCut::new(edge);
-            emit(trace, || GbaEvent::Beat(GbaBeat {
-                at: cut, grant: cut, seat: super::SeatId(0), writer: GbaWriter::Cheat,
-                sequence: 0, address: patch.address, size,
-                lanes: ((1 << u32::from(size as u8)) - 1) << (patch.address & 3),
-                kind: CycleKind::Write, requested_sequential: false,
-                effective_sequential: false, wait: GbaWait::Internal, data: patch.value,
-            }));
+            emit(trace, || {
+                GbaEvent::Beat(GbaBeat {
+                    at: cut,
+                    grant: cut,
+                    seat: super::SeatId(0),
+                    writer: GbaWriter::Cheat,
+                    sequence: 0,
+                    address: patch.address,
+                    size,
+                    lanes: ((1 << u32::from(size as u8)) - 1) << (patch.address & 3),
+                    kind: CycleKind::Write,
+                    requested_sequential: false,
+                    effective_sequential: false,
+                    wait: GbaWait::Internal,
+                    data: patch.value,
+                })
+            });
         }
     }
 
@@ -1423,7 +1546,7 @@ impl Machine {
                     at: GbaCut::new(edge),
                     grant: GbaCut::new(edge),
                     writer: GbaWriter::Debugger,
-                    ..Self::beat(tx, at, req.data >> (16 * index))
+                    ..self.beat(tx, at, req.data >> (16 * index))
                 })
             });
         }
@@ -1446,10 +1569,14 @@ impl Machine {
                     return 0;
                 };
                 *latch = (raw_addr >> 1) & 0x00ff_ffff;
-                let edge = GbaCut::new(reference(at));
+                let edge = GbaCut::new(self.firmware.power.edge(at));
                 let beat = GbaBeat {
                     at: edge,
-                    grant: GbaCut::new(reference(at.saturating_sub(u64::from(clocks)))),
+                    grant: GbaCut::new(
+                        self.firmware
+                            .power
+                            .edge(at.saturating_sub(u64::from(clocks))),
+                    ),
                     seat: SeatId(0),
                     writer: GbaWriter::Prefetch,
                     sequence: addr >> 1,
@@ -1494,7 +1621,7 @@ impl Machine {
         irq
     }
 
-    fn beat(tx: Transfer, at: u64, data: u32) -> GbaBeat {
+    fn beat(&self, tx: Transfer, at: u64, data: u32) -> GbaBeat {
         let address = tx.beat_addr();
         let size = match tx.region() {
             Region::Backup => Size::Byte,
@@ -1507,8 +1634,8 @@ impl Machine {
             aligned(address, size)
         };
         GbaBeat {
-            at: GbaCut::new(reference(at)),
-            grant: GbaCut::new(reference(tx.beat_grant)),
+            at: GbaCut::new(self.firmware.power.edge(at)),
+            grant: GbaCut::new(self.firmware.power.edge(tx.beat_grant)),
             seat: SeatId(0),
             writer: tx.writer(),
             sequence: tx.req.seq,
@@ -1545,7 +1672,7 @@ impl Machine {
             );
             if grant == PortGrant::Retry {
                 emit(trace, || {
-                    GbaEvent::VideoRetry(Self::beat(tx, at, driven & mask(tx.beat_size())))
+                    GbaEvent::VideoRetry(self.beat(tx, at, driven & mask(tx.beat_size())))
                 });
                 tx.due += 1;
                 self.board.held = Some(tx);
@@ -1556,13 +1683,13 @@ impl Machine {
         let physical = !tx.prefetch;
         if physical {
             emit(trace, || {
-                GbaEvent::BeforeBeat(Self::beat(tx, at, driven & mask(tx.beat_size())))
+                GbaEvent::BeforeBeat(self.beat(tx, at, driven & mask(tx.beat_size())))
             });
         }
         let data = self.effect(at, &mut tx);
         if physical {
             emit(trace, || {
-                GbaEvent::Beat(Self::beat(
+                GbaEvent::Beat(self.beat(
                     tx,
                     at,
                     if tx.req.kind.is_write() {
@@ -1630,10 +1757,10 @@ impl Machine {
         match tx.region() {
             Region::Bios if write.is_none() => {
                 if Region::at(tx.context.pc, tx.wram) == Region::Bios {
-                    self.board.bios_latch =
+                    self.firmware.protected_word =
                         read_bytes(&self.bios, (addr & 0x3ffc) as usize, Size::Long);
                 }
-                extract(self.board.bios_latch, addr, size)
+                extract(self.firmware.protected_word, addr, size)
             }
             Region::Bios => 0,
             Region::Open => {
@@ -1678,7 +1805,7 @@ impl Machine {
                 let lane = (tx.req.addr & (size as u32 - 1)) as usize;
                 let byte = |data: u32| data.to_le_bytes()[lane];
                 let access = self.devices.cart.backup_byte(
-                    GbaCut::new(reference(at)),
+                    GbaCut::new(self.firmware.power.edge(at)),
                     tx.req.addr,
                     write.map_or(ByteOp::Read, |data| ByteOp::Write(byte(data))),
                 );
@@ -1718,7 +1845,7 @@ impl Machine {
             Some(value) => RomOp::Write(low_halfword(value)),
         };
         let access = self.devices.cart.rom_beat(
-            GbaCut::new(reference(at.0)),
+            GbaCut::new(self.firmware.power.edge(at.0)),
             PakBeat {
                 raw_addr: if size == Size::Byte {
                     tx.req.addr
@@ -1854,12 +1981,14 @@ impl Machine {
             }
             0x300..=0x303 if Region::at(context.pc, self.board.wram) == Region::Bios => {
                 if offset == 0x300 {
-                    self.board.post |= value & 1 != 0;
+                    self.firmware.post |= value & 1 != 0;
                 }
                 if offset <= 0x301 && offset + size as u16 > 0x301 {
                     let halt = value >> (8 * (0x301 - offset));
                     if halt & 0x80 == 0 {
-                        self.board.halt_at = Some(at.0 + 1);
+                        self.firmware.power.halt_at = Some(at.0 + 1);
+                    } else if !self.firmware.power.waiting() {
+                        self.firmware.power.stopped = true;
                     }
                 }
             }
@@ -1893,7 +2022,7 @@ impl Machine {
                 0x130..=0x133 | 0x200..=0x203 | 0x208..=0x209 => self.board.irq.read(lane),
                 0x204..=0x205 => Some(self.board.waitcnt.to_le_bytes()[usize::from(lane & 1)]),
                 0x206..=0x207 | 0x20a..=0x20b | 0x301..=0x303 => Some(0),
-                0x300 => Some(u8::from(self.board.post)),
+                0x300 => Some(u8::from(self.firmware.post)),
                 _ => None,
             }),
         }
@@ -1906,7 +2035,7 @@ impl Machine {
             Region::Bios if Region::at(context.pc, self.board.wram) == Region::Bios => {
                 read_bytes(&self.bios, (addr & 0x3fff) as usize, size)
             }
-            Region::Bios => extract(self.board.bios_latch, addr, size),
+            Region::Bios => extract(self.firmware.protected_word, addr, size),
             Region::Open => extract(self.board.open_word(context), addr, size),
             Region::Ewram => read_bytes(self.ewram.bytes(), (addr & 0x3ffff) as usize, size),
             Region::Iwram => read_bytes(self.iwram.bytes(), (addr & 0x7fff) as usize, size),
@@ -1958,22 +2087,31 @@ impl Machine {
                 self.dma.drain = Some(at + 1);
             }
         }
-        if self.board.halt_at.is_some_and(|deadline| deadline <= at)
+        if self
+            .firmware
+            .power
+            .halt_at
+            .is_some_and(|deadline| deadline <= at)
             && self.cpu.snapshot().at_boundary
         {
-            self.board.halt_at = None;
-            self.board.halted = true;
+            self.firmware.power.halt_at = None;
+            self.firmware.power.halted = true;
         }
-        if self.board.halted && self.board.irq.wake && self.board.wake_at.is_none() {
-            self.board.wake_at = Some(at + 1);
+        if self.firmware.power.halted
+            && self.board.irq.wake
+            && self.firmware.power.halt_wake_at.is_none()
+        {
+            self.firmware.power.halt_wake_at = Some(at + 1);
         }
-        if self.board.wake_at == Some(at) {
-            self.board.halted = false;
-            self.board.wake_at = None;
+        if self.firmware.power.halt_wake_at == Some(at) {
+            self.firmware.power.halted = false;
+            self.firmware.power.halt_wake_at = None;
             let woke = self.cpu.wake_at(at);
             debug_assert!(woke);
         }
-        if !(self.board.halted || self.board.halt_at.is_some() && self.cpu.snapshot().at_boundary) {
+        if !(self.firmware.power.halted
+            || self.firmware.power.halt_at.is_some() && self.cpu.snapshot().at_boundary)
+        {
             self.arm_step(at, None, arm_committed, trace);
         }
     }
@@ -2018,7 +2156,9 @@ impl Machine {
             self.devices.ppu.begin_read().mode(),
         );
         self.board.held = Some(tx);
-        emit(trace, || GbaEvent::Grant(tx.grant_receipt()));
+        emit(trace, || {
+            GbaEvent::Grant(tx.grant_receipt(self.firmware.power))
+        });
     }
 
     fn complete_dma(
@@ -2034,7 +2174,7 @@ impl Machine {
             self.board.irq.request(irq);
             if irq != 0 {
                 emit(trace, || GbaEvent::IrqRequest {
-                    at: GbaCut::new(reference(at)),
+                    at: GbaCut::new(self.firmware.power.edge(at)),
                     bits: irq,
                 });
             }
@@ -2084,6 +2224,7 @@ impl Machine {
         let completion_only = result.is_some();
         let mut bus = ArmPort {
             board: &mut self.board,
+            power: self.firmware.power,
             at,
             result,
             blocked,
@@ -2132,11 +2273,12 @@ impl Machine {
         timers: &Timers,
         cpu: &GbaCpu,
         cut: GbaCut,
+        power: Power,
     ) -> bool {
         let snapshot = cpu.snapshot();
         let next = b.tick;
         let edge = cut.edge();
-        let phase_ok = next == edge.div_ceil(CYCLE)
+        let phase_ok = power.valid(next, edge)
             && b.field_start <= edge
             && b.field_start % CYCLE == 0
             && b.mutation
@@ -2161,15 +2303,17 @@ impl Machine {
                     && i.edge < u64::MAX
                     && i.valid()
                     && b.last_input
-                        .is_some_and(|last| (i.edge, i.seq) <= (last.edge, last.seq))
+                        .is_some_and(|last| i.edge <= last.edge && i.seq <= last.seq)
             })
             && b.inputs.windows(2).all(|pair| {
                 pair[1].is_none_or(|right| {
-                    pair[0].is_some_and(|left| (left.edge, left.seq) < (right.edge, right.seq))
+                    pair[0].is_some_and(|left| left.edge <= right.edge && left.seq < right.seq)
                 })
             })
-            && b.wake_at.is_none_or(|at| b.halted && at == next)
-            && (!b.halted || snapshot.at_boundary)
+            && power
+                .halt_wake_at
+                .is_none_or(|at| power.halted && at == next)
+            && (!power.halted || snapshot.at_boundary)
             && b.posted.is_none_or(|posted| {
                 posted.req.master == ARM.master && valid_request(posted.req, next)
             })
@@ -2234,6 +2378,7 @@ fn valid_request(req: CycleReq, next: u64) -> bool {
 
 struct ArmPort<'b, 't, 'p> {
     board: &'b mut Board,
+    power: Power,
     at: u64,
     result: Option<(u32, Cycle)>,
     blocked: bool,
@@ -2274,7 +2419,7 @@ impl Bus for ArmPort<'_, '_, '_> {
             self.video_mapping,
         );
         self.board.held = Some(tx);
-        emit(self.trace, || GbaEvent::Grant(tx.grant_receipt()));
+        emit(self.trace, || GbaEvent::Grant(tx.grant_receipt(self.power)));
         Access::Granted(Timing {
             grant: self.at,
             sample: SampleAt::None,
@@ -2330,7 +2475,7 @@ impl Bus for ArmPort<'_, '_, '_> {
         // Internal work completes architecturally when charged, whose commit
         // is the current scheduler edge even if the next CPU edge is later.
         emit(self.trace, || GbaEvent::Retired {
-            at: GbaCut::new(reference(at.min(self.at))),
+            at: GbaCut::new(self.power.edge(at.min(self.at))),
         });
     }
 
@@ -2346,7 +2491,7 @@ impl Bus for ArmPort<'_, '_, '_> {
 
     fn probe(&mut self, event: &ProbeEvent) {
         if let Some(trace) = self.trace {
-            if let Some(event) = GbaEvent::arm(*event, self.committed_here) {
+            if let Some(event) = GbaEvent::arm(*event, self.committed_here, self.power) {
                 trace(event);
             }
         }
@@ -2355,6 +2500,16 @@ impl Bus for ArmPort<'_, '_, '_> {
 
 #[cfg(test)]
 impl Machine {
+    pub(super) fn seed_firmware_io(&mut self, offset: u32, size: Size, value: u32) {
+        self.mmio(
+            MasterCycle(0),
+            0x0400_0000 + offset,
+            size,
+            Some(value),
+            self.board.context,
+        );
+    }
+
     pub(super) fn seed_rom_fixture(&mut self, thumb: bool, prefetch: bool) {
         let mut regs = self.cpu.snapshot().architecture;
         regs.cpsr |= u32::from(thumb) << 5;
@@ -2374,7 +2529,7 @@ impl Machine {
 
     /// Stop the CPU so only devices and DMA use the bus.
     pub(super) fn seed_halt_fixture(&mut self) {
-        self.board.halted = true;
+        self.firmware.power.halted = true;
     }
 
     pub(super) fn seed_split_fixture(&mut self) {

@@ -16,24 +16,26 @@ use top_state::{
 use top_time::Time;
 
 use super::{
-    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaTimebase, MasterCycle, System,
+    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, MasterCycle, System,
     board::{ARM, Board, Machine},
     cart::{CartScalars, Cartridge},
     cheats::Cheats,
     dma::Dma,
+    firmware::Firmware,
     sio::SerialBaseline,
     sound::{Sound, SoundState},
     timers::Timers,
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 4;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 5;
 const BOARD: [u8; 4] = *b"GBAB";
-const BOARD_VERSION: u16 = 4;
+const BOARD_VERSION: u16 = 5;
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
 const CHEATS: [u8; 4] = *b"GBAP";
 const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
+const FIRMWARE: [u8; 4] = *b"GBAF";
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
@@ -64,12 +66,14 @@ pub struct Scalars {
     #[id(8)]
     cart: CartScalars,
     #[id(9)]
+    firmware: Firmware,
+    #[id(10)]
     cheats: Cheats,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
 #[must_use]
-pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 9] {
+pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 10] {
     [
         (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
         (BOARD, BOARD_VERSION, file::layout::<BoardChunk>()),
@@ -83,6 +87,7 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 9] {
         (Sound::CHUNK, Sound::VERSION, file::layout::<SoundState>()),
         (AgbApu::CHUNK, AgbApu::VERSION, file::layout::<AgbApu>()),
         (CART, 1, file::layout::<CartScalars>()),
+        (FIRMWARE, 1, file::layout::<Firmware>()),
         (CHEATS, 1, file::layout::<Cheats>()),
     ]
 }
@@ -116,6 +121,7 @@ impl Machine {
             timers: self.timers,
             ppu,
             cart: self.devices.cart.scalars(),
+            firmware: self.firmware,
             cheats: self.cheats,
         }
     }
@@ -147,15 +153,16 @@ fn file_identity<T>(
             len: 0,
         },
     ];
-    let count = if let GbaContent::Cartridge(media) = identity.content {
-        images[1] = file::Medium {
-            hash: media.sha256,
-            len: media.len,
+    let count =
+        if let GbaContent::Cartridge(media) | GbaContent::Multiboot(media) = identity.content {
+            images[1] = file::Medium {
+                hash: media.sha256,
+                len: media.len,
+            };
+            2
+        } else {
+            1
         };
-        2
-    } else {
-        1
-    };
     f(&Identity {
         major: 1,
         release: GBA_BEHAVIOR_EPOCH,
@@ -198,6 +205,7 @@ impl Stateful for Machine {
     fn load_scalars(&mut self, src: &Scalars) {
         self.cpu.load_scalars(&src.cpu);
         self.board = src.board.board;
+        self.firmware = src.firmware;
         self.devices.ppu.load_scalars(&src.ppu);
         self.devices.sio = src.board.sio;
         self.devices.sound.load_scalars(&src.sound);
@@ -236,6 +244,7 @@ impl Stateful for Machine {
         top_state::describe_instance::<Sound, W>(Sound::CHUNK, w);
         top_state::describe_instance::<AgbApu, W>(AgbApu::CHUNK, w);
         descriptor::<CartScalars, W>(CART, 1, w);
+        descriptor::<Firmware, W>(FIRMWARE, 1, w);
         descriptor::<Cheats, W>(CHEATS, 1, w);
     }
 
@@ -261,6 +270,11 @@ impl Stateful for Machine {
             scalar_hash(AgbApu::CHUNK, AgbApu::CHUNK, &s.psg),
         );
         f(CART, CART, scalar_hash(CART, CART, &s.cart));
+        f(
+            FIRMWARE,
+            FIRMWARE,
+            scalar_hash(FIRMWARE, FIRMWARE, &s.firmware),
+        );
         f(CHEATS, CHEATS, scalar_hash(CHEATS, CHEATS, &s.cheats));
     }
 
@@ -273,7 +287,9 @@ impl Stateful for Machine {
         if !s.cheats.valid(config) {
             return Err(StateError::InvalidScalar);
         }
-        if config.content == GbaContent::NoPak && s.cart != CartScalars::empty_slot() {
+        if !matches!(config.content, GbaContent::Cartridge(_))
+            && s.cart != CartScalars::empty_slot()
+        {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
@@ -285,14 +301,15 @@ impl Stateful for Machine {
         let b = &s.board.board;
         let mut cpu = GbaCpu::new(ARM, 0);
         cpu.restore_state(&s.cpu)?;
-        if b.tick != cut.edge().div_ceil(GbaTimebase::MASTER_CYCLE)
-            || !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut)
+        if !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut, s.firmware.power)
             || !s.ppu.matches_board_cycle(MasterCycle(b.tick))
             || s.ppu.capture_armed() != s.dma.capture_armed()
             || !s.board.sio.valid(b.tick)
-            || !s.sound.valid_at(b.tick, cut.edge())
+            || !s.sound.valid_at(b.tick, cut.edge(), s.firmware.power)
             || s.cart.deadline().is_some_and(|due| due < cut)
-            || s.cheats.pending.is_some_and(|pending| pending.at != cut.edge() || cut.edge() == u64::MAX)
+            || s.cheats
+                .pending
+                .is_some_and(|pending| pending.at != cut.edge() || cut.edge() == u64::MAX)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -317,6 +334,7 @@ impl FileMachine for Machine {
         instance(v, Sound::CHUNK, Sound::VERSION, &mut s.sound)?;
         instance(v, AgbApu::CHUNK, AgbApu::VERSION, &mut s.psg)?;
         instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)?;
+        instance(v, FIRMWARE, 1, &mut s.firmware)?;
         instance(v, CHEATS, 1, &mut s.cheats)
     }
 }

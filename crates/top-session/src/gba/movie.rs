@@ -7,7 +7,10 @@ use top_core::gba::{
     GBA_MAX_CHEATS, GbaCut, GbaInput, GbaInputEvent, InputError, SeatId, cart::RtcSeed,
 };
 
-use super::{GbaCartInputs, GbaCheatError, GbaCheatTarget, GbaCheatWidth, GbaRawPatch, GbaRunError, GbaSession};
+use super::{
+    GbaCartInputs, GbaCheatError, GbaCheatTarget, GbaCheatWidth, GbaRawPatch, GbaRunError,
+    GbaSession,
+};
 
 const MAGIC: &[u8; 8] = b"GBAMOV\x01\0";
 pub const GBA_MOVIE_VERSION: u8 = 1;
@@ -63,10 +66,23 @@ impl GbaMovie {
         let mut bytes = MAGIC.to_vec();
         bytes.extend(self.manifest.machine);
         let rtc = self.manifest.cold.rtc;
-        bytes.extend([rtc.year, rtc.month, rtc.day, rtc.weekday, rtc.hour, rtc.minute, rtc.second, rtc.control]);
+        bytes.extend([
+            rtc.year,
+            rtc.month,
+            rtc.day,
+            rtc.weekday,
+            rtc.hour,
+            rtc.minute,
+            rtc.second,
+            rtc.control,
+        ]);
         bytes.extend(rtc.subsecond.to_le_bytes());
         let save = self.manifest.cold.save.as_deref().unwrap_or(&[]);
-        bytes.extend(u32::try_from(save.len()).map_err(|_| GbaMovieError::Invalid)?.to_le_bytes());
+        bytes.extend(
+            u32::try_from(save.len())
+                .map_err(|_| GbaMovieError::Invalid)?
+                .to_le_bytes(),
+        );
         bytes.extend(save);
         bytes.extend(self.end.edge().to_le_bytes());
         for entry in &self.events {
@@ -97,15 +113,34 @@ impl GbaMovie {
     /// # Errors
     /// Refuses truncated records, unknown tags and invalid field ranges.
     pub fn decode(bytes: &[u8]) -> Result<Self, GbaMovieError> {
-        let mut reader = Reader(bytes.strip_prefix(MAGIC).ok_or(GbaMovieError::Incompatible)?);
+        let mut reader = Reader(
+            bytes
+                .strip_prefix(MAGIC)
+                .ok_or(GbaMovieError::Incompatible)?,
+        );
         let machine = reader.take()?;
         let [year, month, day, weekday, hour, minute, second, control] = reader.take()?;
-        let rtc = RtcSeed { year, month, day, weekday, hour, minute, second, control,
-            subsecond: u32::from_le_bytes(reader.take()?) };
+        let rtc = RtcSeed {
+            year,
+            month,
+            day,
+            weekday,
+            hour,
+            minute,
+            second,
+            control,
+            subsecond: u32::from_le_bytes(reader.take()?),
+        };
         let len = u32::from_le_bytes(reader.take()?) as usize;
-        let (save, rest) = reader.0.split_at_checked(len).ok_or(GbaMovieError::Invalid)?;
+        let (save, rest) = reader
+            .0
+            .split_at_checked(len)
+            .ok_or(GbaMovieError::Invalid)?;
         reader.0 = rest;
-        let cold = GbaCartInputs { rtc, save: (!save.is_empty()).then(|| save.into()) };
+        let cold = GbaCartInputs {
+            rtc,
+            save: (!save.is_empty()).then(|| save.into()),
+        };
         let end = GbaCut::new(reader.u64()?);
         let mut events = Vec::new();
         while !reader.0.is_empty() {
@@ -130,18 +165,34 @@ impl GbaMovie {
                 }
                 _ => return Err(GbaMovieError::Invalid),
             };
-            events.push(GbaMovieEvent { admitted_at, mutation });
+            events.push(GbaMovieEvent {
+                admitted_at,
+                mutation,
+            });
         }
-        let movie = Self { manifest: GbaMovieManifest { version: GBA_MOVIE_VERSION, machine, cold }, end, events };
+        let movie = Self {
+            manifest: GbaMovieManifest {
+                version: GBA_MOVIE_VERSION,
+                machine,
+                cold,
+            },
+            end,
+            events,
+        };
         movie.validate()?;
         Ok(movie)
     }
 
     fn validate(&self) -> Result<(), GbaMovieError> {
-        if self.manifest.version != GBA_MOVIE_VERSION || !self.manifest.cold.rtc.is_valid()
-            || self.manifest.cold.save.as_ref().is_some_and(|save| {
-                !matches!(save.len(), 512 | 8192 | 32768 | 65536 | 131072)
-            }) || self.end.edge() == u64::MAX
+        if self.manifest.version != GBA_MOVIE_VERSION
+            || !self.manifest.cold.rtc.is_valid()
+            || self
+                .manifest
+                .cold
+                .save
+                .as_ref()
+                .is_some_and(|save| !matches!(save.len(), 512 | 8192 | 32768 | 65536 | 131072))
+            || self.end.edge() == u64::MAX
         {
             return Err(GbaMovieError::Invalid);
         }
@@ -155,7 +206,9 @@ impl GbaMovie {
             admission = entry.admitted_at;
             match &entry.mutation {
                 GbaMutation::Input(input) => {
-                    if input.seat != SeatId(0) || input.at < admission || input.at.edge() == u64::MAX
+                    if input.seat != SeatId(0)
+                        || input.at < admission
+                        || input.at.edge() == u64::MAX
                         || matches!(input.input, GbaInput::ExternalSio(_))
                         || last_input.is_some_and(|(at, seq)| input.at < at || input.seq <= seq)
                     {
@@ -164,7 +217,8 @@ impl GbaMovie {
                     last_input = Some((input.at, input.seq));
                 }
                 GbaMutation::Cheats(patches) => {
-                    if last_cheat == Some(admission) || patches.len() > GBA_MAX_CHEATS
+                    if last_cheat == Some(admission)
+                        || patches.len() > GBA_MAX_CHEATS
                         || patches.iter().any(|patch| patch.validate().is_err())
                     {
                         return Err(GbaMovieError::Invalid);
@@ -206,20 +260,33 @@ impl Reader<'_> {
             4 => GbaCheatWidth::Word,
             _ => return Err(GbaMovieError::Invalid),
         };
-        Ok(GbaRawPatch { kind, width, address: u32::from_le_bytes(self.take()?), value: u32::from_le_bytes(self.take()?) })
+        Ok(GbaRawPatch {
+            kind,
+            width,
+            address: u32::from_le_bytes(self.take()?),
+            value: u32::from_le_bytes(self.take()?),
+        })
     }
 }
 
 impl GbaSession {
     #[must_use]
     pub fn movie_manifest(&self) -> GbaMovieManifest {
-        GbaMovieManifest { version: GBA_MOVIE_VERSION, machine: self.system.gba_fingerprint(), cold: self.cold.clone() }
+        GbaMovieManifest {
+            version: GBA_MOVIE_VERSION,
+            machine: self.system.gba_fingerprint(),
+            cold: self.cold.clone(),
+        }
     }
 
     pub(super) fn movie_available(&self) -> bool {
-        self.cut().edge() == 0 && self.system.gba_last_input_seq().is_none()
-            && !self.live_cheats() && self.recording.is_none() && self.replay.is_none()
-            && self.debugger.is_none() && !self.saves_detached
+        self.cut().edge() == 0
+            && self.system.gba_last_input_seq().is_none()
+            && !self.live_cheats()
+            && self.recording.is_none()
+            && self.replay.is_none()
+            && self.debugger.is_none()
+            && !self.saves_detached
     }
 
     /// # Errors
@@ -228,7 +295,11 @@ impl GbaSession {
         if !self.movie_available() {
             return Err(GbaMovieError::Busy);
         }
-        self.recording = Some(GbaMovie { manifest: self.movie_manifest(), end: self.cut(), events: Vec::new() });
+        self.recording = Some(GbaMovie {
+            manifest: self.movie_manifest(),
+            end: self.cut(),
+            events: Vec::new(),
+        });
         Ok(())
     }
 
@@ -268,7 +339,10 @@ impl GbaSession {
     pub(super) fn record(&mut self, mutation: GbaMutation) {
         let at = self.cut();
         if let Some(recording) = &mut self.recording {
-            recording.events.push(GbaMovieEvent { admitted_at: at, mutation });
+            recording.events.push(GbaMovieEvent {
+                admitted_at: at,
+                mutation,
+            });
         }
     }
 
@@ -279,8 +353,14 @@ impl GbaSession {
             let entry = replay.movie.events.get(replay.next);
             if let Some(entry) = entry.filter(|entry| entry.admitted_at == cut) {
                 match &entry.mutation {
-                    GbaMutation::Input(input) => self.system.queue_input(*input).map_err(GbaMovieError::Input)?,
-                    GbaMutation::Cheats(patches) => self.system.queue_gba_cheats(cut, patches).map_err(GbaMovieError::Cheats)?,
+                    GbaMutation::Input(input) => self
+                        .system
+                        .queue_input(*input)
+                        .map_err(GbaMovieError::Input)?,
+                    GbaMutation::Cheats(patches) => self
+                        .system
+                        .queue_gba_cheats(cut, patches)
+                        .map_err(GbaMovieError::Cheats)?,
                 }
                 if let Some(replay) = &mut self.replay {
                     replay.next += 1;
@@ -291,7 +371,8 @@ impl GbaSession {
                 return Ok(false);
             }
             let limit = entry.map_or(replay.movie.end, |entry| entry.admitted_at);
-            self.run_unobserved(Some(limit)).map_err(GbaMovieError::Run)?;
+            self.run_unobserved(Some(limit))
+                .map_err(GbaMovieError::Run)?;
             if self.adopt_field().is_some() {
                 return Ok(true);
             }

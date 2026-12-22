@@ -10,8 +10,9 @@ use top_core::{
     av::{self, FrameSink},
     gba::{
         GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaConfig, GbaConfigError, GbaConsole,
-        GbaContent, GbaCut, GbaField, GbaIdentity, GbaInput, GbaInputEvent,
-        GbaVideoArena, InputError, MediaId, SeatId, cart::{self, BoardProfile, CartWiring},
+        GbaContent, GbaCut, GbaField, GbaIdentity, GbaInput, GbaInputEvent, GbaVideoArena,
+        InputError, MediaId, SeatId,
+        cart::{self, BoardProfile, CartWiring},
     },
 };
 use top_host_api::{FieldInfo, FrameLayout, FrameRef, PixelFormat, PortDevice, Ratio, Time};
@@ -26,10 +27,15 @@ mod state;
 pub use debug::{GbaDebugMux, GbaDebugRule};
 pub use host::gba_keys_from_host_buttons;
 pub use movie::{GbaMovie, GbaMovieError, GbaMovieEvent, GbaMovieManifest, GbaMutation};
-pub use netplay::{GbaConfirmedField, GbaResync, GbaNetplay, GbaNetplayError, GbaNetplayOutcome, GbaNetplayPolicy, GbaPeerIdentity};
+pub use netplay::{
+    GbaConfirmedField, GbaNetplay, GbaNetplayError, GbaNetplayOutcome, GbaNetplayPolicy,
+    GbaPeerIdentity, GbaResync,
+};
 pub use saves::GbaCartInputs;
 pub use state::GbaCheckpoint;
-pub use top_cheats::gba::{RawPatch as GbaRawPatch, Target as GbaCheatTarget, Width as GbaCheatWidth};
+pub use top_cheats::gba::{
+    RawPatch as GbaRawPatch, Target as GbaCheatTarget, Width as GbaCheatWidth,
+};
 pub use top_core::gba::{GbaCheatError, RunError as GbaRunError};
 
 const WIDTH: usize = top_core::gba::GBA_LCD_WIDTH;
@@ -41,7 +47,10 @@ const FPS: Ratio = ratio(16_777_216, 280_896);
 const JOYPAD: u32 = 1;
 
 const fn ratio(numerator: u64, denominator: u64) -> Ratio {
-    Ratio { numerator, denominator: NonZeroU64::new(denominator).unwrap() }
+    Ratio {
+        numerator,
+        denominator: NonZeroU64::new(denominator).unwrap(),
+    }
 }
 
 /// Effective ROM plus the board choices for that exact payload.
@@ -64,8 +73,15 @@ impl GbaGamePak {
             return Err(GbaConfigError::Rom);
         }
         let profile = cart::resolve(&rom, overrides, catalog);
-        let media = MediaId { len: rom.len() as u64, sha256: Sha256::digest(&rom).into() };
-        Ok(Self { rom, media, profile })
+        let media = MediaId {
+            len: rom.len() as u64,
+            sha256: Sha256::digest(&rom).into(),
+        };
+        Ok(Self {
+            rom,
+            media,
+            profile,
+        })
     }
 
     #[must_use]
@@ -80,7 +96,11 @@ impl GbaGamePak {
 
     #[must_use]
     pub fn save_key(&self) -> saves::GbaSaveKey {
-        saves::GbaSaveKey { media_sha256: self.media.sha256, hardware: self.profile.save.hardware, seat: SeatId(0) }
+        saves::GbaSaveKey {
+            media_sha256: self.media.sha256,
+            hardware: self.profile.save.hardware,
+            seat: SeatId(0),
+        }
     }
 }
 
@@ -134,22 +154,48 @@ impl GbaSession {
         cold: GbaCartInputs,
     ) -> Result<Self, GbaConfigError> {
         let (rom, content, wiring) = pak.map_or_else(
-            || (Box::default(), GbaContent::NoPak, CartWiring {
-                save: cart::SaveHardware::None, mirroring: false, gpio: None,
-            }),
-            |pak| (pak.rom, GbaContent::Cartridge(pak.media), CartWiring::from(&pak.profile)),
+            || {
+                (
+                    Box::default(),
+                    GbaContent::NoPak,
+                    CartWiring {
+                        save: cart::SaveHardware::None,
+                        mirroring: false,
+                        gpio: None,
+                    },
+                )
+            },
+            |pak| {
+                (
+                    pak.rom,
+                    GbaContent::Cartridge(pak.media),
+                    CartWiring::from(&pak.profile),
+                )
+            },
         );
         Self::from_config(GbaConfig {
             identity: GbaIdentity {
-                console, boot: firmware.boot, content, wiring_sha256: [0; 32],
-                save_hardware: wiring.save, extensions_sha256: [0; 32],
-                clock_rev: 1, tie_rev: 1, frame_cut_rev: 1, audio_rev: 1,
-                behavior_epoch: GBA_BEHAVIOR_EPOCH, schema_sha256: top_core::gba::layout_identity(),
+                console,
+                boot: firmware.boot,
+                content,
+                wiring_sha256: [0; 32],
+                save_hardware: wiring.save,
+                extensions_sha256: [0; 32],
+                clock_rev: 1,
+                tie_rev: 1,
+                frame_cut_rev: 1,
+                audio_rev: 1,
+                behavior_epoch: GBA_BEHAVIOR_EPOCH,
+                schema_sha256: top_core::gba::layout_identity(),
             },
-            instance, bios: firmware.bytes, rom,
+            instance,
+            bios: firmware.bytes,
+            rom,
             cartridge: GbaCartConfig {
-                mirroring: wiring.mirroring, gpio: wiring.gpio,
-                save: cold.save, rtc: cold.rtc,
+                mirroring: wiring.mirroring,
+                gpio: wiring.gpio,
+                save: cold.save,
+                rtc: cold.rtc,
             },
         })
     }
@@ -171,21 +217,39 @@ impl GbaSession {
         Ok(Self {
             scratch: system.gba_state_scratch(),
             memory: host::memory_descriptors(system.gba_identity().content),
-            system, cold,
-            hash: None, capture: Capture::default(), picture: Picture::default(), predicted: Picture::default(),
-            prediction: None, history: None, stats: GbaFieldEvidence::default(),
-            debugger: None, debug_state: None, recording: None, replay: None,
-            saves_detached: false, inspected: false, gate: crate::IntegrityGate::default(),
+            system,
+            cold,
+            hash: None,
+            capture: Capture::default(),
+            picture: Picture::default(),
+            predicted: Picture::default(),
+            prediction: None,
+            history: None,
+            stats: GbaFieldEvidence::default(),
+            debugger: None,
+            debug_state: None,
+            recording: None,
+            replay: None,
+            saves_detached: false,
+            inspected: false,
+            gate: crate::IntegrityGate::default(),
             info: top_host_api::CoreInfo {
-                name: "TopEmu Game Boy Advance".into(), version: env!("CARGO_PKG_VERSION").into(),
-                build_id: env!("CARGO_PKG_VERSION").into(), systems: vec!["Game Boy Advance".into()],
+                name: "TopEmu Game Boy Advance".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["Game Boy Advance".into()],
                 content_types: vec!["gba".into(), "agb".into(), "bin".into()],
             },
             caps: top_host_api::SessionCaps {
-                timestamped_input: true, determinism_claim: true,
-                preserves_state_on_load_failure: true, ..Default::default()
+                timestamped_input: true,
+                determinism_claim: true,
+                preserves_state_on_load_failure: true,
+                ..Default::default()
             },
-            ports: [PortDevice { id: JOYPAD, label: "Game Boy Advance controls".into() }],
+            ports: [PortDevice {
+                id: JOYPAD,
+                label: "Game Boy Advance controls".into(),
+            }],
         })
     }
 
@@ -233,7 +297,12 @@ impl GbaSession {
     /// # Errors
     /// Refuses unsupported, unordered or out-of-range events.
     pub fn push_input(&mut self, at: GbaCut, input: GbaInput) -> Result<(), InputError> {
-        self.queue_input(GbaInputEvent { at, seat: SeatId(0), seq: self.next_seq()?, input })
+        self.queue_input(GbaInputEvent {
+            at,
+            seat: SeatId(0),
+            seq: self.next_seq()?,
+            input,
+        })
     }
 
     fn next_seq(&self) -> Result<u64, InputError> {
@@ -246,7 +315,11 @@ impl GbaSession {
     ///
     /// # Errors
     /// Refuses a claimed or replaying session, or an invalid cheat set.
-    pub fn set_live_cheats(&mut self, at: GbaCut, patches: &[GbaRawPatch]) -> Result<(), GbaCheatError> {
+    pub fn set_live_cheats(
+        &mut self,
+        at: GbaCut,
+        patches: &[GbaRawPatch],
+    ) -> Result<(), GbaCheatError> {
         self.gate.check().map_err(|_| GbaCheatError::Refused)?;
         if self.replay.is_some() {
             return Err(GbaCheatError::Refused);
@@ -294,7 +367,10 @@ impl GbaSession {
     }
 
     fn run_unobserved(&mut self, limit: Option<GbaCut>) -> Result<(), GbaRunError> {
-        let field = *self.capture.field.get_or_insert_with(|| self.system.gba_field());
+        let field = *self
+            .capture
+            .field
+            .get_or_insert_with(|| self.system.gba_field());
         let target = self.system.gba_field_target(field);
         let mut sink = self.capture.sink();
         if let Some(limit) = limit.filter(|limit| *limit < target) {
@@ -306,8 +382,12 @@ impl GbaSession {
     }
 
     fn predict(&mut self) -> Result<bool, GbaRunError> {
-        let Some((depth, slot)) = &mut self.prediction else { return Ok(false) };
-        if self.gate.check().is_err() || self.debugger.is_some() || self.recording.is_some()
+        let Some((depth, slot)) = &mut self.prediction else {
+            return Ok(false);
+        };
+        if self.gate.check().is_err()
+            || self.debugger.is_some()
+            || self.recording.is_some()
             || self.replay.is_some()
         {
             return Ok(false);
@@ -354,7 +434,12 @@ impl Capture {
         } else {
             self.pcm.clear();
         }
-        CaptureSink { writer, prefix: &mut self.prefix, pcm: &mut self.pcm, first: &mut self.first_pcm }
+        CaptureSink {
+            writer,
+            prefix: &mut self.prefix,
+            pcm: &mut self.pcm,
+            first: &mut self.first_pcm,
+        }
     }
 }
 
@@ -410,7 +495,10 @@ impl Picture {
             for span in &field.spans[start..end] {
                 let y = usize::from(line.raster);
                 let x = usize::try_from(span.start / 1500).unwrap_or(usize::MAX);
-                for (offset, code) in field.codes[span.first as usize..][..usize::from(span.count)].iter().enumerate() {
+                for (offset, code) in field.codes[span.first as usize..][..usize::from(span.count)]
+                    .iter()
+                    .enumerate()
+                {
                     let index = y * WIDTH + x.saturating_add(offset);
                     if y < HEIGHT && x.saturating_add(offset) < WIDTH {
                         let [a, b, ..] = code.0.to_le_bytes();
@@ -423,13 +511,25 @@ impl Picture {
         }
         let info = field.info;
         self.layout = Some(FrameLayout {
-            width: WIDTH as u32, height: HEIGHT as u32, pitch: (2 * WIDTH) as u32,
-            format: PixelFormat::Rgb1555, aspect: ASPECT,
+            width: WIDTH as u32,
+            height: HEIGHT as u32,
+            pitch: (2 * WIDTH) as u32,
+            format: PixelFormat::Rgb1555,
+            aspect: ASPECT,
             field: Some(FieldInfo {
-                start: Time::gba(info.start), end: Time::gba(info.end), index: info.index,
-                parity: info.parity, aligned: info.aligned, start_cut: info.start_cut,
-                complete: info.complete, standard: info.standard, aperture: info.aperture,
+                start: Time::gba(info.start),
+                end: Time::gba(info.end),
+                index: info.index,
+                parity: info.parity,
+                aligned: info.aligned,
+                start_cut: info.start_cut,
+                complete: info.complete,
+                standard: info.standard,
+                aperture: info.aperture,
             }),
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

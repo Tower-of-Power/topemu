@@ -6,7 +6,10 @@ use std::io;
 use sha2::{Digest, Sha256};
 use top_core::gba::{MediaId, cart::ROM_MAX};
 
-use crate::{Family, FamilyChoice, Source, patch::{self, PatchError, PatchFormat}};
+use crate::{
+    Family, FamilyChoice, Source,
+    patch::{self, PatchError, PatchFormat},
+};
 
 pub use top_cart::gba::{
     BoardProfile, CatalogRecord, FlashId, Header, Overrides, SaveHardware, SaveMarker,
@@ -46,8 +49,15 @@ pub fn prepare(mut bytes: Vec<u8>, patch: Option<ContentPatch<'_>>) -> Result<Pa
     if bytes.is_empty() || bytes.len() > ROM_MAX {
         return Err(LoadError::Size);
     }
-    let id = MediaId { len: bytes.len() as u64, sha256: Sha256::digest(&bytes).into() };
-    Ok(Payload { bytes: bytes.into_boxed_slice(), id, imported_patch })
+    let id = MediaId {
+        len: bytes.len() as u64,
+        sha256: Sha256::digest(&bytes).into(),
+    };
+    Ok(Payload {
+        bytes: bytes.into_boxed_slice(),
+        id,
+        imported_patch,
+    })
 }
 
 /// Read a loose cartridge or archive member, then prepare the effective bytes.
@@ -59,7 +69,9 @@ pub fn load(
     choice: FamilyChoice,
     patch: Option<ContentPatch<'_>>,
 ) -> Result<(Payload, Source), LoadError> {
-    let (bytes, source, resolution) = source.read_family(choice, None).map_err(LoadError::Source)?;
+    let (bytes, source, resolution) = source
+        .read_family(choice, None)
+        .map_err(LoadError::Source)?;
     if resolution.family != Family::GameBoyAdvance {
         return Err(LoadError::Family);
     }
@@ -80,19 +92,29 @@ mod tests {
         fs::write(&loose, &image).unwrap();
         let archive = dir.path().join("test.zip");
         let mut zip = ZipWriter::new(File::create(&archive).unwrap());
-        zip.start_file("nested/test.gba", SimpleFileOptions::default()).unwrap();
+        zip.start_file("nested/test.gba", SimpleFileOptions::default())
+            .unwrap();
         zip.write_all(&image).unwrap();
         zip.finish().unwrap();
         let ips = b"PATCH\x00\x00\x01\x00\x02\x42\x91EOF";
         let mut expected = image.clone();
         expected[1..3].copy_from_slice(&[0x42, 0x91]);
         for source in [Source::file(loose), Source::file(archive)] {
-            let (payload, _) = load(&source, FamilyChoice::Auto, Some(ContentPatch {
-                format: PatchFormat::Ips, bytes: ips,
-            })).unwrap();
+            let (payload, _) = load(
+                &source,
+                FamilyChoice::Auto,
+                Some(ContentPatch {
+                    format: PatchFormat::Ips,
+                    bytes: ips,
+                }),
+            )
+            .unwrap();
             assert!(payload.imported_patch);
             assert_eq!(&*payload.bytes, &expected);
-            assert_eq!(payload.id.sha256, <[u8; 32]>::from(Sha256::digest(&expected)));
+            assert_eq!(
+                payload.id.sha256,
+                <[u8; 32]>::from(Sha256::digest(&expected))
+            );
             assert_eq!(payload.id.len, 512);
         }
     }
@@ -105,12 +127,18 @@ mod tests {
         fs::write(&loose, &image).unwrap();
         let archive = dir.path().join("test.zip");
         let mut zip = ZipWriter::new(File::create(&archive).unwrap());
-        zip.start_file("test.bin", SimpleFileOptions::default()).unwrap();
+        zip.start_file("test.bin", SimpleFileOptions::default())
+            .unwrap();
         zip.write_all(&image).unwrap();
         zip.finish().unwrap();
         for source in [Source::file(loose), Source::file(archive)] {
             assert!(load(&source, FamilyChoice::Auto, None).is_err());
-            let (payload, _) = load(&source, FamilyChoice::Explicit(Family::GameBoyAdvance), None).unwrap();
+            let (payload, _) = load(
+                &source,
+                FamilyChoice::Explicit(Family::GameBoyAdvance),
+                None,
+            )
+            .unwrap();
             assert_eq!(&*payload.bytes, &image);
         }
     }

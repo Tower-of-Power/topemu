@@ -17,14 +17,20 @@ pub(super) struct PatchList {
 
 impl Default for PatchList {
     fn default() -> Self {
-        Self { records: [0; GBA_MAX_CHEATS] }
+        Self {
+            records: [0; GBA_MAX_CHEATS],
+        }
     }
 }
 
 impl PatchList {
     fn decode(record: u64) -> Option<RawPatch> {
         let [a, b, c, d, e, f, g, h] = record.to_le_bytes();
-        let kind = if h & 0x80 == 0 { Target::Ram } else { Target::Rom };
+        let kind = if h & 0x80 == 0 {
+            Target::Ram
+        } else {
+            Target::Rom
+        };
         let width = match (h >> 4) & 7 {
             1 => Width::Byte,
             2 => Width::Half,
@@ -33,12 +39,17 @@ impl PatchList {
         };
         let address = u32::from_le_bytes([e, f, g, h & 0x0f]);
         let value = u32::from_le_bytes([a, b, c, d]);
-        Some(RawPatch { kind, address, width, value })
+        Some(RawPatch {
+            kind,
+            address,
+            width,
+            value,
+        })
     }
 
     fn encode(patch: RawPatch) -> u64 {
-        let metadata = u32::from(patch.width as u8) << 28
-            | (u32::from(patch.kind == Target::Rom) << 31);
+        let metadata =
+            u32::from(patch.width as u8) << 28 | (u32::from(patch.kind == Target::Rom) << 31);
         u64::from(patch.value) | (u64::from(patch.address | metadata) << 32)
     }
 
@@ -51,12 +62,19 @@ impl PatchList {
             GbaContent::Cartridge(media) => media.len,
             _ => 0,
         };
-        let count = self.records.iter().take_while(|&&record| record != 0).count();
+        let count = self
+            .records
+            .iter()
+            .take_while(|&&record| record != 0)
+            .count();
         self.records[..count].iter().all(|&record| {
             Self::decode(record).is_some_and(|patch| {
-                patch.validate().is_ok() && (patch.kind == Target::Ram
-                    || patch.address < 0x0a00_0000
-                        && u64::from(patch.address - 0x0800_0000) + u64::from(patch.width as u8) <= rom_len)
+                patch.validate().is_ok()
+                    && (patch.kind == Target::Ram
+                        || patch.address < 0x0a00_0000
+                            && u64::from(patch.address - 0x0800_0000)
+                                + u64::from(patch.width as u8)
+                                <= rom_len)
             })
         }) && self.records[count..].iter().all(|&record| record == 0)
     }
@@ -81,7 +99,9 @@ pub(super) struct Cheats {
 impl Cheats {
     pub(super) fn valid(&self, identity: &GbaIdentity) -> bool {
         self.active.valid(identity)
-            && self.pending.is_none_or(|pending| pending.patches.valid(identity))
+            && self
+                .pending
+                .is_none_or(|pending| pending.patches.valid(identity))
     }
 }
 
@@ -120,13 +140,22 @@ impl System<Gba> {
             patch.validate().map_err(GbaCheatError::Invalid)?;
             let mut patch = patch;
             if patch.kind == Target::Rom {
-                let cart = machine.devices.cart.0.as_ref().ok_or(GbaCheatError::OutsideRom)?;
-                patch.address = cart.cheat_address(patch.address, patch.width)
+                let cart = machine
+                    .devices
+                    .cart
+                    .0
+                    .as_ref()
+                    .ok_or(GbaCheatError::OutsideRom)?;
+                patch.address = cart
+                    .cheat_address(patch.address, patch.width)
                     .ok_or(GbaCheatError::OutsideRom)?;
             }
             *record = PatchList::encode(patch);
         }
-        machine.cheats.pending = Some(Pending { at: at.edge(), patches: list });
+        machine.cheats.pending = Some(Pending {
+            at: at.edge(),
+            patches: list,
+        });
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
     }
@@ -136,6 +165,8 @@ impl System<Gba> {
     pub fn gba_live_cheats(&self) -> bool {
         let cheats = &self.machine.sys.cheats;
         cheats.active.patches().next().is_some()
-            || cheats.pending.is_some_and(|set| set.patches.patches().next().is_some())
+            || cheats
+                .pending
+                .is_some_and(|set| set.patches.patches().next().is_some())
     }
 }

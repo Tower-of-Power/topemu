@@ -32,7 +32,7 @@ pub use machine::{Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxMachine, 
 pub use state::{PcfxFileTools, PcfxScalars};
 pub use top_v810::{Space as PcfxSpace, Width as PcfxWidth};
 
-use top_time::PcfxTimebase;
+pub use top_time::PcfxTimebase;
 
 const Q: u64 = PcfxTimebase::CLOCK;
 // Reserve the longest possible board deadline past an admitted tick. A run

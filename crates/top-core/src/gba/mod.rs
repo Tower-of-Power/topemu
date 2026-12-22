@@ -14,15 +14,19 @@ pub mod firmware;
 mod frame;
 pub mod identity;
 pub mod irq;
+mod openbios;
 pub mod ports;
+mod power;
 mod prefetch;
 pub mod sio;
 pub mod sound;
 pub mod state;
 pub mod timers;
 
-pub use top_arm::gba::GbaSnapshot;
-pub use top_bus::Size;
+pub use firmware::{
+    BIOS_LEN, DIRECT_PRESET_REV, GbaEntry, GbaFirmwareError, GbaFirmwareSource, OPEN_BIOS_SHA256,
+    STOCK_BIOS_SHA256, open_gba_bios, resolve_gba_firmware,
+};
 pub use frame::{GBA_LCD_HEIGHT, GBA_LCD_WIDTH, GbaField, GbaVideoArena};
 pub use identity::{
     BiosImage, CardId, CartInput, FlashId, GbaBoot, GbaConsole, GbaContent, GbaIdentity, GbaInput,
@@ -34,6 +38,8 @@ pub use ports::{
     TimerId,
 };
 pub use sound::{DirectFifo, PcmSample, Sound, SoundState, SoundStems};
+pub use top_arm::gba::GbaSnapshot;
+pub use top_bus::Size;
 pub use top_time::gba::{CutError, GbaCut, GbaTimebase, MasterCycle};
 
 /// Canonical native LCD and PCM source tags.
@@ -51,8 +57,8 @@ use crate::{
     exec::{Composition, Exec, Execution, ResourceTable, TableKind, static_table},
 };
 
-pub use cheats::{GBA_MAX_CHEATS, GbaCheatError};
 pub use board::{GbaCartConfig, GbaConfig, GbaConfigError};
+pub use cheats::{GBA_MAX_CHEATS, GbaCheatError};
 pub use debug::{
     GbaBeat, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaIoView, GbaProbeSink, GbaRegion,
     GbaStop, GbaWait, GbaWriter, MutationError, PeekError,
@@ -241,12 +247,19 @@ impl System<Gba> {
 
     #[must_use]
     pub fn gba_workspace<'a>(&self, output: &'a mut dyn FrameSink) -> GbaRunWorkspace<'a> {
-        GbaRunWorkspace { state: self.gba_run_state(), output }
+        GbaRunWorkspace {
+            state: self.gba_run_state(),
+            output,
+        }
     }
 
     #[must_use]
     pub fn gba_run_state(&self) -> GbaRunState {
-        GbaRunState { recovery: self.gba_slot(), reasons: Vec::new(), resume: None }
+        GbaRunState {
+            recovery: self.gba_slot(),
+            reasons: Vec::new(),
+            resume: None,
+        }
     }
 
     /// # Errors
@@ -266,9 +279,8 @@ impl System<Gba> {
         {
             return Err(InputError::OutOfOrder);
         }
-        if matches!(input.input, GbaInput::ExternalSio(_))
-            || matches!(input.input, GbaInput::Cartridge(_))
-                && self.machine.sys.devices.cart.0.is_none()
+        if matches!(input.input, GbaInput::Cartridge(_))
+            && self.machine.sys.devices.cart.0.is_none()
         {
             return Err(InputError::UnsupportedInput);
         }

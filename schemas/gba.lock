@@ -13,3 +13,9 @@
 47424142 3 72a55228f81a062f
 # Game Pak latches (C-CART, #501).
 47424143 1 5d5f2af3a3ed6f0d
+# Firmware latches and oscillator STOP state (#498).
+47424142 4 7fc80362430bd4e5
+47424146 1 4bb61c5256ce6818
+# Cartridge input records and timestamped raw cheats (#503).
+47424142 5 b2379126fcc709a4
+47424150 1 2f5dc8043b67c297

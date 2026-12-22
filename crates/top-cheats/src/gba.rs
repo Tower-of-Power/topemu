@@ -480,7 +480,9 @@ impl RawPatch {
             return Err(DecodeError::OddAddress);
         }
         let admitted = match self.kind {
-            Target::Ram => matches!(self.address, 0x0200_0000..=0x0203_ffff | 0x0300_0000..=0x0300_7fff),
+            Target::Ram => {
+                matches!(self.address, 0x0200_0000..=0x0203_ffff | 0x0300_0000..=0x0300_7fff)
+            }
             Target::Rom => matches!(self.address, 0x0800_0000..=0x0dff_ffff),
         };
         if !admitted {
@@ -490,5 +492,24 @@ impl RawPatch {
             return Err(DecodeError::ValueTooWide);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    use super::*;
+
+    #[test]
+    fn raw_widths_and_alignment() {
+        for (text, width, value) in [
+            ("0203ffff:AA", Width::Byte, 0xaa),
+            ("03007ffe:1234", Width::Half, 0x1234),
+            ("03007ffc:12345678", Width::Word, 0x1234_5678),
+        ] {
+            let patch = decode_raw(Kind::Ram, text).unwrap();
+            assert_eq!((patch.width, patch.value), (width, value));
+        }
+        assert_eq!(decode_raw(Kind::Ram, "03000002:12345678"), Err(DecodeError::OddAddress));
+        assert!(decode_raw(Kind::Ram, "04000130:0000").is_err());
     }
 }

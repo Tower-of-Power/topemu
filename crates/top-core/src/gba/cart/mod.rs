@@ -471,7 +471,11 @@ impl Cartridge {
         self.scalars.rtc.drive()
     }
 
-    pub(in crate::gba) fn cheat_address(&self, address: u32, width: top_cheats::gba::Width) -> Option<u32> {
+    pub(in crate::gba) fn cheat_address(
+        &self,
+        address: u32,
+        width: top_cheats::gba::Width,
+    ) -> Option<u32> {
         let offset = address & self.mask;
         (offset as usize + usize::from(width as u8) <= self.rom.len())
             .then_some(0x0800_0000 | offset)
@@ -500,8 +504,16 @@ impl Cartridge {
         let [a, b, ..] = (offset >> 1).to_le_bytes();
         let index = offset as usize;
         u16::from_le_bytes([
-            self.rom_overlay.get(&offset).copied().or_else(|| self.rom.get(index).copied()).unwrap_or(a),
-            self.rom_overlay.get(&(offset + 1)).copied().or_else(|| self.rom.get(index + 1).copied()).unwrap_or(b),
+            self.rom_overlay
+                .get(&offset)
+                .copied()
+                .or_else(|| self.rom.get(index).copied())
+                .unwrap_or(a),
+            self.rom_overlay
+                .get(&(offset + 1))
+                .copied()
+                .or_else(|| self.rom.get(index + 1).copied())
+                .unwrap_or(b),
         ])
     }
 

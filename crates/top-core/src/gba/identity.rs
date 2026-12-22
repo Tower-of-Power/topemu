@@ -181,8 +181,10 @@ impl GbaInput {
             }
             Self::ExternalSio(pins) => {
                 bytes[0] = 4;
-                bytes[1] = u8::from(pins.sc) | u8::from(pins.sd) << 1
-                    | u8::from(pins.si) << 2 | u8::from(pins.so) << 3;
+                bytes[1] = u8::from(pins.sc)
+                    | u8::from(pins.sd) << 1
+                    | u8::from(pins.si) << 2
+                    | u8::from(pins.so) << 3;
             }
         }
         bytes

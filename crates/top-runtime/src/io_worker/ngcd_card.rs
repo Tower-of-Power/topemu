@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -63,6 +63,7 @@ pub(super) struct ProfileCard {
     lock: File,
     generation_path: PathBuf,
     expected: u64,
+    pcfx: Option<top_core::pcfx::PcfxSaveStore>,
 }
 
 impl ProfileCard {
@@ -75,8 +76,27 @@ impl ProfileCard {
     pub(super) fn open_sized(
         path: &Path,
         expected_len: usize,
-        length_error: impl FnOnce(usize) -> String,
+        length_error: impl FnOnce(u64) -> String,
     ) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::open_store(path, None, expected_len, length_error)
+    }
+
+    pub(super) fn open_pcfx(
+        path: &Path,
+        store: top_core::pcfx::PcfxSaveStore,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::open_store(path, Some(store), store.capacity(), |found| {
+            Self::pcfx_length_error(store, found)
+        })
+    }
+
+    fn open_store(
+        path: &Path,
+        pcfx: Option<top_core::pcfx::PcfxSaveStore>,
+        expected_len: usize,
+        length_error: impl FnOnce(u64) -> String,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
+        let extension = if pcfx.is_some() { "bkp" } else { "srm" };
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         fs::create_dir_all(parent)?;
         let lock = OpenOptions::new()
@@ -84,33 +104,64 @@ impl ProfileCard {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path.with_extension("srm.lock"))?;
-        let generation_path = path.with_extension("srm.generation");
+            .open(path.with_extension(format!("{extension}.lock")))?;
+        let generation_path = path.with_extension(format!("{extension}.generation"));
         lock_exclusive(&lock)?;
         let expected = read_generation(&generation_path)?;
-        let initial = super::read_optional(path)?;
-        if let Some(bytes) = &initial
-            && bytes.len() != expected_len
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                length_error(bytes.len()),
-            ));
-        }
+        let initial = Self::read_image(path, expected_len, length_error)?;
         unlock(&lock)?;
         Ok((
             Self {
                 lock,
                 generation_path,
                 expected,
+                pcfx,
             },
             initial,
         ))
     }
 
-    pub(super) fn replace(&mut self, path: &Path, image: &[u8]) -> io::Result<()> {
+    fn read_image(
+        path: &Path,
+        len: usize,
+        length_error: impl FnOnce(u64) -> String,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::with_capacity(len);
+        (&file).take(len as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() != len {
+            let observed = bytes.len() as u64;
+            let size = file
+                .metadata()
+                .map_or(observed, |meta| meta.len().max(observed));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                length_error(size),
+            ));
+        }
+        Ok(Some(bytes))
+    }
+
+    fn pcfx_length_error(store: top_core::pcfx::PcfxSaveStore, found: u64) -> String {
+        format!(
+            "{} must be {} bytes, got {found}",
+            store.name(),
+            store.capacity()
+        )
+    }
+
+    pub(super) fn replace(
+        &mut self,
+        path: &Path,
+        image: &[u8],
+        replace: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         lock_exclusive(&self.lock)?;
-        let result = self.replace_locked(path, image);
+        let result = self.replace_locked(path, image, replace);
         let unlock = unlock(&self.lock);
         result.and(unlock)
     }
@@ -144,12 +195,25 @@ impl ProfileCard {
                 ));
             }
         }
-        self.replace_locked(path, image)
+        self.replace_locked(path, image, atomic_replace)
     }
 
-    fn replace_locked(&mut self, path: &Path, image: &[u8]) -> io::Result<()> {
+    fn replace_locked(
+        &mut self,
+        path: &Path,
+        image: &[u8],
+        replace: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         if read_generation(&self.generation_path)? != self.expected {
-            return Err(io::Error::other(CardConflict));
+            return Err(io::Error::other(CardConflict(self.pcfx)));
+        }
+        if let Some(store) = self.pcfx {
+            if image.len() != store.capacity() {
+                return Err(io::Error::from(io::ErrorKind::InvalidInput));
+            }
+            Self::read_image(path, store.capacity(), |found| {
+                Self::pcfx_length_error(store, found)
+            })?;
         }
         // Reserve the generation before replacing the card. If the second
         // rename fails, this writer can retry and older writers still detach.
@@ -165,7 +229,7 @@ impl ProfileCard {
             self.expected = next;
         }
         reserved?;
-        atomic_replace(path, image)
+        replace(path, image)
     }
 }
 
@@ -202,11 +266,19 @@ fn read_generation(path: &Path) -> io::Result<u64> {
 }
 
 #[derive(Debug)]
-pub(super) struct CardConflict;
+pub(super) struct CardConflict(Option<top_core::pcfx::PcfxSaveStore>);
 
 impl std::fmt::Display for CardConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("another session advanced the shared memory card")
+        if let Some(store) = self.0 {
+            write!(
+                f,
+                "another session advanced the shared PC-FX {} backup",
+                store.name()
+            )
+        } else {
+            f.write_str("another session advanced the shared memory card")
+        }
     }
 }
 

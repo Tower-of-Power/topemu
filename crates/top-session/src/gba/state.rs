@@ -9,7 +9,8 @@ use top_state::{StateHash, file::Directory};
 
 use super::{Capture, GbaFieldEvidence, GbaSession, Picture};
 use crate::{
-    RewindCapture, RewindResult, rewind::{RewindPicture, Ring},
+    RewindCapture, RewindResult,
+    rewind::{RewindPicture, Ring},
     state::{file_error, positional_error},
 };
 
@@ -35,14 +36,18 @@ impl GbaSession {
     /// The machine must be at a canonical cut.
     pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
         let hash = self.hash.get_or_insert_with(|| self.system.hash_tools().1);
-        self.system.state_hash(&mut self.scratch, hash).map_err(positional_error)
+        self.system
+            .state_hash(&mut self.scratch, hash)
+            .map_err(positional_error)
     }
 
     /// # Errors
     /// Refuses a machine outside a canonical cut.
     pub fn checkpoint(&mut self) -> Result<GbaCheckpoint, StateError> {
         let mut slot = self.system.gba_slot();
-        self.system.save_gba_slot(&mut slot).map_err(positional_error)?;
+        self.system
+            .save_gba_slot(&mut slot)
+            .map_err(positional_error)?;
         Ok(GbaCheckpoint {
             slot,
             capture: self.capture.field.map(|_| self.capture.clone()),
@@ -62,8 +67,13 @@ impl GbaSession {
         Ok(())
     }
 
-    pub(super) fn restore_private(&mut self, checkpoint: &mut GbaCheckpoint) -> Result<(), StateError> {
-        self.system.load_gba_slot(&mut checkpoint.slot).map_err(positional_error)?;
+    pub(super) fn restore_private(
+        &mut self,
+        checkpoint: &mut GbaCheckpoint,
+    ) -> Result<(), StateError> {
+        self.system
+            .load_gba_slot(&mut checkpoint.slot)
+            .map_err(positional_error)?;
         self.after_restore();
         if let Some(capture) = &checkpoint.capture {
             self.capture.clone_from(capture);
@@ -82,15 +92,23 @@ impl GbaSession {
     pub fn save_bytes(&mut self, ctx: StateContext) -> Result<Vec<u8>, StateError> {
         match ctx {
             StateContext::File => {
-                let (bound, _) = self.system.gba_file_requirements(&mut self.scratch).map_err(file_error)?;
+                let (bound, _) = self
+                    .system
+                    .gba_file_requirements(&mut self.scratch)
+                    .map_err(file_error)?;
                 let mut bytes = vec![0; bound];
-                let used = self.system.save_gba_file(&mut bytes, &mut self.scratch).map_err(file_error)?;
+                let used = self
+                    .system
+                    .save_gba_file(&mut bytes, &mut self.scratch)
+                    .map_err(file_error)?;
                 bytes.truncate(used);
                 Ok(bytes)
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 let mut bytes = vec![0; self.system.gba_positional_size()];
-                self.system.save_gba_positional(&mut bytes, &mut self.scratch).map_err(positional_error)?;
+                self.system
+                    .save_gba_positional(&mut bytes, &mut self.scratch)
+                    .map_err(positional_error)?;
                 Ok(bytes)
             }
             StateContext::SameInstanceManaged => Err(StateError::Unsupported),
@@ -109,15 +127,25 @@ impl GbaSession {
         Ok(())
     }
 
-    pub(super) fn install_bytes(&mut self, ctx: StateContext, bytes: &[u8]) -> Result<(), StateError> {
+    pub(super) fn install_bytes(
+        &mut self,
+        ctx: StateContext,
+        bytes: &[u8],
+    ) -> Result<(), StateError> {
         match ctx {
             StateContext::File => {
-                let (_, entries) = self.system.gba_file_requirements(&mut self.scratch).map_err(file_error)?;
-                self.system.gba_load_file(bytes, &mut self.scratch, &mut Directory::new(entries))
+                let (_, entries) = self
+                    .system
+                    .gba_file_requirements(&mut self.scratch)
+                    .map_err(file_error)?;
+                self.system
+                    .gba_load_file(bytes, &mut self.scratch, &mut Directory::new(entries))
                     .map_err(file_error)?;
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
-                self.system.gba_load_positional(bytes, &mut self.scratch).map_err(positional_error)?;
+                self.system
+                    .gba_load_positional(bytes, &mut self.scratch)
+                    .map_err(positional_error)?;
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
@@ -147,7 +175,8 @@ impl GbaSession {
     }
 
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
-        if self.allow_external_load().is_err() || fields == 0
+        if self.allow_external_load().is_err()
+            || fields == 0
             || bytes < self.system.gba_positional_size().saturating_add(256)
         {
             return false;
@@ -173,7 +202,9 @@ impl GbaSession {
 
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        self.history.as_ref().map_or(0, |history| history.available(self.system.cut()))
+        self.history
+            .as_ref()
+            .map_or(0, |history| history.available(self.system.cut()))
     }
 
     /// Capture one accepted field for the rewind ring.
@@ -186,15 +217,26 @@ impl GbaSession {
         }
         let cut = self.system.cut();
         let size = self.system.gba_positional_size();
-        let Some(history) = self.history.as_mut().filter(|history| !history.ends_at(cut)) else {
+        let Some(history) = self
+            .history
+            .as_mut()
+            .filter(|history| !history.ends_at(cut))
+        else {
             return Ok(None);
         };
         let picture = self.picture.layout.map(|_| Arc::new(self.picture.clone()));
-        history.capture(&mut self.system, &mut self.scratch, (cut.edge, size), picture)
+        history.capture(
+            &mut self.system,
+            &mut self.scratch,
+            (cut.edge, size),
+            picture,
+        )
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        self.history.as_mut().is_some_and(|history| history.accept(result))
+        self.history
+            .as_mut()
+            .is_some_and(|history| history.accept(result))
     }
 
     /// # Errors
@@ -204,7 +246,9 @@ impl GbaSession {
         let cut = self.system.cut();
         let history = self.history.as_mut().ok_or(StateError::Unsupported)?;
         let (_, picture) = history.restore_cut(cut, fields, |bytes| {
-            self.system.gba_load_positional(bytes, &mut self.scratch).map_err(positional_error)
+            self.system
+                .gba_load_positional(bytes, &mut self.scratch)
+                .map_err(positional_error)
         })?;
         self.after_restore();
         self.saves_detached = true;

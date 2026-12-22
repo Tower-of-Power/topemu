@@ -2,10 +2,13 @@
 //! Shared typed ARM, physical bus, and stopped-cut debugger facade (ADR-0034).
 
 use alloc::{collections::VecDeque, vec::Vec};
-use top_core::{CycleKind, ProbeEvent, gba::{
-    GbaCut, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaProbeSink, GbaRegion,
-    GbaSnapshot, GbaStop, GbaWriter, MutationError, PeekError, Size,
-}};
+use top_core::{
+    CycleKind, ProbeEvent,
+    gba::{
+        GbaCut, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaProbeSink, GbaRegion,
+        GbaSnapshot, GbaStop, GbaWriter, MutationError, PeekError, Size,
+    },
+};
 
 use super::{GbaRunError, GbaSession};
 
@@ -13,27 +16,73 @@ use super::{GbaRunError, GbaSession};
 pub enum GbaDebugRule {
     Pc(u32),
     Retire,
-    ArmAccess { address: u32, kind: CycleKind, completion: bool },
-    Beat { address: u32, writer: GbaWriter, completion: bool },
+    ArmAccess {
+        address: u32,
+        kind: CycleKind,
+        completion: bool,
+    },
+    Beat {
+        address: u32,
+        writer: GbaWriter,
+        completion: bool,
+    },
 }
 
 impl GbaDebugRule {
     fn matches(self, event: GbaEvent) -> bool {
         match (self, event) {
-            (Self::Pc(wanted), GbaEvent::Arm { event: ProbeEvent::Insn { pc, .. }, .. }) => wanted == pc,
+            (
+                Self::Pc(wanted),
+                GbaEvent::Arm {
+                    event: ProbeEvent::Insn { pc, .. },
+                    ..
+                },
+            ) => wanted == pc,
             (Self::Retire, GbaEvent::Retired { .. }) => true,
             (
-                Self::ArmAccess { address, kind, completion: false },
-                GbaEvent::Arm { event: ProbeEvent::Before { addr, kind: actual, .. }, .. },
+                Self::ArmAccess {
+                    address,
+                    kind,
+                    completion: false,
+                },
+                GbaEvent::Arm {
+                    event:
+                        ProbeEvent::Before {
+                            addr, kind: actual, ..
+                        },
+                    ..
+                },
             )
             | (
-                Self::ArmAccess { address, kind, completion: true },
-                GbaEvent::Arm { event: ProbeEvent::After { addr, kind: actual, .. }, .. },
+                Self::ArmAccess {
+                    address,
+                    kind,
+                    completion: true,
+                },
+                GbaEvent::Arm {
+                    event:
+                        ProbeEvent::After {
+                            addr, kind: actual, ..
+                        },
+                    ..
+                },
             ) => address == addr && kind == actual,
-            (Self::Beat { address, writer, completion: false }, GbaEvent::BeforeBeat(beat))
-            | (Self::Beat { address, writer, completion: true }, GbaEvent::Beat(beat)) => {
-                address == beat.address && writer == beat.writer
-            }
+            (
+                Self::Beat {
+                    address,
+                    writer,
+                    completion: false,
+                },
+                GbaEvent::BeforeBeat(beat),
+            )
+            | (
+                Self::Beat {
+                    address,
+                    writer,
+                    completion: true,
+                },
+                GbaEvent::Beat(beat),
+            ) => address == beat.address && writer == beat.writer,
             _ => false,
         }
     }
@@ -86,7 +135,9 @@ impl GbaDebugMux {
 }
 
 impl GbaProbeSink for GbaDebugMux {
-    fn rules_revision(&self) -> u64 { self.revision }
+    fn rules_revision(&self) -> u64 {
+        self.revision
+    }
 
     fn should_stop(&mut self, event: GbaEvent) -> bool {
         (self.step && matches!(event, GbaEvent::Retired { .. }))
@@ -121,10 +172,14 @@ impl GbaSession {
     }
 
     #[must_use]
-    pub fn debug_cpu(&self) -> GbaSnapshot { self.system.gba_cpu() }
+    pub fn debug_cpu(&self) -> GbaSnapshot {
+        self.system.gba_cpu()
+    }
 
     #[must_use]
-    pub fn debug_pending_grant(&self) -> Option<GbaGrant> { self.system.gba_pending_grant() }
+    pub fn debug_pending_grant(&self) -> Option<GbaGrant> {
+        self.system.gba_pending_grant()
+    }
 
     #[must_use]
     pub fn debug_view(&self, region: GbaRegion) -> GbaDebugView<'_> {
@@ -150,12 +205,25 @@ impl GbaSession {
     /// # Errors
     /// The target cannot precede the current cut.
     pub(super) fn run_debug(&mut self, target: GbaCut) -> Result<&GbaStop, GbaRunError> {
-        let field = *self.capture.field.get_or_insert_with(|| self.system.gba_field());
-        let Some(mux) = &mut self.debugger else { return Err(GbaRunError::PastCut) };
-        let state = self.debug_state.get_or_insert_with(|| self.system.gba_run_state());
+        let field = *self
+            .capture
+            .field
+            .get_or_insert_with(|| self.system.gba_field());
+        let Some(mux) = &mut self.debugger else {
+            return Err(GbaRunError::PastCut);
+        };
+        let state = self
+            .debug_state
+            .get_or_insert_with(|| self.system.gba_run_state());
         let mut sink = self.capture.sink();
-        let stop = self.system.run_gba_field_stoppable(field, target, state, &mut sink, mux)?;
-        if stop.reasons.iter().any(|event| matches!(event, GbaEvent::Retired { .. })) {
+        let stop = self
+            .system
+            .run_gba_field_stoppable(field, target, state, &mut sink, mux)?;
+        if stop
+            .reasons
+            .iter()
+            .any(|event| matches!(event, GbaEvent::Retired { .. }))
+        {
             mux.step = false;
         }
         Ok(mux.last_stop.insert(stop))
