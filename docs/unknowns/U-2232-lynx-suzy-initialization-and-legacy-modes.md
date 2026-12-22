@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy sprite modes"
+question: "What do arbitrary SPRINIT values, the alternate SPRCTL1 sizing selector and the legacy two-bit display configuration do on production Suzy?"
+impact: low
+impact_note: "SPRINIT, alternate sizing and legacy display depth"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2232 — SPRINIT, alternate sizing and legacy display depth
 

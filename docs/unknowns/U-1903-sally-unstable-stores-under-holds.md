@@ -1,3 +1,10 @@
+---
+system: a5200, a7800
+component: "SALLY unstable stores under holds"
+question: "Does a `/HALT` or RDY hold remove the high-byte mask of SHA, SHX, SHY or TAS?"
+impact: low
+impact_note: the mask is kept
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1903 — SALLY unstable stores across holds
 

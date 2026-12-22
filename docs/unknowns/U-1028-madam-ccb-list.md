@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CEL list traversal"
+question: "Which header and optional words take effect with SKIP, a zero next pointer or address wrap?"
+impact: medium
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1028 — CEL list edge cases and skipped state
 
 - **Question** — Which header and optional words take effect with SKIP, a zero next pointer or address wrap?

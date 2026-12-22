@@ -1,3 +1,9 @@
+---
+system: gb
+component: "Serial clock phase and external edges"
+question: "What determines the exact serial sample edge during DIV reset, SC writes, clock source changes and mid-transfer disconnects across revisions?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2045 — Serial clock phase and external edges
 

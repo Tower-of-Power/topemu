@@ -672,6 +672,18 @@ pub(crate) fn read(source: &Source) -> io::Result<(Vec<u8>, Source)> {
     source.read_library_payload()
 }
 
+/// The settings key of a cartridge file, or `None` for a disc image.
+pub(crate) fn cartridge_key(source: &Source) -> io::Result<Option<String>> {
+    if source.member.is_none()
+        && (mld::is_mmi(&source.path)
+            || pcfx::is_huexe(&source.path)
+            || disc_launch_path(source.game_path()))
+    {
+        return Ok(None);
+    }
+    read(source).map(|(bytes, _)| Some(game_key(&bytes)))
+}
+
 fn enhanced_psg(config: &Config, key: &str) -> bool {
     use top_host_api::{ENHANCED_PSG_KEY, EnhancedPsgOverride};
 
@@ -2434,6 +2446,25 @@ impl Staged {
         match &self.launch {
             Launch::X32Cd(launch) => launch.media.pcb_path(),
             _ => None,
+        }
+    }
+
+    /// Whether a Mega CD disc runs without the 32X.
+    pub(crate) fn is_mega_cd(&self) -> bool {
+        matches!(&self.launch, Launch::MegaCd(_))
+            || (!self.disc_targets.is_empty() && !self.is_x32cd())
+    }
+
+    /// The machine's name for a host that reports it.
+    pub(crate) fn system_label(&self) -> String {
+        match &self.launch {
+            Launch::X32Cd(_) => "Mega CD 32X".into(),
+            Launch::Ngcd(_) => "Neo Geo CD".into(),
+            Launch::Tdo(_) => "3DO".into(),
+            Launch::Pcfx(_) => "PC-FX".into(),
+            Launch::Mld(_) => "Mega LD".into(),
+            _ if self.is_mega_cd() => "Mega CD".into(),
+            _ => self.family.label().into(),
         }
     }
 

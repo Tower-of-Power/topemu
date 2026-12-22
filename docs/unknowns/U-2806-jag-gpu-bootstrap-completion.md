@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Coprocessor reset"
+question: "Does a retail board hold the GPU, OP and blitter locked after reset, and can software observe it during an ordinary start?"
+impact: low
+impact_note: "no lock is modelled, as in both references."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2806 — GPU reset lock on real boards
 

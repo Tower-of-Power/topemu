@@ -1,3 +1,10 @@
+---
+system: nes
+component: "SNES Mouse"
+question: "When is motion consumed and how do original revisions saturate and cycle sensitivity?"
+impact: medium
+impact_note: rapid reads and large movement
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1174 — SNES Mouse displacement and latch timing on NES
 

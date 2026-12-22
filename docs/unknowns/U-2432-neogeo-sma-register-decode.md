@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "SMA register decode"
+question: "Which bits and lanes does the NEO-SMA bank register decode, what do unlisted indices select, and does the plain P bank latch stay live on SMA boards?"
+impact: low
+impact_note: "out-of-pattern accesses; MAME: 16-bit data, plain latch live"
+filed_from: "[Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2432 — SMA register decode
 

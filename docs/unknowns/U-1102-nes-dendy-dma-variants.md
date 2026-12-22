@@ -1,3 +1,10 @@
+---
+system: nes
+component: "UA6527P DMA variant timing"
+question: "How do distinguished UA6527P ÷15 lots schedule DMC load, reload and abort, and which exhibit the Ricoh split register decode and one-byte duplicate?"
+impact: medium
+impact_note: "The phase of a fetch can affect controller sampling and video port reads. A duplicate also changes the DMC bit stream."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1102 — UA6527P DMA variant timing
 

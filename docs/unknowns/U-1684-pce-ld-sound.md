@@ -1,3 +1,10 @@
+---
+system: pce
+component: "NEC PAC disc sound"
+question: "Does a stationary head output an analog level, and how long is the fade to mute?"
+impact: low
+impact_note: audible only at rest or during fades
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1684 — NEC PAC disc sound at rest and fade timing
 

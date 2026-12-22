@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Backup RAM"
+question: "What does each model return at $1807, which value of D7 locks, and which header/default lock does each System Card establish?"
+impact: medium
+impact_note: "save detection, initialization and access."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1671: BRAM lock and System Card format revisions
 
 ## Question

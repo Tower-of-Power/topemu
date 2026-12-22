@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Slot switch side effects"
+question: "When the BIOS writes 380021, which data bits select the slot, what happens for an absent slot, do the P bank latch and the Z80 bank registers (both on the cartr..."
+impact: medium
+impact_note: "multi-slot boards (MV-2F, MV-4F, MV-6F) and their BIOS slot menu"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2455 — Slot switch side effects
 

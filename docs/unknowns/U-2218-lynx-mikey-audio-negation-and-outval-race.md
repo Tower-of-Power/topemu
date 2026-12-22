@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey audio DAC"
+question: "In direct mode, what does `AUDnVOL = $80` (`-128`) negate to when LFSR `data_in = 0` (`$7F` saturated vs `$80` wrapped), and how do same-tick `AUDnOUTVAL` writes resolve?"
+impact: low
+impact_note: "Corner case at minimum signed volume `$80`"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2218 — Audio volume -$80 negation in direct mode and live AUDnOUTVAL write races
 

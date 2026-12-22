@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "Paddles / TIA inputs"
+question: "Are Stella's RC constants (1.8 kΩ, 68 nF, 50 Ω, 379-line trip) and the INPT4/5 latch power-on state correct on silicon?"
+impact: medium
+impact_note: "paddle position mapping and first-frame fire"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1451 — Paddle RC constants and INPT latch power-on state
 

@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "Sega mapper"
+question: "What state does 315-5208 power up in?"
+impact: medium
+impact_note: bank and save selection
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0456 — Sega paging-chip reset, shift and RAM contention
 

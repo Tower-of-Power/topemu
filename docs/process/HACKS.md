@@ -88,7 +88,10 @@ counted in SSP clocks and therefore scale with the multiplier: a 5-clock ROM
 fetch takes approximately 9 MD master ticks at 4× instead of 35. The MD master
 timeline and arbitration against MD reservations are unchanged. Strict hardware
 mode forces 1×; Global Exact and integrity mode refuse an accelerated machine. Every
-non-default value is bound to the machine and File identities.
+non-default value is bound to the machine and File identities. It is an
+intentional enhancement with no hardware hypothesis to settle, so it stays
+registered without open debt; baseline SVP timing is tracked by
+[U-0194](../unknowns/U-0194-md-svp-clock-shared-access.md).
 
 ## XBAND disconnected modem
 

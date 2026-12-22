@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Famicom 3D System (`HVC-031`/`HVC-032`)"
+question: "What are the exact AC-drive cadence and LCD optical switching latency, how do mid-frame or static `OUT1` states behave, and what happens on DA-15 pass-through contention?"
+impact: medium
+impact_note: "stereoscopic eye pairing, 2D menu fallback, and `#864` presentation"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1179 — Famicom 3D System (`HVC-031` / `HVC-032`) LCD latency, mid-frame writes and pass-through
 

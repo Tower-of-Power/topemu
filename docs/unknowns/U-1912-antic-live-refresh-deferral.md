@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC refresh after a live slot-map change"
+question: "Measure pending refresh retention across live writes."
+impact: low
+impact_note: "highly contended mid-line writes."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1912 — ANTIC refresh after a live slot-map change
 
 ## Question

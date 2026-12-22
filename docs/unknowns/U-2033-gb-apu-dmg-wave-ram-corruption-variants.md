@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CH3 wave RAM corruption"
+question: "Which DMG, MGB, SGB and SGB2 revisions apply bitwise majority corruption to the source block's first byte on CH3 retrigger versus plain block copy or non-deterministic corruption?"
+impact: low
+impact_note: "pre-CGB CH3 retrigger corruption tests and titles retriggering without DAC-off"
+filed_from: "[Game Boy APU spec and M-GB × M-GBA cross-plan contract](../../crates/top-gb-apu/src/lib.rs) (issues #759 and #462) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2033 — DMG/MGB wave RAM retrigger corruption variants and unit dispersion
 

@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ARM7TDMI SWP"
+question: "Does the ARM7TDMI assert LOCK during the read half of SWP as well as the write half?"
+impact: low
+impact_note: "only a bus with a second master observes it."
+filed_from: "the ARM core implementation (issue #418) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1467 — SWP bus lock span
 

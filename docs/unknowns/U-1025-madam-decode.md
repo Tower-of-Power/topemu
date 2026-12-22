@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Register and memory protection"
+question: "How do revision, reset, privilege and access width change MADAM register or fence behavior? (Cold-boot contract settled: `MADAMREV` writes ignored, `MSYSBits` 32-bit R/W drives RAM/fences, `STATUS` bit 0 W0C and `[7:4]` read-only; revision/MMU probes open.)"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1025 — Revision-specific MADAM register, fence and MMU decode
 

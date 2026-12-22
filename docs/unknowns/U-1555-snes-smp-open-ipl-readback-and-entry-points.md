@@ -1,3 +1,11 @@
+---
+system: snes
+component: "S-SMP open IPL"
+question: "Which titles or tests read/checksum $FFC0–$FFFF with CONTROL.7=1, jump into non-$FFC0 stock IPL offsets, or omit $2140 polling during upload?"
+impact: medium
+impact_note: "governs open-IPL qualification under Epic #651 D5."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1555 — Open-IPL qualification boundaries (readback, mid-ROM entry points, upload timing)
 

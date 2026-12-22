@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "DSPP DAC buffer / overrun"
+question: "What are the exact bit positions of `LFTFULL`/`RGTFULL` in `0x0EB`, how does the 64-bit DAC output stack handle over/underflow, and what latches `DSPPError`?"
+impact: medium
+impact_note: "free-running audio output and overrun recovery"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1054 — DSPP AudioOutStatus (0x0EB) bit layout, 64-bit DAC buffer, and overrun DSPPError
 

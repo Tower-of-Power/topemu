@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "CD-DA / sector clocks"
+question: "Which oscillator clocks CD-DA playback and the 75-sector/s disc rate: the Mega CD crystal domain, the MD master clock, or a drive-local clock?"
+impact: medium
+impact_note: scheduler needs a third clock domain decision
+---
 # U-0025 — Which oscillator clocks CD-DA samples and the disc sector rate
 
 - System: `mcd`

@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Memory card detect, write-protect and hot insertion"
+question: "In what order do CD1 and CD2 change during insertion and removal, what does the write-protect bit read with no card, does the card itself refuse writes when its..."
+impact: low
+impact_note: card insertion and ejection while the machine runs
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2460 — Memory card detect, write-protect and hot insertion
 

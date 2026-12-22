@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "Floating-point edge encodings and flags"
+question: "How does silicon encode underflow and overflow at rounding boundaries, propagate signed zero, and set sticky status on trap and conversion combinations?"
+impact: high
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1708 — Floating-point edge encodings and flags
 

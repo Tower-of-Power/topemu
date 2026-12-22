@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6261"
+question: "Which analog levels and colour-difference coefficients turn the HuC6261's Y, U and V outputs into the picture a television shows?"
+impact: medium
+impact_note: every colour on screen
+filed_from: "[HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1744 — HuC6261 analog YUV output
 

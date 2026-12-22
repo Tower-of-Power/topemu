@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CEL bus timing"
+question: "How many ticks elapse between each CEL fetch, pixel commit, pause request and final drain?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1033 — CEL fetch, render and pause latency
 
 - **Question** — How many ticks elapse between each CEL fetch, pixel commit, pause request and final drain?

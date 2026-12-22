@@ -1,3 +1,9 @@
+---
+system: md
+component: "Mapper required by the owner's RoadRash_v1.0.1 image"
+question: "Which board or emulator compatibility convention does the reported > 32 MiB image require? Does it use SSF-FS, ordinary wide bank writes, or another device?"
+impact: unrated
+---
 # U-0534 — Mapper required by the owner's RoadRash_v1.0.1 image
 
 - System/component: `md` / cartridge selection

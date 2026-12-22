@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Barcode Boy reader clock"
+question: "What is the reader's clock period and how do byte gaps, rearm and abort interact?"
+impact: high
+impact_note: "Reception depends on SC.7 and interrupt timing"
+filed_from: "[Barcode Boy](../../crates/top-core/src/gb/barcode.rs) and [Pocket Sonar](../../crates/top-core/src/gb/cart/sonar.rs) specs (issue #821)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2018 — Barcode Boy reader clock and byte spacing
 

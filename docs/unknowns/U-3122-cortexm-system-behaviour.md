@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "Cortex-M system behaviour of ELF programs"
+question: "Does any ELF program rely on exceptions, `SVC`, `PRIMASK`, `SysTick`, the DWT cycle counter, `CPACR` to enable the FPU, an unaligned fault, or on `BX` to an `EXC_RETURN`-like address?"
+impact: low
+impact_note: "programs with handlers or FPU set-up."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3122 — Cortex-M system behaviour of ELF programs
 

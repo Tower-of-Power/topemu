@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Decoder SRAM / C2"
+question: "Which SRAM and address lines are fitted per LC89513/LC89515 board, and is C2 wired?"
+impact: medium
+impact_note: buffer wrap and error status
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0718 — decoder sram capacity and c2
 

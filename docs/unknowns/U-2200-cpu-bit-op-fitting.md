@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "CPU profile"
+question: "Which Mikey revisions implement RMB/SMB/BBR/BBS, and do any Lynx II units share the Lynx I decode?"
+impact: high
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2200 — Mikey revision and Rockwell bit instructions
 

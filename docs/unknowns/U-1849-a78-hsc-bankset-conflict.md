@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "HSC and XM at $3000"
+question: "Who drives `$3000` when a 52 KiB BankSet cart is behind a HSC or XM?"
+impact: low
+impact_note: "read the expansion's address decode, or boot a 52 KiB BankSet test ROM through a real HSC and XM."
+filed_from: "[HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21"
+---
 # U-1849 — HSC against 52 KiB BankSet cartridges
 
 - System: `a7800`

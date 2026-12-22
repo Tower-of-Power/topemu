@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CEL palette"
+question: "Which PLUT entries are overwritten by each format, and how do reserved depth and REP8 bits read?"
+impact: medium
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1030 — PLUT loads and decoder edge cases
 
 - **Question** — Which PLUT entries are overwritten by each format, and how do reserved depth and REP8 bits read?

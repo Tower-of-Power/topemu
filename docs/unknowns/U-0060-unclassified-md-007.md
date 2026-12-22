@@ -1,3 +1,10 @@
+---
+system: md
+component: "Unclassified (known-bugs MD-007)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Intro desync predates the related..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0060 — Undiagnosed divergence: Golden Axe III [MD-007]
 
 - System: `md`

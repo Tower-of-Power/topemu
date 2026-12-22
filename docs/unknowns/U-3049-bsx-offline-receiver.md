@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Satellaview receiver idle and time reply"
+question: "What does a stock receiver drive with no RF signal, how does it handle an unserved channel, and does channel zero produce a time reply with the receiver offline?"
+impact: medium
+impact_note: "The station menus and guest polling code can observe status changes, packet framing and time availability."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3049 — Satellaview receiver idle and time reply
 

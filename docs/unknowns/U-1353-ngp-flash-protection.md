@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Flash protection"
+question: "What locks ship set, and can the console verify, set or clear them?"
+impact: medium
+impact_note: a missing lock can allow unintended code or save erasure
+---
 # U-1353 — Flash protection
 
 ## Question

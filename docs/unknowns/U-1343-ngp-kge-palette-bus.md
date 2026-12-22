@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Palette byte accesses and output latency"
+question: "How do color palette byte access and DAC output timing behave?"
+impact: medium
+impact_note: raster palette changes
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1343 · Palette byte accesses and output latency
 

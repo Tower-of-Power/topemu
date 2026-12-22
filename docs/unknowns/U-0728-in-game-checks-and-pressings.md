@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "In-game protection"
+question: "Which pressings and BIOS combinations take in-game protection paths, and what do they depend on?"
+impact: medium
+impact_note: "per-title playability"
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0728 — in game checks and pressings
 

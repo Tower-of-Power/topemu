@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Tray and media state"
+question: "When do door, media, spindle and FIFO/interrupt indications change on each mechanism?"
+impact: high
+impact_note: empty boot and disc swaps
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1064 — door, spindle and media-change transitions
 

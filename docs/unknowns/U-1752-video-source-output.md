@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6273 output to the HuC6261"
+question: "How does the HuC6261 interpret bits 11:9 in full 12-bit mode, and how do video routing, palette offset and transparency interact for each encoding?"
+impact: medium
+impact_note: "wrong colours or layering in the card composition."
+filed_from: "[PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21"
+---
 # U-1752 — HuC6273 output to the HuC6261
 
 ## Question

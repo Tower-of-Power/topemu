@@ -1,3 +1,10 @@
+---
+system: md
+component: "Keyboards"
+question: "What are the Saturn/PS/2-converter keyboard acknowledgment latency, partial-packet and queue semantics, layout variants, and any Sega MD-port keyboard protocol?"
+impact: low
+impact_note: keyboard homebrew
+---
 # U-0172 — Keyboard acknowledgment latency, queue semantics and variants
 
 - System: `md`

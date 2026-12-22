@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Cartridge adapter"
+question: "Do MD periodic refresh or adapter CM refresh cycles delay a 68000 access at $880000–$9FFFFF, and at which phase?"
+impact: medium
+impact_note: "changes cartridge occupancy and the first grant to a simultaneous SH-2 request"
+---
 # U-0323 — Refresh waits on the 32X high cartridge windows
 
 - System: `32x`

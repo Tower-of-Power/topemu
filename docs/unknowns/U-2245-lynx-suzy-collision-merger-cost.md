@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy collision timing"
+question: "Which physical micro-operations cause the 10/18-tick collision budgets, and when can video or XOR work overlap them?"
+impact: high
+impact_note: "Collision group budgets and XOR/merger overlap"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2245 — Collision group budgets and XOR/merger overlap
 

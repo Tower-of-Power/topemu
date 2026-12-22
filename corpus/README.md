@@ -8,6 +8,11 @@ Chip oracle tests look under `$TOP_CORPUS_DIR/oracles/`. See the
 [trace format](../docs/specs/ORACLE-TRACE-FORMAT.md), the
 [CPU vector format](../docs/specs/CPU-VECTOR-FORMAT.md) and `corpus/oracles/*.sha256`.
 
+## Atari 8-bit computer test media
+
+The [Atari 8-bit catalogue](oracles/A8.md) covers firmware, the No-Intro
+media inventory and Acid800 1.2.
+
 ## Atari Lynx test ROMs
 
 The [Lynx hardware test catalogue](../testroms/lynx/README.md#public-hardware-tests)

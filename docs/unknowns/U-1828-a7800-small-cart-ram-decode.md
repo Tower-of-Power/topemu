@@ -1,3 +1,10 @@
+---
+system: a7800
+component: "Small cartridge RAM decode"
+question: "Which other PCB revisions mirror or partially decode their 8 KiB SRAM, and does the 2 KiB Rescue on Fractalus circuit decode beyond $4fff?"
+impact: medium
+filed_from: "[S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581)"
+---
 # U-1828 — Small cartridge RAM decode
 
 - System: `a7800`

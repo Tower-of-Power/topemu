@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "V810 GDB client"
+question: "Does a GDB build with a V810 target exist, what layout does it use, and does the V810 LLDB behave as its sources suggest?"
+impact: low
+impact_note: "external debugging only."
+filed_from: "V810 GDB client (T-FX-GDB #773)"
+---
 # U-1723 — V810 GDB client
 
 ## Question

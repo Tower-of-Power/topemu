@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "XBUS drive variants"
+question: "Which drive IDs, protocol families and enumeration behaviors apply per board revision?"
+impact: high
+impact_note: selects the guest driver
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1061 — per-board drive identification and XBUS enumeration
 

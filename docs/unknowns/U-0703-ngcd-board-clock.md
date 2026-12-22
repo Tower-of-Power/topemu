@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Neo Geo CD board crystal and clock distribution"
+question: "Which crystal, dividers and raster totals are wired on each board and regional variant, including the YM2610 input?"
+impact: high
+impact_note: field rate and all chip timing
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0703 — Neo Geo CD board crystal and clock distribution
 

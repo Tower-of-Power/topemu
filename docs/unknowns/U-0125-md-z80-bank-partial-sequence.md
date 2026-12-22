@@ -1,3 +1,11 @@
+---
+system: md
+component: "Z80 bank register"
+question: "Does each $6000 write shift the bank immediately, or only the ninth write commit it?"
+impact: medium
+impact_note: drivers that write the bank register a number of times other than nine
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0125 — Z80 bank register: shift every write, or commit on the ninth?
 
 - System: `md`

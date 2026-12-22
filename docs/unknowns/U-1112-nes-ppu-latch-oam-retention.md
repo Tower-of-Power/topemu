@@ -1,3 +1,11 @@
+---
+system: nes
+component: "PPU I/O latch and OAM retention"
+question: "How do I/O latch and OAM retention vary across revisions, and which PPUs retain OAMADDR through reset?"
+impact: medium
+impact_note: "long delays between I/O reads and extended forced blank can affect visible state"
+filed_from: "NES PPU research (#499)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1112 — PPU I/O latch and OAM retention
 

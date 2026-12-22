@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "Harmony time"
+question: "Does anything observable depend on running the whole program at the strobe, such as a second CALLFUNCTION during a stall, 6507 writes to cartridge registers during a stall, or the instruction budget?"
+impact: medium
+impact_note: "a frame that overruns its time may start a second call."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1482 — Run-to-completion, nested calls and 6507 activity during a stall
 

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Island scheduling"
+question: "How much independent execution is available between joins?"
+impact: high
+impact_note: determines whether two threads can reach real time
+---
 # U-0310 — How much independent execution does the 32X boundary permit?
 
 ## Question

@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "CDZ boot check"
+question: "What are the CDZ checksum spans, record layouts, ECC bypass sequence and auxiliary-sector rule?"
+impact: medium
+impact_note: "CDZ boot check"
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0727 — cdz checksum and auxiliary sector
 
