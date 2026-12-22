@@ -323,6 +323,7 @@ impl Stateful for PcfxMachine {
     fn load_scalars(&mut self, s: &PcfxScalars) {
         self.cpu = cpu(s).expect("validated V810 snapshot and receipt");
         self.clock = s.board.clock;
+        self.settle_until = self.clock.king_at + super::Q;
         self.bus.gates = s.board.gates;
         self.bus.kport = s.input;
         self.bus.encoder.load_scalars(&s.encoder);

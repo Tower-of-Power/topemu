@@ -316,6 +316,19 @@ impl Render {
             master + u64::from(divider) * sprite_cost(mwr) * u64::from(self.next_cells.len);
     }
 
+    /// First search strobe, background slot or window end at or after `now`.
+    pub(super) fn next_event(&self, now: u64) -> u64 {
+        let bg = if self.bg.live() {
+            [self.bg.next, self.bg.end]
+        } else {
+            [NEVER; 2]
+        };
+        [self.search_at, bg[0], bg[1]]
+            .into_iter()
+            .filter(|&at| at >= now)
+            .fold(NEVER, u64::min)
+    }
+
     pub(super) const fn sprite_slot_reserved(&self, now: u64) -> bool {
         self.sprite_start <= now && now < self.sprite_reserved_until
     }

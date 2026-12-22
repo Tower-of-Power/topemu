@@ -398,6 +398,42 @@ impl CdDrive {
         Ok(output)
     }
 
+    /// Clocks that would only count down the sector and sample timers.
+    #[must_use]
+    pub fn quiet_clocks(&self) -> u32 {
+        let s = &self.state;
+        let read = if self.phase() == ScsiPhase::MessageOut {
+            u32::MAX
+        } else if s.header_pending {
+            0
+        } else if s.read_left == 0 {
+            u32::MAX
+        } else if s.read_timer > 1 {
+            s.read_timer - 1
+        } else if s.fifo_len as usize > FIFO - RAW {
+            u32::MAX
+        } else {
+            0
+        };
+        let audio = match self.sample_step() {
+            Some(step) => (SAMPLE_PERIOD - 1 - s.sample_acc) / step.max(1),
+            None if s.mute_pending => 0,
+            None => u32::MAX,
+        };
+        read.min(audio)
+    }
+
+    /// Pass `clocks` clocks, at most [`CdDrive::quiet_clocks`].
+    pub fn coast(&mut self, clocks: u32) {
+        let reading = self.phase() != ScsiPhase::MessageOut && self.state.read_left != 0;
+        if reading && self.state.read_timer > 1 {
+            self.state.read_timer -= clocks;
+        }
+        if let Some(step) = self.sample_step() {
+            self.state.sample_acc += clocks * step;
+        }
+    }
+
     const fn phase(&self) -> ScsiPhase {
         match self.state.phase {
             0 => ScsiPhase::DataOut,

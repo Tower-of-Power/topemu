@@ -58,6 +58,12 @@ pad change and reports the PC set with the device activity. Set
 `PCFX_STALL_FIELDS=0` to always use the full budget. A stationary screen
 with a healthy polling loop can trigger this heuristic.
 
+The probe normally observes the board, which visits every CPU clock.
+`PCFX_RUN=play` uses the path that games run on instead. It skips clocks on
+which no chip can act, reports the host time per field and leaves the device
+counts empty. `PCFX_RUN=compare` runs both paths side by side and requires the
+same state file, picture and sound after every field.
+
 ## Desk audit
 
 Traced the board header and ADR-0037 against the device implementations.

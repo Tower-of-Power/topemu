@@ -44,12 +44,22 @@ enum Mode {
     HuExe,
 }
 
+/// Which run path a probe drives. The observed one visits every clock.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Observed,
+    Play,
+    /// Both, comparing state, picture and sound after every field.
+    Compare,
+}
+
 struct Options {
     mode: Mode,
     frames: u64,
     stall: u64,
     pad: BTreeMap<u64, u16>,
     dump: Option<PathBuf>,
+    run: Run,
     fxbmp: bool,
 }
 
@@ -89,6 +99,12 @@ impl Options {
             stall: number("PCFX_STALL_FIELDS", 90),
             pad,
             dump: env::var_os("PCFX_PNG_DIR").map(PathBuf::from),
+            run: match env::var("PCFX_RUN").as_deref() {
+                Err(_) | Ok("observed") => Run::Observed,
+                Ok("play") => Run::Play,
+                Ok("compare") => Run::Compare,
+                Ok(value) => panic!("unknown PCFX_RUN {value:?}"),
+            },
             fxbmp: env::var_os("PCFX_FXBMP").is_some_and(|value| value == "1"),
         }
     }
@@ -391,6 +407,24 @@ struct Capture {
 }
 
 impl Capture {
+    fn new() -> Self {
+        Self {
+            rgb: Vec::new(),
+            samples: 0,
+            energy: [0; 2],
+            peak: [0; 2],
+            parity: Parity::Progressive,
+        }
+    }
+
+    /// Whether both saw the same picture and sound so far.
+    fn same(&self, other: &Self) -> bool {
+        self.rgb == other.rgb
+            && self.samples == other.samples
+            && self.energy == other.energy
+            && self.peak == other.peak
+    }
+
     fn begin(&mut self, parity: Parity) {
         self.parity = parity;
         let size = WIDTH * HEIGHT * 3 * if parity == Parity::Progressive { 1 } else { 2 };
@@ -549,13 +583,7 @@ fn boot_board(options: &Options) -> Option<(System<Pcfx>, Option<u32>)> {
     Some(boot)
 }
 
-#[test]
-#[ignore = "maintainer PC-FX media acceptance probe"]
-fn pcfx_acceptance() {
-    let options = Options::read();
-    let Some((mut core, entry)) = boot_board(&options) else {
-        return;
-    };
+fn connect(core: &mut System<Pcfx>, mode: Mode) {
     core.submit_pcfx(
         Time::pcfx(0),
         PcfxHostEvent::Device {
@@ -564,10 +592,35 @@ fn pcfx_acceptance() {
         },
     )
     .unwrap();
-    if options.mode == Mode::Audio {
-        start_audio(&mut core);
+    if mode == Mode::Audio {
+        start_audio(core);
     }
+}
 
+/// Neither run asks for a stop, so only the type of the reason differs.
+fn plain<R: std::fmt::Debug>(outcome: RunOutcome<R>) -> RunOutcome<()> {
+    match outcome {
+        RunOutcome::Reached(cut) => RunOutcome::Reached(cut),
+        other => panic!("PC-FX run stopped: {other:?}"),
+    }
+}
+
+fn state(core: &System<Pcfx>) -> Vec<u8> {
+    let mut tools = core.pcfx_file_tools().unwrap();
+    let mut image = vec![0; tools.bound];
+    let len = core.pcfx_save_file(&mut image, &mut tools).unwrap();
+    image.truncate(len);
+    image
+}
+
+#[test]
+#[ignore = "maintainer PC-FX media acceptance probe"]
+fn pcfx_acceptance() {
+    let options = Options::read();
+    let Some((mut core, entry)) = boot_board(&options) else {
+        return;
+    };
+    connect(&mut core, options.mode);
     let mut exec = Inspect::trace(
         Trace {
             entry,
@@ -575,13 +628,13 @@ fn pcfx_acceptance() {
         },
         TableKind::Exact,
     );
-    let mut capture = Capture {
-        rgb: Vec::new(),
-        samples: 0,
-        energy: [0; 2],
-        peak: [0; 2],
-        parity: Parity::Progressive,
-    };
+    let mut capture = Capture::new();
+    let mut twin = (options.run == Run::Compare).then(|| {
+        let (mut twin, _) = boot_board(&options).expect("second board");
+        connect(&mut twin, options.mode);
+        (twin, Capture::new())
+    });
+    let started = std::time::Instant::now();
     let mut fields = 0;
     let mut picture = [0; 20];
     let mut watchdog = LoopWatch::default();
@@ -596,7 +649,30 @@ fn pcfx_acceptance() {
         let field = core.pcfx_field();
         capture.begin(field.parity());
         exec.obs.pc.clear();
-        let outcome = core.run_pcfx_field(&mut exec, field, &mut capture);
+        let outcome = if options.run == Run::Play {
+            plain(core.run_pcfx_field(&mut Play, field, &mut capture))
+        } else {
+            core.run_pcfx_field(&mut exec, field, &mut capture)
+        };
+        if let Some((twin, other)) = &mut twin {
+            if let Some(&buttons) = options.pad.get(&frame) {
+                twin.submit_pcfx(twin.cut(), PcfxHostEvent::Pad { port: 0, buttons })
+                    .unwrap();
+            }
+            other.begin(field.parity());
+            let fast = plain(twin.run_pcfx_field(&mut Play, twin.pcfx_field(), other));
+            assert_eq!(fast, outcome, "outcome of field {frame}");
+            let states = [state(twin), state(&core)];
+            if states[0] != states[1] {
+                if let Some(directory) = &options.dump {
+                    for (name, bytes) in ["play", "observed"].iter().zip(&states) {
+                        fs::write(directory.join(format!("{name}.state")), bytes).unwrap();
+                    }
+                }
+                panic!("state after field {frame}");
+            }
+            assert!(other.same(&capture), "output of field {frame}");
+        }
         picture = Sha1::digest(&capture.rgb).into();
         if !matches!(outcome, RunOutcome::Reached(_)) {
             fault = Some(outcome);
@@ -619,6 +695,10 @@ fn pcfx_acceptance() {
             break;
         }
     }
+    println!(
+        "host time per field={:?}",
+        started.elapsed() / u32::try_from(fields.max(1)).unwrap()
+    );
     report(&core, &exec.obs, &capture, fields, reason, picture);
     if let Some(directory) = options.dump {
         capture.dump(&directory);
