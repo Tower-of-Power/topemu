@@ -112,7 +112,7 @@ impl PcfxBackups {
 
     pub(crate) fn rebase(&mut self, system: &System<Pcfx>) {
         self.visit(system, |state, _, generation| {
-            state.observed_generation = generation
+            state.observed_generation = generation;
         });
     }
 
