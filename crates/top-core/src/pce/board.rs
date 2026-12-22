@@ -628,7 +628,7 @@ impl System<Pce> {
         single_video: bool,
     ) -> Result<Self, PceError> {
         let card = SlotCard::new(rom, profile.mapper)?;
-        let mut params = Parameters::new(profile, card.bytes());
+        let mut params = Parameters::new(profile, card.bytes(), single_video);
         let expansion = if let Some(boot) = boot {
             if !boot.board.accepts_firmware(rom.len()) {
                 return Err(PceError::RomSize);
