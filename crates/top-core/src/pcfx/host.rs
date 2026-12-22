@@ -216,6 +216,27 @@ impl Event {
 }
 
 impl System<Pcfx> {
+    /// The device `port` holds at `at`: the mounted one, then every queued swap
+    /// stamped no later than `at`. `None` for a port the console does not have.
+    #[must_use]
+    pub fn pcfx_port_device(&self, port: u8, at: Time) -> Option<PcfxPortDevice> {
+        let ports = &self.machine.sys.bus.kport.ports;
+        let mounted = ports.iter().nth(usize::from(port))?.device;
+        Some(
+            self.machine
+                .sys
+                .clock
+                .host
+                .iter()
+                .flatten()
+                .take_while(|event| event.at <= at.edge)
+                .fold(mounted, |held, event| match event.decode() {
+                    PcfxHostEvent::Device { port: to, device } if to == port => device,
+                    _ => held,
+                }),
+        )
+    }
+
     /// Queue for admission at the given stamp (reset and debug writes round up to a clock).
     ///
     /// # Errors

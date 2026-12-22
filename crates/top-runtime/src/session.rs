@@ -62,6 +62,10 @@ runtime_rewind!(
     top_session::TdoSession,
     top_session::TdoSession::integrity_mode
 );
+runtime_rewind!(
+    top_session::PcfxSession,
+    top_session::PcfxSession::integrity_mode
+);
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,

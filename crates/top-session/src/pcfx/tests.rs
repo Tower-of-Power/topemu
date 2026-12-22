@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: MPL-2.0
+use alloc::{vec, vec::Vec};
+use core::num::{NonZeroU8, NonZeroU64};
+
+use top_host_api::{
+    AudioSink, CoreSession, DebugError, Effect, EffectSink, EventError, ExecutionPhase,
+    FrameOutputs, HostEvent, HostEventKind, PcmBatch, PortSet, ResetKind, RunControl, RunOutcome,
+    StateContext, StateError, Time, VideoOut,
+};
+
+use super::{input::pad_word, *};
+use crate::IntegrityClaim;
+
+#[path = "../../../../testroms/pcfx/v810.rs"]
+mod fixture;
+
+fn bios() -> PcfxBios {
+    PcfxBios::synthetic(fixture::mailbox_image().into_boxed_slice()).unwrap()
+}
+
+fn boot(fxbmp: bool) -> PcfxSession {
+    let boot = PcfxBoot {
+        bios: bios(),
+        fxbmp,
+        disc: None,
+    };
+    PcfxSession::boot(boot, NonZeroU64::MIN).unwrap()
+}
+
+#[derive(Default)]
+struct Collect {
+    audio: usize,
+}
+
+impl AudioSink for Collect {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        self.audio += batch.frames.len();
+    }
+}
+
+struct Ignore;
+
+impl EffectSink for Ignore {
+    fn stage(&mut self, _: Effect) {}
+}
+
+/// Run one retained field; returns the picture size and the sample count.
+fn field(session: &mut PcfxSession) -> ((u32, u32), usize) {
+    let mut audio = Collect::default();
+    let mut effects = Ignore;
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut effects,
+    };
+    let control = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+    let size = match out.video {
+        VideoOut::Software(frame) => (frame.width, frame.height),
+        _ => panic!("no picture"),
+    };
+    (size, audio.audio)
+}
+
+fn pad(session: &mut PcfxSession, buttons: u16) -> Result<(), EventError> {
+    session.push_event(HostEvent {
+        at: None,
+        kind: HostEventKind::Pad { port: 0, buttons },
+    })
+}
+
+#[test]
+fn boots_with_a_pad_and_delivers_fields() {
+    let mut session = boot(false);
+    assert_eq!(session.device(0), Some(1));
+    assert_eq!(session.device(1), Some(0));
+    assert_eq!(session.device(2), None);
+    assert!(session.media().is_none());
+    assert!(session.slot_ready());
+    let (size, samples) = field(&mut session);
+    assert_eq!(size, (1024, 240));
+    assert!(samples > 0);
+    assert!(session.slot_ready());
+    assert!(session.digests().is_some());
+    assert!(session.take_field_cadence().is_some());
+}
+
+#[test]
+fn disc_launch_is_refused_until_the_drive_is_mounted() {
+    let tracks = vec![top_core::CdTrack {
+        start: 0,
+        index_one: 150,
+        data: false,
+    }];
+    let media = top_core::CdMedia::try_new(tracks.into_boxed_slice(), 152).unwrap();
+    let boot = PcfxBoot {
+        bios: bios(),
+        fxbmp: false,
+        disc: Some(media),
+    };
+    assert_eq!(
+        PcfxSession::boot(boot, NonZeroU64::MIN).err(),
+        Some(PcfxLaunchError::DiscUnsupported)
+    );
+}
+
+#[test]
+fn host_pad_bits_follow_the_board_layout() {
+    // (libretro id, board bit)
+    for (host, guest) in [
+        (8, 0),
+        (0, 1),
+        (1, 2),
+        (9, 3),
+        (10, 4),
+        (11, 5),
+        (2, 6),
+        (3, 7),
+        (4, 8),
+        (7, 9),
+        (5, 10),
+        (6, 11),
+        (12, 12),
+        (13, 14),
+    ] {
+        assert_eq!(pad_word(1 << host), 1 << guest, "host bit {host}");
+    }
+}
+
+#[test]
+fn mouse_needs_a_mouse_in_its_port() {
+    let mut session = boot(false);
+    let motion = |port| HostEvent {
+        at: None,
+        kind: HostEventKind::Mouse {
+            port,
+            dx: 4,
+            dy: -2,
+            buttons: 1,
+        },
+    };
+    assert_eq!(session.push_event(motion(0)), Err(EventError::Unsupported));
+    assert_eq!(pad(&mut session, 1), Ok(()));
+    // Hosts poll both seats; an empty one drops the pad.
+    assert_eq!(
+        session.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Pad {
+                port: 1,
+                buttons: 1
+            },
+        }),
+        Ok(())
+    );
+    session.set_device(1, 2).unwrap();
+    assert_eq!(session.device(1), Some(2));
+    assert_eq!(session.push_event(motion(1)), Ok(()));
+}
+
+#[test]
+fn states_replay_identically_and_reject_other_identities() {
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let mut session = boot(true);
+        field(&mut session);
+        pad(&mut session, 1 << 8).unwrap();
+        let state = session.save_bytes(context).unwrap();
+        field(&mut session);
+        let expected = (session.state_hash().unwrap(), session.digests());
+        session.load_bytes(context, &state).unwrap();
+        field(&mut session);
+        assert_eq!((session.state_hash().unwrap(), session.digests()), expected);
+
+        let mut corrupt = state.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        let cut = session.cut();
+        assert_eq!(
+            session.load_bytes(context, &corrupt),
+            Err(StateError::Invalid)
+        );
+        assert_eq!(session.cut(), cut);
+    }
+    let state = boot(true).save_bytes(StateContext::File).unwrap();
+    assert!(boot(false).load_bytes(StateContext::File, &state).is_err());
+    assert_eq!(
+        boot(true).save_bytes(StateContext::Netplay),
+        Err(StateError::Unsupported)
+    );
+}
+
+#[test]
+fn rewind_returns_to_an_earlier_field() {
+    let mut session = boot(false);
+    assert!(session.configure_rewind(16 << 20, 8));
+    field(&mut session);
+    let capture = session.capture_rewind().unwrap().unwrap();
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    let (cut, hash) = (session.cut(), session.state_hash().unwrap());
+    field(&mut session);
+    let capture = session.capture_rewind().unwrap().unwrap();
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    session.rewind(1).unwrap();
+    assert_eq!(session.cut(), cut);
+    assert_eq!(session.state_hash().unwrap(), hash);
+}
+
+#[test]
+fn run_ahead_leaves_the_retained_timeline_unchanged() {
+    let mut plain = boot(false);
+    let mut ahead = boot(false);
+    ahead.set_run_ahead(NonZeroU8::new(2)).unwrap();
+    for _ in 0..3 {
+        let expected = field(&mut plain);
+        assert_eq!(field(&mut ahead), expected);
+        assert_eq!(ahead.cut(), plain.cut());
+        assert_eq!(ahead.digests(), plain.digests());
+        assert_eq!(ahead.state_hash().unwrap(), plain.state_hash().unwrap());
+    }
+}
+
+#[test]
+fn a_movie_replays_inputs_device_swaps_and_resets() {
+    let mut session = boot(false);
+    session.begin_movie().unwrap();
+    pad(&mut session, 1 << 3).unwrap();
+    session.set_device(1, 2).unwrap();
+    field(&mut session);
+    session.reset(ResetKind::Soft).unwrap();
+    assert_eq!(session.reset(ResetKind::PowerOn), Err(EventError::Refused));
+    // An input stamped after the next cut.
+    session
+        .submit_input(
+            Time::pcfx(session.cut().edge + 1_232),
+            PcfxHostEvent::Pad {
+                port: 0,
+                buttons: 2,
+            },
+        )
+        .unwrap();
+    field(&mut session);
+    let movie = session.finish_movie().unwrap();
+    let expected = (session.cut(), session.state_hash().unwrap());
+
+    let movie = PcfxMovie::decode(&movie.encode().unwrap()).unwrap();
+    assert_eq!(movie.entries().len(), 4);
+    let mut replay = boot(false);
+    replay.play_movie(&movie).unwrap();
+    assert_eq!(pad(&mut replay, 1), Err(EventError::Refused));
+    while replay.cut().edge < movie.end().edge {
+        field(&mut replay);
+    }
+    assert_eq!((replay.cut(), replay.state_hash().unwrap()), expected);
+    field(&mut replay);
+    assert!(!replay.playing_movie());
+
+    let mut corrupt: Vec<u8> = movie.encode().unwrap();
+    corrupt[20] ^= 1;
+    assert!(PcfxMovie::decode(&corrupt).is_err());
+}
+
+#[test]
+fn power_cycle_keeps_what_is_plugged_in() {
+    let mut session = boot(true);
+    session.set_device(1, 2).unwrap();
+    field(&mut session);
+    let cells = session.backup(PcfxSaveStore::Internal).unwrap().0.to_vec();
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.cut(), Time::pcfx(0));
+    assert_eq!(session.device(0), Some(1));
+    assert_eq!(session.device(1), Some(2));
+    assert_eq!(
+        session.backup(PcfxSaveStore::Internal).unwrap().0,
+        cells.as_slice()
+    );
+}
+
+#[test]
+fn fixture_firmware_earns_no_integrity_claim() {
+    let mut session = boot(false);
+    assert!(matches!(
+        session.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    assert!(!session.integrity_mode());
+}
