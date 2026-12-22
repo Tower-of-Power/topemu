@@ -103,7 +103,7 @@ impl Island {
             stream: super::Stream::power(),
             cdd: super::cdd::Cdd::power(toc),
             inserted: None,
-            cpu: M68000::power_on(CONFIG, crate::md::initial_main(), 0),
+            cpu: M68000::power_on(CONFIG, crate::cpu_identity::initial_main(), 0),
             ram: MemBlock::new(
                 MemId {
                     path: *b"scd ",
@@ -206,7 +206,7 @@ impl Island {
         Ok(value)
     }
     pub fn cpu_image(&self) -> top_m68000::Scalars {
-        let mut state = M68000::scalar_seed(crate::md::initial_main(), 0);
+        let mut state = M68000::scalar_seed(crate::cpu_identity::initial_main(), 0);
         self.cpu.save_scalars(&mut state);
         state
     }

@@ -294,7 +294,7 @@ struct BoardScalars {
 
 impl JagMachine {
     pub(super) fn scalars(&self) -> JagScalars {
-        let mut cpu = M68000::scalar_seed(crate::md::initial_main(), 0);
+        let mut cpu = M68000::scalar_seed(crate::cpu_identity::initial_main(), 0);
         self.cpu.save_scalars(&mut cpu);
         JagScalars {
             cd: self.board.cd.as_ref().map(|cd| CdScalars {
