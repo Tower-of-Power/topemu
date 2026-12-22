@@ -344,6 +344,7 @@ impl CartridgeKind {
 enum ReadKind {
     Legacy(CartridgeKind),
     Family(FamilyChoice, Option<DeclaredSystem>),
+    Gba(FamilyChoice),
     Library,
 }
 
@@ -354,6 +355,9 @@ impl ReadKind {
             Self::Family(choice, declared) => {
                 family_candidate(id.path(), head, size, choice, declared).is_some()
             }
+            Self::Gba(choice) => identify_family(Some(id.path()), head, size, None)
+                .and_then(|candidate| candidate.resolve(choice))
+                .is_ok_and(|resolution| resolution.family == crate::Family::GameBoyAdvance),
             Self::Library => {
                 family_candidate(id.path(), head, size, FamilyChoice::Auto, None).is_some()
             }
@@ -363,6 +367,7 @@ impl ReadKind {
     fn name(self) -> &'static str {
         match self {
             Self::Legacy(kind) => kind.name(),
+            Self::Gba(_) => "Game Boy Advance",
             Self::Family(..) | Self::Library => "supported",
         }
     }
@@ -504,6 +509,13 @@ impl Source {
         self.read_kind(ReadKind::Library, Some(MAX_MEMBER))
     }
 
+    pub(crate) fn read_gba(&self, choice: FamilyChoice) -> io::Result<(Vec<u8>, Self)> {
+        self.read_kind(
+            ReadKind::Gba(choice),
+            Some(top_core::gba::cart::ROM_MAX as u64),
+        )
+    }
+
     fn read_kind(&self, kind: ReadKind, max_loose: Option<u64>) -> io::Result<(Vec<u8>, Self)> {
         let mut file = File::open(&self.path)?;
         let mut bytes = Vec::new();
@@ -538,7 +550,7 @@ impl Source {
         let mode = match kind {
             ReadKind::Legacy(_) => ScanMode::Legacy,
             ReadKind::Family(..) => ScanMode::Families,
-            ReadKind::Library => ScanMode::Library,
+            ReadKind::Gba(_) | ReadKind::Library => ScanMode::Library,
         };
         let errors = format.visit(
             file,

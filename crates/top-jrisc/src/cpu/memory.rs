@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Cpu, Tick, Transfer};
+use super::{Cpu, DebugTick, Tick, Transfer};
 use crate::decode::{Decoded, Op, quick};
 use crate::state::{ADDRESS, DMAEN, Gateway, Memory, ResultLatch};
 use crate::{Bus, Kind, Request, Variant, Width};
@@ -50,7 +50,7 @@ impl Cpu {
         d: u32,
         result: ResultLatch,
         slot: bool,
-    ) -> Option<Memory> {
+    ) -> Option<(Memory, u32)> {
         let (kind, width) = match inst.op {
             Op::Loadb => (Kind::Read, Width::Byte),
             Op::Loadw => (Kind::Read, Width::Word),
@@ -86,21 +86,19 @@ impl Cpu {
             Width::Phrase => (u64::from(self.st.hidata) << 32) | u64::from(d),
         };
         let delay = if base.is_some() { 3 } else { 1 };
-        Some(self.normalize(
-            Memory {
-                pc: result.pc,
-                ready: self.now() + delay,
-                address,
-                width,
-                kind,
-                register: result.register,
-                data,
-                late_read: base.is_some() && kind == Kind::Write,
-                slot,
-                irq_stack: false,
-            },
-            base.is_some(),
-        ))
+        let memory = Memory {
+            pc: result.pc,
+            ready: self.now() + delay,
+            address,
+            width,
+            kind,
+            register: result.register,
+            data,
+            late_read: base.is_some() && kind == Kind::Write,
+            slot,
+            irq_stack: false,
+        };
+        Some((self.normalize(memory, base.is_some()), address & ADDRESS))
     }
 
     pub(super) fn can_enqueue(&self, memory: Memory) -> bool {
@@ -290,15 +288,24 @@ impl Cpu {
         }
     }
 
+    fn observe_memory(&self, memory: Memory, debug: &mut DebugTick) {
+        if memory.irq_stack {
+            debug.handler = Some(self.pc());
+        } else {
+            debug.transfer_pc = Some(memory.pc);
+        }
+    }
+
     #[expect(
         clippy::cast_possible_truncation,
         reason = "paired instruction data occupies the low 32 bits"
     )]
-    pub(super) fn advance_memory(
+    pub(super) fn advance_memory<const DEBUG: bool>(
         &mut self,
         bus: &mut impl Bus,
         host_busy: bool,
         tick: &mut Tick,
+        debug: Option<&mut DebugTick>,
     ) -> bool {
         let gateway = self.st.gateway.take().or_else(|| self.start_gateway());
         if let Some(mut gateway) = gateway {
@@ -318,6 +325,9 @@ impl Cpu {
                     },
                 };
                 if let Some(memory) = gateway.operand {
+                    if DEBUG && let Some(debug) = debug {
+                        self.observe_memory(memory, debug);
+                    }
                     self.finish_memory(memory, data);
                 } else if !gateway.discard {
                     self.deliver_fetch(data as u32);
@@ -342,6 +352,9 @@ impl Cpu {
             .filter(|m| m.ready <= self.now() && !m.late_read)
         {
             self.st.local = None;
+            if DEBUG && let Some(debug) = debug {
+                self.observe_memory(memory, debug);
+            }
             let data = self.service_local(memory);
             self.finish_memory(memory, data);
             tick.transfer = Some(Transfer {

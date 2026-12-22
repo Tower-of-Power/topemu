@@ -211,6 +211,72 @@ impl MovieInput {
     }
 }
 
+/// Timestamped CX53 motion. Tag 2 appends to the CX52 record format.
+/// A zero delta releases the held report. Fire and keypad levels use tag 1.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MovieTrackball {
+    pub tick: u64,
+    pub port: u8,
+    pub delta: [i16; 2],
+}
+
+impl MovieTrackball {
+    #[must_use]
+    pub const fn encode(self) -> [u8; 15] {
+        let [t0, t1, t2, t3, t4, t5, t6, t7] = self.tick.to_le_bytes();
+        let [x0, x1] = self.delta[0].to_le_bytes();
+        let [y0, y1] = self.delta[1].to_le_bytes();
+        [
+            t0, t1, t2, t3, t4, t5, t6, t7, 2, self.port, x0, x1, y0, y1, 0,
+        ]
+    }
+
+    #[must_use]
+    pub const fn decode(bytes: [u8; 15]) -> Option<Self> {
+        let [
+            t0,
+            t1,
+            t2,
+            t3,
+            t4,
+            t5,
+            t6,
+            t7,
+            tag,
+            port,
+            x0,
+            x1,
+            y0,
+            y1,
+            flags,
+        ] = bytes;
+        if tag != 2 || port > 3 || flags != 0 {
+            return None;
+        }
+        Some(Self {
+            tick: u64::from_le_bytes([t0, t1, t2, t3, t4, t5, t6, t7]),
+            port,
+            delta: [i16::from_le_bytes([x0, x1]), i16::from_le_bytes([y0, y1])],
+        })
+    }
+
+    /// Build a host report with fire released. Native movie replay takes
+    /// fire levels from the paired [`MovieInput`] record.
+    #[must_use]
+    pub const fn host_event(self) -> HostEvent {
+        HostEvent {
+            at: Some(Time::md(self.tick)),
+            kind: HostEventKind::Trackball {
+                port: self.port as u32,
+                input: crate::TrackballInput {
+                    delta: self.delta,
+                    buttons: 0,
+                },
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

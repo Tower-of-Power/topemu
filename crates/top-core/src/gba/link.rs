@@ -427,9 +427,10 @@ impl GbaLinkMachine {
 
     fn step<const REVERSE: bool>(&mut self, edge: u64, out: &mut dyn GbaLinkOutput) {
         let count = self.seats.len();
+        let mut cart_irqs = [0; MAX_SEATS];
         for i in indices::<REVERSE>(count) {
             let seat = &mut self.seats[i];
-            seat.begin_edge(
+            let (_, cart_irq) = seat.begin_edge(
                 edge,
                 &mut SeatOutput {
                     seat: seat_id(i),
@@ -437,6 +438,7 @@ impl GbaLinkMachine {
                 },
                 false,
             );
+            cart_irqs[i] = cart_irq;
         }
         let input = self.resolve::<REVERSE>(edge, true);
         let round = self.round_edge(edge);
@@ -457,6 +459,7 @@ impl GbaLinkMachine {
                 edge,
                 &mut output,
                 combine(input[i], combine(round[i], scheduled[i])),
+                cart_irqs[i],
                 &mut None,
             ));
             if seat.board.fields != field {

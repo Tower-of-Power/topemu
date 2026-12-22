@@ -20,4 +20,16 @@ Trace IRQ and busy observations against a card timer, including command macros a
 
 ## Current implementation choice
 
+The front end consumes one command halfword and can enqueue one macro halfword
+per V810 cycle when their engines can advance. FIFO causes latch on threshold
+entry. CMDONE asserts on the final insertion into the FIFO. Primitive setup
+uses the documented reference estimates of 215 unlit or 240 lit cycles per
+new vertex. Drawing effects are committed when dispatched, with their estimated
+work cost fencing later operations and delaying readback completion. An SCT
+start while another list is active leaves the active list running. A raster hit
+from Hsync follows HSY by three cycles. An immediate write-created comparator
+match asserts in the write cycle. Vertical software swaps use Vsync and
+automatic swaps use the Vblank-start divider. The TE diagnostics report the
+modeled queue and work state, pending hardware microcode and file-bank traces.
+
 The drawing engines return deterministic cycle estimates from the documented throughput. A sprite step advances one phase or one output sample. Scan-out presents the stored word before clearing enabled upper-plane bits. A back-buffer pixel with both validity bits clear compares against the clear Z value. The drawing engine accepts separate Hblank, Vsync, and automatic frame-sync triggers.

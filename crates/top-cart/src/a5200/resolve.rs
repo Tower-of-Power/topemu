@@ -51,6 +51,22 @@ pub struct Resolution<'a> {
     pub conflicting_hints: bool,
 }
 
+impl Resolution<'_> {
+    /// Check the hash claim against the actual normalized bytes and concrete
+    /// catalogue scheme. Resolution fields are also used as host metadata.
+    #[must_use]
+    pub fn has_catalogued_scheme(&self) -> bool {
+        self.provenance == Provenance::Hash
+            && catalogue_fact(self.payload, &format!("{:x}", Sha1::digest(self.payload)))
+                .and_then(|fact| fact.scheme)
+                == Some(self.scheme)
+    }
+}
+
+fn catalogue_fact(payload: &[u8], sha1: &str) -> Option<Fact> {
+    lookup_sha1(sha1).filter(|fact| fact.payload_bytes == payload.len())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResolveError {
     TruncatedHeader,
@@ -148,7 +164,7 @@ fn split(input: &[u8]) -> Result<(&[u8], HeaderEvidence), ResolveError> {
 pub fn resolve(input: &[u8], explicit: Option<Scheme>) -> Result<Resolution<'_>, ResolveError> {
     let (payload, header) = split(input)?;
     let sha1 = format!("{:x}", Sha1::digest(payload));
-    let fact = lookup_sha1(&sha1).filter(|fact| fact.payload_bytes == payload.len());
+    let fact = catalogue_fact(payload, &sha1);
     let by_hash = fact.and_then(|fact| fact.scheme);
     let by_header = match header {
         HeaderEvidence::Valid(scheme) => Some(scheme),
