@@ -14,8 +14,8 @@ use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     CdMedia, Play, Slot, System,
     pcfx::{
-        Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxField, PcfxHostEvent, PcfxMachine,
-        PcfxPortDevice, PcfxProfile, PcfxSaveStore, PcfxTimebase,
+        HuExeProgram, Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxBoard, PcfxField,
+        PcfxHostEvent, PcfxMachine, PcfxPortDevice, PcfxProfile, PcfxSaveStore, PcfxTimebase,
     },
     profile::{Callbacks, Hooks, Stage},
 };
@@ -79,6 +79,32 @@ pub struct PcfxBoot {
     /// The disc set in order, in the timeline shape every CD family imports.
     /// The first is mounted at power-on; empty boots the console without one.
     pub discs: Vec<CdMedia>,
+    /// Ordered PC-FXGA uploads. A direct boot requires an empty disc set.
+    pub program: Option<HuExeProgram>,
+}
+
+impl PcfxBoot {
+    /// Disc or empty-tray boot with firmware already resolved for the board.
+    #[must_use]
+    pub const fn disc(bios: PcfxBios, fxbmp: bool, discs: Vec<CdMedia>) -> Self {
+        Self {
+            bios,
+            fxbmp,
+            discs,
+            program: None,
+        }
+    }
+
+    /// Direct boot of an ordered upload with PC-FXGA firmware.
+    #[must_use]
+    pub const fn huexe(bios: PcfxBios, fxbmp: bool, program: HuExeProgram) -> Self {
+        Self {
+            bios,
+            fxbmp,
+            discs: Vec::new(),
+            program: Some(program),
+        }
+    }
 }
 
 /// A refused PC-FX boot with host backup images.
@@ -99,7 +125,7 @@ impl core::fmt::Display for PcfxBackupBootError {
 
 impl core::error::Error for PcfxBackupBootError {}
 
-/// Native PC-FX session for one resolved console profile.
+/// Native PC-FX session for one resolved board profile.
 #[allow(clippy::struct_excessive_bools)] // Independent timeline flags.
 pub struct PcfxSession {
     system: System<Pcfx>,
@@ -141,18 +167,20 @@ struct Predictor {
 
 /// Build the board and plug in its port devices.
 fn power_on(
+    profile: PcfxProfile,
     bios: PcfxBios,
-    fxbmp: bool,
     discs: Box<[CdMedia]>,
+    program: Option<&HuExeProgram>,
     instance: NonZeroU64,
     ports: [PcfxPortDevice; 2],
 ) -> Result<System<Pcfx>, PcfxBiosError> {
-    let mut system = System::pcfx_power_on_with_discs(
-        PcfxProfile::console(&bios, fxbmp),
-        bios,
-        instance,
-        discs,
-    )?;
+    let mut system = match program {
+        Some(program) if discs.is_empty() => {
+            System::pcfx_power_on_with_program(profile, bios, instance, program)?
+        }
+        Some(_) => return Err(PcfxBiosError::DiscSet),
+        None => System::pcfx_power_on_with_discs(profile, bios, instance, discs)?,
+    };
     for (port, device) in (0u8..).zip(ports) {
         if device != PcfxPortDevice::None {
             // A fresh queue at cut zero accepts both ports.
@@ -165,15 +193,20 @@ fn power_on(
 }
 
 impl PcfxSession {
-    /// Cold boot a resolved console.
+    /// Cold boot a resolved PC-FX board.
     ///
     /// # Errors
     /// Refuses firmware the board does not admit and a malformed disc set.
     pub fn boot(boot: PcfxBoot, instance: NonZeroU64) -> Result<Self, PcfxBiosError> {
+        let profile = match boot.bios.board() {
+            PcfxBoard::Fxga => PcfxProfile::fxga(&boot.bios, boot.fxbmp),
+            PcfxBoard::Console => PcfxProfile::console(&boot.bios, boot.fxbmp),
+        };
         let system = power_on(
+            profile,
             boot.bios,
-            boot.fxbmp,
             boot.discs.into_boxed_slice(),
+            boot.program.as_ref(),
             instance,
             [PcfxPortDevice::Pad, PcfxPortDevice::None],
         )?;
@@ -210,6 +243,7 @@ impl PcfxSession {
         let instance = NonZeroU64::new(system.pcfx_instance()).unwrap_or(NonZeroU64::MIN);
         let discs = system.pcfx_disc_set().into();
         let selected = system.pcfx_disc(system.cut()).0.unwrap_or(0);
+        let fxga = system.pcfx_profile().board() == PcfxBoard::Fxga;
         Self {
             backups: PcfxBackups::new(&system),
             debug: None,
@@ -221,11 +255,20 @@ impl PcfxSession {
             discs,
             selected,
             info: CoreInfo {
-                name: "TopEmu PC-FX".into(),
+                name: if fxga {
+                    "TopEmu PC-FXGA"
+                } else {
+                    "TopEmu PC-FX"
+                }
+                .into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
                 systems: vec!["pcfx".into()],
-                content_types: vec!["cue".into(), "chd".into()],
+                content_types: if fxga {
+                    vec!["cue".into(), "chd".into(), "ex".into(), "huexe".into()]
+                } else {
+                    vec!["cue".into(), "chd".into()]
+                },
             },
             devices: input::devices(),
             capture_open: false,
@@ -248,7 +291,7 @@ impl PcfxSession {
         }
     }
 
-    /// Power cycle the console, keeping its ports, tray and backup memory.
+    /// Power cycle the board, keeping its ports, tray and backup memory.
     fn reboot(&mut self) -> Result<(), EventError> {
         let instance = self.instance.checked_add(1).ok_or(EventError::Refused)?;
         let held = |port| {
@@ -261,13 +304,22 @@ impl PcfxSession {
         let image: Box<[u8]> = self.system.pcfx_bios().into();
         let bios = if profile.bios() == PcfxBiosRevision::Synthetic {
             PcfxBios::synthetic(image)
+        } else if profile.board() == PcfxBoard::Fxga {
+            PcfxBios::resolve_fxga(Some(image))
         } else {
             PcfxBios::resolve(Some(image))
         }
         .map_err(|_| EventError::Refused)?;
         let disc = self.system.pcfx_disc(self.cut());
-        let mut system = power_on(bios, profile.fxbmp(), self.discs.clone(), instance, ports)
-            .map_err(|_| EventError::Refused)?;
+        let mut system = power_on(
+            profile,
+            bios,
+            self.discs.clone(),
+            self.system.pcfx_program(),
+            instance,
+            ports,
+        )
+        .map_err(|_| EventError::Refused)?;
         system.pcfx_carry_backups(&self.system);
         if !self.discs.is_empty() && disc != (Some(0), false) {
             system
@@ -319,6 +371,13 @@ impl PcfxSession {
     #[must_use]
     pub const fn behaviour_epoch(&self) -> u32 {
         self.system.behaviour_epoch()
+    }
+
+    /// Identity of the resolved launch, including ordered uploads and their
+    /// start policy. Hosts can use this to scope achievement state to a launch.
+    #[must_use]
+    pub fn launch_fingerprint(&self) -> [u8; 16] {
+        self.system.pcfx_replay_fingerprint()
     }
 
     #[must_use]
@@ -842,7 +901,7 @@ impl CoreSession for PcfxSession {
     }
 
     fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
-        Vec::new()
+        self.debugger_take_fault().into_iter().collect()
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

@@ -2,7 +2,7 @@
 # PC-FX boot acceptance
 
 The ignored `top-content` integration test runs the native `System<Pcfx>`
-from the reset vector. It prints a field count, cut, V810 PC and state, CPU
+from the reset vector or the selected HuEXE entry. It prints a field count, cut, V810 PC and state, CPU
 exception counts, per-device bus beats, KING DMA and ADPCM activity, CD-DA
 output and mixed 48 kHz peak/RMS. The RGB24 SHA-1 identifies the captured
 picture. A PNG is available for inspection when a menu or gameplay digest
@@ -12,13 +12,17 @@ has yet to be pinned.
 `1a77fd83e337f906aecab27a1604db064cf10074`, with or without a `.bin`
 extension. `PCFX_BIOS` can name that image directly. The loader checks the
 digest in either case. A missing BIOS or disc prints a skip reason. The
-known v1.01 digest is catalogued with qualification pending.
+known v1.01 digest is catalogued with qualification pending. For a card
+launch, the same variables select the PC-FXGA debugger/IPL BIOS with SHA-1
+`a9372202a5db302064c994fcda9b24d29bb1b41c`.
 
 ```sh
 PCFX_PROBE=menu PCFX_BIOS_DIR=/path/to/bios PCFX_PNG_DIR=/path/to/output cargo test --release -p top-content --test pcfx_acceptance -- --ignored --nocapture
 PCFX_PROBE=audio cargo test --release -p top-content --test pcfx_acceptance -- --ignored --nocapture
 PCFX_PROBE=synthetic PCFX_BIOS_DIR=/path/to/bios cargo test --release -p top-content --test pcfx_acceptance -- --ignored --nocapture
 PCFX_PROBE=disc PCFX_BIOS_DIR=/path/to/bios PCFX_DISC=/path/to/disc.chd PCFX_FRAMES=600 PCFX_PAD=120=0080,132=0 cargo test --release -p top-content --test pcfx_acceptance -- --ignored --nocapture
+PCFX_PROBE=fxga-disc PCFX_BIOS_DIR=/path/to/bios PCFX_DISC=/path/to/fxga.chd PCFX_PAD=120=0080,132=0 cargo test --release -p top-content --test pcfx_acceptance -- --ignored --nocapture
+PCFX_PROBE=huexe PCFX_BIOS_DIR=/path/to/bios PCFX_HUEXE=/path/to/data.ex:/path/to/game.ex cargo test --release -p top-content --test pcfx_acceptance -- --ignored --nocapture
 ```
 
 - **Menu** boots without a disc. Inspect the final picture and report for
@@ -32,7 +36,14 @@ PCFX_PROBE=disc PCFX_BIOS_DIR=/path/to/bios PCFX_DISC=/path/to/disc.chd PCFX_FRA
   control. The payload writes a mailbox to prove execution.
 - **Disc** streams the supplied CHD or CUE through the normal importer. The
   report identifies the disc by normalized digest. Use the picture and PCM
-  statistics to check gameplay or an FMV sequence.
+  statistics to check gameplay or an FMV sequence. The boot-sector digest
+  automatically selects the card for a catalogued PC-FXGA disc.
+- **FXGA disc** requires a catalogued PC-FXGA disc. Supply a RUN script for
+  the BIOS prompt and inspect the per-device HuC6273 counts, picture and PCM.
+- **HuEXE** imports one or more files in path-list order (colon-separated on
+  Unix, executable last). The probe asserts that the V810 executes the
+  resolved entry at startup. Inspect the subsequent picture and PCM for
+  software compatibility.
 
 The default limit is 300 fields. `PCFX_PAD` sets the held port 1 mask in
 hexadecimal at zero-based field numbers. For example, `120=0080,132=0`
@@ -63,7 +74,7 @@ stopped. Menu and arbitrary disc modes have no pinned success digest.
 
 The probe lists the actual unmapped addresses with read and write counts.
 Unmapped I/O includes `800–BFF`, `D00–DFF`, addresses above `FFF`
-(including the absent FXGA, FX-SCSI control and expansion-ROM windows) and
+(including the FXGA window on the console, FX-SCSI control and expansion-ROM windows) and
 the corresponding memory alias. These reads return zero. Unmapped memory
 includes the DRAM hole, gaps outside the mapped windows, absent FX-BMP,
 byte accesses in the A and B apertures, and writes to the A aperture. B

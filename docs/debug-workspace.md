@@ -70,6 +70,23 @@ generations cannot be distinguished. Z80 IM0 interrupt instructions can
 lose attribution, reflected in the loss counters. Load
 [symbols](debug-symbols.md) to identify function entries.
 
+### PC-FX timing and capture
+
+**Bus / Cache / IRQ** measures V810 beats from grant to actual application,
+including device retries, and groups them by decoded bus region. IRQ latency
+starts when the board presents a level at the CPU pin and ends at first
+acceptance, including any time spent masked in the V810. Unpaired events
+increment the gap counters. Cache occupancy counts valid sub-blocks even
+while lookup is disabled. Evictions count demand refills that replace a
+valid tag. Software invalidate, restore and reset do not count as evictions.
+
+The V810 trace uses the words that retired, including cache hits. Code / data
+shows physical DRAM, BIOS and fitted backup storage. The profiler measures
+reference ticks from instruction issue to retirement, including the board
+waits in that interval, and follows observed calls and exception entries.
+The optional guest detector reports a fatal synchronous exception with
+PSW.NP set, as documented in the V810 specification.
+
 ### Neo Geo guest-fault detectors
 
 On the Neo Geo family the probe also offers passive guest-fault detectors

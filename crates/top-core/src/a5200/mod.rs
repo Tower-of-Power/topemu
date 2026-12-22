@@ -293,6 +293,7 @@ pub const FIRST_FIELD_CUT: u64 = 248 * LINE_TICKS;
 
 mod board;
 mod controller;
+mod debug;
 mod gtia;
 mod output;
 mod run;
@@ -301,8 +302,10 @@ mod video;
 
 pub use board::{Config, Error, FirmwareRole, Input, Machine, Model};
 pub use controller::Device;
+pub use output::A5200ArmedOutput;
 pub use run::A5200Field;
 pub use state::A5200FileTools;
+pub use top_bus::a5200 as debug_bus;
 
 /// Static NTSC Atari 5200 composition.
 pub struct A5200;

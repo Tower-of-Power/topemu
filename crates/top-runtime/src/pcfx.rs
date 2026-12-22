@@ -4,6 +4,7 @@
 
 use std::{io, num::NonZeroU64, path::Path};
 
+use top_content::{PcfxBoard, ResidentDisc, firmware, pcfx};
 use top_core::pcfx::PcfxSaveStore;
 use top_host_api::{CoreSession, DebugError, FrameRef, MediaControl, PortSet, Time};
 use top_session::{
@@ -22,6 +23,51 @@ use crate::{
 pub struct PcfxLaunch {
     pub boot: PcfxBoot,
     pub instance: NonZeroU64,
+}
+
+impl PcfxLaunch {
+    /// Resolve a disc set and its firmware. The first disc selects the board.
+    ///
+    /// # Errors
+    /// Reports disc identification or selected firmware errors.
+    pub fn from_discs(
+        discs: Vec<ResidentDisc>,
+        console_bios: Option<&Path>,
+        fxga_bios: Option<&Path>,
+        fxbmp: bool,
+        instance: NonZeroU64,
+    ) -> io::Result<Self> {
+        let board = pcfx::disc_board(discs.first()).map_err(io::Error::other)?;
+        let path = match board {
+            PcfxBoard::Console => console_bios,
+            PcfxBoard::Fxga => fxga_bios,
+        };
+        let bios = firmware::pcfx::load_for_board(board, path).map_err(io::Error::other)?;
+        let discs = discs.into_iter().map(|disc| disc.into_parts().0).collect();
+        Ok(Self {
+            boot: PcfxBoot::disc(bios, fxbmp, discs),
+            instance,
+        })
+    }
+
+    /// Resolve ordered `HuEXE` files and the required card firmware.
+    ///
+    /// # Errors
+    /// Reports an invalid upload or missing or invalid card firmware.
+    pub fn from_huexe(
+        paths: &[impl AsRef<Path>],
+        fxga_bios: Option<&Path>,
+        fxbmp: bool,
+        instance: NonZeroU64,
+    ) -> io::Result<Self> {
+        let bios =
+            firmware::pcfx::load_for_board(PcfxBoard::Fxga, fxga_bios).map_err(io::Error::other)?;
+        let program = pcfx::load_huexe(paths)?;
+        Ok(Self {
+            boot: PcfxBoot::huexe(bios, fxbmp, program),
+            instance,
+        })
+    }
 }
 
 impl Runtime {
@@ -123,7 +169,7 @@ impl From<PcfxSession> for PcfxRuntimeSession {
 }
 
 impl PcfxRuntimeSession {
-    /// Boot a resolved console.
+    /// Boot a resolved PC-FX board.
     ///
     /// # Errors
     /// Refuses firmware or a disc the session cannot boot.
