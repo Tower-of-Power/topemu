@@ -454,9 +454,9 @@ impl JagMachine {
         mut cpu_wait: CpuWait,
         mut windows: Option<&mut RiscWindows>,
     ) -> (CpuWait, bool) {
-        if cpu_wait != CpuWait::Clock
-            && (self.board.state.reset == Some(at) || self.bus.effect_deadline() == Some(at))
-        {
+        let reset = self.board.state.reset == Some(at);
+        let parked_cpu = windows.is_some() && cpu_wait == CpuWait::Bus;
+        if cpu_wait != CpuWait::Clock && self.wake_cpu(at, reset, parked_cpu) {
             cpu_wait = CpuWait::Clock;
         }
         if peripherals_due {
@@ -466,7 +466,7 @@ impl JagMachine {
                 &mut self.av.audio,
             );
         }
-        if self.board.state.reset == Some(at) {
+        if reset {
             if let Some(windows) = &mut windows {
                 windows.sync_both(&mut self.board, self.bus.period);
             }
@@ -536,10 +536,15 @@ impl JagMachine {
             debug,
             windows.as_deref_mut(),
         );
-        if !system_edge {
-            return (CpuWait::Clock, false);
-        }
         let same_ipl = inputs.ipl == board.state.ipl;
+        if !system_edge {
+            let wait = if parked_cpu && same_ipl && !reset {
+                cpu_wait
+            } else {
+                CpuWait::Clock
+            };
+            return (wait, false);
+        }
         // A blocked run posted the same request or tried the same active
         // transfer. Neither result can change until a grant or an effect.
         let wait = if cpu_wait == CpuWait::Bus && same_ipl {
@@ -553,6 +558,17 @@ impl JagMachine {
             wait
         };
         (wait, jerry_write)
+    }
+
+    fn wake_cpu(&self, at: u64, reset: bool, parked: bool) -> bool {
+        reset
+            || if parked {
+                // A blocked request cannot observe a result until its last
+                // beat. Grant acceptance is still scheduled by post_and_grant.
+                self.bus.cpu_response_at(at)
+            } else {
+                self.bus.effect_deadline() == Some(at)
+            }
     }
 
     fn tick_cpu<X: Exec, D: Capture>(

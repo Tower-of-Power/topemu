@@ -659,16 +659,27 @@ impl Arbiter {
     /// Completion edge of an acknowledged RISC request. Intermediate beats
     /// retain the same token and cannot wake the core.
     pub fn risc_response_at(&self, at: u64) -> Option<top_jrisc::Variant> {
-        let grant = self.state.active.as_ref().filter(|grant| {
-            grant.effect == at
-                && (grant.offset + grant.beat.len >= grant.req.width
-                    || grant.beat.target == Target::Fault)
-        })?;
-        match grant.req.owner {
+        match self.response_owner_at(at)? {
             GPU => Some(top_jrisc::Variant::Gpu),
             DSP => Some(top_jrisc::Variant::Dsp),
             _ => None,
         }
+    }
+
+    pub fn cpu_response_at(&self, at: u64) -> bool {
+        self.response_owner_at(at) == Some(CPU)
+    }
+
+    fn response_owner_at(&self, at: u64) -> Option<u8> {
+        self.state
+            .active
+            .as_ref()
+            .filter(|grant| {
+                grant.effect == at
+                    && (grant.offset + grant.beat.len >= grant.req.width
+                        || grant.beat.target == Target::Fault)
+            })
+            .map(|grant| grant.req.owner)
     }
 
     pub fn blitter_only_deadline(&self) -> Option<u64> {
