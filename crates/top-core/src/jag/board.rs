@@ -91,7 +91,7 @@ impl Board {
             gpu: Cpu::new(Variant::Gpu),
             tom: Tom::new(firmware.profile.region, grid),
             op: ObjectProcessor,
-            blitter: Blitter,
+            blitter: Blitter::default(),
             jerry: Jerry::new(),
             ports: Ports::default(),
             region: firmware.profile.region,
@@ -318,7 +318,7 @@ impl Board {
             0xf0_0010..=0xf0_0017 | 0xf0_0020..=0xf0_0023 | 0xf0_0026..=0xf0_0027 => {
                 self.op.mmio(beat, write, at)
             }
-            0xf0_2200..=0xf0_229f => self.blitter.mmio(beat, write, at),
+            0xf0_2200..=0xf0_229f => self.blitter.access(beat, write, self.state.unlocked),
             0xf0_0004..=0xf0_0059 | 0xf0_0400..=0xf0_1d9f | 0xf0_8800..=0xf0_9d9f => {
                 self.tom.mmio(beat, write, at)
             }

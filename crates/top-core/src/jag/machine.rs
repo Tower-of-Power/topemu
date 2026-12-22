@@ -25,8 +25,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-3/tie-1";
-pub const EPOCH: u32 = 3;
+pub(super) const POLICY: &[u8] = b"jag/epoch-4/tie-1";
+pub const EPOCH: u32 = 4;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -185,6 +185,7 @@ impl JagMachine {
 
         board.blitter.effects(at, &mut signals);
         self.bus.effect(at, board, run);
+        board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
         board.op.effects(at, &mut signals);
         board.ports.effects(at, &mut signals);

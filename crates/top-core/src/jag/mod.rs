@@ -280,3 +280,20 @@ pub use top_tom::colour as present;
 
 #[cfg(test)]
 mod tests;
+
+pub use top_tom::blitter::Unsupported as JagBlitterUnsupported;
+
+impl crate::System<Jag> {
+    /// Live `B_CMD` status at the current cut.
+    #[must_use]
+    pub fn jag_blitter_status(&self) -> u32 {
+        self.machine.sys.board.blitter.status()
+    }
+
+    /// The latest blitter launch rejected for deferred controls or reserved
+    /// address modes. The diagnostic remains available until reset.
+    #[must_use]
+    pub fn jag_blitter_unsupported(&self) -> Option<JagBlitterUnsupported> {
+        self.machine.sys.board.blitter.unsupported()
+    }
+}

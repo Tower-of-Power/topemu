@@ -337,6 +337,7 @@ fn hotplug_and_exclusive_cuts_preserve_causality_and_state() {
 
 #[test]
 fn snapshot_validates_occupancy_and_checksum_before_committing() {
+    const HUB_PHASE: usize = 6 + (4 + 2 + 4 + 4 + 8 + 16 + 9) + 3;
     let mut source = quad([true, true, false, false], [&[]; 4]);
     advance(&mut source, 270, &mut ());
     let bytes = snapshot(&source);
@@ -363,7 +364,6 @@ fn snapshot_validates_occupancy_and_checksum_before_committing() {
     // Error after the envelope has passed: GB4P magic, followed by the
     // positional header, then the hub's powered, attached, presence and phase.
     let mut bad_phase = bytes.clone();
-    const HUB_PHASE: usize = 6 + (4 + 2 + 4 + 4 + 8 + 16 + 9) + 3;
     bad_phase[HUB_PHASE] = u8::MAX;
     let trailer = bad_phase.len() - 8;
     let checksum = top_state::xxh64(0, &bad_phase[..trailer]).to_be_bytes();
