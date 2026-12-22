@@ -55,6 +55,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a5200_video)
     }
 
+    /// Whether the Atari 7800 CPU and bus page needs retained evidence.
+    #[must_use]
+    pub fn a7800_cpu_bus(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_cpu_bus)
+    }
+
     /// Whether the MARIA display list browser needs its observer.
     #[must_use]
     pub fn a7800_display_list(&self) -> bool {

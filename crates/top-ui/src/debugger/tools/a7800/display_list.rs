@@ -150,7 +150,13 @@ impl DisplayList {
             && let Some(pos) = response.interact_pointer_pos()
         {
             let point = (pos - response.rect.min) / scale;
-            let (x, y) = (point.x as usize, point.y as usize);
+            // The clicked texture bounds limit both coordinates to the raster.
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "pixel hit testing floors nonnegative raster coordinates"
+            )]
+            let (x, y) = (point.x.max(0.0) as usize, point.y.max(0.0) as usize);
             if let Some((zone, object)) = view.hit(x, y) {
                 self.zone = zone;
                 self.row = y;
@@ -190,8 +196,8 @@ fn preview(ui: &mut Ui, object: &A7800DisplayObject) {
     let (response, painter) = ui.allocate_painter(vec2(256., 16.), Sense::hover());
     painter.rect_filled(response.rect, 0, Color32::from_gray(48));
     for (x, dot) in object.preview.iter().enumerate() {
-        if let Some(index) = dot {
-            let point = response.rect.min + vec2(x as f32, 0.);
+        if let (Ok(x), Some(index)) = (u16::try_from(x), dot) {
+            let point = response.rect.min + vec2(f32::from(x), 0.);
             let shade = if *index == 0 { 0 } else { 63 + 6 * index };
             painter.rect_filled(
                 Rect::from_min_size(point, vec2(1., 16.)),

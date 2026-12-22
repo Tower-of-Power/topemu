@@ -1083,6 +1083,112 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM de Arcade Card
 shell-pce-arcade-ports = Puertos de Arcade Card
 
+## Atari chip debugger pages (GTIA and POKEY).
+
+# Context: GTIA page when the registers cannot be read. Room: one line.
+shell-gtia-unavailable = Los visores del GTIA no están disponibles en este corte.
+# Context: GTIA page heading over the colour register swatches. Room: ~24 characters.
+shell-gtia-colours = Registros de color
+# Context: GTIA page heading over the player and missile table. Room: ~30 characters.
+shell-gtia-objects = Jugadores y misiles
+# Context: Column heading: the player or missile. Room: ~10 characters.
+shell-gtia-object = Objeto
+# Context: Column heading: horizontal position. Room: ~10 characters.
+shell-gtia-position = Posición
+# Context: Column heading: size multiplier. Room: ~10 characters.
+shell-gtia-width = Ancho
+# Context: Column heading: graphics bits. Room: ~10 characters.
+shell-gtia-graphics = Gráficos
+# Context: Shown when the four missiles act as a fifth player. Room: one line.
+shell-gtia-fifth = Los misiles forman un quinto jugador.
+# Context: Shown when overlapping players mix their colours. Room: one line.
+shell-gtia-multicolour = Los jugadores superpuestos mezclan sus colores.
+# Context: GTIA page heading over the collision matrix. Room: ~24 characters.
+shell-gtia-collisions = Colisiones
+# Context: GTIA page heading of the debug render. Room: ~24 characters.
+shell-gtia-render = Renderizado de depuración
+# Context: Checkbox that turns the debug render on. Room: ~40 characters.
+shell-gtia-render-show = Mostrar el renderizado de depuración
+# Context: Note under the debug render checkbox. Room: a paragraph.
+shell-gtia-render-note = Una imagen paralela con colores fijos por objeto. Nunca cambia la imagen del juego ni la emulación.
+# Context: Debug render view choice: visible area only. Room: ~20 characters.
+shell-gtia-render-window = Área visible
+# Context: Debug render view choice: whole raster. Room: ~24 characters.
+shell-gtia-render-raw = Todos los ciclos de color
+# Context: Shown before the first frame exists. Room: one line.
+shell-gtia-render-waiting = Ejecuta un campo para ver el fotograma.
+# Context: Debug render layer toggle. Room: ~20 characters.
+shell-gtia-layer-background = Fondo
+# Context: Debug render layer toggle for data of GTIA modes 9 and 11. Room: ~24 characters.
+shell-gtia-layer-mode-data = Datos de modo GTIA
+# Context: Legend of the debug render: blanked area. Room: ~20 characters.
+shell-gtia-render-blank = Borrado
+# Context: Legend of the debug render: priority conflict drawn black by the chip. Room: ~24 characters.
+shell-gtia-render-conflict = Conflicto de prioridad
+# Context: POKEY page when the chip cannot be read. Room: one line.
+shell-pokey-unavailable = Los visores del POKEY no están disponibles en este corte.
+# Context: Heading of one sound channel; $number is 1 to 4. Room: ~16 characters.
+shell-pokey-channel = Canal { $number }
+# Context: Checkbox that silences a channel. Room: ~10 characters.
+shell-pokey-mute = Silenciar
+# Context: Checkbox that plays only the chosen channels. Room: ~10 characters.
+shell-pokey-solo = Solo
+# Context: Note above the channels. Room: one line.
+shell-pokey-mix-note = Silenciar y solo afectan solo a la reproducción. Solo tiene prioridad.
+# Context: Button that clears mute and solo. Room: ~30 characters.
+shell-pokey-reset = Restablecer silencio y solo
+# Context: Channel waveform: a plain square wave. Room: ~24 characters.
+shell-pokey-tone-pure = Tono puro
+# Context: Channel waveform: a square wave with gaps. Room: ~24 characters.
+shell-pokey-tone-gated = Tono con compuerta
+# Context: Channel waveform: noise from the 9 or 17 bit generator. Room: ~30 characters.
+shell-pokey-noise-long = Ruido de polinomio largo
+# Context: Channel waveform: noise from the 4 bit generator. Room: ~24 characters.
+shell-pokey-noise-poly4 = Ruido de 4 bits
+# Context: Channel holds its level without a waveform. Room: ~24 characters.
+shell-pokey-volume-only = Solo volumen
+# Context: Channel volume and current output level, both 0 to 15. Room: one line.
+shell-pokey-volume = Volumen { $volume } · Salida { $level }
+# Context: Channel divider clock and current count. Room: one line.
+shell-pokey-clock = Reloj { $clock } · Contador { $counter }
+# Context: Value of the divider clock: the chip's own clock. Room: ~20 characters.
+shell-pokey-clock-input = entrada del chip
+# Context: Value of the divider clock: the paired channel. Room: ~20 characters.
+shell-pokey-clock-linked = canal emparejado
+# Context: Channel is the low byte of a 16-bit pair. Room: one line.
+shell-pokey-low-of-pair = Mitad baja de un par enlazado
+# Context: Input clocks between two pulses of a channel. Room: one line.
+shell-pokey-period = Período { $clocks } ciclos
+# Context: POKEY page heading over the interrupt table. Room: ~24 characters.
+shell-pokey-irq = Interrupciones
+# Context: Column heading: interrupt enabled. Room: ~12 characters.
+shell-pokey-enabled = Habilitada
+# Context: Column heading: interrupt waiting. Room: ~12 characters.
+shell-pokey-pending = Pendiente
+# Context: POKEY page heading over the paddle inputs. Room: ~24 characters.
+shell-pokey-pots = Entradas de potenciómetro
+# Context: A pot input is still being measured. Room: ~14 characters.
+shell-pokey-pot-tracking = contando
+# Context: A pot input has crossed its threshold. Room: ~20 characters.
+shell-pokey-pot-above = sobre el umbral
+# Context: POKEY page heading over keyboard and serial status. Room: ~40 characters.
+shell-pokey-keyboard = Estado del teclado y del puerto serie
+# Context: Status flag set. Room: one line.
+shell-pokey-framing-error = Error de trama serie
+# Context: Status flag set. Room: one line.
+shell-pokey-key-overrun = Desbordamiento del teclado
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-overrun = Desbordamiento serie
+# Context: The serial input pin reads high. Room: one line.
+shell-pokey-serial-high = Entrada serie en nivel alto
+# Context: Status flag set. Room: one line.
+shell-pokey-shift-down = Mayús pulsada
+# Context: Status flag set. Room: one line.
+shell-pokey-key-down = Hay una tecla pulsada
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-busy = Entrada serie ocupada
+
+
 ## PC Engine debugger symbols and guest output
 
 shell-debugger-pce-step-source = Avanzar una línea
@@ -1625,3 +1731,90 @@ shell-debugger-pce-save-png = Guardar PNG…
 shell-debugger-pce-copy-image = Copiar imagen
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Guardar imagen…
+
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU y bus
+debug-a7800-step-zone = Siguiente zona
+debug-a7800-next-dli = Siguiente DLI
+debug-a7800-bus-events = Eventos del bus
+debug-a7800-instructions = Instrucciones
+debug-a7800-cpu-bus-waiting = Reanuda para capturar la actividad de la CPU y del bus.
+debug-a7800-bus-coverage = Captura desde el ciclo { $since } · { $dropped } descartados
+debug-a7800-bytes-unavailable = Bytes de instrucción no disponibles
+debug-a7800-grant = concesión
+debug-a7800-hold = { $pin } retiene ${ $address } hasta el ciclo { $until }
+debug-a7800-bus-release = MARIA libera el bus
+debug-a7800-dli-delivered = DLI entregada
+debug-a7800-interrupt-latency = Entrada de { $pin } · { $ticks } ciclos
+debug-a7800-interrupt-unavailable = Entrada de { $pin } · latencia no disponible
+debug-a7800-gdb-client = Conecta con un cliente GDB local compatible con MOS 6502.
+
+debug-a7800-dasm-copy = Copiar código fuente DASM
+debug-a7800-dasm-copied = Se copió el desensamblado del cartucho al portapapeles.
+debug-a7800-dasm-error = No se pudo exportar el desensamblado del cartucho.
+
+debug-a7800-score-editor = Editor de récords
+debug-a7800-score-sram = Los juegos comparten este guardado. Los cambios del depurador se quedan en esta sesión.
+debug-a7800-pause-to-edit = Pausa para editar o congelar bytes.
+debug-a7800-select-to-edit = Selecciona un byte de la cuadrícula para editar o congelar un intervalo.
+debug-a7800-edit-bytes = Bytes hexadecimales
+debug-a7800-write-bytes = Escribir bytes
+debug-a7800-freeze-length = Bytes para congelar
+debug-a7800-freeze-bytes = Congelar bytes actuales
+debug-a7800-unfreeze = Descongelar
+
+## Atari Jaguar video viewers
+
+debug-jag-video-objects = Objetos
+debug-jag-video-line-buffers = Búferes de línea
+debug-jag-video-clut = CLUT
+debug-jag-video-timing = Temporización de vídeo
+debug-jag-video-unavailable = Los visores de vídeo no están disponibles en este punto.
+debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · { $lines } líneas grabadas
+debug-jag-video-no-pass = Aún no hay ninguna pasada de objetos. Ejecuta el juego o avanza paso a paso.
+debug-jag-video-start-frame = Inicia la captura y ejecuta un fotograma.
+debug-jag-video-click-pixel = Haz clic en un píxel para encontrar el objeto que lo dibujó. Una fila por línea grabada.
+debug-jag-video-save-png = Guardar PNG…
+debug-jag-video-line-cost = Coste por línea (ticks del sistema)
+debug-jag-video-line-row = VC { $vc } · { $objects } objetos · { $phrases } frases · { $ticks } ticks
+debug-jag-video-line-running = en curso
+debug-jag-video-line-cut-off = interrumpida
+debug-jag-video-list-at = Lista de objetos en VC { $vc }
+debug-jag-video-omitted = { $count } objetos más sin mostrar.
+debug-jag-video-col-address = Dirección
+debug-jag-video-col-type = Tipo
+debug-jag-video-col-height = Altura
+debug-jag-video-col-depth = Profundidad
+debug-jag-video-col-scale = Escala
+debug-jag-video-col-flags = Indicadores
+debug-jag-video-col-words = Palabras
+debug-jag-video-col-ticks = Ticks
+debug-jag-video-col-branch = Salto
+debug-jag-video-second-half = 2.ª mitad
+debug-jag-video-never = nunca
+debug-jag-video-taken = { $condition } → ${ $target } tomado
+debug-jag-video-not-taken = { $condition } → ${ $target } no tomado
+debug-jag-video-object-head = { $kind } en ${ $address } · cabecera ${ $header } · enlace ${ $link }
+debug-jag-video-object-data = Datos ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+debug-jag-video-no-rows = El OP no llegó a las filas de este objeto.
+debug-jag-video-no-bitmap = Sin vista previa del mapa de bits.
+debug-jag-video-bitmap = Mapa de bits { $width }×{ $height } de la memoria actual
+debug-jag-video-pick-object = VC { $vc } palabra { $word }: objeto { $index }, { $kind } en ${ $address }
+debug-jag-video-pick-past = VC { $vc } palabra { $word }: dibujada por un objeto fuera del límite de la lista
+debug-jag-video-pick-none = VC { $vc } palabra { $word }: ningún objeto la escribió
+debug-jag-video-lines-help = 720 palabras cada uno, decodificadas con el VMODE actual. Haz clic en una palabra.
+debug-jag-video-buffer-scan = Búfer { $name } · en barrido
+debug-jag-video-buffer-write = Búfer { $name } · búfer de escritura del OP
+debug-jag-video-word = Palabra { $word } · A ${ $a } · B ${ $b }
+debug-jag-video-entry = Entrada { $index } · ${ $value }
+debug-jag-video-beam = Haz: HC { $hc } (mitad { $half }) · VC { $vc } (campo { $field })
+debug-jag-video-irq-at = en: HC { $hc } (mitad { $half }) · VC { $vc } (campo { $field })
+debug-jag-video-int-enabled = INT1 habilitadas: { $sources }
+debug-jag-video-int-pending = INT1 pendientes: { $sources }
+debug-jag-video-source-video = Vídeo
+debug-jag-video-source-op-stop = Parada del OP
+debug-jag-video-none = ninguna
+debug-jag-video-irqs = Interrupciones generadas, las más recientes primero
+debug-jag-video-irqs-empty = Ninguna grabada.
+debug-jag-video-irqs-start = Inicia la captura para grabarlas.

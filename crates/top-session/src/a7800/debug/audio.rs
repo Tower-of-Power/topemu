@@ -121,10 +121,10 @@ fn pokey_view(chip: PokeyDebugView, hz: u64) -> A7800PokeyAudio {
 fn pokey_pitch(chip: &PokeyDebugView, i: usize, hz: u64) -> Option<u64> {
     let control = chip.audctl;
     let audc = chip.audc[i];
-    if chip.skctl & 3 == 0
+    if chip.skctl.trailing_zeros() >= 2
         || (i < 2 && chip.skctl & 8 != 0)
         || audc & 0xa0 != 0xa0
-        || audc & 15 == 0
+        || audc.trailing_zeros() >= 4
         || audc & 0x10 != 0
         || (i < 2 && control & (4 >> i) != 0)
     {

@@ -10,6 +10,8 @@ use top_time::{A7800Timebase, Time};
 
 use crate::{Rewind, Slot, System, a2600::Retain};
 
+use top_bus::a7800::A7800Probe as _;
+
 use super::{
     A7800, BoardEvent, Machine, RunError,
     slots::{Trace, TraceControl},
@@ -52,8 +54,59 @@ pub trait DebugObserver: Rewind {
         &mut self,
         event: BoardEvent,
         matching: bool,
+        inspection: Option<&dyn top_bus::a7800::A7800Probe>,
         matches: &mut Vec<DebugMatch<Self::Reason>>,
     );
+}
+
+struct EventInspection<'a> {
+    machine: &'a super::Machine,
+    at: u64,
+}
+
+impl top_bus::a7800::A7800Probe for EventInspection<'_> {
+    fn byte(&self, device: A7800Device, address: u32) -> Option<u8> {
+        let address = u16::try_from(address).ok()?;
+        let bus = &self.machine.bus;
+        match device {
+            A7800Device::Sally => Some(self.machine.peek(
+                super::Decode::new(bus.control, address, super::BusMaster::Sally, true),
+                address,
+                super::BusMaster::Sally,
+                self.at,
+            )),
+            A7800Device::Maria => self.machine.maria.inspect_register(address),
+            A7800Device::Tia if (8..=13).contains(&address) => Some(bus.tia_read(address, self.at)),
+            A7800Device::Riot if address < 128 || (0x280..=0x29f).contains(&address) => {
+                Some(bus.riot.peek(address, bus.swcha(), bus.ports.switches))
+            }
+            A7800Device::Pokey => bus.sound.inspect_register(address),
+            A7800Device::Cartridge => bus.cart.read(super::BusMaster::Sally, address),
+            A7800Device::Expansion => match &bus.xm {
+                Some(xm) => xm.read(bus.hsc.as_ref()?, address, super::BusMaster::Sally),
+                None => bus.hsc.as_ref()?.read(address),
+            },
+            A7800Device::Tia | A7800Device::Riot => None,
+        }
+    }
+
+    fn beam(&self) -> Option<(u16, u16)> {
+        let within = self.at % self.machine.parameters.timebase.maria_field();
+        let line = within / top_time::A7800Timebase::MARIA_LINE;
+        let dot = within % top_time::A7800Timebase::MARIA_LINE / top_time::A7800Timebase::MARIA_DOT;
+        Some((u16::try_from(dot).ok()?, u16::try_from(line).ok()?))
+    }
+
+    fn zone(&self) -> Option<u16> {
+        self.machine
+            .maria
+            .display_dma()
+            .then(|| self.machine.maria.zone().dll)
+    }
+
+    fn frame(&self) -> Option<u64> {
+        Some(self.at / self.machine.parameters.timebase.maria_field())
+    }
 }
 
 pub struct DebugWorkspace {
@@ -97,8 +150,19 @@ impl<R: Copy> Discovery<R> {
         &mut self,
         observer: &mut impl DebugObserver<Reason = R>,
         event: BoardEvent,
+        machine: Option<&super::Machine>,
     ) -> TraceControl {
-        observer.event(event, true, &mut self.matches);
+        let view = machine.map(|machine| EventInspection {
+            machine,
+            at: event.edge(),
+        });
+        observer.event(
+            event,
+            true,
+            view.as_ref()
+                .map(|view| view as &dyn top_bus::a7800::A7800Probe),
+            &mut self.matches,
+        );
         let ceiling = self.cut;
         let at = event.edge();
         for candidate in self.matches.drain(..) {
@@ -191,7 +255,7 @@ impl System<A7800> {
             Trace {
                 target: ceiling,
                 guest,
-                callback: Some(&mut |event| discovery.event(observer, event)),
+                callback: Some(&mut |event, machine| discovery.event(observer, event, machine)),
             },
         );
         let overran = self.cut().edge > discovery.cut;
@@ -205,8 +269,8 @@ impl System<A7800> {
                 Trace {
                     target: discovery.cut,
                     guest,
-                    callback: Some(&mut |event| {
-                        observer.event(event, false, &mut unused);
+                    callback: Some(&mut |event, _| {
+                        observer.event(event, false, None, &mut unused);
                         TraceControl::Continue
                     }),
                 },
@@ -233,7 +297,7 @@ impl System<A7800> {
                 Trace {
                     target: cut.edge + 1,
                     guest,
-                    callback: Some(&mut |event| discovery.event(observer, event)),
+                    callback: Some(&mut |event, machine| discovery.event(observer, event, machine)),
                 },
             );
             observer.rewind(&mark);
@@ -316,25 +380,11 @@ impl System<A7800> {
     /// offsets for RIOT, and logical bus addresses for Sally, cart and POKEY.
     #[must_use]
     pub fn a7800_device_byte(&self, device: A7800Device, address: u16) -> Option<u8> {
-        let machine = &self.machine.sys;
-        let bus = &machine.bus;
-        match device {
-            A7800Device::Sally => Some(self.a7800_peek(super::BusMaster::Sally, address)),
-            A7800Device::Maria => machine.maria.inspect_register(address),
-            A7800Device::Tia if (8..=13).contains(&address) => {
-                Some(bus.tia_read(address, self.cut().edge))
-            }
-            A7800Device::Riot if address < 128 || (0x280..=0x29f).contains(&address) => {
-                Some(bus.riot.peek(address, bus.swcha(), bus.ports.switches))
-            }
-            A7800Device::Pokey => bus.sound.inspect_register(address),
-            A7800Device::Cartridge => bus.cart.read(super::BusMaster::Sally, address),
-            A7800Device::Expansion => match &bus.xm {
-                Some(xm) => xm.read(bus.hsc.as_ref()?, address, super::BusMaster::Sally),
-                None => bus.hsc.as_ref()?.read(address),
-            },
-            A7800Device::Tia | A7800Device::Riot => None,
+        EventInspection {
+            machine: &self.machine.sys,
+            at: self.cut().edge,
         }
+        .byte(device, u32::from(address))
     }
 
     /// Storage length for an inspection region. Register holes are

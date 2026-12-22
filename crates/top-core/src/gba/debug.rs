@@ -21,6 +21,14 @@ pub enum GbaRegion {
     Io,
 }
 
+/// A physical WRAM range restored on each retained field edge. The data is
+/// borrowed from the debugger workspace and never becomes part of a savestate.
+pub struct GbaRamFreeze<'a> {
+    pub region: GbaRegion,
+    pub offset: usize,
+    pub bytes: &'a [u8],
+}
+
 pub enum GbaDebugView<'a> {
     /// Physical bytes, without CPU mirrors, protection or bus-lane rules.
     Raw(&'a [u8]),
@@ -64,6 +72,7 @@ pub enum GbaWriter {
     Prefetch,
     Debugger,
     Cheat,
+    Freeze,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +94,8 @@ pub struct GbaBeat {
     pub writer: GbaWriter,
     pub sequence: u32,
     pub address: u32,
+    /// Backing WRAM bank after address decoding.
+    pub ram: Option<GbaRegion>,
     pub size: Size,
     pub lanes: u8,
     pub kind: CycleKind,
@@ -112,13 +123,21 @@ pub enum GbaEvent {
     },
     Flow {
         at: GbaCut,
+        clock: u64,
         event: ArmDebugEvent,
         committed: bool,
     },
     Retired {
         at: GbaCut,
+        clock: u64,
     },
     Grant(GbaGrant),
+    /// ARM fetch served by the Game Pak prefetch queue or its in-flight fill.
+    PrefetchDemand {
+        at: GbaCut,
+        cycles: u64,
+        buffered: bool,
+    },
     /// Physical beat about to sample or write its endpoint.
     BeforeBeat(GbaBeat),
     /// A physical video-bank grant attempt denied by a PPU sample.
@@ -137,7 +156,8 @@ impl GbaEvent {
         match self {
             Self::Arm { at, .. }
             | Self::Flow { at, .. }
-            | Self::Retired { at }
+            | Self::PrefetchDemand { at, .. }
+            | Self::Retired { at, .. }
             | Self::IrqRequest { at, .. } => at,
             Self::BeforeBeat(beat) | Self::VideoRetry(beat) | Self::Beat(beat) => beat.at,
             Self::Grant(receipt) => receipt.grant,
@@ -167,6 +187,7 @@ impl GbaEvent {
             Self::Retired { .. } => (GbaWriter::Arm, 4),
             Self::IrqRequest { .. } => (GbaWriter::Prefetch, 5),
             Self::Grant(receipt) => (receipt.writer, 6),
+            Self::PrefetchDemand { .. } => (GbaWriter::Arm, 2),
         }
     }
 
@@ -313,6 +334,12 @@ impl System<Gba> {
             GbaRegion::Rom => m.devices.cart.bytes(),
             GbaRegion::Io => return GbaDebugView::Io(GbaIoView(m, self.gba_cut())),
         })
+    }
+
+    /// Backing WRAM bank for the current CPU mapping.
+    #[must_use]
+    pub fn gba_debug_ram_region(&self, address: u32) -> Option<GbaRegion> {
+        self.machine.sys.debug_ram_region(address)
     }
 
     /// # Errors

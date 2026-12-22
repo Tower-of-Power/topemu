@@ -60,7 +60,7 @@ fn session() -> JagSession {
         0,
         NonZeroU64::MIN,
         "Jaguar",
-        "Pad",
+        &Default::default(),
     )
     .unwrap()
 }

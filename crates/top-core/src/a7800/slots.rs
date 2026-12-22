@@ -136,6 +136,10 @@ pub enum BoardEvent {
         at: u64,
         lines: Lines,
     },
+    CpuInterrupt {
+        at: u64,
+        nmi: bool,
+    },
     DmaRead {
         at: u64,
         access: DmaAccess,
@@ -179,6 +183,7 @@ impl BoardEvent {
             | Self::CpuStrobe { at, .. }
             | Self::CpuHold { at, .. }
             | Self::CpuSample { at, .. }
+            | Self::CpuInterrupt { at, .. }
             | Self::DmaRead { at, .. }
             | Self::DmaComplete { at, .. }
             | Self::Dli { at }
@@ -195,7 +200,7 @@ pub(super) enum TraceControl {
     Ceiling(u64),
 }
 
-type Callback<'a> = dyn FnMut(BoardEvent) -> TraceControl + 'a;
+type Callback<'a> = dyn FnMut(BoardEvent, Option<&Machine>) -> TraceControl + 'a;
 
 pub(super) struct Trace<'a> {
     pub(super) target: u64,
@@ -209,10 +214,14 @@ impl Trace<'_> {
     }
 
     fn observe(&mut self, event: BoardEvent) -> ControlFlow<()> {
+        self.observe_at(event, None)
+    }
+
+    fn observe_at(&mut self, event: BoardEvent, machine: Option<&Machine>) -> ControlFlow<()> {
         let Some(callback) = &mut self.callback else {
             return ControlFlow::Continue(());
         };
-        match callback(event) {
+        match callback(event, machine) {
             TraceControl::Continue => ControlFlow::Continue(()),
             TraceControl::BreakDma => ControlFlow::Break(()),
             TraceControl::Ceiling(edge) => {
@@ -336,25 +345,8 @@ impl Machine {
                     .slot
                     .is_some_and(|slot| slot.end == at && slot.wait.is_none());
             self.service_cpu_pins(at, at == cpu, &mut trace);
-            if at == dot
-                && let Some(sample) = self.maria.emit_dot(line_ram)
-            {
-                let selected = !self.bus.control.tia_video();
-                if guns {
-                    let shown = selected && self.maria.display_dma();
-                    self.bus.ports.see(sample.beam, sample.code, shown);
-                }
-                if selected
-                    && present_video
-                    && let Some(sink) = output.as_deref_mut()
-                {
-                    video::emit(sink, at, sample);
-                }
-                let _ = trace.observe(BoardEvent::MariaDot {
-                    at,
-                    sample,
-                    selected,
-                });
+            if at == dot {
+                self.emit_maria_dot(at, line_ram, &mut output, &mut trace, guns, present_video);
             }
             if at == cpu && self.board.slot.is_none() {
                 self.arbitrate(at, after_completion, &mut trace);
@@ -419,6 +411,36 @@ impl Machine {
         at.saturating_add(period) < u64::MAX
     }
 
+    fn emit_maria_dot(
+        &mut self,
+        at: u64,
+        line_ram: &mut LineRam,
+        output: &mut Option<&mut dyn FrameSink>,
+        trace: &mut Trace<'_>,
+        guns: bool,
+        present_video: bool,
+    ) {
+        let Some(sample) = self.maria.emit_dot(line_ram) else {
+            return;
+        };
+        let selected = !self.bus.control.tia_video();
+        if guns {
+            let shown = selected && self.maria.display_dma();
+            self.bus.ports.see(sample.beam, sample.code, shown);
+        }
+        if selected
+            && present_video
+            && let Some(sink) = output.as_deref_mut()
+        {
+            video::emit(sink, at, sample);
+        }
+        let _ = trace.observe(BoardEvent::MariaDot {
+            at,
+            sample,
+            selected,
+        });
+    }
+
     fn apply_inputs(&mut self, at: u64, trace: &mut Trace<'_>) {
         let mut ordinal = 0;
         while let Some(edge) = self.board.inputs[0].filter(|edge| edge.at == at) {
@@ -451,13 +473,16 @@ impl Machine {
             None
         };
         if let Some((proposal, data, target, memory)) = strobe {
-            let _ = trace.observe(BoardEvent::CpuStrobe {
-                at,
-                proposal,
-                data,
-                target,
-                memory,
-            });
+            let _ = trace.observe_at(
+                BoardEvent::CpuStrobe {
+                    at,
+                    proposal,
+                    data,
+                    target,
+                    memory,
+                },
+                Some(self),
+            );
         }
         // Sample only after the transfer has committed any gate or IRQ write.
         if self.maria.take_dli() {
@@ -492,9 +517,20 @@ impl Machine {
                     .guest
                     .then(|| self.guest_interrupt_completion(proposal))
                     .flatten();
+                let hardware = trace
+                    .callback
+                    .is_some()
+                    .then(|| self.cpu.debug_interrupt_vector())
+                    .flatten();
                 self.cpu
                     .complete(proposal.id, at)
                     .expect("sampled CPU cycle");
+                if let Some(vector) = hardware {
+                    let _ = trace.observe(BoardEvent::CpuInterrupt {
+                        at,
+                        nmi: vector == 0xfffa,
+                    });
+                }
                 if let Some(event) = interrupt {
                     trace.guest_event(at, event);
                 }
@@ -651,7 +687,8 @@ impl Machine {
             });
         } else {
             if trace.callback.is_some() {
-                let _ = trace.observe(self.cpu_issue(slot, proposal, after_completion));
+                let _ =
+                    trace.observe_at(self.cpu_issue(slot, proposal, after_completion), Some(self));
             }
             self.cpu
                 .grant(proposal.id, at, slot.timing())
