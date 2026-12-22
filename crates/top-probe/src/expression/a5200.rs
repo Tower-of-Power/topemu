@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SALLY registers, physical beam variables and 5200 chip register addresses.
 
-use top_core::a5200::debug_bus::Context as BusContext;
+use top_core::a5200::debug_bus::Position;
 
 use super::{Context, Diagnostic, Expression, ParseError, Selector, Unavailable};
 
@@ -26,7 +26,9 @@ impl A5200Expression {
 
 #[derive(Clone, Copy)]
 pub struct ExpressionContext<'a> {
-    pub bus: &'a BusContext<'a>,
+    pub registers: [u16; 6],
+    pub position: Position,
+    pub peek: &'a dyn Fn(u16) -> u8,
     pub tick: u64,
     pub address: Option<u16>,
     pub value: Option<u8>,
@@ -73,11 +75,11 @@ impl Operand {
 
     pub(super) fn read(self, ctx: ExpressionContext<'_>) -> Option<i64> {
         Some(match self {
-            Self::Register(index) => ctx.bus.registers[index].into(),
-            Self::Flag(bit) => i64::from((ctx.bus.registers[5] >> bit) & 1),
-            Self::Scanline => ctx.bus.position.scanline.into(),
-            Self::Cycle => ctx.bus.position.cycle.into(),
-            Self::Frame => i64::from_ne_bytes(ctx.bus.position.frame.to_ne_bytes()),
+            Self::Register(index) => ctx.registers[index].into(),
+            Self::Flag(bit) => i64::from((ctx.registers[5] >> bit) & 1),
+            Self::Scanline => ctx.position.scanline.into(),
+            Self::Cycle => ctx.position.cycle.into(),
+            Self::Frame => i64::from_ne_bytes(ctx.position.frame.to_ne_bytes()),
             Self::Tick => i64::from_ne_bytes(ctx.tick.to_ne_bytes()),
             Self::Address => ctx.address?.into(),
             Self::Value => ctx.value?.into(),

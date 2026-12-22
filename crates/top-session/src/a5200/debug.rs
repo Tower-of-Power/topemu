@@ -4,10 +4,7 @@
 use alloc::{format, string::String, vec::Vec};
 use top_core::{
     Inspect, TableKind, Time,
-    a5200::{
-        COLOUR_TICKS, LINE_TICKS, SLOT_TICKS,
-        debug_bus::{Context, Event},
-    },
+    a5200::{COLOUR_TICKS, LINE_TICKS, SLOT_TICKS, debug_bus::Event},
 };
 use top_host_api::{
     A5200_INTERRUPTS, AddressSpace, BeamPosition, BeamTarget, CoreSession, DebugCpu, DebugError,
@@ -20,7 +17,7 @@ use top_probe::{
 };
 
 use super::{
-    A5200Session, A5200SharedObserver,
+    A5200Inspect, A5200Session, A5200SharedObserver,
     rules::{ArmedRule, Goal, PendingStep},
 };
 
@@ -72,7 +69,7 @@ impl A5200Session {
         Ok(())
     }
 
-    fn debugger(&mut self) -> &mut Inspect<A5200SharedObserver> {
+    fn debugger(&mut self) -> &mut A5200Inspect {
         self.staging
             .inspect
             .get_or_insert_with(|| Inspect::trace(A5200SharedObserver::default(), TableKind::Exact))
@@ -237,23 +234,18 @@ impl Probe for A5200Session {
                 offset: error.offset,
             })?;
         let r = self.system.a5200_registers();
-        let bus = Context {
-            registers: [
-                r.pc,
-                r.a.into(),
-                r.x.into(),
-                r.y.into(),
-                r.s.into(),
-                r.p.into(),
-            ],
-            position: self.system.a5200_position(),
-            peek: &|address| self.system.a5200_peek(address),
-            interrupt: None,
-            returning: false,
-        };
         expression
             .evaluate(ExpressionContext {
-                bus: &bus,
+                registers: [
+                    r.pc,
+                    r.a.into(),
+                    r.x.into(),
+                    r.y.into(),
+                    r.s.into(),
+                    r.p.into(),
+                ],
+                position: self.system.a5200_position(),
+                peek: &|address| self.system.a5200_peek(address),
                 tick: self.cut().edge,
                 address: None,
                 value: None,

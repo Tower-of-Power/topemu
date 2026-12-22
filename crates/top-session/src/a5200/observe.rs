@@ -159,12 +159,12 @@ impl Observer for A5200SharedObserver {
         Flow::Continue
     }
 
-    fn a5200_probe(
+    fn a5200_probe<P: Fn(u16) -> u8>(
         &mut self,
         event: &ProbeEvent,
-        ctx: &Context<'_>,
+        ctx: &Context<P>,
         _: bool,
-        waived: &dyn Fn(u64) -> bool,
+        waived: &[u64],
     ) -> Flow<Self::Reason> {
         self.keep_probe(event);
         let Some(sample) =
@@ -178,7 +178,7 @@ impl Observer for A5200SharedObserver {
             .is_some_and(|address| Some(address) == sample.address)
             && sample.phase == AccessPhase::Pre
             && let Some(kind) = sample.access
-            && !waived(1)
+            && !waived.contains(&1)
         {
             stops.push(RuleMatch {
                 rule_id: 1,
@@ -194,7 +194,7 @@ impl Observer for A5200SharedObserver {
             });
         }
         if let Some(step) = self.step
-            && !waived(step.id)
+            && !waived.contains(&step.id)
             && step.matches(&sample, ctx)
         {
             stops.push(RuleMatch {
@@ -203,7 +203,7 @@ impl Observer for A5200SharedObserver {
             });
         }
         for (&id, rule) in &self.rules {
-            if waived(id) {
+            if waived.contains(&id) {
                 continue;
             }
             let Some(detail) = rule.matches(&sample) else {

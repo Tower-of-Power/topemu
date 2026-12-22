@@ -310,9 +310,9 @@ impl Expression {
                         PeekSpace::Md(cpu) => ctx.byte(cpu, address),
                         PeekSpace::Snes(space) => ctx.snes_byte(space, address),
                         PeekSpace::A5200 => match ctx {
-                            Context::A5200(ctx) => Ok((ctx.bus.peek)(
-                                u16::try_from(address).map_err(|_| invalid())?,
-                            )),
+                            Context::A5200(ctx) => {
+                                Ok((ctx.peek)(u16::try_from(address).map_err(|_| invalid())?))
+                            }
                             _ => Err(Unavailable::WrongCpu),
                         },
                         PeekSpace::Nes(space) => ctx.nes_byte(space, address),

@@ -1625,12 +1625,12 @@ pub trait Observer {
     fn a5200_event(&mut self, _event: a5200::Event) {}
 
     /// Evaluate a SALLY probe with synchronous, side-effect-free operands.
-    fn a5200_probe(
+    fn a5200_probe<P: Fn(u16) -> u8>(
         &mut self,
         event: &ProbeEvent,
-        _context: &a5200::Context<'_>,
+        _context: &a5200::Context<P>,
         resumed: bool,
-        _waived: &dyn Fn(u64) -> bool,
+        _waived: &[u64],
     ) -> Flow<Self::Reason> {
         self.probe(event, resumed)
     }

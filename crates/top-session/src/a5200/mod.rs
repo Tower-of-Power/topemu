@@ -42,6 +42,7 @@ pub use present::{A5200Artifact, A5200Aspect, A5200Crop, A5200Palette, A5200Pres
 pub use state::A5200Checkpoint;
 
 pub type A5200Session = NativeSession<A5200>;
+type A5200Inspect = Inspect<A5200SharedObserver>;
 
 const TICK_RATE: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
 const CAPS: SessionCaps = SessionCaps {
@@ -89,7 +90,7 @@ pub struct A5200Staging {
     ahead: Option<Prediction>,
     rewind: VecDeque<(Time, Slot<Machine>)>,
     rewind_capacity: usize,
-    inspect: Option<Inspect<A5200SharedObserver>>,
+    inspect: Option<A5200Inspect>,
     debug_serial: u64,
     provenance: Provenance,
     catalogued: bool,

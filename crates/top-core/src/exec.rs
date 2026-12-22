@@ -1845,19 +1845,21 @@ impl<X: Exec> Execution<'_, X> {
     #[allow(clippy::inline_always)] // Specialize the miss path at each CPU probe site.
     #[inline(always)]
     pub(crate) fn probe_committed(&mut self, event: &ProbeEvent, commit: Option<u64>) {
-        self.probe_using::<false>(event, commit, |obs, resumed, exact, _| {
-            if resumed && let Some(probe) = exact {
-                run_exact_probe(probe, obs, event)
-            } else {
-                obs.probe(event, resumed)
-            }
-        });
+        if X::OBSERVED {
+            self.probe_using::<false>(event, commit, |obs, resumed, exact, _| {
+                if resumed && let Some(probe) = exact {
+                    run_exact_probe(probe, obs, event)
+                } else {
+                    obs.probe(event, resumed)
+                }
+            });
+        }
     }
 
-    pub(crate) fn a5200_probe(
+    pub(crate) fn a5200_probe<P: Fn(u16) -> u8>(
         &mut self,
         event: &ProbeEvent,
-        context: &top_bus::a5200::Context<'_>,
+        context: &top_bus::a5200::Context<P>,
     ) {
         self.probe_using::<true>(event, None, |obs, resumed, _, waived| {
             obs.a5200_probe(event, context, resumed, waived)
@@ -1874,7 +1876,7 @@ impl<X: Exec> Execution<'_, X> {
             &mut X::Obs,
             bool,
             Option<ExactProbe<X::Obs, Reason<X>>>,
-            &dyn Fn(u64) -> bool,
+            &[u64],
         ) -> Flow<Reason<X>>,
     ) {
         if X::OBSERVED {
@@ -1890,7 +1892,7 @@ impl<X: Exec> Execution<'_, X> {
                 }
                 let resumed = self.exec.resumed(event);
                 if let Some(obs) = self.exec.observer() {
-                    probe(obs, resumed, None, &|_| false);
+                    probe(obs, resumed, None, &[]);
                 }
                 return;
             }
@@ -1932,11 +1934,10 @@ impl<X: Exec> Execution<'_, X> {
             } else {
                 None
             };
-            let waived = |rule| waived_ids.as_ref().is_some_and(|ids| ids.contains(&rule));
             let Some(obs) = self.exec.observer() else {
                 return;
             };
-            let flow = probe(obs, resumed, exact, &waived);
+            let flow = probe(obs, resumed, exact, waived_ids.as_deref().unwrap_or(&[]));
             let Flow::Stop(reason) = flow else {
                 return;
             };

@@ -126,6 +126,9 @@ impl Machine {
         byte: u8,
         banks: [u8; 2],
     ) {
+        if !X::OBSERVED {
+            return;
+        }
         let address = request.pin_address;
         let detail = match request.direction {
             Direction::Read => Detail::Read {
@@ -202,7 +205,7 @@ impl Machine {
                     r.s.into(),
                     r.p.into(),
                 ],
-                peek: &|address| {
+                peek: |address| {
                     if select(address) == Select::Antic && address & 0x0f == 0x0b {
                         self.antic.vcount_at(beam)
                     } else {

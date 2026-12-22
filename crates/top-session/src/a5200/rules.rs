@@ -36,7 +36,7 @@ pub(super) struct PendingStep {
 }
 
 impl PendingStep {
-    pub(super) fn matches(self, sample: &Sample, ctx: &Context<'_>) -> bool {
+    pub(super) fn matches(self, sample: &Sample, ctx: &Context<impl Fn(u16) -> u8>) -> bool {
         if sample.at < self.start.edge {
             return false;
         }
@@ -222,12 +222,14 @@ impl ArmedRule {
     pub(super) fn evaluate(
         &self,
         sample: &Sample,
-        bus: &Context<'_>,
+        bus: &Context<impl Fn(u16) -> u8>,
     ) -> Result<bool, Diagnostic<Unavailable>> {
         self.condition.as_ref().map_or(Ok(true), |condition| {
             condition
                 .evaluate(ExpressionContext {
-                    bus,
+                    registers: bus.registers,
+                    position: bus.position,
+                    peek: &bus.peek,
                     tick: sample.at,
                     address: sample.address.or(sample.pc),
                     value: sample.value,

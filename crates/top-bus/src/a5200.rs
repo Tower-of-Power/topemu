@@ -81,11 +81,11 @@ pub struct Event {
 }
 
 /// Borrowed operands at a probe. Peeking never drives the bus.
-pub struct Context<'a> {
+pub struct Context<P> {
     pub position: Position,
     /// PC, A, X, Y, S, P.
     pub registers: [u16; 6],
-    pub peek: &'a dyn Fn(u16) -> u8,
+    pub peek: P,
     /// Vector actually taken on a handler-entry probe. BRK/reset do not set it.
     pub interrupt: Option<Interrupt>,
     pub returning: bool,
