@@ -482,3 +482,47 @@ fn reset_preserves_an_applied_grant_without_reissuing_it() {
         1
     );
 }
+
+/// Runs to the instruction event and one event further, as a debugger cut does.
+fn cut_after_instruction(m: &mut Machine) -> Event {
+    while !matches!(m.next(), Event::Instruction(_)) {}
+    m.cpu_event()
+}
+
+#[test]
+fn edits_reach_the_instruction_that_has_not_executed() {
+    let mut program = Asm::new();
+    program.op16(0, 1, 2); // MOV r1, r2
+    let code = program.finish();
+    let mut m = Machine::one(0x1c, 24, 2, None, 2, 0, 0);
+    m.retire(); // LDSR sets CHCW.ICE.
+    load(&mut m.board.memory, START + 0x20, &code);
+    // An uncached fetch on the bus, a refill, then a hit with latched operands.
+    for (cached, value) in [(false, 0x55), (true, 0xaa), (true, 0x33)] {
+        m.board.cache_enable = cached;
+        assert!(m.cpu.set_pc(START + 0x20));
+        let event = cut_after_instruction(&mut m);
+        assert_eq!(matches!(event, Event::Request(_)), !cached);
+        assert!(m.cpu.set_register(1, value));
+        assert!(m.cpu.set_system_register(0, value));
+        if let Event::Request(beat) = event {
+            let grant = m.grant(beat);
+            m.apply(grant);
+        }
+        m.round_trip();
+        assert_eq!(m.retire().pc, START + 0x20);
+        assert_eq!((m.reg(2), m.cpu.system_register(0)), (value, value & !1));
+    }
+
+    // A PC edit abandons the fetch in flight.
+    m.board.cache_enable = false;
+    assert!(m.cpu.set_pc(START + 0x80));
+    let Event::Request(beat) = cut_after_instruction(&mut m) else {
+        panic!("expected a fetch request")
+    };
+    m.grant(beat);
+    assert!(m.cpu.set_pc(START + 0x20));
+    m.receipt = None;
+    assert_eq!(m.cpu.bus_state(), None);
+    assert_eq!(m.retire().pc, START + 0x20);
+}

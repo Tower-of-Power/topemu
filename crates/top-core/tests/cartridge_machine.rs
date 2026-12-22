@@ -642,7 +642,7 @@ impl Observer for Hypotheses {
 fn default_video_reports_each_hypothesis_once() {
     let mut rom = header();
     for word in [0x8144, 0x4001, 0x0000] {
-        write(&mut rom, 0xc0_0004, word, true); // VRAM write to the odd SAT byte
+        write(&mut rom, 0xc0_0004, word, true); // VRAM write to the odd SAT byte: reports nothing
     }
     write(&mut rom, 0xc0_0000, 0xface, true);
     write(&mut rom, 0xc0_001c, 0x0040, true); // debug layer forcing
@@ -660,7 +660,6 @@ fn default_video_reports_each_hypothesis_once() {
             .legacy_bits()
     };
     let all = bits(&[
-        top_vdp::HackId::OddSatWrite,
         top_vdp::HackId::DebugForcing,
         top_vdp::HackId::DisplayTransition,
     ]);
@@ -670,7 +669,7 @@ fn default_video_reports_each_hypothesis_once() {
         all,
         "{reports:x?}"
     );
-    assert_eq!(reports.iter().map(|r| r.1.count_ones()).sum::<u32>(), 3);
+    assert_eq!(reports.iter().map(|r| r.1.count_ones()).sum::<u32>(), 2);
     assert!(reports.windows(2).all(|w| w[0].0 < w[1].0));
     assert_eq!(md.video_observations().hacks, all);
 }

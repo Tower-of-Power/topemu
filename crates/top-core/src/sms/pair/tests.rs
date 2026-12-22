@@ -7,7 +7,7 @@ use top_bus::{Apply, Event, Flow, Observer, ProbeEvent, Reservation, SourceId};
 use top_state::MemId;
 use top_state::file::{Compatibility, Error as FileError};
 
-use crate::sms::{FIELD_TICKS, HOST_CAPACITY, VideoSignal, tests};
+use crate::sms::{FIELD_TICKS, GgRxErrorClear, HOST_CAPACITY, VideoSignal, tests};
 
 const WIRING: cart::Board = cart::Board::sega(cart::SegaWiring::Pages3, Some(cart::SramSize::KiB8));
 const LABELS: [u8; 2] = [3, 5];
@@ -655,7 +655,7 @@ fn cpu_retirement_arms_pc6_at_the_instruction_boundary() {
 }
 
 #[test]
-fn strict_cuts_leave_the_link_strobes_due_and_error_clear_reports_its_seat() {
+fn strict_cuts_leave_the_link_strobes_due_and_error_clear_is_not_a_hypothesis() {
     let bad_stop = || {
         [
             rom(&[0x3e, 0xef, 0xd3, 1, 0xd3, 2, 0x76]), // Hold B RX low.
@@ -678,10 +678,11 @@ fn strict_cuts_leave_the_link_strobes_due_and_error_clear_reports_its_seat() {
         assert_eq!(board.bus.transaction.pending_effect(), Some(cut.edge));
     }
 
-    for policy in [
-        GgRxErrorClear::Strict,
-        GgRxErrorClear::Clear,
-        GgRxErrorClear::Retain,
+    // The clear is `consensus` (system §5.3 rule 5). Retain is a comparison policy.
+    for (policy, status) in [
+        (GgRxErrorClear::Clear, 0x28),
+        (GgRxErrorClear::Strict, 0x28),
+        (GgRxErrorClear::Retain, 0x2c),
     ] {
         let options = GgLinkOptions {
             rx_error_clear: policy,
@@ -689,44 +690,36 @@ fn strict_cuts_leave_the_link_strobes_due_and_error_clear_reports_its_seat() {
         };
         let mut pair = linked_pair(bad_stop(), [false; 2], options);
         let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
-        let result = execute(&mut pair, &mut trace, end);
-        let observed = trace
-            .obs
-            .hypotheses
-            .iter()
-            .any(|&(seat, id, _)| seat == 1 && id == HackId::GgRxErrorClear);
-        assert_eq!(observed, policy == GgRxErrorClear::Clear);
-        assert_eq!(
-            pair.gg_link_hack_used(GgSeat::B, HackId::GgRxErrorClear),
-            observed
-        );
-        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 4), Some(0));
-        match policy {
-            GgRxErrorClear::Strict => {
-                let RunOutcome::UnknownHardware { cut, evidence } = result else {
-                    panic!("strict error read must stop");
-                };
-                assert_eq!(evidence, "GG seat B requires HACK-0014 (U-0444)");
-                assert_eq!(pair.gg_peek_link_port(GgSeat::B, 5), Some(0x2e));
-                assert_eq!(pair.machine.sys.cable.endpoints[1].nmi.level, 1);
-                assert_eq!(
-                    pair.machine.sys.boards[1].bus.transaction.pending_effect(),
-                    Some(cut.edge)
-                );
-                // A debugger peek and a repeated strict attempt leave the same cut.
-                let hash = pair_hash(&mut pair);
-                assert_eq!(execute(&mut pair, &mut trace, end), result);
-                assert_eq!(pair_hash(&mut pair), hash);
-            }
-            GgRxErrorClear::Clear | GgRxErrorClear::Retain => {
-                assert!(matches!(result, RunOutcome::Reached(_)));
-                assert_eq!(
-                    pair.gg_peek_link_port(GgSeat::B, 5),
-                    Some(if observed { 0x28 } else { 0x2c })
-                );
-                assert_eq!(pair.machine.sys.cable.endpoints[1].nmi.level, 0);
-            }
+        // Stop between the bad stop and the CPU read of $04.
+        let mut cut = 300_000;
+        while pair.gg_peek_link_port(GgSeat::B, 5) != Some(0x2e) {
+            assert!(cut < end, "no framing error before the read");
+            assert!(matches!(
+                execute(&mut pair, &mut trace, cut),
+                RunOutcome::Reached(_)
+            ));
+            cut += super::super::Z;
         }
+        // Debugger peeks clear nothing.
+        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 4), Some(0));
+        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 5), Some(0x2e));
+        assert_eq!(pair.machine.sys.cable.endpoints[1].nmi.level, 1);
+
+        assert!(matches!(
+            execute(&mut pair, &mut trace, end),
+            RunOutcome::Reached(_)
+        ));
+        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 4), Some(0));
+        assert_eq!(pair.gg_peek_link_port(GgSeat::B, 5), Some(status));
+        assert_eq!(pair.machine.sys.cable.endpoints[1].nmi.level, 0);
+        assert!(
+            trace
+                .obs
+                .hypotheses
+                .iter()
+                .all(|&(_, id, _)| id != HackId::GgRxErrorClear)
+        );
+        assert!(!pair.gg_link_hack_used(GgSeat::B, HackId::GgRxErrorClear));
     }
 }
 

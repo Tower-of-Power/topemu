@@ -384,7 +384,7 @@ $01–$05 accesses and $DC/$DD pin aliases through the pair bus. Feed each
 settled local /NMI into that seat's CPU sample via the existing `Received`
 edge-ID contract. The provisional connected timing, levels and ordering use
 [HACK-0015](../hacks/HACK-0015-gg-link-model.md). The consuming RX error clear
-uses its independent HACK-0014 setting.
+is a specified rule. It replaced HACK-0014 on 2026-12-22.
 
 The disconnected path retains its own port methods, startup and identity.
 Today $01 starts at $7F, $04 reads $FF, $03 retains its written value
@@ -456,7 +456,7 @@ reviewable and builds on the preceding row. Use generated fixtures.
 | PR | Files and change | Acceptance |
 |---|---|---|
 | 1 · Composition | Factor board stepping and seat-specific WRAM paths in `crates/top-core/src/sms/{mod,bus,pair}.rs`. Parameterize VDP block paths in `crates/top-vdp/src/sms/mod.rs` and cartridge block paths in `crates/top-cart/src/sms/mod.rs`. | Verify unique pair block IDs, original standalone IDs and `schema_digest`, and flat standalone hot-path instruction counts. Run each seat against a standalone board with the same program and pad events and no EXT traffic. Compare board state hashes under standalone IDs, pictures and PCM at common cuts. Split cuts arbitrarily and check that a seat with nothing due at T performs no work. |
-| 2 · Cable and UART | Add `sms/link.rs` and connected dispatch in `sms/{bus,pair}.rs` against system §5.3. Keep standalone `sms/io.rs` serialization intact. Gate provisional rules per the [hack policy](../process/HACKS.md), including the separate HACK-0014 switch. | Walk seven wires both ways including contention, exchange distinct bytes simultaneously at all four rates and inject a bad stop. Probe read/complete, PC6/receive and re-arm ties at t−1, t, t+1. Reverse traversal and compare edge traces. Check strict stops and both error-clear settings. Verify standalone reads, schema digest, state hash goldens and File round trips against pre-link fixtures. |
+| 2 · Cable and UART | Add `sms/link.rs` and connected dispatch in `sms/{bus,pair}.rs` against system §5.3. Keep standalone `sms/io.rs` serialization intact. Gate provisional rules per the [hack policy](../process/HACKS.md). The separate HACK-0014 switch was part of this cut until the rule replaced it on 2026-12-22. | Walk seven wires both ways including contention, exchange distinct bytes simultaneously at all four rates and inject a bad stop. Probe read/complete, PC6/receive and re-arm ties at t−1, t, t+1. Reverse traversal and compare edge traces. Check strict stops, the error clear and the retained comparison policy. Verify standalone reads, schema digest, state hash goldens and File round trips against pre-link fixtures. |
 | 3a · Core pair state | Implement pair identity, hashing, one chunk and pre-commit validation in `crates/top-core/src/sms/{pair,file}.rs` with `top-state` File and recovery coverage. | Restore fresh mid-bit, during the delivery delay and with held /NMI. Reject swapped distinct media, a changed second hash or epoch, truncated B and single↔pair loads. Verify every failure preserves live state and SRAM. Exercise equal hashes and the Netplay context. |
 | 3b · Pair session | Add the pair session and fixture codec tests in `crates/top-session`. Wire ports, caps, composite frame, audio focus, state and battery through `src/{system,video,state,persistence,rewind,run_ahead}.rs` and the single-frame/single-sink contract in `crates/top-host-api/src/av.rs`. | Check 320×144 geometry and both halves, both pads and per-seat capacity. Change focus and check exact sink samples and both pre-mix digests. Compare straight, restored and corrected-input replay for both outputs, pair hash and confirmed writes. Verify standalone save continuity, first-use B seeding, independent writes and discarded speculative saves. |
 | 4 · Desktop | Wire the pair session through `crates/top-runtime/src/{content,session,driver,input,video}.rs` and `apps/top-app/src/{library,launch,desktop,presenter}.rs`. | Launch same/different carts. Cancel or reject B before replacing A. Check both Start buttons, side-by-side and each presenter crop, audio focus, pair reset and resume. Single desktop and libretro launches retain their geometry and inputs. |
@@ -471,7 +471,7 @@ behaviour epoch.
 | Question | Resolution and evidence that would replace it |
 |---|---|
 | Q-8 · Divider and phase | Accept §5.3's rational deadlines and per-frame rate latch. Keep dividers and sample phases in one table. Capture both endpoints at all rates, back-to-back and during a mid-byte selector change. |
-| Q-9 · Buffer and flag transitions | Accept §5.3's overwrite, disable and read/completion ordering. Register the consuming $04 read clearing error separately as [HACK-0014](../hacks/HACK-0014-gg-rx-error-clear.md). Sweep strobes across start and stop bits, observing returned bytes, pins and flags. |
+| Q-9 · Buffer and flag transitions | Accept §5.3's overwrite, disable and read/completion ordering. The consuming $04 read clears error (`consensus`, formerly [HACK-0014](../hacks/HACK-0014-gg-rx-error-clear.md)). Sweep strobes across start and stop bits, observing returned bytes, pins and flags. |
 | Q-10 · Interrupt ties | Accept the instruction-delayed PC6 arm, disable winning a simultaneous fall, and a held source masking another edge, including a same-tick handoff. Sweep PC6 across instruction completion and align receive with NINT and $04 while tracing /NMI. |
 | Q-11 · Cable delay and levels | Accept high idle and low-dominant resolution. Define `GG_LINK_DELAY_MD_TICKS = 1` in cable-model revision 1 for traversal-independent delivery. Measure propagation, floating pins, current-limited contention and startup on identified boards before revising the constant and cable revision. |
 
@@ -518,11 +518,9 @@ Construct a separate `TiVdp` in `top-vdp` for the discrete 9918A/9929A board sel
   `top-libretro/src/ffi/video.rs::Presenter` receive this same resolved frame.
   Libretro applies host pixel packing after resolution. The profile IDs
   belong to presentation and do not enter emulated identity.
-- The standalone device reports a timestamped first activation for logging
-  and retains enabled and fired hack bits for composition. The shared session
-  title lookup resolves HACK-0016 for UI/MCP. The I-SG1b board composition
-  publishes the device's report and includes the configured hypothesis in
-  the session's movie and netplay identity.
+- The device has no registered hypothesis since HACK-0016 was replaced by the
+  slot model (2026-12-22). The SC-3000 board still publishes HACK-0017 and
+  includes it in the session's movie and netplay identity.
 
 I-SG0 takes the Sega baseline from an identified `main` commit **before** extraction. Feed identical synthetic dot and port sequences to SMS1, SMS2 and GG for each of the four legacy modes and both directions across Mode 4. Keep expected emitted signal bytes, port reads, status/IRQ traces, capture hashes and serialized VDP chunk bytes. Replay against the extracted code and again after TI integration, including loading the original chunks. `Sega legacy contract` (`crates/top-vdp/src/sms/legacy.rs`)
 
@@ -570,7 +568,7 @@ Defer cassette media, transport, recording and encoding. Retain the C4 output la
 | Q-14 · Which contacts close? (U-0522) | Deliver directly held matrix contacts, including chords, and defer phantom contacts until rectangle measurements identify ghost paths. Test unplugged B7:B5 = 100 while changing rows and toggling the C4 output latch. |
 | Q-15 · Which cart owns RAM? (U-0523, U-0529, U-0530) | Remember overrides by full payload SHA-256 and apply the wiring precedence and linear-hole default above. Record reproducible default/selected-board results for a provisional compatibility exception. Trace enables on a pack identified with the payload before promoting it to a board-evidence exception. Equal BASIC ROM bytes can still require different overrides. |
 | Q-16 · What survives power-up? (U-0524) | Use the versioned cold preset and retain state across NMI. Bump `BEHAVIOUR_EPOCH` whenever the preset changes. Revise on cold/discharge captures of RAM, VDP and PSG on identified boards. |
-| Q-17 · When does TI service an access? (U-0525) | Use the documented mode-specific transfer budgets for conforming spacing. For provisional scheduling, complete at the end of the published mode budget, with the old buffer visible until completion; on a tie publish completion before CPU sampling and sample frame assertion before status clear. Label overspeed and exact-phase traces provisional pending strobe/VRAM/INT captures. Gate the provisional service phase and tie rules under a distinct registered timing hack in I-SG1a. Its named-ID test covers a simultaneous status clear and frame assertion. |
+| Q-17 · When does TI service an access? (U-0525) | Superseded on 2026-12-22: serve requests in the published slot schedule, with the measured request delays, overspeed outcomes and lost-flag window of S-SG-VDP (`crates/top-vdp/src/ti.rs`). This replaced the provisional end-of-budget schedule of HACK-0016. The remaining Sega-board questions are in U-0525. |
 | Q-18 · Which address masks and colours? (U-0526, U-0527) | Use the spec's 99xx mask model, blank unsupported mixed modes, and test standard modes by index only in core. Version RGB tables in presentation. Exclude that palette ID from emulated state and replay identity. Revise masks from identified-chip page probes and nominal display conversion from documented signal-chain measurements. |
 
 Each implementing cut registers its hypothesis before enabling it. Allocate a distinct HackId, registry entry, ledger and paired `tech-debt:hack` issue. Record the default, expose activation in logs/UI/MCP and movie/netplay metadata, and test disabling the hack and stopping in strict mode. [Hack registration policy](../process/HACKS.md)

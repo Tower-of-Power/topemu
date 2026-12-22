@@ -85,7 +85,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0105 — Illegal plane-size alias](U-0105-md-vdp-illegal-plane-size.md) (MD VDP planes; impact low)
 - [U-0107 — Register $00 bit 0 in Mode 5](U-0107-md-vdp-reg00-bit0-mode5.md) (MD VDP registers; impact low)
 - [U-0108 — Register $0C interlace code 10](U-0108-md-vdp-interlace-code-10.md) (MD VDP interlace; impact low — same step-count ROM as U-0115)
-- [U-0109 — Sprite cache, odd byte write, 64 KiB](U-0109-md-vdp-sprite-cache-odd-byte-64k.md) (MD VDP sprite cache; impact low)
+- [U-0109 — Sprite cache, odd byte write, 64 KiB](U-0109-md-vdp-sprite-cache-odd-byte-64k.md) (MD VDP sprite cache; impact low — die netlist and three cores disagree; collision-bit test for word, fill and copy)
 - [U-0110 — H32 sprite mask](U-0110-md-vdp-h32-sprite-mask.md) (MD VDP sprites; impact medium — Nemesis sprite ROM in H32)
 - [U-0111 — Read-code DMA and copy to CRAM/VSRAM](U-0111-md-vdp-dma-read-and-nontarget-copy.md) (MD VDP DMA; impact low — heartbeat; outcome is unstable in the notes)
 - [U-0112 — Control-write window during VRAM prefetch](U-0112-md-vdp-prefetch-control-and-window.md) (MD VDP command port; impact medium — Nemesis FIFO ROM)
@@ -94,6 +94,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0300 — VRAM copy with CD4 clear](U-0300-md-vdp-copy-cd4-clear.md) (MD VDP DMA; impact medium — save-RAM sentinels around a `100001` copy, MD1 and a late ASIC)
 - [U-0301 — H32 mid-burst external slot](U-0301-md-vdp-h32-burst-external-slot.md) (MD VDP slots; impact medium — H32 CRAM-dot capture, X = 265 or 267)
 - [U-0302 — Phase-3 / line-buffer overlap](U-0302-md-vdp-phase3-linebuffer-overlap.md) (MD VDP sprites; impact low — die-model read first, then a capture with sprites at X = 300–319 on consecutive lines)
+- [U-0292 — Mid-line display transition](U-0292-md-vdp-mid-line-display-transition.md) (MD VDP display; impact medium — display-enable and width sweeps with RGB and VRAM strobe capture, HACK-0004)
 - [U-0303 — Console confirmation of the VDP-Q die-model results](U-0303-md-vdp-die-model-console-confirmation.md) (MD VDP; impact medium — one self-measuring pass per row: first-blank-line FIFO sweep, window cases, sprite flips, interlace-2 Y, NTSC V30 sync scope)
 - [U-0304 — H32 picture position](U-0304-md-vdp-h32-picture-position.md) (MD VDP; impact medium — H32 capture against HSYNC with X = 0 / 255 markers, or a dot in the slot at `0x015`: 3 px (die) or 1 px (Exodus) before the picture)
 - [U-0115 — PAL interlace field length](U-0115-md-vdp-pal-interlace-field-length.md) (MD VDP vertical timing; impact medium — PAL console, mode 1 and mode 2)
@@ -148,6 +149,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 ## SG-1000 / SC-3000 (`sg1000`, `sc3000`)
 
 - [U-0521 — SC-3000 floating and overlapping I/O reads](U-0521-sc-bus-contention.md) (I/O read bus; impact low — software probe for the refresh residue at $E0 and for VDP data against the PPI port C latch at $9E, removes HACK-0017)
+- [U-0525 — TI VDP slots, overspeed accesses and lost frame flag on Sega boards](U-0525-sg-vdp-access-phase.md) (discrete TMS9918A / TMS9929A; impact medium — paired-access and F-polling ROM with an on-screen result, then a logic-analyser trace of the VRAM strobes against sync and /INT)
 - [U-0528 — Interrupt acknowledge byte and unused SG pad bits](U-0528-sg-sc-bus-levels.md) (undriven bus levels; impact low — IM 2 table probe on both machines and odd pad reads on a bare SG)
 
 ## Mega CD (`mcd`)
@@ -262,8 +264,15 @@ Only the items below are triaged here so far. The other Neo Geo CD unknowns
 (U-0700..U-0759) are not yet queued.
 
 - [U-0709 — DMA bus ownership, cycle cost and completion edge](U-0709-ngcd-dma-bus-timing.md) (LC8953 / LC98000 DMA; impact medium — replaces HACK-0023 and decides the qualified CD speeds. Synthetic CD-R program with one-word and sector-length transfers, narrow destinations, a coincident VBlank and a decoder transfer end, on one board of each controller family. Logic analyser on BR, BG, BGACK, AS, UDS, LDS, DTACK and IPL. An LSPC line-counter delta is a coarse self-measuring check of the sector-length hold. Batch with [U-0708](U-0708-ngcd-dma-program-semantics.md) operand cases, [U-0722](U-0722-decoder-irq-lifetime.md) decoder IRQ phasing and [U-0737](U-0737-ngcd-graphics-bus-ownership.md) DMA uploads, and record [U-0700](U-0700-ngcd-board-and-late-top-firmware.md) board markings)
+- [U-0723 — disc recognition queries](U-0723-disc-recognition-queries.md) (CDZ drive serial link; impact high — replaces the recognition path of HACK-0026. Logic analyser on the drive serial bus of a CDZ, comparing an original pressing, a CD-R of the same layout and an authored homebrew CD-R)
+- [U-0727 — CDZ checksum and auxiliary sector](U-0727-cdz-checksum-and-auxiliary-sector.md) (CDZ decoder reads; impact medium — replaces the boot-record overlay of HACK-0026. Same discs and session as U-0723, plus the decoder register bus. It also supplies the original-pressing sector captures that [U-0726](U-0726-media-protection-evidence.md) compares with raw and cooked images)
+- [U-0728 — in-game checks and pressings](U-0728-in-game-checks-and-pressings.md) (data-track position index; impact medium — replaces the position-index path of HACK-0026. Full track-1 subcode Q capture of each listed pressing, then the drive position reports during play on a stock console)
 - [U-0730 — CPU VRAM access slots](U-0730-lspc-vram-access-slots.md) (NEO-GRC / NEO-GRZ VRAM ports; impact medium — replaces HACK-0024. Synthetic CD-R program that sweeps address-to-read, data-to-data, data-to-address, data-to-read and data-to-modulo intervals in both VRAM zones, during active display and blanking, and reads back marker words. Logic analyser on the 68000 bus, the LSPC strobes, the master clock and sync. Outcome counts in backup RAM are the self-measuring fallback. Use a cartridge LSPC2-A2 board as a control, and settle the CD part of [U-2438](U-2438-neogeo-vram-access-interval-measurement.md) from the same capture)
 - [U-0734 — CD palette byte lanes and output arbitration](U-0734-lspc-palette-bus.md) (LSPC palette bus; impact medium — confirms the replicated byte write that replaced HACK-0025. Self-measuring CD-R program: write one byte at each of four consecutive palette addresses over a known fill and print the words, on a GRC top-loader, a GRZ top-loader and a CDZ. Then capture RGB and sync while moving palette strobes across active display)
+
+## Game Gear (`gg`)
+
+- [U-0444 — EXT timing and NMI](U-0444-gg-link-port-serial-timing-and-nmi.md) (EXT UART and /NMI; impact medium — capture the wire, strobes and /NMI at all four baud settings, and run the framing-error sweep around $04 reads)
 
 ## Neo Geo Pocket (`ngp`)
 

@@ -1,5 +1,72 @@
 {
   "evidence": "differential-agreement",
-  "runs": [],
+  "runs": [
+    {
+      "binary_sha256": "59dc2bc8e1f6fd00012e5aba81891a2a04fbb5917832ba9472ec13cfb1f43f88",
+      "boot_sha256": "577a0fb460eb665ff7744de226e87199954b814d6974ed1d5248e04d64a54517",
+      "observations": {
+        "audio": {
+          "sample_frames": 1472,
+          "sha256": "2cc2784c0ddcd0769b915ab468a65b378a10302cf058230ac75c9735750559d8"
+        },
+        "mailbox": [
+          1480999760,
+          1,
+          42
+        ],
+        "ram_sha256": "4697351250045c094c00141c37d4fdfbc567aaf8360b2d5bc38af21f269f5100",
+        "trace_rows": 21,
+        "trace_sha256": "ee471def92234438faae40a86a5b9d9220cfd53f71f4637accb3deb9eeb8799f",
+        "video": [
+          {
+            "fnv64": "11ea61ea7c64a325",
+            "height": 480,
+            "width": 1024
+          },
+          {
+            "fnv64": "11ea61ea7c64a325",
+            "height": 480,
+            "width": 1024
+          }
+        ]
+      },
+      "profile": "pcfxemu-accurate-v1",
+      "scenario": "mailbox",
+      "source": "46e09734a9204c0bee09736bc54c68ba358abf55"
+    },
+    {
+      "binary_sha256": "59dc2bc8e1f6fd00012e5aba81891a2a04fbb5917832ba9472ec13cfb1f43f88",
+      "boot_sha256": "acdd94a37f1e82a51f9fbeafb171a6730f695b38fd85a222bb57a26f99fc4c6f",
+      "observations": {
+        "audio": {
+          "sample_frames": 1472,
+          "sha256": "2cc2784c0ddcd0769b915ab468a65b378a10302cf058230ac75c9735750559d8"
+        },
+        "mailbox": [
+          1480999760,
+          1,
+          42
+        ],
+        "ram_sha256": "4697351250045c094c00141c37d4fdfbc567aaf8360b2d5bc38af21f269f5100",
+        "trace_rows": 28,
+        "trace_sha256": "23487217c97359ae86094d02b722db0f476445ffe794d57daa29d275dac42e27",
+        "video": [
+          {
+            "fnv64": "11ea61ea7c64a325",
+            "height": 480,
+            "width": 1024
+          },
+          {
+            "fnv64": "11ea61ea7c64a325",
+            "height": 480,
+            "width": 1024
+          }
+        ]
+      },
+      "profile": "pcfxemu-accurate-v1",
+      "scenario": "mailbox-io",
+      "source": "46e09734a9204c0bee09736bc54c68ba358abf55"
+    }
+  ],
   "schema": 1
 }

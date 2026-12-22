@@ -3,6 +3,7 @@
 mod inspect;
 mod raster;
 mod render;
+mod span;
 
 use alloc::{boxed::Box, vec};
 use top_state::{MemBlock, MemClass, MemId};
@@ -591,6 +592,12 @@ impl Vdc {
             Words::Native(words) => Some(words),
             Words::Stamped(_) => None,
         }
+    }
+
+    /// Populated words of a memory with either storage format, zero if absent.
+    #[must_use]
+    pub fn word_count(&self, key: u16) -> usize {
+        self.words(key).map_or(0, Words::len)
     }
 
     /// Inspect a physically populated word with either storage format.
