@@ -4,15 +4,16 @@
 //! Images are identified by exact length and SHA-1, never by name. The roles
 //! are those of the board specification (`crates/top-core/src/pcfx/board.rs`,
 //! notes 22 and 23); the digests are listed in `docs/process/CLEAN-ROOM.md`.
-//! Only the two console rows boot a machine. The PC-FXGA card ROM is refused
+//! Console qualification is tracked per revision. The PC-FXGA card ROM is refused
 //! as a console BIOS, and the FX-SCSI expansion ROM is neither required nor
 //! loaded (U-1720). Admission itself is `PcfxBios::resolve` in `top-core`.
 
 use super::{image_size, open_image, read_image};
 use std::fmt;
 use std::path::Path;
+pub use top_core::pcfx::PcfxBiosQualification;
 use top_core::pcfx::board::{PCFX_BIOS_SHA1, PCFX_BIOS_SIZE};
-use top_core::pcfx::{PcfxBios, PcfxBiosError};
+use top_core::pcfx::{PcfxBios, PcfxBiosError, PcfxBiosRevision};
 
 /// What a catalogued image is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,27 +29,32 @@ pub enum PcfxFirmwareRole {
 pub struct PcfxFirmware {
     pub role: PcfxFirmwareRole,
     pub size: usize,
+    pub qualification: Option<PcfxBiosQualification>,
     pub sha1: &'static str,
 }
 
 pub const CATALOG: [PcfxFirmware; 4] = [
     PcfxFirmware {
         role: PcfxFirmwareRole::ConsoleV100,
+        qualification: PcfxBiosRevision::V100.qualification(),
         size: PCFX_BIOS_SIZE,
         sha1: PCFX_BIOS_SHA1[0],
     },
     PcfxFirmware {
         role: PcfxFirmwareRole::ConsoleV101,
+        qualification: PcfxBiosRevision::V101.qualification(),
         size: PCFX_BIOS_SIZE,
         sha1: PCFX_BIOS_SHA1[1],
     },
     PcfxFirmware {
         role: PcfxFirmwareRole::FxgaCard,
+        qualification: None,
         size: PCFX_BIOS_SIZE,
         sha1: "a9372202a5db302064c994fcda9b24d29bb1b41c",
     },
     PcfxFirmware {
         role: PcfxFirmwareRole::FxScsi,
+        qualification: None,
         size: 0x8_0000,
         sha1: "65482a23ac5c10a6095aee1db5824cca54ead6e5",
     },
@@ -67,7 +73,7 @@ pub fn identify(size: u64, sha1: &str) -> Option<PcfxFirmware> {
 pub enum PcfxLoadError {
     Unreadable(String),
     /// The reason `PcfxBios::resolve` gives: no choice, wrong size, unknown
-    /// image or the PC-FXGA card ROM.
+    /// image, unqualified image or the PC-FXGA card ROM.
     Refused(PcfxBiosError),
 }
 

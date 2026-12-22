@@ -305,3 +305,78 @@ fn master_clock_raster_preserves_mixed_dots_and_both_heights() {
         assert_eq!(field.spans[0].start, 120 * Grid::MASTER);
     }
 }
+
+#[test]
+fn run_ahead_discards_a_predicted_bram_write() {
+    // Map I/O and F7, poll button I, then open the gate and store a byte.
+    let mut rom = vec![0; 8192];
+    let program = [
+        0xa9, 0xff, 0x53, 0x04, 0xa9, 0xf7, 0x53, 0x08, 0xad, 0, 0x50, 0x29, 1, 0xd0, 0xf9, 0xa9,
+        0x80, 0x8d, 7, 0x58, 0xa9, 0x72, 0x8d, 0x40, 0x60, 0x80, 0xfe,
+    ];
+    rom[..program.len()].copy_from_slice(&program);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let mut session = PceSession::boot_with_accessories(
+        PceProfile::default(),
+        &rom,
+        PceAccessories {
+            tennokoe2: true,
+            ..PceAccessories::default()
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    session.set_run_ahead(NonZeroU8::new(1));
+    let next = session.machine().pce_field_end().unwrap();
+    session
+        .system
+        .pce_input(Some(next), PceHostInput::Pad(PceButtons(PceButtons::I)))
+        .unwrap();
+    let store = PceSaveStore::Bram;
+    frame(&mut session, &mut Audio::default());
+    assert!(session.states.predicted_picture.is_some());
+    assert_eq!(session.cut(), next);
+    assert_eq!(session.export_save(store).unwrap()[0x40], 0);
+    assert_eq!(session.primary_save(store).unwrap()[0x40], 0);
+    assert!(session.save_write(store).is_none());
+    frame(&mut session, &mut Audio::default());
+    assert_eq!(session.primary_save(store).unwrap()[0x40], 0x72);
+    assert!(session.save_write(store).is_some());
+}
+
+#[test]
+fn only_file_restore_detaches_and_the_notice_identifies_the_private_store() {
+    let rom = vec![0; 8192];
+    let mut session = PceSession::boot_with_accessories(
+        PceProfile::default(),
+        &rom,
+        PceAccessories {
+            tennokoe2: true,
+            memory_base: true,
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let store = PceSaveStore::Bram;
+    let original = session.primary_save(store).unwrap().to_vec();
+    let mut changed = original.clone();
+    changed[0x40] = 0x55;
+    let file = state(&mut session, StateContext::File);
+    let positional = state(&mut session, StateContext::SameBinary);
+    session.load_initial_save(store, &changed).unwrap();
+    session
+        .load_bytes(StateContext::SameBinary, &positional)
+        .unwrap();
+    assert!(session.save_detach(store).is_none());
+    session.load_bytes(StateContext::File, &file).unwrap();
+    let notice = session.take_save_detach().unwrap();
+    assert_eq!(notice.store, store);
+    assert_eq!(notice.reason, PceSaveDetachReason::UserRestore);
+    assert_eq!(notice.cut, session.cut());
+    assert!(session.take_save_detach().is_none());
+    assert!(session.save_detach(PceSaveStore::MemoryBase).is_none());
+    session.import_primary_save(store, &changed).unwrap();
+    assert_eq!(session.export_save(store).unwrap(), original);
+    assert_eq!(session.primary_save(store).unwrap(), changed);
+    assert!(session.save_write(store).is_none());
+}
