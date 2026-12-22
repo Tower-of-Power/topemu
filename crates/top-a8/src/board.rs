@@ -10,7 +10,7 @@
 //!    and cartridge selects. Its right slot and the arbitration between the
 //!    two slots are in [`crate::early_board`].
 //!
-//! See the address map and board notes 1–5 in `top-core/src/a8/mod.rs`.
+//! See the address map and board notes 1–5 in `top-machine-a8/src/lib.rs`.
 //! The XE pull-up and PIA decay choices follow U-3301 and U-3303.
 
 use top_cart::a8::{CartEdge, Claims, Driven, Slot, SlotConstraint};

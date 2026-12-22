@@ -15,8 +15,9 @@ documented, and does any of them work on a 600XL or a 400/800?
 **Why it matters** — It decides which model and size combinations a launch
 accepts.
 
-**What the references say** — The board specification gives the decode of
-each upgrade but no list of host boards.
+**What the references say** — The
+[board specification](../../crates/top-machine-a8/src/lib.rs) gives the
+decode of each upgrade but no list of host boards.
 
 **How it could be settled** — Installation documentation of each kit, or
 identified modified machines.

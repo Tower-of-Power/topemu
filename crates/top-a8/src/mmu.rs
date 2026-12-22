@@ -7,7 +7,7 @@
 //! writes under selected ROM never reach DRAM. The banked window at
 //! $4000–7FFF, and the overlays it suppresses, follow the tables in
 //! [`crate::expansion`]. See ADR-0039 §2 and the board address/PORTB
-//! tables in `top-core/src/a8/mod.rs`.
+//! tables in `top-machine-a8/src/lib.rs`.
 
 extern crate alloc;
 

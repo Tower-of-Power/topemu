@@ -18,7 +18,6 @@ mod topsound_expansion;
 pub mod a2600;
 pub mod a5200;
 pub mod a7800;
-pub mod a8;
 mod access;
 mod cd_layout;
 mod cdrom;
