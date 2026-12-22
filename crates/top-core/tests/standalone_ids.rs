@@ -1050,10 +1050,10 @@ fn snes_board_identity() {
     use top_state::Stateful;
 
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SNES", 2));
-    assert_eq!(top_state::file::layout::<Scalars>(), 0xb2b1d4583ab47e51);
+    assert_eq!(top_state::file::layout::<Scalars>(), 0xb2b1_d458_3ab4_7e51);
     assert_eq!(
         top_state::file::layout::<top_w65c816::Cpu>(),
-        0xd33fa0d1bdceda8c
+        0xd33f_a0d1_bdce_da8c
     );
 
     let build = |board| {
@@ -1337,6 +1337,10 @@ fn file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The shared fixture witnesses both standalone and linked File layouts"
+)]
 fn lynx_standalone_and_link_identity() {
     use top_6502::Snapshot as Cpu65scSnapshot;
     use top_core::lynx::{
