@@ -56,7 +56,9 @@ impl TapeImage {
             }
             let len = usize::from(u16::from_le_bytes([header[4], header[5]]));
             let aux = u16::from_le_bytes([header[6], header[7]]);
-            let (payload, tail) = after_header.split_at_checked(len).ok_or(MediaError::Truncated)?;
+            let (payload, tail) = after_header
+                .split_at_checked(len)
+                .ok_or(MediaError::Truncated)?;
             rest = tail;
             match &id {
                 b"baud" => {
@@ -121,13 +123,16 @@ impl TapeImage {
         match &span.signal {
             Signal::Level(mark) => *mark,
             Signal::Data { baud, bytes } => {
-                let bit = u128::from(position - span.start) * u128::from(RATE_DEN)
-                    * u128::from(*baud) / u128::from(RATE_NUM);
+                let bit =
+                    u128::from(position - span.start) * u128::from(RATE_DEN) * u128::from(*baud)
+                        / u128::from(RATE_NUM);
                 let frame_bit = bit % 10;
                 match frame_bit {
                     0 => false,
                     9 => true,
-                    _ => usize::try_from(bit / 10).ok().and_then(|index| bytes.get(index))
+                    _ => usize::try_from(bit / 10)
+                        .ok()
+                        .and_then(|index| bytes.get(index))
                         .is_some_and(|byte| byte & (1 << (frame_bit - 1)) != 0),
                 }
             }
@@ -148,8 +153,15 @@ struct Track {
 impl Track {
     fn level(&mut self, len: u64, mark: bool) -> Result<(), MediaError> {
         if len != 0 {
-            if !self.spans.last().is_some_and(|span| span.signal == Signal::Level(mark)) {
-                self.spans.push(Span { start: self.end, signal: Signal::Level(mark) });
+            if !self
+                .spans
+                .last()
+                .is_some_and(|span| span.signal == Signal::Level(mark))
+            {
+                self.spans.push(Span {
+                    start: self.end,
+                    signal: Signal::Level(mark),
+                });
             }
             self.end = self.end.checked_add(len).ok_or(MediaError::TooLarge)?;
         }
@@ -161,20 +173,26 @@ impl Track {
             return Ok(());
         }
         let (start, bytes) = match self.spans.last_mut() {
-            Some(Span { start, signal: Signal::Data { baud: rate, bytes } }) if *rate == baud => {
+            Some(Span {
+                start,
+                signal: Signal::Data { baud: rate, bytes },
+            }) if *rate == baud => {
                 bytes.extend_from_slice(payload);
                 (*start, bytes.len())
             }
             _ => {
                 self.spans.push(Span {
                     start: self.end,
-                    signal: Signal::Data { baud, bytes: payload.to_vec() },
+                    signal: Signal::Data {
+                        baud,
+                        bytes: payload.to_vec(),
+                    },
                 });
                 (self.end, payload.len())
             }
         };
-        let duration = bytes as u128 * 10 * u128::from(RATE_NUM)
-            / (u128::from(RATE_DEN) * u128::from(baud));
+        let duration =
+            bytes as u128 * 10 * u128::from(RATE_NUM) / (u128::from(RATE_DEN) * u128::from(baud));
         let duration = u64::try_from(duration).map_err(|_| MediaError::TooLarge)?;
         self.end = start.checked_add(duration).ok_or(MediaError::TooLarge)?;
         Ok(())
@@ -218,7 +236,10 @@ mod tests {
             (faster + 267, faster + 507, false),
             (faster + 507, tape.samples() + 1, true),
         ] {
-            assert!((start..end).all(|p| tape.level(p) == mark), "{start}..{end}");
+            assert!(
+                (start..end).all(|p| tape.level(p) == mark),
+                "{start}..{end}"
+            );
         }
     }
 
@@ -242,10 +263,30 @@ mod tests {
             (b"fsk ", 0, &b"x"[..], MediaError::BadChunkLength),
             (b"baud", 0, &b""[..], MediaError::BadBaudRate),
             (b"\x00est", 0, &b""[..], MediaError::BadChunkId),
-            (b"pwms", 1, &b"\xd0\x07"[..], MediaError::UnsupportedPwm(*b"pwms")),
-            (b"pwmc", 1, &b"\x01\x01\x00"[..], MediaError::UnsupportedPwm(*b"pwmc")),
-            (b"pwml", 1, &b"\x01\x00"[..], MediaError::UnsupportedPwm(*b"pwml")),
-            (b"pwmd", 0x0101, &b"\x01"[..], MediaError::UnsupportedPwm(*b"pwmd")),
+            (
+                b"pwms",
+                1,
+                &b"\xd0\x07"[..],
+                MediaError::UnsupportedPwm(*b"pwms"),
+            ),
+            (
+                b"pwmc",
+                1,
+                &b"\x01\x01\x00"[..],
+                MediaError::UnsupportedPwm(*b"pwmc"),
+            ),
+            (
+                b"pwml",
+                1,
+                &b"\x01\x00"[..],
+                MediaError::UnsupportedPwm(*b"pwml"),
+            ),
+            (
+                b"pwmd",
+                0x0101,
+                &b"\x01"[..],
+                MediaError::UnsupportedPwm(*b"pwmd"),
+            ),
         ] {
             let mut file = b"FUJI\x00\x00\x00\x00".to_vec();
             chunk(&mut file, id, aux, payload);
