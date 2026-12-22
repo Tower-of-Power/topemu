@@ -241,8 +241,8 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
     let mut fallback = None;
     let mut riot_writes = [None; 128];
     let mut logo_dma = false;
-    let mut last = vec![];
-    let mut inpt = vec![];
+    // MARIA off selects the 2600 map, where the stack page is RIOT RAM.
+    let mut maria_on = false;
     let deadline = NTSC_LIMIT * system.a7800_timebase().ticks_per_second();
     struct HandOff;
     impl top_core::av::FrameSink for HandOff {
@@ -259,14 +259,15 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
             .a7800_run_observed(Time::a7800(deadline), Some(&mut HandOff), &mut |event| {
                 match event {
                     BoardEvent::CpuStrobe { at, proposal, .. } => {
-                        if let Direction::Write(b) = proposal.direction {
-                            if proposal.logical_address & 0x1280 == 0x80 && !matches!(proposal.logical_address, 0x0480..=0x04ff) {
-                                last.push((at, proposal.logical_address, b, inpt.last().copied()));
-                            }
-                            if proposal.logical_address == 8 || proposal.logical_address == 1 { inpt.push(b) }
-                        }
                         match (proposal.logical_address, proposal.direction) {
                             (0x0008, Direction::Write(0xfd)) => fallback = Some(at),
+                            (0x0001 | 0x0008, Direction::Write(byte)) => maria_on = byte & 2 != 0,
+                            (
+                                address @ (0x0080..=0x00ff | 0x0180..=0x01ff),
+                                Direction::Write(byte),
+                            ) if !maria_on => {
+                                riot_writes[usize::from(address & 0x7f)] = Some(byte);
+                            }
                             (
                                 address @ (0x0480..=0x04ff | 0x0580..=0x05ff),
                                 Direction::Write(byte),
@@ -283,7 +284,6 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
             })
             .unwrap();
     }
-    eprintln!("DBG {:x?} {inpt:x?} at {edge:?}", &last[last.len().saturating_sub(12)..], edge = fallback);
     let edge =
         fallback.unwrap_or_else(|| panic!("missing BIOS fallback write; {}", status(&system)));
     assert!(

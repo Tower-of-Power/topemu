@@ -371,14 +371,12 @@ fn dli_held_on_brk_status_push_uses_the_sally_cycle_five_rule() {
     let vectors: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            BoardEvent::CpuStrobe { proposal, .. } if proposal.pin_address >= 0xfffa => {
+            BoardEvent::CpuStrobe { proposal, .. } if proposal.kind == AccessKind::Vector => {
                 Some(proposal.pin_address)
             }
             _ => None,
         })
         .collect();
-    extern crate std;
-    std::eprintln!("DBG {events:?}");
     assert_eq!(vectors, [0xfffe, 0xffff]);
 }
 
@@ -420,7 +418,8 @@ fn slow_phase_carries_through_a_charged_spill_and_wsync_release() {
         inject(&mut system, end - 132, &[0x8d, 0x80, 2], 0x47);
         system.machine.sys.maria.write_register(0x24, 0);
         let next_line = 18 * LINE;
-        let events = collect(&mut system, next_line + 178);
+        // The latest release waits out one held slot before its strobe.
+        let events = collect(&mut system, next_line + 2 * DOT + 88 + 78);
         let (g, p) = events
             .iter()
             .find_map(|e| match e {
@@ -433,8 +432,6 @@ fn slow_phase_carries_through_a_charged_spill_and_wsync_release() {
             (425, Cutoff::None, next_line + 2 * DOT)
         );
         let grant = g + (next_line + 2 * DOT - g).div_ceil(88) * 88;
-        extern crate std;
-        std::eprintln!("DBG g={g} grant={grant} next={next_line} {:?}", events.iter().filter(|e| !matches!(e, BoardEvent::MariaDot{..}|BoardEvent::DmaRead{..})).collect::<Vec<_>>());
         assert!(
             events
                 .iter()
@@ -735,7 +732,7 @@ fn split_and_restored_dma_and_pixel_cuts_match_play() {
 }
 
 #[test]
-#[ignore = "M-A78 general check: fill golden"]
+#[ignore = "needs the cartridge built by testroms/a7800"]
 fn maria_timing_oracle_golden() {
     extern crate std;
     let path =
@@ -765,10 +762,22 @@ fn maria_timing_oracle_golden() {
         .filter(|(line, at, _)| (16..259).contains(line) && at % LINE >= 134 * DOT && *at >= field)
         .map(|(_, _, code)| code.0.to_le_bytes()[0])
         .collect();
-    panic!(
-        "replace with qualified oracle digest for the NTSC native crop: {:016x}",
-        top_state::xxh64(0, &cropped)
-    );
+    // A7800 v5.2 draws rows 1 to 239 of this picture with the same cells: two
+    // zones whose last pass shows a hole, then the overrunning list in black.
+    // Row 0 is background here and the previous field's last pass there (U-1816).
+    let notched = |row| row == 9 || row == 17;
+    let expected: Vec<u8> = (0..243usize)
+        .flat_map(|row| {
+            (0..320usize).map(move |x| {
+                if row >= 18 || notched(row) && x < 8 {
+                    0
+                } else {
+                    6
+                }
+            })
+        })
+        .collect();
+    assert!(cropped == expected);
 }
 
 #[test]
