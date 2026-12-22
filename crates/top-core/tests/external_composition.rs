@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exercises the ownership boundary using only public kernel and state APIs.
+//! Exercises composition using only public kernel and foundation APIs.
 
 use core::num::NonZeroU64;
 
+use top_core::run::{
+    Hit, MAX_MASTERS, Pass, Receipts, RunMark, flatten, site_order, take_ties, take_ties_by,
+};
 use top_core::{
-    Composition, Exec, Execution, Inspect, MachineOwner, ProbeEvent, Resource, ResourceTable,
-    Silent, StateError, StopRequest, StopSite, SubmitError, System, TableKind, Time,
+    Composition, Event, Exec, Execution, Flow, Inspect, MachineOwner, Observer, ProbeEvent,
+    Resource, ResourceTable, Rewind, RuleMatch, Silent, SourceId, StateError, StopRequest,
+    StopSite, SubmitError, System, TableKind, Time,
 };
 use top_state::{
     Form, MachineIdentity, MemBlock, MemClass, MemId, PageImportError, Pod, Stateful, Synced,
@@ -74,14 +78,35 @@ impl Stateful for Machine {
 
 struct Synthetic;
 
-static TABLE: ResourceTable =
-    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| seed);
+mod declaration {
+    use top_core as kernel;
+
+    kernel::register_masters!(pub Master { Cpu, Video });
+
+    pub const FAST: kernel::ResourceTable =
+        kernel::ResourceTable::declared(&[0b11], [0b11; kernel::MAX_MASTERS], |seed| seed ^ 5);
+
+    pub fn fast<const SLOT: u8>() -> &'static kernel::ResourceTable {
+        assert!(usize::from(SLOT) < Master::COUNT);
+        kernel::static_table!(FAST)
+    }
+
+    pub const EXACT: &kernel::ResourceTable =
+        kernel::static_table!(kernel::ResourceTable::exact::<
+            { Master::COUNT },
+            { kernel::Resource::Global as usize + 1 },
+        >(|seed| seed,));
+}
 
 impl Composition for Synthetic {
     type Machine = Machine;
 
-    fn table(_: TableKind) -> &'static ResourceTable {
-        &TABLE
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        match kind {
+            TableKind::Fast => declaration::fast::<0>(),
+            TableKind::Audit => top_core::static_table!(declaration::FAST.with_audit()),
+            TableKind::Exact => declaration::EXACT,
+        }
     }
 
     fn state_refusal(machine: &Machine) -> Option<&'static str> {
@@ -92,7 +117,21 @@ impl Composition for Synthetic {
         machine.scalars
     }
 
-    fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {}
+    fn run<X: Exec>(_: &mut Machine, run: &mut Execution<'_, X>, from: u64) {
+        let target = run.target();
+        if from < target {
+            let master = declaration::Master::Cpu as u8;
+            run.note_commit(master, from);
+            run.probe_committed(
+                &ProbeEvent::InsnEnd {
+                    master,
+                    at: target.saturating_add(1),
+                },
+                Some(from),
+            );
+            run.check_frontier(target);
+        }
+    }
 }
 
 impl MachineOwner for Synthetic {
@@ -416,4 +455,193 @@ fn inspection_resumes_only_at_the_accepted_history() {
         inspect.prepare_history(current, same_instant);
         assert!(!inspect.resumed(&pending));
     }
+}
+
+#[test]
+fn declare_and_validate_resource_tables() {
+    use declaration::Master;
+
+    const BAD_TOUCHER: ResourceTable = ResourceTable::declared(&[0b100], [0; MAX_MASTERS], |x| x);
+    const BAD_INFLUENCER: ResourceTable =
+        ResourceTable::declared(&[1], [0b100; MAX_MASTERS], |x| x);
+    const OPEN: ResourceTable = ResourceTable::declared(&[0b11], [0; MAX_MASTERS], |x| x);
+
+    assert_eq!(Master::COUNT, 2);
+    assert_eq!([Master::Cpu as u8, Master::Video as u8], [0, 1]);
+    let fast = Synthetic::table(TableKind::Fast);
+    assert!(core::ptr::eq(fast, declaration::fast::<1>()));
+    assert!(fast.closed(Master::COUNT));
+    assert_eq!(fast.touchers(Resource::Main), 0b11);
+    assert_eq!(fast.influencers(Master::Video as u8), 0b11);
+    assert_eq!(fast.describe_policy(2), 7);
+    assert!(!fast.is_audit());
+    assert!(Synthetic::table(TableKind::Audit).is_audit());
+    assert!(Synthetic::table(TableKind::Exact).is_global());
+
+    assert!(!BAD_TOUCHER.closed(Master::COUNT));
+    assert!(!BAD_INFLUENCER.closed(Master::COUNT));
+    assert!(!OPEN.closed(Master::COUNT));
+    assert!(
+        !declaration::FAST
+            .with_global_schedule()
+            .closed(Master::COUNT)
+    );
+    assert_eq!(
+        fast.fingerprint(),
+        declaration::FAST.with_serial_stream(true).fingerprint()
+    );
+}
+
+#[derive(Default)]
+struct Journal {
+    probes: Vec<(ProbeEvent, bool)>,
+}
+
+impl Observer for Journal {
+    type Reason = Vec<RuleMatch<()>>;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+
+    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+
+    fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        self.probes.push((*event, resumed));
+        if resumed {
+            Flow::Continue
+        } else {
+            Flow::Stop(matches())
+        }
+    }
+}
+
+impl Rewind for Journal {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+        self.probes.len()
+    }
+
+    fn rewind(&mut self, to: &usize) {
+        self.probes.truncate(*to);
+    }
+}
+
+fn matches() -> Vec<RuleMatch<()>> {
+    vec![
+        RuleMatch {
+            rule_id: 1,
+            reason: (),
+        },
+        RuleMatch {
+            rule_id: 2,
+            reason: (),
+        },
+    ]
+}
+
+#[test]
+fn match_retained_receipts_at_the_equal_cut_without_publishing() {
+    let mut system = system(4);
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    let table = Synthetic::table(TableKind::Fast);
+    let mut receipts = Receipts::new();
+    let mut run = Execution::new_reference(&mut inspect, time(4), table).with_rule_matches(
+        0,
+        Pass::Retain,
+        &receipts,
+    );
+    let mark = RunMark::take(run.policy_mut());
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    Synthetic::run(pass.machine_mut(), &mut run, 0);
+    run.count(|counts| counts.masters[0].steps += 1);
+    let report = run.finish();
+    assert!(report.frontier_at_target);
+    pass.commit(time(4));
+    assert!(receipts.accept(&report.receipts, time(4)));
+
+    assert_eq!(receipts.announcements().next().unwrap().at(), time(5));
+    assert!(receipts.match_through(&mut inspect, time(4)).is_empty());
+    let mut hits = receipts.match_through(&mut inspect, time(5));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        inspect.obs.probes,
+        [(receipts.announcements().next().unwrap().event(), false)]
+    );
+    let mut ties = Vec::new();
+    take_ties(&mut hits, 4, &mut ties);
+    assert!(ties.is_empty());
+    take_ties_by(&mut hits, &mut ties, |cut| cut.edge.cmp(&5));
+    assert!(hits.is_empty());
+    assert_eq!(site_order(ties[0].site), 1);
+    assert_eq!(flatten(ties, |_| None).len(), 2);
+
+    assert_eq!(inspect.counters.masters[0].steps, 1);
+    mark.restore(&mut inspect);
+    assert!(inspect.obs.probes.is_empty());
+    assert_eq!(inspect.counters.masters[0].steps, 0);
+}
+
+#[test]
+fn filter_resumed_hits_and_reduce_the_armed_cut() {
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    let site = StopSite::Observed { kind: 1 };
+    let source = SourceId::Device(0);
+    let at = time(7);
+    inspect.resume.replace(&[StopRequest {
+        site,
+        source,
+        at,
+        occurrence: 0,
+        rule_id: 1,
+        reason: (),
+        pending: true,
+        activity: None,
+    }]);
+
+    let table = Synthetic::table(TableKind::Fast);
+    let mut run = Execution::new_reference(&mut inspect, time(10), table).with_rule_matches(
+        2,
+        Pass::Armed,
+        &Receipts::new(),
+    );
+    assert_eq!(run.pass(), Pass::Armed);
+    assert!(core::ptr::eq(run.table(), table));
+    run.limit_stop(9);
+    run.limit_stop(10);
+    assert_eq!(run.stop_at(), 9);
+    run.with_window(8, |run| assert_eq!(run.target(), 8));
+    assert_eq!(run.target(), 10);
+    let at_cut = |cut, reason| Hit {
+        site,
+        source,
+        at,
+        cut: time(cut),
+        occurrence: 0,
+        reason,
+        pending: true,
+    };
+    run.insert_hit(at_cut(6, matches()));
+    run.insert_hit(at_cut(
+        7,
+        vec![RuleMatch {
+            rule_id: 1,
+            reason: (),
+        }],
+    ));
+    assert_eq!(run.stop_at(), 9);
+    run.insert_hit(at_cut(7, matches()));
+    assert_eq!(run.target(), 7);
+    let report = run.finish();
+    assert_eq!(report.stop_at, 7);
+    assert_eq!(report.through, Some(7));
+    assert_eq!(report.hits.len(), 1);
+    assert_eq!(
+        report.hits[0].reason,
+        [RuleMatch {
+            rule_id: 2,
+            reason: ()
+        }]
+    );
 }
