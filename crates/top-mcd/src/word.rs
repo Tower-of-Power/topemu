@@ -5,7 +5,7 @@
 //!
 //! Mega Drive / Genesis with a Mega CD (Sega CD) attachment, both boot modes.
 //! Ownership mode bits, arbitration and interrupt delivery are owned by
-//! `crate::mcd::gate`; this module owns the storage mapping itself. All
+//! `crate::gate`; this module owns the storage mapping itself. All
 //! aliases address one physical store; mode changes re-express the same
 //! bytes.
 //!
@@ -125,16 +125,16 @@
 //!
 //! # References
 //!
-//! 1. **H** — Sega Mega-CD Hardware Manual v1.0, pp. 6, 14, 17-19, 23-25, 57 (full citation in `crate::mcd::gate` References); `official` for banks/views and priority modes 0-2.
+//! 1. **H** — Sega Mega-CD Hardware Manual v1.0, pp. 6, 14, 17-19, 23-25, 57 (full citation in `crate::gate` References); `official` for banks/views and priority modes 0-2.
 //! 2. **K** — mcd-verificator at `b1a4194`, lines cited in the notes; `single-source` for interleave, cell permutation and stable ownership states.
-//! 3. **G/J/A/M** — Genesis Plus GX `gfx.c`, jgenesis `wordram.rs`, ares `bus-external.cpp`, `MegaCD_MiSTer` `ASIC.vhd` (pinned commits in `crate::mcd::gate` References).
+//! 3. **G/J/A/M** — Genesis Plus GX `gfx.c`, jgenesis `wordram.rs`, ares `bus-external.cpp`, `MegaCD_MiSTer` `ASIC.vhd` (pinned commits in `crate::gate` References).
 use super::gate::{Port, Unknown, merge};
 use top_bus::CycleReq;
 use top_state::{MemBlock, pod_struct};
 
 #[allow(clippy::struct_excessive_bools)] // Independent gate-array latches.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Mode {
+pub struct Mode {
     split: bool,
     sub_owner: bool,
     main_bank: bool,
@@ -207,16 +207,15 @@ impl Mode {
         !self.split && self.sub_owner
     }
     /// TVBA can arm a waiting job in 2M. Only Sub ownership permits a beat
-    /// (`crates/top-core/src/mcd/graphics.rs` G10). Strict mode still stops on the unmeasured latch.
+    /// (`crates/top-mcd/src/graphics.rs` G10). Strict mode still stops on the unmeasured latch.
     pub fn can_start_stamp(self, strict: bool) -> bool {
         !self.split && (self.sub_owner || !strict)
     }
+    /// `address` is already folded by the board's Sub address decoder.
     #[allow(clippy::inline_always)] // Keep the board-specialized mask in the grant path.
     #[inline(always)]
-    pub fn sub_wait<const PAC: bool>(self, addr: u32) -> bool {
-        !self.split
-            && !self.sub_owner
-            && matches!(crate::mld::sub_address::<PAC>(addr), 0x80000..=0xbffff)
+    pub fn sub_wait(self, address: u32) -> bool {
+        !self.split && !self.sub_owner && matches!(address, 0x80000..=0xbffff)
     }
     pub fn access(self, port: Port, req: &CycleReq, ram: &mut MemBlock) -> Result<u16, Unknown> {
         let (physical, dot) = self.mapping(port, req.addr)?;
@@ -229,7 +228,7 @@ impl Mode {
         }
         Ok(old)
     }
-    pub(super) fn peek(self, port: Port, address: u32, ram: &MemBlock) -> Option<u8> {
+    pub fn peek(self, port: Port, address: u32, ram: &MemBlock) -> Option<u8> {
         let (physical, dot) = self.mapping(port, address).ok()?;
         let lane = (address & 1) as usize;
         Some(if dot {
@@ -246,7 +245,7 @@ impl Mode {
     /// of whether Main or Sub currently owns 2M RAM (binding RA contract for
     /// `U-0083`). In 1M mode (`self.split`), reads the active 128 KiB bank
     /// assigned to Main (`self.main_bank`).
-    pub(super) fn peek_main_window(self, offset: u32, ram: &MemBlock) -> Option<u8> {
+    pub fn peek_main_window(self, offset: u32, ram: &MemBlock) -> Option<u8> {
         if offset >= 0x2_0000 {
             return None;
         }
@@ -288,12 +287,7 @@ impl Mode {
     }
 
     /// The physical bytes actually written, even when the new value equals the old byte.
-    pub(super) fn written_bytes(
-        self,
-        port: Port,
-        req: &CycleReq,
-        old: u16,
-    ) -> [Option<(usize, u8)>; 2] {
+    pub fn written_bytes(self, port: Port, req: &CycleReq, old: u16) -> [Option<(usize, u8)>; 2] {
         let Ok((offset, dot)) = self.mapping(port, req.addr) else {
             return [None; 2]; // An unavailable Main view does not apply the write.
         };
@@ -384,20 +378,20 @@ impl Default for WordRamProfile {
     }
 }
 impl WordRamProfile {
-    pub(super) fn valid(self) -> bool {
+    pub fn valid(self) -> bool {
         matches!(self.arbiter_period, 1 | 2 | 4)
             && self.refresh_period > self.refresh_busy
             && self.refresh_period % u16::from(self.arbiter_period) == 0
             && self.refresh_busy % u16::from(self.arbiter_period) == 0
     }
-    pub(super) fn select(self, edge: u64) -> u64 {
+    pub fn select(self, edge: u64) -> u64 {
         let period = u64::from(self.arbiter_period);
         let arb = edge.saturating_add(edge.wrapping_neg() & (period - 1));
         arb.saturating_add(
             u64::from(self.refresh_busy).saturating_sub(arb % u64::from(self.refresh_period)),
         )
     }
-    pub(super) fn bytes(self) -> [u8; 7] {
+    pub fn bytes(self) -> [u8; 7] {
         let mut bytes = [0; 7];
         bytes[0] = self.arbiter_period;
         bytes[1..3].copy_from_slice(&self.refresh_period.to_be_bytes());

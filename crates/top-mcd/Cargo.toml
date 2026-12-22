@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-mcd"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Mega CD / Sega CD unit hardware modules for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-bus = { path = "../top-bus" }
+top-cart = { path = "../top-cart", default-features = false }
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "family"
+foundation = ["top-bus", "top-state"]
+deps = ["top-cart"]

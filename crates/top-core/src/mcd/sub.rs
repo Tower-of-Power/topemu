@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::gate::{Gate, Port, Unknown};
+use super::gate::{self, Gate, Port, Unknown};
 use crate::{Exec, Execution, Observer};
 use core::num::NonZeroU64;
 use top_bus::{
@@ -212,7 +212,7 @@ impl Island {
     }
 
     fn check_gate_write(&self, address: u32, req: &CycleReq) -> Result<(), Unknown> {
-        // `crates/top-core/src/mcd/gate.rs` §14.1: only the odd byte's interval phase remains
+        // `crates/top-mcd/src/gate.rs` §14.1: only the odd byte's interval phase remains
         // diagnostic; word and even-byte reloads are measured.
         if address == 0xf8031 && req.size == Size::Byte && req.kind.is_write() {
             return Err(Unknown::TimerPhase);
@@ -388,11 +388,15 @@ impl Island {
                             self.reset_peripherals::<PAC, _>(exec, edge, order, config);
                         }
                         let offset = address & 0x1fe;
-                        let value =
-                            self.gate
-                                .register_sub::<PAC>(offset, &req, edge, &mut self.pac)?;
+                        let value = gate::register_sub::<PAC>(
+                            &mut self.gate,
+                            offset,
+                            &req,
+                            edge,
+                            &mut self.pac,
+                        )?;
                         if offset == 2 && req.kind.is_write() && self.diagnostics.enabled() {
-                            self.gate.note_word_ram(&mut self.diagnostics);
+                            gate::note_word_ram(&self.gate, &mut self.diagnostics);
                         }
                         value
                     }
@@ -623,7 +627,7 @@ impl<X: Exec, const PAC: bool> Bus for SubBus<'_, '_, X, PAC> {
             let end = self.at.saturating_add(4 * u64::from(clocks));
             let word = matches!(crate::mld::sub_address::<PAC>(req.addr), 0x80000..=0xdffff)
                 && !matches!(req.kind, CycleKind::Pin | CycleKind::Iack);
-            let wait = word && self.mode.sub_wait::<PAC>(req.addr);
+            let wait = word && self.mode.sub_wait(crate::mld::sub_address::<PAC>(req.addr));
             self.lines.word_mode = self.mode;
             let select = if word && !wait {
                 self.profile

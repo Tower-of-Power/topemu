@@ -70,7 +70,7 @@
 //! | Board | MD board profile from the machine region setting, with **no cartridge**. The CD slot is `CdRegion::from_board(board)`. The domestic-PAL strap has no CD slot and is refused (existing rule). |
 //! | BIOS | A validated `CdBios` for that slot (`firmware::cd_bios`). Region mismatch is refused (existing `BiosRegionMismatch`). |
 //! | Media | `NoDisc`, with a closed tray (`crates/top-core/src/mcd/cdd.rs` §7). It is an explicit media identity constant, not an empty `CdToc` with no fingerprint. Today `new_cd` refuses a timeline without a fingerprint (`MissingDiscFingerprint`). The no-disc constructor never reaches that check. |
-//! | BRAM | The persisted 8 KiB image or none (`crates/top-core/src/mcd/bram.rs`). |
+//! | BRAM | The persisted 8 KiB image or none (`crates/top-mcd/src/bram.rs`). |
 //! | Profile | `mcd-cd-boot-nonstrict-v3` (default) or strict. |
 //! | Clock phases, Word RAM profile | As Mode 1 (`Mode1Config`). |
 //! ```
@@ -147,7 +147,8 @@
 use alloc::{boxed::Box, sync::Arc};
 use sha2::{Digest, Sha256};
 
-use crate::{Board, MdLoadError, MdOptions, cartridge};
+use crate::{Board, MdLoadError, MdOptions};
+pub use top_mcd::cartridge::{CdCartridgeConflict, check_cartridge_conflict};
 
 use super::{CdToc, WordRamProfile};
 
@@ -326,60 +327,6 @@ impl CdBios {
     pub(crate) fn word(&self, address: u32) -> u16 {
         let offset = (address as usize & (CD_BIOS_LEN - 1)) & !1;
         u16::from_be_bytes([self.bytes[offset], self.bytes[offset + 1]])
-    }
-}
-
-/// Why a cartridge board profile conflicts with Mode 1 Mega CD decode
-/// (`$400000–$7FFFFF`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CdCartridgeConflict {
-    /// Linear 64 Mbit (`Flatmap64`) maps `$000000–$7FFFFF`, overlapping CD.
-    Flatmap64,
-    /// CD-boot backup RAM cartridge decodes `$400000–$7FFFFF` (Mode 2 only).
-    CdBackupCart,
-    /// Realtec mappers decode control writes at `$400000–$404000`.
-    RealtecExpansionRegisters,
-    /// `EverDrive` Pro can swap cartridge and expansion apertures (`$400000–$7FFFFF`).
-    ApertureSwapMapper,
-    /// Parallel save window extends into `$400000–$7FFFFF`.
-    SaveInExpansionWindow { start: u32, end: u32 },
-    /// Flash aperture or upper-ROM decode extends into `$400000–$7FFFFF`.
-    FlashInExpansionWindow { aperture: u32, upper_rom: bool },
-}
-
-/// Validate that a resolved cartridge PCB profile does not overlap the Mode 1
-/// Mega CD expansion aperture (`$400000–$7FFFFF`).
-///
-/// # Errors
-/// Returns the specific overlap reason when the cartridge decode conflicts with
-/// Mode 1 CD attachment.
-pub const fn check_cartridge_conflict(board: cartridge::Board) -> Result<(), CdCartridgeConflict> {
-    use cartridge::{Mapper, Save};
-    match board.mapper {
-        Mapper::Flatmap64 => return Err(CdCartridgeConflict::Flatmap64),
-        Mapper::EverDriveCdRam128 | Mapper::EverDriveCdRam256 => {
-            return Err(CdCartridgeConflict::CdBackupCart);
-        }
-        Mapper::RealtecPins | Mapper::RealtecSpan => {
-            return Err(CdCartridgeConflict::RealtecExpansionRegisters);
-        }
-        Mapper::EverDrivePro => return Err(CdCartridgeConflict::ApertureSwapMapper),
-        _ => {}
-    }
-    match board.save {
-        Save::Parallel(p) if p.end >= 0x40_0000 => {
-            Err(CdCartridgeConflict::SaveInExpansionWindow {
-                start: p.start,
-                end: p.end,
-            })
-        }
-        Save::Flash(f) if f.upper_rom || f.aperture > 0x40_0000 => {
-            Err(CdCartridgeConflict::FlashInExpansionWindow {
-                aperture: f.aperture,
-                upper_rom: f.upper_rom,
-            })
-        }
-        _ => Ok(()),
     }
 }
 
