@@ -20,6 +20,14 @@ pub trait AchievementHook: Send {
     /// duration of the call and must not be retained.
     fn on_confirmed_frame(&mut self, memory: &dyn AchievementMemory);
 
+    /// Called once after a **confirmed** hosted libretro frame cut completes
+    /// — never on speculative run-ahead frames. `memory` borrows the core's
+    /// live `SET_MEMORY_MAPS` descriptors and raw `SYSTEM_RAM`/`SAVE_RAM`
+    /// slices strictly for the duration of the call and must not be retained.
+    fn on_hosted_confirmed_frame(&mut self, memory: &top_libretro_host::HostedMemoryView<'_>) {
+        let _ = memory;
+    }
+
     /// Called periodically while the runtime is paused (`status.paused`) so
     /// background achievement work (for example `rc_client_idle`) can advance.
     /// Never called while actively running.

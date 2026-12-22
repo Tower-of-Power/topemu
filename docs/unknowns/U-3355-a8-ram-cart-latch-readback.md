@@ -2,7 +2,7 @@
 system: a8
 component: cartridge
 question: "Which RAM-Cart revisions drive CCTL on reads, and how are the stock switch states reflected in the Double and 1–4 MiB latches?"
-impact: unrated
+impact: medium
 impact_note: "A loader can detect the board or select the wrong battery-backed module based on these inputs."
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)"
 ---

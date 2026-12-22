@@ -121,8 +121,11 @@ states and can be used by cores with no state support. See [8] and
 Under ADR-0006 Q19, the hosted Hardcore allowlist starts empty. A supported
 hosted session is Softcore-only by default. An explicit core name, version
 and console match must still pass integrity checks and the `rc_libretro`
-core and option restrictions. Achievement reads use the core's memory map
-or the system RAM and save RAM fallback. See [9].
+core and option restrictions. Achievement reads use a live zero-copy
+`hosted_memory_view()` snapshot captured on the core thread via
+`capture_from_slices()`, copying only `rc_libretro`-mapped blocks (preserving
+null-filler gaps and falling back to raw `SYSTEM_RAM` / `SAVE_RAM` buffers).
+See [9].
 
 ### Desktop and headless launch
 
@@ -148,36 +151,43 @@ identify requirements for the broader frontend integration.
 
 1. Phase definitions and command masks in `crates/top-libretro-abi/src/environment.rs:11-23`,
    `crates/top-libretro-abi/src/environment.rs:73-88` and `crates/top-libretro-abi/src/environment.rs:109-211`.
-   Thread-local dispatch, boot and teardown in `crates/top-libretro-host/src/ffi.rs:415-438`,
-   `crates/top-libretro-host/src/ffi.rs:539-576`, `crates/top-libretro-host/src/ffi.rs:1363-1466`
-   and `crates/top-libretro-host/src/ffi.rs:1919-1934`.
+   Thread-local dispatch, boot (sparse controller-info extent via `rposition`)
+   and teardown in `crates/top-libretro-host/src/ffi.rs:415-438`,
+   `crates/top-libretro-host/src/ffi.rs:539-576`, `crates/top-libretro-host/src/ffi.rs:1363-1472`
+   and `crates/top-libretro-host/src/ffi.rs:1989-2004`.
 2. Library symbols, image lease and metadata in `crates/top-libretro-host/src/ffi.rs:1134-1199`
    and `crates/top-libretro-host/src/ffi.rs:1245-1351`.
 3. Environment payload handling and menu calls in `crates/top-libretro-host/src/ffi.rs:578-989`
-   and `crates/top-libretro-host/src/ffi.rs:1495-1534`. Schema decoding in
+   and `crates/top-libretro-host/src/ffi.rs:1499-1542`. Schema decoding in
    `crates/top-libretro-host/src/ffi/registration.rs:77-168`.
-4. Frames, input latching and effects in `crates/top-libretro-host/src/ffi.rs:992-1038`,
-   `crates/top-libretro-host/src/ffi.rs:1092-1129`, `crates/top-libretro-host/src/ffi.rs:2091-2168`,
+4. Frames, input latching (`JOYPAD` queries accepted under `ANALOG`) and
+   non-speculative message/effect staging in `crates/top-libretro-host/src/ffi.rs:992-1038`,
+   `crates/top-libretro-host/src/ffi.rs:1106-1135`, `crates/top-libretro-host/src/ffi.rs:2161-2238`,
    `crates/top-libretro-host/src/ffi/input.rs:6-12`, `crates/top-libretro-host/src/ffi/input.rs:76-135`
-   and `crates/top-libretro-host/src/ffi/frontend.rs:28-107`. Runtime rotation mapping in
-   `crates/top-runtime/src/libretro.rs:355-361`.
-5. Media control in `crates/top-libretro-host/src/ffi.rs:1611-1637` and
-   `crates/top-libretro-host/src/ffi.rs:1936-1996`. VFS table and seek in
-   `crates/top-libretro-host/src/ffi/vfs.rs:20-40` and `crates/top-libretro-host/src/ffi/vfs.rs:143-163`.
-   Rumble, LEDs and perf in `crates/top-libretro-host/src/ffi/frontend.rs:128-248`.
+   and `crates/top-libretro-host/src/ffi/frontend.rs:28-110`. Runtime rotation mapping in
+   `crates/top-runtime/src/libretro.rs:359-365`.
+5. Media control in `crates/top-libretro-host/src/ffi.rs:1615-1642` and
+   `crates/top-libretro-host/src/ffi.rs:2006-2073`. VFS table, seek and symlink
+   resolution in `dirent_is_dir` in `crates/top-libretro-host/src/ffi/vfs.rs:20-40`,
+   `crates/top-libretro-host/src/ffi/vfs.rs:143-163` and `crates/top-libretro-host/src/ffi/vfs.rs:345-351`.
+   Rumble, LEDs and perf in `crates/top-libretro-host/src/ffi/frontend.rs:131-251`.
 6. Quirk decoding in `crates/top-libretro-host/src/ffi/quirks.rs:4-41`. Negotiation
    and state policy in `crates/top-libretro-host/src/ffi.rs:657-666`,
-   `crates/top-libretro-host/src/ffi.rs:1470-1492`, `crates/top-libretro-host/src/ffi.rs:1873-1916`
-   and `crates/top-libretro-host/src/ffi.rs:2170-2200`. Rewind retry in
-   `crates/top-runtime/src/libretro.rs:446-461`.
+   `crates/top-libretro-host/src/ffi.rs:1474-1497`, `crates/top-libretro-host/src/ffi.rs:1943-1987`
+   and `crates/top-libretro-host/src/ffi.rs:2240-2270`. Rewind retry in
+   `crates/top-runtime/src/libretro.rs:450-465`.
 7. Catalog, info parser and providers in `crates/top-libretro-host/src/catalog.rs:47-235`,
    `crates/top-libretro-host/src/info.rs:65-165` and `crates/top-libretro-host/src/provider.rs:25-116`.
-8. Save RAM access in `crates/top-libretro-host/src/ffi.rs:1756-1787`. Import,
+8. Save RAM access in `crates/top-libretro-host/src/ffi.rs:1826-1857`. Import,
    sampling and write acknowledgment in `crates/top-runtime/src/libretro.rs:172-175`,
-   `crates/top-runtime/src/libretro.rs:257-269`, `crates/top-runtime/src/libretro.rs:305-334`
-   and `crates/top-runtime/src/libretro.rs:405-419`.
-9. Q19 adapter and policy in `crates/top-achievements/src/hosted.rs:7-25`,
-   `crates/top-achievements/src/hosted.rs:465-505` and `crates/top-achievements/src/policy.rs:113-118`.
+   `crates/top-runtime/src/libretro.rs:257-269`, `crates/top-runtime/src/libretro.rs:309-338`
+   and `crates/top-runtime/src/libretro.rs:409-423`.
+9. Q19 adapter, live `hosted_memory_view()` / `capture_from_slices()` wiring and
+   policy in `crates/top-libretro-host/src/ffi.rs:1705-1770`,
+   `crates/top-runtime/src/libretro.rs:289-291`,
+   `crates/top-achievements/src/hosted.rs:160-335`,
+   `crates/top-achievements/src/hosted.rs:607-640` and
+   `crates/top-achievements/src/policy.rs:113-118`.
 10. [E3.8-8 launch contract](https://github.com/Tower-of-Power/topemu/issues/1461)
     and desktop labels in `locales/en-US/shell.ftl:962-964` and
     `locales/en-US/settings.ftl:735-778`.
