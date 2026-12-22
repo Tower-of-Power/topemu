@@ -596,6 +596,25 @@ impl<B: GfxBackend> Runner<'_, B> {
             self.field_step_only = true;
             return Ok(());
         }
+        if resolution.family == top_content::Family::PcEngine {
+            let config = config.unwrap_or(&defaults);
+            let prepared = top_runtime::PreparedPce::from_bytes(
+                &rom,
+                crate::launch::pce::launch_options(config, &key, &source),
+                &[],
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?;
+            self.game = Some(GameRuntime::new(Runtime::spawn_pce(
+                MonotonicClock::default(),
+                prepared,
+                RuntimeOptions {
+                    audio_device: Box::new(NullAudioDevice::default()),
+                    ..RuntimeOptions::default()
+                },
+            )?));
+            self.field_step_only = true;
+            return Ok(());
+        }
         if matches!(
             resolution.family,
             top_content::Family::Nes | top_content::Family::Fds

@@ -177,6 +177,10 @@ pub enum StepUnit {
     Instruction {
         master: SourceId,
     },
+    /// Jaguar RISC. Retire a branch and the instruction in its sequential slot.
+    BranchAndDelaySlot {
+        master: SourceId,
+    },
     /// A taken call runs to its return PC and original stack.
     Over {
         master: SourceId,
@@ -2460,6 +2464,11 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes.
     fn set_ngp_iterations(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+
+    /// Whether this CPU can step a branch together with its delay slot.
+    fn steps_branch_delay_slot(&self, _master: SourceId) -> bool {
+        false
     }
 
     /// Whether Step field is a real command on this probe. The Pocket steps by instruction.

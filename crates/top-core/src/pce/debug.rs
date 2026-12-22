@@ -240,6 +240,24 @@ impl System<Pce> {
         }
     }
 
+    /// Write one byte of the 8 KiB work RAM for a session's cheat patches, at
+    /// a cut between runs. Returns false and changes nothing outside the block
+    /// or when the byte already holds `value`. The write is a host mutation, not
+    /// a bus cycle: it is not recorded and replays only if the session repeats
+    /// it.
+    pub fn pce_poke_wram(&mut self, offset: u16, value: u8) -> bool {
+        let at = usize::from(offset);
+        let wram = &mut self.machine.sys.devices.wram;
+        if wram.bytes().get(at).is_none_or(|&old| old == value) {
+            return false;
+        }
+        let changed = wram.write(at, &[value]);
+        if changed {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        changed
+    }
+
     /// The stable core spaces for this installed topology. The internal
     /// video memory and register space lengths are in native words.
     #[must_use]

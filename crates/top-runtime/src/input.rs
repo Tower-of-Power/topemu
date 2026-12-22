@@ -103,10 +103,12 @@ pub enum Layout {
     Libretro,
     /// NES / Famicom: D-pad, B, A, Select, Start (plus Famicom Mic on Port 2).
     Nes,
+    /// PC Engine / `TurboGrafx`-16: D-pad, II, I, Select and Run.
+    PcEngine,
 }
 
 impl Layout {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -120,16 +122,19 @@ impl Layout {
         Self::Snes,
         Self::Libretro,
         Self::Nes,
+        Self::PcEngine,
     ];
 
     #[must_use]
     pub const fn ports(self) -> usize {
         match self {
+            // The multitap's players arrive with its device (#568).
             Self::GameGear
             | Self::NeoGeoPocket
             | Self::GameBoy
             | Self::GameBoyAdvance
-            | Self::Lynx => 1,
+            | Self::Lynx
+            | Self::PcEngine => 1,
             _ => 2,
         }
     }
@@ -149,6 +154,7 @@ impl Layout {
             Self::Snes => ("snes_bindings", "game_snes_bindings"),
             Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
             Self::Nes => ("nes_bindings", "game_nes_bindings"),
+            Self::PcEngine => ("pce_bindings", "game_pce_bindings"),
         }
     }
 
@@ -186,6 +192,9 @@ impl Layout {
         }
         if self == Self::Lynx {
             return default_lynx_bindings();
+        }
+        if self == Self::PcEngine {
+            return default_pce_bindings();
         }
         let mut bindings = vec![Binding::new(
             Control::Gamepad(0, Button::Start),
@@ -411,6 +420,12 @@ pub(crate) fn default_gba_bindings() -> Vec<Binding> {
         bindings.push(Binding::new(Control::Key(key), Port::One, button));
     }
     bindings
+}
+
+/// PC Engine rows: the D-pad, `II` and `I` on the pad's south and east
+/// buttons, as on the original pad, then Select and Run.
+pub(crate) fn default_pce_bindings() -> Vec<Binding> {
+    default_gb_bindings()
 }
 
 /// Atari Lynx rows: D-pad, `B` and `A` on the pad's south and east buttons,
