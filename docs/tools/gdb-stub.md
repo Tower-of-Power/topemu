@@ -353,3 +353,16 @@ every byte to writable backing storage before committing an `M` or `X`
 packet. A range that includes a ROM, device or unmapped byte is refused
 in full. `P`, `G` and explicit resume addresses obey the probe's
 register and instruction-boundary restrictions.
+
+## Atari 7800 SALLY
+
+The desktop loopback listener exposes SALLY's little-endian `A`, `X`, `Y`, `S`,
+`P` and `PC` registers as a `mos6502` target. Reads and breakpoint addresses
+use the current 16-bit CPU mapping. Watchpoints report completed SALLY read
+and write strobes. MARIA DMA has its own debugger stream.
+
+The listener defaults to read-only for Atari 7800. Start with `--gdb-write` to
+admit register pokes and writes to contiguous writable storage through the
+debugger's mutation journal. The probe checks the cut and mapping before
+applying a packet. Register writes require a safe opcode boundary. Client
+architecture negotiation has yet to be verified with a native GDB client.

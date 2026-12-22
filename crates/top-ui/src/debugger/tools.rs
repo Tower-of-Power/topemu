@@ -4,6 +4,7 @@ mod a2600;
 mod a5200;
 mod a7800;
 mod a7800_audio;
+mod a7800_disassembly;
 mod a7800_graphics;
 mod a7800_guest;
 mod a7800_memory;
@@ -18,6 +19,7 @@ mod gba;
 mod guest_faults;
 mod huc6270;
 mod inspection;
+pub(super) mod jag;
 mod jag_metrics;
 mod lynx_audio;
 mod lynx_events;
@@ -50,10 +52,10 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    GbApuView, GbEventsView, GbMapperDebug, GuestFaultsView, LspcView, LynxEventsView,
-    MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, SnesEventsView, SourceId,
-    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
-    Ym2610VgmCapture,
+    GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
+    GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
+    NeoSystemDebug, PokeyView, Probe, SnesEventsView, SourceId, TraceLogView, TranscriptView,
+    VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +104,10 @@ pub(super) enum Panel {
     /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
     Ym2610,
     GbApu,
+    /// GTIA registers, collisions and debug render.
+    Gtia,
+    /// POKEY channels, interrupts and ports.
+    Pokey,
     LynxAudio,
     PceAudio,
     PceCd,
@@ -133,12 +139,15 @@ pub(super) enum Panel {
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
     A7800DisplayList,
+    A7800CpuBus,
     A7800Symbols,
     /// Atari 7800 graphics viewers (`#763`).
     A7800Graphics,
     A7800Memory,
     A7800Guest,
     A7800Audio,
+    /// An Atari Jaguar viewer, registered in [`jag`].
+    Jag(jag::Page),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -156,6 +165,7 @@ pub(super) struct Request {
     pce_chip: u8,
     gb_events_selected: Option<(u16, u16)>,
     lynx_events_selected: Option<u16>,
+    jag: jag::Request,
     a5200_selected: Option<u16>,
     a7800_dma_selected: Option<u16>,
     pcfx_video: top_host_api::PcfxVideoRequest,
@@ -171,6 +181,7 @@ pub(super) type ProfileSymbols =
     std::collections::BTreeMap<(u32, top_host_api::ProfileAddress), (String, u32)>;
 
 pub(super) enum Data {
+    A7800CpuBus(Option<Box<top_host_api::A7800CpuBusView>>),
     A7800DisplayList(Option<Box<top_host_api::A7800DisplayListView>>),
     A7800Symbols(Vec<(u16, Option<usize>)>),
     Cpu,
@@ -195,6 +206,7 @@ pub(super) enum Data {
         Option<Box<top_host_api::ProfilerView>>,
         ProfileSymbols,
         Option<Vec<top_host_api::A5200InterruptProfile>>,
+        Vec<(u32, top_host_api::GbaWaitCost)>,
     ),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
@@ -262,6 +274,12 @@ pub(super) enum Data {
         vgm: Option<Box<Ym2610VgmCapture>>,
     },
     GbApu(Option<Box<GbApuView>>),
+    Gtia {
+        view: Option<Box<GtiaView>>,
+        options: GtiaRenderOptions,
+        frame: Option<Box<GtiaRenderFrame>>,
+    },
+    Pokey(Option<Box<PokeyView>>),
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
@@ -314,6 +332,7 @@ pub(super) enum Data {
     A7800Memory(Box<a7800_memory::Snapshot>),
     A7800Guest(Box<GuestFaultsView>),
     A7800Audio(Box<top_host_api::A7800AudioView>),
+    Jag(jag::Data),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -473,14 +492,23 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.gb_mapper_supported() {
         panels.push(Panel::GbMapper);
     }
+    if probe.gtia_supported() {
+        panels.push(Panel::Gtia);
+    }
+    if probe.pokey_supported() {
+        panels.push(Panel::Pokey);
+    }
     if probe.a7800().is_some() {
         panels.push(Panel::A7800DisplayList);
+        panels.push(Panel::A7800CpuBus);
+        panels.push(Panel::Gdb);
         panels.push(Panel::A7800Symbols);
         panels.push(Panel::A7800Graphics);
         panels.push(Panel::A7800Memory);
         panels.push(Panel::A7800Guest);
         panels.push(Panel::A7800Audio);
     }
+    panels.extend(jag::pages(probe).map(Panel::Jag));
     panels
 }
 
@@ -507,6 +535,10 @@ impl Request {
 
     pub(super) fn a5200_video(&self) -> bool {
         matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
+    }
+
+    pub(super) fn a7800_cpu_bus(&self) -> bool {
+        self.panel == Panel::A7800CpuBus
     }
 
     pub(super) fn a7800_display_list(&self) -> bool {
@@ -610,7 +642,12 @@ impl Request {
                         }
                     }
                 }
-                Data::GenericProfile(view, symbols, probe.a5200_interrupt_profile().ok())
+                Data::GenericProfile(
+                    view,
+                    symbols,
+                    probe.a5200_interrupt_profile().ok(),
+                    probe.gba_wait_costs(),
+                )
             }
             Panel::Profile if probe.ngp_profiler_enabled().is_some() => {
                 Data::NgpProfile(probe.ngp_profiler_view().ok().map(Box::new))
@@ -735,6 +772,12 @@ impl Request {
             Panel::PceFaults => Data::PceFaults(probe.pce_faults_view().ok().map(Box::new)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
+            Panel::Gtia => Data::Gtia {
+                view: probe.gtia_view().ok().map(Box::new),
+                options: probe.gtia_render()?,
+                frame: probe.gtia_render_frame().ok().map(Box::new),
+            },
+            Panel::Pokey => Data::Pokey(probe.pokey_view().ok().map(Box::new)),
             Panel::Ym2610 => {
                 let view = probe.ym2610_view().ok().map(Box::new);
                 let vgm = self
@@ -765,6 +808,7 @@ impl Request {
                     .map(Box::new);
                 Data::GbEvents { on, view, selected }
             }
+            Panel::A7800CpuBus => Data::A7800CpuBus(probe.a7800_cpu_bus().map(Box::new)),
             Panel::A7800DisplayList => {
                 Data::A7800DisplayList(probe.a7800_display_list().map(Box::new))
             }
@@ -849,6 +893,7 @@ impl Request {
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
             Panel::A7800Guest => Data::A7800Guest(Box::new(probe.a7800_guest_faults().ok()?)),
             Panel::A7800Audio => Data::A7800Audio(Box::new(probe.a7800_audio().ok()?)),
+            Panel::Jag(page) => Data::Jag(jag::capture(probe, page, self.jag)),
         })
     }
 }
@@ -865,6 +910,7 @@ pub(super) struct Tools {
     lynx_events: lynx_events::LynxEvents,
     a5200_display_list: a5200::display_list::DisplayList,
     a5200_dma: a5200::dma::Dma,
+    a7800_cpu_bus: a7800::cpu_bus::CpuBus,
     a7800_display_list: a7800::display_list::DisplayList,
     a7800_source: super::source::Pane,
     a7800_memory: a7800_memory::Page,
@@ -880,6 +926,7 @@ pub(super) struct Tools {
     gba_jump: Option<u32>,
     snes_events: snes_events::SnesEvents,
     render: render::Render,
+    gtia: a5200::gtia::Page,
     hot_pcs: bool,
     hardware_page: ngp::Page,
     gb_ppu: gb_ppu::Viewer,
@@ -896,6 +943,7 @@ pub(super) struct Tools {
     lspc: crate::lspc::Viewer,
     ym2610: ym2610::Ym2610Panel,
     neo_system: neo_system::NeoSystemPanel,
+    jag: jag::Viewers,
     /// The layout preset in effect (UX-A6), until a panel is chosen by hand.
     preset: Option<DebuggerPreset>,
     /// The preset waits for the session's panel list to pick its panel.
@@ -911,6 +959,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         DebuggerPreset::Graphics => &[
             (Panel::Raster, None),
             (Panel::Lspc, None),
+            (Panel::Jag(jag::Page::Objects), None),
             (Panel::GbPpu, None),
             (Panel::GbaGraphics, None),
             (Panel::SnesPpu, None),
@@ -919,6 +968,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::SnesRegisters, None),
             (Panel::Hardware, Some(ngp::Page::Graphics)),
             (Panel::Render, None),
+            (Panel::Gtia, None),
             (Panel::Objects, None),
             (Panel::Dma, None),
             (Panel::A7800Graphics, None),
@@ -928,6 +978,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
             (Panel::GbaAudio, None),
+            (Panel::Pokey, None),
             (Panel::Ym2610, None),
             (Panel::SnesAudio, None),
             (Panel::Hardware, Some(ngp::Page::Sound)),
@@ -999,6 +1050,7 @@ impl Tools {
     pub(super) fn request(&self) -> Request {
         let (lspc_sprite, lspc_fix, lspc_fix_bank) = self.lspc.tile_request();
         Request {
+            jag: self.jag.request(),
             panel: self.panel,
             offset: self.search.offset,
             cdl: (self.panel == Panel::Cdl)
@@ -1091,6 +1143,8 @@ impl Tools {
                 (Panel::Bios, "BIOS calls"),
                 (Panel::GbaBios, "BIOS calls / exceptions"),
                 (Panel::GbMapper, "Mapper"),
+                (Panel::Gtia, "GTIA"),
+                (Panel::Pokey, "POKEY"),
                 (Panel::Gdb, "GDB"),
             ] {
                 if self.panels.contains(&panel) {
@@ -1102,6 +1156,7 @@ impl Tools {
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
                 (Panel::A7800DisplayList, "debug-a7800-dl"),
+                (Panel::A7800CpuBus, "debug-a7800-cpu-bus"),
                 (Panel::A7800Symbols, "debug-a7800-symbols"),
                 (Panel::A7800Memory, "debug-a7800-memory"),
                 (Panel::A7800DmaBudget, "debug-a7800-dma-budget"),
@@ -1118,24 +1173,17 @@ impl Tools {
                 (Panel::PceFaults, "shell-pce-faults"),
                 (Panel::PceTiming, "shell-pce-timing"),
                 (Panel::PceCd, "shell-pce-cd"),
+                (Panel::A7800Graphics, "debug-a7800-gfx"),
+                (Panel::A7800Guest, "debug-a7800-guest"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
                 }
             }
-            if self.panels.contains(&Panel::A7800Graphics) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::A7800Graphics,
-                    top_i18n::t!("debug-a7800-gfx"),
-                );
-            }
-            if self.panels.contains(&Panel::A7800Guest) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::A7800Guest,
-                    top_i18n::t!("debug-a7800-guest"),
-                );
+            for &panel in &self.panels {
+                if let Panel::Jag(page) = panel {
+                    ui.selectable_value(&mut self.panel, panel, page.label());
+                }
             }
         });
         if self.panel != before {
@@ -1212,10 +1260,10 @@ impl Tools {
                 }
                 cmd
             }
-            (Panel::Profile, Data::GenericProfile(view, symbols, handlers)) => {
+            (Panel::Profile, Data::GenericProfile(view, symbols, handlers, waits)) => {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
                 if let Some(view) = view {
-                    profile::show_generic(ui, probe, cpu, view, symbols, &mut self.hot_pcs);
+                    profile::show_generic(ui, probe, cpu, view, symbols, &mut self.hot_pcs, waits);
                     if let (Some(cpu), Some(handlers)) = (view.cpu(cpu.source), handlers.as_deref())
                     {
                         a5200::memory::profile(ui, cpu, handlers);
@@ -1353,7 +1401,11 @@ impl Tools {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => {
-                return self.gdb_panel(ui, cpu.source == top_host_api::GBA_ARM);
+                return self.gdb_panel(
+                    ui,
+                    super::a7800_source::is_sally(cpu),
+                    cpu.source == top_host_api::GBA_ARM,
+                );
             }
             (Panel::Events, Data::A2600Events { tracking: on, view }) => {
                 let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
@@ -1373,6 +1425,9 @@ impl Tools {
                 }
                 cmd
             }
+            (Panel::A7800CpuBus, Data::A7800CpuBus(view)) => {
+                return self.a7800_cpu_bus.show(ui, view.as_deref(), !running);
+            }
             (Panel::A7800DisplayList, Data::A7800DisplayList(view)) => {
                 self.a7800_display_list.show(ui, view.as_deref());
                 None
@@ -1381,8 +1436,7 @@ impl Tools {
                 return super::a7800_source::show(&mut self.a7800_source, ui, probe, cpu, fetches);
             }
             (Panel::A7800Memory, Data::A7800Memory(view)) => {
-                self.a7800_memory.show(ui, view);
-                None
+                self.a7800_memory.show(ui, view, running)
             }
             (Panel::A5200DisplayList, Data::A5200DisplayList(view)) => {
                 self.a5200_display_list.show(ui, view);
@@ -1461,6 +1515,17 @@ impl Tools {
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
             (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
+            (
+                Panel::Gtia,
+                Data::Gtia {
+                    view,
+                    options,
+                    frame,
+                },
+            ) => self
+                .gtia
+                .show(ui, view.as_deref(), *options, frame.as_deref()),
+            (Panel::Pokey, Data::Pokey(view)) => a5200::pokey::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
                 let Some(view) = view else {
                     ui.label("YM2610 is unavailable at this cut.");
@@ -1523,6 +1588,7 @@ impl Tools {
                 };
                 self.a7800_graphics.show(ui, view)
             }
+            (Panel::Jag(page), Data::Jag(data)) => return self.jag.show(ui, page, data),
             (panel, Data::A2600(view)) => {
                 match view {
                     Ok(view) => match panel {
@@ -1546,14 +1612,17 @@ impl Tools {
         action.map(Command::Workspace)
     }
 
-    fn gdb_panel(&mut self, ui: &mut Ui, arm: bool) -> Option<Command> {
+    fn gdb_panel(&mut self, ui: &mut Ui, sally: bool, arm: bool) -> Option<Command> {
         ui.heading("Remote debugger");
         if let Some(addr) = self.gdb {
-            ui.label(if arm {
-                "Connect with arm-none-eabi-gdb on this computer."
+            let client = if sally {
+                top_i18n::t!("debug-a7800-gdb-client")
+            } else if arm {
+                "Connect with arm-none-eabi-gdb on this computer.".into()
             } else {
-                "Connect with m68k-elf-gdb on this computer."
-            });
+                "Connect with m68k-elf-gdb on this computer.".into()
+            };
+            ui.label(client);
             ui.monospace(format!("target remote {addr}"));
             return ui
                 .button("Stop GDB server")

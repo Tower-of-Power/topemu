@@ -611,3 +611,76 @@ fn workspace_video_edits_validate_alignment_and_use_the_effect_edge() {
         0x1234
     );
 }
+
+#[test]
+fn gba_workspace_retains_arm_trace_writer_search_and_console() {
+    use top_host_api::{
+        GBA_ARM, GBA_ARM_BUS, LastWriter, MemorySearchEndian, MemorySearchFormat,
+        MemorySearchInitial, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth, Probe,
+        WriterOrigin,
+    };
+
+    let mut session = debugger_fixture(&[
+        0xe3a0_0402, // mov r0, #0x02000000
+        0xe3a0_1041, // mov r1, #'A'
+        0xe5c0_1004, // strb r1, [r0, #4]
+        0xeaff_fffe, // b .
+    ]);
+    session
+        .set_trace_logging(session.default_trace_config())
+        .unwrap();
+    session.set_last_writer_tracking(true).unwrap();
+    session.set_profiler(true).unwrap();
+    session.set_guest_console(Some(0x0200_0004)).unwrap();
+    session.advance_debugger().unwrap();
+
+    let trace = session.trace_log().unwrap();
+    assert_eq!(trace.entries[2].instruction_bytes(), &[4, 0x10, 0xc0, 0xe5]);
+    assert!(
+        matches!(session.last_writer(GBA_ARM_BUS, 0x0200_0004).unwrap(),
+        LastWriter::Covered { write, .. } if write.value == 0x41
+            && matches!(write.origin, WriterOrigin::Instruction { .. }))
+    );
+    assert_eq!(
+        session
+            .evaluate_console(GBA_ARM, "eval peek8(arm, r0 + 4)")
+            .unwrap(),
+        0x41
+    );
+    assert_eq!(&*session.kdebug_console().unwrap().lines[0].text, "A");
+
+    let (space, _) = session
+        .last_writer_storage(GBA_ARM_BUS, 0x0200_0004)
+        .unwrap();
+    let result = session
+        .memory_search_start(MemorySearchRequest {
+            space,
+            address: 0,
+            len: 8,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Little,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Exact(0x41),
+        })
+        .unwrap();
+    assert_eq!(result.total, 1);
+    assert_eq!(session.memory_search_page(0, 1).unwrap().rows[0].address, 4);
+    let freeze = session
+        .freeze_memory_search_result(&result.revision, 4)
+        .unwrap();
+    assert_eq!(session.freezes()[0].bytes, [0x41]);
+    session.remove_freeze(freeze).unwrap();
+
+    assert!(
+        session
+            .profiler_view()
+            .unwrap()
+            .cpu(GBA_ARM)
+            .unwrap()
+            .total
+            .ticks
+            > 0
+    );
+}

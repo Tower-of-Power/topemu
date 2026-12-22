@@ -63,8 +63,8 @@ use crate::{
 pub use board::{GbaCartConfig, GbaConfig, GbaConfigError};
 pub use cheats::{GBA_MAX_CHEATS, GbaCheatError};
 pub use debug::{
-    GbaBeat, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaIoView, GbaProbeSink, GbaRegion,
-    GbaStop, GbaWait, GbaWriter, MutationError, PeekError,
+    GbaBeat, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaIoView, GbaProbeSink,
+    GbaRamFreeze, GbaRegion, GbaStop, GbaWait, GbaWriter, MutationError, PeekError,
 };
 pub use state::{
     GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_ereader_layout,
@@ -111,7 +111,7 @@ impl Composition for Gba {
                         at,
                         committed: true,
                     } => exec.probe_committed(&event, Some(at.edge())),
-                    GbaEvent::Retired { at } => exec.probe_committed(
+                    GbaEvent::Retired { at, .. } => exec.probe_committed(
                         &ProbeEvent::InsnEnd {
                             master: 0,
                             at: at.edge(),
@@ -120,9 +120,9 @@ impl Composition for Gba {
                     ),
                     _ => {}
                 };
-                m.step(at, &mut (), Some(&mut trace), None);
+                m.step(at, &mut (), Some(&mut trace));
             } else {
-                m.step(at, &mut (), None, None);
+                m.step(at, &mut (), None);
             }
         }
     }
@@ -393,7 +393,7 @@ impl System<Gba> {
         self.check_target(target)?;
         if target != self.gba_cut() {
             self.machine.sys.mutation_admitted = false;
-            self.replay_prefix(target, out, None);
+            self.replay_prefix(target, out, None, &[]);
         }
         Ok(target)
     }
@@ -409,7 +409,14 @@ impl System<Gba> {
         workspace: &mut GbaRunWorkspace<'_>,
         probes: &mut dyn GbaProbeSink,
     ) -> Result<GbaStop, RunError> {
-        self.run_gba_observed(target, None, &mut workspace.state, workspace.output, probes)
+        self.run_gba_observed(
+            target,
+            None,
+            &mut workspace.state,
+            workspace.output,
+            probes,
+            &[],
+        )
     }
 
     /// Run to the retained field boundary, a caller limit, or an observed stop.
@@ -424,7 +431,23 @@ impl System<Gba> {
         output: &mut dyn FrameSink,
         probes: &mut dyn GbaProbeSink,
     ) -> Result<GbaStop, RunError> {
-        self.run_gba_observed(limit, Some(field), state, output, probes)
+        self.run_gba_observed(limit, Some(field), state, output, probes, &[])
+    }
+
+    /// Run an Exact field with host-only WRAM freezes applied at field edges.
+    ///
+    /// # Errors
+    /// Invalid cuts and incompatible recovery slots leave the machine intact.
+    pub fn run_gba_field_with_freezes(
+        &mut self,
+        field: GbaField,
+        limit: GbaCut,
+        state: &mut GbaRunState,
+        output: &mut dyn FrameSink,
+        probes: &mut dyn GbaProbeSink,
+        freezes: &[GbaRamFreeze<'_>],
+    ) -> Result<GbaStop, RunError> {
+        self.run_gba_observed(limit, Some(field), state, output, probes, freezes)
     }
 
     fn run_gba_observed(
@@ -434,6 +457,7 @@ impl System<Gba> {
         state: &mut GbaRunState,
         output: &mut dyn FrameSink,
         probes: &mut dyn GbaProbeSink,
+        freezes: &[GbaRamFreeze<'_>],
     ) -> Result<GbaStop, RunError> {
         self.check_target(target)?;
         if target == self.gba_cut() {
@@ -498,13 +522,13 @@ impl System<Gba> {
             };
             self.machine
                 .sys
-                .step(edge, &mut (), Some(&mut discover), None);
+                .step_with_freezes(edge, &mut (), Some(&mut discover), freezes, None);
             if field_boundary {
                 break;
             }
         }
         top_state::load(&mut self.machine, &mut state.recovery)?;
-        self.replay_prefix(accepted, output, Some((probes, &mut resumed)));
+        self.replay_prefix(accepted, output, Some((probes, &mut resumed)), freezes);
         self.machine.sys.mutation_admitted = !state.reasons.is_empty();
         state.reasons.sort_by_key(|event| event.rank());
         resumed.retain(|event| event.at() == accepted);
@@ -546,6 +570,7 @@ impl System<Gba> {
         target: GbaCut,
         out: &mut dyn FrameSink,
         mut observation: Option<(&mut dyn GbaProbeSink, &mut Vec<GbaEvent>)>,
+        freezes: &[GbaRamFreeze<'_>],
     ) {
         let mut events = Vec::new();
         let capture = observation
@@ -561,7 +586,7 @@ impl System<Gba> {
             }
             if let Some((probe, resumed)) = &mut observation {
                 let mut pwm = None;
-                self.machine.sys.step(
+                self.machine.sys.step_with_freezes(
                     at,
                     out,
                     Some(&mut |event| {
@@ -575,6 +600,7 @@ impl System<Gba> {
                             events.push(event);
                         }
                     }),
+                    freezes,
                     if audio { Some(&mut pwm) } else { None },
                 );
                 if audio {
@@ -586,7 +612,9 @@ impl System<Gba> {
                     events.clear();
                 }
             } else {
-                self.machine.sys.step(at, out, None, None);
+                self.machine
+                    .sys
+                    .step_with_freezes(at, out, None, freezes, None);
             }
         }
         self.machine.set_cut(target.into());

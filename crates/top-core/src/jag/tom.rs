@@ -105,6 +105,10 @@ impl Tom {
         }
     }
 
+    pub fn int1(&self) -> (u8, u8) {
+        (self.pending, self.enabled)
+    }
+
     pub fn status(&self) -> u16 {
         u16::from(self.pending)
     }

@@ -2,9 +2,10 @@
 //! Bounded logical ARM code/data coverage, keyed by issued byte address.
 
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
-use top_core::gba::GbaEvent;
+use top_core::gba::{GbaEvent, GbaWriter, Size};
 use top_host_api::{
     AccessKind, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugError, GBA_ARM_BUS,
+    GBA_CDL_ARM, GBA_CDL_THUMB,
 };
 
 use super::Access;
@@ -43,8 +44,32 @@ impl Cdl {
         if self.config.is_none() {
             return;
         }
-        let Some(access) = Access::from_event(event) else {
-            return;
+        let access = match event {
+            GbaEvent::Beat(beat)
+                if beat.writer != GbaWriter::Arm && beat.writer != GbaWriter::Prefetch =>
+            {
+                Some(Access {
+                    addr: beat.address,
+                    kind: if beat.kind.is_write() {
+                        AccessKind::Write
+                    } else {
+                        AccessKind::Read
+                    },
+                    size: beat.size,
+                    value: beat.data,
+                })
+            }
+            _ => Access::from_event(event),
+        };
+        let Some(access) = access else { return };
+        let mode = if access.kind == AccessKind::Execute {
+            if access.size == Size::Word {
+                GBA_CDL_THUMB
+            } else {
+                GBA_CDL_ARM
+            }
+        } else {
+            CdlFlags::NONE
         };
         for offset in 0..access.width() {
             let Some(addr) = access.addr.checked_add(offset) else {
@@ -56,7 +81,7 @@ impl Cdl {
                 AccessKind::Read => CdlFlags::DATA_READ,
                 AccessKind::Write => CdlFlags::DATA_WRITE,
             };
-            self.mark(addr, flag);
+            self.mark(addr, flag.union(mode));
         }
     }
 

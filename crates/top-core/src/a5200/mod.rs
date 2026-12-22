@@ -303,6 +303,16 @@ mod state;
 mod video;
 
 mod open_bios;
+
+/// The chips' inspection types, which the session reads through this crate.
+pub mod chips {
+    pub use top_audio::a5200::Mixer;
+    pub use top_gtia::{Inspection as GtiaInspection, Layer, Signals, size_factor};
+    pub use top_pokey::{
+        Distortion, DividerClock, Inspection as PokeyInspection, channel, mix_dac,
+    };
+}
+
 pub use board::{Config, Error, FirmwareRole, Input, Machine, Model};
 pub use controller::Device;
 pub use open_bios::{OPEN_BIOS, OPEN_BIOS_SHA1};

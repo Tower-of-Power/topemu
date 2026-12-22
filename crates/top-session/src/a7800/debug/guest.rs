@@ -276,7 +276,7 @@ impl Collector {
                     self.ram_read(
                         Some(byte),
                         observed(Kind::A7800UninitialisedRam, Evidence::Ram { value }),
-                    )
+                    );
                 }
                 _ => {}
             }

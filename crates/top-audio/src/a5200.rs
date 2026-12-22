@@ -52,6 +52,12 @@ impl Mixer {
         self.speaker = enabled;
     }
 
+    /// Whether the console speaker source is driven.
+    #[must_use]
+    pub const fn speaker(&self) -> bool {
+        self.speaker
+    }
+
     /// Update the coupled level after all bus and chip effects at a native
     /// POKEY edge. An output edge at the same time belongs to the old hold.
     ///
