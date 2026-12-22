@@ -11,6 +11,7 @@ pub use workspace::WorkspaceCommand;
 mod a2600;
 mod a2600_events;
 mod a2600_render;
+mod a5200;
 mod audio;
 mod gb_apu;
 mod gb_events;
@@ -42,6 +43,7 @@ mod ym2610;
 pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
+pub use a5200::*;
 pub use audio::*;
 pub use gb_apu::*;
 pub use gb_events::*;
@@ -1799,6 +1801,11 @@ pub trait Probe {
     /// Highest port address accepted by the CPU's I/O rules.
     fn io_address_mask(&self, _master: SourceId) -> u64 {
         0xff
+    }
+
+    /// Interrupt-entry selectors offered by this CPU.
+    fn interrupt_breaks(&self, _master: SourceId) -> &'static [(&'static str, RuleTrigger)] {
+        &[]
     }
 
     /// Whether the probe accepts native access expressions and hit policies.
