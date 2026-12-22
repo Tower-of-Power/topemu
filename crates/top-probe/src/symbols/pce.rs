@@ -67,6 +67,46 @@ pub enum ImageLayout {
 }
 
 impl ImageLayout {
+    /// The placement of the program a CD boot loads, read from the
+    /// information block in sector 1 of the data track. Bytes 0 to 2 are the
+    /// program's first sector (big-endian), byte 3 its sector count, bytes 4
+    /// and 5 the load address and bytes 8 to 12 the banks of MPR2 to MPR6 as
+    /// offsets from `$80` ([field descriptions][ipl], `testroms/pce`). Linked
+    /// offsets count from the start of the data track.
+    ///
+    /// `None` without the system identifier, or for a load outside MPR2 to
+    /// MPR6, whose bank the block does not state. Only the part whose banks
+    /// are consecutive is placed.
+    ///
+    /// [ipl]: https://www.pcengine-fx.com/forums/index.php?topic=18154.50
+    #[must_use]
+    pub fn cd_boot(record: &[u8]) -> Option<Self> {
+        if record.get(0x20..0x37)? != b"PC Engine CD-ROM SYSTEM" {
+            return None;
+        }
+        let sector = u32::from_be_bytes([0, record[0], record[1], record[2]]);
+        let load = u16::from_le_bytes([record[4], record[5]]);
+        let page = usize::from(load >> 13);
+        if !(2..=6).contains(&page) {
+            return None;
+        }
+        let banks = &record[8..13];
+        let start = PceBankAddress::new(0x80_u8.checked_add(banks[page - 2])?, load & 0x1fff)?;
+        let mut contiguous = PAGE - u32::from(load & 0x1fff);
+        for pair in banks[page - 2..].windows(2) {
+            if pair[0].checked_add(1) != Some(pair[1]) {
+                break;
+            }
+            contiguous += PAGE;
+        }
+        let len = (u32::from(record[3]) * 0x800).min(contiguous);
+        (len != 0).then_some(Self::CdPayload {
+            file_offset: sector.checked_mul(0x800)?,
+            len,
+            start,
+        })
+    }
+
     const fn rom_len(self) -> u32 {
         match self {
             Self::HuCard { len } => len,
@@ -625,6 +665,29 @@ mod tests {
         assert_eq!(table.line_for(pc(PAGE)), Some(("main.c", 3)));
         assert_eq!(table.pcs_for("main.c", 3), [pc(0), pc(PAGE)]);
         assert_eq!(table.line_for(pc(PAGE + 2)), None);
+    }
+
+    #[test]
+    fn a_boot_record_places_its_program() {
+        let mut record = [0; 0x40];
+        record[..6].copy_from_slice(&[0, 0, 2, 16, 0x00, 0x40]);
+        record[8..13].copy_from_slice(&[0, 1, 2, 9, 4]);
+        record[0x20..0x37].copy_from_slice(b"PC Engine CD-ROM SYSTEM");
+        let Some(ImageLayout::CdPayload {
+            file_offset,
+            len,
+            start,
+        }) = ImageLayout::cd_boot(&record)
+        else {
+            panic!("placement")
+        };
+        // Banks $80 to $82 are consecutive, so three pages are placed.
+        assert_eq!(
+            (file_offset, len, start.physical()),
+            (4096, 0x6000, 0x10_0000)
+        );
+        record[5] = 0x20;
+        assert!(ImageLayout::cd_boot(&record).is_none());
     }
 
     #[test]

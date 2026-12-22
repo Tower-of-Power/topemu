@@ -277,7 +277,7 @@ impl A7800Session {
         self.states.history = None;
     }
 
-    fn clear_rewind(&mut self) {
+    pub(super) fn clear_rewind(&mut self) {
         if let Some(history) = &mut self.states.history {
             history.clear();
         }
@@ -302,7 +302,11 @@ impl A7800Session {
     /// # Errors
     /// Refuses an invalid positional state.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if self.movie.is_some() || self.speculative || !self.at_boundary() {
+        if self.movie.is_some()
+            || self.speculative
+            || self.active_integrity_claim().is_some()
+            || !self.at_boundary()
+        {
             return Ok(None);
         }
         let cut = self.cut();
