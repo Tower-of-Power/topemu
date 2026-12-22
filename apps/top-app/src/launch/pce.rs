@@ -110,10 +110,8 @@ fn symbol_sidecars(image: &Path, rom_len: u32) -> (Arc<PceSymbols>, Vec<String>)
         appended.push(".");
         appended.push(extension);
         let appended = PathBuf::from(appended);
-        for path in [beside.as_path(), appended.as_path()] {
-            if path == appended && appended == beside {
-                continue;
-            }
+        let additional = (appended != beside).then_some(appended.as_path());
+        for path in core::iter::once(beside.as_path()).chain(additional) {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             match super::read_sidecar(path, top_session::pce_symbols::MAX_BYTES) {
                 Ok(bytes) => match String::from_utf8(bytes) {
@@ -408,6 +406,28 @@ pub(crate) fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_discovery_checks_each_name_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = directory.path().join("demo");
+        std::fs::write(image.with_extension("sym"), "huc6280 00:E000 Entry\n").unwrap();
+        let (symbols, diagnostics) = symbol_sidecars(&image, 0x2000);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(symbols.entries().len(), 1);
+        assert!(symbols.named("Entry").is_some());
+
+        let image = image.with_extension("pce");
+        std::fs::write(
+            directory.path().join("demo.pce.map"),
+            "huc6280 F8:2200 Buffer\n",
+        )
+        .unwrap();
+        let (symbols, diagnostics) = symbol_sidecars(&image, 0x2000);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(symbols.entries().len(), 2);
+        assert!(symbols.named("Buffer").is_some());
+    }
 
     #[test]
     fn saved_choices_override_the_name_and_live_rows_apply_at_once() {
