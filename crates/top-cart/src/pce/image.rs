@@ -104,14 +104,15 @@ pub fn reverse_bits(bytes: &mut [u8]) {
     }
 }
 
-/// Which bit order gives the only plausible reset vector of a headerless image.
-/// A hint to show the user; nothing applies it.
+/// Which bit order gives the only plausible reset vector of a headerless image:
+/// bytes `1FFE`/`1FFF`, little endian, in `E000`–`FFEF`. `None` when both or
+/// neither do.
 #[must_use]
-pub fn suggest_encoding(rom: &[u8]) -> Option<Encoding> {
+pub fn encoding_from_reset_vector(rom: &[u8]) -> Option<Encoding> {
     let &[low, high] = rom.get(0x1ffe..0x2000)? else {
         return None;
     };
-    let plausible = |vector: [u8; 2]| (0xe000..0xfff6).contains(&u16::from_le_bytes(vector));
+    let plausible = |vector: [u8; 2]| (0xe000..=0xffef).contains(&u16::from_le_bytes(vector));
     match (
         plausible([low, high]),
         plausible([low.reverse_bits(), high.reverse_bits()]),
@@ -125,18 +126,31 @@ pub fn suggest_encoding(rom: &[u8]) -> Option<Encoding> {
 /// The user's load choices for one image.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Options {
-    /// Bit order of an unknown dump. `None` loads it as stored.
+    /// Bit-order override. `None` resolves it from the image.
     pub encoding: Option<Encoding>,
     pub mapper: MapperChoice,
 }
 
-/// What decided the bit order.
+/// The rule that decided the bit order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EncodingSource {
-    KnownDump,
+    /// The user's override.
     Chosen,
-    /// Unknown dump and no choice: loaded as stored.
-    Assumed,
+    KnownDump,
+    /// Only one order gives a plausible reset vector.
+    ResetVector,
+}
+
+/// Populous: the SHA-1 of its headerless CPU-order image, and that length.
+const POPULOUS: (usize, [u8; 20]) = (0x8_0000, hex("4912ccc31bdd45ef9483ea345bbe4c4ff2d70779"));
+
+/// Resolve [`MapperChoice::Auto`] for a card known by its normalized image.
+fn identified_mapper(choice: MapperChoice, len: usize, sha1: [u8; 20]) -> MapperChoice {
+    if choice == MapperChoice::Auto && (len, sha1) == POPULOUS {
+        MapperChoice::Populous
+    } else {
+        choice
+    }
 }
 
 /// Content digests of one byte string.
@@ -165,10 +179,9 @@ pub struct Prepared {
     pub copier_header: bool,
     pub encoding: Encoding,
     pub encoding_source: EncodingSource,
-    /// The known dump disagreed with the user's bit order, which was ignored.
-    pub choice_overruled: bool,
-    /// See [`suggest_encoding`], computed on the headerless bytes as stored.
-    pub suggestion: Option<Encoding>,
+    /// See [`encoding_from_reset_vector`], computed on the headerless bytes as
+    /// stored. It can differ from `encoding` under an override.
+    pub vector_encoding: Option<Encoding>,
     /// Headerless bytes as stored, the key for a remembered choice.
     pub source: Digests,
     /// Final boot image: the content identity.
@@ -194,6 +207,8 @@ impl Prepared {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PrepareError<E> {
     Plan(PlanError),
+    /// Both or neither bit order is plausible: the user must choose.
+    AmbiguousEncoding,
     Patch(E),
 }
 
@@ -202,8 +217,9 @@ pub enum PrepareError<E> {
 /// `patch` receives the headerless CPU-order bytes and returns the boot image.
 ///
 /// # Errors
-/// Returns the patch error, or why the final image cannot be mapped. Empty and
-/// partial-page inputs are refused before `patch` runs.
+/// Returns an undecided bit order, the patch error, or why the final image
+/// cannot be mapped. Empty, partial-page and undecided inputs are refused
+/// before `patch` runs.
 pub fn prepare<E>(
     bytes: &[u8],
     options: Options,
@@ -218,27 +234,27 @@ pub fn prepare<E>(
     }
     let source = Digests::of(body);
     let known = known_dump(source.len, source.sha1);
-    let (encoding, encoding_source) = match (known, options.encoding) {
-        (Some(dump), _) => (dump.encoding, EncodingSource::KnownDump),
-        (None, Some(chosen)) => (chosen, EncodingSource::Chosen),
-        (None, None) => (Encoding::CpuOrder, EncodingSource::Assumed),
+    let vector_encoding = encoding_from_reset_vector(body);
+    let (encoding, encoding_source) = match (options.encoding, known, vector_encoding) {
+        (Some(chosen), _, _) => (chosen, EncodingSource::Chosen),
+        (None, Some(dump), _) => (dump.encoding, EncodingSource::KnownDump),
+        (None, None, Some(vector)) => (vector, EncodingSource::ResetVector),
+        (None, None, None) => return Err(PrepareError::AmbiguousEncoding),
     };
-    let choice_overruled =
-        known.is_some() && options.encoding.is_some_and(|chosen| chosen != encoding);
     let mut rom = body.to_vec();
     if encoding == Encoding::BitReversed {
         reverse_bits(&mut rom);
     }
+    let mapper = identified_mapper(options.mapper, rom.len(), Sha1::digest(&rom).into());
     let rom = patch(rom).map_err(PrepareError::Patch)?;
-    let plan = CardPlan::new(rom.len(), options.mapper).map_err(PrepareError::Plan)?;
+    let plan = CardPlan::new(rom.len(), mapper).map_err(PrepareError::Plan)?;
     Ok(Prepared {
         identity: Digests::of(&rom),
         rom,
         copier_header,
         encoding,
         encoding_source,
-        choice_overruled,
-        suggestion: suggest_encoding(body),
+        vector_encoding,
         source,
         known,
         plan,
@@ -285,24 +301,51 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unknown_dumps_reverse_only_by_choice() {
-        let stored: Vec<u8> = card().iter().map(|byte| byte.reverse_bits()).collect();
-        let assumed = load(&stored, None);
-        assert_eq!(assumed.encoding_source, EncodingSource::Assumed);
-        assert_eq!(assumed.rom, stored);
-        assert_eq!(assumed.suggestion, Some(Encoding::BitReversed));
-
-        let chosen = load(&stored, Some(Encoding::BitReversed));
-        assert_eq!(chosen.encoding_source, EncodingSource::Chosen);
-        assert_eq!(chosen.rom, card());
-        assert_eq!(chosen.identity, load(&card(), None).identity);
-        assert_ne!(chosen.identity, chosen.source);
-        assert_eq!(chosen.region(), None);
+    fn reversed(rom: &[u8]) -> Vec<u8> {
+        rom.iter().map(|byte| byte.reverse_bits()).collect()
     }
 
     #[test]
-    fn known_dumps_win_over_the_choice() {
+    fn unknown_dumps_resolve_by_reset_vector() {
+        let plain = load(&card(), None);
+        assert_eq!(plain.encoding_source, EncodingSource::ResetVector);
+        assert_eq!(plain.encoding, Encoding::CpuOrder);
+        assert_eq!(plain.rom, card());
+
+        let mirrored = load(&reversed(&card()), None);
+        assert_eq!(mirrored.encoding_source, EncodingSource::ResetVector);
+        assert_eq!(mirrored.encoding, Encoding::BitReversed);
+        assert_eq!(mirrored.rom, card());
+        assert_eq!(mirrored.identity, plain.identity);
+        assert_ne!(mirrored.identity, mirrored.source);
+        assert_eq!(mirrored.region(), None);
+        // The normalized image is not reversed again.
+        assert_eq!(load(&mirrored.rom, None).rom, mirrored.rom);
+    }
+
+    #[test]
+    fn override_wins_and_ambiguity_needs_one() {
+        let forced = load(&card(), Some(Encoding::BitReversed));
+        assert_eq!(forced.encoding_source, EncodingSource::Chosen);
+        assert_eq!(forced.vector_encoding, Some(Encoding::CpuOrder));
+        assert_eq!(forced.rom, reversed(&card()));
+
+        // E7E7 is plausible both ways, 4040 neither way.
+        for byte in [0xe7, 0x40] {
+            let mut rom = card();
+            rom[0x1ffe..0x2000].fill(byte);
+            assert_eq!(
+                prepare(&rom, Options::default(), Ok::<_, Infallible>),
+                Err(PrepareError::AmbiguousEncoding)
+            );
+            let chosen = load(&rom, Some(Encoding::CpuOrder));
+            assert_eq!(chosen.encoding_source, EncodingSource::Chosen);
+            assert_eq!(chosen.rom, rom);
+        }
+    }
+
+    #[test]
+    fn known_dump_rows_pair_both_orders() {
         let dump = &KNOWN_DUMPS[0];
         assert_eq!(known_dump(dump.len, dump.sha1), Some(dump));
         assert_eq!(known_dump(dump.len + PAGE_LEN, dump.sha1), None);
@@ -314,17 +357,31 @@ mod tests {
     }
 
     #[test]
-    fn reset_vector_suggests_only_when_one_order_is_plausible() {
-        let mut rom = card();
-        assert_eq!(suggest_encoding(&rom), Some(Encoding::CpuOrder));
-        // E7 is its own mirror, so both orders are plausible.
-        rom[0x1fff] = 0xe7;
-        assert_eq!(suggest_encoding(&rom), None);
-        rom[0x1fff] = 0x40;
-        assert_eq!(suggest_encoding(&rom), None);
-        rom[0x1ffe..0x2000].copy_from_slice(&[0xf6, 0xff]);
-        assert_eq!(suggest_encoding(&rom), Some(Encoding::BitReversed));
-        assert_eq!(suggest_encoding(&rom[..0x1fff]), None);
+    fn populous_is_identified_by_its_normalized_hash() {
+        let (len, sha1) = POPULOUS;
+        let auto = MapperChoice::Auto;
+        assert_eq!(identified_mapper(auto, len, sha1), MapperChoice::Populous);
+        assert_eq!(identified_mapper(auto, len - PAGE_LEN, sha1), auto);
+        assert_eq!(identified_mapper(auto, len, [0; 20]), auto);
+        assert_eq!(
+            identified_mapper(MapperChoice::Linear, len, sha1),
+            MapperChoice::Linear
+        );
+    }
+
+    #[test]
+    fn reset_vector_decides_only_when_one_order_is_plausible() {
+        let decide = |vector: u16| {
+            let mut rom = card();
+            rom[0x1ffe..0x2000].copy_from_slice(&vector.to_le_bytes());
+            encoding_from_reset_vector(&rom)
+        };
+        assert_eq!(decide(0xe000), Some(Encoding::CpuOrder));
+        assert_eq!(decide(0xffef), Some(Encoding::CpuOrder));
+        // FFF0 is above the range; mirrored it is 0FFF.
+        assert_eq!(decide(0xfff0), None);
+        assert_eq!(decide(0x0007), Some(Encoding::BitReversed));
+        assert_eq!(encoding_from_reset_vector(&card()[..0x1fff]), None);
     }
 
     #[test]
