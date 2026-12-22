@@ -338,6 +338,11 @@ impl ConnectorSound {
         }
     }
 
+    pub(super) fn selects_write(&self, address: u16) -> bool {
+        self.select(address)
+            .is_some_and(|i| self.chips[i].is_some())
+    }
+
     pub(super) fn write(&mut self, address: u16, value: u8) -> bool {
         let Some(chip) = self.select(address).and_then(|i| self.chips[i].as_mut()) else {
             return false;

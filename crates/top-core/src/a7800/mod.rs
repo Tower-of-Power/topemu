@@ -17,6 +17,7 @@ mod audio;
 mod debug;
 mod decode;
 mod eeprom;
+mod mutation;
 mod ports;
 mod session;
 mod slots;
@@ -48,9 +49,13 @@ pub use cart::{CartridgeInspect, cartridge_battery_key};
 pub use debug::{
     DebugHit, DebugMatch, DebugObserver, DebugPhase, DebugRun, DebugWorkspace, InputPins,
 };
-pub use decode::Target as BoardTarget;
+pub use decode::{MemoryLocation, Target as BoardTarget};
 pub use eeprom::EEPROM_LEN;
 pub use expansion::HscMedia;
+pub use mutation::{
+    A7800Memory, A7800MemoryChange, A7800MemoryWrite, A7800MutationError, A7800RegisterChange,
+    DebugRegister,
+};
 pub use ports::Input;
 pub use slots::{BoardEvent, CpuWait, DmaTarget};
 pub use state::{A7800FileTools, a7800_file_layouts};
@@ -59,8 +64,13 @@ pub use top_6502::{
     Registers as SallyRegisters,
 };
 pub use top_a7800::BusMaster;
+pub use top_bus::a7800::MemoryRegion;
 pub use top_cart::a7800::BoardConfig;
-pub use top_maria::{Beam as MariaBeam, Zone as MariaZone};
+pub use top_maria::{
+    ACTIVE_DOT as MARIA_ACTIVE_DOT, Beam as MariaBeam, Cutoff as MariaCutoff,
+    DMA_DOT as MARIA_DMA_DOT, DmaAccess as MariaDmaAccess, FetchKind as MariaFetchKind,
+    LINE_CELLS as MARIA_LINE_CELLS, Zone as MariaZone, byte_cells, palette_index,
+};
 pub use top_pokey::DebugView as PokeyDebugView;
 pub use top_tia::SoundView as TiaSoundView;
 pub use top_time::A7800TimingProfile;
@@ -323,6 +333,7 @@ impl Composition for A7800 {
                 proposal,
                 data,
                 target,
+                ..
             } = event
             {
                 let (class, written) = match proposal.direction {

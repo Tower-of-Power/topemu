@@ -23,6 +23,14 @@ pub struct ViewRequest {
 }
 
 impl ViewRequest {
+    /// Whether the Atari 7800 DMA budget and event page is visible.
+    #[must_use]
+    pub fn a7800_dma_budget(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_dma_budget)
+    }
+
     /// Whether the Atari 7800 audio inspector is visible.
     #[must_use]
     pub fn a7800_audio(&self) -> bool {
@@ -37,6 +45,30 @@ impl ViewRequest {
         self.tools
             .as_ref()
             .is_some_and(super::tools::Request::a5200_video)
+    }
+
+    /// Whether the MARIA display list browser needs its observer.
+    #[must_use]
+    pub fn a7800_display_list(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_display_list)
+    }
+
+    /// Whether the SALLY symbols and source page is requesting fetch history.
+    #[must_use]
+    pub fn a7800_symbols(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_symbols)
+    }
+
+    /// Whether the Atari 7800 memory page needs capture.
+    #[must_use]
+    pub fn a7800_memory(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_memory)
     }
 
     #[must_use]

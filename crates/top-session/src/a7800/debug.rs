@@ -28,10 +28,11 @@ pub mod dma_budget;
 pub mod graphics;
 pub mod guest;
 pub mod memory;
+pub mod mutation;
 pub mod symbols;
 
 pub use collect::Capture;
-use collect::{Collectors, Marks};
+use collect::{Collector as _, Collectors, Marks};
 
 type Predicate = dyn Fn(BoardEvent) -> Option<(DebugPhase, StopDetail)> + Send + Sync;
 
@@ -46,6 +47,12 @@ pub(super) enum Step {
         id: RuleId,
         target: Time,
     },
+    Opcode {
+        id: RuleId,
+        unit: StepUnit,
+        skip: Option<u16>,
+        line: Option<(usize, u32)>,
+    },
     Event {
         id: RuleId,
         unit: StepUnit,
@@ -56,7 +63,7 @@ pub(super) enum Step {
 impl Step {
     pub(super) const fn id(self) -> RuleId {
         match self {
-            Self::Field { id, .. } | Self::Event { id, .. } => id,
+            Self::Field { id, .. } | Self::Event { id, .. } | Self::Opcode { id, .. } => id,
         }
     }
 
@@ -89,20 +96,22 @@ pub struct A7800SharedObserver {
     pub(super) rules: BTreeMap<RuleId, RuleCapture>,
     pub(super) step: Option<Step>,
     waived: Vec<(BoardEvent, RuleId)>,
+    pub(super) symbols: symbols::A7800Symbols,
 }
 
 /// Reversible append positions for the registered collectors.
-pub struct ObserverMark(Marks);
+pub struct ObserverMark(Marks, Option<Step>);
 
 impl Rewind for A7800SharedObserver {
     type Mark = ObserverMark;
 
     fn mark(&mut self) -> Self::Mark {
-        ObserverMark(self.collectors.mark())
+        ObserverMark(self.collectors.mark(), self.step)
     }
 
     fn rewind(&mut self, mark: &Self::Mark) {
         self.collectors.rewind(&mark.0);
+        self.step = mark.1;
     }
 }
 
@@ -116,6 +125,25 @@ impl DebugObserver for A7800SharedObserver {
         matches: &mut Vec<DebugMatch<StopDetail>>,
     ) {
         self.collectors.record(event);
+        if let Some(Step::Opcode {
+            id,
+            unit,
+            skip,
+            line,
+        }) = &mut self.step
+            && let Some((pc, image)) = symbols::opcode(event)
+            && skip.take() != Some(pc)
+            && matching
+            && (line.is_none()
+                || symbols::line_key(&self.symbols, pc, image)
+                    .is_some_and(|next| Some(next) != *line))
+        {
+            matches.push(DebugMatch {
+                rule: *id,
+                phase: DebugPhase::Before,
+                reason: StopDetail::Step(*unit),
+            });
+        }
         if matching {
             if let Some(step) = self.step.and_then(|step| step.matches(event)) {
                 matches.push(step);
@@ -137,7 +165,8 @@ impl DebugObserver for A7800SharedObserver {
 
 impl A7800SharedObserver {
     fn stopping(&self) -> bool {
-        !self.rules.is_empty() || matches!(self.step, Some(Step::Event { .. }))
+        !self.rules.is_empty()
+            || matches!(self.step, Some(Step::Event { .. } | Step::Opcode { .. }))
     }
 
     fn active(&self) -> bool {
@@ -165,6 +194,7 @@ pub(super) struct Debugger {
     pub(super) observer: A7800SharedObserver,
     workspace: Option<Box<DebugWorkspace>>,
     next_id: RuleId,
+    mutation: mutation::Journal,
 }
 
 impl Debugger {
@@ -178,17 +208,25 @@ impl Debugger {
     }
 
     pub(super) fn clear_field(&mut self, cut: Time) {
+        self.observer.collectors.memory.finish_field();
         self.observer.collectors.clear(cut);
     }
 
     pub(super) fn clear_history(&mut self, cut: Time) {
+        self.observer.collectors.memory.reset_history();
         self.clear_field(cut);
+        self.mutation.restored();
         self.invalidate_resume();
         self.observer.step = None;
     }
 
+    pub(super) fn clear_freezes(&mut self) {
+        self.mutation.freezes.clear();
+    }
+
     pub(super) fn power_cycled(&mut self) {
         self.workspace = None;
+        self.mutation = mutation::Journal::default();
     }
 
     pub(super) fn invalidate_resume(&mut self) {
@@ -273,7 +311,9 @@ impl A7800Session {
     }
 
     pub(super) fn debug_active(&self) -> bool {
-        self.capture.audio_mix().is_some() || self.debugger.as_ref().is_some_and(Debugger::active)
+        self.capture.audio_mix().is_some()
+            || self.has_debug_freezes()
+            || self.debugger.as_ref().is_some_and(Debugger::active)
     }
 
     pub(super) fn debugger(&mut self) -> &mut Debugger {
@@ -287,13 +327,44 @@ impl A7800Session {
     ) -> Result<(), DebugError> {
         self.admit_debug()?;
         let cut = self.cut();
+        let start_dma = page == A7800Page::DmaBudget
+            && enabled
+            && self
+                .debugger
+                .as_ref()
+                .is_none_or(|debugger| !debugger.observer.collectors.dma_budget.active());
         if enabled || self.debugger.is_some() {
             self.debugger()
                 .observer
                 .collectors
                 .set_enabled(page, enabled, cut);
         }
+        if start_dma {
+            self.seed_dma_budget();
+        }
         Ok(())
+    }
+
+    pub(super) fn seed_dma_budget(&mut self) {
+        if self
+            .debugger
+            .as_ref()
+            .is_none_or(|debugger| !debugger.observer.collectors.dma_budget.active())
+        {
+            return;
+        }
+        let config = self.system.a7800_cartridge().configuration();
+        let ticks = self.nominal_maria_field_ticks();
+        let cut = self.cut();
+        let slot = self.system.a7800_debug_cpu_slot();
+        let zone = self.zone();
+        if let Some(debugger) = &mut self.debugger {
+            debugger
+                .observer
+                .collectors
+                .dma_budget
+                .configure(config, ticks, cut, slot, zone);
+        }
     }
 
     pub(super) fn advance_debug(&mut self, target: Time, pixels: bool) -> DebugRun<StopDetail> {
@@ -326,6 +397,11 @@ impl A7800Session {
                 hits: Vec::new(),
             }
         };
+        debugger
+            .observer
+            .collectors
+            .dma_budget
+            .finish(self.system.cut());
         debugger.observer.finish_run(self.system.cut(), &run.hits);
         run
     }
@@ -336,6 +412,21 @@ impl A7800Probe for A7800Session {
         self.admit_debug().ok()?;
         self.system
             .a7800_device_byte(device, u16::try_from(address).ok()?)
+    }
+
+    fn memory_cut(&self) -> Option<Time> {
+        self.admit_debug().ok()?;
+        Some(self.cut())
+    }
+
+    fn region_len(&self, region: top_host_api::A7800MemoryRegion) -> Option<usize> {
+        self.admit_debug().ok()?;
+        self.system.a7800_debug_region_len(region)
+    }
+
+    fn region_byte(&self, region: top_host_api::A7800MemoryRegion, offset: usize) -> Option<u8> {
+        self.admit_debug().ok()?;
+        self.system.a7800_debug_region_byte(region, offset)
     }
 
     fn beam(&self) -> Option<(u16, u16)> {

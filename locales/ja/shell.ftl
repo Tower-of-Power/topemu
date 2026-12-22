@@ -1294,6 +1294,104 @@ debug-a5200-fault-value = 値 { $value }
 debug-a5200-fault-pc = CPU命令 { $pc }
 debug-a5200-prompt-observation = Atari 5200でこの動作が意図したものかを確認し、実機の動作を説明してください。
 debug-a5200-prompt-fault = Atari 5200でこの結果が出た原因を調べ、必要であれば修正案を出してください。
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = MARIA 表示リスト
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = MARIA の DMA を待機中…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = ゾーン
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = 走査線
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = オブジェクト
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = オブジェクトのプレビュー（パレット番号）
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = ソースステップ
+shell-debugger-step-source-help = 呼び出し先に入り、次のソース行まで実行
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = シンボルとソース
+debug-a7800-fetch-address = SALLY アドレス
+debug-a7800-fetch-offset = ROM オフセット
+debug-a7800-fetch-empty = このフィールドの命令フェッチは記録されていません。
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = グラフィックス
+debug-a7800-gfx-unavailable = この時点ではグラフィックスビューアを使用できません。
+debug-a7800-gfx-frame = フレーム
+debug-a7800-gfx-sheet = グラフィックスと文字
+debug-a7800-gfx-palettes = パレット
+debug-a7800-gfx-lines = ラインバッファ
+debug-a7800-gfx-dropped = { $count } 件の記録がキャプチャに収まりませんでした。
+debug-a7800-gfx-objects = オブジェクトの枠
+debug-a7800-gfx-zones = ゾーンの枠
+debug-a7800-gfx-tia = キャプチャした一部のラインは TIA 映像だったため、ここでは黒で表示されます。
+debug-a7800-gfx-wait = キャプチャを開始し、実行またはステップするとフレームが表示されます。
+debug-a7800-gfx-hide = この表示でのみ非表示
+debug-a7800-gfx-show-all = すべて表示
+debug-a7800-gfx-zone = ゾーン { $address }
+debug-a7800-gfx-characters = 文字
+debug-a7800-gfx-address = アドレス
+debug-a7800-gfx-bytes = 幅のバイト数
+debug-a7800-gfx-rows = ライン数
+debug-a7800-gfx-palette = パレット
+debug-a7800-gfx-shown = 表示中
+debug-a7800-gfx-building = 構築中
+debug-a7800-memory = Atari 7800 メモリ
+debug-a7800-ram = 本体 RAM とミラー
+debug-a7800-riot-ram = RIOT RAM
+debug-a7800-riot-io = RIOT レジスタ
+debug-a7800-maria = MARIA レジスタ
+debug-a7800-tia-shadow = TIA 書き込みシャドウ
+debug-a7800-cart-rom = カートリッジ ROM
+debug-a7800-cart-ram = カートリッジ RAM
+debug-a7800-bios = BIOS ROM
+debug-a7800-hsc-rom = HSC ROM
+debug-a7800-hsc-sram = HSC SRAM
+debug-a7800-xm-ram = XM RAM
+debug-a7800-trace = トレース
+debug-a7800-cdl = コード / データ
+debug-a7800-cdl-key = 01 CPU オペコード · 02 CPU オペランド · 04 CPU データ · 08 DLL · 10 DL · 20 MARIA マップ · 40 MARIA グラフィック
+debug-a7800-profile-columns = PC · 記憶領域 · 命令数 · ティック
+debug-a7800-find-byte = 16 進バイトを検索
+debug-a7800-last-writer = 最後の書き込み
+debug-a7800-no-writer = 記録内に書き込みなし
+debug-a7800-bank = バンク
+debug-a7800-dropped = 破棄された記録
+## Atari 7800 DMA budget and events
+debug-a7800-dma-budget = DMA 予算とイベント
+debug-a7800-dma-wait = Atari 7800 を実行またはステップ実行して、DMA とレジスターの動作を記録します。
+debug-a7800-dma-partial = 部分記録 · { $lost } 件の記録を破棄
+debug-a7800-dma-grid = イベントグリッド
+debug-a7800-dma-halt = MARIA の HALT
+debug-a7800-dma-overrun = 予算上限
+debug-a7800-dma-line = ライン
+debug-a7800-dma-line-budget = DMA { $dma } ドット · CPU に割り当てた { $cpu } サイクル · 低速 { $slow } サイクル · 観測 { $seen } ティック
+debug-a7800-dma-zone = DLL { $address } のイベントを表示
+debug-a7800-dma-timing = DMA と CPU のタイミング
+debug-a7800-dma-clear-zone = DLL フィルターを解除 ({ $address })
+debug-a7800-dma-grid-axis = ライン × ライン内の基準ティック
+debug-a7800-dma-show-all = すべてのイベントを表示 (選択位置 { $line } × { $tick })
+debug-a7800-dma-maria = MARIA
+debug-a7800-dma-tia = TIA
+debug-a7800-dma-riot = RIOT
+debug-a7800-dma-pokey = POKEY
+debug-a7800-dma-bank = バンクレジスター
+debug-a7800-dma-terminator = 終端
+debug-a7800-dma-header-cutoff = 次のヘッダーの前に予算を使い切りました
+debug-a7800-dma-graphics-cutoff = 現在のオブジェクトが途中で打ち切られました
+debug-a7800-dma-pass = DMA 要求 { $request } · { $dots } ドット · 解放予定 { $release } · { $cutoff }
+debug-a7800-dma-release = MARIA が HALT を解除
+debug-a7800-dma-dli = DLI
+debug-a7800-dma-slow = 低速 CPU サイクル
 
 debug-a7800-audio = 7800 オーディオ
 debug-a7800-channel = チャンネル

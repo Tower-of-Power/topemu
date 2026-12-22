@@ -84,6 +84,12 @@ impl Rom {
         })
     }
 
+    /// Header-stripped physical payload in mapper order.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// The payload bank number currently selected by the latch.
     #[must_use]
     pub const fn selected_bank(&self) -> Option<u8> {

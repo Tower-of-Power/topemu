@@ -1349,6 +1349,104 @@ debug-a5200-fault-value = Value { $value }
 debug-a5200-fault-pc = CPU instruction { $pc }
 debug-a5200-prompt-observation = Help me check whether this Atari 5200 behavior is intentional and explain what the hardware does.
 debug-a5200-prompt-fault = Help me trace the cause of this Atari 5200 finding and suggest a change if needed.
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = MARIA display list
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = Waiting for MARIA DMA…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = Zones
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = Raster lines
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = Objects
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = Object preview (palette indices)
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = Step source
+shell-debugger-step-source-help = Run to the next source line, entering calls
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = Symbols and source
+debug-a7800-fetch-address = SALLY address
+debug-a7800-fetch-offset = ROM offset
+debug-a7800-fetch-empty = No opcode fetches captured in this field.
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = Graphics
+debug-a7800-gfx-unavailable = Graphics viewers are unavailable at this cut.
+debug-a7800-gfx-frame = Frame
+debug-a7800-gfx-sheet = Graphics and characters
+debug-a7800-gfx-palettes = Palettes
+debug-a7800-gfx-lines = Line buffers
+debug-a7800-gfx-dropped = { $count } records did not fit in the capture.
+debug-a7800-gfx-objects = Object outlines
+debug-a7800-gfx-zones = Zone outlines
+debug-a7800-gfx-tia = Some captured lines showed TIA video and are black here.
+debug-a7800-gfx-wait = Start capture, then run or step to see the frame.
+debug-a7800-gfx-hide = Hide in this view only
+debug-a7800-gfx-show-all = Show all
+debug-a7800-gfx-zone = Zone { $address }
+debug-a7800-gfx-characters = Characters
+debug-a7800-gfx-address = Address
+debug-a7800-gfx-bytes = Bytes wide
+debug-a7800-gfx-rows = Lines
+debug-a7800-gfx-palette = Palette
+debug-a7800-gfx-shown = On screen
+debug-a7800-gfx-building = Being built
+debug-a7800-memory = Atari 7800 memory
+debug-a7800-ram = Console RAM and mirrors
+debug-a7800-riot-ram = RIOT RAM
+debug-a7800-riot-io = RIOT registers
+debug-a7800-maria = MARIA registers
+debug-a7800-tia-shadow = TIA write shadow
+debug-a7800-cart-rom = Cartridge ROM
+debug-a7800-cart-ram = Cartridge RAM
+debug-a7800-bios = BIOS ROM
+debug-a7800-hsc-rom = HSC ROM
+debug-a7800-hsc-sram = HSC SRAM
+debug-a7800-xm-ram = XM RAM
+debug-a7800-trace = Trace
+debug-a7800-cdl = Code / data
+debug-a7800-cdl-key = 01 CPU opcode · 02 CPU operand · 04 CPU data · 08 DLL · 10 DL · 20 MARIA map · 40 MARIA graphics
+debug-a7800-profile-columns = PC · Storage · Instructions · Ticks
+debug-a7800-find-byte = Find hex byte
+debug-a7800-last-writer = Last writer
+debug-a7800-no-writer = No write in captured history
+debug-a7800-bank = Bank
+debug-a7800-dropped = Dropped records
+## Atari 7800 DMA budget and events
+debug-a7800-dma-budget = DMA budget / events
+debug-a7800-dma-wait = Run or step the Atari 7800 to capture DMA and register activity.
+debug-a7800-dma-partial = Partial capture · { $lost } records dropped
+debug-a7800-dma-grid = Event grid
+debug-a7800-dma-halt = MARIA HALT
+debug-a7800-dma-overrun = Budget cutoff
+debug-a7800-dma-line = Line
+debug-a7800-dma-line-budget = DMA { $dma } dots · CPU { $cpu } granted cycles · { $slow } slow cycles · { $seen } observed ticks
+debug-a7800-dma-zone = Show events for DLL { $address }
+debug-a7800-dma-timing = DMA and CPU timing
+debug-a7800-dma-clear-zone = Clear DLL filter ({ $address })
+debug-a7800-dma-grid-axis = Line × reference tick within the line
+debug-a7800-dma-show-all = Show all events (selected { $line } × { $tick })
+debug-a7800-dma-maria = MARIA
+debug-a7800-dma-tia = TIA
+debug-a7800-dma-riot = RIOT
+debug-a7800-dma-pokey = POKEY
+debug-a7800-dma-bank = Bank registers
+debug-a7800-dma-terminator = Terminator
+debug-a7800-dma-header-cutoff = Budget ended before the next header
+debug-a7800-dma-graphics-cutoff = Current object truncated
+debug-a7800-dma-pass = DMA requested { $request } · { $dots } dots · release due { $release } · { $cutoff }
+debug-a7800-dma-release = MARIA released HALT
+debug-a7800-dma-dli = DLI
+debug-a7800-dma-slow = Slow CPU cycle
 
 debug-a7800-audio = 7800 audio
 debug-a7800-channel = Channel
