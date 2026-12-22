@@ -212,6 +212,7 @@ impl PcfxSession {
 
     /// Drop everything that described the replaced timeline.
     fn after_restore(&mut self) {
+        self.debugger_discontinuity();
         self.backups.rebase(&self.system);
         self.gate.invalidate_cold_boot();
         self.recording = None;

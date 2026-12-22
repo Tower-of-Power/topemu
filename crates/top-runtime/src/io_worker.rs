@@ -14,7 +14,8 @@ use std::{
 use top_core::pcfx::PcfxSaveStore;
 
 mod ngcd_card;
-use ngcd_card::{CardConflict, ProfileCard};
+pub(crate) use ngcd_card::CardConflict;
+use ngcd_card::ProfileCard;
 pub use ngcd_card::{ngcd_card_is_blank, save_prepared_ngcd_card_if_blank};
 
 enum SaveSource {
@@ -23,6 +24,7 @@ enum SaveSource {
     ProfileCard,
     PcfxBackup(PcfxSaveStore),
     Jag(usize),
+    Pce(usize),
     Pcb(usize),
 }
 
@@ -54,6 +56,10 @@ impl SaveWorker {
         store: PcfxSaveStore,
     ) -> io::Result<(Self, Option<Vec<u8>>)> {
         Self::start_impl(path, SaveSource::PcfxBackup(store), atomic_replace)
+    }
+
+    pub(crate) fn start_pce(path: PathBuf, length: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::Pce(length), atomic_replace)
     }
 
     pub(crate) fn start_jag(path: PathBuf, len: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
@@ -119,6 +125,10 @@ impl SaveWorker {
                         format!("Jaguar save length: {found} (expected {len})")
                     })
                     .map(|(store, bytes)| {
+                        card = Some(store);
+                        bytes
+                    }),
+                    SaveSource::Pce(length) => open_pce(&path, length).map(|(store, bytes)| {
                         card = Some(store);
                         bytes
                     }),
@@ -273,13 +283,24 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-pub(crate) fn card_conflict(error: &io::Error) -> bool {
+pub(crate) fn read_pce_primary(path: &Path, length: usize) -> io::Result<Option<Vec<u8>>> {
+    open_pce(path, length)
+        .map(|(_, image)| image)
+        .map_err(|error| at_path(path, error))
+}
+
+fn open_pce(path: &Path, length: usize) -> io::Result<(ProfileCard, Option<Vec<u8>>)> {
+    ProfileCard::open_sized(path, length, |found| {
+        format!("PC Engine save must be {length} bytes, got {found}")
+    })
+}
+
+pub(crate) fn card_conflict(error: &io::Error) -> Option<&CardConflict> {
     error
         .get_ref()
         .and_then(|error| error.downcast_ref::<SaveIoError>())
         .and_then(|error| error.source.get_ref())
         .and_then(|error| error.downcast_ref::<CardConflict>())
-        .is_some()
 }
 
 pub(crate) fn worker_gone<T>(_: T) -> io::Error {

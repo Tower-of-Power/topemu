@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Controller socket and active-low digital pad, board specification note 10.
 
+pub(super) mod memory_base;
+
 use top_state::Pod;
 
 pub(super) const PATH: [u8; 4] = *b"INPT";

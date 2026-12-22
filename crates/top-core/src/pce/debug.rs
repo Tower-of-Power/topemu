@@ -261,7 +261,7 @@ impl System<Pce> {
             PceSpaceInfo {
                 id: PceSpace::Wram,
                 name: "Work RAM",
-                len: 0x2000,
+                len: u32::try_from(self.machine.sys.devices.wram.bytes().len()).unwrap_or_default(),
                 writable: true,
             },
             PceSpaceInfo {
@@ -273,7 +273,11 @@ impl System<Pce> {
             PceSpaceInfo {
                 id: PceSpace::Video,
                 name: "Video ports",
-                len: 12,
+                len: if self.pce_profile().dual_video() {
+                    40
+                } else {
+                    12
+                },
                 writable: true,
             },
             PceSpaceInfo {
@@ -313,30 +317,35 @@ impl System<Pce> {
                 ),
             ]);
         }
-        if self.pce_arcade().is_some() {
+        if let Some(view) = self.pce_vdc(1) {
             spaces.extend([
-                PceSpaceInfo {
-                    id: PceSpace::ArcadeRam,
-                    name: "Arcade Card RAM",
-                    len: u32::try_from(arcade::RAM_LEN).unwrap_or_default(),
-                    writable: true,
-                },
-                PceSpaceInfo {
-                    id: PceSpace::ArcadePorts,
-                    name: "Arcade Card ports",
-                    len: arcade::REGISTERS_LEN,
-                    writable: true,
-                },
+                video_space(PceSpace::Vram1, "VDC1 VRAM", view.vram.len()),
+                video_space(PceSpace::Satb1, "VDC1 SATB", view.satb.len()),
+                video_space(
+                    PceSpace::VdcRegisters1,
+                    "VDC1 registers",
+                    view.registers.len(),
+                ),
+                video_space(PceSpace::VpcRegisters, "VPC registers", 8),
             ]);
+        }
+        if self.pce_arcade().is_some() {
+            spaces.extend(arcade_spaces());
         }
         spaces
     }
 
-    /// Borrow the single VDC viewer data without reading a guest port.
+    /// Borrow the first VDC and shared VCE viewer data.
     #[must_use]
     pub fn pce_video(&self) -> Option<PceVideoView<'_>> {
+        self.pce_vdc(0)
+    }
+
+    /// Borrow the selected VDC (0 or 1) and shared VCE without reading guest ports.
+    #[must_use]
+    pub fn pce_vdc(&self, index: usize) -> Option<PceVideoView<'_>> {
         let chips = self.machine.sys.devices.video.chips()?;
-        let vdc = &chips.vdc;
+        let vdc = (*chips.vdcs().get(index)?)?;
         let (field, field_start, field_end) = chips.field();
         Some(PceVideoView {
             registers: core::array::from_fn(|i| {
@@ -353,32 +362,49 @@ impl System<Pce> {
                 field,
                 field_start,
                 field_end,
-                beam: chips.beam(),
+                beam: vdc.beam(),
                 frame_lines: chips.vce.frame_lines(),
                 divider: chips.vce.divider(),
             },
         })
     }
 
+    /// Snapshot SuperGrafx window widths, priorities, and the ST destination.
+    #[must_use]
+    pub fn pce_vpc(&self) -> Option<PceVpcView> {
+        let vpc = self
+            .machine
+            .sys
+            .devices
+            .video
+            .chips()?
+            .secondary
+            .as_ref()?
+            .vpc;
+        Some(PceVpcView {
+            widths: vpc.widths(),
+            priority: vpc.priority(),
+            st_target: u8::from(vpc.st_target()),
+            next_x: vpc.next_x(),
+        })
+    }
+
     /// Inspect a byte lane at a native video word index. Lane zero is low.
+    /// The VPC space uses byte offsets 0–7 for registers $08–$0F.
     #[must_use]
     pub fn pce_peek_video(&self, space: PceSpace, word: u16, lane: u8) -> Option<PceVideoByte> {
         let chips = self.machine.sys.devices.video.chips()?;
+        let second = chips.secondary.as_ref();
         let (value, id) = match space {
-            PceSpace::Vram => (
-                *chips
-                    .vdc
-                    .block(top_huc6270::Vdc::VRAM_BLOCK)?
-                    .get(usize::from(word))?,
-                Some(video::VRAM),
-            ),
-            PceSpace::Satb => (
-                *chips
-                    .vdc
-                    .block(top_huc6270::Vdc::SATB_BLOCK)?
-                    .get(usize::from(word))?,
-                Some(video::SATB),
-            ),
+            PceSpace::Vram | PceSpace::Vram1 | PceSpace::Satb | PceSpace::Satb1 => {
+                let (vdc, key, id) = match space {
+                    PceSpace::Vram => (&chips.vdc, top_huc6270::Vdc::VRAM_BLOCK, video::VRAM),
+                    PceSpace::Vram1 => (&second?.vdc, top_huc6270::Vdc::VRAM_BLOCK, video::VRAM1),
+                    PceSpace::Satb => (&chips.vdc, top_huc6270::Vdc::SATB_BLOCK, video::SATB),
+                    _ => (&second?.vdc, top_huc6270::Vdc::SATB_BLOCK, video::SATB1),
+                };
+                (*vdc.block(key)?.get(usize::from(word))?, Some(id))
+            }
             PceSpace::Palette => (
                 *chips
                     .vce
@@ -386,7 +412,17 @@ impl System<Pce> {
                     .get(usize::from(word))?,
                 Some(video::PALETTE),
             ),
-            PceSpace::VdcRegisters => (chips.vdc.peek_register(u8::try_from(word).ok()?)?, None),
+            PceSpace::VdcRegisters | PceSpace::VdcRegisters1 => {
+                let vdc = if space == PceSpace::VdcRegisters {
+                    &chips.vdc
+                } else {
+                    &second?.vdc
+                };
+                (vdc.peek_register(u8::try_from(word).ok()?)?, None)
+            }
+            PceSpace::VpcRegisters if word < 8 && lane == 0 => {
+                (u16::from(second?.vpc.read(word.to_le_bytes()[0] + 8)), None)
+            }
             _ => return None,
         };
         let value = *value.to_le_bytes().as_slice().get(usize::from(lane))?;
@@ -397,6 +433,23 @@ impl System<Pce> {
         });
         Some(PceVideoByte { value, storage })
     }
+}
+
+fn arcade_spaces() -> [PceSpaceInfo; 2] {
+    [
+        PceSpaceInfo {
+            id: PceSpace::ArcadeRam,
+            name: "Arcade Card RAM",
+            len: u32::try_from(arcade::RAM_LEN).unwrap_or_default(),
+            writable: true,
+        },
+        PceSpaceInfo {
+            id: PceSpace::ArcadePorts,
+            name: "Arcade Card ports",
+            len: arcade::REGISTERS_LEN,
+            writable: true,
+        },
+    ]
 }
 
 fn video_space(id: PceSpace, name: &'static str, words: usize) -> PceSpaceInfo {
@@ -423,6 +476,17 @@ pub struct PceRasterView {
 pub struct PceVideoByte {
     pub value: u8,
     pub storage: Option<StorageByte>,
+}
+
+/// The SuperGrafx VPC registers and full-line position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PceVpcView {
+    pub widths: [u16; 2],
+    pub priority: [u8; 2],
+    /// Zero-based index of the VDC receiving ST0, ST1 and ST2.
+    pub st_target: u8,
+    /// Full-line VCE dot coordinate of the next sample.
+    pub next_x: u16,
 }
 
 /// Loaded VDC register state, BAT/pattern memory, SATB and VCE palette.

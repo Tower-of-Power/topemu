@@ -25,7 +25,9 @@
 //! | `EEPROM_V` | EEPROM of unresolved size, not writable |
 //!
 //! Only an explicit choice or a catalog record sets an EEPROM size. The RTC
-//! and ROM mirroring also come from those two sources alone.
+//! and ROM mirroring also come from those two sources alone. The Video Pak
+//! mapper comes from the catalog alone: [`catalog_record`] lists the images
+//! that need it, so a header byte or a file size never selects it.
 
 use alloc::vec::Vec;
 
@@ -159,6 +161,8 @@ pub struct CatalogRecord {
     pub save: Option<SaveHardware>,
     pub mirroring: bool,
     pub rtc: bool,
+    /// The 64 MiB Video Pak mapper.
+    pub video_pak: bool,
 }
 
 /// Explicit per-game choices. `None` leaves a property to the next source.
@@ -174,6 +178,66 @@ pub struct BoardProfile {
     pub save: SaveResolution,
     pub mirroring: bool,
     pub rtc: bool,
+    pub video_pak: bool,
+}
+
+/// SHA-256 of the 64 MiB GBA Video images (No-Intro, "Game Boy Advance
+/// (Video)"), all of which sit behind the Matrix mapper.
+const VIDEO_PAK_IMAGES: [[u8; 32]; 7] = [
+    // Game Boy Advance Video - Shark Tale (USA) (Rev 5)
+    [
+        0xc4, 0x16, 0x71, 0x41, 0xc0, 0xbf, 0x0f, 0xf5, 0x41, 0x90, 0xeb, 0x27, 0x3f, 0x6b, 0x43,
+        0x17, 0xd0, 0xa7, 0x68, 0xa1, 0xa8, 0xae, 0x1a, 0xc5, 0xf6, 0x78, 0xdc, 0xfb, 0xc6, 0x9e,
+        0xdf, 0x55,
+    ],
+    // Game Boy Advance Video - Shark Tale (USA) (Rev 6)
+    [
+        0x38, 0x7c, 0xd8, 0x39, 0x14, 0xdb, 0x87, 0x17, 0x5b, 0x58, 0x90, 0x1d, 0xea, 0x11, 0x0c,
+        0x1c, 0xec, 0xbe, 0x59, 0x49, 0xca, 0x26, 0x80, 0x08, 0x00, 0xa3, 0xdc, 0x15, 0x98, 0x8d,
+        0x6f, 0x5d,
+    ],
+    // Game Boy Advance Video - Shrek 2 (USA) (Rev 5)
+    [
+        0x3d, 0xc9, 0xaf, 0x3d, 0x87, 0xd0, 0x89, 0x08, 0xba, 0x91, 0xe5, 0xbc, 0xcb, 0x3d, 0x7c,
+        0xb1, 0x41, 0x9b, 0x0f, 0xa0, 0xd8, 0x24, 0xde, 0x59, 0xdd, 0x12, 0x27, 0x66, 0x8a, 0xd3,
+        0x93, 0x84,
+    ],
+    // Game Boy Advance Video - Shrek 2 (USA) (Rev 6)
+    [
+        0x18, 0xcd, 0x76, 0x86, 0x70, 0x36, 0x45, 0x3a, 0x52, 0x90, 0xaf, 0x3d, 0x6c, 0x08, 0xfd,
+        0x08, 0x60, 0x43, 0x92, 0x5a, 0x54, 0xfa, 0x0c, 0x22, 0x40, 0x9c, 0x18, 0xda, 0x1f, 0x10,
+        0x47, 0x05,
+    ],
+    // Game Boy Advance Video - Shrek + Shark Tale (USA) (Rev 5)
+    [
+        0x20, 0xa1, 0x1a, 0x41, 0x86, 0x29, 0xc2, 0x2c, 0xec, 0x3e, 0xdd, 0x53, 0x84, 0xd9, 0xa3,
+        0xb7, 0xb5, 0x1c, 0x79, 0xcb, 0xa7, 0x97, 0x77, 0x3f, 0xeb, 0xf1, 0x6c, 0xec, 0x5a, 0x8b,
+        0xcd, 0x69,
+    ],
+    // Game Boy Advance Video - Shrek (USA) (Rev 5)
+    [
+        0xf6, 0xd4, 0x20, 0x7b, 0xe3, 0xcc, 0x87, 0xa8, 0xd0, 0xaa, 0x83, 0x3f, 0xd2, 0x6a, 0x25,
+        0x1d, 0x78, 0xa8, 0xf6, 0x59, 0x45, 0x13, 0x61, 0x02, 0x1c, 0x5b, 0x70, 0x52, 0x10, 0xc1,
+        0x8e, 0x5a,
+    ],
+    // Game Boy Advance Video - Shrek (USA) (Rev 6)
+    [
+        0x96, 0x81, 0xe2, 0x31, 0xf1, 0x0f, 0xe0, 0x77, 0xe6, 0x30, 0xb2, 0x3e, 0x9f, 0x0b, 0x9d,
+        0x49, 0x6b, 0x36, 0x25, 0x0f, 0xc5, 0x1a, 0x8d, 0x9b, 0xc7, 0xcb, 0xb7, 0x34, 0x69, 0x5e,
+        0xe3, 0x0f,
+    ],
+];
+
+/// The catalog row of an image, matched on its effective payload hash. The
+/// library reads [`CatalogRecord::video_pak`] from the same row.
+#[must_use]
+pub fn catalog_record(sha256: &[u8; 32]) -> Option<CatalogRecord> {
+    VIDEO_PAK_IMAGES.contains(sha256).then_some(CatalogRecord {
+        save: Some(SaveHardware::None),
+        mirroring: false,
+        rtc: false,
+        video_pak: true,
+    })
 }
 
 const MARKERS: [(&[u8], SaveHardware); 6] = [
@@ -225,6 +289,7 @@ pub fn resolve(rom: &[u8], explicit: Overrides, catalog: Option<CatalogRecord>) 
         },
         mirroring: explicit.mirroring.unwrap_or(catalog.mirroring),
         rtc: explicit.rtc.unwrap_or(catalog.rtc),
+        video_pak: catalog.video_pak,
     }
 }
 
@@ -340,6 +405,22 @@ mod tests {
             let found = resolve(&rom, Overrides::default(), None).save;
             assert_eq!(found.hardware, expected);
         }
+    }
+
+    #[test]
+    fn only_listed_hashes_select_the_video_pak() {
+        // SHA-256 of Shrek (USA) (Rev 6) begins 9681e231 and ends 5ee30f.
+        let listed = VIDEO_PAK_IMAGES[6];
+        assert_eq!(
+            (&listed[..4], &listed[29..]),
+            (&[0x96, 0x81, 0xe2, 0x31][..], &[0x5e, 0xe3, 0x0f][..])
+        );
+        let record = catalog_record(&listed).unwrap();
+        let board = resolve(b"FLASH_V126", Overrides::default(), Some(record));
+        assert!(board.video_pak);
+        assert_eq!(board.save.hardware, SaveHardware::None);
+        assert_eq!(catalog_record(&[0; 32]), None);
+        assert!(!resolve(&[0; 64], Overrides::default(), None).video_pak);
     }
 
     #[test]

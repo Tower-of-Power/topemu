@@ -13,6 +13,7 @@
 //! | Duo / Duo-R / Duo-RX / `TurboDuo` | Integrated System 3 and both RAM windows, 256 KiB total. |
 //! | Arcade Card Pro on original interface | Pro supplies JP System 3 firmware, the 192 KiB bank window and a distinct 2 MiB Arcade store. |
 //! | Arcade Card Duo on Super or Duo hardware | Hardware supplies System 3 and the 192 KiB window. The card adds the 2 MiB Arcade store. |
+//! | Games Express blue or green on Japanese IFU-30, Super CD-ROM² or Duo | Slot card boots the drive. The unit supplies 64 KiB of CD work RAM and, on Super CD or Duo, the onboard 192 KiB aperture. |
 //!
 //! The 64 KiB work area is contiguous and distinct from the 64 KiB of
 //! ADPCM DRAM. The 192 KiB window is also contiguous: bank `$68` starts
@@ -142,6 +143,12 @@
 //! memory on its own. The ares Games Express card maps ROM to banks
 //! `$00..$67`, mirrored by ROM size, with no RAM or I/O on the card.
 //! The system still owns the CD/backup RAM and any onboard Super RAM.
+//! The admitted profile uses a Japanese PC Engine base, Japanese region
+//! strap and linear slot mapper with IFU-30, Super CD-ROM² or Duo. Its
+//! Super aperture follows the installed unit's enable gate. Japanese
+//! hardware admission is a TopEmu policy pending real boot results
+//! (U-1673). TurboGrafx-CD, US profiles, and a slot shared with another
+//! card are outside this profile.
 //! In Mesen2, a data-first disc with bytes `01 43 44 30 30 31 01 00`
 //! at absolute LBA `$10` selects that firmware. This is a generic ISO
 //! 9660 primary volume descriptor prefix. ares also uses a generic ISO
@@ -157,7 +164,11 @@
 //!   `C8D1B5EF`, `0BDBDE64` (standard reflected ISO-HDLC CRC-32).
 //!   These are fingerprints of evidence sectors. Firmware and full-disc
 //!   media identities use SHA-1. Generic ISO alone contributes no positive
-//!   evidence for Games Express.
+//!   evidence for Games Express. Preserve the Games Express and licensed
+//!   signatures independently. Firmware selection reports a conflict when
+//!   both are present. Either positive Games Express signal selects the
+//!   Games Express firmware family. The normalized card digest selects the
+//!   revision because the two signals carry no card revision information.
 //!
 //! | Games Express BIOS | Normalized size in bytes | SHA-1 |
 //! |---|---:|---|
@@ -173,6 +184,7 @@
 //! are in U-1673. \[7]\[8]\[12]\[18]
 
 use alloc::boxed::Box;
+use core::fmt;
 
 use sha2::{Digest, Sha256};
 use top_audio::pce::OutputPath;
@@ -180,10 +192,8 @@ use top_bus::pce_observe::StorageByte;
 use top_state::{MemBlock, MemClass, MemId, Pod, file::Medium};
 
 use crate::CdMedia;
-use crate::pce::{
-    PceError, PceMapper,
-    decode::{PortRead, PortWrite},
-};
+use crate::pce::decode::{PortRead, PortWrite};
+use crate::pce::{PceBase, PceError, PceMapper, PceProfile, PceRegion};
 
 pub(in crate::pce) const BRAM_PATH: [u8; 4] = *b"BRAM";
 pub(in crate::pce) const BRAM_CHUNK: [u8; 4] = *b"PCBR";
@@ -219,7 +229,51 @@ impl CdUnit {
             Self::Duo => OutputPath::Duo,
         }
     }
+
+    /// Validate the installed hardware for either Games Express card revision.
+    ///
+    /// # Errors
+    /// Requires a Japanese PC Engine with IFU-30, Super CD-ROM² or Duo and a
+    /// linear slot mapper.
+    pub const fn validate_games_express(
+        self,
+        profile: PceProfile,
+    ) -> Result<(), GamesExpressHardwareError> {
+        match self {
+            Self::Ifu30 | Self::SuperCd | Self::Duo => {}
+            Self::TurboGrafxCd => return Err(GamesExpressHardwareError::TurboGrafxCd),
+        }
+        if !matches!(
+            (profile.base, profile.region),
+            (PceBase::PcEngine, PceRegion::Japan)
+        ) {
+            return Err(GamesExpressHardwareError::JapanesePcEngineRequired);
+        }
+        if !matches!(profile.mapper, PceMapper::Linear) {
+            return Err(GamesExpressHardwareError::LinearMapperRequired);
+        }
+        Ok(())
+    }
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GamesExpressHardwareError {
+    TurboGrafxCd,
+    JapanesePcEngineRequired,
+    LinearMapperRequired,
+}
+
+impl fmt::Display for GamesExpressHardwareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TurboGrafxCd => "Games Express is unsupported on TurboGrafx-CD. Choose IFU-30, Super CD-ROM² or a Japanese Duo.",
+            Self::JapanesePcEngineRequired => "Games Express requires a Japanese PC Engine base and region strap.",
+            Self::LinearMapperRequired => "Games Express requires the linear HuCard mapper.",
+        })
+    }
+}
+
+impl core::error::Error for GamesExpressHardwareError {}
 
 /// Role resolved by the host from the board and normalized boot image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -247,6 +301,13 @@ pub const ARCADE_PRO_FIRMWARE_SHA1: [u8; 20] = [
     0x79, 0xf5, 0xff, 0x55, 0xdd, 0x10, 0x18, 0x7c, 0x7f, 0xd7, 0xb8, 0xda, 0xab, 0x0b, 0x3f, 0xfb,
     0xd1, 0xf5, 0x6a, 0x2c,
 ];
+
+impl FirmwareRole {
+    #[must_use]
+    pub const fn is_games_express(self) -> bool {
+        matches!(self, Self::GamesExpressBlue | Self::GamesExpressGreen)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SuperProvider {
@@ -309,11 +370,8 @@ impl CdBoard {
     }
 
     pub(in crate::pce) const fn claims_slot_page(self, address: u32) -> bool {
-        // #576 selects Games Express firmware. Its ROM ends before the Super aperture.
-        matches!(
-            self.firmware,
-            FirmwareRole::GamesExpressBlue | FirmwareRole::GamesExpressGreen
-        ) && matches!(address, 0x0d_0000..=0x0f_ffff)
+        // Games Express ROM ends before the Super aperture.
+        self.firmware.is_games_express() && matches!(address, 0x0d_0000..=0x0f_ffff)
     }
 }
 

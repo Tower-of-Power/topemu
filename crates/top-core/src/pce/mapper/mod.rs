@@ -11,10 +11,7 @@
 //! - [`arcade`]: the Arcade Card DRAM ports, installed by the CD expansion
 //!   beside its boot image.
 //!
-//! The same plan already describes Tennokoe Bank (`PageTarget::Ram` on pages
-//! `40`–`47`, `Open` above). Its battery SRAM, write gate and persistence
-//! arrive with #563, which adds `tennokoe.rs`, a [`Fitted`] variant and state
-//! block `CARD`/2. Until then the board refuses the mapper.
+//! - Tennokoe Bank: 8 KiB of battery SRAM and an access gate.
 //!
 //! Debug peeks and CPU reads share [`SlotCard::peek`], which has no side
 //! effects on any of these cards.
@@ -22,6 +19,8 @@
 pub(super) mod arcade;
 mod populous;
 mod sf2;
+mod tennokoe;
+pub(super) use tennokoe::RAM as TENNOKOE_RAM;
 
 use alloc::boxed::Box;
 
@@ -42,6 +41,14 @@ pub(super) const CHUNK: [u8; 4] = *b"PCCA";
 /// Version 2 replaced the linear wiring byte by the mapper code and added the
 /// SF2 latch. Codes 0 and 1 keep the meaning of version 1.
 pub(super) const VERSION: u16 = 2;
+
+pub(super) fn version(mapper: Mapper) -> u16 {
+    if mapper == Mapper::TennokoeBank {
+        3
+    } else {
+        VERSION
+    }
+}
 pub(super) const ROM: MemId = MemId { path: PATH, key: 0 };
 pub(super) const RAM: MemId = MemId { path: PATH, key: 1 };
 pub(super) const PAGE: usize = 0x2000;
@@ -68,10 +75,10 @@ pub(super) struct CardState {
 impl CardState {
     /// Whether this state can belong to a card fitted with `mapper`.
     pub fn fits(self, mapper: Mapper) -> bool {
-        let latches = if mapper == Mapper::Sf2 {
-            sf2::LATCHES
-        } else {
-            1
+        let latches = match mapper {
+            Mapper::Sf2 => sf2::LATCHES,
+            Mapper::TennokoeBank => 2,
+            _ => 1,
         };
         self.mapper == code(mapper) && self.latch < latches
     }
@@ -102,11 +109,11 @@ fn upgrade_v1(prior: Prior<'_>, current: &mut CardState) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn file_schema() -> Schema<CardState> {
+pub(super) fn file_schema(version: u16) -> Schema<CardState> {
     Schema {
         tag: CHUNK,
-        version: VERSION,
-        previous: Some(upgrade_v1),
+        version,
+        previous: (version == VERSION).then_some(upgrade_v1),
     }
 }
 
@@ -115,6 +122,7 @@ enum Fitted {
     Plain,
     Sf2(sf2::Sf2),
     Populous(populous::Populous),
+    Tennokoe(tennokoe::Tennokoe),
 }
 
 pub(super) struct SlotCard {
@@ -130,7 +138,7 @@ impl SlotCard {
             Mapper::Linear | Mapper::LinearFlat512 => Fitted::Plain,
             Mapper::Sf2 => Fitted::Sf2(sf2::Sf2::default()),
             Mapper::Populous => Fitted::Populous(populous::Populous::new()),
-            Mapper::TennokoeBank => return Err(PceError::UnsupportedMapper),
+            Mapper::TennokoeBank => Fitted::Tennokoe(tennokoe::Tennokoe::new(rom)),
         };
         let plan = CardPlan::new(rom.len(), mapper.into()).map_err(|_| PceError::RomSize)?;
         Ok(Self {
@@ -146,7 +154,7 @@ impl SlotCard {
         let offset = address % PAGE;
         let target = match &self.fitted {
             Fitted::Sf2(card) => card.target(&self.plan, page),
-            Fitted::Plain | Fitted::Populous(_) => self.plan.pages[page],
+            _ => self.plan.pages[page],
         };
         match (target, &self.fitted) {
             (PageTarget::Rom(source), _) => {
@@ -154,6 +162,9 @@ impl SlotCard {
                 PortRead::stored(self.rom[index], storage(ROM, index))
             }
             (PageTarget::Ram(bank), Fitted::Populous(card)) => card.peek(bank, offset),
+            (PageTarget::Ram(_), Fitted::Tennokoe(card)) => {
+                card.peek(u32::try_from(offset).expect("8 KiB page offset"))
+            }
             (PageTarget::Ram(_) | PageTarget::Open, _) => PortRead::OPEN,
         }
     }
@@ -165,6 +176,7 @@ impl SlotCard {
                 card.write(address);
                 PortWrite::IGNORED
             }
+            Fitted::Tennokoe(card) => card.write(address, data),
             Fitted::Populous(card) => match self.plan.pages[address / PAGE] {
                 PageTarget::Ram(bank) => card.write(bank, address % PAGE, data),
                 PageTarget::Rom(_) | PageTarget::Open => PortWrite::IGNORED,
@@ -178,6 +190,7 @@ impl SlotCard {
             Fitted::Plain => {}
             Fitted::Sf2(card) => card.reset(),
             Fitted::Populous(card) => card.reset(),
+            Fitted::Tennokoe(card) => card.open = false,
         }
     }
 
@@ -188,6 +201,7 @@ impl SlotCard {
     pub const fn ram(&self) -> Option<&MemBlock> {
         match &self.fitted {
             Fitted::Populous(card) => Some(card.ram()),
+            Fitted::Tennokoe(card) => Some(&card.ram),
             Fitted::Plain | Fitted::Sf2(_) => None,
         }
     }
@@ -195,6 +209,7 @@ impl SlotCard {
     pub const fn ram_mut(&mut self) -> Option<&mut MemBlock> {
         match &mut self.fitted {
             Fitted::Populous(card) => Some(card.ram_mut()),
+            Fitted::Tennokoe(card) => Some(&mut card.ram),
             Fitted::Plain | Fitted::Sf2(_) => None,
         }
     }
@@ -204,6 +219,7 @@ impl SlotCard {
             mapper: code(self.plan.mapper),
             latch: match &self.fitted {
                 Fitted::Sf2(card) => card.latch(),
+                Fitted::Tennokoe(card) => u8::from(card.open),
                 Fitted::Plain | Fitted::Populous(_) => 0,
             },
         }
@@ -211,8 +227,10 @@ impl SlotCard {
 
     /// Restore the latches of a validated state. RAM arrives as a block.
     pub fn load(&mut self, state: CardState) {
-        if let Fitted::Sf2(card) = &mut self.fitted {
-            card.load(state.latch);
+        match &mut self.fitted {
+            Fitted::Sf2(card) => card.load(state.latch),
+            Fitted::Tennokoe(card) => card.open = state.latch != 0,
+            _ => {}
         }
     }
 }
@@ -335,12 +353,8 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_and_misfit_cards_are_refused() {
+    fn misfit_cards_are_refused() {
         let rom = [0; PAGE];
-        assert_eq!(
-            SlotCard::new(&rom, Mapper::TennokoeBank).err(),
-            Some(PceError::UnsupportedMapper)
-        );
         for mapper in [Mapper::Sf2, Mapper::LinearFlat512] {
             assert_eq!(
                 SlotCard::new(&rom, mapper).err(),

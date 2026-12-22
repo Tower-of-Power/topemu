@@ -14,4 +14,9 @@
 50434144 1 7d51024935ff4a3a
 50435352 1 bb07c31929b29a55
 50435654 2 61c7a4349647908f
+# Tennokoe Bank gate in the card latch and Memory Base serial continuation.
+50434341 3 c0d858c99802f473
+50434d42 1 3cff23ec9b692634
+# SuperGrafx adds shared 6270 v1 at VDC1 and 6202 v1 at VPC0.
+# Arcade Card ports and DRAM.
 50434145 1 29ee841cff424e24

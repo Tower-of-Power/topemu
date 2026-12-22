@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Expansion routing for the installed CD interface and its RAM.
 
+mod tennokoe2;
+
 use alloc::boxed::Box;
 
 use top_bus::arbitration::DmaChannel;
@@ -30,6 +32,7 @@ pub(super) const FADER_PORT: u32 = PORT_START + 15;
 pub(super) enum Expansion {
     Absent,
     Cd(Box<CdExpansion>),
+    Tennokoe2(tennokoe2::Tennokoe2),
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -260,7 +263,7 @@ fn port_index(address: u32) -> u8 {
 impl Expansion {
     pub fn installed_cd(&self) -> Option<&CdExpansion> {
         match self {
-            Self::Absent => None,
+            Self::Absent | Self::Tennokoe2(_) => None,
             Self::Cd(cd) => Some(cd),
         }
     }
@@ -288,20 +291,40 @@ impl Expansion {
         }))
     }
 
+    pub fn tennokoe2() -> Self {
+        Self::Tennokoe2(tennokoe2::Tennokoe2::new())
+    }
+
     pub const fn present(&self) -> bool {
-        matches!(self, Self::Cd(_))
+        !matches!(self, Self::Absent)
+    }
+
+    pub fn bram(&self) -> Option<(&MemBlock, BramState)> {
+        match self {
+            Self::Absent => None,
+            Self::Cd(cd) => Some((&cd.bram, cd.gate)),
+            Self::Tennokoe2(backup) => Some((&backup.ram, backup.gate)),
+        }
+    }
+
+    pub fn bram_mut(&mut self) -> Option<(&mut MemBlock, &mut BramState)> {
+        match self {
+            Self::Absent => None,
+            Self::Cd(cd) => Some((&mut cd.bram, &mut cd.gate)),
+            Self::Tennokoe2(backup) => Some((&mut backup.ram, &mut backup.gate)),
+        }
     }
 
     pub fn irq_level(&self) -> bool {
         match self {
-            Self::Absent => false,
+            Self::Absent | Self::Tennokoe2(_) => false,
             Self::Cd(cd) => cd.drive.state.irq_level_with(cd.adpcm.state.flags),
         }
     }
 
     pub fn next_edge(&self) -> Option<u64> {
         match self {
-            Self::Absent => None,
+            Self::Absent | Self::Tennokoe2(_) => None,
             Self::Cd(cd) => cd
                 .drive
                 .next_edge()
@@ -324,14 +347,14 @@ impl Expansion {
 
     pub fn dma_edge(&self, _channel: DmaChannel<cd::Channel>) -> Option<u64> {
         match self {
-            Self::Absent => None,
+            Self::Absent | Self::Tennokoe2(_) => None,
             Self::Cd(cd) => cd.adpcm.state.dma_at,
         }
     }
 
     pub fn claims_slot_page(&self, address: u32) -> bool {
         match self {
-            Self::Absent => false,
+            Self::Absent | Self::Tennokoe2(_) => false,
             Self::Cd(cd) => {
                 cd.super_ram.is_some() && (SUPER_START..=SUPER_END).contains(&address)
                     || cd.arcade.is_some() && ArcadeCard::claims_slot_page(address)
@@ -342,6 +365,7 @@ impl Expansion {
 
     pub fn peek(&self, address: u32) -> PortRead {
         match self {
+            Self::Tennokoe2(backup) => backup.peek(address),
             Self::Absent => PortRead::OPEN,
             Self::Cd(cd) => cd.peek(address),
         }
@@ -349,6 +373,7 @@ impl Expansion {
 
     pub fn read(&mut self, address: u32, at: u64) -> PortRead {
         match self {
+            Self::Tennokoe2(backup) => backup.read(address),
             Self::Absent => PortRead::OPEN,
             Self::Cd(cd) => cd.read(address, at),
         }
@@ -356,22 +381,27 @@ impl Expansion {
 
     pub fn write(&mut self, address: u32, data: u8, at: u64) -> PortWrite {
         match self {
+            Self::Tennokoe2(backup) => backup.write(address, data),
             Self::Absent => PortWrite::IGNORED,
             Self::Cd(cd) => cd.write(address, data, at),
         }
     }
 
     pub fn reset(&mut self, at: u64) {
-        if let Self::Cd(cd) = self {
-            cd.drive.reset(at);
-            cd.adpcm.state = AdpcmView::default();
-            if let Some(card) = &mut cd.arcade {
-                card.reset();
+        match self {
+            Self::Cd(cd) => {
+                cd.drive.reset(at);
+                cd.adpcm.state = AdpcmView::default();
+                if let Some(card) = &mut cd.arcade {
+                    card.reset();
+                }
+                if let Some(super_ram) = &mut cd.super_ram {
+                    let len = super_ram.ram.bytes().len();
+                    assert!(super_ram.ram.fill(0, len, 0));
+                }
             }
-            if let Some(super_ram) = &mut cd.super_ram {
-                let len = super_ram.ram.bytes().len();
-                assert!(super_ram.ram.fill(0, len, 0));
-            }
+            Self::Tennokoe2(backup) => backup.gate.locked = true,
+            Self::Absent => {}
         }
     }
 }

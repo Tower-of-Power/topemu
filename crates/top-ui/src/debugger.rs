@@ -12,6 +12,7 @@ mod source;
 mod symbols;
 mod tools;
 mod view;
+mod watch;
 pub use tools::neo_system::NeoSystemPanel;
 pub use tools::tdo_audio::TdoAudioPanel;
 pub use tools::tdo_portfolio::TdoPortfolioPanel;
@@ -227,6 +228,7 @@ struct WatchEditor {
     port: bool,
     kind: top_host_api::AccessKind,
     phase: top_host_api::AccessPhase,
+    native: watch::NativeFilters,
 }
 
 impl Default for WatchEditor {
@@ -239,6 +241,7 @@ impl Default for WatchEditor {
             port: false,
             kind: top_host_api::AccessKind::Write,
             phase: top_host_api::AccessPhase::Post,
+            native: watch::NativeFilters::default(),
         }
     }
 }
@@ -375,6 +378,9 @@ impl WatchEditor {
 
     fn show(&mut self, ui: &mut Ui, cpu: &DebugCpu, ports: AddressSpace) -> Option<Command> {
         use top_host_api::{AccessKind, AccessPhase, AccessSpace};
+        if self.kind == AccessKind::Execute {
+            self.kind = AccessKind::Write;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Watch");
             ui.selectable_value(&mut self.port, false, "Memory");
@@ -979,7 +985,7 @@ impl Debugger {
             && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
         let master = cpus[self.cpu].source;
         let beam = probe.beam();
-        let navigation = probe.call_history(master).is_some() || beam.is_some();
+        let navigation = probe.supports_navigation(master) || beam.is_some();
         let keys = [
             self.keys.run,
             self.keys.step,
@@ -1569,10 +1575,17 @@ impl Debugger {
             }
         });
         if let Some(ports) = probe.io_space(cpu.source) {
-            cmd = self.watch.show(ui, cpu, ports).or(cmd);
-            ui.weak(
-                "Watchpoints match an exact memory address or I/O port number. Add one for each mirror.",
-            );
+            if probe.supports_conditional_access(cpu.source) {
+                cmd = self
+                    .watch
+                    .show_native(ui, cpu, ports, probe.io_address_mask(cpu.source))
+                    .or(cmd);
+            } else {
+                cmd = self.watch.show(ui, cpu, ports).or(cmd);
+                ui.weak(
+                    "Watchpoints match an exact memory address or I/O port number. Add one for each mirror.",
+                );
+            }
             if rules.is_empty() {
                 ui.weak("Enter a hexadecimal address or choose a row in the listing.");
             }
@@ -1991,7 +2004,7 @@ fn place(probe: &dyn Probe, hit: &DebugStop) -> String {
             .io_space(hit.source)
             .is_some_and(|port_space| space == top_host_api::AccessSpace::Architectural(port_space))
         {
-            address & 0xff
+            address & probe.io_address_mask(hit.source)
         } else {
             address
         };
@@ -2001,7 +2014,7 @@ fn place(probe: &dyn Probe, hit: &DebugStop) -> String {
             access_name(probe, space),
             access_timing(kind, phase)
         );
-        if probe.io_space(hit.source).is_some() {
+        if probe.io_space(hit.source).is_some() && !probe.supports_conditional_access(hit.source) {
             return access;
         }
         let status = match status {
@@ -2075,6 +2088,10 @@ fn describe_rule(probe: &dyn Probe, rule: &Rule) -> String {
                 if options.once { " once" } else { "" }
             )
         }
+        RuleSelector::ConditionalAccess {
+            ref access,
+            ref options,
+        } => watch::describe_native(probe, access, options),
         RuleSelector::Access {
             space,
             ref addresses,

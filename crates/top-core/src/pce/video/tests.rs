@@ -183,3 +183,138 @@ fn hds_vblank_is_unadmitted_at_its_cut_then_visible_to_status_reads() {
     assert_eq!(status.value, Read::Driven(0x20));
     assert!(!sys.pce_cpu().irq_pins.irq1);
 }
+
+fn supergrafx(code: &[u8]) -> System<Pce> {
+    let mut rom = [0; 8192];
+    rom[..code.len()].copy_from_slice(code);
+    rom[8190..].copy_from_slice(&0xe000u16.to_le_bytes());
+    System::new_pce(PceProfile::supergrafx(), &rom, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn supergrafx_first_aperture_mirrors_its_own_index_latch() {
+    let mut sys = supergrafx(&[0x80, 0xfe]);
+    // The ST target cannot redirect ordinary memory-mapped traffic.
+    let devices = &mut sys.machine.sys.devices;
+    devices.write(0x1f_e00e, 1, 0);
+    devices.write(0x1f_e024, 5, 0);
+    devices.write(0x1f_e006, 0x88, 0);
+    assert_eq!(sys.pce_vdc(0).unwrap().registers[5], 0x88);
+    assert_eq!(sys.pce_vdc(1).unwrap().selected, 0);
+}
+
+#[test]
+fn supergrafx_second_aperture_mirrors_its_own_index_latch() {
+    let mut sys = supergrafx(&[0x80, 0xfe]);
+    let devices = &mut sys.machine.sys.devices;
+    devices.write(0x1f_e034, 5, 0);
+    devices.write(0x1f_e016, 0x81, 0);
+    assert_eq!(sys.pce_vdc(1).unwrap().registers[5], 0x81);
+    assert_eq!(sys.pce_vdc(0).unwrap().selected, 0);
+    assert_eq!(
+        sys.pce_peek_physical(0x1f_e018).value,
+        top_huc6280::Read::Driven(0xff)
+    );
+}
+
+#[test]
+fn supergrafx_st_opcodes_follow_the_current_vpc_target() {
+    let mut sys = supergrafx(&[
+        0xa9, 0xff, 0x53, 0x04, // MPR2 = I/O.
+        0xa9, 1, 0x8d, 0x0e, 0x40, // ST target = VDC1.
+        0x03, 0x08, 0x13, 0xa5, 0x23, 0x01, // ST0/1/2: VDC1 BYR = $1a5.
+        0xa9, 0, 0x8d, 0x0e, 0x40, // ST target = VDC0.
+        0x03, 0x08, 0x13, 0x5a, 0x23, 0x00, // ST0/1/2: VDC0 BYR = $05a.
+        0x80, 0xfe,
+    ]);
+    sys.run_pce(&mut Play, Time::pce(1024 * Grid::MASTER), &mut ());
+    assert_eq!(sys.pce_vdc(0).unwrap().registers[8], 0x05a);
+    assert_eq!(sys.pce_vdc(1).unwrap().registers[8], 0x1a5);
+    assert_eq!(sys.pce_vpc().unwrap().st_target, 0);
+}
+
+#[test]
+fn supergrafx_irq_stays_asserted_after_only_one_status_read() {
+    use top_huc6270::Port;
+    use top_huc6280::Read;
+
+    let mut sys = supergrafx(&[0x80, 0xfe]);
+    sys.run_pce(&mut Play, Time::pce(1), &mut ());
+    let chips = sys.machine.sys.devices.video.chips_mut().unwrap();
+    // Display neither chip, but enable vblank IRQ on both.
+    chips.secondary.as_mut().unwrap().vpc.write(9, 0);
+    for vdc in [&mut chips.vdc, &mut chips.secondary.as_mut().unwrap().vdc] {
+        for (index, word) in [(5, 0x88), (0x0a, 0x0200), (0x0b, 0x7f1f)] {
+            vdc.write(Port::ControlWord, index).unwrap();
+            vdc.write(Port::DataWord, word).unwrap();
+        }
+    }
+    let edge = 260 * Grid::LINE + 92 * Grid::MASTER;
+    sys.run_pce(&mut Play, Time::pce(edge + 1), &mut ());
+    assert!(sys.pce_cpu().irq_pins.irq1);
+    let devices = &mut sys.machine.sys.devices;
+    assert_eq!(devices.read(0x1f_e004, edge).value, Read::Driven(0x20));
+    assert!(devices.lines().irq1);
+    assert_eq!(devices.read(0x1f_e014, edge).value, Read::Driven(0x20));
+    assert!(!devices.lines().irq1);
+}
+
+#[test]
+fn supergrafx_window_write_changes_following_spans() {
+    let mut sys = supergrafx(&[0x80, 0xfe]);
+    let devices = &mut sys.machine.sys.devices;
+    for (offset, data) in [
+        (0x403, 1),
+        (0x404, 0x37),
+        (9, 1), // Only window 1 forwards the border index.
+        (10, 0x11),
+    ] {
+        devices.write(0x1f_e000 + offset, data, 0);
+    }
+    let mut pixels = Pixels::default();
+    sys.run_pce(&mut Play, Time::pce(2 * Grid::DOT[0]), &mut pixels);
+    sys.machine
+        .sys
+        .devices
+        .write(0x1f_e00a, 0x13, 2 * Grid::DOT[0] - 1);
+    sys.run_pce(&mut Play, Time::pce(4 * Grid::DOT[0]), &mut pixels);
+    let tag = SourceId::PceVce.pixel_tag();
+    let codes: Vec<_> = pixels.0.iter().map(|(_, code)| code.0).collect();
+    assert_eq!(codes, [tag | 0x37, tag | 0x400, tag | 0x37, tag | 0x400]);
+}
+
+#[test]
+fn supergrafx_wram_and_video_restore_at_a_midline_cut() {
+    let mut sys = supergrafx(&[0x80, 0xfe]);
+    let mut restored = supergrafx(&[0x80, 0xfe]);
+    let devices = &mut sys.machine.sys.devices;
+    for page in 0..4 {
+        devices.write(0x1f_0000 + page * 0x2000, page.to_le_bytes()[0] + 1, 0);
+    }
+    devices.write(0x1f_e010, 8, 0);
+    devices.write(0x1f_e012, 0x34, 0);
+    devices.write(0x1f_e00a, 0xff, 0);
+    devices.write(0x1f_e00b, 0xff, 0);
+    devices.write(0x1f_e00e, 1, 0);
+    let cut = Time::pce(709 * Grid::MASTER + 1);
+    sys.run_pce(&mut Play, cut, &mut ());
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut image = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut image, &mut tools).unwrap();
+    restored.pce_load_file(&image[..len], &mut tools).unwrap();
+    assert_eq!(restored.pce_vpc(), sys.pce_vpc());
+    assert_eq!(restored.pce_vpc().unwrap().widths, [0x3ff, 0]);
+    assert_eq!(restored.pce_vdc(1).unwrap().registers[8], 0x34);
+    for page in 0..4 {
+        assert_eq!(
+            restored.pce_peek_physical(0x1f_0000 + page * 0x2000).value,
+            top_huc6280::Read::Driven(page.to_le_bytes()[0] + 1)
+        );
+    }
+    let mut before = Pixels::default();
+    let mut after = Pixels::default();
+    let end = Time::pce(1500 * Grid::MASTER);
+    sys.run_pce(&mut Play, end, &mut before);
+    restored.run_pce(&mut Play, end, &mut after);
+    assert_eq!(before.0, after.0);
+}

@@ -23,10 +23,14 @@ pub enum PceSpace {
     Satb = 11,
     Palette = 12,
     VdcRegisters = 13,
+    Vram1 = 14,
+    Satb1 = 15,
+    VdcRegisters1 = 16,
+    VpcRegisters = 17,
     /// Arcade Card DRAM by linear offset.
-    ArcadeRam = 14,
+    ArcadeRam = 18,
     /// Arcade Card registers, offset 0 at CPU page `FF` offset `$1A00`.
-    ArcadePorts = 15,
+    ArcadePorts = 19,
 }
 
 #[derive(Clone, Copy)]
@@ -43,14 +47,14 @@ pub(super) enum Target {
 }
 
 impl Target {
-    pub const fn decode(physical: u32) -> Self {
+    pub const fn decode(physical: u32, wram_mask: usize) -> Self {
         match physical {
             0..=0x0f_ffff => Self::Card(physical as usize),
             0x10_0000..=0x10_ffff | 0x1e_e000..=0x1e_ffff | 0x1f_f800..=0x1f_ffff => {
                 Self::Expansion
             }
-            0x1f_0000..=0x1f_7fff => Self::Wram((physical & 0x1fff) as usize),
-            0x1f_e000..=0x1f_e3ff => Self::Video(video::Port::Vdc((physical & 3) as u8)),
+            0x1f_0000..=0x1f_7fff => Self::Wram(physical as usize & wram_mask),
+            0x1f_e000..=0x1f_e3ff => Self::Video(video::Port::Vdc((physical & 31) as u8)),
             0x1f_e400..=0x1f_e7ff => Self::Video(video::Port::Vce((physical & 7) as u8)),
             0x1f_e800..=0x1f_ebff => Self::Psg((physical & 15) as u8),
             0x1f_ec00..=0x1f_efff => Self::Timer,
@@ -128,7 +132,7 @@ impl Devices {
         if self.expansion.claims_slot_page(physical) {
             Target::Expansion
         } else {
-            Target::decode(physical)
+            Target::decode(physical, self.wram.bytes().len() - 1)
         }
     }
 
@@ -140,7 +144,8 @@ impl Devices {
             Target::Psg(_) => Sound::peek(io.latch),
             Target::Timer => PortRead::driven(io.timer_read()),
             Target::Input => {
-                PortRead::driven(self.input.read(self.japanese, self.expansion.present()))
+                let pad = self.input.read(self.japanese, self.expansion.present());
+                PortRead::driven(self.memory_base.as_ref().map_or(pad, |base| base.read(pad)))
             }
             Target::Interrupt(register) => PortRead::driven(io.interrupt_read(register)),
             Target::Expansion => self.expansion.peek(physical),
@@ -171,13 +176,20 @@ impl Devices {
             }
             Target::Video(port) => self.video.write(port, data, at),
             Target::Psg(register) => self.sound.write(register, data, at),
-            Target::Input => PortWrite {
-                pins: self.input.write(data),
-                storage: None,
-            },
+            Target::Input => {
+                if let Some(base) = &mut self.memory_base {
+                    base.write(data & 3);
+                }
+                PortWrite {
+                    pins: self.input.write(data),
+                    storage: None,
+                }
+            }
             Target::Expansion => {
                 let effect = self.expansion.write(physical, data, at);
-                if self.expansion.present() && physical == super::expansion::FADER_PORT {
+                if self.expansion.installed_cd().is_some()
+                    && physical == super::expansion::FADER_PORT
+                {
                     self.sound.write_fader(at, data);
                 }
                 effect
