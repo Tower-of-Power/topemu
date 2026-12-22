@@ -3407,6 +3407,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-enhance"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+]
+
+[[package]]
 name = "top-gb-apu"
 version = "0.1.0"
 dependencies = [
@@ -3887,6 +3894,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-cheats",
  "top-core",
+ "top-enhance",
  "top-host-api",
  "top-mmi-synth",
  "top-probe",

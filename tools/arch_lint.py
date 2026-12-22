@@ -298,7 +298,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # V810 listings share the CPU decoder before the PC-FX board exists.
     # CDL and symbol exports share the host API's no_std address types.
     "top-probe": FOUNDATION | {"top-core", "top-v810", "top-host-api"},
-    "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api"},
+    "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api", "top-enhance"},
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},
     "top-rcheevos": set(),
