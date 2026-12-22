@@ -208,12 +208,12 @@ impl GbaNetplay {
             if self
                 .confirmed_inputs
                 .iter()
-                .any(|(index, actual)| *index == field && &**actual != input)
+                .any(|(index, actual)| *index == field && &**actual == input)
             {
-                self.resync_needed = true;
-                return Ok(GbaNetplayOutcome::ResyncRequired);
+                return Ok(GbaNetplayOutcome::Matched);
             }
-            return Ok(GbaNetplayOutcome::Matched);
+            self.resync_needed = true;
+            return Ok(GbaNetplayOutcome::ResyncRequired);
         }
         if field == self.next {
             self.advance(input, true)?;

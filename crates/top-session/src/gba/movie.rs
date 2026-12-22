@@ -31,7 +31,8 @@ pub enum GbaMutation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GbaMovieEvent {
-    /// The cut at which the event joined the queue.
+    /// The cut at which the event joined the queue. An input may target an
+    /// edge after the movie ends. Replay retains it pending in the end state.
     pub admitted_at: GbaCut,
     pub mutation: GbaMutation,
 }
@@ -209,7 +210,7 @@ impl GbaMovie {
                     if input.seat != SeatId(0)
                         || input.at < admission
                         || input.at.edge() == u64::MAX
-                        || last_input.is_some_and(|(at, seq)| input.at < at || input.seq <= seq)
+                        || last_input.is_some_and(|(at, seq)| (input.at, input.seq) <= (at, seq))
                     {
                         return Err(GbaMovieError::Invalid);
                     }

@@ -2309,11 +2309,11 @@ impl Machine {
                     && i.edge < u64::MAX
                     && i.valid()
                     && b.last_input
-                        .is_some_and(|last| i.edge <= last.edge && i.seq <= last.seq)
+                        .is_some_and(|last| (i.edge, i.seq) <= (last.edge, last.seq))
             })
             && b.inputs.windows(2).all(|pair| {
                 pair[1].is_none_or(|right| {
-                    pair[0].is_some_and(|left| left.edge <= right.edge && left.seq < right.seq)
+                    pair[0].is_some_and(|left| (left.edge, left.seq) < (right.edge, right.seq))
                 })
             })
             && power

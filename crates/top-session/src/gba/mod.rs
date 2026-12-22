@@ -40,6 +40,9 @@ pub use top_core::gba::{GbaCheatError, RunError as GbaRunError};
 
 const WIDTH: usize = top_core::gba::GBA_LCD_WIDTH;
 const HEIGHT: usize = top_core::gba::GBA_LCD_HEIGHT;
+const FRAME_WIDTH: u32 = 240;
+const FRAME_HEIGHT: u32 = 160;
+const _: () = assert!(WIDTH == FRAME_WIDTH as usize && HEIGHT == FRAME_HEIGHT as usize);
 const PIXELS: usize = WIDTH * HEIGHT;
 const ASPECT: Ratio = ratio(3, 2);
 const PCM_RATE: Ratio = ratio(48_000, 1);
@@ -286,6 +289,8 @@ impl GbaSession {
     }
 
     /// Queue a checked input with the caller's exact timestamp and sequence.
+    /// Card records reach the cartridge port. The reader cut owns attachment
+    /// verification and scan admission.
     ///
     /// # Errors
     /// Refuses invalid input or a session currently replaying a movie.
@@ -493,8 +498,8 @@ impl Picture {
     fn render(&mut self, field: &av::Field<'_>) {
         self.pixels.resize(PIXELS * 2, 0);
         self.pixels.fill(0);
-        // Pixel pairs have one span each. The absolute span timestamp gives
-        // their position even when a loaded File omitted a line prefix.
+        // Each span holds one pixel pair. Its timestamp is relative to the
+        // captured line origin.
         for line in field.lines {
             let start = line.first_span as usize;
             let end = start + line.span_count as usize;
@@ -505,8 +510,9 @@ impl Picture {
                     .iter()
                     .enumerate()
                 {
-                    let index = y * WIDTH + x.saturating_add(offset);
-                    if y < HEIGHT && x.saturating_add(offset) < WIDTH {
+                    let x = x.saturating_add(offset);
+                    if y < HEIGHT && x < WIDTH {
+                        let index = y * WIDTH + x;
                         let [a, b, ..] = code.0.to_le_bytes();
                         let bgr = u16::from_le_bytes([a, b]);
                         let rgb = (bgr & 0x001f) << 10 | bgr & 0x03e0 | (bgr >> 10) & 0x001f;
@@ -517,9 +523,9 @@ impl Picture {
         }
         let info = field.info;
         self.layout = Some(FrameLayout {
-            width: WIDTH as u32,
-            height: HEIGHT as u32,
-            pitch: (2 * WIDTH) as u32,
+            width: FRAME_WIDTH,
+            height: FRAME_HEIGHT,
+            pitch: FRAME_WIDTH * 2,
             format: PixelFormat::Rgb1555,
             aspect: ASPECT,
             field: Some(FieldInfo {

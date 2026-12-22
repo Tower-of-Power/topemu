@@ -275,7 +275,7 @@ impl System<Gba> {
         }
         let b = &mut self.machine.sys.board;
         if b.last_input
-            .is_some_and(|last| edge < last.edge || input.seq <= last.seq)
+            .is_some_and(|last| (edge, input.seq) <= (last.edge, last.seq))
         {
             return Err(InputError::OutOfOrder);
         }

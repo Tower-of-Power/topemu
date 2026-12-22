@@ -11,7 +11,7 @@ use top_host_api::{
     StateError, StateSink, StateSource, StateToken, StopReason, VideoOut,
 };
 
-use super::{ASPECT, FPS, GbaSession, HEIGHT, JOYPAD, PCM_RATE, WIDTH};
+use super::{ASPECT, FPS, FRAME_HEIGHT, FRAME_WIDTH, GbaSession, JOYPAD, PCM_RATE};
 
 /// Convert the shared host pad layout to the GBA's active-high key mask.
 #[must_use]
@@ -34,10 +34,10 @@ impl CoreSession for GbaSession {
 
     fn av_info(&self) -> AvInfo {
         AvInfo {
-            width: WIDTH as u32,
-            height: HEIGHT as u32,
-            max_width: WIDTH as u32,
-            max_height: HEIGHT as u32,
+            width: FRAME_WIDTH,
+            height: FRAME_HEIGHT,
+            max_width: FRAME_WIDTH,
+            max_height: FRAME_HEIGHT,
             aspect: ASPECT,
             fps: FPS,
             sample_rate: PCM_RATE,
@@ -88,12 +88,11 @@ impl CoreSession for GbaSession {
         let mut stopped = false;
         let mut failed = false;
         let complete = if self.replay.is_some() {
-            match self.run_movie_interval() {
-                Ok(complete) => complete,
-                Err(_) => {
-                    failed = true;
-                    false
-                }
+            if let Ok(complete) = self.run_movie_interval() {
+                complete
+            } else {
+                failed = true;
+                false
             }
         } else {
             if self.debugger.is_some() && ctl.phase == ExecutionPhase::Retained {
