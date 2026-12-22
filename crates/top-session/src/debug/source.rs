@@ -48,7 +48,7 @@ pub(super) fn install_rule(
 
 /// Resolve a `file:line` request to the addresses of the first line at or after
 /// it that has code. Rewrites `file` to the recorded path and fills `bound_line`.
-pub(super) fn bind(
+pub(crate) fn bind(
     table: &SourceLines,
     file: &mut String,
     line: u32,

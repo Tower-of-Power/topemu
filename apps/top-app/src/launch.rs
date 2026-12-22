@@ -44,6 +44,7 @@ pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+mod pcfx_symbols;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
