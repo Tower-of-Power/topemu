@@ -33,6 +33,7 @@ mod neo_system;
 mod ngp;
 mod pce;
 mod pce_audio_cd;
+mod pce_timing;
 mod pcfx;
 mod profiler;
 mod snes_events;
@@ -68,6 +69,7 @@ pub use neo_system::*;
 pub use ngp::*;
 pub use pce::*;
 pub use pce_audio_cd::*;
+pub use pce_timing::*;
 pub use pcfx::*;
 pub use profiler::*;
 pub use snes_events::*;
@@ -1608,6 +1610,28 @@ pub trait Probe {
     /// `Unsupported` outside an Atari 2600 session. `Refused` when debugger
     /// access is disallowed by integrity mode.
     fn a2600_view(&self) -> Result<A2600Debug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this session provides PC Engine bus and IRQ timing.
+    fn pce_timing_supported(&self) -> bool {
+        false
+    }
+
+    /// PC Engine timing log and its recording state, when supported.
+    fn pce_timing(&self) -> Option<PceTimingView> {
+        None
+    }
+
+    /// # Errors
+    /// Returns an error when the session does not provide PCE timing.
+    fn set_pce_timing(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the session does not provide PCE timing.
+    fn clear_pce_timing(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 

@@ -8,8 +8,9 @@
 use alloc::{boxed::Box, format, vec::Vec};
 
 use top_core::{
-    Inspect, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
+    Inspect, Observer, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
     pce::{Pce, PceRead},
+    profile::{Callbacks, Hooks, Stage},
 };
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location, PCE_CPU_NAME,
@@ -19,11 +20,12 @@ use top_host_api::{
 };
 use top_probe::{huc6280, listing::pce::physical_text};
 
-use super::PceSession;
+use super::{PceSession, inspection_pair};
 use crate::system::stopped;
 
 mod memory;
 mod rules;
+mod timing;
 
 use self::{
     memory::{MemoryTools, memory_space, register_rows},
@@ -77,6 +79,14 @@ impl Debugger {
             .any(|rule| !rule.status.disabled)
             || self.exec.obs.step.is_some()
             || self.exec.obs.writers.is_some()
+    }
+
+    pub(super) fn capturing(&self) -> bool {
+        self.exec.obs.wants_pce_capture()
+    }
+
+    pub(super) fn capture_gap(&mut self) {
+        self.exec.obs.capture_gap();
     }
 
     pub(super) fn has_freezes(&self) -> bool {
@@ -241,14 +251,37 @@ impl PceSession {
             .instruction(storage)
     }
 
+    /// Reuse the armed observer's scheduler instantiation for capture-only runs.
+    pub(super) fn run_observed(
+        &mut self,
+        target: Option<Time>,
+        profiling: Option<Callbacks>,
+    ) -> Option<Time> {
+        let mut capture = self.take_capture()?;
+        let exec = &mut self.debugger.exec;
+        exec.stopping = false;
+        exec.obs.capture_only = true;
+        let _scope = profiling.map(|hooks| hooks.scope(Stage::Scheduler));
+        let outcome = exec.with_pce_profiling(profiling, |exec| match target {
+            Some(target) => self.system.run_pce(exec, target, &mut capture),
+            None => self.system.run_pce_field(exec, &mut capture),
+        });
+        exec.obs.capture_only = false;
+        self.capture = Some(capture);
+        if let Core::Reached(cut) = outcome {
+            Some(cut)
+        } else {
+            self.debugger.capture_gap();
+            None
+        }
+    }
+
     /// Run the current field to its rollover with the debugger armed.
     /// `predicted` is the rollover expected at the start, for a stop reason.
     /// `Ok` holds the stop that lands on the rollover, if one does.
     ///
     /// # Errors
     /// The stop, when a rule or a step ends the run before the field does.
-    // The same boxed pair of slots as `inspect_to`.
-    #[allow(clippy::large_stack_arrays)]
     pub(super) fn run_armed(&mut self, predicted: Time) -> Result<Option<StopReason>, StopReason> {
         loop {
             let from = self.cut();
@@ -257,7 +290,7 @@ impl PceSession {
             };
             let [recovery, endpoint] = self
                 .inspection_slots
-                .get_or_insert_with(|| Box::new([self.system.slot(), self.system.slot()]))
+                .get_or_insert_with(|| inspection_pair(&self.system))
                 .as_mut();
             self.debugger.exec.stopping = true;
             let outcome = self.system.run_pce_field_stoppable(
@@ -270,7 +303,10 @@ impl PceSession {
             let (reached, hits) = match outcome {
                 Core::Reached(_) => (true, Vec::new()),
                 Core::Stopped { stops, .. } => (false, stops),
-                _ => return Err(stopped(self.cut(), predicted)),
+                _ => {
+                    self.debugger.capture_gap();
+                    return Err(stopped(self.cut(), predicted));
+                }
             };
             let cut = self.cut();
             let rolled = reached
@@ -307,6 +343,41 @@ impl PceSession {
 }
 
 impl Probe for PceSession {
+    fn pce_timing_supported(&self) -> bool {
+        true
+    }
+
+    fn pce_timing(&self) -> Option<top_host_api::PceTimingView> {
+        Some(
+            self.debugger
+                .exec
+                .obs
+                .timing
+                .as_ref()
+                .map_or_else(top_host_api::PceTimingView::default, |timing| timing.view()),
+        )
+    }
+
+    fn set_pce_timing(&mut self, enabled: bool) -> Result<(), DebugError> {
+        let slot = &mut self.debugger.exec.obs.timing;
+        if enabled {
+            slot.get_or_insert_with(Box::default).recording = true;
+        } else if let Some(timing) = slot
+            && timing.recording
+        {
+            timing.gap();
+            timing.recording = false;
+        }
+        Ok(())
+    }
+
+    fn clear_pce_timing(&mut self) -> Result<(), DebugError> {
+        if let Some(timing) = &mut self.debugger.exec.obs.timing {
+            timing.clear();
+        }
+        Ok(())
+    }
+
     fn pce_audio_supported(&self) -> bool {
         true
     }
