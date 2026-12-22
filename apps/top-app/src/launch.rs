@@ -34,6 +34,7 @@ use crate::{
 
 pub(crate) mod a2600;
 pub(crate) mod gb;
+pub(crate) mod jag;
 pub(crate) mod libretro;
 pub(crate) mod lynx;
 pub(crate) mod mld;
@@ -326,6 +327,7 @@ enum Launch {
     A2600(Box<a2600::A2600Launch>),
     Gb(Box<gb::GbStart>),
     Lynx(Box<lynx::LynxStart>),
+    Jag(Box<top_runtime::launch::jag::JagLaunch>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
     Snes(Box<snes::SnesStart>),
@@ -2156,6 +2158,7 @@ impl Staged {
             }
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Tdo(media) => return media.diagnostic_media(),
+            Launch::Jag(_) => info.system = "jag",
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
             Launch::Gb(gb) => {
@@ -2310,6 +2313,7 @@ impl Staged {
             Launch::Snes(snes) => snes.canonical_rom_bytes(),
             Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
             Launch::Nes(nes) => nes.canonical_payload(),
+            Launch::Jag(jag) => jag.cartridge.as_deref().unwrap_or(&[]),
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
@@ -2320,6 +2324,10 @@ impl Staged {
             Launch::Libretro(hosted) => Some(hosted),
             _ => None,
         }
+    }
+
+    pub(crate) fn is_jag(&self) -> bool {
+        matches!(&self.launch, Launch::Jag(_))
     }
 
     pub(crate) fn is_libretro(&self) -> bool {
@@ -2355,6 +2363,7 @@ impl Staged {
             Launch::Mld(_)
             | Launch::NeoGeo(_)
             | Launch::Gb(_)
+            | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Nes(_)
             | Launch::Tdo(_) => None,
@@ -2491,6 +2500,7 @@ impl Staged {
             | Launch::Sms(_)
             | Launch::A2600(_)
             | Launch::Gb(_)
+            | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
@@ -2518,6 +2528,7 @@ impl Staged {
             | Launch::Md(_)
             | Launch::A2600(_)
             | Launch::Gb(_)
+            | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
@@ -2607,6 +2618,19 @@ impl Staged {
                 .spawn(clock, options, save_path, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Jag(jag) = &self.launch {
+            return jag
+                .as_ref()
+                .clone()
+                .spawn(clock, options)
+                .map(GameRuntime::new)
+                .map_err(|error| {
+                    self.refusal(&io::Error::other(top_i18n::t!(
+                        "jaguar-start-failed",
+                        error = error.to_string()
+                    )))
+                });
         }
         if let Launch::Lynx(lynx) = &self.launch {
             if media.is_some() {

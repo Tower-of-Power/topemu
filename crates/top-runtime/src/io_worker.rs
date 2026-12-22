@@ -19,6 +19,7 @@ enum SaveSource {
     None,
     Regular,
     ProfileCard,
+    Jag(usize),
     Pcb(usize),
 }
 
@@ -43,6 +44,10 @@ impl SaveWorker {
 
     pub(crate) fn start_profile_card(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
         Self::start_impl(path, SaveSource::ProfileCard, atomic_replace)
+    }
+
+    pub(crate) fn start_jag(path: PathBuf, len: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::Jag(len), atomic_replace)
     }
 
     pub(crate) fn start_pcb(path: PathBuf, capacity: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
@@ -91,6 +96,13 @@ impl SaveWorker {
                     SaveSource::None => Ok(None),
                     SaveSource::Regular => read_optional(&path),
                     SaveSource::ProfileCard => ProfileCard::open(&path).map(|(store, bytes)| {
+                        card = Some(store);
+                        bytes
+                    }),
+                    SaveSource::Jag(len) => ProfileCard::open_sized(&path, len, |found| {
+                        format!("Jaguar save length: {found} (expected {len})")
+                    })
+                    .map(|(store, bytes)| {
                         card = Some(store);
                         bytes
                     }),
