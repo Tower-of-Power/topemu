@@ -9,6 +9,7 @@ use crate::{Bus, Kind, State, Variant, Width};
 
 mod batch;
 mod memory;
+mod pipeline;
 mod ports;
 
 pub use batch::{DirtySram, LocalRun, LocalStop, LocalUndo};
@@ -88,6 +89,7 @@ pub struct Cpu {
     st: State,
     irq_cleared: u8,
     decoded: batch::DecodeCache,
+    pipeline: pipeline::Pipeline,
     #[cfg(feature = "jag-play-stats")]
     local_instructions: u64,
 }
@@ -142,6 +144,7 @@ impl Cpu {
             },
             irq_cleared: 0,
             decoded: batch::DecodeCache::new(),
+            pipeline: pipeline::Pipeline::new(),
             #[cfg(feature = "jag-play-stats")]
             local_instructions: 0,
         }
@@ -158,6 +161,7 @@ impl Cpu {
             st: *st,
             irq_cleared: 0,
             decoded: batch::DecodeCache::new(),
+            pipeline: pipeline::Pipeline::new(),
             #[cfg(feature = "jag-play-stats")]
             local_instructions: 0,
         })
@@ -289,7 +293,10 @@ impl Cpu {
     }
 
     fn schedule(&mut self, result: ResultLatch) {
-        if let Some(slot) = self.st.results.iter_mut().find(|slot| slot.is_none()) {
+        if self.pipeline.valid {
+            self.st.results[self.pipeline.count] = Some(result);
+            self.pipeline.add_result(result);
+        } else if let Some(slot) = self.st.results.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some(result);
         } else {
             unreachable!("at most one new issue per tick and five deferred producers");
@@ -318,10 +325,16 @@ impl Cpu {
     }
 
     fn ready_result<const PACKED: bool>(&self) -> Option<usize> {
-        self.st
-            .results
+        let results = if PACKED {
+            if self.pipeline.count == 0 || self.pipeline.earliest > self.now() {
+                return None;
+            }
+            &self.st.results[..self.pipeline.count]
+        } else {
+            &self.st.results[..]
+        };
+        results
             .iter()
-            .take_while(|slot| !PACKED || slot.is_some())
             .position(|slot| slot.is_some_and(|r| r.ready <= self.now()))
     }
 
@@ -334,7 +347,12 @@ impl Cpu {
             (bank, index, result.value)
         });
         self.st.flags = (self.st.flags & !u32::from(result.flag_mask)) | u32::from(result.flags);
-        self.st.results[slot..].rotate_left(1);
+        if self.pipeline.valid {
+            self.st.results[slot..self.pipeline.count].rotate_left(1);
+            self.pipeline.rebuild_results(&self.st.results);
+        } else {
+            self.st.results[slot..].rotate_left(1);
+        }
         Some(Commit {
             pc: result.pc,
             register,
@@ -351,12 +369,12 @@ impl Cpu {
             .results
             .iter()
             .flatten()
-            .fold(self.pending_unit_registers::<false>(), |mask, latch| {
+            .fold(self.pending_unit_registers(), |mask, latch| {
                 mask | Self::register_bit(latch.register)
             })
     }
 
-    fn pending_unit_registers<const LOCAL: bool>(&self) -> u64 {
+    fn pending_unit_registers(&self) -> u64 {
         let result = |latch: ResultLatch| Self::register_bit(latch.register);
         let load = |memory: Memory| {
             if memory.kind == Kind::Read {
@@ -369,10 +387,8 @@ impl Cpu {
         pending |= self.st.local.map_or(0, load);
         pending |= self.st.external[0].map_or(0, load);
         pending |= self.st.external[1].map_or(0, load);
-        if !LOCAL {
-            pending |= self.st.matrix.map_or(0, |m| result(m.result));
-            pending |= self.st.gateway.and_then(|g| g.operand).map_or(0, load);
-        }
+        pending |= self.st.matrix.map_or(0, |m| result(m.result));
+        pending |= self.st.gateway.and_then(|g| g.operand).map_or(0, load);
         pending
     }
 
@@ -405,21 +421,18 @@ impl Cpu {
             }
             _ => 0,
         };
-        if (dependencies != 0 || flags != 0)
-            && self
-                .st
-                .results
-                .iter()
-                .take_while(|slot| !PACKED || slot.is_some())
-                .flatten()
-                .any(|r| {
-                    (inst.form.reads_flags && r.flag_mask & flags != 0)
-                        || Self::register_bit(r.register) & dependencies != 0
-                })
-        {
-            return false;
-        }
-        if dependencies != 0 && dependencies & self.pending_unit_registers::<PACKED>() != 0 {
+        let flags = if inst.form.reads_flags { flags } else { 0 };
+        let blocked = if PACKED {
+            dependencies & (self.pipeline.registers | self.pipeline.unit_registers) != 0
+                || flags & self.pipeline.flags != 0
+        } else {
+            ((dependencies != 0 || flags != 0)
+                && self.st.results.iter().flatten().any(|r| {
+                    r.flag_mask & flags != 0 || Self::register_bit(r.register) & dependencies != 0
+                }))
+                || (dependencies != 0 && dependencies & self.pending_unit_registers() != 0)
+        };
+        if blocked {
             return false;
         }
         if retiring_reg != NO_REG
@@ -428,7 +441,12 @@ impl Cpu {
         {
             return false;
         }
-        inst.op != Op::Div || self.st.divider.is_none()
+        inst.op != Op::Div
+            || if PACKED {
+                self.pipeline.units & pipeline::DIVIDER == 0
+            } else {
+                self.st.divider.is_none()
+            }
     }
 
     fn advance_divider(&mut self) {
@@ -462,6 +480,7 @@ impl Cpu {
             self.st.remain = div.work as u32;
             div.result.value = div.shift;
             self.st.divider = None;
+            self.pipeline.update_units(&self.st);
             self.schedule(div.result);
         }
     }
@@ -756,6 +775,7 @@ impl Cpu {
                     },
                     left: 32,
                 });
+                self.pipeline.update_units(&self.st);
             }
             Op::Jump | Op::Jr if !in_slot && alu::condition(inst.b, self.flags()) => {
                 let relative = inst.op == Op::Jr;
@@ -909,6 +929,7 @@ impl Cpu {
         host_local_busy: bool,
         mut debug: Option<&mut DebugTick>,
     ) -> Tick {
+        self.pipeline.valid = false;
         let mut tick = Tick {
             now: self.now(),
             issue: None,

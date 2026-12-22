@@ -8,7 +8,10 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
-use super::Cpu;
+use super::{
+    Cpu,
+    pipeline::{DIVIDER, EXTERNAL, LATE, LOCAL},
+};
 use crate::decode::{Decoded, decode};
 use crate::state::{Divide, IMASK, Immediate, Memory, NO_REG, Redirect, ResultLatch, STEP};
 use crate::{Kind, State, Variant, Width};
@@ -271,6 +274,7 @@ impl Cpu {
             return;
         };
         scalars.restore(&mut self.st);
+        self.pipeline.valid = false;
         for (reg, value) in undo.registers.drain(..) {
             self.set_register(reg >> 5, reg & 31, value);
         }
@@ -322,7 +326,7 @@ impl Cpu {
         }
     }
 
-    fn local_entry_stop(&self) -> Option<LocalStop> {
+    fn local_entry_stop(&mut self) -> Option<LocalStop> {
         if self.st.cpu_irq {
             return Some(LocalStop::CpuInterrupt);
         }
@@ -335,18 +339,14 @@ impl Cpu {
         // FLAGS writes fence the window. ALU and control reads cannot enable
         // a masked interrupt. Defer the full interrupt interlock if armed.
         if self.irq_cleared != 0
-            || self.irq_stack_pending()
+            || (!self.pipeline.valid && self.irq_stack_pending())
             || (self.st.flags & IMASK == 0 && self.enabled_irqs() != 0)
         {
             return Some(LocalStop::Interrupt);
         }
-        // Ordinary issue, commit and memory service preserve a packed queue.
-        self.st
-            .results
-            .iter()
-            .skip_while(|slot| slot.is_some())
-            .any(Option::is_some)
-            .then_some(LocalStop::Pipeline)
+        // A restored queue can contain a hole. Keep the ordinary path
+        // until its continuations again admit packed writeback.
+        (!self.pipeline.prepare(&self.st)).then_some(LocalStop::Pipeline)
     }
 
     fn local_boundary<const FENCE: bool>(&self) -> Option<LocalStop> {
@@ -354,7 +354,8 @@ impl Cpu {
             return Some(LocalStop::Matrix);
         }
         if self.st.gateway.is_some()
-            || self.st.external[0].is_some_and(|memory| self.operand_ready(memory))
+            || (self.pipeline.units & EXTERNAL != 0
+                && self.st.external[0].is_some_and(|memory| self.operand_ready(memory)))
             || self
                 .fetch_address_unblocked()
                 .is_some_and(|address| !self.own_sram(address))
@@ -362,7 +363,9 @@ impl Cpu {
         {
             return Some(LocalStop::Gateway);
         }
-        if let Some(memory) = self.st.local.filter(|memory| self.operand_ready(*memory)) {
+        if self.pipeline.units & LOCAL != 0
+            && let Some(memory) = self.st.local.filter(|memory| self.operand_ready(*memory))
+        {
             if self.local_device(memory.address) {
                 return Some(LocalStop::Device);
             }
@@ -381,10 +384,17 @@ impl Cpu {
         if let Some(stop) = self.local_boundary::<FENCE>() {
             return Err(stop);
         }
-        let local = self.st.local.filter(|memory| self.operand_ready(*memory));
-        self.advance_divider();
+        let local = if self.pipeline.units & LOCAL == 0 {
+            None
+        } else {
+            self.st.local.filter(|memory| self.operand_ready(*memory))
+        };
+        if self.pipeline.units & DIVIDER != 0 {
+            self.advance_divider();
+        }
         if let Some(memory) = local {
             self.st.local = None;
+            self.pipeline.update_units(&self.st);
             if memory.kind == Kind::Write && self.own_sram(memory.address) {
                 let row = (memory.address - self.variant().sram_base()) >> 2;
                 self.record_write::<REVERSIBLE>(row, dirty, undo);
@@ -402,8 +412,8 @@ impl Cpu {
             self.commit_local::<REVERSIBLE>(slot, undo);
             register
         });
-        let late_operand = self.read_indexed_store(None);
-        let progressed = if self.flags_store_pending() {
+        let late_operand = self.pipeline.units & LATE != 0 && self.read_indexed_store(None);
+        let progressed = if self.pipeline.units & LOCAL != 0 && self.flags_store_pending() {
             // A pending FLAGS store holds issue before its transfer edge.
             false
         } else if self.st.refill != 0 {
@@ -494,25 +504,21 @@ impl Cpu {
             // consumed the word that made an external fetch eligible.
             return;
         }
-        for result in self
-            .st
-            .results
-            .iter()
-            .take_while(|slot| slot.is_some())
-            .flatten()
+        wake = wake.min(self.pipeline.earliest);
+        if self.pipeline.units & DIVIDER != 0
+            && let Some(divider) = self.st.divider
         {
-            wake = wake.min(result.ready);
-        }
-        if let Some(divider) = self.st.divider {
             wake = wake.min(divider.result.ready);
         }
-        let queued_late = self.st.external[1].filter(|memory| memory.late_read);
-        for memory in [self.st.local, self.st.external[0], queued_late]
-            .into_iter()
-            .flatten()
-        {
-            let lead = if memory.late_read { 2 } else { 0 };
-            wake = wake.min(memory.ready.saturating_sub(lead));
+        if self.pipeline.units & (LOCAL | EXTERNAL) != 0 {
+            let queued_late = self.st.external[1].filter(|memory| memory.late_read);
+            for memory in [self.st.local, self.st.external[0], queued_late]
+                .into_iter()
+                .flatten()
+            {
+                let lead = if memory.late_read { 2 } else { 0 };
+                wake = wake.min(memory.ready.saturating_sub(lead));
+            }
         }
         let elapsed = wake.saturating_sub(now);
         if elapsed != 0 {
@@ -521,7 +527,9 @@ impl Cpu {
             }
             // The divider checks readiness at the last clock it processes.
             self.st.now = wake - 1;
-            self.advance_divider_by(elapsed);
+            if self.pipeline.units & DIVIDER != 0 {
+                self.advance_divider_by(elapsed);
+            }
             self.st.now = wake;
         }
     }

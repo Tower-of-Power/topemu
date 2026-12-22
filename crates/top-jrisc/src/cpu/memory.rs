@@ -163,6 +163,7 @@ impl Cpu {
         } else {
             self.st.external[1] = Some(memory);
         }
+        self.pipeline.update_units(&self.st);
     }
 
     pub(super) fn read_indexed_store(&mut self, debug: Option<&mut super::DebugTick>) -> bool {
@@ -192,6 +193,7 @@ impl Cpu {
                 } else {
                     self.st.external[1] = Some(next);
                 }
+                self.pipeline.update_units(&self.st);
                 return true;
             }
         }
@@ -352,6 +354,9 @@ impl Cpu {
                 result.flag_mask = 0;
                 result.flags = 0;
             }
+        }
+        if self.pipeline.valid {
+            self.pipeline.rebuild_results(&self.st.results);
         }
     }
 
