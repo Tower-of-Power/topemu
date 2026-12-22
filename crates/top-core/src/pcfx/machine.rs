@@ -24,7 +24,7 @@ use super::{
     input::KPort,
     king::King,
     rainbow::Rainbow,
-    soundbox::{AdpcmGrant, SoundBox, mixer::Mixer},
+    soundbox::{self, AdpcmGrant, AudioMix, SoundBox, mixer::Mixer},
     state::{Parameters, PcfxScalars, RAM_PATH},
     vdc::Vdc,
 };
@@ -34,12 +34,15 @@ use crate::{
     profile::{Hooks, Stage},
 };
 
+/// Grid ticks per PSG tick (master/3).
+const PSG_TICK: u64 = soundbox::PSG_CLOCK_DIVIDER * Q;
+
 register_masters!(PcfxMaster { Cpu, Video, King });
 pub(super) const CPU: u8 = PcfxMaster::Cpu as u8;
 pub(super) const KING: u8 = PcfxMaster::King as u8;
 const VIDEO: u8 = PcfxMaster::Video as u8;
 
-pub(super) const POLICY: &[u8] = b"pcfx/king-cd/epoch-2/tie-2/video-1/mixer-1";
+pub(super) const POLICY: &[u8] = b"pcfx/king-cd-psg/epoch-3/tie-3/video-1/mixer-1";
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PcfxMaster::COUNT },
     { Resource::Global as usize + 1 },
@@ -192,6 +195,9 @@ pub struct PcfxMachine {
     pub(super) cpu: Cpu,
     pub(super) bus: BoardBus,
     pub(super) mixer: Mixer,
+    /// Mute or solo presentation: the mix and its own integrator, which feeds
+    /// the sink instead of `mixer`. Never saved.
+    pub(super) monitor: Option<(AudioMix, Mixer)>,
 }
 
 impl System<Pcfx> {
@@ -256,17 +262,19 @@ impl System<Pcfx> {
                 king: King::power_on(),
                 rainbow: Rainbow::default(),
                 sound: SoundBox::new(),
+                psg: soundbox::psg(),
                 drive: Drive::new(discs),
                 part: ConsolePart,
             },
             mixer: Mixer::default(),
+            monitor: None,
         };
         let mut synced = Synced::new(
             machine,
             instance,
             &top_state::MachineIdentity {
                 fingerprint: id,
-                behaviour_epoch: 2,
+                behaviour_epoch: 3,
                 tables: TABLE.fingerprint(),
                 continuations: &[top_state::file::layout::<top_v810::Snapshot>()],
                 host_event_capacity: 32,
@@ -339,6 +347,7 @@ impl PcfxMachine {
             self.clock.cpu_at,
             self.clock.host[0].map_or(u64::MAX, |event| event.at),
             self.mixer.next_due(),
+            self.psg_edge(),
             bus.encoder.next_edge(),
             bus.vdc_a.next_edge(),
             bus.vdc_b.next_edge(),
@@ -351,6 +360,37 @@ impl PcfxMachine {
         .into_iter()
         .min()
         .unwrap_or(u64::MAX)
+    }
+
+    /// PSG ticks run so far. Every processed edge brings the PSG and the
+    /// mixer to the same time, one tick per three clocks from power-on.
+    fn psg_ticks(&self) -> u64 {
+        self.mixer.at() / PSG_TICK
+    }
+
+    /// The next edge at which the PSG level can change.
+    fn psg_edge(&self) -> u64 {
+        (self.psg_ticks() + u64::from(self.bus.psg.ticks_to_event())) * PSG_TICK
+    }
+
+    fn set_levels(&mut self) {
+        let level = soundbox::psg_level(&self.bus.psg, AudioMix::ALL.psg);
+        self.mixer.set_level(self.bus.sound.levels(level));
+        if let Some((mix, monitor)) = &mut self.monitor {
+            let level = soundbox::psg_level(&self.bus.psg, mix.psg);
+            monitor.set_level(self.bus.sound.levels_masked(level, *mix));
+        }
+    }
+
+    /// Select the presented sources from the current cut on.
+    pub(super) fn set_audio_mix(&mut self, mix: AudioMix) {
+        if mix == AudioMix::ALL {
+            self.monitor = None;
+            return;
+        }
+        let mixer = self.monitor.map_or(self.mixer, |(_, monitor)| monitor);
+        self.monitor = Some((mix, mixer));
+        self.set_levels();
     }
 
     pub(super) fn run_av<X: Exec>(
@@ -410,7 +450,7 @@ impl PcfxMachine {
             if self.clock.cpu_at == at {
                 self.cpu_edge(run, at);
             }
-            self.mixer.set_level(self.bus.sound.levels([0; 2]));
+            self.set_levels();
             run.through = Some(at);
         }
     }
@@ -423,16 +463,27 @@ impl PcfxMachine {
         sink: &mut impl FrameSink,
     ) {
         let hooks = run.exec.hooks();
+        // Read before the mixer moves: it is the PSG's cursor too.
+        let psg_ticks = at / PSG_TICK - self.psg_ticks();
         {
             let _scope = hooks.scope(Stage::PcfxAudio);
-            self.mixer.advance(at, |first, pair| {
+            let monitored = self.monitor.is_some();
+            let mut emit = |first, pair| {
                 sink.pcm(PcmBatch {
                     first,
                     rate: 48_000,
                     frames: &[pair],
                 });
                 hooks.work(Stage::PcfxAudio, 1);
+            };
+            self.mixer.advance(at, |first, pair| {
+                if !monitored {
+                    emit(first, pair);
+                }
             });
+            if let Some((_, monitor)) = &mut self.monitor {
+                monitor.advance(at, emit);
+            }
         }
         service(&mut self.bus.vdc_a, at, hooks, Stage::PcfxVideo);
         service(&mut self.bus.vdc_b, at, hooks, Stage::PcfxVideo);
@@ -498,6 +549,10 @@ impl PcfxMachine {
             let _scope = hooks.scope(Stage::PcfxKing);
             self.king_clock(run, at, output);
             hooks.work(Stage::PcfxKing, 1);
+        }
+        if psg_ticks != 0 {
+            let _scope = hooks.scope(Stage::PcfxAudio);
+            self.bus.psg.advance(psg_ticks, |_, _| {});
         }
         service(&mut self.bus.part, at, hooks, Stage::Scheduler);
         self.bus.gates.timer.service(at);

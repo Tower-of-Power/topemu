@@ -1816,7 +1816,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 2);
+    assert_eq!(base.behaviour_epoch(), 3);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -1833,6 +1833,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
         (*b"RBOW", 1, 0x729d_200d_5427_cb48),
         (*b"6230", 1, 0xf95b_c6a0_6a13_fdfc),
         (*b"FXMX", 2, 0xf01d_4570_7299_0907),
+        (*b"PCPS", 1, 0x8693_b688_7efa_c34a),
     ] {
         assert!(
             chunks.contains(&expected),

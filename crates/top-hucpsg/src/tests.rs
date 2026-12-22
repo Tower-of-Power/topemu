@@ -240,7 +240,7 @@ fn lfsr_sequence_repeats_after_131071_steps() {
     let mut steps = 0_u32;
     loop {
         noise.counter = 1;
-        noise.tick();
+        noise.tick(1);
         steps += 1;
         if noise.lfsr == LFSR_SEED {
             break;
@@ -396,7 +396,7 @@ fn state_round_trips_and_continues_identically() {
     let mut saved = PsgScalars::power_on(Revision::HuC6280A);
     source.save_scalars(&mut saved);
     Psg::validate(&saved, source.config()).unwrap();
-    assert!(Psg::validate(&saved, &Revision::HuC6280).is_err());
+    assert!(Psg::validate(&saved, &Revision::HuC6280.into()).is_err());
 
     let mut restored = Psg::new(Revision::HuC6280A, Psg::PATH);
     restored.load_scalars(&saved);
@@ -415,7 +415,10 @@ fn state_refuses_values_the_chip_cannot_hold() {
     let refuse = |change: fn(&mut PsgScalars)| {
         let mut s = valid;
         change(&mut s);
-        assert!(Psg::validate(&s, &Revision::HuC6280A).is_err(), "{s:?}");
+        assert!(
+            Psg::validate(&s, &Revision::HuC6280A.into()).is_err(),
+            "{s:?}"
+        );
     };
     refuse(|s| s.select = 8);
     refuse(|s| s.lfo_control = 0x04);
@@ -461,4 +464,53 @@ fn chunk_layout_is_locked() {
         Psg::VERSION,
         top_state::file::layout::<PsgScalars>(),
     );
+}
+
+fn sound_box() -> Psg {
+    Psg::with_config(
+        PsgConfig {
+            revision: Revision::HuC6280A,
+            profile: Profile::SoundBox,
+        },
+        Psg::PATH,
+    )
+}
+
+/// Note 20: doubled periods, a running counter under noise, and half units.
+#[test]
+fn sound_box_profile_doubles_periods_and_centres_in_half_units() {
+    let mut psg = sound_box();
+    for (register, data) in [(0, 4), (1, 0xFF), (2, 3), (5, 0xFF), (7, 0x9E), (4, 0x9F)] {
+        psg.write(register, data);
+    }
+    let view = psg.channel(4).unwrap();
+    assert_eq!((view.period, view.counter), (6, 6));
+    for _ in 0..6 {
+        psg.tick();
+    }
+    let view = psg.channel(4).unwrap();
+    assert_eq!(view.wave_address, 1);
+    // The noise counter took the first tick: 2 x 64 ticks, five of them run.
+    assert_eq!(view.noise.unwrap().counter, 128 - 5);
+    // The first noise sample is the seed's bit 0, level 31.
+    assert_eq!(psg.channel_output(4), [31 * 255; 2]);
+}
+
+/// Note 20: `TRG` holds without depth, and a live modulation has a floor.
+#[test]
+fn sound_box_lfo_holds_at_depth_zero_and_floors_the_carrier() {
+    let mut psg = sound_box();
+    for (register, data) in [(0, 1), (2, 2), (4, 0x9F), (9, 0x80)] {
+        psg.write(register, data);
+    }
+    for _ in 0..16 {
+        psg.tick();
+    }
+    let view = psg.channel(1).unwrap();
+    assert_eq!((view.wave_address, view.counter), (0, 4));
+    // Channel 1 reads 0, so m = -16 and F = 17 leaves a period of 1 unit.
+    for (register, data) in [(9, 1), (8, 1), (0, 0), (2, 17), (4, 0x9F)] {
+        psg.write(register, data);
+    }
+    assert_eq!(psg.channel(0).unwrap().counter, SOUND_BOX_MIN_LFO_PERIOD);
 }

@@ -7,8 +7,8 @@ use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful, pod_struct
 use crate::{
     ATTENUATION, CHANNELS, FIRST_NOISE_CHANNEL, FREQUENCY_MASK, HUC6280_DAC_OFFSET,
     HUC6280A_DAC_OFFSET, LFO_CENTRE, LFO_SHIFT, LFSR_BITS, LFSR_SEED, LFSR_TAPS, NOISE_STEP,
-    NOISE_ZERO_PERIOD, REGISTER_MASK, SAMPLE_MASK, WAVE_LENGTH, ZERO_FREQUENCY_PERIOD,
-    ZERO_LFO_FREQUENCY,
+    NOISE_ZERO_PERIOD, REGISTER_MASK, SAMPLE_MASK, SOUND_BOX_MIN_LFO_PERIOD, WAVE_LENGTH,
+    ZERO_FREQUENCY_PERIOD, ZERO_LFO_FREQUENCY,
 };
 
 /// `$4` bit 7: channel on.
@@ -104,26 +104,62 @@ impl NoiseState {
     };
 
     /// Ticks per LFSR step (note 9).
-    fn period(self) -> u16 {
+    fn period(self, scale: u32) -> u16 {
         let steps = SAMPLE_MASK - (self.control & SAMPLE_MASK);
         let ticks = if steps == 0 {
             NOISE_ZERO_PERIOD
         } else {
             NOISE_STEP * u32::from(steps)
         };
-        u16::try_from(ticks).unwrap_or(MAX_NOISE_COUNTER)
+        u16::try_from(ticks * scale).unwrap_or(MAX_NOISE_COUNTER)
     }
 
     /// One tick of the generator (notes 2 and 11).
-    fn tick(&mut self) {
+    fn tick(&mut self, scale: u32) {
         if self.counter > 1 {
             self.counter -= 1;
             return;
         }
-        self.counter = self.period();
+        self.counter = self.period(scale);
         self.output = self.lfsr & 1 != 0;
         let feedback = (self.lfsr & LFSR_TAPS).count_ones() & 1;
         self.lfsr = (self.lfsr >> 1) | (feedback << (LFSR_BITS - 1));
+    }
+}
+
+/// Which part the chip is wired as (note 20). A construction property: it is
+/// not part of the saved layout, so the board's identity has to carry it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Profile {
+    /// Inside the `HuC6280` / `HuC6280A` package.
+    Package,
+    /// The PSG of the PC-FX `HuC6230`, clocked at master/3.
+    SoundBox,
+}
+
+impl Profile {
+    /// Ticks per unit of tone and noise period.
+    const fn scale(self) -> u32 {
+        match self {
+            Self::Package => 1,
+            Self::SoundBox => 2,
+        }
+    }
+}
+
+/// Construction parameters of one chip.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsgConfig {
+    pub revision: Revision,
+    pub profile: Profile,
+}
+
+impl From<Revision> for PsgConfig {
+    fn from(revision: Revision) -> Self {
+        Self {
+            revision,
+            profile: Profile::Package,
+        }
     }
 }
 
@@ -157,13 +193,13 @@ impl PsgScalars {
         }
     }
 
-    fn valid(&self) -> bool {
+    fn valid(&self, scale: u32) -> bool {
         let channels = self.channels.iter().all(|c| {
             c.frequency <= FREQUENCY_MASK
                 && c.control & !CONTROL_MASK == 0
                 && usize::from(c.address) < WAVE_LENGTH
                 && c.dda <= SAMPLE_MASK
-                && c.counter <= MAX_COUNTER
+                && c.counter <= MAX_COUNTER * scale
                 // Enabling a channel loads its counter (note 6).
                 && (c.control & ON == 0 || c.counter != 0)
                 // The address stays 0 while DDA is set (note 6).
@@ -174,7 +210,7 @@ impl PsgScalars {
                 && n.lfsr != 0
                 && n.lfsr < 1 << LFSR_BITS
                 && n.counter != 0
-                && n.counter <= MAX_NOISE_COUNTER
+                && u32::from(n.counter) <= u32::from(MAX_NOISE_COUNTER) * scale
         });
         self.select < 8 && self.lfo_control & !LFO_CONTROL_MASK == 0 && channels && noise
     }
@@ -216,6 +252,7 @@ pub struct NoiseView {
 /// writes. [`Psg::level`] is a pure function of the current state, so it
 /// changes only at a tick or at a register write.
 pub struct Psg {
+    config: PsgConfig,
     s: PsgScalars,
     wave: MemBlock,
 }
@@ -227,8 +264,15 @@ impl Psg {
     /// The power-on state (U-1623) under instance path `path`.
     #[must_use]
     pub fn new(revision: Revision, path: [u8; 4]) -> Self {
+        Self::with_config(revision.into(), path)
+    }
+
+    /// [`Psg::new`] for a chip wired as something other than the CPU package.
+    #[must_use]
+    pub fn with_config(config: PsgConfig, path: [u8; 4]) -> Self {
         Self {
-            s: PsgScalars::power_on(revision),
+            config,
+            s: PsgScalars::power_on(config.revision),
             wave: MemBlock::new(
                 MemId {
                     path,
@@ -245,6 +289,12 @@ impl Psg {
         self.s = PsgScalars::power_on(self.s.revision);
         let cleared = self.wave.fill(0, WAVE_BYTES, 0);
         debug_assert!(cleared);
+    }
+
+    /// The saved scalar state, for a board that packs it into its own record.
+    #[must_use]
+    pub const fn scalars(&self) -> PsgScalars {
+        self.s
     }
 
     #[must_use]
@@ -334,8 +384,10 @@ impl Psg {
         self.s.lfo_control & 3
     }
 
-    const fn lfo_held(&self) -> bool {
-        self.s.lfo_control & TRG != 0 && self.lfo_depth() != 0
+    /// Notes 14 and 20.
+    fn lfo_held(&self) -> bool {
+        self.s.lfo_control & TRG != 0
+            && (self.lfo_depth() != 0 || self.config.profile == Profile::SoundBox)
     }
 
     fn noise_mode(&self, channel: usize) -> bool {
@@ -347,31 +399,39 @@ impl Psg {
     /// Note 3: whether the channel's waveform counter runs.
     fn counting(&self, channel: usize) -> bool {
         self.s.channels[channel].control & (ON | DDA) == ON
-            && !self.noise_mode(channel)
+            && (self.config.profile == Profile::SoundBox || !self.noise_mode(channel))
             && !(channel == 1 && self.lfo_held())
     }
 
-    /// Notes 4, 12 and 13.
+    /// Notes 4, 12, 13 and 20.
     fn period(&self, channel: usize) -> u32 {
+        let scale = self.config.profile.scale();
+        let sound_box = self.config.profile == Profile::SoundBox;
         let zero_is_full = |f: u32| if f == 0 { ZERO_FREQUENCY_PERIOD } else { f };
         let frequency = u32::from(self.s.channels[channel].frequency);
         let depth = self.lfo_depth();
+        let source_on = self.s.channels[1].control & ON != 0;
         match channel {
-            0 if depth != 0 && self.s.channels[1].control & ON != 0 => {
+            0 if depth != 0 && (source_on || sound_box) => {
                 let m = i32::from(self.sample(1)) - i32::from(LFO_CENTRE);
                 let shifted = m * (1 << LFO_SHIFT[usize::from(depth)]);
                 let wrapped = (i32::from(self.s.channels[0].frequency) + shifted)
                     .rem_euclid(i32::from(FREQUENCY_MASK) + 1);
-                zero_is_full(wrapped.unsigned_abs())
+                let period = zero_is_full(wrapped.unsigned_abs()) * scale;
+                if sound_box && source_on && !self.lfo_held() {
+                    period.max(SOUND_BOX_MIN_LFO_PERIOD)
+                } else {
+                    period
+                }
             }
             1 if depth != 0 => {
                 let multiplier = match self.s.lfo_frequency {
                     0 => ZERO_LFO_FREQUENCY,
                     l => u32::from(l),
                 };
-                zero_is_full(frequency) * multiplier
+                zero_is_full(frequency) * multiplier * scale
             }
-            _ => zero_is_full(frequency),
+            _ => zero_is_full(frequency) * scale,
         }
     }
 
@@ -393,9 +453,10 @@ impl Psg {
 
     /// Run one PSG tick: channels 0 to 5 in ascending order (note 1).
     pub fn tick(&mut self) {
+        let scale = self.config.profile.scale();
         for channel in 0..CHANNELS {
             if let Some(n) = channel.checked_sub(FIRST_NOISE_CHANNEL) {
-                self.s.noise[n].tick();
+                self.s.noise[n].tick(scale);
             }
             if !self.counting(channel) {
                 continue;
@@ -466,14 +527,18 @@ impl Psg {
     }
 
     /// One channel's `[left, right]` contribution in the chip's native units
-    /// (note 17), for scopes and per-channel mixing. A channel that is off
+    /// (notes 17 and 20; half units for [`Profile::SoundBox`]), for scopes and per-channel mixing. A channel that is off
     /// contributes 0.
     #[must_use]
     pub fn channel_output(&self, channel: usize) -> [i32; 2] {
         if channel >= CHANNELS || self.s.channels[channel].control & ON == 0 {
             return [0; 2];
         }
-        let value = i32::from(self.sample(channel)) - i32::from(self.s.revision.dac_offset());
+        let sample = i32::from(self.sample(channel));
+        let value = match self.config.profile {
+            Profile::Package => sample - i32::from(self.s.revision.dac_offset()),
+            Profile::SoundBox => 2 * sample - i32::from(SAMPLE_MASK),
+        };
         [4, 0].map(|shift| value * i32::from(self.gain(channel, shift)))
     }
 
@@ -558,12 +623,12 @@ impl Psg {
 
 impl Stateful for Psg {
     type Scalars = PsgScalars;
-    type Config = Revision;
+    type Config = PsgConfig;
     const CHUNK: [u8; 4] = *b"PCPS";
     const VERSION: u16 = 1;
 
-    fn config(&self) -> &Revision {
-        &self.s.revision
+    fn config(&self) -> &PsgConfig {
+        &self.config
     }
 
     fn save_scalars(&self, out: &mut PsgScalars) {
@@ -574,8 +639,8 @@ impl Stateful for Psg {
         self.s = *src;
     }
 
-    fn validate(scalars: &PsgScalars, revision: &Revision) -> Result<(), StateError> {
-        if scalars.revision == *revision && scalars.valid() {
+    fn validate(scalars: &PsgScalars, config: &PsgConfig) -> Result<(), StateError> {
+        if scalars.revision == config.revision && scalars.valid(config.profile.scale()) {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
