@@ -1626,3 +1626,13 @@ shell-debugger-pce-save-image = 画像を保存…
 debug-a7800-dasm-copy = DASM ソースをコピー
 debug-a7800-dasm-copied = カートリッジの逆アセンブリをクリップボードにコピーしました。
 debug-a7800-dasm-error = カートリッジの逆アセンブリをエクスポートできませんでした。
+
+debug-a7800-score-editor = ハイスコアエディター
+debug-a7800-score-sram = このセーブはゲーム間で共有されます。デバッガーでの変更はこのセッション内に限られます。
+debug-a7800-pause-to-edit = バイトを編集または固定するには一時停止してください。
+debug-a7800-select-to-edit = 編集または固定する範囲の先頭バイトを選択してください。
+debug-a7800-edit-bytes = 16 進バイト列
+debug-a7800-write-bytes = バイトを書き込む
+debug-a7800-freeze-length = 固定するバイト数
+debug-a7800-freeze-bytes = 現在の値を固定
+debug-a7800-unfreeze = 固定を解除

@@ -1629,3 +1629,13 @@ shell-debugger-pce-save-image = Guardar imagen…
 debug-a7800-dasm-copy = Copiar código fuente DASM
 debug-a7800-dasm-copied = Se copió el desensamblado del cartucho al portapapeles.
 debug-a7800-dasm-error = No se pudo exportar el desensamblado del cartucho.
+
+debug-a7800-score-editor = Editor de récords
+debug-a7800-score-sram = Los juegos comparten este guardado. Los cambios del depurador se quedan en esta sesión.
+debug-a7800-pause-to-edit = Pausa para editar o congelar bytes.
+debug-a7800-select-to-edit = Selecciona un byte de la cuadrícula para editar o congelar un intervalo.
+debug-a7800-edit-bytes = Bytes hexadecimales
+debug-a7800-write-bytes = Escribir bytes
+debug-a7800-freeze-length = Bytes para congelar
+debug-a7800-freeze-bytes = Congelar bytes actuales
+debug-a7800-unfreeze = Descongelar

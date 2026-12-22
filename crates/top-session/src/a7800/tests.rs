@@ -879,3 +879,50 @@ fn disassembly_export_reads_retained_cdl_and_maria_records() {
         Err(DebugError::Unavailable)
     );
 }
+
+#[test]
+fn memory_page_hsc_edit_and_freeze_use_the_workspace_journal() {
+    use top_host_api::{A7800MemoryRegion as Region, MutationOrigin, WorkspaceCommand};
+
+    let mut plain = fixture(|_| {});
+    let debug = plain.open_debugger().unwrap();
+    assert_eq!(debug.a7800_memory_edit_space(Region::HscSram), None);
+    assert_eq!(debug.a7800_memory_edit_space(Region::Bios), None);
+
+    let mut session = fixture(|config| {
+        config.cartridge.expansion = top_core::cartridge::a7800::Expansion::HighScore;
+    });
+    session.open_debugger().unwrap();
+    let space = session.a7800_memory_edit_space(Region::HscSram).unwrap();
+    WorkspaceCommand::Write(space, 1, vec![0x25, 0x10])
+        .apply(&mut session)
+        .unwrap();
+    WorkspaceCommand::Freeze(space, 1, 2)
+        .apply(&mut session)
+        .unwrap();
+    let id = session.freezes()[0].id;
+    WorkspaceCommand::Write(space, 1, vec![0x99, 0x00])
+        .apply(&mut session)
+        .unwrap();
+
+    run(&mut session);
+    let probe = session.a7800().unwrap();
+    assert_eq!(probe.region_byte(Region::HscSram, 1), Some(0x25));
+    assert_eq!(probe.region_byte(Region::HscSram, 2), Some(0x10));
+    assert_eq!(
+        session
+            .mutation_transcript()
+            .unwrap()
+            .entries
+            .last()
+            .unwrap()
+            .origin,
+        MutationOrigin::Freeze,
+    );
+    assert!(session.hsc_write().is_none());
+
+    WorkspaceCommand::RemoveFreeze(id)
+        .apply(&mut session)
+        .unwrap();
+    assert!(session.freezes().is_empty());
+}
