@@ -8,7 +8,11 @@ use top_bus::{
 use top_state::{Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
-use crate::x32cd::ids::{self, CD_SLOTS, LocalMaster};
+use crate::{
+    MachineOwner,
+    run::{StopPlan, StopWorkspace},
+    x32cd::ids::{self, CD_SLOTS, LocalMaster},
+};
 
 /// Scheduling policy selected by an execution policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3347,6 +3351,172 @@ impl<C: Composition> System<C> {
     pub fn state_scratch(&self) -> Scratch<C::Machine> {
         Scratch::new(C::scalar_seed(&self.machine.sys))
     }
+}
+
+/// Run an owner-supplied plan with an armed pass, exclusive-prefix replay
+/// when speculative work crosses the cut, and a disposable equal-cut probe.
+/// Targets must already be on the machine's reference grid. Both slots are
+/// checked and entry recovery is saved even for a zero-length interval.
+/// Fault outcomes report the fault location after restoring entry state.
+/// A recovery error takes precedence over an execution or equality error.
+///
+/// # Panics
+/// A [Stateful] implementation must keep its instance and block layouts fixed.
+#[must_use]
+pub fn run_stoppable<C, O, R, P>(
+    system: &mut System<C>,
+    _key: &C::Key,
+    inspect: &mut Inspect<O>,
+    target: Time,
+    mut workspace: StopWorkspace<'_, C::Machine>,
+    plan: &mut P,
+) -> RunOutcome<R>
+where
+    C: MachineOwner,
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    P: StopPlan<C, O, R>,
+{
+    let from = system.cut();
+    if C::reference_bounds(system.machine(), from, target) != Some((from.edge, target.edge)) {
+        return RunOutcome::InvalidTarget;
+    }
+    if !inspect.stopping() || !C::admits(system.machine(), inspect, inspect.table_kind()) {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = workspace
+        .equality
+        .check(system.state())
+        .and_then(|()| system.save(workspace.recovery))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+
+    let table = C::table(inspect.table_kind());
+    inspect.prepare_history(system.history_stamp(), |a, b| a == b);
+    let entry = RunMark::take(inspect);
+    let output = plan.mark_output();
+    let result = (|| {
+        let mut report = stop_pass(
+            system,
+            inspect,
+            (from, target, table),
+            Pass::Armed,
+            &workspace,
+            plan,
+        )?;
+        let cut = Time {
+            edge: report.stop_at,
+            ..target
+        };
+        let mut ties = Vec::new();
+        take_ties(&mut report.hits, cut.edge, &mut ties);
+
+        if report.through.is_some_and(|at| at >= cut.edge) {
+            entry.restore(inspect);
+            plan.rewind_output(&output);
+            if let Err(error) = top_state::load(&mut system.machine, workspace.recovery) {
+                // Entry recovery has already failed and the journals are rewound.
+                return Ok(RunOutcome::StateError(error));
+            }
+            report = stop_pass(
+                system,
+                inspect,
+                (from, cut, table),
+                Pass::Retain,
+                &workspace,
+                plan,
+            )?;
+            // Endpoint hits from discarded state must be rediscovered.
+            ties.retain(|hit| hit.at.edge < cut.edge);
+        }
+
+        system.machine.set_cut(cut);
+        if let Some(target) = plan.equality_target(system.machine(), cut) {
+            system
+                .save(workspace.equality)
+                .map_err(RunOutcome::StateError)?;
+            let mark = RunMark::take(inspect);
+            let mut instant = stop_pass(
+                system,
+                inspect,
+                (cut, target, table),
+                Pass::Ties,
+                &workspace,
+                plan,
+            )?;
+            take_ties(&mut instant.hits, cut.edge, &mut ties);
+            mark.restore(inspect);
+            top_state::load(&mut system.machine, workspace.equality)
+                .map_err(RunOutcome::StateError)?;
+        }
+
+        let mut stops = flatten(ties, |_| None);
+        plan.finish_stops(system.machine(), from, cut, &mut stops);
+        if let Some(receipts) = workspace.receipts.as_deref_mut() {
+            receipts.accept(&report.receipts, cut);
+        }
+        inspect.accept_history(system.history_stamp(), cut != from);
+        plan.publish(&mut system.machine.sys, cut);
+        Ok(if stops.is_empty() {
+            RunOutcome::Reached(cut)
+        } else {
+            RunOutcome::Stopped { cut, stops }
+        })
+    })();
+
+    result.unwrap_or_else(|failure| {
+        entry.restore(inspect);
+        plan.rewind_output(&output);
+        match top_state::load(&mut system.machine, workspace.recovery) {
+            Ok(()) => failure,
+            Err(error) => RunOutcome::StateError(error),
+        }
+    })
+}
+
+type StopPassResult<R> = Result<PassReport<Vec<RuleMatch<R>>>, RunOutcome<R>>;
+
+fn stop_pass<C, O, R, P>(
+    system: &mut System<C>,
+    inspect: &mut Inspect<O>,
+    (from, target, table): (Time, Time, &'static ResourceTable),
+    pass: Pass,
+    workspace: &StopWorkspace<'_, C::Machine>,
+    plan: &mut P,
+) -> StopPassResult<R>
+where
+    C: Composition,
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    P: StopPlan<C, O, R>,
+{
+    let run = Execution::new_reference(inspect, target, table);
+    let mut run = if let Some(receipts) = workspace.receipts.as_deref() {
+        run.with_rule_matches(from.edge, pass, receipts)
+    } else {
+        let mut run = run;
+        run.from = from.edge;
+        run.pass = pass;
+        run.with_matches();
+        run
+    };
+    system.machine.begin_provisional();
+    plan.execute(&mut system.machine.sys, &mut run, from, target)
+        .map_err(|(at, fault)| fault.outcome(at))?;
+    let report = run.finish();
+    if let Some(error) = report.audit_error {
+        return Err(RunOutcome::AuditError(error));
+    }
+    if let Some((edge, error)) = report.device_stop {
+        return Err(RunOutcome::DeviceStopped {
+            cut: Time { edge, ..target },
+            errors: alloc::vec![(C::device_stop_source(), error)],
+            stops: Vec::new(),
+        });
+    }
+    Ok(report)
 }
 
 /// Checkpoint for an execution policy's observer and counters.

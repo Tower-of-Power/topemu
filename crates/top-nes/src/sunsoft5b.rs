@@ -4,7 +4,7 @@
 //! # Overview
 //!
 //! Mapper 69 (`Fme7Board` in `top-cart`) decodes `$C000–$DFFF` register select
-//! and `$E000–$FFFF` register data writes and emits [`AudioStrobe`](super::AudioStrobe)
+//! and `$E000–$FFFF` register data writes and emits [`AudioStrobe`](top_cart::nes::board::AudioStrobe)
 //! events only when board capability enables expansion audio (`69.1`, UNIF
 //! `SUNSOFT-5B`, or verified board evidence). Because `tools/arch_lint.py`
 //! forbids chip-to-chip dependencies (`top-cart -> top-ay`), `top-core::nes`
@@ -60,7 +60,7 @@ pub fn scale_sunsoft5b(output: AyOutput) -> i16 {
     i16::try_from((output.mix + 1) / 3).unwrap_or(i16::MAX)
 }
 
-/// Sibling Sunsoft `5B` PSG synthesizer driven by mapper 69 [`AudioStrobe`](super::AudioStrobe)s.
+/// Sibling Sunsoft `5B` PSG synthesizer driven by mapper 69 [`AudioStrobe`](top_cart::nes::board::AudioStrobe)s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sunsoft5bAudio {
     chip: AyChip,

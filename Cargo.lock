@@ -638,9 +638,9 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "top-cart",
- "top-core",
  "top-host-api",
  "top-session",
+ "top-systems",
 ]
 
 [[package]]
@@ -1786,13 +1786,13 @@ dependencies = [
 name = "md-bench"
 version = "0.1.0"
 dependencies = [
- "top-core",
  "top-gfx",
  "top-host-api",
  "top-probe",
  "top-runtime",
  "top-session",
  "top-state",
+ "top-systems",
 ]
 
 [[package]]
@@ -3191,7 +3191,6 @@ dependencies = [
  "top-achievements",
  "top-cheats",
  "top-content",
- "top-core",
  "top-gfx",
  "top-gfx-gl",
  "top-gfx-sdl",
@@ -3204,6 +3203,7 @@ dependencies = [
  "top-platform-sdl",
  "top-runtime",
  "top-session",
+ "top-systems",
  "top-ui",
  "unicode-normalization",
  "ureq",
@@ -3258,10 +3258,10 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "top-content",
- "top-core",
  "top-host-api",
  "top-runtime",
  "top-session",
+ "top-systems",
 ]
 
 [[package]]
@@ -3320,9 +3320,9 @@ dependencies = [
  "symphonia",
  "tempfile",
  "top-cart",
- "top-core",
  "top-mmi-synth",
  "top-music",
+ "top-systems",
  "zip",
 ]
 
@@ -3599,12 +3599,12 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "top-cart",
  "top-content",
- "top-core",
  "top-gfx",
  "top-host-api",
  "top-libretro-abi",
  "top-session",
  "top-state",
+ "top-systems",
  "top-test-pattern",
 ]
 
@@ -3620,10 +3620,10 @@ dependencies = [
  "sha1",
  "tempfile",
  "top-content",
- "top-core",
  "top-host-api",
  "top-libretro-abi",
  "top-session",
+ "top-systems",
  "xxhash-rust",
 ]
 
@@ -3759,12 +3759,16 @@ dependencies = [
 name = "top-nes"
 version = "0.1.0"
 dependencies = [
+ "top-6502",
  "top-apu",
+ "top-ay",
  "top-bus",
  "top-cart",
+ "top-cheats",
  "top-io",
  "top-state",
  "top-time",
+ "top-ym2413",
 ]
 
 [[package]]
@@ -3818,13 +3822,13 @@ dependencies = [
  "objc2-open-gl",
  "sdl3",
  "sdl3-sys",
- "top-core",
  "top-gfx",
  "top-gfx-sdl",
  "top-host-api",
  "top-runtime",
  "top-session",
  "top-sound-rig",
+ "top-systems",
  "top-test-pattern",
  "top-ui",
 ]
@@ -3853,8 +3857,8 @@ dependencies = [
  "gimli",
  "serde_json",
  "top-bus",
- "top-core",
  "top-host-api",
+ "top-systems",
  "top-v810",
 ]
 
@@ -3891,10 +3895,10 @@ dependencies = [
  "tempfile",
  "top-cheats",
  "top-content",
- "top-core",
  "top-host-api",
  "top-runtime",
  "top-session",
+ "top-systems",
  "zip",
 ]
 
@@ -3924,7 +3928,6 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-content",
- "top-core",
  "top-gfx",
  "top-host-api",
  "top-io",
@@ -3934,6 +3937,7 @@ dependencies = [
  "top-probe",
  "top-session",
  "top-sound-rig",
+ "top-systems",
  "top-test-pattern",
  "top-time",
  "ureq",
@@ -3953,12 +3957,12 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "top-cheats",
- "top-core",
  "top-enhance",
  "top-host-api",
  "top-mmi-synth",
  "top-probe",
  "top-state",
+ "top-systems",
  "top-time",
 ]
 
@@ -4154,13 +4158,13 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "top-cheats",
- "top-core",
  "top-gfx",
  "top-host-api",
  "top-i18n",
  "top-music",
  "top-probe",
  "top-session",
+ "top-systems",
  "top-test-pattern",
 ]
 

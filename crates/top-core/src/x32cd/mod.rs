@@ -1144,7 +1144,7 @@ impl Composition for S32xCd {
 }
 
 fn continuation_identity() -> [u64; 4] {
-    let [main, sound] = md::continuation_identity();
+    let [main, sound] = crate::cpu_identity::continuation_identity();
     let sh = top_sh7604::CONTINUATION_REVISIONS.map(u16::to_be_bytes);
     [
         main,
