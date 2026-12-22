@@ -1079,3 +1079,15 @@ shell-pce-timing-eligible = 有効
 shell-pce-timing-accepted = 受理
 shell-pce-timing-handler = ハンドラー
 shell-pce-timing-timer = タイマー
+
+## PC Engine debugger diagnostics and coverage export.
+
+shell-pce-faults = ゲストの問題
+shell-pce-faults-record = 検出を有効にする
+shell-pce-faults-empty = 検出結果はまだありません。
+shell-pce-faults-pad = 選択から { $clocks } マスタークロックでパッドを読み出しました。通常は約 27 クロック待ちます。発生回数 { $count }。
+shell-pce-faults-palette = 表示中にパレットを書き換えました。実機では画面に乱れが出ることがあります。発生回数 { $count }。
+shell-pce-faults-block = ブロック転送中に { $irq } を検出し、その後解除されました。観測間隔は { $clocks } マスタークロックです。発生回数 { $count }。
+shell-pce-cdl-copy = ca65 ソースをコピー
+shell-pce-cdl-copied = バンク別のカバレッジを ca65 ソースとしてコピーしました。
+shell-pce-cdl-export-error = カバレッジをエクスポートできませんでした。

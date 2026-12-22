@@ -1082,3 +1082,15 @@ shell-pce-timing-eligible = Habilitada
 shell-pce-timing-accepted = Aceptada
 shell-pce-timing-handler = Rutina
 shell-pce-timing-timer = Temporizador
+
+## PC Engine debugger diagnostics and coverage export.
+
+shell-pce-faults = Fallos del programa
+shell-pce-faults-record = Activar detectores
+shell-pce-faults-empty = Aún no hay hallazgos.
+shell-pce-faults-pad = Lectura del mando { $clocks } ciclos del reloj maestro después de la selección. La espera habitual es de unos 27 ciclos. Casos { $count }.
+shell-pce-faults-palette = Escritura en la paleta durante la imagen activa. Puede causar artefactos en el hardware. Casos { $count }.
+shell-pce-faults-block = Se detectó { $irq } y se retiró durante una transferencia en bloque. Se observó durante { $clocks } ciclos del reloj maestro. Casos { $count }.
+shell-pce-cdl-copy = Copiar código ca65
+shell-pce-cdl-copied = Cobertura por bancos copiada como código ca65.
+shell-pce-cdl-export-error = No se pudo exportar la cobertura.

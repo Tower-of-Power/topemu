@@ -30,6 +30,7 @@ mod neo_system;
 mod ngp;
 mod pce;
 mod pce_audio_cd;
+mod pce_faults;
 mod pce_timing;
 mod profiler;
 mod snes_events;
@@ -62,6 +63,7 @@ pub use neo_system::*;
 pub use ngp::*;
 pub use pce::*;
 pub use pce_audio_cd::*;
+pub use pce_faults::*;
 pub use pce_timing::*;
 pub use profiler::*;
 pub use snes_events::*;
@@ -879,6 +881,15 @@ pub enum TraceRegisters {
         gpr: [u32; 32],
         psw: u32,
     },
+    /// `HuC6280` registers and MPR image at the start of the instruction.
+    Huc6280 {
+        a: u8,
+        x: u8,
+        y: u8,
+        s: u8,
+        p: u8,
+        mpr: [u8; 8],
+    },
     /// The 6502 family's registers as an instruction starts. `PC` is the entry's own.
     Mos6502 {
         a: u8,
@@ -1569,6 +1580,29 @@ pub trait Probe {
     /// `Unsupported` outside an Atari 2600 session. `Refused` when debugger
     /// access is disallowed by integrity mode.
     fn a2600_view(&self) -> Result<A2600Debug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the probe supports PCE diagnostics and is collecting findings.
+    fn pce_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Returns an error when the session does not provide PCE diagnostics.
+    fn set_pce_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the detectors are unavailable or disabled.
+    fn pce_faults_view(&self) -> Result<PceFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the detectors are unavailable or disabled.
+    fn clear_pce_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 

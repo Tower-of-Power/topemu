@@ -108,6 +108,8 @@ pub enum PceFact {
     /// Internal timer request transition. Unlike the external pins, this
     /// latch can change as a CPU phase clocks or performs an I/O write.
     IrqTimer(bool),
+    /// A palette data write while the VCE had an active dot at the strobe edge.
+    ActivePaletteWrite,
     /// End of a video access's fixed extra CPU cycle. For writes this is
     /// after the strobe, for reads it accompanies the completed transfer.
     VideoWaitEnd {

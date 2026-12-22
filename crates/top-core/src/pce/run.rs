@@ -624,6 +624,23 @@ impl Machine {
                 },
             );
         }
+        if X::OBSERVED
+            && X::Obs::PCE_CAPTURE
+            && matches!(access.direction, Direction::Write(_))
+            && storage.is_some_and(|byte| byte.id == video::PALETTE)
+            && wants_capture(run)
+            && let Some(chips) = self.devices.video.chips()
+            && let Some(dot) = chips.vce.held_dot()
+            && dot.active()
+            && chips
+                .vdcs()
+                .into_iter()
+                .flatten()
+                .any(|vdc| vdc.beam().picture_x.is_some())
+            && (dot.master..dot.master + u64::from(dot.period)).contains(&(at / Grid::MASTER))
+        {
+            capture(run, VIDEO, at, PceFact::ActivePaletteWrite);
+        }
         self.debug_probe(
             run,
             ProbeEvent::AfterWithStatus {
