@@ -279,7 +279,7 @@ impl GbaSession {
     }
 
     pub(super) fn movie_available(&self) -> bool {
-        self.cut().edge() == 0
+        !self.gate.is_tainted(self.cut().edge())
             && self.system.gba_last_input_seq().is_none()
             && !self.live_cheats()
             && self.recording.is_none()

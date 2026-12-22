@@ -3,7 +3,7 @@
 //! v1 and v2, Action Replay v3 (sold as MAX), and `CodeBreaker` Advance.
 //!
 //! This header is the clean-room specification of issue #633 part 1. The
-//! module has no code yet; part 2 implements it from this text alone.
+//! raw cheat interface below is shared by the standalone GBA session.
 //!
 //! # Used in
 //! External devices that sit between an AGB, AGS or OXY console and the Game

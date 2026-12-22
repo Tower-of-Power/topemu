@@ -181,10 +181,7 @@ impl GbaInput {
             }
             Self::ExternalSio(pins) => {
                 bytes[0] = 4;
-                bytes[1] = u8::from(pins.sc)
-                    | u8::from(pins.sd) << 1
-                    | u8::from(pins.si) << 2
-                    | u8::from(pins.so) << 3;
+                bytes[1] = pins.bits();
             }
         }
         bytes
@@ -207,12 +204,7 @@ impl GbaInput {
                 len: u64::from_le_bytes(bytes[1..9].try_into().ok()?),
                 sha256: bytes[9..].try_into().ok()?,
             })),
-            4 => Self::ExternalSio(SioPins {
-                sc: bytes[1] & 1 != 0,
-                sd: bytes[1] & 2 != 0,
-                si: bytes[1] & 4 != 0,
-                so: bytes[1] & 8 != 0,
-            }),
+            4 => Self::ExternalSio(SioPins::from_bits(bytes[1])),
             _ => return None,
         };
         (input.to_record() == bytes).then_some(input)

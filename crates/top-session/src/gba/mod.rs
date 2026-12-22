@@ -331,6 +331,7 @@ impl GbaSession {
             return Err(GbaCheatError::Refused);
         }
         self.system.queue_gba_cheats(at, patches)?;
+        self.gate.invalidate_cold_boot();
         self.record(GbaMutation::Cheats(patches.into()));
         Ok(())
     }

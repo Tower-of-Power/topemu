@@ -157,6 +157,9 @@ impl GbaProbeSink for GbaDebugMux {
 
 impl GbaSession {
     /// Enable Exact observation through the shared multiplexer.
+    ///
+    /// # Errors
+    /// Refuses restricted or movie-controlled sessions.
     pub fn debugger(&mut self) -> Result<&mut GbaDebugMux, top_host_api::EventError> {
         self.gate.check()?;
         if self.recording.is_some() || self.replay.is_some() {
@@ -199,7 +202,9 @@ impl GbaSession {
         if self.debugger.is_none() || self.recording.is_some() || self.replay.is_some() {
             return Err(MutationError::NoAdmission);
         }
-        self.system.debug_write(at, write)
+        self.system.debug_write(at, write)?;
+        self.gate.record_outside_write();
+        Ok(())
     }
 
     /// # Errors
