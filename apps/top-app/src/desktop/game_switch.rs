@@ -828,6 +828,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
 /// The disc a staged launch mounts by itself, with no attached companion
 /// disc: a Mega CD, 32X CD, Neo Geo CD or Mega LD boot.
+#[allow(clippy::too_many_lines)] // One reading per disc system.
 pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounted> {
     let sega_cd = || {
         staged.sega_cd().map(|media| super::disc::Mounted {

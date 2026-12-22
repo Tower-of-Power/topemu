@@ -1541,6 +1541,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
+    #[allow(clippy::too_many_lines)] // One reset per layout.
     fn reset_game_input(&mut self, game: &str, layout: Layout) {
         let mut inherited = Vec::new();
         if let Some(running) = self

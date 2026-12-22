@@ -2025,6 +2025,7 @@ impl Driver<'_> {
     }
 }
 
+#[allow(clippy::large_enum_variant)] // Built once per frame and moved straight out.
 enum Delivery {
     None,
     Packet(Picture),
@@ -2563,7 +2564,7 @@ mod tests {
         let av = driver.status.av_info.unwrap();
         assert_eq!((av.width, av.height, av.aspect), (102, 160, rate(51, 80)));
         assert_eq!(driver.status.content_rate, Some(rate(200_000, 2667)));
-        assert_eq!(driver.field_period, Duration::from_nanos(13_335_000));
+        assert_eq!(driver.field_period, Duration::from_micros(13_335));
         assert_eq!(driver.status.pacing, PacingMode::Timer);
         assert!(!driver.cadence_locked);
         assert!(

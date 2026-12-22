@@ -489,6 +489,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One settings key per kind of entry.
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
         let Some(game) = self.library.game_of(id) else {

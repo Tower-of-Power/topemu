@@ -168,7 +168,10 @@ impl BiosFault {
 
 /// The catalogue role of a file, when its length and SHA-1 name one.
 fn catalogued(path: &Path) -> Option<PcfxFirmwareRole> {
-    let size = std::fs::metadata(path).ok().filter(|m| m.is_file())?.len();
+    let size = std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)?
+        .len();
     if !firmware::CATALOG
         .iter()
         .any(|entry| entry.size as u64 == size)
@@ -396,7 +399,9 @@ impl DiscSet {
                 DiscIdentification::Ambiguous { candidates } => {
                     candidates.contains(DiscFamily::PcFx)
                 }
-                DiscIdentification::AudioOnly | DiscIdentification::Unidentified => true,
+                DiscIdentification::AudioOnly
+                | DiscIdentification::Empty
+                | DiscIdentification::Unidentified => true,
             };
             if !fits {
                 return Err(refuse(t!("pcfx-disc-foreign")));
