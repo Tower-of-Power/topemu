@@ -1,0 +1,538 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Atari 7800 board continuations and immutable launch identity (ADR-0038).
+
+use sha2::{Digest, Sha256};
+use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
+use top_maria::{LINE_CELLS, Maria};
+use top_state::{
+    Form, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
+    file::{
+        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
+        Medium, PowerOn, Schema, Visitor,
+    },
+};
+use top_time::{A7800Timebase, Time};
+
+use super::{
+    A7800, A7800TimingProfile, BusMaster, Config, FRAME_CUT_REVISION, MACHINE_TAG, Machine, POLICY,
+    POSITIONAL_REVISION, System, TIE_REVISION,
+    audio::Mixer,
+    board::{Bios, Tia, maria_region},
+    decode::{Control, Decode},
+    ports::Ports,
+    slots::BoardState,
+    video::FrameEnd,
+};
+
+pub(super) const BOARD_PATH: [u8; 4] = [0; 4];
+pub(super) const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
+const MARIA_PATH: [u8; 4] = [2, 0, 0, 0];
+const TIA_PATH: [u8; 4] = [3, 0, 0, 0];
+pub(super) const RIOT_PATH: [u8; 4] = [4, 0, 0, 0];
+const IO_PATH: [u8; 4] = [6, 0, 0, 0];
+const AUDIO_PATH: [u8; 4] = [10, 0, 0, 0];
+pub(super) const LINE_RAM: MemId = MemId {
+    path: MARIA_PATH,
+    key: 1,
+};
+
+pub struct Parameters {
+    pub(super) timebase: A7800Timebase,
+    config: Config,
+    media: [Medium; 2],
+}
+
+impl Parameters {
+    pub(super) fn new(config: Config, bios: &Bios, payload: &[u8]) -> Self {
+        Self {
+            timebase: A7800Timebase::new(config.region),
+            config,
+            media: [bios.bytes(), payload].map(|bytes| Medium {
+                hash: Sha256::digest(bytes).into(),
+                len: bytes.len() as u64,
+            }),
+        }
+    }
+
+    pub(super) fn power(&self) -> PowerOn {
+        PowerOn {
+            seed: self.config.seed,
+            ..PowerOn::default()
+        }
+    }
+
+    fn hardware(&self) -> [u8; 4] {
+        let region = match self.config.region {
+            A7800TimingProfile::Ntsc => 0,
+            A7800TimingProfile::Pal => 1,
+        };
+        [
+            super::REFERENCE_DOMAIN as u8,
+            region,
+            u8::from(self.config.left_difficulty_a),
+            u8::from(self.config.right_difficulty_a),
+        ]
+    }
+
+    pub(super) fn fingerprint(&self) -> [u8; 16] {
+        let mut hash = Sha256::new();
+        hash.update(MACHINE_TAG);
+        hash.update(POLICY);
+        hash.update(TIE_REVISION.to_le_bytes());
+        hash.update(POSITIONAL_REVISION.to_le_bytes());
+        hash.update(FRAME_CUT_REVISION.to_le_bytes());
+        hash.update(self.hardware());
+        hash.update(self.config.seed.to_le_bytes());
+        for medium in &self.media {
+            hash.update(medium.hash);
+            hash.update(medium.len.to_le_bytes());
+        }
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&hash.finalize()[..16]);
+        fingerprint
+    }
+
+    fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        f(&Identity {
+            major: 0,
+            release: 1,
+            power: self.power(),
+            fields: &[
+                IdentityField {
+                    name: "machine",
+                    bytes: &MACHINE_TAG,
+                },
+                IdentityField {
+                    name: "board policy",
+                    bytes: POLICY,
+                },
+                IdentityField {
+                    name: "hardware",
+                    bytes: &self.hardware(),
+                },
+            ],
+            manifest: &self.media,
+        })
+    }
+
+    fn copy_identity(&self) -> Self {
+        Self {
+            timebase: self.timebase,
+            config: self.config,
+            media: self.media.each_ref().map(|m| Medium {
+                hash: m.hash,
+                len: m.len,
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+struct Board {
+    #[id(1)]
+    calendar: BoardState,
+    #[id(2)]
+    control: Control,
+    #[id(3)]
+    residue: u8,
+}
+
+#[derive(Clone, Copy, Pod)]
+pub struct Scalars {
+    #[id(1)]
+    board: Board,
+    #[id(2)]
+    cpu: Snapshot,
+    #[id(3)]
+    maria: Maria,
+    #[id(4)]
+    tia: Tia,
+    #[id(5)]
+    riot: top_riot::Registers,
+    #[id(6)]
+    ports: Ports,
+    #[id(7)]
+    mixer: Mixer,
+}
+
+// Single instance list for File traversal, Positional descriptors and scalar
+// hashes. The flat cartridge has no mutable state; its bytes are in identity.
+macro_rules! instances {
+    ($action:ident $(, $arg:ident)*) => {
+        $action! {
+            ($($arg),*);
+            board: Board, BOARD_PATH, b"A7BD";
+            cpu: Snapshot, CPU_PATH, b"A7CP";
+            maria: Maria, MARIA_PATH, b"A7MA";
+            tia: Tia, TIA_PATH, b"A7TI";
+            riot: top_riot::Registers, RIOT_PATH, b"A7RI";
+            ports: Ports, IO_PATH, b"A7IO";
+            mixer: Mixer, AUDIO_PATH, b"A7AU";
+        }
+    };
+}
+
+macro_rules! describe {
+    (($w:ident); $($field:ident: $ty:path, $path:ident, $tag:literal;)*) => {{
+        $(
+            $w.put(&$path);
+            $w.put($tag);
+            1u16.put($w);
+            <$ty>::describe($w);
+        )*
+    }};
+}
+
+macro_rules! hashes {
+    (($s:ident, $f:ident); $($field:ident: $ty:path, $path:ident, $tag:literal;)*) => {{
+        $($f($path, *$tag, top_state::scalar_hash($path, *$tag, &$s.$field));)*
+    }};
+}
+
+macro_rules! visit {
+    (($s:ident, $v:ident); $($field:ident: $ty:path, $path:ident, $tag:literal;)*) => {{
+        $($v.instance($path, &Schema { tag: *$tag, version: 1, previous: None }, &mut $s.$field)?;)*
+        Ok(())
+    }};
+}
+
+macro_rules! layouts {
+    ((); $($field:ident: $ty:path, $path:ident, $tag:literal;)*) => {
+        [$((*$tag, 1, file::layout::<$ty>())),*]
+    };
+}
+
+/// Current File chunk tags, versions and layout digests, in instance order.
+#[must_use]
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 7] {
+    instances!(layouts)
+}
+
+impl Machine {
+    pub(super) fn scalars(&self) -> Scalars {
+        Scalars {
+            board: Board {
+                calendar: self.board,
+                control: self.bus.control,
+                residue: self.bus.residue,
+            },
+            cpu: self.cpu.snapshot(),
+            maria: self.maria,
+            tia: self.bus.tia,
+            riot: self.bus.riot.registers,
+            ports: self.bus.ports,
+            mixer: self.mixer,
+        }
+    }
+}
+
+impl Stateful for Machine {
+    type Scalars = Scalars;
+    type Config = Parameters;
+    const CHUNK: [u8; 4] = *b"A7BD";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Parameters {
+        &self.parameters
+    }
+
+    fn save_scalars(&self, out: &mut Scalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, s: &Scalars) {
+        self.board = s.board.calendar;
+        self.bus.control = s.board.control;
+        self.bus.residue = s.board.residue;
+        self.cpu.load_scalars(&s.cpu);
+        self.maria = s.maria;
+        self.bus.tia = s.tia;
+        self.bus.riot.registers = s.riot;
+        self.bus.ports = s.ports;
+        self.mixer = s.mixer;
+    }
+
+    fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
+        Cpu::<Sally>::validate(&s.cpu, &())?;
+        let control = s.board.control;
+        let mut maria = s.maria;
+        maria.set_board_enabled(control.maria());
+        if !valid_control(control)
+            || maria != s.maria
+            || maria.dma_bus() != top_maria::DmaBus::Idle
+            || maria.region() != maria_region(parameters.config.region)
+            || !maria.valid(&[[0; LINE_CELLS]; 2])
+            || !s.riot.valid()
+            || !s.tia.audio.valid()
+            || !s.tia.timing.valid()
+            || !s.tia.trigger.valid(s.tia.timing.vblank_pins())
+            || s.tia.trigger.levels(0) != s.ports.trigger_pins(s.riot, control.tia_video())
+            || s.tia.pending.is_some_and(|[register, _]| {
+                register != 1 && !top_tia::audio::Audio::decodes(register)
+            })
+            || !s.ports.valid()
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn validate_cut(s: &Scalars, parameters: &Parameters, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, parameters)?;
+        if !A7800Timebase::is_live(cut)
+            || s.maria.next_dot() != cut.edge.div_ceil(A7800Timebase::MARIA_DOT)
+            || !s.mixer.valid(
+                parameters.timebase.ticks_per_second(),
+                cut.edge,
+                s.tia.audio.level(),
+            )
+            || u64::from(s.tia.audio.phase())
+                != cut.edge.div_ceil(A7800Timebase::TIA_COLOUR) % u64::from(top_tia::LINE_CLOCKS)
+            || !s.valid_calendar(parameters.timebase, cut.edge)
+            || !s.valid_slot(cut.edge)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        f(&self.bus.ram);
+        f(&self.line_ram);
+        f(&self.bus.riot.ram);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        f(&mut self.bus.ram);
+        f(&mut self.line_ram);
+        f(&mut self.bus.riot.ram);
+    }
+
+    fn validate_block_wire(
+        &self,
+        id: MemId,
+        wire: &[u8],
+        _: &Scalars,
+        _: Time,
+    ) -> Result<(), StateError> {
+        if id == LINE_RAM && wire.iter().any(|&cell| cell >= 32) {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        instances!(describe, w);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
+        instances!(hashes, s, f);
+    }
+}
+
+const fn valid_control(control: Control) -> bool {
+    control.bits < 16 && control.writes <= 2 && (control.writes != 0 || control.bits == 0)
+}
+
+impl Scalars {
+    fn valid_calendar(&self, timebase: A7800Timebase, cut: u64) -> bool {
+        let board = self.board.calendar;
+        let field = timebase.maria_field();
+        let fallback = self.board.control.fallback();
+        let valid_boundary = board.boundary.map_or(!fallback && cut < field, |b| {
+            b.start < b.end
+                && b.start % field == 0
+                && b.sequence == b.start / field + 1
+                && b.end - b.start <= field
+                && match b.reason {
+                    FrameEnd::MariaField => {
+                        !fallback && b.end == cut - cut % field && b.end - b.start == field
+                    }
+                    FrameEnd::Atari2600HandOff => {
+                        fallback
+                            && b.end == cut
+                            && (!self.board.control.tia_video() || b.tia_selected)
+                    }
+                }
+        });
+        let mut previous = Some(cut);
+        let ordered = board.inputs.iter().all(|edge| {
+            if let Some(edge) = edge {
+                let valid = edge.valid() && previous.is_some_and(|prior| prior <= edge.at);
+                previous = Some(edge.at);
+                valid
+            } else {
+                previous = None;
+                true
+            }
+        });
+        valid_boundary
+            && ordered
+            && (fallback || !self.board.control.tia_video() || board.tia_selected)
+    }
+
+    fn valid_slot(&self, cut: u64) -> bool {
+        let mut cpu = Cpu::<Sally>::new(Registers::ZERO);
+        cpu.load_scalars(&self.cpu);
+        let Some(slot) = self.board.calendar.slot else {
+            return cut == 0
+                && cpu.proposal().is_some()
+                && self.board.control == Control::default();
+        };
+        let Some((proposal, granted, timing)) = cpu.in_flight() else {
+            return false;
+        };
+        let expected = Decode::new(
+            slot.control,
+            proposal.pin_address,
+            BusMaster::Sally,
+            proposal.direction == Direction::Read,
+        );
+        if !valid_control(slot.control)
+            || slot.decode != expected
+            || granted != slot.grant
+            || granted % A7800Timebase::MASTER_PERIOD != 0
+            || granted >= cut
+            || slot.end < cut
+            || slot.end == u64::MAX
+            || granted.checked_add(expected.period(slot.control)) != Some(slot.end)
+            || slot.timing() != timing
+        {
+            return false;
+        }
+        let sampled = slot.effect() < cut;
+        if slot.captured.is_some() != sampled
+            || self.board.control.fallback() && slot.effect() + 1 != cut
+        {
+            return false;
+        }
+        if let Some(data) = slot.captured {
+            let control = if slot.decode.inptctrl {
+                Control {
+                    bits: data & 15,
+                    writes: (slot.control.writes + 1).min(2),
+                }
+            } else {
+                slot.control
+            };
+            cpu.complete(proposal.id, slot.end).is_ok()
+                && self.board.control == control
+                && data == self.board.residue
+                && !matches!(proposal.direction, Direction::Write(written) if data != written)
+        } else {
+            self.board.control == slot.control
+                && cpu.effect(proposal.id, slot.effect(), |_| 0).is_ok()
+                && cpu
+                    .sample(proposal.id, slot.effect(), Lines::default())
+                    .is_ok()
+                && cpu.complete(proposal.id, slot.end).is_ok()
+        }
+    }
+}
+
+impl FileMachine for Machine {
+    fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
+        instances!(visit, s, v)
+    }
+
+    fn needs_block_wire(&self, id: MemId) -> bool {
+        id == LINE_RAM
+    }
+}
+
+/// Reusable File serialization and transactional decode workspace.
+pub struct A7800FileTools {
+    scratch: Scratch<Machine>,
+    directory: Directory,
+    pub bound: usize,
+}
+
+impl System<A7800> {
+    #[must_use]
+    pub const fn a7800_positional_len(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    #[must_use]
+    pub const fn a7800_schema_digest(&self) -> u64 {
+        self.machine.schema_digest()
+    }
+
+    #[must_use]
+    pub fn a7800_fingerprint(&self) -> [u8; 16] {
+        self.machine.sys.parameters.fingerprint()
+    }
+
+    /// # Errors
+    /// Refuses a provisional cut or short output buffer.
+    pub fn a7800_encode(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// # Errors
+    /// Rejects incompatible identity or malformed state atomically.
+    pub fn a7800_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        top_state::decode(&mut self.machine, Form::Positional, input, scratch)?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Refuses unrepresentable state buffer sizes.
+    pub fn a7800_file_tools(&self) -> Result<A7800FileTools, Error> {
+        let mut scratch = self.state_scratch();
+        let (bound, chunks) = self
+            .machine
+            .sys
+            .parameters
+            .with_identity(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+        Ok(A7800FileTools {
+            scratch,
+            directory: Directory::try_new(chunks)?,
+            bound,
+        })
+    }
+
+    /// # Errors
+    /// Refuses a provisional cut, unregistered layout or short buffer.
+    pub fn a7800_save_file(
+        &self,
+        out: &mut [u8],
+        tools: &mut A7800FileTools,
+    ) -> Result<usize, Error> {
+        self.machine
+            .sys
+            .parameters
+            .with_identity(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+    }
+
+    /// # Errors
+    /// Rejects incompatible identity or malformed state atomically.
+    pub fn a7800_load_file(
+        &mut self,
+        input: &[u8],
+        tools: &mut A7800FileTools,
+    ) -> Result<LoadReport, Error> {
+        let identity = self.machine.sys.parameters.copy_identity();
+        let report = identity.with_identity(|id| {
+            file::decode(
+                &mut self.machine,
+                id,
+                input,
+                &mut tools.scratch,
+                &mut tools.directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
+    }
+}
