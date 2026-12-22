@@ -4,7 +4,11 @@ use super::*;
 
 /// A console whose 6507 stands at a granted opcode fetch.
 fn quiescent() -> System<A2600> {
-    let mut system = boot(Config::default(), &program(&[]));
+    quiescent_with(Config::default())
+}
+
+fn quiescent_with(config: Config) -> System<A2600> {
+    let mut system = boot(config, &program(&[]));
     let mut at = 1;
     while !system.a2600_debug_quiescent() {
         assert!(at < 32 * CPU_TICKS, "reset ends within 32 cycles");
@@ -44,7 +48,14 @@ fn a2600_failed_admissions_leave_the_queue_and_history_alone() {
 
 #[test]
 fn a2600_provisional_machine_refuses_admissions_and_mutations() {
-    let mut system = quiescent();
+    let mut system = quiescent_with(Config {
+        controllers: [Controller::Joystick, Controller::SaveKey],
+        ..Config::default()
+    });
+    // A confirmed copy that differs from the blank EEPROM leaves it dirty.
+    let saved = vec![0; EEPROM_LEN];
+    system.a2600_confirm_eeprom(&saved).unwrap();
+    assert!(system.a2600_eeprom_dirty().is_some());
     let before = system.history_stamp();
     let state = positional(&system);
     let _ = system.access(&owner::KEY).begin_pass();
@@ -67,7 +78,12 @@ fn a2600_provisional_machine_refuses_admissions_and_mutations() {
     assert!(!system.a2600_poke_ram(0x80, 1));
     assert!(!system.a2600_debug_quiescent());
     assert!(system.a2600_eeprom_dirty().is_none());
+    assert_eq!(
+        system.a2600_confirm_eeprom(&saved),
+        Err(StateError::Provisional)
+    );
     system.access(&owner::KEY).begin_pass().commit(before.cut());
+    assert!(system.a2600_eeprom_dirty().is_some());
     assert!(system.history_stamp() == before);
     assert_eq!(positional(&system), state);
 }
