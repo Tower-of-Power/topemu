@@ -32,7 +32,7 @@ periodically.
 
 | Field | Content |
 |---|---|
-| `system` | Platform tags from the Systems column of your range, separated by `/` or `,`. `all` = the question spans every system composition (arbiter ties, reset phase). |
+| `system` | Platform tags from the Systems column of your range, separated by `/` or `,`. `all` = the question spans every system composition (arbiter ties, reset phase); it fits only a range whose Systems column is `any`. |
 | `component` | The chip, board or feature. |
 | `question` | One line that states what is not known. |
 | `impact` | `high` = blocks or misleads a whole subsystem or the priority homebrew workloads; `medium` = wrong behaviour in a bounded feature; `low` = edge case, single title, or diagnostic only; `resolved` = answered, only a console check remains; `unrated` = no level assigned (older entries; rate new ones). |
