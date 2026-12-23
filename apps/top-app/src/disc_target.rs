@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host selection for Sega discs. The family resolver owns media evidence.
+//!
+//! A disc announces itself as 32X CD with `SEGA 32X`, space padded to 16
+//! bytes, at `$100` of its first sector. The resolver also knows the retail
+//! releases that do not (`crates/top-content/src/disc/family.rs`). Any other
+//! disc starts on a Mega CD until the player sets "Disc system" in the game
+//! details. That stored choice always wins over detection.
 use std::path::Path;
 
 use top_content::SegaDiscTargetHint;
@@ -29,15 +35,23 @@ impl Member {
         }
     }
 
-    pub fn is_32x_cd(&self, config: &Config) -> bool {
+    fn choice(&self, config: &Config) -> DiscTargetChoice {
         match config
             .game_options
             .get(&self.key)
             .and_then(|options| options.get(OPTION))
         {
-            Some(choice) if choice == "mega_cd" => false,
-            Some(choice) if choice == "32x_cd" => true,
-            _ => self.enhanced,
+            Some(choice) if choice == "mega_cd" => DiscTargetChoice::MegaCd,
+            Some(choice) if choice == "32x_cd" => DiscTargetChoice::X32Cd,
+            _ => DiscTargetChoice::Auto,
+        }
+    }
+
+    pub fn is_32x_cd(&self, config: &Config) -> bool {
+        match self.choice(config) {
+            DiscTargetChoice::Auto => self.enhanced,
+            DiscTargetChoice::MegaCd => false,
+            DiscTargetChoice::X32Cd => true,
         }
     }
 
@@ -100,11 +114,47 @@ pub(crate) fn uses_32x_cd(members: &[Member], config: &Config) -> bool {
     members.iter().any(|disc| disc.is_32x_cd(config))
 }
 
+/// The choice to show for a disc set. The library stores one for every
+/// member, so members that differ read as automatic.
+pub(crate) fn choice(members: &[Member], config: &Config) -> DiscTargetChoice {
+    let mut choices = members.iter().map(|disc| disc.choice(config));
+    let first = choices.next().unwrap_or(DiscTargetChoice::Auto);
+    if choices.all(|choice| choice == first) {
+        first
+    } else {
+        DiscTargetChoice::Auto
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::{fs, path::PathBuf};
 
     use super::*;
+
+    #[test]
+    fn a_stored_choice_wins_over_new_evidence_and_shows_in_the_details() {
+        let path = Path::new("disc.cue");
+        let before = Member::new(path, None);
+        let after = Member::new(path, Some(SegaDiscTargetHint::X32Cd));
+        let mut config = Config::default();
+        assert!(!before.is_32x_cd(&config));
+        assert!(after.is_32x_cd(&config));
+        for (choice, enhanced) in [
+            (DiscTargetChoice::MegaCd, false),
+            (DiscTargetChoice::X32Cd, true),
+        ] {
+            before.set_choice(&mut config, choice);
+            let set = [after.clone()];
+            assert_eq!(uses_32x_cd(&set, &config), enhanced);
+            assert_eq!(super::choice(&set, &config), choice);
+        }
+        let other = Member::new(Path::new("other.cue"), None);
+        assert_eq!(
+            super::choice(&[after, other], &config),
+            DiscTargetChoice::Auto
+        );
+    }
 
     pub(crate) fn cue(folder: &Path, title: &str, enhanced: bool) -> (PathBuf, PathBuf) {
         let cue = folder.join(format!("{title}.cue"));

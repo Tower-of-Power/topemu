@@ -362,11 +362,11 @@ fn old_profiles_are_refused_with_identity_error_without_mutation() {
     use top_state::file::{Identity, IdentityField};
     assert_eq!(
         super::MSU_MD_NONSTRICT_PROFILE,
-        "msu-md-physical-nonstrict-v14"
+        "msu-md-physical-nonstrict-v15"
     );
     assert_eq!(
         super::CD_BOOT_NONSTRICT_PROFILE,
-        "mcd-cd-boot-nonstrict-v14"
+        "mcd-cd-boot-nonstrict-v15"
     );
     let board = crate::Board::EARLY_NTSC;
     let mode1 = System::power_on_cd(
@@ -392,8 +392,8 @@ fn old_profiles_are_refused_with_identity_error_without_mutation() {
     )
     .unwrap();
     for (mut system, old_profile) in alloc::vec![
-        (mode1, "msu-md-physical-nonstrict-v13"),
-        (mode2, "mcd-cd-boot-nonstrict-v13"),
+        (mode1, "msu-md-physical-nonstrict-v14"),
+        (mode2, "mcd-cd-boot-nonstrict-v14"),
     ] {
         let mut tools = system.cd_file_tools().unwrap();
         let mut bytes = alloc::vec![0; tools.size_bound()];

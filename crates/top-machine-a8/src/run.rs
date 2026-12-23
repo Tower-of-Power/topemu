@@ -115,9 +115,9 @@ impl Composition for A8 {
     }
 }
 
-mod owner {
+pub(super) mod owner {
     pub struct Key(());
-    pub(super) const KEY: Key = Key(());
+    pub(crate) const KEY: Key = Key(());
 }
 
 impl MachineOwner for A8 {

@@ -199,7 +199,9 @@ fn render(session: &mut GbQuadSession) -> Audio {
 
 #[test]
 fn focus_switches_on_one_sample_grid_and_empty_focus_is_silent() {
-    let mut linked = session([Some(seat(&[0x18, 0xfe], false)), None, None, None]);
+    let mut linked = session(
+        GbQuadSeat::ALL.map(|id| (id == GbQuadSeat::A).then(|| seat(&[0x18, 0xfe], false))),
+    );
     let mut next = 0;
     for focus in GbQuadSeat::ALL {
         option(&mut linked, GB_AUDIO_FOCUS_KEY, focus.key());

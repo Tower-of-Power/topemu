@@ -781,7 +781,14 @@ fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
                 .any(|row| row.source.path == path && row.disc == Some(ListedDisc::Ambiguous))
         );
         let source = top_content::Source::file(path);
+        let identities = || {
+            let folder = crate::launch::ngcd::stream_options(&app.folders, &app.config.settings);
+            std::fs::read_dir(folder.cache_dir.unwrap()).map_or(0, Iterator::count)
+        };
+        let hashed = identities();
         let refusal = app.stage(&source).err().unwrap();
+        // The question comes from bounded reads; the image is not hashed yet.
+        assert_eq!(identities(), hashed);
         for candidate in &candidates {
             assert!(refusal.problem.summary.contains(candidate.label()));
         }
@@ -798,5 +805,27 @@ fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
         .err()
         .unwrap();
         assert!(refusal.problem.firmware, "{}", refusal.problem.summary);
+        assert!(identities() > hashed);
     }
+}
+
+#[test]
+fn an_unreadable_3do_directory_is_explained_once() {
+    let scratch = Scratch::new("tdo-repeated-reason");
+    let mut sectors = vec![[0; 2048]; 240];
+    // Two label copies, and a root whose header points past its block.
+    write_opera_test_label(&mut sectors[0], 240, 1);
+    write_opera_test_label(&mut sectors[225], 240, 1);
+    write_opera_empty_root(&mut sectors[1]);
+    sectors[1][0x0c..0x10].copy_from_slice(&u32::MAX.to_be_bytes());
+    let [cue, _] = write_disc_formats(&scratch.0, "Broken", &[Some(&sectors)]);
+    let app = desktop(&scratch.0.join("config"));
+    let refusal = app.stage(&top_content::Source::file(cue)).err().unwrap();
+    let choice = refusal.disc_choice.unwrap();
+    assert_eq!(choice.probe.evidence.opera.diagnostics.len(), 2);
+    assert_eq!(
+        refusal.problem.detail,
+        "The 3DO file list on this disc could not be read.\n\
+         3DO Opera directory block 0 has a malformed header."
+    );
 }

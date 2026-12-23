@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari XEGS PAL picture from one native GTIA field.
+//! Atari XEGS pictures from the native GTIA field.
 //!
 //! Every colour clock holds two half-clock luminances and one hue. A visible
 //! pixel keeps its own luminance and takes the mean chroma of itself and the
@@ -29,6 +29,7 @@ const COLOUR_TICKS: u64 = 45;
 const WIDTH: usize = 456;
 /// Raster lines of a PAL field.
 const HEIGHT: usize = 312;
+const NTSC_HEIGHT: usize = 262;
 /// A blank sample. Colour codes occupy the low eight bits.
 const BLANK: u16 = 0x100;
 
@@ -42,10 +43,10 @@ pub enum A8Crop {
 }
 
 impl A8Crop {
-    fn bounds(self) -> (core::ops::Range<usize>, core::ops::Range<usize>) {
+    fn bounds(self, height: usize) -> (core::ops::Range<usize>, core::ops::Range<usize>) {
         match self {
             Self::Active => (68..444, 8..248),
-            Self::FullRaster => (0..WIDTH, 0..HEIGHT),
+            Self::FullRaster => (0..WIDTH, 0..height),
         }
     }
 }
@@ -60,6 +61,10 @@ pub struct A8PalPicture {
 }
 
 impl A8PalPicture {
+    pub(super) const fn clear(&mut self) {
+        self.info = None;
+    }
+
     /// Colour one PAL field as XRGB8888, replacing the retained picture.
     /// Returns false, leaving no picture, for a field of another source or
     /// television standard. An incomplete field shows its missing parts black.
@@ -68,8 +73,8 @@ impl A8PalPicture {
         if field.source != SourceId::A8Gtia || field.info.standard != VideoStandard::Pal {
             return false;
         }
-        self.sample(field);
-        let (x, y) = crop.bounds();
+        sample(&mut self.samples, field, HEIGHT);
+        let (x, y) = crop.bounds(HEIGHT);
         self.pixels.clear();
         self.pixels.reserve(x.len() * y.len() * 4);
         for raster in y {
@@ -97,7 +102,7 @@ impl A8PalPicture {
     /// The last rendered picture.
     #[must_use]
     pub fn frame(&self) -> Option<FrameRef<'_>> {
-        let (x, y) = self.crop.bounds();
+        let (x, y) = self.crop.bounds(HEIGHT);
         let width = u32::try_from(x.len()).unwrap_or_default();
         let height = u32::try_from(y.len()).unwrap_or_default();
         Some(FrameRef {
@@ -113,39 +118,109 @@ impl A8PalPicture {
             field: Some(self.info.as_ref()?),
         })
     }
+}
 
-    /// Lay the field's words out by raster line and half-clock column.
-    fn sample(&mut self, field: &Field<'_>) {
-        self.samples.clear();
-        self.samples.resize(WIDTH * HEIGHT, BLANK);
-        for line in field.lines {
-            let Some(row) = self
-                .samples
-                .chunks_exact_mut(WIDTH)
-                .nth(usize::from(line.raster))
-            else {
+/// The retained NTSC picture and its scratch raster.
+#[derive(Default)]
+pub struct A8NtscPicture {
+    info: Option<FieldInfo>,
+    crop: A8Crop,
+    samples: Vec<u16>,
+    pixels: Vec<u8>,
+}
+
+impl A8NtscPicture {
+    pub(super) const fn clear(&mut self) {
+        self.info = None;
+    }
+
+    /// Render an NTSC field with the shared uncorrected Reference colours (U-3367).
+    pub fn render(&mut self, field: &Field<'_>, crop: A8Crop) -> bool {
+        self.info = None;
+        if field.source != SourceId::A8Gtia || field.info.standard != VideoStandard::Ntsc {
+            return false;
+        }
+        sample(&mut self.samples, field, NTSC_HEIGHT);
+        let (x, y) = crop.bounds(NTSC_HEIGHT);
+        self.pixels.clear();
+        self.pixels.reserve(x.len() * y.len() * 4);
+        for raster in y {
+            for &sample in &self.samples[raster * WIDTH + x.start..raster * WIDTH + x.end] {
+                let pixel = if sample == BLANK {
+                    0
+                } else {
+                    super::palette::a8_pal_colour(sample.to_le_bytes()[0])
+                };
+                self.pixels.extend_from_slice(&pixel.to_ne_bytes());
+            }
+        }
+        self.crop = crop;
+        self.info = Some(crate::project_info(field.info));
+        true
+    }
+
+    #[must_use]
+    pub fn frame(&self) -> Option<FrameRef<'_>> {
+        let (width, height, aspect) = geometry(self.crop, VideoStandard::Ntsc);
+        Some(FrameRef {
+            pixels: &self.pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: PixelFormat::Xrgb8888,
+            aspect,
+            field: Some(self.info.as_ref()?),
+        })
+    }
+}
+
+pub(super) fn geometry(crop: A8Crop, standard: VideoStandard) -> (u32, u32, Ratio) {
+    let (x, y) = crop.bounds(if standard == VideoStandard::Pal {
+        HEIGHT
+    } else {
+        NTSC_HEIGHT
+    });
+    let width = u32::try_from(x.len()).unwrap_or_default();
+    let height = u32::try_from(y.len()).unwrap_or_default();
+    let aspect = match standard {
+        VideoStandard::Pal => super::ratio(
+            u64::from(width) * 13_828_125,
+            u64::from(height) * 13_300_856,
+        ),
+        _ => super::ratio(4, 3),
+    };
+    (width, height, aspect)
+}
+
+/// Lay the field's words out by raster line and half-clock column.
+fn sample(samples: &mut Vec<u16>, field: &Field<'_>, height: usize) {
+    samples.clear();
+    samples.resize(WIDTH * height, BLANK);
+    for line in field.lines {
+        let Some(row) = samples
+            .chunks_exact_mut(WIDTH)
+            .nth(usize::from(line.raster))
+        else {
+            continue;
+        };
+        let spans = line.first_span..line.first_span + line.span_count;
+        for span in &field.spans[spans.start as usize..spans.end as usize] {
+            let first = span.first as usize;
+            let start = usize::try_from(span.start / COLOUR_TICKS)
+                .unwrap_or(WIDTH)
+                .saturating_mul(2);
+            if start >= WIDTH {
                 continue;
-            };
-            let spans = line.first_span..line.first_span + line.span_count;
-            for span in &field.spans[spans.start as usize..spans.end as usize] {
-                let first = span.first as usize;
-                let start = usize::try_from(span.start / COLOUR_TICKS)
-                    .unwrap_or(WIDTH)
-                    .saturating_mul(2);
-                if start >= WIDTH {
-                    continue;
-                }
-                let words = &field.codes[first..first + usize::from(span.count)];
-                for (n, &word) in words.iter().enumerate() {
-                    if let Some(pair) = row.get_mut(start + 2 * n..start + 2 * n + 2) {
-                        pair.copy_from_slice(&[half(word, 0), half(word, 4)]);
-                    }
+            }
+            let words = &field.codes[first..first + usize::from(span.count)];
+            for (n, &word) in words.iter().enumerate() {
+                if let Some(pair) = row.get_mut(start + 2 * n..start + 2 * n + 2) {
+                    pair.copy_from_slice(&[half(word, 0), half(word, 4)]);
                 }
             }
         }
     }
 }
-
 /// The colour code of one half of a native word, whose left and right
 /// luminances are at bits 0 and 4 and whose hue is at bits 8–11.
 fn half(word: PixelCode, shift: u32) -> u16 {

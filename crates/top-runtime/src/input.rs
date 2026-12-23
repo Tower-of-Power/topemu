@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod a5200;
 mod a7800;
+pub mod a8;
 mod atari;
 mod jaguar;
 mod profiles;

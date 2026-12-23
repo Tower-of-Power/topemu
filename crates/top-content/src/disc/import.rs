@@ -1938,4 +1938,4 @@ fn io_at(path: &Path, error: &std::io::Error) -> DiscError {
 
 #[path = "import_stream.rs"]
 mod streaming;
-pub use streaming::{DiscFileProbe, StreamOptions, probe_disc_file, stream_disc};
+pub use streaming::{DiscFileProbe, StreamOptions, probe_disc, probe_disc_file, stream_disc};

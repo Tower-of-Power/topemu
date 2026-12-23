@@ -262,6 +262,22 @@ pub(crate) fn run(path: &Path) -> io::Result<()> {
     )
 }
 
+/// Apply the game's own region to a script that brings a settings file.
+///
+/// Without one the console stays the USA one, whatever the game declares, so
+/// tests and benches keep the machine they were written for. A script picks
+/// another with `md_region` in its file.
+fn automatic_region(
+    mut settings: top_session::MdSettings,
+    configured: bool,
+    rom: &[u8],
+) -> top_session::MdSettings {
+    if configured {
+        settings.detect_region(top_content::cartridge_region(rom, rom.len() as u64));
+    }
+    settings
+}
+
 fn run_on<B: GfxBackend>(
     base: &Path,
     script: Script,
@@ -601,6 +617,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         }
         let resolution = resolution.payload;
         if resolution.family == top_content::Family::S32x {
+            let given = config.is_some();
             let config = config.unwrap_or(&defaults);
             let pro = crate::launch::prepare_cartridge_pro(
                 config,
@@ -610,8 +627,12 @@ impl<B: GfxBackend> Runner<'_, B> {
                 m92.is_some(),
                 m92.and_then(|request| request.cue),
             )?;
-            let settings = crate::family_settings(config, &key, top_content::Family::S32x);
-            let firmware = crate::bios::MdFirmware::resolve(Some(config), path, None, &settings);
+            let settings = automatic_region(
+                crate::family_settings(config, &key, top_content::Family::S32x),
+                given,
+                &rom,
+            );
+            let firmware = crate::bios::MdFirmware::resolve(Some(config), path, None);
             return self.open_mars(rom, settings, firmware, adapter, profile, pro);
         }
         if resolution.family.is_pocket() {
@@ -693,9 +714,9 @@ impl<B: GfxBackend> Runner<'_, B> {
             return Ok(());
         }
         let settings = config.map_or_else(top_session::MdSettings::default, |config| {
-            settings(config, &key)
+            automatic_region(settings(config, &key), true, &rom)
         });
-        let firmware = crate::bios::MdFirmware::resolve(config, path, None, &settings);
+        let firmware = crate::bios::MdFirmware::resolve(config, path, None);
         let imports = if let Some(path) = symbols {
             let mut imports = crate::launch::Sidecars::default();
             imports.load(&path);
@@ -964,6 +985,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         let (rom, source) = crate::launch::read(&top_content::Source::file(rom_path))?;
         let defaults = top_runtime::config::Config::default();
         let key = crate::game_key(&rom);
+        let given = config.is_some();
         let config = config.unwrap_or(&defaults);
         let resolution = crate::launch::resolve(&source, &rom, config, &key)
             .map_err(|e| io::Error::other(crate::load_error::family_problem(e).summary))?;
@@ -983,8 +1005,8 @@ impl<B: GfxBackend> Runner<'_, B> {
         let media =
             top_runtime::megasd::MegaSdMedia::import(&cue, &top_content::ImportOptions::new())
                 .map_err(io::Error::other)?;
-        let settings = settings(config, &key);
-        let bios = crate::bios::MdFirmware::resolve(Some(config), rom_path, None, &settings);
+        let settings = automatic_region(settings(config, &key), given, &rom);
+        let bios = crate::bios::MdFirmware::resolve(Some(config), rom_path, None);
         let replacement = Runtime::spawn_with(
             MonotonicClock::default(),
             None,
@@ -1064,19 +1086,32 @@ impl<B: GfxBackend> Runner<'_, B> {
         if self.shutdown {
             return Err(io::Error::other("open_mega_cd after quit"));
         }
+        let options = top_content::ImportOptions::new();
+        let streaming = top_content::StreamOptions::default();
+        // The disc chooses the console only when the script leaves both the
+        // region and the BIOS to its settings file.
+        let selected = disc
+            .filter(|_| config.is_some() && region.is_none() && bios.is_none())
+            .map(|path| -> io::Result<_> {
+                let path = top_runtime::mdcd::disc_image_path(path)?;
+                let disc = top_content::stream_disc(&path, &options, &streaming)
+                    .map_err(io::Error::other)?;
+                let evidence = top_content::identify_disc(Some(&disc)).map_err(io::Error::other)?;
+                let game = crate::launch::DiscGame::new([&disc], evidence.sega_region);
+                Ok((game, disc))
+            })
+            .transpose()?;
+        let (game, prepared) = selected.unzip();
         let media = crate::launch::no_disc_media(
             config,
             None,
             bios,
             region.map(MegaCdRegion::core),
+            game.as_ref(),
             strict,
         )?;
         let media = if let Some(path) = disc {
-            media.with_discs(
-                path,
-                &top_content::ImportOptions::new(),
-                &top_content::StreamOptions::default(),
-            )?
+            media.with_prepared_discs(path, &options, &streaming, prepared)?
         } else {
             media
         };
@@ -1182,10 +1217,12 @@ impl<B: GfxBackend> Runner<'_, B> {
             None => top_runtime::companion_cue(rom_path)?
                 .ok_or_else(|| io::Error::other("no same-stem CUE companion found"))?,
         };
+        // The script names the BIOS file, so its region is the configured
+        // one: Automatic stays on the USA console here.
         let settings = config.map_or_else(top_session::MdSettings::default, |config| {
             settings(config, &crate::game_key(&rom))
         });
-        let firmware = crate::bios::MdFirmware::resolve(config, rom_path, None, &settings);
+        let firmware = crate::bios::MdFirmware::resolve(config, rom_path, None);
         let mut prepared = top_runtime::build_mdcd_session(top_runtime::MdCdLaunch {
             settings: &settings,
             rom: &rom,
@@ -2244,4 +2281,15 @@ mod libretro_script_tests {
             .is_err()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_script_without_settings_stays_on_the_usa_console() {
+    use top_session::{CdRegion, MdSettings};
+    let mut rom = crate::load_error::tests::synthetic_cartridge();
+    rom[0x1f0] = b'E';
+    let region = |configured| automatic_region(MdSettings::default(), configured, &rom).region();
+    assert_eq!(region(false), CdRegion::Usa);
+    assert_eq!(region(true), CdRegion::Europe);
 }

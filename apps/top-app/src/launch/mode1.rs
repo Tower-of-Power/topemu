@@ -353,7 +353,8 @@ pub(super) fn stage(
     let mut settings = MdSettings::default();
     settings.add_s32x_hacks();
     settings.add_x32cd_options();
-    let settings = crate::configure_settings(settings, config, &cart_key);
+    let mut settings = crate::configure_settings(settings, config, &cart_key);
+    settings.detect_region(top_content::cartridge_region(&bytes, bytes.len() as u64));
     if settings.value("md_strict_video") == Some("on")
         && settings.x32cd_profile() == S32xCdProfile::Play
     {
@@ -375,16 +376,13 @@ pub(super) fn stage(
             .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?,
     };
     let discs = load_discs(source, tray, &streaming)?;
-    let (firmware, dump) = crate::bios::x32cd_firmware(config, &folders.default_bios(), &settings)
-        .map_err(|error| refuse(Problem::x32cd_firmware(error)))?;
-    let tmss = crate::bios::MdFirmware::resolve(
-        Some(config),
-        &source.path,
-        Some(&folders.default_bios()),
-        &settings,
-    )
-    .tmss(&settings)
-    .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+    let (firmware, dump) =
+        crate::bios::attached_x32cd_firmware(config, &folders.default_bios(), &mut settings)
+            .map_err(|error| refuse(Problem::x32cd_firmware(error)))?;
+    let tmss =
+        crate::bios::MdFirmware::resolve(Some(config), &source.path, Some(&folders.default_bios()))
+            .tmss(&settings)
+            .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let mut files = match fallback {
         Some((running, files)) if running == cart_key => files.clone(),
         _ => folders

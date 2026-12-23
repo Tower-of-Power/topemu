@@ -219,6 +219,13 @@ const RUN_AHEAD_VALUES: &[(&str, &str)] = &[("0", "Off")];
 pub const X32CD_PROFILE_KEY: &str = "32xcd_profile";
 pub const INTERLACE_KEY: &str = "md_interlace";
 pub const APERTURE_KEY: &str = "md_aperture";
+/// The console's region: automatic, or one of the three with a Mega-CD.
+/// The portable and converter schemas keep it as a video standard.
+pub const MD_REGION_KEY: &str = "md_region";
+/// The domestic or export strap, when it does not follow the region.
+pub const MD_BOARD_KEY: &str = "md_board";
+/// The television of an export Master System.
+pub const SMS_TV_KEY: &str = "sms_tv";
 pub const TMSS_KEY: &str = "md_tmss";
 pub const PAD_KEYS: [&str; 2] = ["md_pad_1", "md_pad_2"];
 /// Resolution of Mega CD graphics operations (ADR-0005 §8.2).
@@ -315,6 +322,19 @@ pub struct MdSettings {
     /// The player's board for this cartridge (Q94). Not a schema option:
     /// it belongs to one game, never to the global settings.
     cartridge: &'static BoardChoice,
+    /// The region the host read from the game, for the automatic choice.
+    detected: Option<CdRegion>,
+}
+
+/// Which hosts a schema serves; they differ in how they name the region.
+#[derive(Clone, Copy, PartialEq)]
+enum Schema {
+    /// The desktop: region, with automatic detection.
+    Native,
+    /// The libretro core: video standard and board, as published.
+    Portable,
+    /// A Power Base Converter session.
+    Converter,
 }
 
 impl Default for MdSettings {
@@ -524,7 +544,7 @@ pub struct XbandSaveImages<'a> {
 impl MdSettings {
     #[must_use]
     pub fn new(board: Board, machine: MdOptions) -> Self {
-        let mut settings = Self::shared(board, machine, false);
+        let mut settings = Self::shared(board, machine, Schema::Native);
         settings.add_run_ahead();
         settings.add_mcd_resolution();
         settings
@@ -574,7 +594,7 @@ impl MdSettings {
     /// The schema for portable hosts, which manage run-ahead themselves.
     #[must_use]
     pub fn portable() -> Self {
-        Self::shared(Board::EARLY_NTSC, MdOptions::default(), false)
+        Self::shared(Board::EARLY_NTSC, MdOptions::default(), Schema::Portable)
     }
 
     /// Settings for an explicitly prepared converter session.
@@ -584,12 +604,12 @@ impl MdSettings {
     }
 
     fn pbc(board: Board, machine: MdOptions) -> Self {
-        let mut settings = Self::shared(board, machine, true);
+        let mut settings = Self::shared(board, machine, Schema::Converter);
         settings.add_run_ahead();
         settings
     }
 
-    fn shared(board: Board, machine: MdOptions, pbc: bool) -> Self {
+    fn shared(board: Board, machine: MdOptions, kind: Schema) -> Self {
         let categories = [
             ("general", "General"),
             ("controls", "Controls"),
@@ -604,31 +624,10 @@ impl MdSettings {
             description: label.into(),
         })
         .collect();
-        let custom = Board {
-            pal: false,
-            ..board
-        } != Board::EARLY_NTSC;
-        let mut profiles = vec![("early", "Early Mega Drive (Export)")];
-        if custom {
-            profiles.push((
-                "supplied",
-                if board.overseas {
-                    "Supplied board (Export)"
-                } else {
-                    "Supplied board (Japan)"
-                },
-            ));
-        }
-        profiles.push(("early-japan", "Early Mega Drive (Japan)"));
+        let (region, strap) = region_options(kind);
         let mut schema = vec![
-            option(
-                "md_region",
-                "Video standard",
-                "general",
-                &[("ntsc", "NTSC"), ("pal", "PAL")],
-                0,
-            ),
-            option("md_board", "Console board", "general", &profiles, 0),
+            region,
+            strap,
             port_option(0),
             port_option(1),
             option("md_strict_video", "Strict video", "hacks", TOGGLE, 0),
@@ -646,8 +645,8 @@ impl MdSettings {
             },
         ];
         let mut selected = vec![
-            usize::from(board.pal),
-            usize::from(custom),
+            region_choice(board, kind),
+            strap_choice(board, kind),
             1,
             1,
             usize::from(machine.strict_video),
@@ -655,7 +654,12 @@ impl MdSettings {
         ];
         schema.extend(presentation_options());
         selected.extend([usize::from(board.boot_tmss), 0, 0]);
-        Self::append_hacks(&mut schema, &mut selected, machine, pbc);
+        Self::append_hacks(
+            &mut schema,
+            &mut selected,
+            machine,
+            kind == Schema::Converter,
+        );
         for definition in audio::options() {
             selected.push(
                 definition
@@ -686,7 +690,37 @@ impl MdSettings {
             selected,
             devices,
             cartridge: &BOARD_CHOICES[0],
+            detected: None,
         }
+    }
+
+    /// Tell the automatic region what the game declares, before a load.
+    pub const fn detect_region(&mut self, region: Option<CdRegion>) {
+        self.detected = region;
+    }
+
+    /// Whether the region comes from the game.
+    #[must_use]
+    pub fn region_is_automatic(&self) -> bool {
+        self.value(MD_REGION_KEY) == Some("auto")
+    }
+
+    /// The console region a load with these settings uses. Automatic falls
+    /// back to USA when the game declares nothing usable.
+    #[must_use]
+    pub fn region(&self) -> CdRegion {
+        match self.value(MD_REGION_KEY) {
+            Some("japan") => CdRegion::Japan,
+            Some("europe" | "pal") => CdRegion::Europe,
+            Some("auto") => self.automatic_region(),
+            _ => CdRegion::Usa,
+        }
+    }
+
+    /// The region Automatic gives this game, whatever is selected now.
+    #[must_use]
+    pub fn automatic_region(&self) -> CdRegion {
+        self.detected.unwrap_or(CdRegion::Usa)
     }
 
     /// Choose this game's cartridge board by its [`BOARD_CHOICES`] key.
@@ -708,7 +742,7 @@ impl MdSettings {
     /// # Errors
     /// What the loader would refuse the board with.
     pub fn board_in_use(&self, bytes: &[u8], format: Format) -> Result<CartBoard, MdLoadError> {
-        let pal = self.value("md_region") == Some("pal");
+        let pal = self.region() == CdRegion::Europe;
         let explicit = self
             .cartridge
             .board(bytes, format, pal)?
@@ -865,18 +899,19 @@ impl MdSettings {
         );
         let system = System::load_pbc(
             host,
-            self.value("md_region") == Some("pal"),
+            self.region() == CdRegion::Europe,
             md_pad,
             media,
             options,
             instance,
         )?;
-        let mut settings = Self::shared(system.md_board(), system.md_options(), true);
+        let mut settings = Self::shared(system.md_board(), system.md_options(), Schema::Converter);
         if self.index(RUN_AHEAD_KEY).is_some() {
             settings.add_run_ahead();
         }
         for option in &self.schema {
-            if option.key != "md_board"
+            if option.key != MD_BOARD_KEY
+                && option.key != MD_REGION_KEY
                 && let Some(value) = self.value(&option.key)
             {
                 let _ = settings.select(&option.key, value);
@@ -892,10 +927,14 @@ impl MdSettings {
     /// Refuses unknown keys and values.
     pub fn select(&mut self, key: &str, value: &str) -> Result<(), EventError> {
         let index = self.index(key).ok_or(EventError::Unsupported)?;
-        self.selected[index] = self.schema[index]
-            .values
-            .iter()
-            .position(|entry| entry.key == value)
+        let find = |value: &str| {
+            self.schema[index]
+                .values
+                .iter()
+                .position(|entry| entry.key == value)
+        };
+        self.selected[index] = find(value)
+            .or_else(|| find(current_spelling(key, value)?))
             .ok_or(EventError::Unsupported)?;
         if self.is_audio_option(key) {
             self.enhanced_mix = self.audio_enhanced();
@@ -1046,15 +1085,14 @@ impl MdSettings {
     /// Machine board a load with these settings uses (region override applied).
     #[must_use]
     pub fn load_board(&self) -> Board {
-        let mut board = match self.value("md_board") {
-            Some("early") => Board::EARLY_NTSC,
-            Some("early-japan") => Board {
-                overseas: false,
-                ..Board::EARLY_NTSC
-            },
-            _ => self.board,
+        let region = self.region();
+        let mut board = self.board;
+        board.pal = region == CdRegion::Europe;
+        board.overseas = match self.value(MD_BOARD_KEY) {
+            Some("export" | "early") => true,
+            Some("domestic" | "early-japan") => false,
+            _ => region != CdRegion::Japan,
         };
-        board.pal = self.value("md_region") == Some("pal");
         board
     }
 
@@ -1226,30 +1264,10 @@ impl MdSettings {
         top_core::cd_region_from_board(self.load_board())
     }
 
-    /// Select the regional board straps for an explicit BIOS launch.
+    /// Choose one console for this launch, over the player's settings.
     pub fn set_cd_region(&mut self, region: CdRegion) {
-        let board = top_core::Board {
-            overseas: region != CdRegion::Japan,
-            pal: region == CdRegion::Europe,
-            ..self.load_board()
-        };
-        let mut next = Self::new(board, self.machine);
-        for def in &self.schema {
-            if def.key != "md_board"
-                && def.key != "md_region"
-                && let Some(value) = self.value(&def.key)
-            {
-                let _ = next.select(&def.key, value);
-            }
-        }
-        let _ = next.select("md_region", if board.pal { "pal" } else { "ntsc" });
-        if next
-            .index("md_board")
-            .is_some_and(|i| next.schema[i].values.iter().any(|v| v.key == "supplied"))
-        {
-            let _ = next.select("md_board", "supplied");
-        }
-        *self = next;
+        let _ = self.select(MD_REGION_KEY, region_key(region));
+        let _ = self.select(MD_BOARD_KEY, "region");
     }
 
     /// Power on a Model 1 board with no cartridge and explicit `NoDisc` media.
@@ -1419,7 +1437,7 @@ impl MdSettings {
     }
 
     /// Power on a Mode 1 (cartridge + Mega CD) machine under the
-    /// non-strict playable profile `msu-md-physical-nonstrict-v14`, with the
+    /// non-strict playable profile `msu-md-physical-nonstrict-v15`, with the
     /// imported disc and validated regional BIOS bound at construction.
     ///
     /// # Errors
@@ -1560,14 +1578,12 @@ impl OptionSet for MdSettings {
     ) -> Vec<(&str, alloc::string::String)> {
         audio::dependent_edits(key, from, to)
     }
-    /// The supplied board is named by the console it came from: "export"
-    /// or "japan", as its English label says.
+    /// "Automatic" names the region the host read from the game, once a game
+    /// has been examined.
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
-        (key == "md_board" && value == Some("supplied")).then_some(if self.board.overseas {
-            "export"
-        } else {
-            "japan"
-        })
+        (key == MD_REGION_KEY && value == Some("auto"))
+            .then(|| self.detected.map(region_key))
+            .flatten()
     }
     fn categories(&self) -> &[OptionCategory] {
         &self.categories
@@ -1579,6 +1595,104 @@ impl OptionSet for MdSettings {
         self.index(key)
             .map(|index| self.schema[index].values[self.selected[index]].key.as_str())
     }
+}
+
+const fn region_key(region: CdRegion) -> &'static str {
+    match region {
+        CdRegion::Japan => "japan",
+        CdRegion::Usa => "usa",
+        CdRegion::Europe => "europe",
+    }
+}
+
+/// Values that settings files and host events used before the region had its
+/// own names.
+fn current_spelling(key: &str, value: &str) -> Option<&'static str> {
+    Some(match (key, value) {
+        (MD_REGION_KEY, "ntsc") => "usa",
+        (MD_REGION_KEY, "pal") => "europe",
+        (MD_BOARD_KEY, "early") => "export",
+        (MD_BOARD_KEY, "early-japan") => "domestic",
+        _ => return None,
+    })
+}
+
+fn region_options(kind: Schema) -> (OptionDef, OptionDef) {
+    if kind != Schema::Native {
+        return (
+            option(MD_REGION_KEY, "Video standard", "general", TV_VALUES, 0),
+            option(
+                MD_BOARD_KEY,
+                "Console board",
+                "general",
+                &[
+                    ("early", "Early Mega Drive (Export)"),
+                    ("early-japan", "Early Mega Drive (Japan)"),
+                ],
+                0,
+            ),
+        );
+    }
+    (
+        OptionDef {
+            description: "The console the game runs on. Automatic reads it from the game and prefers USA, then Japan, then Europe when the game allows several. Europe runs at 50 Hz, the others at 60 Hz.".into(),
+            ..option(
+                MD_REGION_KEY,
+                "Region",
+                "general",
+                &[
+                    ("auto", "Automatic"),
+                    ("japan", "Japan"),
+                    ("usa", "USA"),
+                    ("europe", "Europe"),
+                ],
+                0,
+            )
+        },
+        OptionDef {
+            description: "Whether games see a Japanese or an export console. Change it only for a combination Region does not offer, such as a Japanese console at 50 Hz, which has no Mega CD.".into(),
+            ..option(
+                MD_BOARD_KEY,
+                "Console board",
+                "general",
+                &[
+                    ("region", "Match the region"),
+                    ("export", "Export"),
+                    ("domestic", "Japanese"),
+                ],
+                0,
+            )
+        },
+    )
+}
+
+/// The region row's place for a session built from `board`. The default
+/// console stays on Automatic.
+fn region_choice(board: Board, kind: Schema) -> usize {
+    match (kind, board.pal, board.overseas) {
+        (Schema::Native, true, _) => 3,
+        (Schema::Native, false, false) => 1,
+        (Schema::Native, false, true) => 0,
+        (_, pal, _) => usize::from(pal),
+    }
+}
+
+/// The strap row's place: it follows the region, except on a domestic board
+/// at 50 Hz.
+fn strap_choice(board: Board, kind: Schema) -> usize {
+    match kind {
+        Schema::Native if board.pal && !board.overseas => 2,
+        Schema::Native => 0,
+        _ => usize::from(!board.overseas),
+    }
+}
+
+const TV_VALUES: &[(&str, &str)] = &[("ntsc", "NTSC"), ("pal", "PAL")];
+
+/// The television an export Master System is built for.
+#[must_use]
+pub fn sms_tv_option() -> OptionDef {
+    option(SMS_TV_KEY, "Video standard", "general", TV_VALUES, 0)
 }
 
 fn presentation_options() -> [OptionDef; 3] {
@@ -2522,39 +2636,76 @@ impl PortSet for SmsSettings {
 mod tests {
     use super::*;
 
-    /// UX-B3: the supplied board's label names the console it came from;
-    /// the context lets a host translate the two wordings apart.
+    const JAPAN: Board = Board {
+        overseas: false,
+        ..Board::EARLY_NTSC
+    };
+
     #[test]
-    fn supplied_board_label_context_names_its_console() {
-        let japan = Board {
-            overseas: false,
-            ..Board::EARLY_NTSC
-        };
-        for (board, context, label) in [
-            (japan, "japan", "Supplied board (Japan)"),
-            (
-                Board {
-                    boot_tmss: true,
-                    ..Board::EARLY_NTSC
-                },
-                "export",
-                "Supplied board (Export)",
-            ),
+    fn automatic_region_follows_the_game_and_a_choice_wins() {
+        let mut settings = MdSettings::default();
+        assert!(settings.region_is_automatic());
+        assert_eq!(settings.load_board(), Board::EARLY_NTSC);
+        assert_eq!(settings.label_context(MD_REGION_KEY, Some("auto")), None);
+        for (detected, context) in [
+            (CdRegion::Japan, "japan"),
+            (CdRegion::Usa, "usa"),
+            (CdRegion::Europe, "europe"),
         ] {
-            let settings = MdSettings::new(board, MdOptions::default());
-            let supplied = settings
-                .schema()
-                .iter()
-                .find(|option| option.key == "md_board")
-                .and_then(|option| option.values.iter().find(|v| v.key == "supplied"))
-                .expect("a custom board offers the supplied choice");
-            assert_eq!(supplied.label, label);
+            settings.detect_region(Some(detected));
+            assert_eq!(settings.cd_region(), Some(detected));
             assert_eq!(
-                settings.label_context("md_board", Some("supplied")),
+                settings.label_context(MD_REGION_KEY, Some("auto")),
                 Some(context)
             );
-            assert_eq!(settings.label_context("md_board", Some("early")), None);
-            assert_eq!(settings.label_context("md_board", None), None);
+            assert_eq!(settings.label_context(MD_REGION_KEY, Some("usa")), None);
+        }
+        assert!(settings.load_board().pal, "Europe is the 50 Hz console");
+        settings.select(MD_REGION_KEY, "japan").unwrap();
+        assert!(!settings.region_is_automatic());
+        assert_eq!(settings.load_board(), JAPAN);
+    }
+
+    /// Every pair an older settings file could hold builds the same board.
+    #[test]
+    fn older_region_values_keep_their_boards() {
+        for (region, board, pal, overseas) in [
+            ("ntsc", "early", false, true),
+            ("pal", "early", true, true),
+            ("ntsc", "early-japan", false, false),
+            ("pal", "early-japan", true, false),
+        ] {
+            for mut settings in [MdSettings::default(), MdSettings::portable()] {
+                settings.detect_region(Some(CdRegion::Japan));
+                settings.select(MD_REGION_KEY, region).unwrap();
+                settings.select(MD_BOARD_KEY, board).unwrap();
+                assert_eq!(
+                    settings.load_board(),
+                    Board {
+                        pal,
+                        overseas,
+                        ..Board::EARLY_NTSC
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_board_reads_back_from_its_settings() {
+        for pal in [false, true] {
+            for overseas in [false, true] {
+                for boot_tmss in [false, true] {
+                    let board = Board {
+                        pal,
+                        overseas,
+                        boot_tmss,
+                        ..Board::EARLY_NTSC
+                    };
+                    let settings = MdSettings::new(board, MdOptions::default());
+                    assert_eq!(settings.load_board(), board);
+                }
+            }
         }
     }
 
@@ -2562,7 +2713,7 @@ mod tests {
     fn l8_cd_region_selects_board_straps_and_preserves_other_choices() {
         let mut settings = MdSettings::default();
         settings.select("md_strict_video", "on").unwrap();
-        // Repeated selection must also leave a supplied domestic board again.
+        settings.select(MD_BOARD_KEY, "domestic").unwrap();
         for (region, overseas, pal) in [
             (CdRegion::Japan, false, false),
             (CdRegion::Europe, true, true),
@@ -2709,7 +2860,7 @@ mod tests {
                 },
             ),
             MdSettings::portable(),
-            MdSettings::shared(custom, MdOptions::default(), false),
+            MdSettings::shared(custom, MdOptions::default(), Schema::Native),
             MdSettings::from_system(&system),
         ] {
             assert_eq!(settings.schema.len(), settings.selected.len());

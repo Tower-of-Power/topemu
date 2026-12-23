@@ -52,6 +52,75 @@
 //! — the Mega CD boot spec (`crates/top-core/src/mcd/bios.rs`), \[3] §§8–9, M-NGCD
 //! plan (ADR-0016 scope).
 //!
+//! ### 32X CD discs within the Sega family (#2126)
+//!
+//! Every 32X CD disc is a Sega CD disc first: `SEGADISCSYSTEM` at `$000`.
+//! Two rules on the ID block of that sector tell which console it wants.
+//! The 32X CD composition spec, note 14, covers what happens after that.
+//!
+//! 1. **Designation.** A disc announces itself as 32X CD with `SEGA 32X`,
+//!    space padded to 16 bytes, at `$100`. This is what homebrew should
+//!    write.
+//! 2. **Known releases.** Some retail pressings say `SEGA GENESIS` there.
+//!    [`X32CD_RELEASES`] lists the ID fields that single them out. Every
+//!    field of an entry must match. A code that the Mega-CD release shares
+//!    never decides alone.
+//!
+//! Anything else stays a plain Mega-CD disc. Usual CD loaders for homebrew
+//! leave no 32X mark in the boot area, so for those the player's per-game
+//! "Disc system" choice is the answer. A stored choice always wins over both
+//! rules (`apps/top-app/src/disc_target.rs`).
+//!
+//! **Survey (measured, high confidence for the listed images).** ID blocks
+//! read on 2026-12-23 from 60 images, 20 of them 32X CD. Source: the Redump
+//! image names say which release each one is. Digits in parentheses count
+//! discs with the same fields. `MD` is `SEGA MEGA DRIVE`, `GEN` is
+//! `SEGA GENESIS`. Dates omit the `(C)` and company field, so they start at
+//! `$118`. Codes omit the leading `GM`, so they start at `$183`.
+//!
+//! ```text
+//! Release                         $100      Date $110  Code $180    Volume $010
+//! 32X CD
+//! Corpse Killer USA               SEGA 32X  1994.DEC   T-16201F-00  CRPSKLLR32X
+//! Corpse Killer Europe            SEGA 32X  1995.FEB   T-16201F-50  CRPSKLLR32X
+//! Night Trap USA (2)              SEGA 32X  1994.DEC   T-16202F-00  NIGHT TRAP
+//! Night Trap Europe (2)           SEGA 32X  1995.JAN   T-16202F-50  NIGHT TRAP
+//! Supreme Warrior USA (2)         SEGA 32X  1995.JAN   T-16203F-00  SUPWAR32X01, 02
+//! Supreme Warrior Europe (2)      SEGA 32X  1995.FEB   T-16203F-50  SUPWAR32X01, 02
+//! Slam City Europe (4)            SEGA 32X  1995.FEB   T-16204F-50  SLAM CITY 1 to 4
+//! Slam City USA (4)               GEN       1995.FEB   T-16204F-00  SLAM CITY 1 to 4
+//! Fahrenheit USA, disc 2          GEN       1995.MAR   MK-4438 -00  FAHRENHEIT
+//! Surgical Strike Brazil          GEN       1995.SEP   MK-4435 -00  S_STRIKE32X
+//! Mega-CD
+//! Corpse Killer USA               GEN       1994.NOV   T-162055-00  CORPSKILLER
+//! Corpse Killer Europe            MD        1995.FEB   T-162055-50  CORPSEKILLR
+//! Night Trap USA (3)              MD        1992.SEP   T-04903-01   NIGHT TRAP
+//! Night Trap USA, rerelease (4)   GEN       1994.DEC   T-162105-00  NIGHT TRAP
+//! Night Trap Europe (2)           MD        1993.APR   MK-4903 -00  NIGHT TRAP
+//! Night Trap France (2)           MD        1994.APR   MK-4903 -00  NIGHT TRAP
+//! Night Trap Japan, and demo (3)  MD        1993.OCT   G-6025  -00  NIGHT TRAP
+//! Supreme Warrior USA (2)         GEN       1994.NOV   T-162045-00  SUPWARRIOR1, 2
+//! Supreme Warrior Europe (2)      GEN       1995.FEB   T-162045-50  SUPWARRIOR1, 2
+//! Slam City USA (7)               GEN       1994.NOV   T-162035-00  SLAM CITY 1 to 4
+//! Slam City Europe (4)            GEN       1995.FEB   T-162035-50  SLAM CITY 1 to 4
+//! Slam City Europe, demo          GEN       1994.NOV   T-162035-50  SLAM DEMO
+//! Fahrenheit USA, disc 1          GEN       1995.FEB   MK-4438 -00  FAHRENHEIT
+//! Fahrenheit Europe               MD        1995.MAR   MK-4438 -00  FAHRENHEIT
+//! Fahrenheit France               MD        1995.MAR   MK-4438 -09  FAHRENHEIT
+//! Fahrenheit Japan                MD        1995.MAR   G-6043       FAHRENHEIT
+//! Surgical Strike USA (2)         GEN       1995.MAR   MK-4435 -00  S_STRIKE
+//! Surgical Strike Europe          MD        1995.MAR   MK-4435 -00  S_STRIKE
+//! Surgical Strike Japan           MD        1995.NOV   G-6044  -00  S_STRIKE
+//! ```
+//!
+//! The designation alone finds 14 of the 20 32X CD discs and no Mega-CD
+//! disc. Digital Pictures gave the 32X CD editions codes ending in `F`,
+//! which no Mega-CD edition uses. Sega reused the Mega-CD code, so
+//! Surgical Strike needs its volume name and Fahrenheit its date and
+//! designation. The set of six titles agrees with a public list \[5]
+//! (**single-source**). The codes were read from the discs and not
+//! cross-checked against a catalogue. U-0807 keeps what is still open.
+//!
 //! ### PC Engine CD probe (S-PCE-CD, #493)
 //!
 //! 1. Read the second program sector of every Mode 1 data track. The full
@@ -139,6 +208,7 @@
 //! # Known unknowns
 //!
 //! - [U-0716] — mechanism states and boot
+//! - [U-0807] — 32X CD pressings and homebrew that no rule recognizes
 //!
 //! # References
 //!
@@ -155,7 +225,11 @@
 //!    `crates/top-core/src/pce/cd/board.rs:115–153` (PR #1587).
 //!    U-1673 tracks coverage of Games Express pressings.
 //!
+//! 5. [List of 32X games](https://en.wikipedia.org/wiki/List_of_32X_games),
+//!    rows marked as requiring the Sega CD, read 2026-12-23.
+//!
 //! [U-0716]: archived source
+//! [U-0807]: <https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-0807-32xcd-identification.md>
 use super::operafs::{self, OperaProbe};
 use super::{DiscError, ErrorKind, ResidentDisc};
 use top_core::{
@@ -314,11 +388,73 @@ impl<'a> IntoIterator for &'a DiscCandidates {
     }
 }
 
-/// Positive Sega hardware designation evidence from 32X CD system §9.
+/// Positive evidence that a Sega disc wants more than a Mega CD.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SegaDiscTargetHint {
-    /// Single-source observation O. Other designations are unknown (U-0807).
+    /// The disc says so, or its ID block is a known 32X CD release. See
+    /// "32X CD discs within the Sega family" in the module documentation.
     X32Cd,
+}
+
+/// ID fields of a retail 32X CD release whose designation can say
+/// `SEGA GENESIS`. An empty field is not checked. Every other one must match.
+struct X32CdRelease {
+    /// Product code after the `GM ` prefix at `$183`, without the revision.
+    code: &'static [u8],
+    /// Volume name at `$010`. Every surveyed disc ends the 11 characters with
+    /// a zero byte.
+    volume: &'static [u8],
+    /// Release date after the company at `$118`.
+    date: &'static [u8],
+    /// Hardware designation at `$100`, 16 bytes.
+    designation: &'static [u8],
+}
+
+const X32CD_RELEASES: [X32CdRelease; 6] = [
+    // Corpse Killer, Night Trap, Supreme Warrior, Slam City.
+    X32CdRelease::coded(b"T-16201F"),
+    X32CdRelease::coded(b"T-16202F"),
+    X32CdRelease::coded(b"T-16203F"),
+    X32CdRelease::coded(b"T-16204F"),
+    // Surgical Strike (Brazil). The Mega-CD release is `S_STRIKE`.
+    X32CdRelease {
+        volume: b"S_STRIKE32X\0",
+        ..X32CdRelease::coded(b"MK-4435 ")
+    },
+    // Fahrenheit (USA), disc 2. Disc 1 is dated 1995.FEB, and the European
+    // Mega-CD release says `SEGA MEGA DRIVE`.
+    X32CdRelease {
+        date: b"1995.MAR",
+        designation: b"SEGA GENESIS    ",
+        ..X32CdRelease::coded(b"MK-4438 ")
+    },
+];
+
+impl X32CdRelease {
+    const fn coded(code: &'static [u8]) -> Self {
+        Self {
+            code,
+            volume: b"",
+            date: b"",
+            designation: b"",
+        }
+    }
+
+    fn matches(&self, sector: &Block) -> bool {
+        sector[0x180..].starts_with(b"GM ")
+            && sector[0x183..].starts_with(self.code)
+            && sector[0x010..].starts_with(self.volume)
+            && sector[0x118..].starts_with(self.date)
+            && sector[0x100..].starts_with(self.designation)
+    }
+}
+
+/// Which console the ID block of a Sega disc asks for.
+fn sega_target_hint(sector: &Block) -> Option<SegaDiscTargetHint> {
+    (sector.starts_with(SEGA)
+        && (&sector[0x100..0x110] == b"SEGA 32X        "
+            || X32CD_RELEASES.iter().any(|release| release.matches(sector))))
+    .then_some(SegaDiscTargetHint::X32Cd)
 }
 
 /// Media evidence only. The selected firmware still determines bootability.
@@ -360,6 +496,8 @@ pub struct DiscEvidence {
     pub identification: DiscIdentification,
     pub diagnostics: Vec<IsoDiagnostic>,
     pub sega_target_hint: Option<SegaDiscTargetHint>,
+    /// The console a Sega disc was made for (`crates/top-content/src/region.rs`).
+    pub sega_region: Option<top_core::CdRegion>,
     pub opera: OperaProbe,
     /// Boot evidence for the PC Engine CD candidate, including on ambiguous discs.
     pub pce_cd: PceCdEvidence,
@@ -488,6 +626,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
         identification,
         diagnostics: Vec::new(),
         sega_target_hint: None,
+        sega_region: None,
         opera: OperaProbe::default(),
         pce_cd: PceCdEvidence::default(),
         pcfx: None,
@@ -577,8 +716,8 @@ fn probe_track_one(
         ProbeError::Read(error) => error,
     })?;
     let sega = sector.starts_with(SEGA);
-    evidence.sega_target_hint =
-        (sega && &sector[0x100..0x110] == b"SEGA 32X        ").then_some(SegaDiscTargetHint::X32Cd);
+    evidence.sega_target_hint = sega_target_hint(&sector);
+    evidence.sega_region = sega.then(|| crate::region::disc_region(&sector)).flatten();
     let ngcd = match probe_iso(&mut data, &mut evidence.diagnostics) {
         Ok(ipl) => matches!(ipl, Ipl::Valid),
         Err(ProbeError::Malformed) => {
@@ -711,6 +850,78 @@ fn split_byte(bytes: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
 mod tests {
     use super::*;
 
+    /// A synthetic ID block with the fields the 32X CD rules read.
+    fn sega_id(volume: &str, designation: &str, date: &str, code: &str) -> Block {
+        let mut sector = [0; 2048];
+        sector[..SEGA.len()].copy_from_slice(SEGA);
+        for (at, padded) in [
+            (0x010, format!("{volume:\0<12}")),
+            (0x100, format!("{designation:<16}")),
+            (0x110, format!("(C)TEST {date}")),
+            (0x180, format!("{code:<16}")),
+        ] {
+            sector[at..at + padded.len()].copy_from_slice(padded.as_bytes());
+        }
+        sector
+    }
+
+    #[test]
+    fn known_32x_cd_releases_are_recognised_without_the_designation() {
+        for (volume, date, code) in [
+            ("CRPSKLLR32X", "1994.DEC", "GM T-16201F-00"),
+            ("NIGHT TRAP ", "1995.JAN", "GM T-16202F-50"),
+            ("SUPWAR32X01", "1995.JAN", "GM T-16203F-00"),
+            ("SLAM CITY 1", "1995.FEB", "GM T-16204F-00"),
+            ("S_STRIKE32X", "1995.SEP", "GM MK-4435 -00"),
+            ("FAHRENHEIT ", "1995.MAR", "GM MK-4438 -00"),
+        ] {
+            let mut sector = sega_id(volume, "SEGA GENESIS", date, code);
+            assert_eq!(
+                sega_target_hint(&sector),
+                Some(SegaDiscTargetHint::X32Cd),
+                "{volume} {code}"
+            );
+            sector[0] = b'?';
+            assert_eq!(sega_target_hint(&sector), None, "not a Sega disc: {code}");
+        }
+    }
+
+    #[test]
+    fn mega_cd_releases_of_the_same_titles_stay_mega_cd() {
+        for (volume, designation, date, code) in [
+            // Fahrenheit USA disc 1 and Europe: same code as the 32X CD disc.
+            ("FAHRENHEIT ", "SEGA GENESIS", "1995.FEB", "GM MK-4438 -00"),
+            (
+                "FAHRENHEIT ",
+                "SEGA MEGA DRIVE",
+                "1995.MAR",
+                "GM MK-4438 -00",
+            ),
+            // Surgical Strike USA and Europe: same code, plain volume name.
+            ("S_STRIKE   ", "SEGA GENESIS", "1995.MAR", "GM MK-4435 -00"),
+            (
+                "S_STRIKE   ",
+                "SEGA MEGA DRIVE",
+                "1995.MAR",
+                "GM MK-4435 -00",
+            ),
+            // Digital Pictures codes without the F.
+            ("CORPSKILLER", "SEGA GENESIS", "1994.NOV", "GM T-162055-00"),
+            ("NIGHT TRAP ", "SEGA GENESIS", "1994.DEC", "GM T-162105-00"),
+            ("SUPWARRIOR1", "SEGA GENESIS", "1994.NOV", "GM T-162045-00"),
+            ("SLAM CITY 1", "SEGA GENESIS", "1995.FEB", "GM T-162035-50"),
+            // Homebrew loader, and a volume name without the code.
+            ("", "SEGA CD Loader", "", ""),
+            ("S_STRIKE32X", "SEGA GENESIS", "1995.SEP", "GM 00000000-00"),
+        ] {
+            assert_eq!(
+                sega_target_hint(&sega_id(volume, designation, date, code)),
+                None,
+                "{volume} {designation} {date} {code}"
+            );
+        }
+    }
+
     #[test]
     fn sega_32x_cd_hint_matches_designation_in_sector_zero_single_source() {
         for (attribute, designation, expected) in [
@@ -733,6 +944,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(evidence.sega_target_hint, expected);
+            assert_eq!(evidence.sega_region, None, "$190 is not the territory");
             assert_eq!(
                 evidence.identification,
                 if attribute == SEGA {

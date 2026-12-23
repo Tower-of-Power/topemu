@@ -743,6 +743,8 @@ fn snes_event_capture_uses_pal_field_parity_and_geometry() {
 #[test]
 #[allow(clippy::too_many_lines)] // Exercise each register block and both ends of the APU ports.
 fn snes_register_and_port_views_read_live_state_without_a_strobe() {
+    use top_host_api::{AccessKind, AccessPhase, AccessSpace, RuleAction};
+
     let mut code = Vec::new();
     for (register, value) in [
         (0x2100, 0x80),
@@ -795,8 +797,6 @@ fn snes_register_and_port_views_read_live_state_without_a_strobe() {
     code.push(0xdb);
     let mut session = boot(&code, &[]);
     start_spc(&mut session, &[0x8f, 0xa5, 0xf4, 0xe4, 0xf4, 0x2f, 0xfc]);
-    use top_host_api::{AccessKind, AccessPhase, AccessSpace, RuleAction};
-
     session.set_snes_events(true).unwrap();
     let watch = |address| Rule {
         source: CPU,

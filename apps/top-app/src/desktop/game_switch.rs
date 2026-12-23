@@ -211,6 +211,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         // spawn reads the flushed save, even on a same-cartridge restart.
         let diagnostic_run = crate::diagnostic_log::Run::new();
+        let compare_span = staged.trace.step("compare_conflict");
         if let Some(reason) = self.compare_conflict(&staged) {
             // Screen 2 would share a save file or a device with the new game.
             if let Err(error) = self.leave_compare() {
@@ -218,18 +219,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             self.notify(format!("Compare closed. {reason}"), 6.);
         }
+        drop(compare_span);
         let focus = self.compare_focus(top_ui::shell::Screen::One);
-        let ((core, launch_resume), audio, gate) = loop {
+        // A game on a bench runs when the bench does.
+        let on_bench = self.forming.is_some();
+        let (core, audio, gate) = loop {
             let (mut options, audio, gate) = self.start_options(&staged, focus);
+            let cheats_span = staged.trace.step("cheat_lookup");
             let cheats_enabled = super::cheats::has_enabled_user_cheats(
                 &self
                     .folders
                     .path(top_ui::settings::DataFolder::Config, &self.config.settings),
                 &staged.rom_sha1(),
             );
+            drop(cheats_span);
+            let achievements_span = staged.trace.step("achievements_prepare");
             let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
             // A game on a bench earns no achievements (ADR-0040 §2.9).
-            let on_bench = self.forming.is_some();
             let mut enter_integrity = false;
             if on_bench {
                 self.achievements.unload_game();
@@ -249,6 +255,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             for line in self.achievements.drain_logs() {
                 self.diagnostic(format_args!("{line}"));
             }
+            drop(achievements_span);
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
                 staged.spawn_with_media(self.clock.clone(), options, Some(cd.media.clone()))
@@ -257,11 +264,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
             drop(startup_span);
             // Keep the previous session held until the replacement accepts
-            // all launch commands, including Resume.
+            // commands. Resume waits until the game is installed, so the
+            // inspection stands in for it: it changes nothing and fails, as
+            // Resume would, if the core thread has gone.
             let result = result.and_then(|mut core| {
                 if on_bench {
-                    // It runs when the bench does.
-                    return Ok((core, None));
+                    return Ok(core);
                 }
                 if self.shell.library.view.performance {
                     core.send(Command::Performance(true))
@@ -271,8 +279,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     core.send(Command::SetIntegrityMode(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
-                let resume = core.send(Command::Resume).map_err(|e| staged.refusal(&e))?;
-                Ok((core, Some(resume)))
+                core.runtime
+                    .inspect(|_, _| ())
+                    .map_err(|e| staged.refusal(&e))?;
+                Ok(core)
             });
             match result {
                 Ok(started) => break (started, audio, gate),
@@ -313,6 +323,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(message) = staged.files.notice.clone() {
             self.dialog = Some(Dialog::plain("Game data", vec![message]));
         }
+        let media_span = staged.trace.step("media_identity");
         let diagnostic_media =
             staged.diagnostic_media(attachment.as_ref().map(|cd| cd.media.as_ref()));
         let rom_sha1 = (!diagnostic_media.is_disc_boot).then(|| staged.rom_sha1());
@@ -323,25 +334,57 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .save_diagnostic_logs
             .then(|| rom_sha1.clone())
             .flatten();
+        drop(media_span);
+        let mode1_span = staged.trace.step("remember_mode1_source");
         if let Err(error) = self.remember_mode1_source(&staged) {
             self.report(error);
         }
+        drop(mode1_span);
+        let mounted_span = staged.trace.step("mounted_media");
         let media = self.mounted_media(attachment, core.media, &staged);
-        let mut running = self.assemble_running(
+        drop(mounted_span);
+        let assemble_span = staged.trace.step("assemble_running");
+        let running = self.assemble_running(
             staged,
             (core, audio, gate),
             media,
             (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1),
         );
-        // The launch Resume is still on its way to the new core.
-        running.pause_intent = launch_resume.map(|tag| (tag, false));
+        drop(assemble_span);
         let started = running.source.path.display().to_string();
+        // Ending a bench above gives `self.load_trace` to other launches.
+        let trace = running.load_trace.clone();
         self.install_game(running, svp_cartridge_boot);
-        self.log_launch(format_args!("Launch started: {started}"));
+        if !on_bench && !self.start_installed() {
+            return closed;
+        }
+        self.log_launch_started(&trace, &started);
         if let Some(reason) = notice {
             self.notify(format!("CD not attached. {reason}"), 9.);
         }
         closed
+    }
+
+    /// Let the installed game run. It stayed paused until here, so a slow
+    /// application thread cannot make it play unseen. A core that has gone
+    /// is a failed launch; the game before it has already been closed.
+    pub(super) fn start_installed(&mut self) -> bool {
+        let Some(game) = &mut self.game else {
+            return false;
+        };
+        let Err(error) = game.send_pause(Command::Resume, false) else {
+            return true;
+        };
+        let source = game.source.clone();
+        let key = game.key.clone();
+        let problem = load_error::from_start(&error, &game.files.save);
+        if let Err(error) = self.close() {
+            self.report(error);
+        }
+        self.achievements.unload_game();
+        self.publish_library();
+        self.refuse(&source, Some(key), problem);
+        false
     }
 
     /// The desktop's record of a session that has just started: screen 1's
@@ -430,6 +473,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();
         let gba_game_id = staged.gba_game_id();
+        self.consoles.insert(
+            staged.key.clone(),
+            launch::GameConsole {
+                key: staged.key.clone(),
+                machine_key: staged.machine_key.clone(),
+                region: staged.automatic_region(),
+            },
+        );
         Running {
             gba_sensors: staged.gba_sensors(),
             live_m92,
@@ -571,6 +622,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
         }
+        let _publish = staged.trace.step("publish_library");
         self.publish_library();
     }
 
@@ -652,8 +704,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn install_game(&mut self, mut running: Running, svp_cartridge_boot: bool) {
-        self.presenter.load_trace = running.load_trace.clone();
-        let slots_span = running.load_trace.step("savestate_slots");
+        let trace = running.load_trace.clone();
+        self.presenter.load_trace = trace.clone();
+        let slots_span = trace.step("savestate_slots");
         for number in 1..=10 {
             let slot = SlotNumber::new(number).expect("ten slots");
             match slots::Slot::read(&running.slot_path(slot)) {
@@ -667,27 +720,41 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
         let tdo = running.is_tdo();
+        if !self.library.settled(&running.source)
+            && let Some(system) = super::settings_ui::listed_system(&running)
+        {
+            self.library_meta.ran_as(&running.source, system);
+        }
         self.game = Some(running);
         if tdo {
+            let _systems = trace.step("update_library_systems");
             self.update_library_systems();
         }
         // The library's Continue playing and the living room order by the
         // last start (UX-D2).
         if let Some(played) = played {
+            let _played = trace.step("library_meta_played");
             self.library_meta
                 .played(&played, super::library_meta::now());
         }
         if self.compare.is_some() {
+            let _focus = trace.step("compare_focus");
             self.apply_compare_focus();
         }
         if self.config.settings.save_diagnostic_logs {
+            let log_span = trace.step("enable_diagnostic_log");
             self.enable_diagnostic_log();
+            drop(log_span);
+            let _reports = trace.step("load_report_logs");
             self.load_report_logs();
         }
+        let publish_span = trace.step("publish_library");
         self.publish_library();
+        drop(publish_span);
         if let Some(gdb) = self.gdb
             && let Some(game) = &self.game
         {
+            let _gdb = trace.step("gdb_start");
             let mut config = gdb.config;
             if game.input_layout() == top_runtime::input::Layout::PcEngine
                 || game.family == top_content::Family::Atari7800
@@ -716,6 +783,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 6.,
             );
         }
+        let _shader = trace.step("refresh_shader");
         self.refresh_shader();
     }
 
