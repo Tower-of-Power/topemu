@@ -1981,7 +1981,7 @@ impl Ym2413 {
         // read. U-0487: provisionally keep a zero exponent during pipeline fill.
         self.exponent = self
             .log
-            .map_or_else(Exponent::default, |log| log.exponent(&self.envelope));
+            .map_or(Exponent::COLD, |log| log.exponent(&self.envelope));
         self.log = Some(LogSample::new(
             base.wrapping_add(offset),
             self.patch.wave_feedback & 0x18,
