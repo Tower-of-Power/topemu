@@ -5,12 +5,47 @@ use std::{
     path::{Path, PathBuf},
 };
 use top_host_api::{
-    CoreSession, StateContext, StateError, StateSink, StateSource, StateToken, Time,
+    CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
+    StateToken, Time, entry_list, wire::Entry,
 };
 use top_session::{
     A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
     guarded_load,
 };
+
+/// What a session says about its own settings, read at one command boundary.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Inspected {
+    pub report: IntegrityReport,
+    /// The active-entry list (ADR-0042 §2.4). A host that needs the list takes
+    /// this one and never builds its own.
+    pub entries: Vec<Entry>,
+}
+
+impl Inspected {
+    pub(crate) fn of(session: &mut dyn RuntimeSession) -> Self {
+        let hosted = session.hosted_snapshot().is_some();
+        let core = session.core();
+        let report = core.integrity();
+        let options = core.options();
+        // A report may leave out an option the session has away from its
+        // default, and the list would then call it default.
+        let mut full = report.clone();
+        for def in options.schema() {
+            if !full.options.iter().any(|(key, _)| *key == def.key)
+                && let Some(value) = options.value(&def.key)
+            {
+                full.options.push((def.key.clone(), value.to_owned()));
+            }
+        }
+        // The options of a hosted core are another program's and have no class
+        // of ours. Without its schema they are listed as configuration with
+        // the value in use, which `rc_libretro` judges.
+        let schema: &[OptionDef] = if hosted { &[] } else { options.schema() };
+        let entries = entry_list(schema, &full);
+        Self { report, entries }
+    }
+}
 
 /// Rewind services shared by native cartridge sessions.
 pub trait RuntimeRewind {
@@ -71,6 +106,14 @@ runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
     <top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>>::integrity_mode,
     const PEER: bool
+);
+runtime_rewind!(
+    top_session::NativeSession<top_core::MdCd>,
+    <top_session::NativeSession<top_core::MdCd>>::integrity_mode
+);
+runtime_rewind!(
+    top_session::NativeSession<top_core::S32xCd>,
+    <top_session::NativeSession<top_core::S32xCd>>::integrity_mode
 );
 runtime_rewind!(
     top_session::NgcdSession,
@@ -250,7 +293,7 @@ pub trait RuntimeSession {
 
     /// The session the live GDB stub attaches to: a native Mega Drive session
     /// (not Power Base Converter mode), a Neo Geo family session, a Jaguar
-    /// session or a PC-FX session. Other
+    /// session, a 32X cartridge session or a PC-FX session. Other
     /// compositions answer `None` and the stub refuses to start on them.
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         self.presenter_session()
@@ -872,6 +915,14 @@ impl RuntimeSession for DebugSession {
 impl<const PEER: bool> RuntimeSession
     for top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>
 {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        if self.has_accelerator() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         Some(self)
     }

@@ -57,9 +57,9 @@ use top_host_api::{
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
     GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
     GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
-    NeoFaultsView, NeoSystemDebug, NgpCommand, NgpProbeExt, PokeyView, Probe, SnesEventsView,
-    SourceId, TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
-    Ym2610VgmCapture,
+    NeoFaultsView, NeoSystemDebug, NesCommand, NgpCommand, NgpProbeExt, PokeyView, Probe,
+    SnesCommand, SnesEventsView, SourceId, TraceLogView, TranscriptView, VdpRasterView,
+    WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,6 +337,11 @@ pub(super) enum Data {
         toggle: Box<top_host_api::WorkspaceCommand>,
         clear: Box<top_host_api::WorkspaceCommand>,
     },
+    /// Detectors that run while the page is open. `None` until they have started.
+    OpenFaults {
+        view: Option<Box<GuestFaultsView>>,
+        clear: Box<top_host_api::WorkspaceCommand>,
+    },
     /// An Atari 2600 probe on the debug render panel: its options and the frame.
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
     /// Game Boy / Game Boy Color cartridge mapper snapshot (`#832`).
@@ -503,6 +508,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.a2600_faults_tracking().is_some()
         || probe.gb_faults_tracking().is_some()
         || sms_faults(probe).is_some()
+        || fault_switch(probe).is_some()
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
         || probe.jag_faults_tracking().is_some()
@@ -551,6 +557,10 @@ impl Request {
 
     pub(super) fn a7800_guest(&self) -> bool {
         self.panel == Panel::A7800Guest
+    }
+
+    pub(super) fn guest_faults(&self) -> bool {
+        self.panel == Panel::Faults
     }
 
     pub(super) fn a7800_audio(&self) -> bool {
@@ -917,6 +927,20 @@ impl Request {
                         view,
                         toggle: Box::new(Action::GbFaults(!on)),
                         clear: Box::new(Action::ClearGbFaults),
+                    }
+                } else if let Some(snes) = probe.snes_ext() {
+                    Data::OpenFaults {
+                        view: snes.snes_faults_view().ok().map(Box::new),
+                        clear: Box::new(Action::Family(top_host_api::FamilyCommand::Snes(
+                            SnesCommand::ClearFaults,
+                        ))),
+                    }
+                } else if let Some(nes) = probe.nes_ext() {
+                    Data::OpenFaults {
+                        view: nes.nes_faults_view().ok().map(Box::new),
+                        clear: Box::new(Action::Family(top_host_api::FamilyCommand::Nes(
+                            NesCommand::ClearFaults,
+                        ))),
                     }
                 } else if let Some(on) = sms_faults(probe) {
                     Data::SmsFaults {
@@ -1671,6 +1695,9 @@ impl Tools {
                     ram_armed,
                 },
             ) => a5200::faults::show(ui, *on, *ram_armed, rows),
+            (Panel::Faults, Data::OpenFaults { view, clear }) => {
+                guest_faults::show_open(ui, view.as_deref(), clear)
+            }
             (Panel::A7800Guest, Data::A7800Guest(view)) => a7800_guest::show(ui, view),
             (Panel::Faults, Data::NeoFaults { on, view }) => {
                 neo_faults::show(ui, *on, view.as_deref())
@@ -1779,6 +1806,26 @@ fn lspc_page(
         })
 }
 
+/// The command that starts or stops the detectors of a family that runs them only while
+/// the Guest faults page is open.
+pub(super) fn fault_switch(probe: &dyn Probe) -> Option<fn(bool) -> Action> {
+    if probe.snes_ext().is_some() {
+        Some(snes_faults)
+    } else if probe.nes_ext().is_some() {
+        Some(nes_faults)
+    } else {
+        None
+    }
+}
+
+const fn nes_faults(on: bool) -> Action {
+    Action::Family(top_host_api::FamilyCommand::Nes(NesCommand::Faults(on)))
+}
+
+const fn snes_faults(on: bool) -> Action {
+    Action::Family(top_host_api::FamilyCommand::Snes(SnesCommand::Faults(on)))
+}
+
 /// Whether the Master System detectors run, when the session has them.
 fn sms_faults(probe: &dyn Probe) -> Option<bool> {
     probe
@@ -1844,6 +1891,16 @@ mod tests {
         Panel::Faults,
         Panel::Render,
     ];
+
+    #[test]
+    fn only_the_open_faults_page_asks_for_the_detectors() {
+        let mut tools = Tools::default();
+        assert!(!tools.request().guest_faults());
+        tools.panel = Panel::Faults;
+        assert!(tools.request().guest_faults());
+        tools.panel = Panel::Cpu;
+        assert!(!tools.request().guest_faults());
+    }
 
     #[test]
     fn each_preset_picks_the_same_panel_for_the_same_session() {

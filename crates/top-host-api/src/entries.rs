@@ -66,7 +66,10 @@ pub fn refused_class(claim: IntegrityClaim, entries: &[Entry]) -> Option<Enhance
 ///
 /// `schema` is the session's whole option schema. An option that `report`
 /// leaves out is listed at its default. An option that `schema` leaves out is
-/// listed as configuration away from its default, since neither is known.
+/// listed as configuration away from its default, since neither is known. It
+/// does not fail closed as an option without a class does: reports still carry
+/// facts of the machine in `options` (fingerprints, revisions, seeds), and
+/// those would refuse every claim (ADR-0042 §2.4, amendment).
 #[must_use]
 pub fn entry_list(schema: &[OptionDef], report: &IntegrityReport) -> Vec<Entry> {
     let mut entries: Vec<Entry> = report

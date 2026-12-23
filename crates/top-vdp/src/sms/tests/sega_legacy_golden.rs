@@ -265,7 +265,12 @@ fn suffix(vdp: &mut Vdp, capture: &mut Capture) {
 
 fn image(machine: &Synced<Vdp>) -> Vec<u8> {
     let mut scratch = Scratch::new(machine.sys.scalars());
-    let mut bytes = vec![0; file::size_bound(machine, &identity(), &mut scratch).unwrap()];
+    let mut bytes = vec![
+        0;
+        file::buffer_requirements(machine, &identity(), &mut scratch)
+            .unwrap()
+            .0
+    ];
     let len = file::encode(machine, &identity(), &mut bytes, &mut scratch).unwrap();
     bytes.truncate(len);
     bytes

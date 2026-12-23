@@ -67,7 +67,7 @@ impl Revision {
 }
 
 /// Saved state of one channel.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ChannelState {
     frequency: u16,
     control: u8,
@@ -81,6 +81,22 @@ pod_struct!(ChannelState {
     1 => frequency: u16, 2 => control: u8, 3 => balance: u8, 4 => address: u8,
     5 => dda: u8, 6 => counter: u32,
 });
+
+impl ChannelState {
+    /// The "State" table of the crate header. What silicon holds at power-on
+    /// is open (U-1623).
+    const POWER_ON: Self = Self {
+        // The channel is off, with zero volume on both sides.
+        frequency: 0,
+        control: 0,
+        balance: 0,
+        // The wave index and the DDA latch start at entry and level 0.
+        address: 0,
+        dda: 0,
+        // Enabling the channel loads the counter (note 6).
+        counter: 0,
+    };
+}
 
 /// Saved state of one noise generator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,7 +204,7 @@ impl PsgScalars {
             global: 0,
             lfo_frequency: 0,
             lfo_control: 0,
-            channels: [ChannelState::default(); CHANNELS],
+            channels: [ChannelState::POWER_ON; CHANNELS],
             noise: [NoiseState::POWER_ON; NOISE_CHANNELS],
         }
     }

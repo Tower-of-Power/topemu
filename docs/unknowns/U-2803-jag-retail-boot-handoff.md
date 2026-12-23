@@ -28,6 +28,10 @@ libretro
 v3.16.0](https://github.com/libretro/virtualjaguar-libretro/tree/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e)
 as the single-source comparator for handoff residue.
 
+The [hand-over specification](../specs/jag/cartridge-handoff.md) now lists the
+register state of both ROMs in both regions, observed in that emulator. What is left here is
+the timing, and a check of the state on a console.
+
 ## How it could be settled
 
 Compare stock K and M in each region with the same known-good retail cartridge. Record

@@ -1760,3 +1760,36 @@ fn a_state_with_ram_codes_in_its_prefix_is_refused() {
         assert_eq!(session.state_hash(), before);
     }
 }
+
+/// The schema the running session publishes, which the active-entry list
+/// reads, not the one of the settings page.
+#[test]
+fn every_session_option_has_a_class() {
+    for def in super::options::schema() {
+        assert!(def.enhancement.is_some(), "{} has no class", def.key);
+        if def.key.ends_with("run_ahead") {
+            assert_eq!(
+                def.enhancement,
+                Some(top_host_api::EnhancementClass::InformedPresentation)
+            );
+        }
+    }
+}
+
+/// A movie recorded with run-ahead on stays standard.
+#[test]
+fn run_ahead_does_not_alter_the_machine() {
+    let mut session = fixture(|_| {});
+    session.set_run_ahead(NonZeroU8::new(2));
+    let entries = top_host_api::entry_list(&[], &session.integrity());
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.class != top_host_api::EnhancementClass::MachineAltering)
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.class == top_host_api::EnhancementClass::InformedPresentation)
+    );
+}

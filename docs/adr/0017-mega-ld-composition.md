@@ -84,7 +84,7 @@ Validate schema, identity, ranges, deadlines, side membership and all referenced
 
 Expose open and close through `MediaControl`. While open, accept a manifest side index or the empty sentinel. A flip selects another side in that set. Record accepted events with their emulated cut and acceptance order against the initial tray, selection and ordered manifest, following [`CdSwapMovie`](../../crates/top-session/src/cd_movie.rs). Reject foreign sides, past events and invalid transitions without mutation. A different set requires a new session.
 
-The current [`NativeSession<MdCd>`](../../crates/top-session/src/mdcd.rs) lacks rewind and run-ahead. Provide a PAC-specific `CoreSession` in `top-session` over the same composition. **Land both drivers before desktop exposure.**
+The current [`NativeSession<MdCd>`](../../crates/top-session/src/mdcd.rs) lacks run-ahead. Provide a PAC-specific `CoreSession` in `top-session` over the same composition. **Land both drivers before desktop exposure.**
 
 - Port the [rewind ring](../../crates/top-session/src/rewind.rs) with field anchors, deltas and matching sealed output or deterministic replay. Restore selection and pending inputs with the machine. Discard the abandoned future.
 - Port [run-ahead](../../crates/top-session/src/run_ahead.rs) with a private Slot after the retained field, separate speculative capture and a sealed prediction before restoring the Slot. Keep only retained state, digests and PCM. Journal effects by pass. Only confirmed frames can commit effects and backup RAM. User rewind cannot undo committed effects.
