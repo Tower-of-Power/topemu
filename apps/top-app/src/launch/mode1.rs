@@ -79,18 +79,46 @@ pub(super) enum Tray {
 // CD32X EDCD boot modules (docs/specs/m92-live.md, EDCD discovery).
 // An FPGA kit may use the same stub with MD+ audio instead of a CD drive.
 // Leave those kits to the board selector and never guess from a loose CUE.
-fn edcd(source: &Source, bytes: &[u8]) -> io::Result<Option<ProFpgaModel>> {
+// An explicit `ssf` declaration names the board a launcher without an RBF
+// already assumes, so both pair with a disc.
+fn edcd(
+    config: &Config,
+    source: &Source,
+    key: &str,
+    bytes: &[u8],
+) -> io::Result<Option<ProFpgaModel>> {
     if source.member.is_some()
         || bytes.get(0x100..0x108) != Some(b"SEGA SSF")
         || bytes.get(0x3c0..0x3d0) != Some(b"CD32X EDCD LOAD ")
     {
         return Ok(None);
     }
-    match top_runtime::pro::cartridge_model(&source.path, bytes, false)? {
+    let standard = super::pro_selected(config, key);
+    match top_runtime::pro::cartridge_model(&source.path, bytes, standard)? {
         Some(ProFpgaModel::CartFxHur) => Ok(Some(ProFpgaModel::CartFxHur)),
-        None => Ok(Some(ProFpgaModel::Ssf)),
+        Some(ProFpgaModel::Ssf) | None => Ok(Some(ProFpgaModel::Ssf)),
         _ => Ok(None),
     }
+}
+
+/// The PRO board of a cartridge that starts with a disc. A saved pairing also
+/// honours the model the cartridge declares for itself, as a start without the
+/// disc does. A board that Mode 1 does not support is refused at power-on.
+fn board_model(
+    config: &Config,
+    source: &Source,
+    key: &str,
+    bytes: &[u8],
+    tray: &Tray,
+) -> io::Result<Option<ProFpgaModel>> {
+    if let Tray::Edcd(_, model) = tray {
+        return Ok(Some(*model));
+    }
+    if let Some(model) = edcd(config, source, key, bytes)? {
+        return Ok(Some(model));
+    }
+    let standard = super::pro_selected(config, key);
+    top_runtime::pro::cartridge_model(&source.path, bytes, standard)
 }
 
 pub(super) fn tray(
@@ -114,7 +142,7 @@ pub(super) fn tray(
             load_error::from_start(&error, &source.path),
         )
     };
-    let Some(model) = edcd(source, bytes).map_err(fail)? else {
+    let Some(model) = edcd(config, source, key, bytes).map_err(fail)? else {
         return Ok(None);
     };
     let mut cue = top_runtime::companion_cue(&source.path).map_err(fail)?;
@@ -370,11 +398,8 @@ pub(super) fn stage(
         )));
     }
     let streaming = ngcd::stream_options(folders, config);
-    let model = match &tray {
-        Tray::Edcd(_, model) => Some(*model),
-        Tray::Saved(_) => edcd(source, &bytes)
-            .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?,
-    };
+    let model = board_model(config, source, &cart_key, &bytes, &tray)
+        .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let discs = load_discs(source, tray, &streaming)?;
     let (firmware, dump) =
         crate::bios::attached_x32cd_firmware(config, &folders.default_bios(), &mut settings)
