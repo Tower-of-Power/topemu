@@ -578,7 +578,8 @@ pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
-/// Epoch 9 took the inputs of one launch out of the identity (#2279).
+/// Epoch 9 took the inputs of one launch out of the identity (#2279). A launch
+/// or host reset with retained RAM also starts elsewhere since then (#2175).
 const EPOCH: u32 = 9;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
