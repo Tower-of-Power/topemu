@@ -831,32 +831,32 @@ fn portfolio_swi_and_guest_faults_share_retained_execution() {
 /// Boot code that fills the framebuffer with white, then installs a display
 /// list shaped like Portfolio's: `lead` blank lines, one bitmap line for the
 /// vertical reference, two blank lines, `rows` picture lines, blank.
-fn reference_line_firmware(pal: bool, lead: u32, rows: u32) -> TdoFirmware {
+fn reference_line_firmware(pal: bool, hdelay: u32, lead: u32, rows: u32) -> TdoFirmware {
     const BITMAP: u32 = 1 << 21;
     let program = [
-        0xe28f_803c_u32, // adr r8, consts
-        0xe8b8_00cf,     // ldmia r8!, {r0-r3, r6, r7}
-        0xe480_2004,     // fill: str r2, [r0], #4
-        0xe150_0001,     // cmp r0, r1
-        0x3aff_fffc,     // blo fill
-        0xe1a0_4003,     // mov r4, r3
-        0xe3a0_5028,     // mov r5, #40
-        0xe498_2004,     // copy: ldr r2, [r8], #4
-        0xe484_2004,     // str r2, [r4], #4
-        0xe255_5001,     // subs r5, r5, #1
-        0x1aff_fffb,     // bne copy
-        0xe3a0_1634,     // mov r1, #0x03400000
-        0xe3a0_2020,     // mov r2, #32
-        0xe581_2080,     // str r2, [r1, #0x80] ; HDELAY
-        0xe586_3580,     // str r3, [r6, #0x580]
-        0xe586_7008,     // str r7, [r6, #8]
-        0xeaff_fffe,     // b .
-        0x0020_0000,     // framebuffer
-        0x0024_0000,     // framebuffer end
-        0x7fff_7fff,     // white
-        0x0025_0000,     // display list
-        0x0330_0000,     // MADAM
-        0x0000_6000,     // MCTL: CLUT and video DMA
+        0xe28f_803c_u32,      // adr r8, consts
+        0xe8b8_00cf,          // ldmia r8!, {r0-r3, r6, r7}
+        0xe480_2004,          // fill: str r2, [r0], #4
+        0xe150_0001,          // cmp r0, r1
+        0x3aff_fffc,          // blo fill
+        0xe1a0_4003,          // mov r4, r3
+        0xe3a0_5028,          // mov r5, #40
+        0xe498_2004,          // copy: ldr r2, [r8], #4
+        0xe484_2004,          // str r2, [r4], #4
+        0xe255_5001,          // subs r5, r5, #1
+        0x1aff_fffb,          // bne copy
+        0xe3a0_1634,          // mov r1, #0x03400000
+        0xe3a0_2000 | hdelay, // mov r2, #hdelay
+        0xe581_2080,          // str r2, [r1, #0x80] ; HDELAY
+        0xe586_3580,          // str r3, [r6, #0x580]
+        0xe586_7008,          // str r7, [r6, #8]
+        0xeaff_fffe,          // b .
+        0x0020_0000,          // framebuffer
+        0x0024_0000,          // framebuffer end
+        0x7fff_7fff,          // white
+        0x0025_0000,          // display list
+        0x0330_0000,          // MADAM
+        0x0000_6000,          // MCTL: CLUT and video DMA
     ];
     let (modulo, wide) = if pal { (1 << 23, 1 << 27) } else { (0, 0) };
     let mut words = program.to_vec();
@@ -888,7 +888,7 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
             let rows = u32::from(height) - 2 * short;
             let mut session = TdoSession::boot(
                 TdoConfig::stock(profile),
-                reference_line_firmware(pal, 13 + short, rows),
+                reference_line_firmware(pal, 32, 13 + short, rows),
                 None,
                 NonZeroU64::MIN,
                 None,
@@ -919,6 +919,28 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
             assert_eq!(gun.beam, [320, 240]);
             let info = session.av_info();
             assert_eq!([info.max_width, info.max_height], [768, 288]);
+        }
+    }
+}
+
+/// `HDELAY` 0 starts the picture at dot 120, left of the window.
+#[test]
+fn a_picture_that_starts_early_loses_only_the_dots_left_of_the_window() {
+    let mut session = TdoSession::boot(
+        TdoConfig::stock(TdoProfile::Fz1Usa),
+        reference_line_firmware(false, 0, 13, 240),
+        None,
+        NonZeroU64::MIN,
+        None,
+    )
+    .unwrap();
+    for _ in 0..13 {
+        let _ = run(&mut session, ExecutionPhase::Retained);
+    }
+    let picture = session.retained_picture().unwrap();
+    for row in picture.pixels.chunks_exact(640 * 4) {
+        for (x, dot) in row.chunks_exact(4).enumerate() {
+            assert_eq!(dot[0] != 0, x < 620, "column {x}");
         }
     }
 }
