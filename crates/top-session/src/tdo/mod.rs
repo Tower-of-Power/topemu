@@ -631,8 +631,8 @@ impl CoreSession for TdoSession {
         AvInfo {
             width,
             height,
-            max_width: 944,
-            max_height: 313,
+            max_width: 768,
+            max_height: 288,
             aspect: ASPECT,
             fps: Ratio {
                 numerator,
