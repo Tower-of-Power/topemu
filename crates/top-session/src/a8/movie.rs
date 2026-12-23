@@ -143,6 +143,7 @@ impl A8Session {
     /// Requires a clean cold boot and an available journal.
     pub fn begin_movie(&mut self) -> Result<(), A8MovieError> {
         self.check_movie_entry()?;
+        self.staging.memory.freezes.clear();
         self.staging.recording = Some(A8Movie {
             version: VERSION,
             identity: *self.boot_identity(),
@@ -185,6 +186,7 @@ impl A8Session {
         }
         movie.validate()?;
         self.staging.rewind.clear();
+        self.staging.memory.freezes.clear();
         self.staging.playback = Some(Playback { movie, cursor: 0 });
         if verify {
             self.integrity_gate.enter(IntegrityClaim::Verify);

@@ -968,7 +968,7 @@ pub fn gb_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             values: vec![val("0", "Off"), val("1", "One frame"), val("2", "Two frames")],
             default: "0".into(),
             takes_effect_on_load: false,
-            enhancement: Some(EnhancementClass::MachineAltering),
+            enhancement: Some(EnhancementClass::InformedPresentation),
         },
         OptionDef {
             key: GB_PALETTE_KEY.into(),
@@ -1405,6 +1405,10 @@ impl RuntimeSession for GbDesktop {
         }
         let write = self.session.take_save_write()?;
         Some((write.id(), write.into_bytes()))
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.session.take_save_notice()
     }
 
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {

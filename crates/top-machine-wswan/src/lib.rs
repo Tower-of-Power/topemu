@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Bandai WonderSwan family board
+//!
+//! ## Overview
+//!
+//! One system chip (ASWAN, SPHINX or SPHINX2) holds the V30MZ processor, the
+//! video and sound units, the interrupt controller, two timers, the key
+//! matrix, the serial port and the internal RAM. The only other parts on the
+//! bus are the cartridge and the boot ROM. The hardware research is
+//! `docs/research/wswan/README.md`; each unit's specification is the header
+//! of its module in `top-wswan`, and the processor's is the header of
+//! `top-v30mz`.
+//!
+//! ## State of this crate
+//!
+//! This is the staged assembly of the first run (plan ticket MACH1, part):
+//! the board that answers the processor's memory and port accesses, and a
+//! plain line and frame loop. It was written without a compiler and is not a
+//! workspace member.
+//!
+//! Not here yet, in the order of the plan:
+//!
+//! - the kernel contract (`top-core` composition, machine owner and board
+//!   traits, the time domain for 12 288 000 Hz, the state file), which needs
+//!   the numbers the architecture guardian assigns at integration;
+//! - catch-up of video and sound to the clock offset of each access (plan
+//!   decision D3): the `clock` argument of the bus is received and not yet
+//!   used;
+//! - the sound output, the sound DMA unit, the serial port, the
+//!   internal EEPROM, the cartridge EEPROM, clock and flash: their ports fall
+//!   through to the raw register file below;
+//! - the firmware-free start (plan decision D6): without a boot ROM the
+//!   processor is left at its reset state.
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Line events.** At the start of each line the board advances the line
+//!    counter, raises the line-match interrupt when the counter equals port
+//!    `0x03`, and at line 144 raises the vertical blank interrupt and ticks
+//!    the vertical timer. The horizontal timer ticks once per line. The exact
+//!    clock of each event inside the line is not documented; all are placed
+//!    at the line boundary (U-4363).
+//! 2. **Frame length** is the constant 159 lines; the last-line register
+//!    (`0x16`) is stored and not applied (U-4364).
+//! 3. **Open bus.** An unmapped port reads `0x90` on the mono chip and on the
+//!    colour chips in mono mode. Unmapped ports in colour mode and holes in
+//!    the internal address space have no documented value and read
+//!    [`board::UNDOCUMENTED_OPEN_VALUE`] (U-4376).
+//! 4. **Wait states.** One clock is added for a cartridge ROM access when
+//!    port `0xA0` bit 3 is set, and for a save RAM access on the mono chip or
+//!    when port `0x60` bit 1 is set. `inferred` from the access-time column
+//!    of the memory map.
+//! 5. **Picture.** Each visible line is composed whole, once, when its 256
+//!    clocks have run, from the registers as they stand then: a write made
+//!    during a line changes all of that line. This is a staged choice, not a
+//!    measurement; where inside a line each register is sampled is U-4363,
+//!    and the dot-by-dot catch-up of plan decision D8 replaces it. Sprites
+//!    are drawn from the copy of the table taken at line 144, as documented;
+//!    the first-sprite and count registers are read live, and whether the
+//!    chip latches them with the table is part of U-4363. The one-line delay
+//!    of the panel is not applied.
+//! 6. **General DMA** (colour chips). Setting bit 7 of port `0x48` copies
+//!    words from cartridge ROM or internal RAM into internal RAM, and the
+//!    processor pays `5 + 2 x words` clocks. A source on the save RAM window,
+//!    or on cartridge ROM while the bus is 8-bit or has the wait state, stops
+//!    the transfer, also in the middle (research section 10). `inferred`,
+//!    not stated by the page as digested: the source, destination and length
+//!    ports end at their running values, so a completed transfer leaves a
+//!    length of zero; a stopped transfer costs for the words it did copy; a
+//!    source on the boot ROM stops it. The transfer happens whole at the
+//!    write, not spread over its clocks.
+//!
+//! ## Known unknowns
+//!
+//! - U-4363: clock of the video events inside a line.
+//! - U-4364: effect of the frame length registers.
+//! - U-4376: open-bus values outside the documented case.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "port numbers and register halves are explicit fixed-width bit patterns"
+)]
+
+extern crate alloc;
+
+pub mod board;
+mod machine;
+
+pub use board::Board;
+pub use machine::Machine;
+pub use top_wswan::MACHINE_TAG;

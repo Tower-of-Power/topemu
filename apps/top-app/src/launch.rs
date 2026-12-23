@@ -11,7 +11,7 @@ use std::{
 };
 
 use top_content::{Family, FamilyError, FamilyProvenance, FamilyResolution, Source};
-use top_host_api::OptionSet;
+use top_host_api::{OptionSet, patch_entry, wire::Entry};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
@@ -51,6 +51,7 @@ pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod overlay;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
 pub(crate) mod pceld;
@@ -239,6 +240,7 @@ fn stage_tray(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
+        content: Vec::new(),
         source: Source::file(Path::new("Mega CD")),
         key,
         files,
@@ -256,6 +258,16 @@ fn stage_tray(
         save_enabled: false,
         bytes: Vec::new(),
     })
+}
+
+/// Whether the game is one ROM image, which a cartridge patch can change: not
+/// a disc, a PC-FX program or a Neo Geo set. Reads the disk.
+pub(crate) fn is_single_rom(source: &Source) -> bool {
+    source.member.is_some()
+        || !(mld::is_mmi(&source.path)
+            || pcfx::is_huexe(&source.path)
+            || disc_launch_path(&source.path)
+            || neogeo::scan_file(&source.path).is_some())
 }
 
 pub(crate) fn disc_launch_path(path: &Path) -> bool {
@@ -363,6 +375,11 @@ pub(crate) enum AchievementMedia<'a> {
     },
 }
 
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(bytes).into()
+}
+
 /// A file checked and ready to start.
 pub(crate) struct Staged {
     pub trace: crate::load_trace::Trace,
@@ -373,6 +390,8 @@ pub(crate) struct Staged {
         top_session::MegaSdFirmware,
     )>,
     pub patch_title: Option<String>,
+    /// Rows of the active-entry list that the session does not know.
+    pub content: Vec<Entry>,
     pub source: Source,
     pub key: String,
     pub files: crate::folders::GameFiles,
@@ -1574,6 +1593,7 @@ fn stage_x32cd(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
+        content: Vec::new(),
         source: source.clone(),
         key,
         files: crate::folders::GameFiles {
@@ -1827,18 +1847,6 @@ fn stage_bytes_with_key(
         return nes::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Jaguar {
-        let extension = source.game_path().extension().and_then(|ext| ext.to_str());
-        let media = top_content::jaguar::classify_declared(extension, &bytes, bytes.len() as u64);
-        // These need a development boot ROM and an upload, which the desktop
-        // cannot arrange yet. As a cartridge they would only show a black screen.
-        if media != top_content::jaguar::Media::Cartridge {
-            return Err(refuse(
-                Some(&key),
-                load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
-                    "Jaguar executable and headerless",
-                )),
-            ));
-        }
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
     if resolution.family == Family::Lynx {
@@ -1951,6 +1959,7 @@ fn stage_bytes_with_key(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
+        content: Vec::new(),
         source,
         key,
         files,
@@ -2091,6 +2100,7 @@ fn stage_pbc(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
+        content: Vec::new(),
         board: BoardStatus {
             short: PBC_LABEL.into(),
             full: pbc.status(),
@@ -2200,6 +2210,7 @@ fn stage_sms(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
+        content: Vec::new(),
         source,
         key,
         files,
@@ -2706,11 +2717,7 @@ impl Staged {
             Launch::Nes(nes) => nes.canonical_payload(),
             Launch::Pce(pce) => pce.canonical_rom_bytes(),
             Launch::NeoGeo(neogeo) => neogeo.cheat_program().unwrap_or(&[]),
-            Launch::Jag(jag) => jag
-                .launch
-                .cartridge
-                .as_ref()
-                .map_or(&[][..], top_runtime::launch::jag::Cartridge::bytes),
+            Launch::Jag(jag) => jag.program_bytes(),
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
@@ -2820,6 +2827,8 @@ impl Staged {
     /// Returns the resolved media and `RetroAchievements` console ID for this
     /// staged launch, or `None` when unsupported (for example Mega LD) or
     /// deferred (`Neo Geo` cartridges per ADR-0022 §4 / `#960`).
+    /// A disc under overlay packs has none until it is identified from the
+    /// result instead of its file (ADR-0043, step O5).
     ///
     /// Must be called before [`Self::take_patch_bytes`], which moves `self.bytes`.
     #[expect(clippy::too_many_lines, reason = "One arm per system.")]
@@ -2828,6 +2837,9 @@ impl Staged {
         let path_hint = self.source.game_path().file_name().and_then(|n| n.to_str());
         let is_patched = self.patch_title.is_some() || self.is_xband();
         match &self.launch {
+            // An overlaid disc is another game than the file it came from,
+            // and may not take that file's achievements (ADR-0043 §6.2).
+            Launch::MegaCd(_) | Launch::X32Cd(_) | Launch::Ngcd(_) if is_patched => None,
             Launch::MegaCd(media) => media.has_discs().then_some(AchievementMedia::DiscPath {
                 console: AchievementConsole::SegaCd,
                 path: &self.source.path,
@@ -2933,8 +2945,11 @@ impl Staged {
 
     /// Mark this launch as the patched `image`. A family that hands its
     /// cartridge over at staging kept no bytes here, so the image fills them.
-    pub fn set_patch(&mut self, title: String, image: Vec<u8>) {
+    /// `lineage` holds the digests of the base and of each patch in order.
+    pub fn set_patch(&mut self, title: String, image: Vec<u8>, mut lineage: Vec<[u8; 32]>) {
         self.patch_title = Some(title);
+        lineage.push(sha256(&image));
+        self.content = vec![patch_entry(0, lineage)];
         if self.bytes.is_empty() {
             self.bytes = image;
         }
@@ -3114,9 +3129,10 @@ impl Staged {
     pub fn spawn_with_media(
         &self,
         clock: impl Clock + Send + 'static,
-        options: RuntimeOptions,
+        mut options: RuntimeOptions,
         media: Option<std::sync::Arc<top_runtime::mdcd::MdCdMedia>>,
     ) -> Result<GameRuntime, Refusal> {
+        options.content.clone_from(&self.content);
         let save_path = self.save_enabled.then(|| self.files.save.clone());
         if let Some(path) = &save_path {
             fs::create_dir_all(path.parent().expect("save has a folder"))
@@ -4119,12 +4135,16 @@ pub(crate) mod tests {
         };
 
         let mut patched = stage();
-        patched.set_patch("Patch".into(), image.clone());
+        patched.set_patch("Patch".into(), image.clone(), vec![[1; 32], [2; 32]]);
+        assert_eq!(
+            patched.content,
+            [patch_entry(0, vec![[1; 32], [2; 32], sha256(&image)])]
+        );
         assert_eq!(patched.take_patch_bytes().as_deref(), Some(&image));
         // Jaguar staging hands the cartridge over and keeps no bytes.
         let mut handed_over = stage();
         handed_over.bytes.clear();
-        handed_over.set_patch("Patch".into(), image.clone());
+        handed_over.set_patch("Patch".into(), image.clone(), Vec::new());
         assert_eq!(handed_over.take_patch_bytes().as_deref(), Some(&image));
         // A LaserDisc title is named the same way and has no image.
         let mut disc = stage();

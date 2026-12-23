@@ -1022,11 +1022,21 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (28, _, _) => Mirroring::OneScreenLow,
         (32, 1, _) => Mirroring::OneScreenLow,
         (78, 0 | 1, _) => Mirroring::OneScreenLow,
+        (105, _, _) => Mirroring::OneScreenLow,
         (152, _, _) => Mirroring::OneScreenLow,
+        // The console RAM follows PPU A10, whatever the header says.
+        (77, _, _) => Mirroring::Vertical,
         (154, _, _) => Mirroring::OneScreenLow,
         (89, _, _) => Mirroring::OneScreenLow,
         (97, _, _) => Mirroring::Horizontal,
+        (95, _, _) => Mirroring::OneScreenLow,
+        (83 | 264, _, _) => Mirroring::Vertical,
+        (172, _, _) => Mirroring::Horizontal,
         (210, 2, _) => Mirroring::OneScreenLow,
+        (178, _, _) => Mirroring::Vertical,
+        (177 | 227 | 242, _, _) => Mirroring::Vertical,
+        (552, _, _) => Mirroring::Horizontal,
+        (137..=139 | 141 | 150 | 243, _, _) => Mirroring::Vertical,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,
         (_, _, Nametables::MapperControlled) => Mirroring::Vertical,
     }
@@ -1373,12 +1383,14 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     let (prg_ram_bytes, prg_nvram_bytes) =
         resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
-        && (input.chips.chr_len() == 0 || mapper.value == 119)
+        && (input.chips.chr_len() == 0 || matches!(mapper.value, 74 | 77 | 119 | 192 | 195))
     {
-        if mapper.value == 13 {
-            16 * KIB
-        } else {
-            8 * KIB
+        match mapper.value {
+            13 => 16 * KIB,
+            74 => 2 * KIB,
+            192 => 4 * KIB,
+            224 | 268 => 256 * KIB,
+            _ => 8 * KIB,
         }
     } else {
         0
@@ -1561,6 +1573,10 @@ fn resolve_prg_memory(
     (prg_ram_bytes, prg_nvram_bytes)
 }
 
+#[allow(
+    clippy::match_same_arms,
+    reason = "each board keeps its own arm, so that two boards never share a line"
+)]
 fn tier2_legacy_memory(
     inputs: &Inputs<'_>,
     input: &Parsed<'_>,
@@ -1574,11 +1590,21 @@ fn tier2_legacy_memory(
         (159, _) => (0, 128),
         (16, 5) if legacy => (0, usize::from(battery) * 256),
         (80 | 207, _) if legacy => split_memory(128, battery),
+        (552, _) => split_memory(5 * KIB, battery),
         (153, _) if legacy => (0, 8 * KIB),
         (73, _) if legacy => split_memory(8 * KIB, battery),
+        (74 | 192, _) if legacy => split_memory(8 * KIB, battery),
+        (195, _) if legacy => split_memory(8 * KIB, battery),
+        (199, _) if legacy => split_memory(32 * KIB, battery),
+        (224 | 268, _) if legacy => split_memory(8 * KIB, battery),
         (210, 1) if legacy => split_memory(2 * KIB, battery),
+        (162 | 163, _) if legacy => split_memory(8 * KIB, battery),
+        (178, _) if legacy => split_memory(32 * KIB, battery),
+        (105, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (118, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (18 | 32 | 68, _) if legacy && battery => (0, 8 * KIB),
+        (177 | 240 | 241, _) if legacy => split_memory(8 * KIB, battery),
+        (227 | 242, _) if legacy && battery => (0, 8 * KIB),
         _ => return None,
     };
     // These boards use specific chip capacities. iNES 1.0 units cannot
@@ -1587,6 +1613,9 @@ fn tier2_legacy_memory(
     if input.container == NesContainer::Ines1 && matches!(mapper, 16 | 80 | 153 | 159 | 207 | 210) {
         hints.prg_ram_bytes = None;
         hints.prg_nvram_bytes = None;
+    }
+    if mapper == 552 {
+        x1_017_memory_hints(&mut hints);
     }
     if (mapper, submapper) == (16, 0) && hints.prg_nvram_bytes == Some(0) {
         hints.prg_nvram_bytes = None;
@@ -1601,6 +1630,20 @@ fn tier2_legacy_memory(
         inputs.pick(|f| f.prg_ram_bytes, inferred_ram(ram), inputs.source),
         inputs.pick(|f| f.prg_nvram_bytes, inferred_ram(nvram), inputs.source),
     ))
+}
+
+/// Headers cannot state the 5 KiB inside the Taito X1-017. Read 8 KiB as that
+/// chip, and no memory at all as "not stated".
+fn x1_017_memory_hints(hints: &mut HardwareFields) {
+    let fields = [&mut hints.prg_ram_bytes, &mut hints.prg_nvram_bytes];
+    let stated = fields.iter().any(|bytes| bytes.unwrap_or(0) != 0);
+    for bytes in fields {
+        *bytes = match *bytes {
+            Some(size) if size == 8 * KIB => Some(5 * KIB),
+            other if stated => other,
+            _ => None,
+        };
+    }
 }
 
 const fn split_memory(size: usize, battery: bool) -> (usize, usize) {
@@ -1733,6 +1776,12 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "JALECO-JF-11" | "JALECO-JF-14" => (140, 0),
         "JALECO-JF-13" => (86, 0),
         "JALECO-JF-17" => (72, 0),
+        "UNL-8237" => (215, 0),
+        "UNL-8237A" => (215, 1),
+        "UNL-Sachen-8259A" => (141, 0),
+        "UNL-Sachen-8259B" => (138, 0),
+        "UNL-Sachen-8259C" => (139, 0),
+        "UNL-Sachen-8259D" => (137, 0),
         "JALECO-JF-16" => (78, 1),
         "TAITO-TC0190" => (33, 0),
         "TAITO-TC0690" => (48, 0),
@@ -1753,6 +1802,10 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "CAMERICA-BF9096" => (232, 0),
         "CAMERICA-BF9096A" => (232, 1),
         "ACTION53" => (28, 0),
+        "UNL-22211" => (132, 0),
+        "UNL-YOKO" => (264, 0),
+        "COOLBOY" => (268, 0),
+        "MINDKIDS" => (268, 1),
         _ => return None,
     })
 }

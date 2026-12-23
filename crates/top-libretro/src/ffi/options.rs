@@ -738,6 +738,13 @@ fn refresh_session(environment: Environment, session: &mut Session) -> bool {
         if accepted && option.takes_effect_on_load {
             message::toggled(environment, &option, &value);
         }
+        // A converter pad swap is live: its button names change with it.
+        if accepted
+            && option.key == PbcLaunch::PAD
+            && let Session::Md(md) = &*session
+        {
+            super::input::register_converter_pad(environment, md.pbc_uses_md_pad());
+        }
     }
     if changed_display {
         visibility(
@@ -798,6 +805,11 @@ fn changes(environment: Environment, settings: &MdSettings) -> (Vec<(OptionDef, 
             settings.value(&opt.key).unwrap_or_default(),
             value,
         ) {
+            // A value the frontend changed in this same batch is explicit and
+            // wins: the seed neither replaces it nor is written back over it.
+            if edits.iter().any(|(explicit, _)| explicit.key == key) {
+                continue;
+            }
             let Some(def) = settings.schema().iter().find(|def| def.key == key) else {
                 continue;
             };
@@ -812,6 +824,78 @@ fn changes(environment: Environment, settings: &MdSettings) -> (Vec<(OptionDef, 
     }
     edits.extend(seeds);
     (edits, changed_display)
+}
+
+#[cfg(test)]
+mod mix_profile_seed_tests {
+    use super::*;
+    use std::{cell::RefCell, ffi::c_void};
+
+    thread_local! {
+        static WRITTEN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
+        match command {
+            abi::RETRO_ENVIRONMENT_GET_VARIABLE => {
+                // SAFETY: the query lends one live Variable and a C string key.
+                let variable = unsafe { &mut *data.cast::<abi::Variable>() };
+                let value = match unsafe { CStr::from_ptr(variable.key) }.to_bytes() {
+                    b"md_mix_profile" => c"custom",
+                    b"md_psg_volume" => c"50",
+                    _ => return false,
+                };
+                variable.value = value.as_ptr();
+                true
+            }
+            abi::RETRO_ENVIRONMENT_SET_VARIABLE => {
+                // SAFETY: the core lends one Variable holding two live C strings.
+                let variable = unsafe { &*data.cast::<abi::Variable>() };
+                let key = unsafe { CStr::from_ptr(variable.key) }
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                let value = unsafe { CStr::from_ptr(variable.value) }
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                WRITTEN.with_borrow_mut(|written| written.push((key, value)));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn picked<'a>(edits: &'a [(OptionDef, String)], key: &str) -> Vec<&'a str> {
+        edits
+            .iter()
+            .filter(|edit| edit.0.key == key)
+            .map(|edit| edit.1.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn explicit_volume_in_the_same_batch_as_custom_wins_over_the_seed() {
+        WRITTEN.with_borrow_mut(Vec::clear);
+        let settings = MdSettings::portable();
+        assert_eq!(settings.value("md_mix_profile"), Some("model1_va3"));
+        assert_eq!(settings.value("md_psg_volume"), Some("100"));
+
+        let (edits, changed_display) = changes(Environment(Some(environment)), &settings);
+
+        assert!(changed_display);
+        assert_eq!(picked(&edits, "md_mix_profile"), ["custom"]);
+        // The explicit 50% survives; the profile's 100% seed is dropped.
+        assert_eq!(picked(&edits, "md_psg_volume"), ["50"]);
+        // The key the batch left alone is still seeded and written back.
+        assert_eq!(picked(&edits, "md_fm_volume"), ["100"]);
+        WRITTEN.with_borrow(|written| {
+            assert_eq!(
+                written.as_slice(),
+                [("md_fm_volume".to_owned(), "100".to_owned())]
+            );
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1090,7 +1174,13 @@ mod enhancement_audit_tests {
         for option in super::super::ngcd::definitions(&super::super::ngcd::MenuProfile::EMPTY) {
             if option.key == "top_ngcd_bios" {
                 // Non-stock BIOS choices (Universe/diagnostic) are refused under Hardcore.
-                assert_eq!(option.enhancement, None, "{}", option.key);
+                assert_eq!(
+                    option.enhancement,
+                    Some(EnhancementClass::MachineAltering),
+                    "{}",
+                    option.key
+                );
+                assert!(!option.allowed_in_integrity_mode(), "{}", option.key);
             } else {
                 assert_eq!(
                     option.enhancement,
@@ -1105,7 +1195,21 @@ mod enhancement_audit_tests {
             match option.key.as_str() {
                 top_session::NEOGEO_BIOS_KEY => {
                     // Non-stock BIOS choices (Universe/debug) are refused under Hardcore.
-                    assert_eq!(option.enhancement, None, "{}", option.key);
+                    assert_eq!(
+                        option.enhancement,
+                        Some(EnhancementClass::MachineAltering),
+                        "{}",
+                        option.key
+                    );
+                    assert!(!option.allowed_in_integrity_mode(), "{}", option.key);
+                }
+                top_session::NEOGEO_RUN_AHEAD_KEY => {
+                    assert_eq!(
+                        option.enhancement,
+                        Some(EnhancementClass::InformedPresentation),
+                        "{}",
+                        option.key
+                    );
                 }
                 top_session::NEOGEO_CROP_304_KEY => {
                     assert_eq!(

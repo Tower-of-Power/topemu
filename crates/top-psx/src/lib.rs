@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Sony PlayStation board units: bus decode, memory control, interrupt
+//! controller, DMA, timers and the clock tree.
+//!
+//! # Used in
+//!
+//! - The first PlayStation, boards PU-7 to PU-23, and the PSone (PM-41), in
+//!   the three regions. A [`clock::ConsoleProfile`] names the differences.
+//!
+//! # Overview
+//!
+//! This crate holds the parts of the main board that are not a chip with a
+//! crate of its own. It depends on no processor and on no other chip: the
+//! machine crate wires the CPU, the geometry engine, the graphics, sound,
+//! motion-decoder and CD-ROM chips to the structures defined here.
+//!
+//! | Module | Hardware |
+//! |---|---|
+//! | [`map`] | address segments, the physical memory map and the bus decode |
+//! | [`memctl`] | memory control registers and the RAM size register |
+//! | [`irq`] | `I_STAT` and `I_MASK` |
+//! | [`dma`] | the seven DMA channels with their control and interrupt registers |
+//! | [`timers`] | the three 16-bit timers |
+//! | [`clock`] | oscillators, dividers, line and frame lengths, console profiles |
+//!
+//! Every module starts with its own specification. The research note and the
+//! plan are in `docs/research/psx/`. Nothing here was compiled when it was
+//! written (plan ticket T4).
+//!
+//! # Known unknowns
+//!
+//! - U-4501: bus wait cycles per region ([`memctl`]).
+//! - U-4570: phase between the two oscillators ([`clock`]).
+//! - U-4580 to U-4586: listed in the modules that raise them.
+//!
+//! # References
+//!
+//! 1. `psx-spx`, the community PlayStation specification,
+//!    <https://psx-spx.consoledev.net/>. Each module names the pages it uses.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "register fields are explicit fixed-width bit patterns"
+)]
+#![allow(
+    clippy::doc_markdown,
+    reason = "product and signal names in prose; the workspace list of valid words is extended when the crate joins the workspace"
+)]
+#![allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "register blocks are `Copy` for the state codec and are still used through references"
+)]
+
+pub mod clock;
+pub mod dma;
+pub mod irq;
+pub mod map;
+pub mod memctl;
+pub mod timers;
+
+pub use clock::{Board, ConsoleProfile, ConsoleRegion, GpuGeneration, Ratio, VideoStandard};
+pub use dma::{Channel, Device, Direction, Dma, Plan, SyncMode};
+pub use irq::{InterruptController, Source};
+pub use map::{Access, Region, Segment, decode, segment, translate};
+pub use memctl::{CommonDelay, DelaySize, MemoryControl, RamWindow, Register};
+pub use timers::{ClockSource, Gate, Hits, Timer, Timers, Which};

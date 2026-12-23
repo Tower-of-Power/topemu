@@ -961,3 +961,16 @@ fn st_savestate_rejects_composition_mismatches() {
         assert_eq!(other.cut(), initial_cut);
     }
 }
+
+#[test]
+fn play_fast_matches_the_reference_with_two_slots() {
+    let bios = snes_st_synthetic_bios(&BIOS_DISPATCH_PROGRAM, 0x8000, 0x5A);
+    let rom_a = snes_st_synthetic_mini_cart(&SLOT_A_LINK_PROGRAM, 4, SLOT_A_MAGIC, 2);
+    let rom_b = snes_st_synthetic_mini_cart(&[], 4, SLOT_B_MAGIC, 2);
+    for (a, b) in [(true, true), (true, false), (false, true)] {
+        let boot = || boot_synth(&bios, mount_slot(a, &rom_a), mount_slot(b, &rom_b)).unwrap();
+        for reset_at in [None, Some(25_001), Some(39_375)] {
+            super::assert_play_matches_reference(boot, reset_at);
+        }
+    }
+}

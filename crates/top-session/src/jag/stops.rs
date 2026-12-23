@@ -18,7 +18,7 @@ use super::{
     metrics::{Load, Profile},
     video_debug::Recorder,
 };
-use crate::M68K;
+use crate::{M68K, debug::memory_search::Search};
 
 const WRITES: usize = 32_768;
 pub(super) const OP: SourceId = SourceId(debug::OP as u32 + 32);
@@ -187,6 +187,7 @@ pub(super) struct Debug {
     pub load: Option<Box<Load>>,
     pub bus_timeline: Option<Box<Load>>,
     pub profile_epoch: u64,
+    pub search: Option<Search>,
     next_id: RuleId,
     progress: Progress,
     trial: Progress,
@@ -249,6 +250,7 @@ impl Debug {
     }
 
     pub fn restored(&mut self, cut: Time, hold: (Option<u8>, u64)) {
+        self.search = None;
         self.invalidate_resume();
         self.progress = Progress::default();
         self.trial = Progress::default();
@@ -264,8 +266,8 @@ impl Debug {
             **timeline = Load::new(cut, hold).with_timeline();
         }
         self.video = self.video.as_ref().map(|_| Recorder::default());
-        if let Some((_, recorder)) = &mut self.devices {
-            *recorder = super::device_debug::Recorder::default();
+        if let Some((page, recorder)) = &mut self.devices {
+            *recorder = super::device_debug::Recorder::new(*page);
         }
         self.faults = self.faults.as_ref().map(|_| Box::default());
     }
@@ -476,7 +478,15 @@ impl Debugger for Debug {
     }
 
     fn cd_enabled(&self) -> bool {
-        matches!(self.devices, Some((JagDeviceCapture::Cd, _)))
+        matches!(
+            self.devices,
+            Some((JagDeviceCapture::Cd | JagDeviceCapture::CdBios, _))
+        )
+    }
+
+    fn cd_bios_returns(&self) -> Option<Vec<u32>> {
+        let (_, recorder) = self.devices.as_ref()?;
+        Some(recorder.calls.as_ref()?.returns())
     }
 
     fn faults_enabled(&self) -> bool {

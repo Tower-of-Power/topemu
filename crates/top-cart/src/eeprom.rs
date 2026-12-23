@@ -127,6 +127,8 @@
 
 use top_state::{MemBlock, pod_enum, pod_struct};
 
+pub(crate) mod parallel;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Part {

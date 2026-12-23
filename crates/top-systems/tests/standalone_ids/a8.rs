@@ -29,7 +29,7 @@ fn a8_xegs_resource_and_cold_identity() {
     assert_eq!(identity.behaviour_epoch, 1);
     assert_eq!(
         identity.fingerprint,
-        0x7982_a2a8_f695_d65f_21f8_a4dc_43d0_3c0c_u128.to_be_bytes()
+        0xe91b_e3af_1d3f_644a_a7b2_6479_6756_9ef7_u128.to_be_bytes()
     );
 
     let mut changed = config;

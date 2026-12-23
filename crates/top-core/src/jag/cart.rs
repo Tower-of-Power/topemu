@@ -13,9 +13,21 @@
 //! on the shared device deadline. The cartridge adapter never decides boot
 //! acceptance. A reported red startup screen has a retail firmware diagnostic
 //! (U-2807 covers the revision-specific signatures for automatic detection).
+//!
+//! A [Skunkboard](../../../top-cart/src/skunkboard.rs) takes the place of the
+//! ordinary cartridge. It answers the whole window, takes writes, has a state
+//! chunk of its own and keeps its flash as the cartridge's save image.
+//!
+//! A [GameDrive](../../../top-cart/src/gamedrive.rs) shows an image of up to
+//! 16 MiB through its pages, beside an ordinary EEPROM (U-3777), and answers
+//! in GPIO2. It hands out TopEmu's own GDBIOS block.
 
 use sha1::{Digest, Sha1};
-use top_cart::microwire::{Continuation, Eeprom, Part, Timing};
+use top_cart::{
+    gamedrive::{GameDrive, MEMORY_LEN, gdbios},
+    microwire::{Continuation, Eeprom, Part, Timing},
+    skunkboard::{FLASH_LEN, Skunkboard},
+};
 use top_state::MemId;
 use top_time::JagTimebase;
 
@@ -34,6 +46,12 @@ pub(super) const EEPROM: MemId = MemId {
     path: CHUNK.1,
     key: 16,
 };
+pub(super) const SKUNKBOARD: ([u8; 4], [u8; 4]) = (*b"JSKB", [6, 1, 0, 0]);
+pub(super) const SKUNKBOARD_VERSION: u16 = 1;
+pub(super) const GAMEDRIVE: ([u8; 4], [u8; 4]) = (*b"JGDV", [6, 2, 0, 0]);
+pub(super) const GAMEDRIVE_VERSION: u16 = 1;
+/// Firmware and ASIC versions: the oldest firmware that programs accept.
+const GAMEDRIVE_VERSIONS: [u16; 2] = [0x0111, 0x0100];
 
 const MIB: usize = 0x10_0000;
 const MAX_LEN: usize = 0x5f_ff00;
@@ -50,6 +68,16 @@ pub enum CartridgeFormat {
     J64,
 }
 
+/// The circuit around the cartridge's memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CartridgeBoard {
+    #[default]
+    Standard,
+    /// Revision 2 or 3, with flash.
+    Skunkboard,
+    GameDrive,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CartridgeProfile {
     pub rom_bytes: usize,
@@ -60,6 +88,16 @@ const DEFAULT_EEPROM: Part = Part::C46;
 
 const PROFILES: [([u8; 20], CartridgeProfile); 0] = [];
 
+fn profile(sha1: [u8; 20], rom_bytes: usize) -> CartridgeProfile {
+    PROFILES
+        .iter()
+        .find_map(|(hash, profile)| (*hash == sha1).then_some(*profile))
+        .unwrap_or(CartridgeProfile {
+            rom_bytes,
+            eeprom: Some(DEFAULT_EEPROM),
+        })
+}
+
 /// Resolved retail cartridge. The container declaration is excluded from
 /// media identity because both formats expose the same guest bytes.
 #[derive(Clone)]
@@ -67,9 +105,58 @@ pub struct Cartridge {
     pub(super) image: Image,
     sha1: [u8; 20],
     profile: CartridgeProfile,
+    board: CartridgeBoard,
 }
 
 impl Cartridge {
+    /// A Skunkboard of revision 2 or 3 with `flash` at the start of its flash
+    /// and the rest blank. That is the board's 8 KiB firmware, or a dump of a
+    /// board. Programs written later are save data and no part of this image.
+    ///
+    /// # Errors
+    /// The image is empty or larger than the flash.
+    pub fn skunkboard(flash: &[u8]) -> Result<Self, JagBootError> {
+        if flash.is_empty() || flash.len() > FLASH_LEN {
+            return Err(JagBootError::CartridgeLength(flash.len()));
+        }
+        Ok(Self {
+            image: Image::new(flash),
+            sha1: Sha1::digest(flash).into(),
+            // No ordinary cartridge is this large, so the length also keeps
+            // the machine identities apart.
+            profile: CartridgeProfile {
+                rom_bytes: FLASH_LEN,
+                eeprom: None,
+            },
+            board: CartridgeBoard::Skunkboard,
+        })
+    }
+
+    /// A GameDrive with this image loaded, without a memory card. A copier
+    /// header is removed as for an ordinary cartridge.
+    ///
+    /// # Errors
+    /// The image is empty or larger than the board's memory.
+    pub fn gamedrive(bytes: &[u8]) -> Result<Self, JagBootError> {
+        let bytes = Self::normalized_bytes(bytes);
+        if bytes.is_empty() || bytes.len() > MEMORY_LEN {
+            return Err(JagBootError::CartridgeLength(bytes.len()));
+        }
+        let sha1 = Sha1::digest(bytes).into();
+        Ok(Self {
+            image: Image::new(bytes),
+            sha1,
+            // As for the Skunkboard, the length keeps the identities apart.
+            profile: profile(sha1, MEMORY_LEN),
+            board: CartridgeBoard::GameDrive,
+        })
+    }
+
+    #[must_use]
+    pub const fn board(&self) -> CartridgeBoard {
+        self.board
+    }
+
     /// Bytes exposed on ROM1 after removing a recognized copier header.
     #[must_use]
     pub fn normalized_bytes(bytes: &[u8]) -> &[u8] {
@@ -96,18 +183,27 @@ impl Cartridge {
             return Err(JagBootError::CartridgeLength(bytes.len()));
         }
         let sha1: [u8; 20] = Sha1::digest(bytes).into();
-        let profile = PROFILES
-            .iter()
-            .find_map(|(hash, profile)| (*hash == sha1).then_some(*profile))
-            .unwrap_or(CartridgeProfile {
-                rom_bytes: bytes.len(),
-                eeprom: Some(DEFAULT_EEPROM),
-            });
         Ok(Self {
             image: Image::new(bytes),
             sha1,
-            profile,
+            profile: profile(sha1, bytes.len()),
+            board: CartridgeBoard::Standard,
         })
+    }
+
+    /// Fit an upload `offset` bytes into the window, with `$FF` below it. The
+    /// profile table is keyed by the uploaded bytes, because the filler is not
+    /// part of any dump. The caller has checked the range.
+    pub(super) fn fitted(offset: usize, upload: &[u8]) -> Self {
+        let mut bytes = alloc::vec![0xff; offset];
+        bytes.extend_from_slice(upload);
+        let sha1 = Sha1::digest(&bytes).into();
+        Self {
+            profile: profile(Sha1::digest(upload).into(), bytes.len()),
+            image: Image::new(&bytes),
+            sha1,
+            board: CartridgeBoard::Standard,
+        }
     }
 
     /// The ROM1 payload after copier header normalization.
@@ -149,6 +245,8 @@ impl System<Jag> {
 pub(super) struct Cart {
     cartridge: Option<Cartridge>,
     pub eeprom: Option<Eeprom>,
+    pub skunkboard: Option<Skunkboard>,
+    pub gamedrive: Option<GameDrive>,
 }
 
 impl Cart {
@@ -164,7 +262,80 @@ impl Cart {
                     EEPROM,
                 )
             });
-        Self { cartridge, eeprom }
+        let block = |path, key| MemId { path, key };
+        let fitted = |board| cartridge.as_ref().filter(|cart| cart.board == board);
+        let skunkboard = fitted(CartridgeBoard::Skunkboard).and_then(|cart| {
+            Skunkboard::new(
+                &cart.image.bytes,
+                grid.ticks_per_second(),
+                block(SKUNKBOARD.1, 16),
+                block(SKUNKBOARD.1, 17),
+            )
+        });
+        let gamedrive = fitted(CartridgeBoard::GameDrive).and_then(|cart| {
+            GameDrive::new(
+                &cart.image.bytes,
+                &gdbios::block(),
+                GAMEDRIVE_VERSIONS,
+                grid.ticks_per_second(),
+                block(GAMEDRIVE.1, 16),
+            )
+        });
+        Self {
+            cartridge,
+            eeprom,
+            skunkboard,
+            gamedrive,
+        }
+    }
+
+    /// Whether the window is plain ROM: a read has no effect and its bytes
+    /// never change.
+    pub const fn is_rom(&self) -> bool {
+        self.skunkboard.is_none() && self.gamedrive.is_none()
+    }
+
+    /// One bus beat. The Skunkboard takes it as 16-bit accesses: a byte read
+    /// reads its whole word, and only whole words are written (U-3765).
+    /// A 32-bit cartridge setting, which its firmware never selects, also gets
+    /// successive words.
+    pub fn access(&mut self, beat: Beat, base: u32, write: bool, at: u64) -> u64 {
+        let Some(board) = &mut self.skunkboard else {
+            if !write {
+                return self.read(beat, base);
+            }
+            if let Some(board) = &mut self.gamedrive {
+                let start = beat.addr.wrapping_sub(base);
+                for (lane, offset) in (0..beat.len).zip(start..) {
+                    if beat.byte_enable & (0x80 >> lane) != 0 {
+                        board.write(offset, beat.data[usize::from(lane)]);
+                    }
+                }
+            }
+            return 0;
+        };
+        let start = beat.addr.wrapping_sub(base);
+        let end = start + u32::from(beat.len);
+        let mut value = 0;
+        for word in (start & !1..end).step_by(2) {
+            if write {
+                if word < start || word + 2 > end {
+                    continue;
+                }
+                let lane = (word - start) as usize;
+                if (beat.byte_enable << lane) & 0xc0 == 0xc0 {
+                    let data = [beat.data[lane], beat.data[lane + 1]];
+                    board.write(word, u16::from_be_bytes(data), at);
+                }
+            } else {
+                for (byte, lane) in board.read(word, at).to_be_bytes().into_iter().zip(word..) {
+                    if (start..end).contains(&lane) {
+                        value = (value << 8) | u64::from(byte);
+                    }
+                }
+            }
+        }
+        value
     }
 
     pub fn continuation(&self) -> Continuation {
@@ -177,7 +348,20 @@ impl Cart {
         self.eeprom.as_ref().is_none_or(Eeprom::data_out)
     }
 
+    /// What a read returns, without its effects.
     pub fn read(&self, beat: Beat, base: u32) -> u64 {
+        if let Some(board) = &self.skunkboard {
+            let start = beat.addr.wrapping_sub(base);
+            return (start..start + u32::from(beat.len)).fold(0, |value, at| {
+                let word = board.peek(at & !1).to_be_bytes();
+                (value << 8) | u64::from(word[(at & 1) as usize])
+            });
+        }
+        if let Some(board) = &self.gamedrive {
+            let start = beat.addr.wrapping_sub(base);
+            return (start..start + u32::from(beat.len))
+                .fold(0, |value, at| (value << 8) | u64::from(board.read(at)));
+        }
         let Some(cart) = &self.cartridge else {
             return super::board::read_image(None, beat, base);
         };
@@ -198,9 +382,21 @@ impl Device for Cart {
         if let Some(eeprom) = &mut self.eeprom {
             eeprom.select();
         }
+        // The Skunkboard's logic does not see the console's reset. What the
+        // GameDrive does is not known, and it keeps its state too (U-3772).
     }
 
     fn save_image(&self, kind: SaveKind) -> Option<SaveImage<'_>> {
+        if let Some(board) = self
+            .skunkboard
+            .as_ref()
+            .filter(|_| kind == SaveKind::Cartridge)
+        {
+            return Some(SaveImage {
+                generation: board.state().generation,
+                bytes: board.flash.bytes(),
+            });
+        }
         let eeprom = self
             .eeprom
             .as_ref()
@@ -212,16 +408,31 @@ impl Device for Cart {
     }
 
     fn seed_save(&mut self, kind: SaveKind, bytes: &[u8]) -> bool {
-        self.eeprom.as_mut().is_some_and(|eeprom| {
-            kind == SaveKind::Cartridge
-                && bytes.len() == eeprom.memory.len()
-                && eeprom.memory.write(0, bytes)
-        })
+        let memory = match (&mut self.eeprom, &mut self.skunkboard) {
+            (_, Some(board)) => &mut board.flash,
+            (Some(eeprom), None) => &mut eeprom.memory,
+            (None, None) => return false,
+        };
+        kind == SaveKind::Cartridge && bytes.len() == memory.len() && memory.write(0, bytes)
     }
 
     fn mmio(&mut self, beat: Beat, write: bool, at: u64) -> Option<u64> {
-        let eeprom = self.eeprom.as_mut()?;
         let (data, mask) = beat.word();
+        if let Some(board) = &mut self.gamedrive
+            && (0xf1_6000..0xf1_7000).contains(&beat.addr)
+        {
+            let address = beat.addr & !1;
+            if !write {
+                let word = board.read_register(address, at)?;
+                return Some(beat.select_word(word));
+            }
+            // Every register uses its low byte (U-3773).
+            if mask & 1 != 0 {
+                board.write_register(address, data, at);
+            }
+            return None;
+        }
+        let eeprom = self.eeprom.as_mut()?;
         if mask & 1 != 0 {
             match beat.addr & 0x00ff_fffe {
                 0xf1_4800 => eeprom.clock(write && data & 1 != 0, at),
@@ -233,12 +444,25 @@ impl Device for Cart {
     }
 
     fn deadline(&self) -> Option<u64> {
-        self.eeprom.as_ref().and_then(Eeprom::deadline)
+        [
+            self.eeprom.as_ref().and_then(Eeprom::deadline),
+            self.skunkboard.as_ref().and_then(Skunkboard::deadline),
+            self.gamedrive.as_ref().and_then(GameDrive::deadline),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn host_cut(&mut self, at: u64) {
         if let Some(eeprom) = &mut self.eeprom {
             eeprom.advance(at);
+        }
+        if let Some(board) = &mut self.skunkboard {
+            board.advance(at);
+        }
+        if let Some(board) = &mut self.gamedrive {
+            board.advance(at);
         }
     }
 }
@@ -277,5 +501,18 @@ mod tests {
         let oversize = vec![0xff; MAX_LEN + 1];
         assert!(Cartridge::parse(&oversize[..MAX_LEN], CartridgeFormat::J64).is_ok());
         assert!(Cartridge::parse(&oversize, CartridgeFormat::Raw).is_err());
+
+        assert!(Cartridge::skunkboard(&[]).is_err());
+        assert!(Cartridge::skunkboard(&vec![0; FLASH_LEN + 1]).is_err());
+        let board = Cartridge::skunkboard(&[0; 0x2000]).unwrap();
+        assert_eq!(board.board(), CartridgeBoard::Skunkboard);
+        assert_eq!(raw.board(), CartridgeBoard::Standard);
+
+        assert!(Cartridge::gamedrive(&[]).is_err());
+        assert!(Cartridge::gamedrive(&vec![0; MEMORY_LEN + 1]).is_err());
+        let drive = Cartridge::gamedrive(&oversize).unwrap();
+        assert_eq!(drive.board(), CartridgeBoard::GameDrive);
+        assert_eq!(drive.profile().eeprom, Some(Part::C46));
+        assert_eq!(board.profile().eeprom, None);
     }
 }

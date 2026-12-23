@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 use top_bus::av::{AudioSink, FrameSink};
 use top_bus::{Observer, ProbeEvent, SourceId};
-use top_state::Slot;
+use top_state::{MemId, PAGE, Slot, Stateful};
 use top_time::{DomainId, Time};
 
 use crate::exec::{
@@ -10,7 +10,10 @@ use crate::exec::{
     take_ties,
 };
 use crate::md::MdPass;
-use crate::{Composition, Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System};
+use crate::{
+    Composition, DebugWriteMemoryError, Inspect, Rewind, RuleMatch, RunOutcome, StopRequest,
+    StopSite, System,
+};
 
 type Profile<const L: bool, const GRID: bool, const PEER: bool> = super::S32xProfile<L, GRID, PEER>;
 
@@ -94,7 +97,49 @@ impl super::XIsland {
                 .ok()
                 .map(|data| data.to_le_bytes()[0]);
         }
+        if let Some((page, offset, _)) = self.video.debug_draw_byte(address) {
+            return page.bytes().get(offset).copied();
+        }
         self.pair.storage_byte(chip, address)
+    }
+
+    /// Every stored copy of the RAM byte behind an SH-2 address: SDRAM or the
+    /// drawn frame buffer page, then any line that either cache holds for it.
+    fn debug_sh_copies(&self, address: u32) -> Option<Vec<(MemId, usize)>> {
+        // Regions 0 and 1 are the cached and uncached views of external memory.
+        if address >> 29 > 1 {
+            return None;
+        }
+        let physical = address & 0x1fff_ffff;
+        let mut copies = Vec::with_capacity(3);
+        if let Some((page, offset, overwrite)) = self.video.debug_draw_byte(physical) {
+            if overwrite {
+                return None;
+            }
+            copies.push((page.id(), offset));
+        } else {
+            let offset = physical
+                .checked_sub(super::pair::SDRAM_BASE)
+                .filter(|&offset| offset < 0x0200_0000)?;
+            let mut sdram = None;
+            self.pair.blocks(|block| {
+                // The first block is the SDRAM itself.
+                sdram.get_or_insert((block.id(), block.bytes().len()));
+            });
+            let (id, len) = sdram?;
+            copies.push((id, offset as usize & (len - 1)));
+        }
+        for (chip, scalars) in self.pair.inspect().iter().enumerate() {
+            if let Some(way) = scalars.cache.lookup(physical) {
+                self.pair.blocks(|block| {
+                    if block.id().path == super::pair::CHIP_PATHS[chip] {
+                        // Four ways of 1 KiB.
+                        copies.push((block.id(), (way << 10) | (physical as usize & 0x3ff)));
+                    }
+                });
+            }
+        }
+        Some(copies)
     }
 }
 impl<const LINK: bool, const GRID: bool, const PEER: bool>
@@ -105,34 +150,35 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         let m = &self.machine.sys;
         S32xDebugView {
             cut: self.cut(),
-            main: m.m.board.main_registers(),
-            sound: m.m.board.sound_registers(),
-            sh: m.x.pair.inspect(),
-            sh_retired: m.x.pair.retired(),
-            sh_private_clocks: PEER.then_some(m.x.pair.turns.clocks),
-            adapter: m.map.inspect(),
-            encoder: m.map.irq.inspect(),
-            vdp: m.x.video.regs.inspect(),
-            pwm: m.x.pwm.inspect(
-                m.map
+            main: m.md.main_registers(),
+            sound: m.md.sound_registers(),
+            sh: m.slot.island.pair.inspect(),
+            sh_retired: m.slot.island.pair.retired(),
+            sh_private_clocks: PEER.then_some(m.slot.island.pair.turns.clocks),
+            adapter: m.slot.link.map.inspect(),
+            encoder: m.slot.link.map.irq.inspect(),
+            vdp: m.slot.island.video.regs.inspect(),
+            pwm: m.slot.island.pwm.inspect(
+                m.slot
+                    .link
+                    .map
                     .sh_read_high
-                    .filter(|_| super::pwm::Pwm::sh(m.pair_comm_cycle.req())),
+                    .filter(|_| super::pwm::Pwm::sh(m.slot.link.pair_comm_cycle.req())),
             ),
-            dreq: if m.x.cooperative.active {
-                m.x.cooperative.devices.inspect()
+            dreq: if m.slot.island.cooperative.active {
+                m.slot.island.cooperative.devices.inspect()
             } else {
-                m.x.fifo.inspect()
+                m.slot.island.fifo.inspect()
             },
-            comm: m.x.pair.comm.bytes,
-            sh_transactions: m.x.pair.debug_records(),
-            md_transaction: m.comm_cycle,
-            sh_transaction: m.pair_comm_cycle,
+            comm: m.slot.island.pair.comm.bytes,
+            sh_transactions: m.slot.island.pair.debug_records(),
+            md_transaction: m.slot.link.comm_cycle,
+            sh_transaction: m.slot.link.pair_comm_cycle,
         }
     }
     /// Copy a stable memory block, including caches, SDRAM and both pages.
     #[must_use]
     pub fn debug_memory(&self, id: top_state::MemId) -> Option<alloc::vec::Vec<u8>> {
-        use top_state::Stateful;
         let mut bytes = None;
         self.machine.sys.blocks(|b| {
             if b.id() == id {
@@ -145,8 +191,81 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
     #[must_use]
     pub fn debug_sh_byte(&self, master: u8, address: u32) -> Option<u8> {
         let m = &self.machine.sys;
-        m.x.debug_sh_storage(&m.m.board, self.cut().edge, master, address)
+        m.slot
+            .island
+            .debug_sh_storage(&m.md, self.cut().edge, master, address)
     }
+    /// Store bytes in the RAM of an SH-2 address at the current cut, as a host
+    /// edit outside the machine's time. Returns whether a byte changed.
+    ///
+    /// SDRAM and the normal image of the frame buffer page being drawn are
+    /// admitted, through the cached or the uncached view. A line that either
+    /// SH-2 holds for the same address is updated, so both agree with the RAM.
+    /// The overwrite image, the palette, registers, cache arrays, boot ROM and
+    /// cartridge are refused. Buffered frame buffer writes still land later, and
+    /// an instruction already in a pipeline runs as it was fetched.
+    ///
+    /// # Errors
+    /// Returns the refusal; nothing is applied on error.
+    ///
+    /// # Panics
+    /// Panics only if a validated byte is outside its own storage.
+    pub fn debug_write_sh(
+        &mut self,
+        address: u32,
+        bytes: &[u8],
+    ) -> Result<bool, DebugWriteMemoryError> {
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        let mut writes: Vec<(MemId, usize, u8)> = Vec::with_capacity(bytes.len());
+        for (i, &value) in bytes.iter().enumerate() {
+            let at = u32::try_from(i)
+                .ok()
+                .and_then(|i| address.checked_add(i))
+                .ok_or(DebugWriteMemoryError::InvalidTarget)?;
+            let copies = self
+                .machine
+                .sys
+                .slot
+                .island
+                .debug_sh_copies(at)
+                .ok_or(DebugWriteMemoryError::Refused)?;
+            writes.extend(copies.into_iter().map(|(id, offset)| (id, offset, value)));
+        }
+        // The write barrier takes whole pages, so merge each page once.
+        let mut pages: Vec<(MemId, usize)> = Vec::new();
+        for &(id, offset, _) in &writes {
+            if !pages.contains(&(id, offset / PAGE)) {
+                pages.push((id, offset / PAGE));
+            }
+        }
+        let mut changed = false;
+        for (id, page) in pages {
+            let start = page * PAGE;
+            let mut image = Vec::new();
+            self.machine.sys.blocks(|block| {
+                if block.id() == id {
+                    let end = (start + PAGE).min(block.bytes().len());
+                    image = block.bytes()[start..end].to_vec();
+                }
+            });
+            for &(at, offset, value) in &writes {
+                if at == id && offset / PAGE == page {
+                    image[offset - start] = value;
+                }
+            }
+            changed |= self
+                .machine
+                .import_page(id, page, &image)
+                .expect("validated RAM page");
+        }
+        if changed {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(changed)
+    }
+
     pub fn run_stoppable<O, R>(
         &mut self,
         exec: &mut Inspect<O>,
@@ -211,13 +330,12 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             }
         }
         self.validate_receipts();
-        self.machine.sys.x.video.capture = Some(alloc::boxed::Box::new(
+        self.machine.sys.slot.island.video.capture = Some(alloc::boxed::Box::new(
             super::video::Capture::new(from.edge),
         ));
         self.machine
             .sys
-            .m
-            .board
+            .md
             .begin_output(crate::MdOutput::default(), true);
         let entry = RunMark::take(exec);
         let mut publication = Publication::default();
@@ -249,15 +367,11 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             }
             publication.md.take()
         } else {
-            self.machine
-                .sys
-                .m
-                .board
-                .publish_output(&outcome, &mut (), audio)
+            self.machine.sys.md.publish_output(&outcome, &mut (), audio)
         };
         let end = self.cut().edge;
-        self.machine.sys.x.video.capture_until(end);
-        if let Some((mars, md)) = self.machine.sys.x.video.capture.take().zip(md) {
+        self.machine.sys.slot.island.video.capture_until(end);
+        if let Some((mars, md)) = self.machine.sys.slot.island.video.capture.take().zip(md) {
             *complete &= mars.compose(md, video, layers).is_none();
         }
         outcome
@@ -313,12 +427,12 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 return RunOutcome::StateError(error);
             }
             let mark = RunMark::take(exec);
-            publication.md = self.machine.sys.m.board.publish_output(
+            publication.md = self.machine.sys.md.publish_output(
                 &RunOutcome::<R>::Reached(cut),
                 &mut (),
                 publication,
             );
-            let saved_mars = self.machine.sys.x.video.capture.take();
+            let saved_mars = self.machine.sys.slot.island.video.capture.take();
 
             let mut instant =
                 self.probe_pass(exec, cut.edge, cut.edge + 1, Pass::Ties, discovery.irq_at);
@@ -327,7 +441,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 return RunOutcome::StateError(error);
             }
 
-            self.machine.sys.x.video.capture = saved_mars;
+            self.machine.sys.slot.island.video.capture = saved_mars;
             if let Some(error) = instant.audit_error {
                 return RunOutcome::AuditError(error);
             }
@@ -662,13 +776,13 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
     ) -> Result<[crate::MasterActivity; 7], top_state::StateError> {
         self.save(saved)?;
         if publication.md.is_none() {
-            publication.md = self.machine.sys.m.board.publish_output(
+            publication.md = self.machine.sys.md.publish_output(
                 &RunOutcome::<()>::Reached(cut),
                 &mut (),
                 publication,
             );
         }
-        let mars = self.machine.sys.x.video.capture.take();
+        let mars = self.machine.sys.slot.island.video.capture.take();
         top_state::load(&mut self.machine, entry)?;
         let edge = cut.edge - 1;
         if from < edge {
@@ -704,7 +818,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             edge,
         );
         top_state::load(&mut self.machine, saved)?;
-        self.machine.sys.x.video.capture = mars;
+        self.machine.sys.slot.island.video.capture = mars;
         Ok(activity.into_activities())
     }
 }

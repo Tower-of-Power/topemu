@@ -1,28 +1,137 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::NativeSession;
-use alloc::{collections::BTreeMap, vec::Vec};
+//! SH-2 debugger of the 32X sessions.
+//!
+//! One observer carries the rules, the step and the instruction trace of both
+//! the cartridge 32X and the 32X CD. A field without any of them runs Play.
+//!
+//! Watchpoints see every data access of the processor, whether its cache answers
+//! or not. DMA is not reported. The 32X CD runs the serial driver, which also
+//! shows the bus: there a cached read that misses fills a 16-byte line, and the
+//! watch reports each read of the fill ([`READ_WATCH_NOTE`]).
+use crate::{NativeSession, debug::trace::TraceBuffer};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use top_core::{
-    Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, S32xMachine, Slot, TableKind,
+    CycleKind, DebugWriteMemoryError, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
+    S32xMachine, Size, Slot, TableKind,
 };
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location, Probe,
-    Register, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop,
+    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MdProbeExt, Probe, Register, Rule,
+    RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
+    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
 };
 
 pub const SH_MASTER: SourceId = SourceId(3);
 pub const SH_SLAVE: SourceId = SourceId(4);
+pub const SH_MASTER_SPACE: AddressSpace = AddressSpace(3);
+pub const SH_SLAVE_SPACE: AddressSpace = AddressSpace(4);
+
+pub(crate) const READ_WATCH_NOTE: &str =
+    "A read that misses the cache loads 16 bytes, so the watch can stop on a neighbour.";
+/// Every byte lane of the 32-bit bus.
+const LANES: u8 = 0xf;
+const TRACE: [TraceCpuMask; 2] = [
+    TraceCpuMask::from_bits(1 << 4),
+    TraceCpuMask::from_bits(1 << 5),
+];
+pub(crate) const TRACE_CPUS: TraceCpuMask = TRACE[0].union(TRACE[1]);
+
+/// Bus access of an SH-2, with one lane bit per byte: bit 3 for the byte at a
+/// multiple of four, bit 0 for the last byte of that long.
+struct Access {
+    source: SourceId,
+    address: u32,
+    size: u32,
+    write: bool,
+    data: u32,
+}
+
+impl Access {
+    fn new(source: SourceId, address: u32, size: Size, kind: CycleKind, data: u32) -> Option<Self> {
+        let write = match kind {
+            CycleKind::Read | CycleKind::RmwRead | CycleKind::IoRead => false,
+            CycleKind::Write | CycleKind::RmwWrite | CycleKind::IoWrite => true,
+            _ => return None,
+        };
+        chip(source).ok()?;
+        Some(Self {
+            source,
+            address,
+            size: size as u32,
+            write,
+            data,
+        })
+    }
+
+    fn lane(address: u32) -> u8 {
+        8 >> (address & 3)
+    }
+
+    fn lanes(&self) -> u8 {
+        (0..self.size).fold(0, |lanes, i| {
+            lanes | Self::lane(self.address.wrapping_add(i))
+        })
+    }
+
+    fn matches(&self, rule: &Rule) -> bool {
+        let RuleSelector::Access {
+            addresses,
+            kind,
+            lanes,
+            value,
+            ..
+        } = &rule.selector
+        else {
+            return false;
+        };
+        let wanted = match kind {
+            AccessKind::Read => !self.write,
+            AccessKind::Write => self.write,
+            AccessKind::Execute => false,
+        };
+        wanted
+            && rule.source == self.source
+            && value.is_none_or(|value| value == u64::from(self.data))
+            && (0..self.size).any(|i| {
+                let address = self.address.wrapping_add(i);
+                Self::lane(address) & lanes != 0 && addresses.contains(&u64::from(address))
+            })
+    }
+
+    fn detail(&self) -> StopDetail {
+        StopDetail::Access {
+            space: AccessSpace::Architectural(AddressSpace(self.source.0)),
+            address: u64::from(self.address),
+            kind: if self.write {
+                AccessKind::Write
+            } else {
+                AccessKind::Read
+            },
+            lanes: self.lanes(),
+            phase: AccessPhase::Post,
+            value: Some(u64::from(self.data)),
+            status: None,
+        }
+    }
+}
+
+/// Instructions of the traced processors since the last commit.
+struct Journal {
+    cpus: TraceCpuMask,
+    seen: Vec<(Time, SourceId, u32)>,
+}
 pub(crate) const CPUS: [DebugCpu; 2] = [
     DebugCpu {
         source: SH_MASTER,
         name: "SH-2 master",
-        space: AddressSpace(3),
+        space: SH_MASTER_SPACE,
         address_digits: 8,
         ram_start: 0x0600_0000,
     },
     DebugCpu {
         source: SH_SLAVE,
         name: "SH-2 slave",
-        space: AddressSpace(4),
+        space: SH_SLAVE_SPACE,
         address_digits: 8,
         ram_start: 0x0600_0000,
     },
@@ -41,10 +150,12 @@ pub(crate) struct Breakpoints {
     step: Option<(RuleId, StepUnit)>,
     next: RuleId,
     pub(crate) writers: Option<crate::mdcd::WordWriters>,
+    trace: Option<Journal>,
 }
 impl Observer for Breakpoints {
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = top_core::bus_probes::NONE;
+    const SH2_DATA: bool = true;
     /// The rules here match instruction, instruction-end and handler-entry
     /// probes only. `RULE_EVENTS` is for observers that also fold announced
     /// handlers and batched MD events (`md_announced_handler`, `md_finish`),
@@ -63,7 +174,7 @@ impl Observer for Breakpoints {
 
     fn probe(&mut self, p: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
         let matches = match *p {
-            ProbeEvent::Insn { master, pc, .. } => {
+            ProbeEvent::Insn { master, pc, at } => {
                 let Some(source) = (self.source)(master) else {
                     return Flow::Continue;
                 };
@@ -75,10 +186,25 @@ impl Observer for Breakpoints {
                 if let Some(writers) = &mut self.writers {
                     writers.pc(source, pc);
                 }
+                if let Some(trace) = &mut self.trace
+                    && let Ok(chip) = chip(source)
+                    && trace.cpus.contains(TRACE[usize::from(chip - 3)])
+                {
+                    trace.seen.push((Time::md(at), source, pc));
+                }
                 self.rules
                     .iter()
                     .filter(|(_, r)| {
-                        r.source == source && r.selector == RuleSelector::Instruction { pc }
+                        r.source == source
+                            && match &r.selector {
+                                RuleSelector::Instruction { pc: wanted } => *wanted == pc,
+                                RuleSelector::Access {
+                                    kind: AccessKind::Execute,
+                                    addresses,
+                                    ..
+                                } => addresses.contains(&u64::from(pc)),
+                                _ => false,
+                            }
                     })
                     .map(|(&id, _)| RuleMatch {
                         rule_id: id,
@@ -98,6 +224,28 @@ impl Observer for Breakpoints {
                 })
                 .into_iter()
                 .collect(),
+            ProbeEvent::After {
+                master,
+                addr,
+                size,
+                data,
+                kind,
+                ..
+            } if !self.rules.is_empty() => {
+                let Some(access) = (self.source)(master)
+                    .and_then(|source| Access::new(source, addr, size, kind, data))
+                else {
+                    return Flow::Continue;
+                };
+                self.rules
+                    .iter()
+                    .filter(|(_, rule)| access.matches(rule))
+                    .map(|(&rule_id, _)| RuleMatch {
+                        rule_id,
+                        reason: access.detail(),
+                    })
+                    .collect()
+            }
             _ => return Flow::Continue,
         };
         if matches.is_empty() {
@@ -108,15 +256,21 @@ impl Observer for Breakpoints {
     }
 }
 impl Rewind for Breakpoints {
-    type Mark = Option<crate::mdcd::WordWriterMark>;
+    type Mark = (Option<crate::mdcd::WordWriterMark>, usize);
 
     fn mark(&mut self) -> Self::Mark {
-        self.writers.as_ref().map(crate::mdcd::WordWriters::mark)
+        (
+            self.writers.as_ref().map(crate::mdcd::WordWriters::mark),
+            self.trace.as_ref().map_or(0, |trace| trace.seen.len()),
+        )
     }
 
-    fn rewind(&mut self, mark: &Self::Mark) {
-        if let Some((writers, mark)) = self.writers.as_mut().zip(mark.as_ref()) {
-            writers.rewind(mark);
+    fn rewind(&mut self, (writers, seen): &Self::Mark) {
+        if let Some((live, mark)) = self.writers.as_mut().zip(writers.as_ref()) {
+            live.rewind(mark);
+        }
+        if let Some(trace) = &mut self.trace {
+            trace.seen.truncate(*seen);
         }
     }
 }
@@ -124,6 +278,9 @@ impl Rewind for Breakpoints {
 pub(crate) struct MarsDebugger<M: top_state::Stateful> {
     pub(crate) exec: Inspect<Breakpoints>,
     pub(crate) ceiling: Option<Slot<M>>,
+    trace: Option<TraceBuffer>,
+    trace_epoch: u64,
+    trace_seq: u64,
 }
 
 impl<const PEER: bool> Default for MarsDebugger<S32xMachine<false, true, PEER>> {
@@ -141,6 +298,7 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
                 step: None,
                 next: 0,
                 writers: None,
+                trace: None,
             },
             table,
         );
@@ -148,6 +306,9 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
         Self {
             exec,
             ceiling: None,
+            trace: None,
+            trace_epoch: 0,
+            trace_seq: 0,
         }
     }
 
@@ -155,15 +316,109 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
         self.exec.obs.step = None;
         self.exec.obs.writers = None;
         self.exec.invalidate_history();
+        let _ = self.clear_trace();
     }
 
     pub(crate) fn detach(&mut self) {
         self.reset_timeline();
         self.exec.obs.rules.clear();
+        self.set_trace(None);
     }
 
     pub(crate) fn armed(&self) -> bool {
         !self.exec.obs.rules.is_empty() || self.step_pending()
+    }
+
+    /// Whether the next field needs the observed run.
+    pub(crate) fn active(&self) -> bool {
+        self.armed() || self.trace.is_some()
+    }
+
+    pub(crate) fn trace_config(&self) -> Option<TraceConfig> {
+        self.trace.as_ref().map(TraceBuffer::config)
+    }
+
+    /// # Errors
+    /// Refuses a capacity or processor selection outside the SH-2s.
+    pub(crate) fn set_trace_logging(
+        &mut self,
+        config: Option<TraceConfig>,
+    ) -> Result<(), DebugError> {
+        if config.is_some_and(|config| !config.is_valid_for(TRACE_CPUS)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.set_trace(config);
+        Ok(())
+    }
+
+    fn set_trace(&mut self, config: Option<TraceConfig>) {
+        if self.trace_config() == config {
+            return;
+        }
+        if let Some(trace) = self.trace.take() {
+            self.trace_seq = trace.next_seq();
+            self.trace_epoch = self.trace_epoch.wrapping_add(1);
+        }
+        self.trace =
+            config.map(|config| TraceBuffer::new(config, self.trace_epoch, self.trace_seq));
+        self.exec.obs.trace = config.map(|config| Journal {
+            cpus: config.cpus,
+            seen: Vec::new(),
+        });
+    }
+
+    /// # Errors
+    /// `Unavailable` while the trace is off.
+    pub(crate) fn clear_trace(&mut self) -> Result<(), DebugError> {
+        let trace = self.trace.as_mut().ok_or(DebugError::Unavailable)?;
+        self.trace_epoch = self.trace_epoch.wrapping_add(1);
+        trace.clear(self.trace_epoch);
+        if let Some(journal) = &mut self.exec.obs.trace {
+            journal.seen.clear();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn trace_log(&self) -> TraceLogView {
+        self.trace.as_ref().map_or_else(
+            || TraceLogView {
+                epoch: self.trace_epoch,
+                ..TraceLogView::default()
+            },
+            TraceBuffer::view,
+        )
+    }
+
+    /// Move the retained instructions into the ring, in time order. `peek`
+    /// reads the instruction bytes now, at the end of the run that saw them.
+    pub(crate) fn commit_trace(&mut self, peek: impl Fn(u8, u32) -> Option<u8>) {
+        let (Some(trace), Some(journal)) = (&mut self.trace, &mut self.exec.obs.trace) else {
+            return;
+        };
+        journal
+            .seen
+            .sort_by_key(|&(at, source, _)| (at.edge, source.0));
+        for (cut, source, pc) in journal.seen.drain(..) {
+            let mut bytes = [0; MAX_TRACE_BYTES];
+            let mut len = 0;
+            if let Ok(chip) = chip(source)
+                && let (Some(high), Some(low)) = (peek(chip, pc), peek(chip, pc.wrapping_add(1)))
+            {
+                bytes[..2].copy_from_slice(&[high, low]);
+                len = 2;
+            }
+            trace.record(TraceEntry {
+                seq: 0,
+                cut,
+                source,
+                pc,
+                bank: None,
+                bytes,
+                len,
+                registers: None,
+                snes: None,
+            });
+        }
     }
 
     pub(crate) fn step_pending(&self) -> bool {
@@ -189,9 +444,7 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
     }
 
     pub(crate) fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
-        if !matches!(rule.selector, RuleSelector::Instruction { .. }) {
-            return Err(DebugError::Unsupported);
-        }
+        validate(&rule)?;
         let obs = &mut self.exec.obs;
         obs.next += 1;
         obs.rules.insert(obs.next, rule);
@@ -276,7 +529,122 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
     }
 }
 
+/// Instruction rules fit every processor. Access rules are for the SH-2s.
+fn validate(rule: &Rule) -> Result<(), DebugError> {
+    match &rule.selector {
+        RuleSelector::Instruction { .. } => Ok(()),
+        RuleSelector::Access {
+            space: AccessSpace::Architectural(space),
+            addresses,
+            kind,
+            lanes,
+            phase: AccessPhase::Post,
+            value,
+            status: None,
+            action: RuleAction::Stop,
+        } if chip(rule.source).is_ok() && space.0 == rule.source.0 => {
+            let execute = *kind == AccessKind::Execute;
+            let filters = if execute {
+                *lanes == 0 && value.is_none()
+            } else {
+                *lanes != 0
+                    && lanes & !LANES == 0
+                    && value.is_none_or(|value| value <= u64::from(u32::MAX))
+            };
+            if filters && !addresses.is_empty() && *addresses.end() <= u64::from(u32::MAX) {
+                Ok(())
+            } else {
+                Err(DebugError::InvalidTarget)
+            }
+        }
+        _ => Err(DebugError::Unsupported),
+    }
+}
+
+pub(crate) fn watch_range(source: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
+    chip(source).ok()?;
+    Some((0..=u64::from(u32::MAX), LANES))
+}
+
+pub(crate) fn read_watch_note(source: SourceId) -> Option<&'static str> {
+    chip(source).ok().map(|_| READ_WATCH_NOTE)
+}
+
+pub(crate) fn trace_cpu_choices() -> Vec<(TraceCpuMask, &'static str)> {
+    TRACE
+        .into_iter()
+        .zip(CPUS)
+        .map(|(mask, cpu)| (mask, cpu.name))
+        .collect()
+}
+
+pub(crate) fn disassemble(source: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
+    chip(source).ok()?;
+    let word = bytes.first_chunk::<2>()?;
+    Some(crate::sh_listing::instruction(
+        pc,
+        u16::from_be_bytes(*word),
+    ))
+}
+
+impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn md_raster_line(&self) -> Option<u16> {
+        None
+    }
+
+    fn md_read_watch_note(&self, _: SourceId) -> Option<&'static str> {
+        None
+    }
+}
+
 impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn md_ext(&self) -> Option<&dyn MdProbeExt> {
+        Some(self)
+    }
+    fn md_ext_mut(&mut self) -> Option<&mut dyn MdProbeExt> {
+        Some(self)
+    }
+    fn ram_write_watch(&self, source: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
+        watch_range(source)
+    }
+    fn trace_cpus(&self) -> TraceCpuMask {
+        if self.has_accelerator() || self.integrity_mode() {
+            TraceCpuMask::NONE
+        } else {
+            TRACE_CPUS
+        }
+    }
+    fn trace_cpu_choices(&self) -> Vec<(TraceCpuMask, &'static str)> {
+        if self.trace_cpus().is_empty() {
+            Vec::new()
+        } else {
+            trace_cpu_choices()
+        }
+    }
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.staging.debugger.trace_config()
+    }
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
+        self.staging.debugger.set_trace_logging(config)
+    }
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
+        Ok(self.staging.debugger.trace_log())
+    }
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
+        self.staging.debugger.clear_trace()
+    }
+    fn disassemble(&self, source: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
+        disassemble(source, pc, bytes)
+    }
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }
@@ -389,11 +757,94 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         }
         Err(DebugError::Unsupported)
     }
-    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+    /// Lane bits follow the watchpoints: bit 3 is the byte at `address`, which is
+    /// a multiple of four, and `value` is the long there.
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        check_write_time(at, self.cut())?;
+        let value = u32::try_from(value).map_err(|_| DebugError::InvalidTarget)?;
+        if lanes == 0 || lanes & !LANES != 0 || address & 3 != 0 {
+            return Err(DebugError::InvalidTarget);
+        }
+        // One contiguous run of lanes, so that the write is one transaction.
+        let first = lanes.leading_zeros() - 4;
+        let count = lanes.count_ones();
+        if lanes != (LANES >> first) & !(LANES >> (first + count)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let bytes = value.to_be_bytes();
+        self.store_sh(
+            space,
+            address + u64::from(first),
+            &bytes[first as usize..(first + count) as usize],
+        )
+    }
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        check_write_time(at, self.cut())?;
+        self.store_sh(space, address, bytes)
+    }
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.store_sh(space, address, bytes)
+    }
+}
+
+fn check_write_time(at: Time, cut: Time) -> Result<(), DebugError> {
+    if at.domain != cut.domain || at.edge > cut.edge {
+        Err(DebugError::InvalidTarget)
+    } else if at.edge < cut.edge {
+        Err(DebugError::Refused)
+    } else {
+        Ok(())
+    }
+}
+
+impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn store_sh(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
         if self.has_accelerator() || self.integrity_mode() {
             return Err(DebugError::Refused);
         }
-        Err(DebugError::Unsupported)
+        chip(SourceId(space.0))?;
+        let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let changed = self
+            .system
+            .debug_write_sh(address, bytes)
+            .map_err(|error| match error {
+                DebugWriteMemoryError::Provisional | DebugWriteMemoryError::Unavailable => {
+                    DebugError::Unavailable
+                }
+                DebugWriteMemoryError::Refused => DebugError::RefusedBecause(
+                    "Only SDRAM and the frame buffer page being drawn accept writes.",
+                ),
+                DebugWriteMemoryError::InvalidTarget => DebugError::InvalidTarget,
+            })?;
+        if changed {
+            self.integrity_gate.record_outside_write();
+            // The recorded inputs no longer lead to this state.
+            self.port_movie = None;
+        }
+        Ok(())
     }
 }
 

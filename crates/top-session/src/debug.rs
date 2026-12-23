@@ -12,6 +12,7 @@ mod access_observer;
 mod audio;
 mod bus_irq;
 pub(crate) mod byte_console;
+mod call_paths;
 pub(crate) mod cdl;
 pub(crate) mod cpu_profile;
 mod dma_fifo;
@@ -58,6 +59,7 @@ pub(crate) mod ngp;
 mod ngp_bios;
 mod ngp_cdl;
 mod ngp_condition;
+mod ngp_faults;
 mod ngp_profiler;
 mod ngp_views;
 pub(crate) mod pce_audio_cd;
@@ -2133,6 +2135,10 @@ impl top_host_api::MdProbeExt for DebugSession {
         // The Power Base Converter raster is a different machine's.
         let [_, line] = Probe::vdp(self).filter(|_| !self.is_pbc())?.raster;
         Some(line)
+    }
+
+    fn md_read_watch_note(&self, _: SourceId) -> Option<&'static str> {
+        None
     }
 }
 

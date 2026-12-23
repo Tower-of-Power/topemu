@@ -8,16 +8,18 @@ use top_core::{
     av::{self, PixelCode},
     gb::{
         GbInput, gb_buttons,
-        pair::{
-            GbPairIdentity, GbPairMachine, GbPairOutput, LcdState, PAIR_DELIVERY_TICKS, PrintedPage,
-        },
+        pair::{GbPairIdentity, GbPairMachine, GbPairOutput, LcdState, PrintedPage, Signal},
     },
 };
 pub use top_core::{
     System,
     gb::{
         Gb, GbConfig, GbExt, GbPairExt, GbProfile,
-        pair::{GbPair, GbPairOptions, GbSeat, IrRoute, SerialTopology},
+        pair::{
+            Adapter, Exchange, Fitting, GbPair, GbPairOptions, GbSeat, Handset, IrRoute,
+            LINE_LATENCY_TICKS, MEMORY_BYTES, PAIR_DELIVERY_TICKS, Phone, SerialTopology,
+            ServiceAnswer, ServiceEvent, ServiceRequest,
+        },
     },
 };
 use top_host_api::{
@@ -32,6 +34,9 @@ use top_state::Scratch;
 
 use crate::{FrameDigests, WriteAck, md::event_error, system::stopped};
 
+mod line;
+mod rewind;
+
 const WIDTH: usize = 160;
 const HEIGHT: usize = 144;
 const GAP: usize = 8;
@@ -43,7 +48,7 @@ pub const GB_AUDIO_FOCUS_KEY: &str = "gb.link.audio";
 // A session's journal starts at cold boot and survives all state loads.
 const TIMELINE_EPOCH: u64 = 0;
 const PRINTER_SOURCE: u32 = u32::from_be_bytes(*b"GBPT");
-const FILE_HEADER: &[u8] = b"GBPR\x00\x01";
+const FILE_HEADER: &[u8] = b"GBPR\x00\x02";
 
 const fn ratio(numerator: u64, denominator: u64) -> Ratio {
     Ratio {
@@ -86,6 +91,23 @@ impl Writer {
         });
         self.next_id = self.next_id.wrapping_add(1);
     }
+
+    fn take(&mut self) -> Option<GbPairSaveWrite> {
+        if self.flight.is_some() {
+            return None;
+        }
+        self.flight = self.queued.take();
+        self.flight.clone()
+    }
+
+    fn acknowledge(&mut self, id: u64, ack: WriteAck) {
+        if let Some(write) = self.flight.take_if(|job| job.id == id)
+            && ack == WriteAck::Incomplete
+            && self.queued.is_none()
+        {
+            self.queued = Some(write);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -109,6 +131,28 @@ impl GbPairOutput for SliceOutput {
     }
 }
 
+/// Where one advance puts its output.
+struct Outward<'a> {
+    capture: &'a mut SliceOutput,
+    handset: Option<&'a mut Handset>,
+}
+
+impl GbPairOutput for Outward<'_> {
+    fn pcm(&mut self, seat: GbSeat, batch: av::PcmBatch<'_>) {
+        self.capture.pcm(seat, batch);
+    }
+
+    fn printed(&mut self, page: PrintedPage) {
+        self.capture.printed(page);
+    }
+
+    fn phone(&mut self, at: u64, signal: Signal<'_>) {
+        if let Some(handset) = &mut self.handset {
+            handset.signal(signal, at);
+        }
+    }
+}
+
 /// A pair delivery front end. Durable writes and the print journal are host state.
 pub struct GbPairSession {
     system: Box<System<GbPair>>,
@@ -126,16 +170,25 @@ pub struct GbPairSession {
     digests: Option<[FrameDigests; 2]>,
     confirmed: BTreeSet<(u64, u64, u32, u16)>,
     writers: [Writer; 2],
+    /// The adapter memory that its writer already has.
+    mobile_saved: Option<[u8; MEMORY_BYTES]>,
+    mobile_writer: Writer,
     writers_detached: bool,
     writer_epoch: u64,
     movie: Option<GbPairMovie>,
     prediction: Option<Box<Slot<GbPairMachine>>>,
+    rewind: Option<crate::rewind::Ring>,
+    /// The phone on the adapter, if a telephone line is plugged in.
+    handset: Option<Handset>,
+    /// The end of the sound that [`Self::advance_on_line`] has handed out.
+    played: u64,
 }
 
 impl GbPairSession {
     #[must_use]
     pub fn from_gb_pair_system(system: System<GbPair>) -> Self {
         let scratch = Box::new(system.state_scratch());
+        let mobile_saved = system.gb_pair_mobile().map(|mobile| *mobile.memory());
         let mut session = Self {
             system: Box::new(system),
             scratch,
@@ -175,10 +228,15 @@ impl GbPairSession {
             digests: None,
             confirmed: BTreeSet::new(),
             writers: core::array::from_fn(|_| Writer::default()),
+            mobile_saved,
+            mobile_writer: Writer::default(),
             writers_detached: false,
             writer_epoch: 0,
             movie: None,
             prediction: None,
+            rewind: None,
+            handset: None,
+            played: 0,
         };
         session.refresh_levels();
         session.compose();
@@ -249,23 +307,30 @@ impl GbPairSession {
     }
 
     pub fn take_save_write(&mut self, seat: GbSeat) -> Option<GbPairSaveWrite> {
-        let writer = &mut self.writers[seat as usize];
-        if writer.flight.is_some() {
-            return None;
-        }
-        let write = writer.queued.take()?;
-        writer.flight = Some(write.clone());
-        Some(write)
+        self.writers[seat as usize].take()
     }
 
     pub fn acknowledge_save(&mut self, seat: GbSeat, id: u64, ack: WriteAck) {
-        let writer = &mut self.writers[seat as usize];
-        if let Some(write) = writer.flight.take_if(|job| job.id == id)
-            && ack == WriteAck::Incomplete
-            && writer.queued.is_none()
-        {
-            writer.queued = Some(write);
-        }
+        self.writers[seat as usize].acknowledge(id, ack);
+    }
+
+    /// The save file of the attached Mobile Adapter GB. An adapter keeps its
+    /// memory when it moves to the other seat, so the seat is not in the name.
+    #[must_use]
+    pub fn mobile_save_filename(&self) -> Option<&'static str> {
+        self.system.gb_pair_mobile()?;
+        Some(mobile_save_filename(
+            self.session_identity().options.mobile.adapter,
+        ))
+    }
+
+    /// The next image of the adapter's memory, from confirmed frames only.
+    pub fn take_mobile_write(&mut self) -> Option<GbPairSaveWrite> {
+        self.mobile_writer.take()
+    }
+
+    pub fn acknowledge_mobile_write(&mut self, id: u64, ack: WriteAck) {
+        self.mobile_writer.acknowledge(id, ack);
     }
 
     fn confirm_saves(&mut self) {
@@ -279,6 +344,12 @@ impl GbPairSession {
                 self.writers[seat as usize].queue(bytes);
                 let _ = self.system.gb_pair_confirm_saved(seat, snapshot.generation);
             }
+        }
+        if let Some(memory) = self.system.gb_pair_mobile().map(|mobile| *mobile.memory())
+            && self.mobile_saved != Some(memory)
+        {
+            self.mobile_saved = Some(memory);
+            self.mobile_writer.queue(memory.to_vec());
         }
     }
 
@@ -304,9 +375,15 @@ impl GbPairSession {
             self.capture = SliceOutput::default();
             self.capture_phase = Some(phase);
         }
-        let outcome = self
-            .system
-            .gb_pair_run(&mut Play, target, &mut self.capture);
+        let mut out = Outward {
+            capture: &mut self.capture,
+            // The other phone hears only what is retained.
+            handset: self
+                .handset
+                .as_mut()
+                .filter(|_| phase == ExecutionPhase::Retained),
+        };
+        let outcome = self.system.gb_pair_run(&mut Play, target, &mut out);
         let CoreOutcome::Reached(cut) = outcome else {
             return Err(StateError::Invalid);
         };
@@ -451,6 +528,31 @@ impl GbPairSession {
         }
     }
 
+    /// Give the attached Mobile Adapter GB an event of its outside service at
+    /// the current cut. A movie records it, so a replay needs no service.
+    ///
+    /// # Errors
+    /// Refuses an event that the adapter does not wait for, and any event
+    /// without an adapter or away from a delivery cut.
+    pub fn push_service_event(&mut self, event: ServiceEvent) -> Result<(), EventError> {
+        self.deliver(&event)?;
+        let at = self.cut();
+        if let Some(movie) = &mut self.movie {
+            movie.entries.push(GbPairMovieEntry {
+                accepted_at: at,
+                at,
+                input: GbPairInput::Service(event),
+            });
+        }
+        Ok(())
+    }
+
+    fn deliver(&mut self, event: &ServiceEvent) -> Result<(), EventError> {
+        self.system
+            .gb_pair_deliver_mobile(event)
+            .map_err(|_| EventError::Refused)
+    }
+
     /// Snapshot one atomic pair cut.
     ///
     /// # Errors
@@ -480,18 +582,30 @@ impl GbPairSession {
         self.system
             .gb_pair_decode(payload, &mut self.scratch)
             .map_err(state_error)?;
-        self.capture = SliceOutput::default();
-        self.capture_phase = None;
-        self.audio.1.clear();
-        self.field = None;
-        self.digests = None;
+        if let Some(ring) = &mut self.rewind {
+            ring.clear();
+        }
         if ctx == StateContext::File {
             self.writers_detached = true;
             self.movie = None;
         }
+        self.restored();
+        Ok(())
+    }
+
+    /// Drop the output of the replaced timeline and show the restored cut.
+    fn restored(&mut self) {
+        self.capture = SliceOutput::default();
+        self.capture_phase = None;
+        self.audio.1.clear();
+        self.played = 0;
+        if let Some(handset) = &mut self.handset {
+            *handset = Handset::default();
+        }
+        self.field = None;
+        self.digests = None;
         self.refresh_levels();
         self.compose();
-        Ok(())
     }
 }
 
@@ -565,6 +679,17 @@ pub fn gb_seat_save_filename(system: &System<Gb>, seat: GbSeat) -> Option<String
         Sha256::digest(cart.rom()).into(),
         seat,
     )
+}
+
+/// The save file of one Mobile Adapter GB. Each colour is its own adapter.
+#[must_use]
+pub const fn mobile_save_filename(adapter: Adapter) -> &'static str {
+    match adapter {
+        Adapter::Blue => "mobile-adapter-gb-blue.sav",
+        Adapter::Yellow => "mobile-adapter-gb-yellow.sav",
+        Adapter::Green => "mobile-adapter-gb-green.sav",
+        Adapter::Red => "mobile-adapter-gb-red.sav",
+    }
 }
 
 fn save_filename(
@@ -654,10 +779,10 @@ impl CoreSession for GbPairSession {
         if let Some(movie) = &mut self.movie
             && !matches!(&ev.kind, HostEventKind::Option { key, .. } if key == GB_AUDIO_FOCUS_KEY)
         {
-            movie.entries.push(crate::gb::GbMovieEntry {
+            movie.entries.push(GbPairMovieEntry {
                 accepted_at,
                 at,
-                kind: ev.kind,
+                input: GbPairInput::Host(ev.kind),
             });
         }
         Ok(())
@@ -761,17 +886,33 @@ impl MemoryMap for GbPairSession {
     }
 }
 
+/// An input that changes the state of the pair.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GbPairInput {
+    Host(HostEventKind),
+    /// From the outside service of the attached Mobile Adapter GB.
+    Service(ServiceEvent),
+}
+
+/// One input, with its admission cut and the time of its effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GbPairMovieEntry {
+    pub accepted_at: Time,
+    pub at: Time,
+    pub input: GbPairInput,
+}
+
 /// Ordered movie checkpoint and accepted input log. Replay uses private output.
 #[derive(Clone, Debug)]
 pub struct GbPairMovie {
     checkpoint: Vec<u8>,
     identity: GbPairIdentity,
-    entries: Vec<crate::gb::GbMovieEntry>,
+    entries: Vec<GbPairMovieEntry>,
 }
 
 impl GbPairMovie {
     #[must_use]
-    pub fn entries(&self) -> &[crate::gb::GbMovieEntry] {
+    pub fn entries(&self) -> &[GbPairMovieEntry] {
         &self.entries
     }
 
@@ -814,9 +955,11 @@ impl GbPairMovie {
                     return Err(StateError::Invalid);
                 }
                 if entry.accepted_at == cut {
-                    session
-                        .dispatch(entry.at, &entry.kind)
-                        .map_err(|_| StateError::Invalid)?;
+                    match &entry.input {
+                        GbPairInput::Host(kind) => session.dispatch(entry.at, kind),
+                        GbPairInput::Service(event) => session.deliver(event),
+                    }
+                    .map_err(|_| StateError::Invalid)?;
                     *cursor += 1;
                     continue;
                 }

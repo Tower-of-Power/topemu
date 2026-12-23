@@ -22,6 +22,7 @@ use crate::{
     diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
     io_worker::{self, SaveWorker},
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
+    performance::latency::{FieldInput, InputTrace},
     performance::recording::{Field as FieldRow, Row},
     rewind_worker::RewindWorker,
     video::FrameSender,
@@ -42,6 +43,7 @@ pub(crate) struct Endpoints {
     /// Configured Mega Net server; see [`crate::meganet::server_address`].
     pub(crate) meganet_server: Option<String>,
     pub(crate) achievement_hook: Option<Box<dyn crate::AchievementHook>>,
+    pub(crate) content: Vec<top_host_api::wire::Entry>,
 }
 
 #[derive(Clone, Copy)]
@@ -221,6 +223,8 @@ pub(crate) struct Opened {
     pub(crate) pce_save_dir: Option<PathBuf>,
     /// Backup files the game runs without.
     pub(crate) refused: Vec<io::Error>,
+    /// The host's rows of the active-entry list.
+    pub(crate) content: Vec<top_host_api::wire::Entry>,
 }
 
 /// Open the files, build the session on this thread and pair the two.
@@ -236,6 +240,7 @@ pub(crate) fn open_session<S: RuntimeSession + 'static>(
             saves: std::mem::take(&mut saves),
             pce_save_dir,
             refused,
+            content: Vec::new(),
         })
         .inspect_err(|_| abandon(std::mem::take(&mut saves)))
 }
@@ -524,6 +529,7 @@ fn setup<S: RuntimeSession + 'static>(
         ticket: 0,
         field_period,
         field_start: (Duration::ZERO, cut.edge),
+        input_trace: InputTrace::default(),
         anchored: Duration::ZERO,
         speed: SpeedMeter::default(),
         audio,
@@ -589,6 +595,8 @@ struct Driver<'a> {
     field_period: Duration,
     /// Host time and emulated edge at which the latest field started.
     field_start: (Duration, u64),
+    /// Host-only: which field latched the newest control change first.
+    input_trace: InputTrace,
     anchored: Duration,
     speed: SpeedMeter,
     audio: Audio,
@@ -854,9 +862,8 @@ impl Driver<'_> {
                     let _ = reply.send(self.session.hosted_snapshot());
                 }
                 Ok(Message::Inspect(read)) => {
-                    let core = self.session.core();
-                    let integrity = core.integrity();
-                    read(core.probe().map(|probe| &*probe), integrity);
+                    let inspected = crate::Inspected::of(&mut *self.session, &self.io.content);
+                    read(self.session.core().probe().map(|probe| &*probe), inspected);
                 }
                 Ok(Message::Mld(operation)) => {
                     operation(self.session.mld());
@@ -921,7 +928,7 @@ impl Driver<'_> {
                 Ok(Message::DeserializeAchievementProgress(bytes)) => {
                     self.deserialize_achievement_progress(&bytes);
                 }
-                Ok(Message::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => return true,
+                Ok(Message::Shutdown(_)) | Err(mpsc::TryRecvError::Disconnected) => return true,
                 Err(mpsc::TryRecvError::Empty) => return false,
             }
         }
@@ -1756,6 +1763,7 @@ impl Driver<'_> {
             .with_multiplier(multiplier.unwrap_or(1));
         self.vsync = VsyncPacer::default();
         self.anchored = now;
+        self.input_trace.reset(now);
         self.account.reset();
         let old_rate = self.status.content_rate;
         if self.update_av_config() || reason != Discontinuity::PacingChanged {
@@ -1841,6 +1849,13 @@ impl Driver<'_> {
         let disc = top_content::disc_read_time();
         self.field_start = (self.clock.now(), self.session.cut().edge);
         self.latch_input();
+        let input = self
+            .io
+            .input
+            .as_ref()
+            .filter(|_| !single)
+            .and_then(crate::input::Input::stamp)
+            .map(|stamp| self.input_trace.latch(self.field_start.0, stamp));
         let (outcome, packet) = if self.performance.is_some() {
             self.measured_frame()
         } else {
@@ -1878,6 +1893,11 @@ impl Driver<'_> {
             });
         match packet {
             Delivery::Packet(packet) => {
+                let measuring = self.recording.is_some() || self.diagnostics.is_some();
+                self.io.video.input = input.map(|input| FieldInput {
+                    posted: measuring.then(|| self.clock.now()),
+                    ..input
+                });
                 self.io
                     .video
                     .post(packet, self.session.active_lines(), ticket);
@@ -2044,6 +2064,8 @@ impl Driver<'_> {
                     field: self.field,
                     wall_ms: meter.wall.iter().map(|t| t.as_secs_f64() * 1000.).collect(),
                     work: meter.work.to_vec(),
+                    clock_read_ns: u64::try_from(meter.clock_read.as_nanos()).unwrap_or(u64::MAX),
+                    unattributed_ms: meter.unattributed.as_secs_f64() * 1000.,
                 },
             ));
         }
@@ -3016,6 +3038,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -3238,6 +3261,7 @@ mod tests {
                     playback: PlaybackConfig::default(),
                     meganet_server: None,
                     achievement_hook: None,
+                    content: Vec::new(),
                 },
                 Box::<crate::NullAudioDevice>::default(),
                 AudioConfig::default(),
@@ -3311,6 +3335,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -3417,6 +3442,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -3474,6 +3500,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),
@@ -3551,6 +3578,7 @@ mod tests {
                 playback: PlaybackConfig::default(),
                 meganet_server: None,
                 achievement_hook: None,
+                content: Vec::new(),
             },
             Box::<crate::NullAudioDevice>::default(),
             AudioConfig::default(),

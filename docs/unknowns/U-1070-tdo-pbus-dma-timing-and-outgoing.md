@@ -11,7 +11,7 @@ impact_note: "governs 200-byte NTSC field completion, polling latency, short-fra
 - System — `tdo`
 - Component — Control Port (PBUS) DMA
 - Impact — **high** — governs 200-byte NTSC field completion, polling latency, short-frame transitions, and outgoing pod commands
-- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-core/src/tdo/pbus.rs` §§1–2), MADAM specification (`crates/top-madam/src/lib.rs` note 13), S-3DO-IO #448, M-3DO epic #422
+- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-machine-tdo/src/pbus.rs` §§1–2), MADAM specification (`crates/top-madam/src/lib.rs` note 13), S-3DO-IO #448, M-3DO epic #422
 
 ## Question
 
@@ -49,7 +49,7 @@ Blocked until real 3DO hardware is available (D13).
 
 ## Implemented Stage 2 contract (behavior epoch 15)
 
-1. **25 MHz pacing (`crates/top-core/src/tdo/pbus.rs` §§1–2, `crates/top-madam/src/lib.rs` note 13):**
+1. **25 MHz pacing (`crates/top-machine-tdo/src/pbus.rs` §§1–2, `crates/top-madam/src/lib.rs` note 13):**
    - `LOAD_CLOCKS = 12_500` B-ticks (`500.0 us`, 8-line high `Load` pulse; latches around line 13–14 when armed at VBlank line 5–6, arming light guns before active video).
    - `BIT_CLOCKS = 200` B-ticks (`8.000 us/bit`, exact `125.0 kHz`, `6,400` B-ticks / `256.0 us` ≈ 4 scan lines per 32-bit word).
    - A full 200-byte (`PBUS_LEN = 0xC4`, 50-word) transfer commits Beat 49 (`PLAYXEN = 0`, `PBUS_LEN = 0xFFFF_FFFC`, `frame_open = false`, CLIO `INT1[0]` asserted) at `13.044 ms` and finishes shifting the 50th outgoing word at `13.300 ms` (~47 scan lines margin in a `16.652 ms` NTSC field; 60-word spec max finishes at `15.860 ms`; 1-pad 20-byte short frame fires `INT1[0]` at `1.524 ms`).

@@ -8,9 +8,11 @@ use alloc::{
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagAudioView,
-    JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagSaveDevice, JagSaveView,
-    JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe, ProfilerView,
-    Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
+    JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagProbeExt, JagSaveDevice,
+    JagSaveView, JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchSummary, Probe,
+    ProfilerView, Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId,
+    StepUnit, Time,
 };
 use top_probe::listing;
 
@@ -20,7 +22,10 @@ use super::{
     stops::{Step, covers},
     video_debug::Recorder,
 };
-use crate::{M68K, M68K_SPACE, debug::m68k_registers};
+use crate::{
+    M68K, M68K_SPACE,
+    debug::{m68k_registers, memory_search::Search},
+};
 
 /// Timing observation requires relaunching the Jaguar in Exact.
 pub const TIMING_DEBUGGER_REQUIRES_EXACT: &str =
@@ -215,6 +220,46 @@ impl Probe for JagSession {
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
         Vec::new()
+    }
+
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        alloc::vec![DRAM]
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        if request.space != DRAM {
+            return Err(DebugError::InvalidTarget);
+        }
+        let search = Search::start(request, self.cut(), self.system.jag_dram())?;
+        let summary = search.summary();
+        self.debug.search = Some(search);
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        let cut = self.cut();
+        let search = self.debug.search.as_mut().ok_or(DebugError::Unavailable)?;
+        search.refine(refinement, cut, self.system.jag_dram())
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        let search = self.debug.search.as_ref();
+        search.ok_or(DebugError::Unavailable)?.page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.debug.search = None;
+        Ok(())
     }
 
     fn pause(&mut self) -> Result<Time, DebugError> {
@@ -441,11 +486,21 @@ impl Probe for JagSession {
 
     fn set_jag_device_capture(&mut self, page: Option<JagDeviceCapture>) -> Result<(), DebugError> {
         self.admit_timing_debugger(page.is_some())?;
-        if page == Some(JagDeviceCapture::Cd) && self.jag_devices() != Some(true) {
+        if matches!(page, Some(JagDeviceCapture::Cd | JagDeviceCapture::CdBios))
+            && self.jag_devices() != Some(true)
+        {
             return Err(DebugError::Unsupported);
         }
         self.set_device_capture(page);
         Ok(())
+    }
+
+    fn jag_ext(&self) -> Option<&dyn JagProbeExt> {
+        Some(self)
+    }
+
+    fn jag_ext_mut(&mut self) -> Option<&mut dyn JagProbeExt> {
+        Some(self)
     }
 
     fn jag_audio_view(&self) -> Option<JagAudioView> {

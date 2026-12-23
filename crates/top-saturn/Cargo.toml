@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-saturn"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Sega Saturn board units for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-smpc = { path = "../top-smpc" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-cart", "top-m68000", "top-scu", "top-sh7604", "top-smpc", "top-vdp1", "top-vdp2"]

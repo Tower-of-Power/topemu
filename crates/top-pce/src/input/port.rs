@@ -27,7 +27,7 @@ const PAD6: u8 = 5;
 
 /// One slot's device, switches and protocol position. A field the fitted
 /// device does not have stays zero.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct SlotState {
     #[id(1)]
     pub kind: u8,
@@ -59,7 +59,36 @@ pub struct SlotState {
     pub latched: Option<u64>,
 }
 
+impl Default for SlotState {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl SlotState {
+    /// An empty slot. A fitted device starts from it with its own `kind`
+    /// (board note 16).
+    const EMPTY: Self = Self {
+        kind: PceDevice::Empty as u8,
+        // SEL and CLR are low and the host has pressed nothing.
+        lines: 0,
+        pressed: 0,
+        // Switches rest at their first position: turbo off, Avenue Pad 3 on
+        // SELECT, Avenue Pad 6 in two-button mode.
+        turbo_one: 0,
+        turbo_two: 0,
+        switch: 0,
+        // The turbo counter is zero and the six-button phase is the normal one.
+        counter: 0,
+        alternate: false,
+        // The mouse has no motion and no packet, so its first CLR edge latches.
+        motion_x: 0,
+        motion_y: 0,
+        packet: 0,
+        nibble: 0,
+        latched: None,
+    };
+
     pub fn device(&self) -> PceDevice {
         PceDevice::from_code(self.kind).unwrap_or_default()
     }
@@ -143,7 +172,7 @@ impl SlotState {
 }
 
 /// A queued host change, encoded as fixed scalars.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct PortEvent {
     #[id(1)]
     pub tick: u64,
@@ -162,6 +191,18 @@ pub struct PortEvent {
 }
 
 impl PortEvent {
+    /// An unused queue slot. Slots past the queue length always hold this, so
+    /// equal queues save equal bytes.
+    const EMPTY: Self = Self {
+        tick: 0,
+        ordinal: 0,
+        slot: 0,
+        code: 0,
+        data: 0,
+        dx: 0,
+        dy: 0,
+    };
+
     pub fn new(tick: u64, ordinal: u64, slot: u8, input: PceDeviceInput) -> Self {
         let (code, data, [dx, dy]) = match input {
             PceDeviceInput::Buttons(buttons) => (BUTTONS, buttons.0, [0; 2]),
@@ -236,7 +277,7 @@ impl Default for PortState {
             selected: 0,
             slots: [SlotState::default(); 5],
             queue_len: 0,
-            queue: [PortEvent::default(); QUEUE as usize],
+            queue: [PortEvent::EMPTY; QUEUE as usize],
         }
     }
 }
@@ -327,7 +368,7 @@ impl PortState {
         let event = self.queue[0];
         let len = self.queued();
         self.queue.copy_within(1..len, 0);
-        self.queue[len - 1] = PortEvent::default();
+        self.queue[len - 1] = PortEvent::EMPTY;
         self.queue_len -= 1;
         if let (Some(slot), Some(input)) =
             (self.slots.get_mut(usize::from(event.slot)), event.input())
@@ -366,7 +407,7 @@ impl PortState {
                 .iter()
                 .zip(devices)
                 .all(|(slot, device)| slot.valid(device, cut))
-            && padding.iter().all(|event| *event == PortEvent::default())
+            && padding.iter().all(|event| *event == PortEvent::EMPTY)
             && live.iter().enumerate().all(|(index, event)| {
                 event.tick >= cut
                     && event.ordinal < ordinal

@@ -441,10 +441,56 @@ jaguar-sideload-truncated = 実行ファイルがヘッダーに書かれた長�
 # Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-layout = この実行ファイルの構成には対応していません。
 # Context: Launch-failure reason. DRAM is the console's main memory. Room: a paragraph.
-jaguar-sideload-range = プログラムが本体の 2 MiB の DRAM に収まりません。
+jaguar-sideload-range = プログラムが本体の 2 MiB の DRAM にも、ブートヘッダーより後ろのカートリッジ領域にも収まりません。
 # Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-entry = プログラムの開始アドレスが奇数か、読み込んだプログラムの外にあります。
 # Context: Launch-failure reason. stub93, stub94 and open are command-line values, never translated. Room: a paragraph.
 jaguar-sideload-firmware = 開発用プログラムには開発用のブートROMが必要です:--boot stub93、stub94、または open。
 # Context: Launch-failure reason. --sideload-ready is a command-line flag, never translated. Room: a paragraph.
 jaguar-sideload-ready-pc = --sideload-ready のアドレスは偶数の 24 ビットアドレスである必要があります。
+
+## Patches and ROM overlays (ADR-0043). A ROM overlay is a pack that changes
+## a cartridge image. Names between ` marks are keys of the pack's manifest.
+
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the file is not a patch of a known format. Room: one line.
+error-patch-format = このパッチの形式には対応していません。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the file is not of the format it was listed as. Room: one line.
+error-patch-other-format = パッチが記載された形式と一致しません。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch file is cut short. Room: one line.
+error-patch-incomplete = パッチが不完全です。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: damaged data; $reason is a technical detail in English. Room: two lines.
+error-patch-invalid = パッチに無効なデータがあります（{ $reason }）。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: $feature is a technical feature name in English. Room: two lines.
+error-patch-unsupported = パッチが未対応の機能を使っています：{ $feature }。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch points outside the ROM. Room: one line.
+error-patch-offset = パッチが無効な位置を参照しています。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the result is over the size limit. Room: one line.
+error-patch-too-large = パッチ適用後の ROM が大きすぎます。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: out of memory. Room: one line.
+error-patch-memory = このパッチを適用するためのメモリが足りません。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the ROM has another size than the patch expects. Room: one line.
+error-patch-size = ROM のサイズがパッチと一致しません。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch file is damaged; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-patch = パッチの { $algorithm } 検査に失敗しました。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the player's ROM is not the one the patch was made for; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-base = お使いの ROM は、このパッチに必要なものではありません（{ $algorithm } 検査）。
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the result is wrong; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-result = パッチ適用後の ROM の { $algorithm } 検査に失敗しました。
+# Context: ROM overlay failure, after the pack's name and a colon: it is a graphics pack. Room: one line.
+error-overlay-graphics = これはグラフィックパックです。ROM は変更しません。
+# Context: ROM overlay failure, after the pack's name and a colon: it changes a disc. Room: one line.
+error-overlay-needs-disc = このオーバーレイはディスク用で、ROM 用ではありません。
+# Context: ROM overlay failure, after the pack's name and a colon: $found is the SHA-1 of the player's ROM, $listed the SHA-1s and titles it accepts, separated by commas. Room: a paragraph.
+error-overlay-other-rom = このオーバーレイは別の ROM 用です。お使いの ROM は { $found } です。対応する ROM：{ $listed }。
+# Context: ROM overlay failure, after the pack's name and a colon: a change is past the end of the ROM. $path is a file, $line a line of pack.toml, $end and $length hexadecimal positions. Room: a paragraph.
+error-overlay-past-end = { $path }（{ $line } 行目）は { $end } で終わり、ROM の終わり（{ $length }）を超えています。ROM を長くするには `[overlay]` に `grow = true` を設定してください。
+# Context: ROM overlay failure, after the pack's name and a colon: one patch file of the pack failed. $path is the file, $reason one of the patch failures above. Room: a paragraph.
+error-overlay-patch = { $path } を適用できません。{ $reason }
+# Context: ROM overlay failure, after the pack's name and a colon: $system is a console's name. Room: two lines.
+error-overlay-not-mega-drive = `md-checksum` はMega Drive のカートリッジ用です。この ROM は { $system } として起動します。
+# Context: ROM overlay failure, after the pack's name and a colon: the ROM file is in a format of a copier. Room: two lines.
+error-overlay-not-plain = `md-checksum` には通常の ROM イメージが必要です。この ROM はインターリーブ形式か、バイトが入れ替わっているか、コピー機のヘッダーがあります。
+# Context: ROM overlay failure, after the pack's name and a colon: $length is the size of the result in bytes. Room: two lines.
+error-overlay-no-checksum = `md-checksum` には偶数の長さと、カートリッジヘッダーの領域が必要です。結果は { $length } バイトです。
+# Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
+error-overlay-other-result = 結果がこのオーバーレイの想定と異なります。ROM またはパックのファイルが変わっています。想定：{ $expected }、実際：{ $found }。

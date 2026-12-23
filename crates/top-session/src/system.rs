@@ -139,6 +139,7 @@ pub struct MdStaging {
     pub(crate) states: crate::state::MdStates,
     pub(crate) saves: crate::persistence::SaveRam,
     pub(crate) xband_game_saves: Option<crate::persistence::SaveRam>,
+    pub(crate) firmware: crate::MdFirmwareIdentity,
     /// PBC SRAM before a retained field. A resumed field keeps its baseline
     /// across stops. A File load starts a new baseline from the restored cut.
     pub(crate) pbc_save_start: alloc::vec::Vec<u8>,
@@ -370,6 +371,7 @@ impl SessionSystem for System<Md> {
             states: crate::state::MdStates::new(self),
             saves: crate::persistence::SaveRam::new(self.export_save().unwrap_or_default()),
             xband_game_saves: self.xband_game_save().map(crate::persistence::SaveRam::new),
+            firmware: crate::MdFirmwareIdentity::default(),
             pbc_save_start: alloc::vec::Vec::with_capacity(
                 self.pbc_battery_save().map_or(0, |save| save.bytes.len()),
             ),
@@ -470,6 +472,8 @@ pub struct MdCdStaging {
     pub(crate) partial: Option<(FieldInterval, top_core::av::FieldPrefix)>,
     pub(crate) missing_prefix: bool,
     pub(crate) hd: Option<alloc::boxed::Box<crate::hd::Hd>>,
+    /// Picture recovered by a rewind, shown until the next field runs.
+    pub(crate) rewound: Option<crate::HostedRewindPicture>,
     pub(crate) debug: Option<alloc::boxed::Box<crate::mdcd::debug::McdDebugger>>,
 }
 
@@ -559,6 +563,7 @@ impl SessionSystem for System<MdCd> {
                     .predict_field()
                     .is_some_and(|p| !p.starts_at_field_edge()),
             hd: None,
+            rewound: None,
             debug: None,
         }
     }

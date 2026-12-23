@@ -164,6 +164,8 @@ pub struct GbaSession {
     recording: Option<GbaMovie>,
     replay: Option<movie::Playback>,
     saves_detached: bool,
+    /// The player was told that the save is detached.
+    detach_told: bool,
     retained_cut: GbaCut,
     inspected: bool,
     gate: crate::IntegrityGate,
@@ -257,6 +259,7 @@ impl GbaSession {
             recording: None,
             replay: None,
             saves_detached: false,
+            detach_told: false,
             retained_cut: GbaCut::new(0),
             inspected: false,
             gate: crate::IntegrityGate::default(),
@@ -324,6 +327,19 @@ impl GbaSession {
             && self.capture.field.is_none()
             && self.replay.is_none())
         .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
+    }
+
+    /// The notice that battery writes stopped, once per session. A cartridge
+    /// with neither a save chip nor a clock gives none.
+    pub fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        if !self.saves_detached
+            || self.detach_told
+            || (self.system.gba_backup_bytes().is_empty() && self.system.gba_rtc().is_none())
+        {
+            return None;
+        }
+        self.detach_told = true;
+        Some(crate::save_notice::detached(self.cut().into()))
     }
 
     /// Queue a checked input with the caller's exact timestamp and sequence.
@@ -619,6 +635,17 @@ impl FrameSink for CaptureSink<'_> {
         self.writer.raster_span(origin, span, codes);
     }
 
+    fn positioned_groups(
+        &mut self,
+        x: u16,
+        first: av::Span,
+        step: u64,
+        group: u16,
+        codes: &[av::PixelCode],
+    ) {
+        self.writer.positioned_groups(x, first, step, group, codes);
+    }
+
     fn wants_gba_guest_facts(&self) -> bool {
         self.faults.is_some()
     }
@@ -627,6 +654,10 @@ impl FrameSink for CaptureSink<'_> {
         if let Some(faults) = &mut self.faults {
             faults.observe(fact);
         }
+    }
+
+    fn gba_memory_watch(&mut self) -> Option<top_host_api::guest::GbaMemoryWatch<'_>> {
+        self.faults.as_deref_mut().map(faults::Faults::watch)
     }
 
     fn debug_log(&mut self, edge: u64, level: Option<u8>, text: &[u8]) {

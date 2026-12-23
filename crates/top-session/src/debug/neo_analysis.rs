@@ -78,7 +78,7 @@
 //!
 //! # Guest-fault detectors
 //!
-//! Five passive checks, each with the spec statement it rests on
+//! Seven passive checks, each with the spec statement it rests on
 //! ([`top_host_api::NeoFaultKind::evidence`]). A detector reports what the evidence
 //! supports and nothing else; where the evidence is open the point is an unknown.
 //!
@@ -114,6 +114,18 @@
 //!    an odd address in its window, and copies one to an even address into both halves
 //!    (S-NG-SYS quirk 8, LSPC §1, consensus). The detector reports the ignored write with
 //!    its address. The even write takes effect, so it is not reported.
+//! 6. **Palette access in the picture.** A 68000 access to the palette RAM takes the colour
+//!    output bus, and the wiki reports that the accessed colour shows for a moment on the
+//!    screen (LSPC §4, visibility contract, single-source). The emulated LSPC does not draw
+//!    it. The detector reports a read or a write that completes in the 320×224 active
+//!    rectangle of the board's grid (LSPC §5.1). The exact window is U-0734. Palette DMA of
+//!    the Neo Geo CD is not a 68000 access and is not reported.
+//! 7. **Read of an address nothing drives.** The references disagree on the value: MAME
+//!    returns the next instruction word, Geolith and `FBNeo` all ones (S-NG-SYS quirk 19,
+//!    U-2401), so a program that depends on it works in one emulator only. The detector
+//!    takes the open status the board puts on the cycle. Opcode fetches are not
+//!    reported, and neither are the memory card and battery RAM windows, which some boards
+//!    lack and programs probe.
 //!
 //! Each detector keeps one finding per capture and counts the rest.
 
@@ -130,8 +142,8 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugError, MAX_TRACE_BYTES,
-    MdProfilerView, NeoFaultKind, NeoFaultsView, NeoFinding, NeoSpacingRule, SourceId, Time,
-    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
+    MdProfilerView, NeoBeamGrid, NeoFaultKind, NeoFaultsView, NeoFinding, NeoSpacingRule, SourceId,
+    Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
 };
 use top_probe::{listing, symbols::Symbols};
 
@@ -154,6 +166,20 @@ const WATCHDOG_WARN: (u64, u64) = (7, 8);
 const ADDRESS_TO_READ: u64 = 16;
 const DATA_TO_CROSSING_ADDRESS: u64 = 16;
 const DATA_TO_NEXT: u64 = 12;
+/// The physical lines and dots of the picture (LSPC §5.1).
+const PICTURE_LINES: core::ops::Range<u32> = 24..248;
+const PICTURE_DOTS: core::ops::Range<u32> = 28..348;
+
+/// Whether a 68000 address selects the palette RAM. Both boards mirror it over this range.
+const fn is_palette(addr: u32) -> bool {
+    matches!(addr, 0x40_0000..=0x7f_ffff)
+}
+
+/// Whether a 68000 address belongs to a device that only some boards have: the memory card
+/// and the battery RAM.
+const fn is_optional(addr: u32) -> bool {
+    matches!(addr, 0x80_0000..=0xbf_ffff | 0xd0_0000..=0xdf_ffff)
+}
 
 /// What a board contributes to the detectors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -163,6 +189,8 @@ pub(crate) struct NeoFaultProfile {
     /// The 68000 address of the LSPC's eight word ports, when the board decodes them as
     /// the console does.
     pub(crate) lspc_ports: Option<u32>,
+    /// The raster grid, to tell whether an access falls in the picture.
+    pub(crate) grid: Option<NeoBeamGrid>,
 }
 
 impl NeoFaultProfile {
@@ -170,6 +198,7 @@ impl NeoFaultProfile {
     pub(crate) const NONE: Self = Self {
         cpu_cycle_ticks: 0,
         lspc_ports: None,
+        grid: None,
     };
 }
 
@@ -183,7 +212,7 @@ pub(crate) struct Capture {
     pub(crate) data: bool,
     /// Instruction starts and stack boundaries, for the profiler.
     pub(crate) profile: bool,
-    /// The LSPC ports' base, for the spacing detector.
+    /// The LSPC ports' base, for the detectors, which then also get the palette accesses.
     pub(crate) lspc: Option<u32>,
 }
 
@@ -207,12 +236,14 @@ pub(crate) enum Fact {
         at: u64,
         pc: Option<u32>,
     },
+    /// The 68000 read an address that no device drove.
+    OpenRead { addr: u32, at: u64, pc: Option<u32> },
 }
 
 impl Fact {
     const fn at(&self) -> u64 {
         match *self {
-            Self::Insn { at, .. } | Self::Access { at, .. } => at,
+            Self::Insn { at, .. } | Self::Access { at, .. } | Self::OpenRead { at, .. } => at,
         }
     }
 }
@@ -409,9 +440,9 @@ impl Stage {
             kind,
             CycleKind::Read | CycleKind::Write | CycleKind::RmwRead | CycleKind::RmwWrite
         );
-        let port = cap
-            .lspc
-            .is_some_and(|base| cpu == NeoCpu::M68k && addr & 0xff_fff0 == base);
+        let port = cap.lspc.is_some_and(|base| {
+            cpu == NeoCpu::M68k && (addr & 0xff_fff0 == base || is_palette(addr))
+        });
         if data_cycle && (cap.data || port) {
             if self.facts.len() < MAX_FACTS {
                 self.facts.push(Fact::Access {
@@ -426,6 +457,20 @@ impl Stage {
             } else {
                 self.lost = self.lost.saturating_add(1);
             }
+        }
+    }
+
+    /// The 68000 completed a data read that no device drove.
+    pub(crate) fn open_read(&mut self, addr: u32, at: u64, pc: Option<u32>) {
+        let addr = addr & NeoCpu::M68k.mask();
+        // The detectors are on when their ports are known.
+        if self.cap.is_none_or(|cap| cap.lspc.is_none()) || is_optional(addr) {
+            return;
+        }
+        if self.facts.len() < MAX_FACTS {
+            self.facts.push(Fact::OpenRead { addr, at, pc });
+        } else {
+            self.lost = self.lost.saturating_add(1);
         }
     }
 
@@ -917,6 +962,50 @@ impl NeoFaults {
         }
     }
 
+    /// An access of the 68000 to the palette RAM while the beam draws the picture.
+    fn palette(&mut self, fact: &Fact) {
+        let Fact::Access {
+            cpu: NeoCpu::M68k,
+            addr,
+            at,
+            pc,
+            ..
+        } = *fact
+        else {
+            return;
+        };
+        let Some(grid) = self.profile.grid.filter(|_| is_palette(addr)) else {
+            return;
+        };
+        let beam = grid.beam(at);
+        if PICTURE_LINES.contains(&beam.line) && PICTURE_DOTS.contains(&beam.dot) {
+            self.record(
+                NeoFaultKind::PaletteInPicture,
+                at,
+                Some(NeoCpu::M68k.source()),
+                pc,
+                (u64::from(addr), 0),
+                u16::try_from(beam.line - PICTURE_LINES.start).ok(),
+                None,
+            );
+        }
+    }
+
+    /// A read that no device drove.
+    fn open_read(&mut self, fact: &Fact) {
+        if let Fact::OpenRead { addr, at, pc } = *fact {
+            self.record(
+                NeoFaultKind::OpenBusRead,
+                at,
+                Some(NeoCpu::M68k.source()),
+                pc,
+                (u64::from(addr), 0),
+                None,
+                None,
+            );
+        }
+    }
+
     /// The minimum time between two word accesses of the 68000 to the VRAM ports.
     fn spacing(&mut self, addr: u32, data: u32, write: bool, at: u64, pc: Option<u32>) {
         let cycle = self.profile.cpu_cycle_ticks;
@@ -1091,7 +1180,9 @@ impl NeoFaults {
             }
             if matches!(fact, Fact::Access { .. }) {
                 self.port(fact);
+                self.palette(fact);
             }
+            self.open_read(fact);
         }
         for event in bus {
             self.bus(*event);
@@ -1433,6 +1524,7 @@ impl Analysis {
         let mut current: [Option<(u32, u8, u16)>; 2] = [None; 2];
         for fact in facts.iter().filter(|fact| fact.at() < cut.edge) {
             match *fact {
+                Fact::OpenRead { .. } => {}
                 Fact::Insn {
                     cpu,
                     pc,
@@ -1521,6 +1613,7 @@ mod tests {
             profile: NeoFaultProfile {
                 cpu_cycle_ticks: 10,
                 lspc_ports: Some(0x3c_0000),
+                grid: Some(NeoBeamGrid::new(10, 384, 264, 248)),
             },
             watchdog_ticks: 8_000,
             time: Time::ngcd,
@@ -1606,6 +1699,64 @@ mod tests {
         assert_eq!(found.kind, NeoFaultKind::LspcLowByteWrite);
         assert_eq!((found.measured, found.count), (0x3c_0003, 2));
         assert_eq!(found.pc, Some(0x1000));
+    }
+
+    #[test]
+    fn a_palette_access_is_reported_only_while_the_picture_is_drawn() {
+        // Ticks of a physical line and dot. The grid starts a field on line 248.
+        let tick = |line: u64, dot: u64| ((line + 264 - 248) % 264 * 384 + dot) * 10;
+        let access = |cpu, addr, write, at| Fact::Access {
+            cpu,
+            addr,
+            size: 2,
+            data: 0x7fff,
+            write,
+            at,
+            pc: Some(0x1000),
+        };
+        let mut f = faults();
+        // Blanking lines and the porches at both ends of the first picture line.
+        for (line, dot) in [(23, 100), (248, 100), (24, 27), (24, 348)] {
+            f.palette(&access(NeoCpu::M68k, 0x40_0000, true, tick(line, dot)));
+        }
+        // Another address, and the other CPU.
+        f.palette(&access(NeoCpu::M68k, 0x3c_0002, true, tick(100, 100)));
+        f.palette(&access(NeoCpu::Z80, 0x40_0000, true, tick(100, 100)));
+        assert!(f.found.is_empty());
+        f.palette(&access(NeoCpu::M68k, 0x40_0012, true, tick(24, 28)));
+        f.palette(&access(NeoCpu::M68k, 0x40_2000, false, tick(247, 347)));
+        let found = f.view().found[0];
+        assert_eq!(found.kind, NeoFaultKind::PaletteInPicture);
+        assert_eq!((found.measured, found.count), (0x40_0012, 2));
+        assert_eq!((found.line, found.pc), (Some(0), Some(0x1000)));
+    }
+
+    #[test]
+    fn an_open_read_is_reported_and_a_probe_of_an_optional_device_is_not() {
+        let mut stage = Stage {
+            cap: Some(Capture {
+                time: Time::ngcd,
+                insn: false,
+                data: false,
+                profile: false,
+                lspc: Some(0x3c_0000),
+            }),
+            ..Stage::default()
+        };
+        for addr in [0x80_0000, 0xd0_0000, 0x36_0000, 0xe0_0000] {
+            stage.open_read(addr, 100, Some(0x1000));
+        }
+        let mut f = faults();
+        // The run ends after the reads.
+        f.fold(&stage.facts, &[], 200);
+        let found = f.view().found[0];
+        assert_eq!(found.kind, NeoFaultKind::OpenBusRead);
+        assert_eq!((found.measured, found.count), (0x36_0000, 2));
+        assert_eq!(found.pc, Some(0x1000));
+        // Without the detectors nothing is staged.
+        let mut off = Stage::default();
+        off.open_read(0x36_0000, 100, None);
+        assert!(off.facts.is_empty());
     }
 
     #[test]

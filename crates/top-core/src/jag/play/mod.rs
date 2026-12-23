@@ -9,7 +9,11 @@
 //!    can shorten a CPU budget without changing the publication grid. This
 //!    is an emulator policy selected during the Play trials [1].
 //! 2. Device effects precede tied DSP, GPU and 68000 work. In a budget these
-//!    masters see ordinary memory in that order. Effects of an instruction
+//!    masters see ordinary memory in that order. A read that lies wholly
+//!    in immutable ROM stays in the budget of all three: the cartridge
+//!    outside the Memory Track pass-through width, and the CD boot ROM.
+//!    Its data cannot depend on that order. The same holds for a DSP
+//!    read of the wave table ROM on its local bus. Effects of an instruction
 //!    group use its first issue edge. Device accesses and IRQ recognition
 //!    are sync points. Earlier masters can have advanced farther when a
 //!    later master reaches one. Pending Exact transfers drain before their
@@ -63,7 +67,10 @@ use top_jrisc::{Cpu, Variant};
 use top_m68000::Inputs;
 use top_time::Time;
 
-use crate::exec::{Exec, Execution};
+use crate::{
+    exec::{Exec, Execution},
+    profile::{Hooks, Stage},
+};
 
 use super::{
     ExecutionProfile,
@@ -72,14 +79,17 @@ use super::{
     bus::{Arbiter, deadline},
     device::{Device, Signals},
     machine::{CpuWait, EPOCH, JagMachine},
+    stages::{enter, enter_risc, risc},
     state::Parameters,
 };
 
 pub(super) const TURN_CLOCKS: u64 = 64;
 pub(super) const MAX_RISC_LEAD: u64 = 1024;
 pub(super) const PLAY_EPOCH_BASE: u32 = 1000;
-/// Behaviour epoch of the opt-in Play profile.
-pub const PLAY_BEHAVIOUR_EPOCH: u32 = PLAY_EPOCH_BASE;
+/// Behaviour epoch of the opt-in Play profile. 1001: a GPU or DSP read of
+/// immutable ROM no longer ends the core's budget (rule 2). 1002: nor does
+/// a DSP read of the wave table ROM.
+pub const PLAY_BEHAVIOUR_EPOCH: u32 = PLAY_EPOCH_BASE + 2;
 pub(super) const SCHEDULE_VERSION: u32 = 1;
 
 pub(super) const fn epoch(profile: ExecutionProfile) -> u32 {
@@ -104,6 +114,7 @@ pub(super) fn publication_cut(params: &Parameters, target: Time) -> Option<Time>
 pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
     let turn_period = machine.bus.period * TURN_CLOCKS;
     let target = run.target;
+    let hooks = run.exec.hooks();
     let mut cursor = from;
     let mut due = sound::deadline(machine, from);
     let mut wait = CpuWait::Clock;
@@ -136,12 +147,25 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                 .fold(end, u64::min)
                 .max(cursor);
                 let at = if system < device {
-                    actor_budget(machine, system, device, &mut wait)
+                    actor_budget(machine, system, device, &mut wait, hooks)
                 } else {
                     device
                 };
                 if at >= end {
                     break;
+                }
+                #[cfg(feature = "jag-play-stats")]
+                if let Some(stats) = &mut machine.board.play_counters {
+                    let count = if video_at <= at {
+                        &mut stats.edges.video
+                    } else if at >= due {
+                        &mut stats.edges.peripheral
+                    } else if at == device {
+                        &mut stats.edges.bus
+                    } else {
+                        &mut stats.edges.actor
+                    };
+                    *count = count.saturating_add(1);
                 }
                 if at == video_at || at == effect || machine.board.state.reset == Some(at) {
                     video::advance(&mut machine.board, period, at, &mut machine.av.video);
@@ -174,7 +198,13 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
     }
 }
 
-fn actor_budget(machine: &mut JagMachine, start: u64, mut until: u64, wait: &mut CpuWait) -> u64 {
+fn actor_budget<H: Hooks>(
+    machine: &mut JagMachine,
+    start: u64,
+    mut until: u64,
+    wait: &mut CpuWait,
+    hooks: H,
+) -> u64 {
     let board = &mut machine.board;
     let arbiter = &mut machine.bus;
     let period = arbiter.period;
@@ -187,7 +217,9 @@ fn actor_budget(machine: &mut JagMachine, start: u64, mut until: u64, wait: &mut
             continue;
         }
         if core.play_ready() {
+            let _risc = enter_risc(hooks, core);
             core.align_play_clock(clock);
+            let was = core.now();
             core::mem::swap(core, spare);
             let mut port = bus::Risc {
                 board,
@@ -198,6 +230,7 @@ fn actor_budget(machine: &mut JagMachine, start: u64, mut until: u64, wait: &mut
                 reschedule: false,
             };
             spare.play_run(until.div_ceil(period), cache, &mut port);
+            hooks.work(risc(variant), spare.now() - was);
             core::mem::swap(risc_core(board, variant), spare);
         }
         until = until.min(deadline(0, core_clock(board, variant).max(clock), period));
@@ -211,7 +244,8 @@ fn actor_budget(machine: &mut JagMachine, start: u64, mut until: u64, wait: &mut
             ipl: machine.board.state.ipl,
             ..Inputs::default()
         };
-        let mut port = bus::Main::<true> {
+        let _main = enter(hooks, Stage::M68000, || true);
+        let mut port = bus::Main::<H, true> {
             board: &mut machine.board,
             bus: &mut machine.bus,
             at,
@@ -219,6 +253,7 @@ fn actor_budget(machine: &mut JagMachine, start: u64, mut until: u64, wait: &mut
             writes: 0,
             video: &mut machine.av.video,
             reschedule: false,
+            hooks,
         };
         match machine.cpu.run_polling(
             &mut port,
@@ -270,6 +305,7 @@ pub(super) fn risc_edge(
     at: u64,
     signals: &mut Signals,
     video: &mut VideoCapture,
+    hooks: impl Hooks,
 ) -> bool {
     let clock = at / arbiter.period;
     let mut reschedule = false;
@@ -284,7 +320,9 @@ pub(super) fn risc_edge(
         if cpu.now() > clock {
             continue;
         }
+        let stage = enter_risc(hooks, cpu);
         if !cpu.play_ready() {
+            hooks.work(risc(variant), 1);
             #[cfg(feature = "jag-play-stats")]
             if let Some(stats) = &mut board.play_counters {
                 let count = match variant {
@@ -309,7 +347,16 @@ pub(super) fn risc_edge(
                 }
             }
         } else if cpu.running() {
+            #[cfg(feature = "jag-play-stats")]
+            if let Some(stats) = &mut board.play_counters {
+                let count = match variant {
+                    Variant::Dsp => &mut stats.cpu.dsp_edge,
+                    Variant::Gpu => &mut stats.cpu.gpu_edge,
+                };
+                *count = count.saturating_add(1);
+            }
             cpu.align_play_clock(clock);
+            let was = cpu.now();
             core::mem::swap(cpu, spare);
             let mut port = bus::Risc {
                 board,
@@ -320,6 +367,7 @@ pub(super) fn risc_edge(
                 reschedule: false,
             };
             spare.play_step(&mut port);
+            hooks.work(risc(variant), spare.now() - was);
             reschedule |= port.reschedule;
             let dst = match variant {
                 Variant::Dsp => &mut board.jerry.dsp,
@@ -327,6 +375,7 @@ pub(super) fn risc_edge(
             };
             core::mem::swap(dst, spare);
         }
+        drop(stage);
         if board.gpu.take_cpu_irq() {
             signals.tom |= 1 << 1;
         }
@@ -336,11 +385,12 @@ pub(super) fn risc_edge(
     reschedule
 }
 
-pub(super) fn main_edge(
+pub(super) fn main_edge<H: Hooks>(
     machine: &mut JagMachine,
     at: u64,
     wait: CpuWait,
     same_ipl: bool,
+    hooks: H,
 ) -> (CpuWait, bool) {
     if machine.cpu.now() > at
         || at % machine.params.grid.m68000_period() != 0
@@ -355,7 +405,8 @@ pub(super) fn main_edge(
         ipl: machine.board.state.ipl,
         ..Inputs::default()
     };
-    let mut port = bus::Main::<false> {
+    let stage = enter(hooks, Stage::M68000, || true);
+    let mut port = bus::Main::<H, false> {
         board: &mut machine.board,
         bus: &mut machine.bus,
         at,
@@ -363,6 +414,7 @@ pub(super) fn main_edge(
         until: at.saturating_add(1),
         writes: 0,
         reschedule: false,
+        hooks,
     };
     let stop = machine.cpu.run(
         &mut port,
@@ -373,6 +425,7 @@ pub(super) fn main_edge(
         },
     );
     let reschedule = port.reschedule;
+    drop(stage);
     machine
         .board
         .settle(at, &mut Signals::default(), &mut machine.bus);

@@ -3,8 +3,9 @@
 use super::ProfileSymbols;
 use egui::{ScrollArea, TextStyle, Ui};
 use top_host_api::{
-    A2600ProfilerView, DebugCpu, GbaWaitCost, MdProfilerView, NgpProfileCpu, NgpProfilerView,
-    Probe, ProfileAddress, ProfileCpu, ProfileLoss, ProfilerView, SourceId,
+    A2600ProfilerView, DebugCpu, GbaWaitCost, MAX_PROFILE_CALL_NODES, MdProfilerView,
+    NgpProfileCpu, NgpProfilerView, Probe, ProfileAddress, ProfileCallTree, ProfileCpu,
+    ProfileLoss, ProfilerView, SourceId,
 };
 
 fn location(address: ProfileAddress, digits: usize) -> String {
@@ -174,6 +175,7 @@ fn table(
     };
     if count == 0 {
         ui.label("Run or step the selected CPU to collect samples.");
+        call_tree(ui, cpu, &data.calls, name);
         return;
     }
     if *hot {
@@ -230,5 +232,88 @@ fn table(
                     }
                 }
             }
+        });
+    call_tree(ui, cpu, &data.calls, name);
+}
+
+/// The call tree of the selected CPU, heaviest path first, with the export of
+/// its folded stacks. Nothing is shown where the profiler keeps no call tree.
+/// `name` labels an entry the profiler left without a symbol.
+fn call_tree(
+    ui: &mut Ui,
+    cpu: &DebugCpu,
+    calls: &ProfileCallTree,
+    name: &dyn Fn(ProfileAddress) -> Option<String>,
+) {
+    if calls.is_empty() {
+        return;
+    }
+    let digits = cpu.address_digits;
+    egui::CollapsingHeader::new("Call tree")
+        .id_salt(("profile-call-tree", cpu.source))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Copy folded stacks")
+                    .on_hover_text(
+                        "One line per call path with its self ticks: the text format flame graph tools read.",
+                    )
+                    .clicked()
+                {
+                    let mut named = calls.clone();
+                    for node in &mut named.nodes {
+                        if node.symbol.is_none() {
+                            node.symbol = name(node.entry);
+                        }
+                    }
+                    ui.ctx().copy_text(named.folded(digits));
+                }
+                ui.weak(format!("{} call paths", calls.nodes.len()));
+            });
+            if calls.omitted.ticks != 0 {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!(
+                        "{} ticks ran on call paths beyond the {MAX_PROFILE_CALL_NODES} kept",
+                        calls.omitted.ticks
+                    ),
+                );
+            }
+            ui.weak(
+                "A path starts at the function running when its calls were first seen. Inclusive adds the callees on that path.",
+            );
+            ui.monospace("   Inclusive         Self    Entries   Path");
+            let inclusive = calls.inclusive();
+            let depths = calls.depths();
+            let rows = calls.depth_first();
+            let height = ui.text_style_height(&TextStyle::Monospace);
+            ScrollArea::both()
+                .id_salt(("profile-call-rows", cpu.source))
+                .max_height(360.)
+                .show_rows(ui, height, rows.len(), |ui, range| {
+                    for row in range {
+                        let index = rows[row];
+                        let node = &calls.nodes[index];
+                        let label = node
+                            .symbol
+                            .is_none()
+                            .then(|| name(node.entry))
+                            .flatten()
+                            .unwrap_or_else(|| calls.frame(index, digits));
+                        // Zero is a path start, or a profiler that does not count calls per path.
+                        let entries = if node.entries == 0 {
+                            String::new()
+                        } else {
+                            node.entries.to_string()
+                        };
+                        ui.monospace(format!(
+                            "{:>12} {:>12} {entries:>10}   {:indent$}{label}",
+                            inclusive[index].ticks,
+                            node.self_cost.ticks,
+                            "",
+                            indent = depths[index] * 2,
+                        ));
+                    }
+                });
         });
 }

@@ -2,6 +2,12 @@
 
 # Context: Launch-failure reason: a .jag, .abs or .cof file whose contents are not a Jaguar program. ABS, COFF and JagServer are file formats. Room: a paragraph.
 error-not-jaguar = This file is not for the Jaguar. { -product-name } expected a cartridge image (.j64, .jag or .rom) or an ABS, COFF or JagServer executable. If you know it is a Jaguar cartridge, choose its cartridge system and open it again.
+# Context: Game details and settings, cartridge line, for an image without its first 8 KiB; $size is in megabytes. Room: ~40 characters.
+jaguar-headerless-size = { $size } MB cartridge, no boot header
+# Context: Game details and settings, cartridge line, for a program file; $format is ABS, COFF or JagServer. Room: ~32 characters.
+jaguar-executable = { $format } executable
+# Context: Launch-failure reason: an executable or headerless image without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
+jaguar-need-development-boot = This file only starts from a Jaguar development boot ROM, and none was found. Put { $newer } or { $older } in the BIOS folder: { $folder }. The normal console boot ROM cannot start it.
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Execution profile
@@ -23,3 +29,62 @@ jaguar-debugger-requires-exact = Jaguar Play uses batched timing. Select Exact a
 
 # Context: A savestate requires the older Play build that created it. The slot is a number.
 jaguar-state-requires-older-play = Slot { $slot } requires the earlier Jaguar Play build that saved it.
+
+## CD BIOS call trace
+
+# Context: Title and menu item of the debugger panel that lists CD BIOS calls.
+debug-jag-bios = CD BIOS calls
+# Context: CD BIOS calls panel, explanation above the list. $3000 is a memory address.
+debug-jag-bios-note = Calls that enter the jump table at $3000. Names follow the developer documentation; a program that puts its own code there also appears.
+# Context: CD BIOS calls panel when nothing was recorded.
+debug-jag-bios-empty = No call recorded yet. Run the game with this page open.
+# Context: CD BIOS calls panel: names of the six list columns, in order. Ticks are time units.
+debug-jag-bios-columns = Start tick · Returns to · Call · Arguments · Result · Duration in ticks
+# Context: CD BIOS calls panel, duration column: the call has not returned.
+debug-jag-bios-running = running
+# Context: CD BIOS calls panel, duration column: a console reset ended the call.
+debug-jag-bios-reset = reset
+# Context: CD BIOS calls panel, duration column: the program left the call without returning from it.
+debug-jag-bios-abandoned = never returned
+# Context: CD BIOS calls panel: heading above the drive commands and sectors seen during the selected call. $call is a function name.
+debug-jag-bios-traffic = Drive traffic during { $call }
+# Context: CD BIOS calls panel, selected call: the raw version value found in memory at $3004. $word is a hexadecimal number.
+debug-jag-bios-version = Version word at $3004: { $word }
+# Context: CD BIOS calls panel, selected call: the drive did nothing in that time.
+debug-jag-bios-no-traffic = No drive command, response or sector was recorded.
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-single = single speed
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-double = double speed
+# Context: CD BIOS call argument: the drive reads audio, not data.
+debug-jag-bios-audio = audio
+# Context: CD BIOS call argument: the drive reads data, not audio.
+debug-jag-bios-data = data
+# Context: CD BIOS call argument: CD data is sent to Jerry, a chip.
+debug-jag-bios-jerry-on = to Jerry
+# Context: CD BIOS call argument: CD data is not sent to Jerry, a chip.
+debug-jag-bios-jerry-off = not to Jerry
+# Context: CD BIOS call argument: the call returns before the drive finishes.
+debug-jag-bios-at-once = return at once
+# Context: CD BIOS call argument: the call waits for the drive.
+debug-jag-bios-wait = wait
+# Context: CD BIOS call argument: move to the position without storing data.
+debug-jag-bios-seek = seek only
+
+# Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
+option-jag-cartridge-board = Cartridge board
+    .help = Skunkboard and GameDrive are for homebrew. Skunkboard needs its firmware in Settings → BIOS: on its green screen, press Up to start the game, or A and Up when it is larger than 4 MB. GameDrive takes images up to 16 MB and has no memory card. Not available in Hardcore mode.
+# Context: Cartridge board choice: the board games were sold on.
+option-jag-cartridge-board-standard = Standard
+# Context: Cartridge board choice: Skunkboard is a product name.
+option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: GameDrive is a product name.
+option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
+jaguar-board-hardcore = A { $board } cartridge cannot run in RetroAchievements Hardcore mode. Turn Hardcore off or choose the Standard cartridge board.
+# Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.
+settings-bios-slot-jag-skunkboard = Skunkboard firmware
+# Context: BIOS settings row, description of the Skunkboard firmware. Room: one line.
+jaguar-bios-skunkboard-detail = The program in the Skunkboard's flash. Optional, used by games set to that board.
+# Context: Launch-failure reason: the Skunkboard is chosen without its firmware. $folder is a path. Room: a paragraph.
+jaguar-need-skunkboard = This game is set to the Skunkboard, and no Skunkboard firmware was found. Choose it in Settings → BIOS or put it in the BIOS folder: { $folder }. You can also choose the Standard cartridge board.

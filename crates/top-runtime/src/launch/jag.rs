@@ -6,9 +6,9 @@ use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 pub use top_core::CdMedia;
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
-    Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Executable,
-    ExecutionProfile, Expansion, Firmware, JagOptions, JagStandard, MAX_EXECUTABLE_LEN,
-    MemoryTrack, Profile, Role, Sideload, SideloadError,
+    Board, BootError, Cartridge, CartridgeBoard, CartridgeFormat, CdSpeed, ClockScale, Console,
+    Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagOptions, JagStandard,
+    MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload, SideloadError,
 };
 use top_host_api::{CoreSession, JagLoadView, PortSet, Probe as _, StateError, Time};
 use top_session::{
@@ -27,7 +27,7 @@ pub struct JagLaunch {
     pub firmware: Firmware,
     pub machine_options: JagOptions,
     pub cartridge: Option<Cartridge>,
-    /// An explicit development upload, which never has a cartridge beside it.
+    /// A development upload, which never has a cartridge beside it.
     pub sideload: Option<Sideload>,
     pub save_paths: [PathBuf; 3],
     pub label: String,
@@ -118,7 +118,7 @@ impl JagLaunch {
             session,
             stores,
             undo: None,
-            counts_bus: false,
+            bus: BusCount::default(),
         })
     }
 }
@@ -172,13 +172,81 @@ impl Store {
     }
 }
 
+/// Fields between two bus counts for the performance panel, about four seconds.
+const BUS_COUNT_PERIOD: u32 = 240;
+/// A count starts this many fields after a field with the stage timer, so the
+/// two never meet: the driver samples one field in
+/// [`SAMPLE_PERIOD`](crate::performance::SAMPLE_PERIOD).
+const BUS_COUNT_OFFSET: u32 = 10;
+const _: () = assert!((BUS_COUNT_OFFSET as u64) < crate::performance::SAMPLE_PERIOD);
+
+/// The memory bus by master, for the performance panel. The debugger counts
+/// it, on a schedule that visits and reports every edge. That nearly doubles
+/// the cost of a field, so the panel counts one now and then.
+#[derive(Default)]
+struct BusCount {
+    open: bool,
+    /// The panel switched the debugger's count on, and switches it off again.
+    /// A count that a debugger switched on stays on.
+    running: bool,
+    since_sample: u32,
+    since_count: Option<u32>,
+    last: Option<JagLoadView>,
+}
+
+impl BusCount {
+    fn open(&mut self, session: &mut JagSession, open: bool) {
+        self.stop(session);
+        *self = Self {
+            open,
+            ..Self::default()
+        };
+    }
+
+    fn stop(&mut self, session: &mut JagSession) {
+        if self.running {
+            self.running = session.set_jag_load(false).is_err();
+        }
+    }
+
+    /// The next field has the stage timer. A count that found no whole field
+    /// by now gives up.
+    fn sampled(&mut self, session: &mut JagSession) {
+        self.since_sample = 0;
+        self.stop(session);
+    }
+
+    fn before_field(&mut self, session: &mut JagSession) {
+        if !self.open {
+            return;
+        }
+        // The first field of a count can start behind a transfer of the field
+        // before it. The count then needs a second one.
+        if self.running
+            && let Ok(view) = session.jag_load_view()
+        {
+            self.last = Some(view);
+            self.stop(session);
+        }
+        self.since_sample = self.since_sample.saturating_add(1);
+        self.since_count = self.since_count.map(|fields| fields.saturating_add(1));
+        if self.since_sample == BUS_COUNT_OFFSET
+            && self
+                .since_count
+                .is_none_or(|fields| fields >= BUS_COUNT_PERIOD)
+            && session.jag_load_enabled() == Some(false)
+        {
+            self.running = session.set_jag_load(true).is_ok();
+            self.since_count = Some(0);
+        }
+    }
+}
+
 struct JagRuntime {
     session: JagSession,
     stores: Vec<Store>,
     undo: Option<JagCheckpoint>,
-    /// The bus count was switched on for the performance panel, so closing
-    /// the panel switches it off again and leaves a debugger's own on.
-    counts_bus: bool,
+    bus: BusCount,
 }
 
 impl RuntimeSession for JagRuntime {
@@ -232,16 +300,29 @@ impl RuntimeSession for JagRuntime {
     }
 
     fn capture_jag_load(&mut self, on: bool) {
-        let running = self.session.jag_load_enabled() == Some(true);
-        if on && !running {
-            self.counts_bus = self.session.set_jag_load(true).is_ok();
-        } else if !on && self.counts_bus {
-            self.counts_bus = self.session.set_jag_load(false).is_err();
+        self.bus.open(&mut self.session, on);
+    }
+
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        if hooks.is_some() {
+            self.bus.sampled(&mut self.session);
         }
+        self.session.set_profiling(hooks);
+    }
+
+    fn run_field<'frame>(
+        &'frame mut self,
+        journal: &mut top_session::EffectJournal,
+        index: u64,
+        control: top_host_api::RunControl,
+        out: &mut top_host_api::FrameOutputs<'_, 'frame>,
+    ) -> top_host_api::RunOutcome {
+        self.bus.before_field(&mut self.session);
+        journal.run_frame(index, self.core(), control, out)
     }
 
     fn jag_load(&self) -> Option<JagLoadView> {
-        self.session.jag_load_view().ok()
+        self.session.jag_load_view().ok().or(self.bus.last)
     }
 
     fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
@@ -345,6 +426,17 @@ mod tests {
     }
 
     fn launch_track(dir: &std::path::Path, value: u16) -> JagLaunch {
+        launch_program(dir, value, &[])
+    }
+
+    /// `launch_track` with Tom's field timing, 845 clocks a half line and 524
+    /// half lines a field.
+    fn launch_timed(dir: &std::path::Path) -> JagLaunch {
+        let timing = [(0xf0_002e, 844), (0xf0_003e, 523), (0xf0_0028, 1)];
+        launch_program(dir, 0x5a, &timing)
+    }
+
+    fn launch_program(dir: &std::path::Path, value: u16, setup: &[(u32, u16)]) -> JagLaunch {
         let mut console = vec![0xff; 0x100];
         console[..4].copy_from_slice(&0x20_0000_u32.to_be_bytes());
         console[4..8].copy_from_slice(&0xe0_0100_u32.to_be_bytes());
@@ -360,6 +452,9 @@ mod tests {
             (0xf0_0028, 0),      // VMODE
             (0xdf_ff00, 0),      // release CD ROM
         ] {
+            move_word(&mut console, addr, data);
+        }
+        for &(addr, data) in setup {
             move_word(&mut console, addr, data);
         }
         // JMP $880000, the next cartridge ROM address above the flash window.
@@ -411,6 +506,77 @@ mod tests {
             &mut out,
         );
         assert_eq!(outcome, RunOutcome::FrameDone);
+    }
+
+    #[test]
+    fn the_panel_counts_the_bus_away_from_the_stage_sample() {
+        use crate::performance::{SAMPLE_PERIOD, Stage, measure_sampled};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let open = || {
+            launch_timed(scratch.path())
+                .open_with_discs(Arc::from([]))
+                .unwrap()
+        };
+        let frame = |runtime: &mut JagRuntime, journal: &mut _, field| {
+            let outcome = RuntimeSession::run_field(
+                runtime,
+                journal,
+                field,
+                RunControl {
+                    video: true,
+                    audio: true,
+                    audio_never_needed: false,
+                    phase: ExecutionPhase::Retained,
+                },
+                &mut FrameOutputs {
+                    video: VideoOut::None,
+                    audio: &mut Discard,
+                    effects: &mut Discard,
+                },
+            );
+            assert_eq!(outcome, RunOutcome::FrameDone);
+        };
+        let state = |runtime: &mut JagRuntime| {
+            let mut image = Snapshot::default();
+            runtime
+                .session
+                .save_state(StateContext::SameBinary, &mut image)
+                .unwrap();
+            image.0
+        };
+        let mut plain = open();
+        let mut measured = open();
+        measured.capture_jag_load(true);
+        let mut plain_journal = top_session::EffectJournal::default();
+        let mut journal = top_session::EffectJournal::default();
+        let mut counted = 0;
+        for field in 0..2 * SAMPLE_PERIOD {
+            frame(&mut plain, &mut plain_journal, field);
+            if field % SAMPLE_PERIOD == 0 {
+                let ((), data) = measure_sampled(Stage::Scheduler, |hooks| {
+                    measured.set_profiling(Some(hooks));
+                    frame(&mut measured, &mut journal, field);
+                    measured.set_profiling(None);
+                });
+                assert_eq!(measured.session.jag_load_enabled(), Some(false));
+                assert!(data.work[Stage::M68000 as usize] > 0);
+            } else {
+                frame(&mut measured, &mut journal, field);
+                counted += u32::from(measured.session.jag_load_enabled() == Some(true));
+            }
+            assert_eq!(state(&mut measured), state(&mut plain), "field {field}");
+        }
+        assert!((1..=2).contains(&counted), "{counted} fields");
+        assert!(measured.jag_load().unwrap().m68k.transfers > 0);
+
+        // A debugger's own count survives the panel.
+        measured.session.set_jag_load(true).unwrap();
+        measured.capture_jag_load(false);
+        assert_eq!(measured.session.jag_load_enabled(), Some(true));
+        for store in plain.stores.into_iter().chain(measured.stores) {
+            store.worker.close().unwrap();
+        }
     }
 
     #[test]

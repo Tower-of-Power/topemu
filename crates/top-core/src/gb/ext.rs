@@ -27,7 +27,7 @@ use super::{
     dmg07::{Dmg07Hub, Dmg07Options, GbQuadIdentity, GbQuadMachine, GbQuadOutput, GbQuadSeat},
     pair::{
         GbPairIdentity, GbPairLcd, GbPairMachine, GbPairOptions, GbPairOutput, GbSeat,
-        IrCapabilities, SerialTopology,
+        IrCapabilities, MEMORY_BYTES, MobileAdapter, SerialTopology, ServiceEvent,
     },
     sgb::SgbClock,
 };
@@ -467,7 +467,7 @@ pub trait GbStateExt: Sized {
     -> Result<(), StateError>;
 }
 
-/// Two coupled Game Boy consoles, or one with a printer.
+/// Two coupled Game Boy consoles, or one with an accessory.
 pub trait GbPairExt: Sized {
     /// Whether a rejected state leaves the machine unchanged.
     const PRESERVES_STATE_ON_LOAD_FAILURE: bool;
@@ -488,11 +488,28 @@ pub trait GbPairExt: Sized {
     #[must_use]
     fn gb_pair_topology(&self) -> SerialTopology;
 
-    /// Set cable presence at the current cut. Printer and optical wiring are fixed.
+    /// Set cable presence at the current cut. Accessory and optical wiring are fixed.
     ///
     /// # Errors
     /// Rejects a provisional cut or a pair with a different configured accessory.
     fn gb_pair_set_cable(&mut self, connected: bool) -> Result<(), StateError>;
+
+    /// The Mobile Adapter GB, while the pair has one.
+    #[must_use]
+    fn gb_pair_mobile(&self) -> Option<&MobileAdapter>;
+
+    /// Put the kept configuration memory into the adapter before the first run.
+    ///
+    /// # Errors
+    /// Rejects a pair without an adapter and a pair that has already run.
+    fn gb_pair_load_mobile_memory(&mut self, memory: [u8; MEMORY_BYTES]) -> Result<(), StateError>;
+
+    /// Give the adapter an event of its outside service at the current cut.
+    ///
+    /// # Errors
+    /// Rejects a provisional cut, a pair without an adapter, and an event that
+    /// the adapter does not wait for. A rejected event changes nothing.
+    fn gb_pair_deliver_mobile(&mut self, event: &ServiceEvent) -> Result<(), StateError>;
 
     #[must_use]
     fn gb_pair_ir(&self, seat: GbSeat) -> IrCapabilities;
@@ -654,6 +671,20 @@ pub trait GbQuadExt: Sized {
     fn gb_quad_decode(
         &mut self,
         input: &[u8],
+        scratch: &mut Scratch<GbQuadMachine>,
+    ) -> Result<(), StateError>;
+
+    /// Length of the bare Positional image, which has no header or checksum.
+    #[must_use]
+    fn gb_quad_positional_len(&self) -> usize;
+
+    /// Restore a bare Positional image, as a rewind history keeps it.
+    ///
+    /// # Errors
+    /// Rejects malformed or incompatible data and leaves the machine as it is.
+    fn gb_quad_restore(
+        &mut self,
+        image: &[u8],
         scratch: &mut Scratch<GbQuadMachine>,
     ) -> Result<(), StateError>;
 }

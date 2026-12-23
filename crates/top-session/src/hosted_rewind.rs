@@ -8,7 +8,10 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, StateError, Time};
 
 use crate::{
     picture_codec,
-    rewind::{self, KEY_INTERVAL, Payload, RewindCapture, RewindCounters, RewindResult},
+    rewind::{
+        self, KEY_INTERVAL, Payload, RawPicture, RewindCapture, RewindCounters, RewindPicture,
+        RewindResult, SmallPicture,
+    },
 };
 
 /// An owned software frame associated with a hosted rewind cut.
@@ -87,25 +90,75 @@ impl PackedPicture {
     }
 }
 
-enum Picture {
+pub(crate) enum Picture {
     /// Shared with the worker until it has packed the picture.
     Raw(Arc<HostedRewindPicture>),
     Packed(Box<PackedPicture>),
 }
 
 impl Picture {
-    fn retained_bytes(&self) -> usize {
+    pub(crate) fn retained_bytes(&self) -> usize {
         match self {
             Self::Raw(picture) => picture.retained_bytes(),
             Self::Packed(picture) => picture.retained_bytes(),
         }
     }
 
-    fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
+    pub(crate) fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
         match self {
             Self::Raw(picture) => Ok(HostedRewindPicture::clone(picture)),
             Self::Packed(picture) => picture.unpack(),
         }
+    }
+}
+
+/// The drawn picture of a native session's rewind cut, with what else the
+/// session needs to show it. The worker packs the pixels.
+pub(crate) struct StoredPicture<T> {
+    pixels: Picture,
+    pub(crate) about: T,
+}
+
+impl<T> StoredPicture<T> {
+    pub(crate) const fn new(pixels: Arc<HostedRewindPicture>, about: T) -> Self {
+        Self {
+            pixels: Picture::Raw(pixels),
+            about,
+        }
+    }
+
+    /// The pixels as the session shows them. Raw ones are shared, not copied.
+    ///
+    /// # Errors
+    /// Refuses malformed packed pixels.
+    pub(crate) fn pixels(&self) -> Result<Arc<HostedRewindPicture>, StateError> {
+        match &self.pixels {
+            Picture::Raw(picture) => Ok(Arc::clone(picture)),
+            Picture::Packed(picture) => picture.unpack().map(Arc::new),
+        }
+    }
+}
+
+impl<T: Copy> RewindPicture for StoredPicture<T> {
+    fn retained_bytes(&self) -> usize {
+        size_of::<Self>() + self.pixels.retained_bytes()
+    }
+
+    fn unpacked(&self) -> Option<RawPicture> {
+        match &self.pixels {
+            Picture::Raw(picture) => Some(RawPicture::Drawn(Arc::clone(picture))),
+            Picture::Packed(_) => None,
+        }
+    }
+
+    fn with_packed(&self, packed: SmallPicture) -> Option<Self> {
+        let SmallPicture::Drawn(packed) = packed else {
+            return None;
+        };
+        matches!(self.pixels, Picture::Raw(_)).then(|| Self {
+            pixels: Picture::Packed(Box::new(packed)),
+            about: self.about,
+        })
     }
 }
 
@@ -135,6 +188,9 @@ pub struct HostedRewindRing {
     /// A damaged stored entry is therefore not noticed at capture. It spoils
     /// the cuts after it up to the next keyframe, `KEY_INTERVAL` at most.
     last: Vec<u8>,
+    /// The buffer of the image before `last`, for the next one. At most one more
+    /// image of working memory.
+    spare: Vec<u8>,
     branch: Arc<()>,
     key_next: bool,
     bytes: usize,
@@ -152,6 +208,7 @@ impl HostedRewindRing {
         Self {
             entries: VecDeque::new(),
             last: Vec::new(),
+            spare: Vec::new(),
             branch: Arc::new(()),
             key_next: true,
             bytes: 0,
@@ -213,14 +270,37 @@ impl HostedRewindRing {
             .min(self.field_limit)
     }
 
-    /// Store the next completed cut and return its optional worker job.
-    /// Cuts must advance within the same time domain. Clear the ring after
-    /// loading unrelated state or changing domains.
+    /// An empty buffer to write the next state image into, for
+    /// [`Self::capture_image`]. It keeps the memory of an earlier image, so
+    /// that a capture every field does not allocate megabytes every field.
+    #[must_use]
+    pub fn image_buffer(&mut self) -> Vec<u8> {
+        let mut buffer = core::mem::take(&mut self.spare);
+        buffer.clear();
+        buffer
+    }
+
+    /// [`Self::capture_image`] for a borrowed image, which it copies.
     #[must_use]
     pub fn capture(
         &mut self,
         cut: Time,
         state_bytes: &[u8],
+        picture: Option<HostedRewindPicture>,
+    ) -> Option<RewindCapture> {
+        let mut image = self.image_buffer();
+        image.extend_from_slice(state_bytes);
+        self.capture_image(cut, image, picture)
+    }
+
+    /// Store the next completed cut and return its optional worker job.
+    /// Cuts must advance within the same time domain. Clear the ring after
+    /// loading unrelated state or changing domains.
+    #[must_use]
+    pub fn capture_image(
+        &mut self,
+        cut: Time,
+        image: Vec<u8>,
         picture: Option<HostedRewindPicture>,
     ) -> Option<RewindCapture> {
         if self.byte_limit == 0
@@ -230,12 +310,13 @@ impl HostedRewindRing {
                 .back()
                 .is_some_and(|last| last.cut.domain != cut.domain || last.cut.edge >= cut.edge)
         {
+            self.spare = image;
             return None;
         }
         let picture_bytes = picture
             .as_ref()
             .map_or(0, HostedRewindPicture::retained_bytes);
-        let full_cost = state_bytes
+        let full_cost = image
             .len()
             .checked_add(picture_bytes)
             .and_then(|bytes| bytes.checked_add(size_of::<Entry>()));
@@ -244,10 +325,9 @@ impl HostedRewindRing {
             self.memory_limited = true;
             return None;
         };
-        let overhead = full_cost.saturating_sub(state_bytes.len());
-        let (distance, raw) = self.choose_payload(state_bytes, full_cost, overhead);
-        self.last.clear();
-        self.last.extend_from_slice(state_bytes);
+        let overhead = full_cost.saturating_sub(image.len());
+        let (distance, raw) = self.choose_payload(&image, full_cost, overhead);
+        self.spare = core::mem::replace(&mut self.last, image);
         let raw = Arc::new(raw);
         // choose_payload has already made room for this entry.
         self.bytes += overhead + raw.len();
@@ -289,7 +369,7 @@ impl HostedRewindRing {
             entry.payload = Payload::Packed(packed, raw.len());
             replaced = true;
         }
-        if let Some(packed) = picture
+        if let Some(SmallPicture::Drawn(packed)) = picture
             && let Some(Picture::Raw(_)) = &entry.picture
         {
             entry.picture = Some(Picture::Packed(Box::new(packed)));
@@ -955,6 +1035,36 @@ mod tests {
                     "{format:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_owned_image_makes_the_same_history_and_its_buffer_returns() {
+        let mut copied = HostedRewindRing::new(1 << 20, 10);
+        let mut owned = HostedRewindRing::new(1 << 20, 10);
+        let state = |edge: u64| [u8::try_from(edge).unwrap(); 256];
+        for edge in 1..=4 {
+            let mut image = owned.image_buffer();
+            assert!(image.is_empty());
+            // The ring holds the newest image, so the third one is the first
+            // that finds the memory of an earlier one.
+            assert_eq!(image.capacity() >= 256, edge > 2);
+            image.extend_from_slice(&state(edge));
+            assert!(owned.capture_image(Time::nes(edge), image, None).is_some());
+            assert!(
+                copied
+                    .capture(Time::nes(edge), &state(edge), None)
+                    .is_some()
+            );
+            assert_eq!(owned.usage(), copied.usage());
+        }
+        // A refused cut gives the buffer back too.
+        let image = owned.image_buffer();
+        assert!(owned.capture_image(Time::nes(4), image, None).is_none());
+        assert!(owned.image_buffer().capacity() >= 256);
+        for ring in [&mut owned, &mut copied] {
+            let (cut, image, _) = ring.rewind(Time::nes(4), 2).unwrap();
+            assert_eq!((cut, image.as_slice()), (Time::nes(2), &state(2)[..]));
         }
     }
 

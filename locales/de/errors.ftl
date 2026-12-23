@@ -443,10 +443,56 @@ jaguar-sideload-truncated = Die ausführbare Datei ist kürzer, als ihr Header a
 # Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-layout = Das Programm verwendet einen Aufbau, der nicht unterstützt wird.
 # Context: Launch-failure reason. DRAM is the console's main memory. Room: a paragraph.
-jaguar-sideload-range = Das Programm passt nicht in die 2 MiB DRAM der Konsole.
+jaguar-sideload-range = Das Programm passt weder in die 2 MiB DRAM der Konsole noch in den Modulbereich hinter dem Boot-Header.
 # Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-entry = Die Startadresse des Programms ist ungerade oder liegt außerhalb des geladenen Programms.
 # Context: Launch-failure reason. stub93, stub94 and open are command-line values, never translated. Room: a paragraph.
 jaguar-sideload-firmware = Ein Entwicklungsprogramm braucht ein Entwickler-Boot-ROM: --boot stub93, stub94 oder open.
 # Context: Launch-failure reason. --sideload-ready is a command-line flag, never translated. Room: a paragraph.
 jaguar-sideload-ready-pc = Die Adresse bei --sideload-ready muss eine gerade 24-Bit-Adresse sein.
+
+## Patches and ROM overlays (ADR-0043). A ROM overlay is a pack that changes
+## a cartridge image. Names between ` marks are keys of the pack's manifest.
+
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the file is not a patch of a known format. Room: one line.
+error-patch-format = Das Patch-Format wird nicht unterstützt.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the file is not of the format it was listed as. Room: one line.
+error-patch-other-format = Der Patch entspricht nicht dem angegebenen Format.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch file is cut short. Room: one line.
+error-patch-incomplete = Der Patch ist unvollständig.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: damaged data; $reason is a technical detail in English. Room: two lines.
+error-patch-invalid = Der Patch enthält ungültige Daten ({ $reason }).
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: $feature is a technical feature name in English. Room: two lines.
+error-patch-unsupported = Der Patch nutzt eine nicht unterstützte Funktion: { $feature }.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch points outside the ROM. Room: one line.
+error-patch-offset = Der Patch verweist auf eine ungültige Position.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the result is over the size limit. Room: one line.
+error-patch-too-large = Das gepatchte ROM ist zu groß.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: out of memory. Room: one line.
+error-patch-memory = Der Speicher reicht nicht aus, um diesen Patch anzuwenden.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the ROM has another size than the patch expects. Room: one line.
+error-patch-size = Die ROM-Größe passt nicht zum Patch.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the patch file is damaged; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-patch = Der Patch hat die { $algorithm }-Prüfung nicht bestanden.
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the player's ROM is not the one the patch was made for; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-base = Dein ROM ist nicht das, das dieser Patch braucht ({ $algorithm }-Prüfung).
+# Context: Patch failure, after 'The patch was not applied.' or a pack's name: the result is wrong; $algorithm is CRC32 or SHA-1, for example. Room: one line.
+error-patch-check-result = Das gepatchte ROM hat die { $algorithm }-Prüfung nicht bestanden.
+# Context: ROM overlay failure, after the pack's name and a colon: it is a graphics pack. Room: one line.
+error-overlay-graphics = Dies ist ein Grafikpaket. Es ändert das ROM nicht.
+# Context: ROM overlay failure, after the pack's name and a colon: it changes a disc. Room: one line.
+error-overlay-needs-disc = Dieses Overlay ist für eine Disc, nicht für ein ROM.
+# Context: ROM overlay failure, after the pack's name and a colon: $found is the SHA-1 of the player's ROM, $listed the SHA-1s and titles it accepts, separated by commas. Room: a paragraph.
+error-overlay-other-rom = Dieses Overlay ist für ein anderes ROM. Deines ist { $found }. Aufgeführt sind: { $listed }.
+# Context: ROM overlay failure, after the pack's name and a colon: a change is past the end of the ROM. $path is a file, $line a line of pack.toml, $end and $length hexadecimal positions. Room: a paragraph.
+error-overlay-past-end = { $path } (Zeile { $line }) endet bei { $end }, hinter dem Ende des ROMs ({ $length }). Setze `grow = true` in `[overlay]`, um das ROM zu verlängern.
+# Context: ROM overlay failure, after the pack's name and a colon: one patch file of the pack failed. $path is the file, $reason one of the patch failures above. Room: a paragraph.
+error-overlay-patch = { $path } kann nicht angewendet werden. { $reason }
+# Context: ROM overlay failure, after the pack's name and a colon: $system is a console's name. Room: two lines.
+error-overlay-not-mega-drive = `md-checksum` ist für Module des Mega Drive. Dieses ROM startet als { $system }.
+# Context: ROM overlay failure, after the pack's name and a colon: the ROM file is in a format of a copier. Room: two lines.
+error-overlay-not-plain = `md-checksum` braucht ein einfaches ROM-Abbild. Dieses ist verschachtelt, hat vertauschte Bytes oder einen Kopierer-Header.
+# Context: ROM overlay failure, after the pack's name and a colon: $length is the size of the result in bytes. Room: two lines.
+error-overlay-no-checksum = `md-checksum` braucht eine gerade Länge und Platz für den Modul-Header. Das Ergebnis hat { $length } Bytes.
+# Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
+error-overlay-other-result = Das Ergebnis ist nicht das, was dieses Overlay erwartet. Das ROM oder die Dateien des Pakets haben sich geändert. Erwartet: { $expected }, erhalten: { $found }.

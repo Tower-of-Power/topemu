@@ -333,6 +333,41 @@ pub fn choose_picture(
     )
 }
 
+/// Choose an IPS, BPS, UPS or xdelta patch, or a ZIP that holds one, with the
+/// native file picker.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_patch(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "IPS, BPS, UPS, xdelta, ZIP",
+            pattern: "ips;bps;ups;xdelta;xdelta3;vcdiff;zip",
+        }],
+        finished,
+    )
+}
+
+/// Choose a pack: a zip, or the `pack.toml` of a folder.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_pack(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "pack.toml, ZIP",
+            pattern: "toml;zip",
+        }],
+        finished,
+    )
+}
+
 /// Choose a tracker project with the native file picker.
 /// # Errors
 /// Returns an error initiating the dialog.
@@ -657,7 +692,7 @@ impl GlWindow {
             if context.is_null() {
                 return Err(sdl_error());
             }
-            // The runtime paces by its timer; a swap waits for nothing.
+            // A swap waits for nothing until the presenter asks for it.
             let _ = SDL_GL_SetSwapInterval(0);
             let egl_display = SDL_EGL_GetCurrentDisplay();
             let egl_make_current = SDL_EGL_GetProcAddress(c"eglMakeCurrent".as_ptr());
@@ -770,6 +805,23 @@ impl GlWindow {
     pub fn swap(&self) -> io::Result<()> {
         // SAFETY: the window is live; SDL checks the current context.
         sdl_ok(unsafe { sdl3_sys::video::SDL_GL_SwapWindow(self.window) })
+    }
+
+    /// Ask that a swap wait for `interval` display refreshes, and return
+    /// the interval SDL then reports. A video driver can grant less. On the
+    /// main thread only, with the context current.
+    ///
+    /// # Errors
+    /// SDL refused the interval or cannot report it.
+    #[allow(unsafe_code)]
+    pub fn set_swap_interval(&self, interval: i32) -> io::Result<i32> {
+        let mut granted = 0;
+        // SAFETY: SDL checks the current context, and writes one integer.
+        unsafe {
+            sdl_ok(sdl3_sys::video::SDL_GL_SetSwapInterval(interval))?;
+            sdl_ok(sdl3_sys::video::SDL_GL_GetSwapInterval(&raw mut granted))?;
+        }
+        Ok(granted)
     }
 }
 

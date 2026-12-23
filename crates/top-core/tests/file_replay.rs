@@ -1808,7 +1808,7 @@ fn fm_reconstruction_survives_partial_frame_file_and_exact_splits() {
         let bytes = image(&source);
         let (chunk, _, _) = locate(&bytes, *b"MACH", &[14]);
         let digest = u64::from_be_bytes(bytes[chunk + 11..chunk + 19].try_into().unwrap());
-        top_state::file::assert_locked_layout(*b"MACH", 6, digest);
+        top_state::file::assert_locked_layout(*b"MACH", 9, digest);
         let mut expected = Streams::default();
         record(&mut source, &mut Play, 2_000_001, &mut expected);
         let mut restored = support::machine(board, &rom, 2);
@@ -2026,9 +2026,10 @@ fn old_files_retain_raw_or_complete_frame_gain_across_resaves() {
     }
 }
 
-/// Epoch 9 has the current layout and precedes the Mode 4 slot schedule.
+/// Epochs 9 and 11 have the current layout. Epoch 9 precedes the Mode 4 slot
+/// schedule and epoch 11 the V increment, line event and frame flag at d=318.
 #[test]
-fn pbc_epoch_9_files_load_and_resave_as_the_current_epoch() {
+fn pbc_epoch_9_and_11_files_load_and_resave_as_the_current_epoch() {
     let open = |id| {
         let mut cart = vec![0; 16384];
         cart[..2].copy_from_slice(&[0x18, 0xfe]); // authored Z80 loop
@@ -2047,7 +2048,7 @@ fn pbc_epoch_9_files_load_and_resave_as_the_current_epoch() {
     };
     let mut source = open(1);
     let current = image_at(&mut source, 200_001);
-    assert_eq!(current[6..10], 11_u32.to_be_bytes());
+    assert_eq!(current[6..10], 13_u32.to_be_bytes());
     let with_epoch = |epoch: u32| {
         let mut old = current.clone();
         old[6..10].copy_from_slice(&epoch.to_be_bytes());
@@ -2058,10 +2059,14 @@ fn pbc_epoch_9_files_load_and_resave_as_the_current_epoch() {
     };
     let mut loaded = open(2);
     let mut tools = loaded.file_tools(0).unwrap();
-    loaded.load_file(&with_epoch(9), &mut tools).unwrap();
-    assert_eq!(hash(&mut loaded), hash(&mut source));
-    assert_eq!(image(&loaded)[6..10], 11_u32.to_be_bytes());
-    assert!(loaded.load_file(&with_epoch(10), &mut tools).is_err());
+    for epoch in [9, 11] {
+        loaded.load_file(&with_epoch(epoch), &mut tools).unwrap();
+        assert_eq!(hash(&mut loaded), hash(&mut source));
+        assert_eq!(image(&loaded)[6..10], 13_u32.to_be_bytes());
+    }
+    for epoch in [10, 12] {
+        assert!(loaded.load_file(&with_epoch(epoch), &mut tools).is_err());
+    }
 }
 
 fn pbc_prior_epoch_retains_complete_frames(pal: bool) {

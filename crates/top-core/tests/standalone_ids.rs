@@ -186,7 +186,7 @@ fn jaguar_core_state_identity() {
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
     assert_eq!(BEHAVIOUR_EPOCH, 18);
-    assert_eq!(PLAY_BEHAVIOUR_EPOCH, 1000);
+    assert_eq!(PLAY_BEHAVIOUR_EPOCH, 1002);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 3));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -205,6 +205,8 @@ fn jaguar_core_state_identity() {
             (*b"JBUT", [7, 0, 0, 0]),
             (*b"JDRV", [7, 1, 0, 0]),
             (*b"JNVM", [7, 2, 0, 0]),
+            (*b"JSKB", [6, 1, 0, 0]),
+            (*b"JGDV", [6, 2, 0, 0]),
         ]
     );
     assert_eq!(AUDIO_CHUNK, (*b"JAUD", [8, 0, 0, 0]));
@@ -259,17 +261,17 @@ fn md_tables_files_and_probes() {
             (
                 0x0d9f_3183_c3f4_ab3f,
                 0x0afa_db5b_d777_3c31,
-                0xbf13_d2bf_bb5f_6bde
+                0xf392_b04e_917d_1f30
             ),
             (
                 0x7eb0_aa0c_b9b6_23fa,
                 0x0afa_db5b_d777_3c31,
-                0xbf13_d2bf_bb5f_6bde
+                0xf392_b04e_917d_1f30
             ),
             (
                 0xb3b3_52d1_33fb_4256,
                 0xb0ae_4c9c_8af0_5081,
-                0xbf13_d2bf_bb5f_6bde
+                0xf392_b04e_917d_1f30
             ),
         ]
     );
@@ -305,17 +307,17 @@ fn x32_tables_files_and_probes() {
             (
                 0x72f2_5029_e69a_66bf,
                 0xd54d_55ba_4d20_ced2,
-                0xd2c6_11c0_d348_8e1b
+                0x72b9_31a5_12e1_5349
             ),
             (
                 0x59bd_f495_5a2e_436a,
-                0xff2c_7273_2958_02bc,
-                0x9920_75fd_c5d0_a955
+                0x783f_04b1_ee27_a7f0,
+                0x0bfe_d16f_5bc9_2b56
             ),
             (
                 0x205b_3351_ba5a_037b,
-                0x7a39_9f1a_fd59_2271,
-                0x9920_75fd_c5d0_a955
+                0xbf0c_a322_812b_9a42,
+                0x0bfe_d16f_5bc9_2b56
             ),
         ]
     );
@@ -344,34 +346,34 @@ fn mega_cd_tables_files_and_probes() {
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0x9fa4_9f06_189e_0f21,
-                    0xcbee_7ecc_f3dc_ecdc
+                    0x9113_5875_bef4_6dc1
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0x9fa4_9f06_189e_0f21,
-                    0xcbee_7ecc_f3dc_ecdc
+                    0x9113_5875_bef4_6dc1
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0xe770_04c8_cfc1_da1f,
-                    0xcbee_7ecc_f3dc_ecdc
+                    0x9113_5875_bef4_6dc1
                 ),
             ],
             [
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0x61ba_c23b_e3b3_1a4c,
-                    0x57e0_369f_fbc9_7c08
+                    0x9fda_56da_f860_eed6
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0x61ba_c23b_e3b3_1a4c,
-                    0x57e0_369f_fbc9_7c08
+                    0x9fda_56da_f860_eed6
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0x80cc_66b7_7184_875a,
-                    0x57e0_369f_fbc9_7c08
+                    0x9fda_56da_f860_eed6
                 ),
             ],
         ]
@@ -514,12 +516,12 @@ fn x32cd_tables_files_and_probes() {
             "table Fast 9e1944662546a976",
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
-            "mode1 Exact identity=0217ebd5a47227b858e0b29e0923446e trace=76ca64e336da0a9a file=db551d3ee44e18bc",
-            "mode1 Play identity=7381df0377e0ea6f7c8d507d1aa3195d trace=unobserved file=475dd0e22ee5adad",
-            "disc Exact identity=18a242a854e183dbe6089cf396d82930 trace=a25b287b97871590 file=5255c96695c7bcc1",
-            "disc Play identity=48398d2b99e508a9e8606d47779610a0 trace=unobserved file=816080e8eb37d118",
-            "disc+pcb Exact identity=16176e52b3eb216b13b0382e6941f736 trace=a25b287b97871590 file=96e76071b6380d96",
-            "disc+pcb Play identity=5bf9c0cfa4408f9af5fea1913ed8e220 trace=unobserved file=f6c54e347deaf5e9",
+            "mode1 Exact identity=38c1fbb92fdcb5de63c2333f4d7400a4 trace=10fbc5c9c9b93da9 file=01944493075a0515",
+            "mode1 Play identity=fe8f89fb8dc6ea2c5bdd0f4058b3e88a trace=unobserved file=afb0f92bb34e72a3",
+            "disc Exact identity=3577b90069061a6c5f0cab5984f10264 trace=37cac6b0aa9562b7 file=4918780d49664812",
+            "disc Play identity=ab8f4c952af4a0af0759e09f1845bd2b trace=unobserved file=f80b5dc90ba957f0",
+            "disc+pcb Exact identity=c28e0b54e85a08f8f9f43759aea78aee trace=37cac6b0aa9562b7 file=c0e96f90c2c0fc86",
+            "disc+pcb Play identity=f4612fdc16b6499c7cea82255736975a trace=unobserved file=cf6763399514d51e",
         ],
     );
 }
@@ -617,9 +619,9 @@ fn mld_authored_tables_files_and_probes() {
     assert_rows(
         &pac_rows(make, 0b1001),
         &[
-            "Fast table=0cb0cf9edb6a1c68 identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=1209c02eb9268f2e",
-            "Exact table=84cb618c5e940aab identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=1209c02eb9268f2e",
-            "Audit table=f2febc0192369782 identity=75cf6630873740a3d27e5b052da4c5d7 trace=80cc66b77184875a file=1209c02eb9268f2e",
+            "Fast table=0cb0cf9edb6a1c68 identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=623dacc78cb5cce9",
+            "Exact table=84cb618c5e940aab identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=623dacc78cb5cce9",
+            "Audit table=f2febc0192369782 identity=75cf6630873740a3d27e5b052da4c5d7 trace=80cc66b77184875a file=623dacc78cb5cce9",
         ],
     );
 }
@@ -639,9 +641,9 @@ fn mld_tables_files_and_probes() {
     assert_rows(
         &rows,
         &[
-            "Fast table=0cb0cf9edb6a1c68 identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=4402137b92ddbae0",
-            "Exact table=84cb618c5e940aab identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=4402137b92ddbae0",
-            "Audit table=f2febc0192369782 identity=c74488059843d0886d8b06e28497caae trace=4876110ca01c5246 file=4402137b92ddbae0",
+            "Fast table=0cb0cf9edb6a1c68 identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=de001aa46ffb0371",
+            "Exact table=84cb618c5e940aab identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=de001aa46ffb0371",
+            "Audit table=f2febc0192369782 identity=c74488059843d0886d8b06e28497caae trace=4876110ca01c5246 file=de001aa46ffb0371",
             "epoch 29",
             r"\x00\x00\x00\x00 IDEN v1 8ae3df273dc6da27",
             r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
@@ -750,7 +752,7 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 8);
+    assert_eq!(system.ngp_state_identity().1, 9);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);
@@ -1337,6 +1339,23 @@ fn game_boy_cartridge_chunk_layout() {
 }
 
 #[test]
+fn game_boy_pair_chunk_layout() {
+    use top_state::file;
+
+    let layouts = top_core::gb::pair::pair_layouts();
+    assert_eq!(
+        layouts,
+        [
+            (*b"GBPR", 2, 0x347b_9f11_ba2c_cb15),
+            (*b"GBMA", 1, 0x4607_ed55_76a0_af51),
+        ]
+    );
+    for (tag, version, layout) in layouts {
+        file::assert_locked_layout(tag, version, layout);
+    }
+}
+
+#[test]
 fn snes_board_identity() {
     use top_core::snes::{
         Board, Machine, Scalars, SnesExt, SnesStateExt, board::PowerOnPolicy, cart::Mapper,
@@ -1368,151 +1387,6 @@ fn snes_board_identity() {
         build(Board::Ntsc3Chip21332040).snes_state_identity().0
     );
     assert_ne!(ntsc.0, build(Board::Pal3Chip213).snes_state_identity().0);
-}
-
-fn assert_tdo_chunk_layouts() {
-    use top_arm::armv3::Arm60State;
-    use top_clio::ClioState;
-    use top_core::tdo::{
-        ARM_CHUNK, ARM_VERSION, AUDIO_CHUNK, AUDIO_VERSION, BOARD_CHUNK, BOARD_VERSION,
-        DRIVE_CHUNK, DRIVE_VERSION, MeiDriveState, PBUS_CHUNK, PBUS_VERSION, Tdo, TdoAudioState,
-        TdoBoardState, TdoMachine, TdoPbusState, XBUS_CHUNK, XBUS_VERSION, XbusFabricState,
-    };
-    use top_dspp::DsppState;
-    use top_madam::MadamState;
-    use top_state::{Stateful, file};
-
-    assert_eq!(Tdo::REFERENCE_DOMAIN, top_time::DomainId::Tdo);
-    assert_eq!(
-        (TdoMachine::CHUNK, TdoMachine::VERSION),
-        (BOARD_CHUNK, BOARD_VERSION)
-    );
-    let chunks = [
-        (BOARD_CHUNK, BOARD_VERSION, file::layout::<TdoBoardState>()),
-        (ARM_CHUNK, ARM_VERSION, file::layout::<Arm60State>()),
-        (
-            top_madam::CHUNK,
-            top_madam::VERSION,
-            file::layout::<MadamState>(),
-        ),
-        (
-            top_clio::CHUNK,
-            top_clio::VERSION,
-            file::layout::<ClioState>(),
-        ),
-        (
-            top_dspp::CHUNK,
-            top_dspp::VERSION,
-            file::layout::<DsppState>(),
-        ),
-        (XBUS_CHUNK, XBUS_VERSION, file::layout::<XbusFabricState>()),
-        (DRIVE_CHUNK, DRIVE_VERSION, file::layout::<MeiDriveState>()),
-        (PBUS_CHUNK, PBUS_VERSION, file::layout::<TdoPbusState>()),
-        (AUDIO_CHUNK, AUDIO_VERSION, file::layout::<TdoAudioState>()),
-    ];
-    assert_eq!(
-        chunks,
-        [
-            (*b"TDOB", 2, 0x193e_2f31_8fe2_d0c3),
-            (*b"ARM6", 1, 0x7b88_2cf7_8d4f_c8ee),
-            (*b"MADA", 9, 0x91d3_10ab_2fb0_a5ac),
-            (*b"CLIO", 2, 0x032c_bd80_c1f7_56b2),
-            (*b"DSPP", 1, 0x369f_b4a1_f2fa_564b),
-            (*b"TXBS", 2, 0xdf34_da47_0354_c4ad),
-            (*b"TDRV", 3, 0x3692_cd71_61a6_ce09),
-            (*b"TPBS", 2, 0x7da4_2e00_204b_0185),
-            (*b"TAUD", 1, 0x17e8_ffe5_7231_fdf9),
-        ]
-    );
-}
-
-#[test]
-fn tdo_board_identity() {
-    use top_core::tdo::{
-        ROM_LEN, Tdo, TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier, TdoConfig, TdoFirmware,
-        TdoProfile, prelude::*,
-    };
-
-    assert_tdo_chunk_layouts();
-
-    let rom_a = vec![0xEA; ROM_LEN].into_boxed_slice();
-    let mut rom_b = vec![0xEA; ROM_LEN];
-    rom_b[0] = 0xE1;
-    let boot = |config, rom1, rom2| {
-        System::<Tdo>::tdo_power_on(
-            config,
-            TdoFirmware::synthetic(rom1, rom2).unwrap(),
-            INSTANCE,
-        )
-        .unwrap()
-    };
-
-    let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
-    let base_id = base.tdo_state_identity();
-    assert_eq!(base_id.1, 17);
-
-    let pal = boot(
-        TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),
-        rom_a.clone(),
-        None,
-    );
-    let overclock = boot(
-        TdoConfig {
-            multiplier: TdoClockMultiplier::X2,
-            ..TdoConfig::stock(TdoProfile::Fz1Usa)
-        },
-        rom_a.clone(),
-        None,
-    );
-    let fast_cd = boot(
-        TdoConfig {
-            cd_speed: TdoCdSpeed::Fast8x,
-            ..TdoConfig::stock(TdoProfile::Fz1Usa)
-        },
-        rom_a.clone(),
-        None,
-    );
-    let fast_cel = boot(
-        TdoConfig {
-            cel_speed: TdoCelSpeed::Fast,
-            ..TdoConfig::stock(TdoProfile::Fz1Usa)
-        },
-        rom_a.clone(),
-        None,
-    );
-    let reseeded = boot(
-        TdoConfig {
-            seed: 42,
-            ..TdoConfig::stock(TdoProfile::Fz1Usa)
-        },
-        rom_a.clone(),
-        None,
-    );
-    let alt_rom = boot(
-        TdoConfig::stock(TdoProfile::Fz1Usa),
-        rom_b.into_boxed_slice(),
-        None,
-    );
-    let with_rom2 = boot(
-        TdoConfig::stock(TdoProfile::Fz1Usa),
-        rom_a.clone(),
-        Some(vec![0xFF; ROM_LEN].into_boxed_slice()),
-    );
-    for other in [
-        &pal, &overclock, &fast_cd, &fast_cel, &reseeded, &alt_rom, &with_rom2,
-    ] {
-        assert_ne!(base_id.0, other.tdo_state_identity().0);
-    }
-
-    let mut tools = base.tdo_file_tools().unwrap();
-    let mut buf = vec![0u8; tools.bound];
-    let len = base.tdo_save_file(&mut buf, &mut tools).unwrap();
-    let mut same = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a, None);
-    same.tdo_load_file(&buf[..len], &mut tools).unwrap();
-
-    let mut other = pal;
-    let mut other_tools = other.tdo_file_tools().unwrap();
-    assert!(other.tdo_load_file(&buf[..len], &mut other_tools).is_err());
 }
 
 #[test]
@@ -2401,6 +2275,7 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7EX", 1),
             (*b"A7XM", 1),
             (*b"A7AC", 1),
+            (*b"A7BC", 1),
         ]
     );
     for (tag, version, layout) in layouts {

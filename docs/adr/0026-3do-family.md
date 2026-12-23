@@ -4,6 +4,8 @@
 - Status: proposed
 - Date: 2026-12-20
 - Decider: project owner or delegated orchestrator, after review
+- Amended in place on 2026-12-23 — "Open firmware": the project ROM loads media
+  without a signature check, as part of the machine identity (#905).
 - Inputs: [A-3DO #451], [M-3DO plan] D1–D13, [board], [ARM60],
   [MADAM], [CLIO], [DSPP], [drive], [OperaFS], [PBUS] and [firmware].
 
@@ -30,7 +32,7 @@ by claim. The tie order below is a project rule for repeatable simulation.
 
 ### Family and device ownership
 
-Construct `System<Tdo>` with a static `Composition` in `top-core::tdo`. Run
+Construct `System<Tdo>` with a static `Composition` in `top-machine-tdo`. Run
 the selected native big-endian firmware from the reset vectors. The board owns
 reset overlays, physical storage, configuration and pin wiring. Chip crates
 depend only on `FOUNDATION` as defined in [architecture lint]. Each chip
@@ -44,7 +46,7 @@ scheduler. [ADR-0002], [ADR-0004].
 | `top-madam` | Memory cycle timing and page state, CCB fetch, CEL traversal, PIXC, matrix arithmetic, DMA including PBUS channel 8, arbitration, and SPORT/SAM transfer. Own the video and CLUT DMA stacks and MADAM's local H-counter. Supply committed RAM effects and timed data to the board. [MADAM] |
 | `top-clio` | VDLP, CLUTs and bypass, overlay, H/V interpolation, encoder-input digital scanout, counters and sync, timers, interrupt pending/enables and XBUS host transactions. Signal requests and `PCSC` to MADAM and coordinate audio control with DSPP via the board. [CLIO] |
 | `top-dspp` | Embedded DSP execution and pipeline, EI/EO FIFOs, `AUDLOCK` restart and DAC sample path. Publish FIFO requests and interrupt events through explicit interfaces. [DSPP] |
-| `top-core::tdo` | Board decode, ARM60 strapping and reset, bounded views of DRAM/VRAM, 32 KiB NVRAM and Kanji ROM2. Own the XBUS fabric, drive mechanism/device protocol, PBUS chain and wiring, input queue and the live configuration. Wire CLIO host transactions to the XBUS device and MADAM grants to the corresponding endpoints. [board], [drive], [PBUS] |
+| `top-machine-tdo` | Board decode, ARM60 strapping and reset, bounded views of DRAM/VRAM, 32 KiB NVRAM and Kanji ROM2. Own the XBUS fabric, drive mechanism/device protocol, PBUS chain and wiring, input queue and the live configuration. Wire CLIO host transactions to the XBUS device and MADAM grants to the corresponding endpoints. [board], [drive], [PBUS] |
 | `top-audio` | Deterministic integer DAC-to-48 kHz resampling with the stock input/output ratio `147/160`. The composition retains the converter's continuation. [DSPP], [ADR-0005] |
 | `top-content::firmware::tdo` | Model and role catalogue, accepted raw digests/lengths and normalization to guest byte order. Resolve before allocating the machine. [firmware] |
 | `top-content::disc::operafs` | Bounded Opera volume/root validation and filesystem evidence for the shared disc resolver and read-only tools. The guest mounts the disc and runs the boot software. [OperaFS] |
@@ -382,7 +384,9 @@ separate from that analog transfer. [DSPP] §4, [CLIO] §5, [ADR-0005] §§4, 6.
 
 ### Opt-in Play execution profile
 
-Status: accepted 2026-12-23, not implemented.
+Status: accepted 2026-12-23. P3 is implemented as schedule version 1. P1 and
+P2 are not implemented: CEL and the DSPP still advance beat by beat and
+instruction by instruction, at the services of P3.
 
 The profile takes its synchronisation granularity from the [reference
 emulator]. Select it at power-on. Exact remains the default and does not
@@ -410,8 +414,13 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
 - *Guest-visible difference:* pixels appear early, by up to the busy time.
   Later CPU writes to a source, PLUT or CCB of that list no longer affect it.
   Pause and stop change the reported status and the deadline, but cannot
-  undraw pixels. ARM60 cycles are no longer stretched by CEL beats, so CPU
-  work that overlaps a list finishes sooner than under Exact.
+  undraw pixels. *Superseded 2026-12-23:* ARM60 cycles are no longer stretched
+  by CEL beats, so CPU work that overlaps a list finishes sooner than under
+  Exact.
+- *Amended 2026-12-23:* the busy time also includes the waits for ARM60 of the
+  [bus-stealing](#bus-stealing) rule, and the list's bus time is charged to
+  ARM60. Without them a guest that waits for its list draws more frames than
+  under Exact.
 - *Bound:* a list can be circular. Stop fetching once the accumulated charge
   reaches one field, and continue from that CCB at the deadline.
 - *Faults:* record a fetch or write fault while drawing and make it visible
@@ -436,8 +445,8 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
 - *Bound:* a program that does not sleep stops when it has used the issue
   ticks of one frame. The next restart then follows Exact's overrun rule.
 - *Without restarts:* with `AUDLOCK = 0` and `DSPPRLD = 0` there is no frame.
-  At each turn boundary (P3), issue the instructions Exact would have
-  issued up to that tick.
+  At each service (P3), issue the instructions Exact would have issued up
+  to that tick.
 
 **P3. Devices are serviced on a fixed grid.**
 
@@ -453,19 +462,36 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
   fell due during the turn, in the six-step order. Every due sample, dot,
   timer slot, sector and DMA beat is still counted, and each keeps its own
   timestamp.
-- *Register accesses are tighter than the reference:* before an ARM60 access
-  outside plain RAM or ROM, bring timers, raster and DSPP up to that tick. A
-  read of `HCNT`, `VCNT` or a timer therefore has the same resolution as
-  under Exact.
+- *Register accesses are tighter than the reference:* an ARM60 access outside
+  RAM and ROM is a service at its own tick. It brings every device up to and
+  including that tick, in the same six-step order, before the access takes
+  effect. DMA that the access makes possible can start at that same tick. The
+  64-tick grid continues unchanged after it. A read of `HCNT`, `VCNT` or a
+  timer therefore has the same resolution as under Exact, and a
+  device-caused `nFIQ` that this service finds reaches ARM60 right after the
+  access.
+- *Bus:* the DMA channels still exclude each other. ARM60 and DMA no longer
+  meet on the bus, so each is charged for the other by the
+  [bus-stealing](#bus-stealing) rule. CEL no longer leaves a bus slot free
+  while `nFIQ` is pending. Amended 2026-12-23. The original text said that
+  neither side waits for the other.
+- *Resets:* a soft reset takes effect at its own tick. A watchdog reset found
+  by a service reaches ARM60 at the tick of that service.
 - *Guest-visible difference:* `nFIQ` changes caused by a device reach ARM60 up
-  to 64 ticks late. XBUS and PBUS DMA beats land at the boundary, up to 64
-  ticks late. A frame-buffer write may land on the other side of
-  a line capture when both fall in the same turn. An interrupt acknowledge
-  by ARM60 takes effect at its own tick.
+  to 64 ticks late. Device reads and writes of RAM, DMA beats included, are
+  done at the service, so they can see an ARM60 write made up to 64 ticks
+  after them, and ARM60 can miss theirs for as long. In particular, a
+  frame-buffer write may land on the other side of a line capture when both
+  fall in the same turn. An interrupt acknowledge by ARM60 takes effect at
+  its own tick.
+- *Host changes:* input, a tray move, a memory edit or NVRAM applied at a cut
+  inside a turn changes the state at that tick and services nothing. The
+  devices then catch up from their last service and see the new value up to
+  64 ticks early.
 
-ARM60 instruction and bus-cycle charges are those of Exact without DMA
-contention. Timer rates, the drive's rate, the raster and the DAC grid do
-not change.
+ARM60 instruction and bus-cycle charges are those of Exact, with DMA
+contention charged by the bus-stealing rule. Timer rates, the drive's rate, the
+raster and the DAC grid do not change.
 
 #### Identity and states
 
@@ -483,9 +509,19 @@ not change.
   the running machine. **Every 3DO state saved before this profile exists is
   an Exact state, so Play refuses it.** NVRAM files hold guest data and stay
   shared.
-- A public cut rounds up to the next turn boundary. Field edges are turn
-  boundaries, so a field is still delivered exactly at its edge. A state is
-  only taken at a boundary, and splitting a run must not change its result.
+- A run ends at exactly the tick it was asked for, as under Exact. A cut
+  services nothing, and neither does saving. A state may be taken at any cut
+  and records how far each device has been serviced, so
+  `run(a); save; load; run(b)` equals `run(a + b)` bit for bit. The existing
+  layouts already hold that position for every device: the timer, dot and
+  DSPP ticks, the next DAC and 48 kHz sample, the CEL, matrix, PBUS and audio
+  DMA deadlines, the next XBUS beat and the drive's deadlines.
+- After a cut inside a turn, audio is out up to the last service, and video
+  up to the last line end or register access. The rest comes with the next
+  run and keeps its own timestamps. A field edge ends a turn, so a complete
+  field is always delivered at its edge.
+- Hardcore, Ranked and Verify claims are refused on Play, with a message that
+  names the profile, until its four checks below pass.
 - Tracing, exclusive stops and replay ([ADR-0013]) require Exact at first. When
   one of them is requested on a Play machine, the session refuses it with a
   message that names the Play profile, and does not touch the running machine.
@@ -502,17 +538,43 @@ these checks pass:
 2. The input scripts reach the same scene as under Exact, checked by looking
    at the checkpoint pictures.
 3. In the race scene, the number of frame-buffer swaps per 600 fields is
-   within 2% of Exact's. Otherwise the bus-stealing rule below applies.
+   within 2% of Exact's. The bus-stealing rule below is there for this.
 4. The PCM has the same length as under Exact and no new gaps.
 
 #### Bus stealing
 
-P1 and P2 first charge ARM60 nothing for CEL and audio DMA beats, as in the
-reference. If check 3 then differs from Exact by more than 2%, Play charges
-the stolen bus time to ARM60: one lump per CEL list and per audio DMA burst,
-from the total number of beats known at its start, spread over the busy
-window. The comparison is then repeated. Play must not show a higher frame
-rate than the hardware.
+*Original text, superseded 2026-12-23:* P1 and P2 first charge ARM60 nothing
+for CEL and audio DMA beats, as in the reference. If check 3 then differs from
+Exact by more than 2%, Play charges the stolen bus time to ARM60: one lump per
+CEL list and per audio DMA burst, from the total number of beats known at its
+start, spread over the busy window.
+
+Amended 2026-12-23, from the measurements of P3.
+
+ARM60 and DMA share one bus. P3 runs them one after the other, so each has to
+be charged for the other. Without a charge the CEL engine finishes too soon,
+and Play drew 47% more frames than Exact at the start line of the race scene.
+Charging only ARM60, the first form of this rule, did not change that.
+
+- *ARM60 waits for DMA:* the bus time granted to CEL, audio and PBUS beats in
+  one service holds back the next ARM60 bus request by the same time. The
+  charge is per service and not one lump per list, because P3 does not know
+  the total of a list when it starts.
+- *CEL waits for ARM60:* after a full burst of four beats the engine leaves the
+  bus for one ARM60 cycle, as under Exact. In a pause between pixels ARM60
+  takes the bus, so the engine continues at the first end of an ARM60 cycle at
+  which it is ready. The cycle is 3 ticks, and in one pause out of five ARM60
+  is off the bus and the engine does not wait. Which pause it is, is a pure
+  function of the tick, with no state behind it. A restore, a rewind and a
+  movie replay therefore make the same choice.
+
+Both numbers are averages of our Exact schedule, not of hardware, and they do
+not change per title. A test with a synthetic CEL list compares both profiles
+and fails if Exact's arbitration moves away from them (U-1023). Exact gives the
+same averages in the race and in the fighting scene, which are different games.
+Play must not show a higher frame rate than the hardware, and
+Exact is the closest reference we have for it. Later steps that draw a list at
+its start (P1) have to keep the same total time.
 
 #### Becoming the default
 
@@ -530,8 +592,8 @@ bring the devices up to date.
 
 #### Open questions
 
-- **Bus stealing.** How closely the lump charge matches real contention is not
-  known. The pull request that implements P3 records it as an unknown.
+- **Bus stealing.** The two averages come from Exact and have not been compared
+  with hardware (U-1023).
 - **List start.** A guest that starts a list and then edits a later CCB
   works under Exact and breaks under P1. The reference has the same limit. We
   have not found a title that does this, and have not searched for one. The
@@ -572,6 +634,36 @@ Eligibility requires the usual common gate as well. Check the **resolved**
 policy at entry and when loading state or media. Each opted-in machine-altering
 policy carries its own reason, including fast CEL with zero affected draws
 so far. Existing final-image presentation handling follows ADR-0005.
+
+### Open firmware
+
+*Amendment of 2026-12-23, for [#905].* The first wording asked the open firmware
+for a "handoff with authenticated media". It has no retail key and must not have
+one, so it cannot authenticate. The decision is:
+
+- **No signature check.** The project ROM validates the structure of the boot
+  components and loads them. It never reports a signature as valid to the user.
+  The authentication policy bound in the identity gets the value
+  "not authenticated".
+- **One internal answer differs.** The disc's own kernel asks the resident
+  service table whether its program files are signed, and refuses them otherwise.
+  The project ROM answers yes. This is part of the same policy value and is not
+  a claim about the disc. [3DO boot specification] §6.
+- **Its own label.** The project ROM has a firmware class of its own, bound to its
+  SHA-256 in the catalogue. `TdoFirmwareClass::OpenFirmware` keeps meaning a test
+  fixture or a user file, and never stands for the project ROM.
+- **Selection.** Explicit only, and never automatic. Neither stock nor open firmware is
+  a fallback for the other.
+- **Claims.** Hardcore, Ranked and Verify are refused, as in the table above.
+  States, movies and netplay do not cross to another firmware class.
+- **Scope.** FZ-1 USA first. Discs that carry a complete system start on that system.
+  Discs that need files, a font or a kernel from a console ROM are not covered,
+  and no size is estimated for them. [3DO boot specification] §11.
+
+The [3DO disc survey] found a complete system on every readable disc that has a
+label. That settles the design question of #905 in favour of building the loader.
+It does not show that these discs run: no title was started. #905 closes only
+when a disc from the private set reaches its application on the project ROM.
 
 ### Identity, state and NVRAM
 
@@ -704,7 +796,7 @@ to identify the inputs.
 | 5 · #899 DBG4 | Guest-fault detectors with one synthetic positive and negative per detector. Events come from actual device/arbitration outcomes. |
 | Demo · #902 | Maintainer hands-on desktop check with pinned media, controllers, reopened NVRAM and savestate round trip. Check real time on a modest machine and exercise ARM, CEL and GDB on homebrew. Cut the Mac build after user-visible changes. |
 | Post-demo · #903 FMV | Dedicated Woody/Uncle and MPEG-1 cartridge spec from the PBUS survey, followed by device/transport and timing acceptance. |
-| Post-demo · #905 OPENBIOS | Clean-room open firmware spec, distinct catalogue class and machine identity, and Portfolio handoff with authenticated media. |
+| Post-demo · #905 OPENBIOS | Clean-room open firmware spec, distinct catalogue class and machine identity, and Portfolio handoff with ordinary retail media, without a signature check and recorded as such (see "Open firmware"). |
 | Post-demo · #907 ENH | Qualify presentation enhancements under ADR-0005 with the default off and applicable claim refusal. Guest-visible CEL resolution/timing changes require a machine-altering policy. |
 | Deferred · #909 LR | Libretro adapter using the same resolver, identity, A/V and host state contracts with separate frontend conformance. |
 
@@ -779,6 +871,8 @@ the foundation ADRs continue to govern their shared boundaries.
 [I-3DO-DISC #674]: https://github.com/Tower-of-Power/topemu/issues/674
 [#480]: https://github.com/Tower-of-Power/topemu/issues/480
 [#573]: https://github.com/Tower-of-Power/topemu/issues/573
+[3DO boot specification]: ../specs/3do-open-firmware-boot.md
+[3DO disc survey]: ../research/tdo-boot-survey.md
 [#905]: https://github.com/Tower-of-Power/topemu/issues/905
 [PR #1324]: https://github.com/Tower-of-Power/topemu/pull/1324
 [#430 media evidence]: https://github.com/Tower-of-Power/topemu/issues/430#issuecomment-7887866343
@@ -791,7 +885,7 @@ the foundation ADRs continue to govern their shared boundaries.
 [ADR-0013]: 0013-debugger-stop-and-replay.md
 [ADR-0016]: 0016-neo-geo-cd-family.md
 [ADR-0025]: 0025-game-boy-family.md
-[board]: ../../crates/top-core/src/tdo/board.rs
+[board]: ../../crates/top-machine-tdo/src/board.rs
 [ARM60]: ../../crates/top-arm/src/armv3/mod.rs
 [MADAM]: ../../crates/top-madam/src/lib.rs
 [CLIO]: ../../crates/top-clio/src/lib.rs
@@ -799,9 +893,9 @@ the foundation ADRs continue to govern their shared boundaries.
 [CLIO lines 366–369]: ../../crates/top-clio/src/lib.rs#L366-L369
 [CLIO register map]: ../../crates/top-clio/src/lib.rs#L94-L97
 [DSPP Appendix I notes]: ../../crates/top-dspp/src/lib.rs#L248-L258
-[drive]: ../../crates/top-core/src/tdo/drive.rs
+[drive]: ../../crates/top-machine-tdo/src/drive.rs
 [OperaFS]: ../../crates/top-content/src/disc/operafs.rs
-[PBUS]: ../../crates/top-core/src/tdo/pbus.rs
+[PBUS]: ../../crates/top-machine-tdo/src/pbus.rs
 [firmware]: ../../crates/top-content/src/firmware/tdo.rs
 [top-time]: ../../crates/top-time/src/lib.rs
 [bus]: ../../crates/top-bus/src/lib.rs

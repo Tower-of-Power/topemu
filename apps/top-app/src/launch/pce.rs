@@ -37,7 +37,7 @@ use top_content::{
     Family, FamilyResolution, Source,
     pce::{Encoding, HuCardError, Mapper, Options as HuCardOptions},
 };
-use top_host_api::{OptionCategory, OptionDef, OptionValue};
+use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
     Clock, PCE_AVENUE3_SWITCH_KEY, PCE_AVENUE6_MODE_KEY, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY,
     PCE_TURBO_I_KEY, PCE_TURBO_II_KEY, PCE_VIEWPORT_KEY, PceAccessories, PceBase, PceController,
@@ -401,7 +401,7 @@ fn choice(key: &str, label: &str, description: &str, values: &[(&str, &str)]) ->
             .collect(),
         default: values[0].0.into(),
         takes_effect_on_load: true,
-        enhancement: None,
+        enhancement: Some(EnhancementClass::Configuration),
     }
 }
 
@@ -676,6 +676,7 @@ pub(crate) fn stage(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
+        content: Vec::new(),
         source,
         key,
         files,

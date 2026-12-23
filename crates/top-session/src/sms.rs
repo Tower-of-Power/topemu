@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{boxed::Box, vec};
+use alloc::{boxed::Box, sync::Arc, vec};
 use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Play, Slot, System, av,
@@ -25,6 +25,9 @@ use crate::{
     video::anaglyph::EyeHistory,
 };
 
+mod rewind;
+pub(crate) use rewind::SmsRing;
+
 /// Native Master System or Game Gear session.
 ///
 /// [`ResetKind::Soft`] reapplies the selected boot mode while retaining the
@@ -44,6 +47,8 @@ pub struct SmsStaging {
     pub(crate) memory: crate::memory::SmsMemory,
     pub(crate) partial: Option<(SmsInterval, av::FieldPrefix)>,
     pub(crate) eyes: EyeHistory,
+    /// The picture a rewind went back to, shown until a field runs.
+    pub(crate) rewound: Option<Arc<crate::HostedRewindPicture>>,
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +127,7 @@ impl SessionSystem for System<Sms> {
             memory: crate::memory::SmsMemory::new(self),
             partial: None,
             eyes: EyeHistory::default(),
+            rewound: None,
         }
     }
 
@@ -773,6 +779,7 @@ impl SmsSession {
         out.video = VideoOut::None;
         self.digests = None;
         self.field_info = None;
+        self.staging.rewound = None;
         let partial = self.staging.partial.take();
         if partial.is_none() {
             self.staging.opening = None;
@@ -956,6 +963,8 @@ pub(crate) fn pad_bits(mask: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     mod anaglyph;
+    mod guest_faults;
+    mod rewind;
 
     use alloc::{boxed::Box, vec::Vec};
     use top_core::cartridge::sms::{Board, SegaWiring, SramSize};
@@ -2279,6 +2288,63 @@ mod tests {
             )
             .unwrap();
         assert_eq!(session.battery_ram().unwrap().bytes[0], 0x44);
+    }
+
+    #[test]
+    fn memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
+        use top_host_api::{
+            AddressSpace, DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+            MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+            Probe,
+        };
+        const WRAM: AddressSpace = AddressSpace(4);
+
+        // Store $2A at $C007, then halt.
+        let mut session = boot(SMS, &[0x3e, 0x2a, 0x32, 0x07, 0xc0, 0x76], 1);
+        let request = MemorySearchRequest {
+            space: WRAM,
+            address: 0,
+            len: 0x10,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Little,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Unknown,
+        };
+        assert_eq!(session.memory_search_start(request).unwrap().total, 16);
+        let outcome = session.run_frame(
+            RunControl {
+                video: false,
+                audio: false,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut Pcm::default(),
+                effects: &mut Effects,
+            },
+        );
+        assert!(matches!(outcome, RunOutcome::FrameDone));
+        let summary = session
+            .memory_search_refine(MemorySearchRefinement::Changed)
+            .unwrap();
+        assert_eq!(summary.total, 1);
+        let page = session.memory_search_page(0, 8).unwrap();
+        assert_eq!((page.rows[0].address, page.rows[0].value), (7, 0x2a));
+
+        session.memory_search_clear().unwrap();
+        assert_eq!(
+            session.memory_search_refine(MemorySearchRefinement::Changed),
+            Err(DebugError::Unavailable)
+        );
+        session.memory_search_start(request).unwrap();
+        session.reset(ResetKind::Soft).unwrap();
+        assert_eq!(
+            session.memory_search_page(0, 1),
+            Err(DebugError::Unavailable)
+        );
     }
 }
 

@@ -1,7 +1,7 @@
 ---
 system: tdo
 component: "Firmware acceptance"
-question: "Which retail firmware images check the Portfolio version, video standard or region of a disc, and what do they do on failure?"
+question: "Which retail firmware images were built with the option that rejects discs with system version 0, and does any retail image check a region?"
 impact: low
 impact_note: "needed only for open firmware rows other than FZ-1 USA"
 ---
@@ -10,11 +10,11 @@ impact_note: "needed only for open firmware rows other than FZ-1 USA"
 
 - System — `tdo`
 - Impact — low
-- Source and contract — [3DO drive specification](../../crates/top-core/src/tdo/drive.rs), [design note](../research/tdo-open-firmware.md), #905, M-3DO epic #422
+- Source and contract — [3DO drive specification](../../crates/top-machine-tdo/src/drive.rs), [boot specification](../specs/3do-open-firmware-boot.md), [design note](../research/tdo-open-firmware.md), #905, M-3DO epic #422
 
 ## Question
 
-Which retail firmware images check the Portfolio version, video standard or region of a disc, and what do they do on failure?
+Which retail firmware images were built with the option that rejects discs with system version 0, and does any retail image check a region?
 
 ## Why it matters
 
@@ -22,7 +22,7 @@ An open PAL or Japanese row must decide whether to warn, refuse or start such a 
 
 ## What the references say
 
-Drive note 11 mentions a PAL check on the OS version as a build choice and says that individual builds need correlation. U-1067 tracks stock acceptance of ordinary media.
+§9 of the [boot specification](../specs/3do-open-firmware-boot.md) (`official (vendor source)`): a build option for PAL ejects a disc whose operating system record has version 0. No region check exists in the archive for any variant. The archive does not say which retail images used the option. U-1067 tracks stock acceptance of ordinary media.
 
 ## How it could be settled
 

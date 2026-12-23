@@ -550,6 +550,8 @@ pub struct GbaDesktop {
     saves: Option<GbaSaves>,
     /// A cheat list waiting for an earlier one to take effect.
     queued_cheats: Option<Program>,
+    /// The host's cheat list, in effect or waiting.
+    cheats: Program,
     /// Write identity of the clock record; `None` when nothing is stored.
     clock_record: Option<u64>,
 }
@@ -606,6 +608,7 @@ impl GbaDesktop {
             session,
             saves,
             queued_cheats: None,
+            cheats: Program::default(),
             clock_record,
         };
         desktop.session.set_presentation(params.presentation);
@@ -638,6 +641,7 @@ impl GbaDesktop {
             session,
             saves: None,
             queued_cheats: None,
+            cheats: Program::default(),
             clock_record: None,
         })
     }
@@ -819,20 +823,26 @@ impl RuntimeSession for GbaDesktop {
         self.queued_cheats = None;
         // Installing nothing over nothing would still end the cold boot.
         if program.operations().len() == 0 && !self.session.live_cheats() {
+            self.cheats = Program::default();
             return Ok(());
         }
         match self.queue_cheats(program) {
             // The earlier list takes effect in the next field; this one
             // follows it.
-            Err(GbaCheatError::AlreadyQueued) => {
-                self.queued_cheats = Some(program.clone());
-                Ok(())
+            Err(GbaCheatError::AlreadyQueued) => self.queued_cheats = Some(program.clone()),
+            Err(GbaCheatError::TooMany) => return Err(DebugError::QueueFull),
+            Err(GbaCheatError::List(error)) => {
+                return Err(DebugError::RefusedBecause(error.reason));
             }
-            Err(GbaCheatError::TooMany) => Err(DebugError::QueueFull),
-            Err(GbaCheatError::List(error)) => Err(DebugError::RefusedBecause(error.reason)),
-            Err(_) => Err(DebugError::Refused),
-            Ok(()) => Ok(()),
+            Err(_) => return Err(DebugError::Refused),
+            Ok(()) => (),
         }
+        self.cheats = program.clone();
+        Ok(())
+    }
+
+    fn cheat_texts(&self) -> Vec<String> {
+        self.cheats.operations().map(|op| op.to_string()).collect()
     }
 
     fn swipe_gba_cards(&mut self, cards: &[Swipe]) -> Result<(), DebugError> {
@@ -923,6 +933,10 @@ impl RuntimeSession for GbaDesktop {
         Some(crate::session::save_image(write, base))
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.session.take_save_notice()
+    }
+
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         if let Some(saves) = &mut self.saves {
             saves.acknowledge(id, ack);
@@ -947,6 +961,16 @@ mod tests {
 
     use super::*;
     use std::fs;
+
+    struct Discard;
+
+    impl top_host_api::AudioSink for Discard {
+        fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
+    }
+
+    impl top_host_api::EffectSink for Discard {
+        fn stage(&mut self, _: top_host_api::Effect) {}
+    }
 
     /// A cartridge image carrying one SDK save marker and no real code.
     fn image(marker: &[u8]) -> Vec<u8> {
@@ -1096,6 +1120,56 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_desktop_batches_memory_accesses_and_still_reports_faults() {
+        // A misaligned load, then an endless loop of IWRAM stores and loads.
+        let code: [u32; 8] = [
+            0xe3a0_1403, // MOV R1, #0x03000000
+            0xe581_1000, // STR R1, [R1]
+            0xe591_2001, // LDR R2, [R1, #1]
+            0xe3a0_0000, // MOV R0, #0
+            0xe280_0001, // ADD R0, R0, #1
+            0xe581_0000, // STR R0, [R1]
+            0xe591_2000, // LDR R2, [R1]
+            0xeaff_fffb, // B to the ADD
+        ];
+        let rom = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let fixed = params(Overrides::default(), GbaClockStart::Fixed);
+        let mut desktop = GbaDesktop::open(fixed, rom, None, None).unwrap();
+        let cut = desktop.session().cut();
+        let target = top_core::gba::GbaCut::new(cut.edge() + 200_000 * GbaTimebase::MASTER_CYCLE);
+        while desktop.session().cut() < target {
+            let mut out = FrameOutputs {
+                video: top_host_api::VideoOut::None,
+                audio: &mut Discard,
+                effects: &mut Discard,
+            };
+            let ctl = RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: top_host_api::ExecutionPhase::Retained,
+            };
+            assert_eq!(desktop.run_frame(ctl, &mut out), RunOutcome::FrameDone);
+        }
+        let session = desktop.session();
+        let loops = session
+            .debug_peek(session.cut(), 0x0300_0000, top_bus::Size::Long)
+            .unwrap();
+        let stepped = session.stepped_ram_accesses().unwrap();
+        assert!(loops > 1000, "{loops}");
+        assert!(
+            stepped < u64::from(loops) / 10,
+            "{stepped} of {loops} loops"
+        );
+        let found = desktop.take_guest_diagnostics();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].kind,
+            top_host_api::guest::GuestDiagnosticKind::GbaMisalignedWord
+        );
+    }
+
+    #[test]
     fn hardcore_needs_the_stock_intro_and_achievements_read_the_work_ram() {
         let fixed = params(Overrides::default(), GbaClockStart::Fixed);
         let mut desktop = GbaDesktop::open(fixed, image(b"SRAM_V113"), None, None).unwrap();
@@ -1130,6 +1204,10 @@ mod tests {
         desktop.set_gba_cheats(&second).unwrap();
         assert!(desktop.session().live_cheats());
         assert_eq!(desktop.queued_cheats, Some(second));
+        // The list of the active entries has the newest one already.
+        assert_eq!(desktop.cheat_texts(), ["gba:1200000000000002"]);
+        desktop.set_gba_cheats(&Program::default()).unwrap();
+        assert!(desktop.cheat_texts().is_empty());
     }
 
     #[test]

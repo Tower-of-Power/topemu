@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Frontend performance recording. No game data or filesystem paths in rows.
+use super::latency::Latency;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -43,6 +44,19 @@ pub struct Frame {
     pub timer_slips: Option<u64>,
     pub fast_forward: bool,
     pub rewind: bool,
+    /// When the present call was entered, on the clock of `host_ns`. Absent
+    /// from older recordings and from a presentation made without a clock.
+    #[serde(default)]
+    pub present_submitted_ns: Option<u64>,
+    /// The presenter's validated estimate of the display boundary by which
+    /// the next field must be submitted, on the clock of `host_ns`. An
+    /// estimate, never a measured scanout time: null on the timer and until
+    /// the cadence of synchronized presentations is proven.
+    #[serde(default)]
+    pub vblank_estimate_ns: Option<u64>,
+    /// Absent from recordings made before input was traced.
+    #[serde(flatten)]
+    pub latency: Latency,
 }
 
 /// The time of one completed core field up to the start of the next, and the
@@ -97,6 +111,13 @@ pub struct Sample {
     pub field: u64,
     pub wall_ms: Vec<f64>,
     pub work: Vec<u64>,
+    /// Calibrated cost of one clock read, already out of `wall_ms`. Zero in
+    /// recordings from before the calibration, whose stages still hold it.
+    #[serde(default)]
+    pub clock_read_ns: u64,
+    /// Estimated clock reads in the field, which belong to no stage.
+    #[serde(default)]
+    pub unattributed_ms: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -106,7 +127,8 @@ pub enum Row {
         version: u32,
         metadata: serde_json::Value,
     },
-    Frame(Frame),
+    /// Boxed: it is much larger than the other rows.
+    Frame(Box<Frame>),
     Sample(Sample),
     Field(Field),
     End {
@@ -155,12 +177,12 @@ impl Sink {
         let start = Instant::now();
         let stop = session.run_until(target)?;
         if session.system().cut() != from {
-            self.push(Row::Frame(Frame {
+            self.push(Row::Frame(Box::new(Frame {
                 host_ns: u64::try_from(self.shared.started.elapsed().as_nanos())
                     .unwrap_or(u64::MAX),
                 emulation_ms: Some(start.elapsed().as_secs_f64() * 1000.0),
                 ..Frame::default()
-            }));
+            })));
         }
         Ok(stop)
     }
@@ -180,12 +202,12 @@ impl Sink {
         let start = Instant::now();
         let stop = session.advance_debugger()?;
         if session.cut() != from {
-            self.push(Row::Frame(Frame {
+            self.push(Row::Frame(Box::new(Frame {
                 host_ns: u64::try_from(self.shared.started.elapsed().as_nanos())
                     .unwrap_or(u64::MAX),
                 emulation_ms: Some(start.elapsed().as_secs_f64() * 1000.0),
                 ..Frame::default()
-            }));
+            })));
         }
         Ok(stop)
     }
@@ -341,7 +363,7 @@ pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
             return Err(io::Error::other("row after end"));
         }
         match row {
-            Row::Frame(frame) => frames.push(frame),
+            Row::Frame(frame) => frames.push(*frame),
             Row::Sample(sample) => samples.push(sample),
             Row::Field(field) => fields.push(field),
             Row::End { dropped_rows } => {
@@ -363,10 +385,31 @@ pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
         frames.len(),
         samples.len()
     )?;
+    input_latency(&frames, out)?;
     distributions(&frames, &samples, &fields, out)?;
     field_totals(&fields, out)?;
     sample_costs(&samples, out)?;
     incidents(&frames, out)
+}
+
+/// How many samples stand behind the latency distributions. Every column
+/// they count is printed with the others below.
+fn input_latency(frames: &[Frame], out: &mut impl Write) -> io::Result<()> {
+    let rows = || frames.iter().map(|frame| &frame.latency);
+    let fields = rows().filter(|row| row.input_publication.is_some()).count();
+    if fields == 0 {
+        return writeln!(out, "Input latency: not recorded");
+    }
+    let changes = rows().filter(|row| row.input_change.is_some()).count();
+    let submitted = rows()
+        .filter(|row| row.latch_to_submit_ms.is_some())
+        .count();
+    let missed = rows().filter(|row| row.missed_latch == Some(true)).count();
+    writeln!(
+        out,
+        "Input latency: {changes} control changes shown, {missed} read before a latch that missed them; \
+         {fields} pictures of a new field, {submitted} with a submit time"
+    )
 }
 
 fn distributions(
@@ -379,11 +422,45 @@ fn distributions(
     for frame in frames {
         if let serde_json::Value::Object(fields) = serde_json::to_value(frame)? {
             for (name, value) in fields {
+                // Sequence numbers have no distribution, and neither have
+                // points on the host clock: those two are set against the
+                // next presentation below.
+                if [
+                    "input_publication",
+                    "input_change",
+                    "present_submitted_ns",
+                    "vblank_estimate_ns",
+                ]
+                .contains(&name.as_str())
+                {
+                    continue;
+                }
                 if let Some(value) = value.as_f64() {
                     columns.entry(name).or_default().push(value);
                 }
             }
         }
+    }
+    // Each estimate against the presentation it was made for, the next one:
+    // how long before the estimated boundary that picture was submitted
+    // (negative: after it), and how long after the boundary its present
+    // call came back. On a display the estimate is valid for, the second
+    // stays within an eighth of a refresh period while the first is
+    // positive (the header of `top_gfx::refresh` has the procedure).
+    for pair in frames.windows(2) {
+        let (Some(estimate), Some(submitted)) =
+            (pair[0].vblank_estimate_ns, pair[1].present_submitted_ns)
+        else {
+            continue;
+        };
+        columns
+            .entry("vblank_estimate.submit_margin_ms".into())
+            .or_default()
+            .push(signed_ms(estimate, submitted));
+        columns
+            .entry("vblank_estimate.return_after_ms".into())
+            .or_default()
+            .push(signed_ms(pair[1].host_ns, estimate));
     }
     for sample in samples {
         for (i, value) in sample.wall_ms.iter().copied().enumerate() {
@@ -443,6 +520,12 @@ fn distributions(
         )?;
     }
     Ok(())
+}
+
+/// `later - earlier` in milliseconds, for two points on the host clock.
+#[allow(clippy::cast_precision_loss)] // A difference of nearby clock readings.
+fn signed_ms(later: u64, earlier: u64) -> f64 {
+    (i128::from(later) - i128::from(earlier)) as f64 / 1_000_000.
 }
 
 /// The counts at the last recorded field.
@@ -552,6 +635,49 @@ fn incidents(frames: &[Frame], out: &mut impl Write) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// Each vblank estimate is set against the next presentation: the
+    /// submit margin before it and the return after it. The points on the
+    /// host clock themselves get no distribution.
+    #[test]
+    fn the_summary_sets_a_vblank_estimate_against_the_next_presentation() {
+        const PERIOD: u64 = 16_666_666;
+        let mut recording = Vec::new();
+        let mut write = |row| write_row(&mut recording, &row).unwrap();
+        write(Row::Header {
+            version: 1,
+            metadata: serde_json::json!({}),
+        });
+        for index in 0..4_u64 {
+            // Returned half a millisecond after the grid; submitted four
+            // milliseconds before it. The first has no estimate yet.
+            let grid = 100_000_000 + index * PERIOD;
+            write(Row::Frame(Box::new(Frame {
+                host_ns: grid + 500_000,
+                present_submitted_ns: Some(grid - 4_000_000),
+                vblank_estimate_ns: (index > 0).then_some(grid + PERIOD),
+                ..Frame::default()
+            })));
+        }
+        write(Row::End { dropped_rows: 0 });
+        let mut out = Vec::new();
+        summarize(recording.as_slice(), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains(
+                "vblank_estimate.submit_margin_ms: p50=4.000 p95=4.000 p99=4.000 max=4.000"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "vblank_estimate.return_after_ms: p50=0.500 p95=0.500 p99=0.500 max=0.500"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("vblank_estimate_ns:"), "{text}");
+        assert!(!text.contains("present_submitted_ns:"), "{text}");
+    }
+
     #[test]
     fn full_channel_never_blocks_and_counts_loss() {
         let (tx, rx) = mpsc::sync_channel(1);
@@ -565,12 +691,12 @@ mod tests {
                 limit: LIMIT,
             }),
         };
-        sink.push(Row::Frame(Frame::default()));
-        sink.push(Row::Frame(Frame::default()));
+        sink.push(Row::Frame(Box::default()));
+        sink.push(Row::Frame(Box::default()));
         assert_eq!(sink.shared.dropped.load(Relaxed), 1);
         assert!(matches!(rx.try_recv().unwrap(), Row::Frame(_)));
         sink.shared.enabled.store(false, SeqCst);
-        sink.push(Row::Frame(Frame::default()));
+        sink.push(Row::Frame(Box::default()));
         assert!(rx.try_recv().is_err());
     }
 
@@ -588,7 +714,7 @@ mod tests {
             }),
         };
         assert!(!sink.active());
-        sink.push(Row::Frame(Frame::default()));
+        sink.push(Row::Frame(Box::default()));
         assert!(rx.try_recv().is_err());
     }
 }

@@ -119,6 +119,23 @@ fn run_ahead_and_rewind_leave_retained_evidence_unchanged() {
 }
 
 #[test]
+fn a_rewind_tells_once_that_the_battery_save_stopped() {
+    // MBC3 with a battery, then a board without one.
+    for (mapper, ram_code, told) in [(0x13, 2, true), (0, 0, false)] {
+        let mut session = boot(mapper, ram_code, false);
+        assert!(session.configure_rewind(2_000_000, 10));
+        for _ in 0..3 {
+            run(&mut session, ExecutionPhase::Retained);
+        }
+        assert!(session.take_save_notice().is_none());
+        session.rewind(1).unwrap();
+        assert_eq!(session.take_save_notice().is_some(), told);
+        session.rewind(1).unwrap();
+        assert!(session.take_save_notice().is_none());
+    }
+}
+
+#[test]
 fn lcd_off_keeps_synthetic_blank_intervals_and_file_load_marks_missing_prefix() {
     let mut session = boot(0, 0, true);
     assert_eq!(session.advance_to(Time::gb(20_000)).unwrap(), None);
@@ -797,4 +814,36 @@ fn shoulder_presses_switch_the_gba_view_and_leave_the_game_boy_view_alone() {
     assert_eq!(press(&mut session, L | 1 << 8), GbScreen::Stretched);
     assert_eq!(press(&mut session, 0), GbScreen::Stretched);
     assert_eq!(press(&mut session, R), GbScreen::Centred);
+}
+
+/// The schema the running session publishes, which the active-entry list
+/// reads, not the one of the settings page.
+#[test]
+fn every_session_option_has_a_class() {
+    for def in super::host::option_schema() {
+        assert!(def.enhancement.is_some(), "{} has no class", def.key);
+        if def.key.ends_with("run_ahead") {
+            assert_eq!(
+                def.enhancement,
+                Some(top_host_api::EnhancementClass::InformedPresentation)
+            );
+        }
+    }
+}
+
+/// The fixture's boot handover alters the machine by itself, so the classes
+/// are also checked without it.
+#[test]
+fn run_ahead_does_not_alter_the_machine() {
+    use top_host_api::EnhancementClass::{InformedPresentation, MachineAltering};
+    assert_eq!(
+        super::host::enhancements(false, true, false),
+        [InformedPresentation]
+    );
+    let mut session = boot(0, 0, false);
+    let mut expected = session.integrity().enhancements;
+    assert_eq!(expected, [MachineAltering], "the boot handover");
+    session.set_run_ahead(2).unwrap();
+    expected.insert(0, InformedPresentation);
+    assert_eq!(session.integrity().enhancements, expected);
 }

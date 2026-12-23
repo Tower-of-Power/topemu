@@ -313,6 +313,31 @@ const ACCESSORIES: [Accessory; 16] = [
     Accessory::XbandKeyboard,
 ];
 
+/// Frontend device ID of the two-button Master System pad in a converter
+/// socket. The three-button pad keeps its Mega Drive ID.
+pub const PBC_SMS_PAD: u32 = 1537;
+const PBC_PADS: &[(&str, &str)] = &[
+    ("sms", "Master System controller (2-button)"),
+    ("md3", "Mega Drive controller (3-button)"),
+];
+const PBC_PAD_KINDS: [Accessory; 2] = [Accessory::SmsPad, Accessory::Pad3];
+const PBC_PAD_DEVICES: [u32; 2] = [PBC_SMS_PAD, DEVICE_IDS[1]];
+
+/// The converter's pad choice. Both sockets take the same pad, and the swap
+/// is a recorded attachment event at the session cut, never a relaunch.
+fn converter_pad_option() -> OptionDef {
+    OptionDef {
+        takes_effect_on_load: false,
+        ..option(
+            PbcLaunch::PAD,
+            "Power Base Converter controller",
+            "general",
+            PBC_PADS,
+            0,
+        )
+    }
+}
+
 /// MD configuration for the next load, including the schema exposed to hosts.
 #[derive(Clone)]
 pub struct MdSettings {
@@ -449,16 +474,7 @@ impl PbcLaunch {
                 &[("cartridge", "Cartridge"), ("card", "Sega Card")],
                 0,
             ),
-            option(
-                Self::PAD,
-                "Power Base Converter controller",
-                "general",
-                &[
-                    ("sms", "Master System controller (2-button)"),
-                    ("md3", "Mega Drive controller (3-button)"),
-                ],
-                0,
-            ),
+            converter_pad_option(),
         ]
     }
 
@@ -562,7 +578,7 @@ impl MdSettings {
                 continue;
             }
             let mut def = option(key, label, "general", TOGGLE, 0);
-            def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
+            def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. The 32X processors then run more code in every frame, so emulation needs more of this computer's CPU and can fall below full speed. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
             def.enhancement = Some(EnhancementClass::MachineAltering);
             self.schema.push(def);
             let selected =
@@ -577,7 +593,6 @@ impl MdSettings {
         if self.index(X32CD_PROFILE_KEY).is_none() {
             self.schema.push(OptionDef {
                 description: "Exact enables the debugger. Changing the profile takes effect when the disc is opened again.".into(),
-                enhancement: None,
                 ..option(
                     X32CD_PROFILE_KEY, "Execution profile", "general",
                     &[("play", "Play"), ("exact", "Exact")], 0,
@@ -682,6 +697,10 @@ impl MdSettings {
         }
         schema.extend([crosshair_option(), shot_marker_option()]);
         selected.extend([1, 0]);
+        if kind == Schema::Converter {
+            schema.push(converter_pad_option());
+            selected.push(0);
+        }
         let devices = DEVICE_IDS
             .into_iter()
             .zip(PORT_TWO)
@@ -881,7 +900,9 @@ impl MdSettings {
 
     pub(crate) fn from_system(system: &System<Md>) -> Self {
         if system.is_pbc() {
-            Self::pbc(system.md_board(), system.md_options())
+            let mut settings = Self::pbc(system.md_board(), system.md_options());
+            settings.show_converter_pad(system.accessory(PortId::One));
+            settings
         } else {
             Self::new(system.md_board(), system.md_options())
         }
@@ -927,8 +948,19 @@ impl MdSettings {
                 let _ = settings.select(&option.key, value);
             }
         }
+        settings.show_converter_pad(system.accessory(PortId::One));
         settings.active.clone_from(&settings.selected);
         Ok(NativeSession::configured(system, settings))
+    }
+
+    /// Make the converter's pad option name the pad in the first socket.
+    pub(crate) fn show_converter_pad(&mut self, attached: Accessory) {
+        if let Some(key) = self.index(PbcLaunch::PAD)
+            && let Some(index) = PBC_PAD_KINDS.iter().position(|&kind| kind == attached)
+        {
+            self.selected[key] = index;
+            self.active[key] = index;
+        }
     }
 
     /// Select a schema value for the next load.
@@ -984,6 +1016,10 @@ impl MdSettings {
         let mut board = self.load_board();
         let tmss = board.select_tmss(self.value(TMSS_KEY) == Some("on"), tmss);
         let options = self.load_options(bytes, format, board)?;
+        let firmware = crate::MdFirmwareIdentity {
+            tmss: crate::MediumIdentity::of(&tmss),
+            svp: crate::MediumIdentity::of(irom),
+        };
         let mut system = System::load_image(board, bytes, format, tmss, irom, options, instance)?;
         if let Some(save) = save
             && system
@@ -995,7 +1031,9 @@ impl MdSettings {
             system.import_save(save).map_err(MdLoadError::Cartridge)?;
         }
         settings.configure_ports(&mut system)?;
-        Ok(NativeSession::configured(system, settings))
+        let mut session = NativeSession::configured(system, settings);
+        session.staging.firmware = firmware;
+        Ok(session)
     }
 
     /// Power on a USA XBAND cartridge and a separately normalized MD game.
@@ -1879,6 +1917,13 @@ where
     }
     fn device(&self, port: u32) -> Option<u32> {
         let id = md_port(port).ok()?;
+        if self.settings.index(PbcLaunch::PAD).is_some() {
+            let attached = self.system.attached(id);
+            return PBC_PAD_KINDS
+                .iter()
+                .position(|&kind| kind == attached)
+                .map(|index| PBC_PAD_DEVICES[index]);
+        }
         if self.system.tap_bus().0 {
             return Some(if port == 1 { MD_EA_TAP } else { 0 });
         }
@@ -1896,6 +1941,36 @@ where
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
         let id = md_port(port).map_err(|_| ControlError::Invalid)?;
+        if let Some(key) = self.settings.index(PbcLaunch::PAD) {
+            // The converter reads two pad kinds. A plain libretro JOYPAD
+            // keeps the pad that is plugged in.
+            if device == 1 {
+                return Ok(());
+            }
+            let index = PBC_PAD_DEVICES
+                .iter()
+                .position(|&id| id == device)
+                .ok_or(ControlError::Unsupported)?;
+            if self.system.attached(id) != PBC_PAD_KINDS[index] {
+                self.system
+                    .attach(
+                        id,
+                        InputEvent::Attach(Attachment::single(PBC_PAD_KINDS[index], 0)),
+                    )
+                    .map_err(|err| match err {
+                        top_core::SubmitError::Full => ControlError::Refused,
+                        top_core::SubmitError::Invalid | top_core::SubmitError::Past => {
+                            ControlError::Invalid
+                        }
+                    })?;
+                self.record_port_change(port, device);
+            }
+            if port == 0 {
+                self.settings.active[key] = index;
+                self.settings.selected[key] = index;
+            }
+            return Ok(());
+        }
         // A plain libretro JOYPAD chooses the default subtype.
         let device = match device {
             1 => DEVICE_IDS[1],
@@ -1962,6 +2037,22 @@ pub fn md_port_choice(key: &str, value: &str) -> Option<(u32, u32)> {
     let choices = if port == 0 { PADS } else { PORT_TWO };
     let choice = choices.iter().position(|&(v, _)| v == value)?;
     Some(([0, 1][port], DEVICE_IDS[choice]))
+}
+
+/// Plug the chosen pad into both converter sockets at the session cut. Each
+/// socket is one recorded port change, so a recording replays the swap.
+pub(crate) fn swap_converter_pad(
+    session: &mut impl PortSet,
+    value: &str,
+) -> Result<(), EventError> {
+    let index = PBC_PADS
+        .iter()
+        .position(|&(key, _)| key == value)
+        .ok_or(EventError::Unsupported)?;
+    for port in [0, 1] {
+        apply_port_option(session, Some((port, PBC_PAD_DEVICES[index])))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_port_option(
@@ -2660,19 +2751,19 @@ mod tests {
         let entries: Vec<(&str, &str)> = REGISTRY
             .split("[[hacks]]")
             .skip(1)
-            .map(|entry| {
+            // The header comment names `[[hacks]]` twice. Those pieces hold
+            // only comment lines, so they have no field and are skipped.
+            .filter_map(|entry| {
                 let field = |key: &str| {
-                    entry
-                        .lines()
-                        .find_map(|line| {
-                            let (k, v) = line.split_once(" = ")?;
-                            (k == key).then(|| v.trim().trim_matches('"'))
-                        })
-                        .unwrap()
+                    entry.lines().find_map(|line| {
+                        let (k, v) = line.split_once(" = ")?;
+                        (k == key).then(|| v.trim().trim_matches('"'))
+                    })
                 };
-                (field("id"), field("title"))
+                Some((field("id")?, field("title")?))
             })
             .collect();
+        assert!(!entries.is_empty(), "the registry was read");
         let tables = HACKS
             .iter()
             .chain(&MARS_HACKS)

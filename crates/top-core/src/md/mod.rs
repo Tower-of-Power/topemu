@@ -16,11 +16,11 @@
 //! | Bus arbiter, Z80 bridge, TMSS latches, work and sound RAM | `board::BoardState`, `scheduler`, `play`, `effects` | Yes |
 //! | 68000 and Z80 | `top_m68000`, `top_z80`; clocks and entry state in this module | Chips no; wiring yes |
 //! | VDP and its DMA bus master | `top_vdp`; `chips::Dma`, `chips::Dots` | Chip no; bus master and output yes |
-//! | YM2612 / YM3438, PSG and analogue mix | `top_opn2`, `top_psg`, `top_audio::md`; mix cursor in `chips` | Devices no; cursor yes |
+//! | YM2612 / YM3438, PSG and analogue mix | `top_opn2`, `top_psg`, `top_audio::md`; mix cursor in `chips`, expansion stems and staged frames in `chips::av` | Devices no; cursor yes |
 //! | I/O controller and its UARTs | `top_io::{Io, uart}` | No |
 //! | Pads, mice, taps, keyboards, light guns, XBAND keyboard | `top_io` (`pad`, `nibble`, `keyboard`, `gun`, `xband`) | No |
 //! | Cartridge boards, mappers, saves and flash cartridges | `top_cart` (`board`, `mapper`, `eeprom`, `flash`, `transport`, `megasd`) | No |
-//! | Sega Virtua Processor cartridge | `top_svp`; its bus grants in `chips` and `scheduler` | Chip no; grants yes |
+//! | Sega Virtua Processor cartridge | `top_svp`; its bus grants in `chips` and `scheduler`; the chip is held by `chips::slot::SlotContents` | Chip no; grants yes |
 //! | Sonic & Knuckles lock-on cartridge | `top_cart` (`lock_on`), a unit with its own cartridge edge; `Mapper::LockOn` is the superseded one-image form | No |
 //! | XBAND modem cartridge | `top_cart` (`xband`, `xband_asic`) | No |
 //! | Mega Net cartridge | `top_cart` (`meganet`); its host modem is in `top-runtime` | No |
@@ -35,27 +35,32 @@
 //! | --- | --- | --- |
 //! | Cartridge slot | Native cartridge or Power Base Converter | `pbc::Media` |
 //! | Cartridge slot | 32X adapter, `crate::x32` | `adapter::AdapterWindow` and the `S32x` composition |
-//! | 32X cartridge slot (pass-through) | Native cartridge, Mega `EverDrive` PRO, paged RAM board, or nothing | `crate::x32::map::CartridgeSlot`; the medium is held by `chips::Chips` (`cart`, `pro`, `pcb_ram_cart`) |
+//! | 32X cartridge slot (pass-through) | Native cartridge, Mega `EverDrive` PRO, paged RAM board, or nothing | `crate::x32::map::CartridgeSlot`; the medium is held by `chips::slot::SlotContents` (`cart`, `pro`, `pcb_ram_cart`) |
 //! | XBAND cartridge slot (pass-through) | One native game cartridge | `top_cart::Cartridge::new_xband` |
 //! | Lock-on slot (pass-through) | One native cartridge | `top_cart::Cartridge::new_lock_on` |
 //! | Power Base Converter slots (pass-through) | One SMS cartridge or Sega Card | `top_md::pbc::PbcMedia` |
 //! | Expansion port | Mega CD, `crate::mcd`; `crate::mld` adds the Sega PAC to it | `CdPort` (`crates/top-core/src/mcd/adapter.rs`) and the `MdCd` composition; the PAC sound tracks cross as `crate::mld::{Tracks, Levels}` |
-//! | Expansion port and cartridge slot together | Mega CD plus 32X, `crate::x32cd` | `adapter` with both `CdPort` and `AdapterWindow` |
+//! | Expansion port and cartridge slot together | Mega CD plus 32X, `crate::x32cd` | `attached` with both `CdPort` and `AdapterWindow` |
 //! | Controller ports 1 and 2 | `top_io::Accessory` through `top_io::Attachment` | `top_io::PortId::{One, Two}`; the XBAND keyboard fits port 2 only |
 //! | Team Player sockets | `top_io::Socket` | `top_io::Attachment::sockets` |
 //! | EXT port | The same `top_io` port model; no EXT-only unit is implemented | `top_io::PortId::Ext` |
 //!
 //! The `Md` composition covers the console with a native cartridge or the
-//! Power Base Converter. The add-ons are separate hand-written compositions
-//! that own an [`MdMachine`]: `S32x`, `MdCd` and `S32xCd`.
+//! Power Base Converter. `S32x`, `MdCd` and `S32xCd` add the units. All four
+//! are a `tower::TowerOf` a unit per edge, and each has its own `tower::Shape`.
+//! The machine of the last three is a `tower::Tower`.
 
 mod adapter;
+mod attached;
 #[cfg(any(test, feature = "md-bench"))]
 pub(super) mod benchmark;
 #[path = "../mcd/adapter.rs"]
 mod cd_adapter;
+mod tower;
 pub(crate) use adapter::AdapterWindow;
+pub(crate) use attached::{ConsoleSlot, NoExpansion};
 pub(crate) use cd_adapter::CdPort;
+pub(crate) use tower::{ExpansionSide, Shape, SlotSide, Tower, TowerOf};
 mod board;
 mod chips;
 pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
@@ -109,7 +114,7 @@ use top_state::{MemBlock, Pod, Put, StateError, Stateful};
 use top_time::{ClockDef, DomainId, DomainTimebase, Epoch, M68000_TICKS, Ratio, Time, Z80_TICKS};
 use top_z80::{Silicon, Z80, Z80Config};
 
-use crate::exec::{Composition, Execution, SubmitError, System, TableKind, static_table};
+use crate::exec::{Execution, SubmitError, System, TableKind, static_table};
 use crate::{MasterSlot, Resource, ResourceTable};
 
 use board::BoardState;
@@ -267,11 +272,14 @@ pub(crate) fn route_requirements() -> Result<[u8; Resource::COUNT], StateError> 
 }
 
 /// Plain Mega Drive composition.
-pub struct Md;
+pub type Md = TowerOf<ConsoleSlot, NoExpansion>;
 
-impl Composition for Md {
+impl Shape for (ConsoleSlot, NoExpansion) {
     type Machine = MdMachine;
-    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+
+    fn console(machine: &MdMachine) -> &MdMachine {
+        machine
+    }
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -281,19 +289,16 @@ impl Composition for Md {
         }
     }
 
-    fn master_rank(machine: &Self::Machine, master: u8) -> u8 {
-        rank(master, machine.island.board.config.reverse_priority)
-    }
-
     fn scalar_seed(machine: &Self::Machine) -> MdScalars {
         machine.seed()
     }
 
-    fn device_can_stop(_machine: &Self::Machine) -> bool {
-        true
-    }
-
-    fn run<X: crate::Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64) {
+    fn enter<X: crate::Exec>(
+        machine: &mut Self::Machine,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        _target: Time,
+    ) -> Result<(), (Time, crate::RunFault)> {
         machine.settle_guest_diagnostics(from);
         if exec.exact() && machine.video_hacks_at().used(HackId::SvpClockMultiplier) {
             exec.stop_device(
@@ -303,9 +308,9 @@ impl Composition for Md {
                     VideoHacks::STRICT.with(HackId::SvpClockMultiplier, true),
                 ),
             );
-            return;
+            return Ok(());
         }
-        machine.chips.observation = 0;
+        machine.chips.console.observation = 0;
         if machine.island.board.pbc {
             scheduler::Runtime::<_, _, 3, true>::new_profile(
                 &mut machine.island,
@@ -320,6 +325,7 @@ impl Composition for Md {
         if let Some((at, error)) = machine.device_error() {
             exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
+        Ok(())
     }
 }
 

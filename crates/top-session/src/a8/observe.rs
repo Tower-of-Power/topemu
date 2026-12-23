@@ -1,25 +1,129 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native SALLY probes and retained output at an exclusive stop.
 
-use alloc::{vec, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec::Vec,
+};
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, TableKind,
     a8::A8Ext,
+    a5200::debug_bus::Context,
     av::{self, FrameSink, Retain},
     run::StopWorkspace,
 };
-use top_host_api::{DebugStop, SourceId, StopDetail, StopReason, Time};
+use top_host_api::{
+    DebugStop, RuleAction, RuleHit, RuleId, RuleStatus, StopDetail, StopReason, Time,
+};
+use top_probe::{
+    a5200::A5200Symbols,
+    expression::{
+        Diagnostic, ParseError, Unavailable,
+        a8::{A8Expression, A8ExpressionContext},
+    },
+};
 
-use super::{A8Operation, A8Refusal, A8Session, A8Staging};
-use crate::{Pcm, system::stopped};
+use super::{A8Operation, A8Refusal, A8Session, A8Staging, debug::SALLY, memory::Writers};
+use crate::{
+    Pcm,
+    a5200::gtia::Render,
+    a5200::rules::{self, ArmedRule, Condition, Goal, PendingStep, Sample},
+    system::stopped,
+};
 
 const MAX_PROBES: usize = 4 * 114 * 312;
-const RULE: u64 = 1;
+/// The rule of [`A8Session::inspect`]. Debugger rules are numbered above it.
+pub(super) const RULE: u64 = 1;
 
+/// The observer behind every inspected run. It holds what the debugger armed.
 #[derive(Default)]
 pub(super) struct A8Observer {
     pub journal: Vec<ProbeEvent>,
+    pub collect: bool,
     pub stop_pc: Option<u16>,
+    pub rules: BTreeMap<RuleId, ArmedRule<A8Expression>>,
+    pub statuses: BTreeMap<RuleId, RuleStatus>,
+    pub hits: VecDeque<RuleHit>,
+    pub step: Option<PendingStep>,
+    pub writers: Option<Writers>,
+    pub render: Option<Render>,
+}
+
+impl A8Observer {
+    /// Whether a run has to look for stops. A step to a known tick does not:
+    /// the session ends the run there.
+    pub fn stopping(&self) -> bool {
+        self.stop_pc.is_some()
+            || self
+                .step
+                .is_some_and(|step| !matches!(step.goal, Goal::Timing(_)))
+            || self
+                .rules
+                .iter()
+                .any(|(id, rule)| rule.action() == RuleAction::Stop && self.live(*id))
+    }
+
+    /// Whether a run has to be observed at all.
+    fn enabled(&self) -> bool {
+        self.collect
+            || self.writers.is_some()
+            || self.render.is_some()
+            || self.stopping()
+            || self.rules.keys().any(|id| self.live(*id))
+    }
+
+    fn live(&self, id: RuleId) -> bool {
+        !self.statuses.get(&id).is_some_and(|status| status.disabled)
+    }
+
+    pub fn idle(&self) -> bool {
+        !self.collect
+            && self.writers.is_none()
+            && self.render.is_none()
+            && self.stop_pc.is_none()
+            && self.step.is_none()
+            && self.rules.is_empty()
+    }
+
+    /// Forget everything tied to a timeline that a load or a power cycle left.
+    /// Last-writer coverage starts again at `cut`.
+    pub fn clear_history(&mut self, cut: Time) {
+        self.journal.clear();
+        self.statuses.clear();
+        self.hits.clear();
+        self.step = None;
+        if self.writers.is_some() {
+            self.writers = Some(Writers::new(cut));
+        }
+        if let Some(render) = &mut self.render {
+            render.clear_history();
+        }
+    }
+
+    /// A field starts.
+    pub fn clear_field(&mut self) {
+        self.journal.clear();
+        if let Some(render) = &mut self.render {
+            render.clear_field();
+        }
+    }
+}
+
+impl Condition for A8Expression {
+    fn compile(text: &str) -> Result<Self, Diagnostic<ParseError>> {
+        Self::compile(text)
+    }
+
+    fn evaluate(
+        &self,
+        sample: &Sample,
+        bus: &Context<impl Fn(u16) -> u8>,
+    ) -> Result<i64, Diagnostic<Unavailable>> {
+        self.evaluate(A8ExpressionContext {
+            sally: rules::sally_context(sample, bus),
+            backing: bus.backing,
+        })
+    }
 }
 
 impl Observer for A8Observer {
@@ -30,32 +134,97 @@ impl Observer for A8Observer {
     fn event(&mut self, _: u8, _: &Event) {}
     fn apply(&mut self, _: u16, _: &Apply) {}
 
-    fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
-        if self.journal.len() < MAX_PROBES {
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+
+    fn a5200_colour_clock(&mut self, line: u16, x: u8, signals: u32) {
+        if let Some(render) = &mut self.render {
+            render.record(line, x, signals);
+        }
+    }
+
+    fn a5200_probe<P: Fn(u16) -> u8>(
+        &mut self,
+        event: &ProbeEvent,
+        ctx: &Context<P>,
+        _: bool,
+        waived: &[u64],
+    ) -> Flow<Self::Reason> {
+        if self.collect && self.journal.len() < MAX_PROBES {
             self.journal.push(*event);
         }
-        if let ProbeEvent::Insn { pc, .. } = *event
-            && !resumed
-            && self.stop_pc.map(u32::from) == Some(pc)
-        {
-            return Flow::Stop(vec![RuleMatch {
-                rule_id: RULE,
-                reason: StopDetail::Instruction { pc },
-            }]);
+        if let Some(writers) = &mut self.writers {
+            writers.probe(event, ctx);
         }
-        Flow::Continue
+        let Some(sample) = Sample::new(event, ctx.interrupt, None) else {
+            return Flow::Continue;
+        };
+        let mut stops = Vec::new();
+        if let Some(pc) = sample.pc
+            && self.stop_pc == Some(pc)
+            && !waived.contains(&RULE)
+        {
+            stops.push(RuleMatch {
+                rule_id: RULE,
+                reason: StopDetail::Instruction { pc: u32::from(pc) },
+            });
+        }
+        if let Some(step) = self.step
+            && !waived.contains(&step.id)
+            && step.matches(&sample, ctx, &A5200Symbols::default())
+        {
+            stops.push(RuleMatch {
+                rule_id: step.id,
+                reason: StopDetail::Step(step.unit),
+            });
+        }
+        rules::match_rules(
+            (&self.rules, &mut self.statuses, &mut self.hits),
+            &sample,
+            ctx,
+            waived,
+            &mut stops,
+        );
+        if stops.is_empty() {
+            Flow::Continue
+        } else {
+            Flow::Stop(stops)
+        }
     }
 }
 
-impl Rewind for A8Observer {
-    type Mark = usize;
+pub(super) struct Mark {
+    probes: usize,
+    writers: Option<(usize, Option<u32>)>,
+    render: usize,
+    statuses: BTreeMap<RuleId, RuleStatus>,
+    hits: VecDeque<RuleHit>,
+}
 
-    fn mark(&mut self) -> usize {
-        self.journal.len()
+impl Rewind for A8Observer {
+    type Mark = Mark;
+
+    fn mark(&mut self) -> Mark {
+        Mark {
+            probes: self.journal.len(),
+            writers: self.writers.as_ref().map(Writers::mark),
+            render: self.render.as_ref().map_or(0, Render::mark),
+            statuses: self.statuses.clone(),
+            hits: self.hits.clone(),
+        }
     }
 
-    fn rewind(&mut self, len: &usize) {
-        self.journal.truncate(*len);
+    fn rewind(&mut self, mark: &Mark) {
+        self.journal.truncate(mark.probes);
+        if let (Some(writers), Some(mark)) = (&mut self.writers, mark.writers) {
+            writers.rewind(mark);
+        }
+        if let Some(render) = &mut self.render {
+            render.rewind(mark.render);
+        }
+        self.statuses.clone_from(&mark.statuses);
+        self.hits.clone_from(&mark.hits);
     }
 }
 
@@ -85,7 +254,8 @@ impl A8Session {
             inspect.invalidate_rule(RULE);
         }
         inspect.obs.stop_pc = stop_pc;
-        inspect.stopping = stop_pc.is_some();
+        inspect.obs.collect = true;
+        inspect.stopping = inspect.obs.stopping();
         Ok(())
     }
 
@@ -139,6 +309,12 @@ impl Retain for Output<'_, '_> {
     }
 }
 
+fn commit_writers(obs: &mut A8Observer, cut: Time) {
+    if let Some(writers) = &mut obs.writers {
+        writers.commit(cut);
+    }
+}
+
 pub(super) fn play(
     system: &mut top_core::System<top_core::a8::A8>,
     staging: &mut A8Staging,
@@ -147,12 +323,21 @@ pub(super) fn play(
     pcm: &mut Pcm,
 ) -> Result<(), StopReason> {
     let mut output = Output { video, pcm };
-    let Some(inspect) = &mut staging.inspect else {
+    let observed = staging
+        .inspect
+        .as_ref()
+        .is_some_and(|inspect| inspect.obs.enabled());
+    if !observed {
         return crate::SessionSystem::play(system, target, staging, output.video, output.pcm);
+    }
+    let Some(inspect) = &mut staging.inspect else {
+        return Err(stopped(system.cut(), target));
     };
+    inspect.stopping = inspect.obs.stopping();
     if !inspect.stopping {
-        return match system.run_a8_with_output(inspect, target, &mut staging.recovery, &mut output)
-        {
+        let result = system.run_a8_with_output(inspect, target, &mut staging.recovery, &mut output);
+        commit_writers(&mut inspect.obs, system.cut());
+        return match result {
             top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),
             _ => Err(stopped(system.cut(), target)),
         };
@@ -167,15 +352,32 @@ pub(super) fn play(
         },
         &mut output,
     );
+    commit_writers(&mut inspect.obs, system.cut());
     match result {
         top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),
         top_core::RunOutcome::Stopped { cut, stops } => {
             inspect.resume.replace(&stops);
+            let obs = &mut inspect.obs;
+            for stop in stops.iter().filter(|stop| stop.pending) {
+                rules::commit_pending(
+                    (&obs.rules, &mut obs.statuses, &mut obs.hits),
+                    stop.rule_id,
+                    stop.at,
+                    stop.occurrence,
+                );
+            }
+            if obs
+                .step
+                .is_some_and(|step| stops.iter().any(|stop| stop.rule_id == step.id))
+            {
+                obs.step = None;
+            }
             Err(StopReason {
+                step_pending: obs.step.is_some(),
                 stops: stops
                     .into_iter()
                     .map(|stop| DebugStop {
-                        source: SourceId(0),
+                        source: SALLY,
                         at: stop.at,
                         occurrence: stop.occurrence,
                         rule_id: stop.rule_id,

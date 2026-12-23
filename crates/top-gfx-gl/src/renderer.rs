@@ -18,7 +18,7 @@ use top_gfx::{
     Affinity, BackendCaps, Blend, Filter, FrameCtx, FrameParams, FrameRef, GfxBackend, GfxError,
     HwLease, ImageInfo, PixelFormat, PresentFeedback, PresentRequest, ReadTarget, Rect, Rotation,
     Sampler, ShaderChain, ShaderRuntime, SourceRef, SurfaceConfig, SurfaceEvent, SurfaceRetired,
-    TexDesc, TexId, Vertex2D, Wrap,
+    SyncedPresent, TexDesc, TexId, Vertex2D, Vsync, Wrap,
 };
 
 use top_shader::{Size, gl::GLImage};
@@ -126,6 +126,13 @@ pub trait WindowContext: Send + Sync {
     /// # Errors
     /// The window system did not swap: nothing was presented.
     fn swap(&self) -> Result<(), String>;
+    /// Ask that a swap wait for `interval` display refreshes; zero waits for
+    /// none. Returns the interval in force afterwards, which can be another
+    /// one, or `None` when the window system cannot say. The context is
+    /// current with the window.
+    fn set_swap_interval(&self, _interval: i32) -> Option<i32> {
+        None
+    }
 }
 
 /// Where a device's context comes from.
@@ -254,6 +261,47 @@ impl Device {
             {
                 self.gl.delete_query(old);
             }
+        }
+    }
+
+    /// Copy the finished frame to the window's back buffer. `absent` is the
+    /// error without a target.
+    fn copy_to_window(&self, absent: SurfaceEvent) -> Result<(), SurfaceEvent> {
+        let target = self.target.as_ref().ok_or(absent)?;
+        let [w, h] = target.size;
+        // SAFETY: The window's context is current; the target is its own
+        // framebuffer object, and framebuffer 0 is the window's. Both
+        // keep GL's bottom-up rows, so the copy needs no flip.
+        let error = unsafe {
+            let gl = &self.gl;
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.fbo));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
+            gl.disable(glow::SCISSOR_TEST);
+            // Without its window the context has no framebuffer 0; the
+            // swap that follows then fails and says so.
+            if gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE {
+                gl.blit_framebuffer(
+                    0,
+                    0,
+                    w,
+                    h,
+                    0,
+                    0,
+                    w,
+                    h,
+                    glow::COLOR_BUFFER_BIT,
+                    glow::NEAREST,
+                );
+            }
+            gl.get_error()
+        };
+        if self.is_lost(error) {
+            return Err(SurfaceEvent::DeviceLost);
+        }
+        if error == glow::NO_ERROR {
+            Ok(())
+        } else {
+            Err(SurfaceEvent::Lost)
         }
     }
 
@@ -828,6 +876,15 @@ pub struct GlBackend {
     surface_event: SurfaceEvent,
     next_id: u64,
     swap_error: Option<String>,
+    /// Refreshes per picture that the shell asked for; zero is none.
+    vsync_request: u32,
+    /// What serves that request: the swap interval, and the swaps per
+    /// picture. `None` when it was refused.
+    vsync: Option<(i32, u32)>,
+    /// The window's swap interval, if known.
+    active_interval: Option<i32>,
+    /// The swap plan of the last presentation, if it was synchronized.
+    synced: Option<SyncedPresent>,
 }
 
 impl GlBackend {
@@ -844,6 +901,10 @@ impl GlBackend {
             surface_event: SurfaceEvent::Lost,
             next_id: 0,
             swap_error: None,
+            vsync_request: 0,
+            vsync: None,
+            active_interval: None,
+            synced: None,
         })
     }
 
@@ -860,12 +921,47 @@ impl GlBackend {
             surface_event: SurfaceEvent::Lost,
             next_id: 0,
             swap_error: None,
+            vsync_request: 0,
+            vsync: None,
+            active_interval: None,
+            synced: None,
         })
     }
 
     /// Why the last window swap failed, once.
     pub fn take_swap_error(&mut self) -> Option<String> {
         self.swap_error.take()
+    }
+
+    /// Select how many refreshes a synchronized picture stays on the window,
+    /// zero for none, and tell whether the window can do it. Where only
+    /// interval one is granted, the same picture is swapped once for each
+    /// refresh.
+    pub fn prepare_vsync(&mut self, interval: u32) -> bool {
+        if self.vsync_request != interval {
+            self.vsync_request = interval;
+            self.vsync = self.negotiate_vsync(interval);
+        }
+        self.vsync.is_some()
+    }
+
+    fn negotiate_vsync(&mut self, interval: u32) -> Option<(i32, u32)> {
+        let wanted = i32::try_from(interval).ok().filter(|&n| n > 0)?;
+        let window = Arc::clone(self.origin.window()?);
+        // The interval belongs to the context that is current.
+        self.activate().ok()?;
+        self.active_interval = window.set_swap_interval(wanted);
+        if self.active_interval == Some(wanted) {
+            return Some((wanted, 1));
+        }
+        if self.active_interval != Some(1) {
+            self.active_interval = window.set_swap_interval(1);
+        }
+        if self.active_interval == Some(1) {
+            return Some((1, interval));
+        }
+        self.active_interval = window.set_swap_interval(0);
+        None
     }
 
     /// Build `chain` for `source` at `size` without presenting: the preset
@@ -905,7 +1001,9 @@ impl GlBackend {
     }
 
     /// The GPU time of a recent whole frame: the game through its preset,
-    /// the UI, and the copy to the window. Measured with GL timer queries
+    /// the UI, and the copy to the window. A synchronized frame leaves the
+    /// copy out, because the window's next buffer can come only with a
+    /// refresh, and that wait is not the preset's cost. Measured with GL timer queries
     /// and read without waiting. A busy CPU does not lengthen it on a GPU,
     /// which lets a shell tell a slow GPU from a busy host; on a software
     /// renderer the CPU is the GPU, and it counts.
@@ -940,6 +1038,10 @@ impl GlBackend {
         // Destroying the context releases all its names, including the FBO.
         self.device = None;
         self.surface_event = SurfaceEvent::DeviceLost;
+        self.vsync_request = 0;
+        self.vsync = None;
+        self.active_interval = None;
+        self.synced = None;
     }
 
     fn activate(&mut self) -> Result<&mut Device, SurfaceEvent> {
@@ -1004,6 +1106,10 @@ impl ShaderRuntime for GlBackend {
 }
 
 impl GfxBackend for GlBackend {
+    fn synced_present(&self) -> Option<SyncedPresent> {
+        self.synced
+    }
+
     fn caps(&self) -> BackendCaps {
         let window = matches!(self.origin, Origin::Window(_));
         BackendCaps {
@@ -1016,7 +1122,13 @@ impl GfxBackend for GlBackend {
             present: window,
             ui: true,
             shaders: true,
-            vsync: &[],
+            // Whether the window grants an interval is asked when one is
+            // wanted (`prepare_vsync`).
+            vsync: if window {
+                &[Vsync::Off, Vsync::On]
+            } else {
+                &[]
+            },
             vrr: false,
             tearing: false,
             low_latency_swap: false,
@@ -1272,9 +1384,13 @@ impl GfxBackend for GlBackend {
     fn end_frame(
         &mut self,
         frame: FrameCtx,
-        _: PresentRequest,
+        request: PresentRequest,
     ) -> Result<PresentFeedback, SurfaceEvent> {
         let absent = self.surface_event;
+        // Said again only by a presentation that ends synchronized.
+        self.synced = None;
+        let synchronized = self.vsync.filter(|_| request.vsync == Vsync::On);
+        let (interval, swaps) = synchronized.unwrap_or((0, 1));
         let device = self.activate()?;
         if device.target.is_none() {
             return Err(absent);
@@ -1286,48 +1402,43 @@ impl GfxBackend for GlBackend {
             Binding::Egl(_) => None,
         };
         if let Some(window) = window {
-            let target = device.target.as_ref().ok_or(absent)?;
-            let [w, h] = target.size;
-            // SAFETY: The window's context is current; the target is its own
-            // framebuffer object, and framebuffer 0 is the window's. Both
-            // keep GL's bottom-up rows, so the copy needs no flip.
-            let error = unsafe {
-                let gl = &device.gl;
-                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.fbo));
-                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-                gl.disable(glow::SCISSOR_TEST);
-                // Without its window the context has no framebuffer 0; the
-                // swap below then fails and says so.
-                if gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE
-                {
-                    gl.blit_framebuffer(
-                        0,
-                        0,
-                        w,
-                        h,
-                        0,
-                        0,
-                        w,
-                        h,
-                        glow::COLOR_BUFFER_BIT,
-                        glow::NEAREST,
-                    );
+            let device = self.device.as_mut().ok_or(SurfaceEvent::DeviceLost)?;
+            if self.active_interval != Some(interval) {
+                // One that is refused here still shows the picture. The
+                // runtime notices swaps that do not wait, and goes back to
+                // its timer.
+                self.active_interval = window.set_swap_interval(interval);
+            }
+            if synchronized.is_some() {
+                device.stop_timer();
+            }
+            // The back buffer is undefined after a swap, so each one gets
+            // its own copy.
+            for _ in 0..swaps {
+                if let Err(error) = device.copy_to_window(absent) {
+                    if error == SurfaceEvent::DeviceLost {
+                        self.lose_device();
+                    }
+                    return Err(error);
                 }
-                gl.get_error()
-            };
-            if device.is_lost(error) {
-                self.lose_device();
-                return Err(SurfaceEvent::DeviceLost);
+                device.stop_timer();
+                // A swap that fails presents nothing (review of reference 337).
+                if let Err(error) = window.swap() {
+                    self.swap_error = Some(error);
+                    return Err(SurfaceEvent::Lost);
+                }
             }
-            if error != glow::NO_ERROR {
-                return Err(SurfaceEvent::Lost);
-            }
-            device.stop_timer();
-            // A swap that fails presents nothing (review of reference 337).
-            if let Err(error) = window.swap() {
-                self.swap_error = Some(error);
-                return Err(SurfaceEvent::Lost);
-            }
+            // The plan alone, and only with its interval in force: a swap's
+            // return is not a scanout time. A shell validates a cadence
+            // from the plan before it estimates anything
+            // (`top_gfx::refresh`).
+            let in_force = self.active_interval;
+            self.synced = synchronized
+                .filter(|&(interval, _)| in_force == Some(interval))
+                .and_then(|(interval, swaps)| {
+                    let interval = u32::try_from(interval).ok()?;
+                    Some(SyncedPresent { interval, swaps })
+                });
         } else {
             device.stop_timer();
         }
@@ -1419,12 +1530,12 @@ mod window_tests {
         ffi::{CStr, c_void},
         sync::{
             Arc,
-            atomic::{AtomicBool, AtomicU32, Ordering},
+            atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering},
         },
     };
     use top_gfx::{
         FrameParams, FrameRef, GfxBackend, PixelFormat, PresentRequest, Ratio, Rect, SourceRef,
-        SurfaceConfig, SurfaceEvent, Vsync,
+        SurfaceConfig, SurfaceEvent, SyncedPresent, Vsync,
     };
 
     /// A window context made of the crate's own surfaceless EGL context:
@@ -1434,6 +1545,9 @@ mod window_tests {
         context: Context,
         swaps: AtomicU32,
         refuse: AtomicBool,
+        /// The largest swap interval it grants. Negative: it cannot say.
+        most: AtomicI32,
+        interval: AtomicI32,
     }
     // SAFETY: test-only; one thread uses it.
     unsafe impl Send for Fake {}
@@ -1459,6 +1573,14 @@ mod window_tests {
                 Ok(())
             }
         }
+        fn set_swap_interval(&self, interval: i32) -> Option<i32> {
+            let granted = interval.min(self.most.load(Ordering::Relaxed));
+            if granted < 0 {
+                return None;
+            }
+            self.interval.store(granted, Ordering::Relaxed);
+            Some(granted)
+        }
     }
 
     fn fake() -> Option<Arc<Fake>> {
@@ -1467,12 +1589,18 @@ mod window_tests {
             context: Context::new(display).ok()?,
             swaps: AtomicU32::new(0),
             refuse: AtomicBool::new(false),
+            most: AtomicI32::new(4),
+            interval: AtomicI32::new(0),
         }))
     }
 
     fn frame(backend: &mut GlBackend) -> Result<(), SurfaceEvent> {
+        frame_with(backend, Vsync::Off)
+    }
+
+    fn frame_with(backend: &mut GlBackend, vsync: Vsync) -> Result<(), SurfaceEvent> {
         let ctx = backend.begin_frame()?;
-        backend.end_frame(ctx, PresentRequest { vsync: Vsync::Off })?;
+        backend.end_frame(ctx, PresentRequest { vsync })?;
         Ok(())
     }
 
@@ -1499,6 +1627,58 @@ mod window_tests {
             Some("The specified window has not been made current")
         );
         assert_eq!(window.swaps.load(Ordering::Relaxed), 1);
+    }
+
+    /// The interval in force is read back. A window that grants only one
+    /// refresh gets one swap for each, and one that grants none is left to
+    /// the timer.
+    #[test]
+    fn a_synchronized_picture_stays_for_the_refreshes_it_was_asked_for() {
+        // Asked, granted at most: accepted, interval in force, swaps.
+        for (asked, most, accepted, interval, swaps) in [
+            (1, 4, true, 1, 1),
+            (2, 4, true, 2, 1),
+            (2, 1, true, 1, 2),
+            (1, 0, false, 0, 1),
+            (2, 0, false, 0, 1),
+            (1, -1, false, 0, 1),
+        ] {
+            let Some(window) = fake() else {
+                eprintln!("skipped: no surfaceless EGL");
+                return;
+            };
+            window.most.store(most, Ordering::Relaxed);
+            let case = format!("asked {asked}, at most {most}");
+            let mut backend = GlBackend::on_window(window.clone()).unwrap();
+            assert!(backend.caps().vsync.contains(&Vsync::On));
+            backend
+                .configure_surface(&SurfaceConfig { size: [16, 16] })
+                .unwrap();
+            assert_eq!(backend.prepare_vsync(asked), accepted, "{case}");
+            assert_eq!(backend.prepare_vsync(asked), accepted, "asked again");
+            frame_with(&mut backend, Vsync::On).unwrap();
+            assert_eq!(window.interval.load(Ordering::Relaxed), interval, "{case}");
+            assert_eq!(window.swaps.load(Ordering::Relaxed), swaps, "{case}");
+            // The plan is said for a shell that validates its cadence, and
+            // only when the picture was synchronized.
+            let plan = accepted.then(|| SyncedPresent {
+                interval: u32::try_from(interval).unwrap(),
+                swaps,
+            });
+            assert_eq!(backend.synced_present(), plan, "{case}");
+
+            // A picture on the timer does not wait; the next one locks again.
+            frame(&mut backend).unwrap();
+            assert_eq!(backend.synced_present(), None, "{case}");
+            assert_eq!(window.interval.load(Ordering::Relaxed), 0, "{case}");
+            assert_eq!(window.swaps.load(Ordering::Relaxed), swaps + 1, "{case}");
+            frame_with(&mut backend, Vsync::On).unwrap();
+            assert_eq!(window.interval.load(Ordering::Relaxed), interval, "{case}");
+
+            assert!(!backend.prepare_vsync(0), "{case}");
+            frame_with(&mut backend, Vsync::On).unwrap();
+            assert_eq!(window.interval.load(Ordering::Relaxed), 0, "{case}");
+        }
     }
 
     /// A preset built by `prepare` draws its first frame with no build, and

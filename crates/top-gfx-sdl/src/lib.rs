@@ -34,10 +34,10 @@ use sdl3_sys::everything::{
 };
 use std::{collections::HashMap, rc::Rc};
 use top_gfx::{
-    Affinity, BackendCaps, Blend, Filter, FrameCtx, FrameParams, GfxBackend, GfxError, HwLease,
-    ImageInfo, Loss, PixelFormat, PresentFeedback, PresentRequest, ReadTarget, Rect, Rotation,
-    Sampler, ShaderChain, SourceRef, SurfaceConfig, SurfaceEvent, SurfaceRetired, TexDesc, TexId,
-    Vertex2D, Vsync, Wrap,
+    Affinity, BackendCaps, Blend, Content, Filter, FrameCtx, FrameParams, FrameRef, GfxBackend,
+    GfxError, HwLease, ImageInfo, Loss, PixelFormat, PresentFeedback, PresentRequest, ReadTarget,
+    Rect, Rotation, Sampler, ShaderChain, SourceRef, SurfaceConfig, SurfaceEvent, SurfaceRetired,
+    TexDesc, TexId, Vertex2D, Vsync, Wrap, dither::Dither,
 };
 
 struct Atlas {
@@ -94,10 +94,46 @@ fn minifying(vertices: &[Vertex2D], tri: &[u32], size: [u32; 2]) -> bool {
         || ((cu * bx - bu * cx) * width).hypot((cv * bx - bv * cx) * height) > det
 }
 
+/// Everything that decides the texels of an uploaded source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UploadKey {
+    content: Content,
+    size: [u32; 2],
+    pitch: u32,
+    format: PixelFormat,
+    rotation: Rotation,
+    dither: Dither,
+}
+
 struct SourceTexture {
     size: [u32; 2],
     format: PixelFormat,
     texture: Texture,
+    /// What the texture holds. `None` when the source had no identity or
+    /// the upload did not finish.
+    uploaded: Option<UploadKey>,
+    /// The source's bytes, in debug builds only.
+    digest: Option<u64>,
+}
+
+/// The visible bytes of a source, without the padding of its rows.
+fn digest(src: FrameRef<'_>) -> u64 {
+    use std::hash::{DefaultHasher, Hasher as _};
+    let bpp = if src.format == PixelFormat::Xrgb8888 {
+        4
+    } else {
+        2
+    };
+    let row = src.width as usize * bpp;
+    let mut hasher = DefaultHasher::new();
+    for line in src
+        .pixels
+        .chunks((src.pitch as usize).max(1))
+        .take(src.height as usize)
+    {
+        hasher.write(&line[..line.len().min(row)]);
+    }
+    hasher.finish()
 }
 
 /// CPU atlas copies survive surface replacement. SDL textures belong to one
@@ -108,7 +144,14 @@ pub struct SdlBackend {
     /// Set by `attach_window`, for good.
     windowed: bool,
     composed: Option<Texture>,
-    source: Option<SourceTexture>,
+    /// One texture for each source of a frame, in drawing order, so the two
+    /// pictures of a compare view do not evict each other.
+    sources: [Option<SourceTexture>; 2],
+    /// Sources drawn since `begin_frame`.
+    drawn: usize,
+    source_uploads: u64,
+    /// Scratch for the packed copy of a rotated source.
+    rotated: Vec<u8>,
     dither: top_gfx::dither::Filter,
     #[cfg(test)]
     source_allocations: usize,
@@ -120,6 +163,8 @@ pub struct SdlBackend {
     vsync_request: u32,
     vsync_swaps: Option<(i32, u32)>,
     active_vsync: i32,
+    /// The swap plan of the last presentation, if it was synchronized.
+    synced: Option<top_gfx::SyncedPresent>,
     timing_enabled: bool,
     timing: Option<top_gfx::PresentTiming>,
 }
@@ -168,6 +213,97 @@ impl SdlBackend {
     pub fn renderer_name(&self) -> Option<&str> {
         self.device.as_deref().map(Device::name)
     }
+    /// How many times a source's pixels were sent to the renderer.
+    #[must_use]
+    pub const fn source_uploads(&self) -> u64 {
+        self.source_uploads
+    }
+
+    /// Filter, rotate and send `src` to the texture of `slot`.
+    fn upload_source(
+        &mut self,
+        slot: usize,
+        src: FrameRef<'_>,
+        dither: Dither,
+        rotation: Rotation,
+        key: Option<UploadKey>,
+    ) -> Result<(), GfxError> {
+        let digest = (cfg!(debug_assertions) && key.is_some()).then(|| digest(src));
+        let src = self.dither.apply(src, dither)?;
+        let device = self.device.as_ref().ok_or(GfxError::InvalidFrame)?;
+        let (format, bpp) = match src.format {
+            PixelFormat::Xrgb8888 => (SDL_PIXELFORMAT_XRGB8888, 4),
+            PixelFormat::Rgb565 => (SDL_PIXELFORMAT_RGB565, 2),
+            PixelFormat::Rgb1555 => (SDL_PIXELFORMAT_XRGB1555, 2),
+        };
+        let row = u64::from(src.width) * u64::from(bpp);
+        if src.width == 0
+            || src.height == 0
+            || u64::from(src.pitch) < row
+            || u64::from(src.height - 1) * u64::from(src.pitch) + row > src.pixels.len() as u64
+        {
+            return Err(GfxError::InvalidFrame);
+        }
+        let sideways = matches!(rotation, Rotation::R90 | Rotation::R270);
+        let size = if sideways {
+            [src.height, src.width]
+        } else {
+            [src.width, src.height]
+        };
+        let entry = &mut self.sources[slot];
+        if entry
+            .as_ref()
+            .is_none_or(|cached| cached.size != size || cached.format != src.format)
+        {
+            *entry = Some(SourceTexture {
+                size,
+                format: src.format,
+                texture: device.texture(size, format, SDL_TEXTUREACCESS_STATIC)?,
+                uploaded: None,
+                digest: None,
+            });
+            #[cfg(test)]
+            {
+                self.source_allocations += 1;
+            }
+        }
+        let cached = entry.as_mut().ok_or(GfxError::InvalidFrame)?;
+        // An upload that fails leaves texels nobody can name.
+        cached.uploaded = None;
+        self.source_uploads += 1;
+        if rotation == Rotation::R0 {
+            cached.texture.upload(
+                full(size),
+                src.pixels,
+                i32::try_from(src.pitch).map_err(|_| GfxError::InvalidFrame)?,
+            )?;
+        } else {
+            // Rotate the packed source before scaling. This keeps odd-sized
+            // quarter turns aligned to texel edges on SDL's software driver.
+            self.rotated.clear();
+            self.rotated.reserve(area(full(size))? * bpp as usize);
+            for y in 0..size[1] {
+                for x in 0..size[0] {
+                    let (sx, sy) = match rotation {
+                        Rotation::R90 => (src.width - 1 - y, x),
+                        Rotation::R180 => (src.width - 1 - x, src.height - 1 - y),
+                        Rotation::R270 => (y, src.height - 1 - x),
+                        Rotation::R0 => unreachable!(),
+                    };
+                    let start = sy as usize * src.pitch as usize + sx as usize * bpp as usize;
+                    self.rotated
+                        .extend_from_slice(&src.pixels[start..start + bpp as usize]);
+                }
+            }
+            cached
+                .texture
+                .upload(full(size), &self.rotated, pitch(size[0], bpp)?)?;
+        }
+        cached.uploaded = key;
+        cached.digest = digest;
+        Ok(())
+    }
+
     /// Called by the shell for SDL surface or device invalidations.
     pub fn invalidate(&mut self, loss: Loss) {
         let window = self
@@ -212,6 +348,9 @@ impl GfxBackend for SdlBackend {
     fn present_timing(&self) -> Option<top_gfx::PresentTiming> {
         self.timing
     }
+    fn synced_present(&self) -> Option<top_gfx::SyncedPresent> {
+        self.synced
+    }
 
     fn caps(&self) -> BackendCaps {
         BackendCaps {
@@ -250,7 +389,7 @@ impl GfxBackend for SdlBackend {
                 self.composed = Some(composed);
             } else {
                 let device = Device::surface(size)?;
-                self.source = None;
+                self.sources = [None, None];
                 for atlas in self.textures.values_mut() {
                     atlas.uploaded = None;
                 }
@@ -274,7 +413,7 @@ impl GfxBackend for SdlBackend {
             atlas.uploaded = None;
         }
         self.composed = None;
-        self.source = None;
+        self.sources = [None, None];
         self.device = None;
         self.size = None;
         self.loss = None;
@@ -348,6 +487,7 @@ impl GfxBackend for SdlBackend {
             .ok_or(SurfaceEvent::Lost)?
             .clear()
             .map_err(|_| SurfaceEvent::Lost)?;
+        self.drawn = 0;
         Ok(FrameCtx { size })
     }
     fn draw_source(
@@ -364,73 +504,36 @@ impl GfxBackend for SdlBackend {
         if chain.is_some() {
             return Err(GfxError::Unsupported);
         }
-        let src = self
-            .dither
-            .apply(src, params.dither.for_cpu(src.width, src.height))?;
-        let device = self.device.as_ref().ok_or(GfxError::InvalidFrame)?;
-        let (format, bpp) = match src.format {
-            PixelFormat::Xrgb8888 => (SDL_PIXELFORMAT_XRGB8888, 4),
-            PixelFormat::Rgb565 => (SDL_PIXELFORMAT_RGB565, 2),
-            PixelFormat::Rgb1555 => (SDL_PIXELFORMAT_XRGB1555, 2),
-        };
-        let row = u64::from(src.width) * u64::from(bpp);
-        if src.width == 0
-            || src.height == 0
-            || u64::from(src.pitch) < row
-            || u64::from(src.height - 1) * u64::from(src.pitch) + row > src.pixels.len() as u64
-        {
-            return Err(GfxError::InvalidFrame);
-        }
-        let sideways = matches!(params.rotation, Rotation::R90 | Rotation::R270);
-        let size = if sideways {
-            [src.height, src.width]
-        } else {
-            [src.width, src.height]
-        };
-        if self
-            .source
-            .as_ref()
-            .is_none_or(|cached| cached.size != size || cached.format != src.format)
-        {
-            self.source = Some(SourceTexture {
-                size,
-                format: src.format,
-                texture: device.texture(size, format, SDL_TEXTUREACCESS_STATIC)?,
-            });
-            #[cfg(test)]
-            {
-                self.source_allocations += 1;
-            }
-        }
-        let texture = &self
-            .source
-            .as_ref()
-            .expect("source texture installed")
-            .texture;
-        if params.rotation == Rotation::R0 {
-            texture.upload(
-                full(size),
-                src.pixels,
-                i32::try_from(src.pitch).map_err(|_| GfxError::InvalidFrame)?,
-            )?;
-        } else {
-            // Rotate the packed source before scaling. This keeps odd-sized
-            // quarter turns aligned to texel edges on SDL's software driver.
-            let mut rotated = Vec::with_capacity(area(full(size))? * bpp as usize);
-            for y in 0..size[1] {
-                for x in 0..size[0] {
-                    let (sx, sy) = match params.rotation {
-                        Rotation::R90 => (src.width - 1 - y, x),
-                        Rotation::R180 => (src.width - 1 - x, src.height - 1 - y),
-                        Rotation::R270 => (y, src.height - 1 - x),
-                        Rotation::R0 => unreachable!(),
-                    };
-                    let start = sy as usize * src.pitch as usize + sx as usize * bpp as usize;
-                    rotated.extend_from_slice(&src.pixels[start..start + bpp as usize]);
+        let dither = params.dither.for_cpu(src.width, src.height);
+        let key = params.content.map(|content| UploadKey {
+            content,
+            size: [src.width, src.height],
+            pitch: src.pitch,
+            format: src.format,
+            rotation: params.rotation,
+            dither,
+        });
+        let slot = self.drawn.min(self.sources.len() - 1);
+        self.drawn += 1;
+        match &self.sources[slot] {
+            Some(cached) if key.is_some() && cached.uploaded == key => {
+                // The identity comes from the caller. Tests and debug builds
+                // check it, so a caller that reuses one for other pixels
+                // fails here instead of showing an old picture.
+                if cfg!(debug_assertions) {
+                    assert_eq!(
+                        cached.digest,
+                        Some(digest(src)),
+                        "the source changed but kept its content identity"
+                    );
                 }
             }
-            texture.upload(full(size), &rotated, pitch(size[0], bpp)?)?;
+            _ => self.upload_source(slot, src, dither, params.rotation, key)?,
         }
+        let texture = &self.sources[slot]
+            .as_ref()
+            .ok_or(GfxError::InvalidFrame)?
+            .texture;
         texture.filter(Filter::Nearest)?;
         texture.blend(SDL_BLENDMODE_NONE)?;
         #[allow(clippy::cast_precision_loss)]
@@ -546,8 +649,15 @@ impl GfxBackend for SdlBackend {
         _: FrameCtx,
         request: PresentRequest,
     ) -> Result<PresentFeedback, SurfaceEvent> {
+        // Said again only by a presentation that ends synchronized.
+        self.synced = None;
         if request.vsync == Vsync::On && self.vsync_request == 0 {
             self.prepare_vsync(1);
+        }
+        // The second picture is gone once a compare view closes. The first
+        // one stays: a pass without it is usually a menu over the game.
+        for unused in self.sources.iter_mut().skip(self.drawn.max(1)) {
+            *unused = None;
         }
         let device = self.device.as_ref().ok_or(SurfaceEvent::Lost)?;
         let (interval, swaps) = if request.vsync == Vsync::On {
@@ -608,6 +718,13 @@ impl GfxBackend for SdlBackend {
             }
         }
         self.timing = timing;
+        // The plan alone: SDL has no presentation timestamp, and a return
+        // from `SDL_RenderPresent` is not a scanout time (issue 1011). The
+        // shell validates a cadence from it before it estimates anything.
+        self.synced = u32::try_from(interval)
+            .ok()
+            .filter(|interval| *interval != 0)
+            .map(|interval| top_gfx::SyncedPresent { interval, swaps });
         Ok(PresentFeedback::default())
     }
     fn read_back(&mut self, target: ReadTarget<'_>, out: &mut [u8]) -> Result<ImageInfo, GfxError> {
@@ -660,6 +777,27 @@ mod timing_tests {
 #[cfg(test)]
 mod source_reuse_tests {
     use super::*;
+    use top_gfx::Picture;
+
+    /// A surface in memory has no display to wait for. No interval is
+    /// granted and a presentation reports no swap plan, so a shell
+    /// validates no cadence from it and keeps its timer (issue 1011).
+    #[test]
+    fn a_surface_in_memory_reports_no_swap_plan() {
+        let mut backend = SdlBackend::default();
+        backend
+            .configure_surface(&SurfaceConfig { size: [2, 2] })
+            .unwrap();
+        assert!(!backend.caps().vsync.contains(&Vsync::On));
+        assert!(!backend.prepare_vsync(1));
+        assert_eq!(backend.synced_present(), None);
+        let frame = backend.begin_frame().unwrap();
+        backend
+            .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+            .unwrap();
+        assert_eq!(backend.synced_present(), None);
+    }
+
     #[test]
     fn same_format_frames_share_the_source_texture_until_surface_retirement() {
         let mut backend = SdlBackend::default();
@@ -702,8 +840,229 @@ mod source_reuse_tests {
             assert_eq!(backend.source_allocations, expected);
         }
         backend.retire_surface();
-        assert!(backend.source.is_none());
+        assert!(backend.sources.iter().all(Option::is_none));
         backend.configure_surface(&cfg).unwrap();
         assert!(backend.begin_frame().is_ok());
+    }
+
+    /// Draw each picture with its identity, side by side, as one frame.
+    fn show(backend: &mut SdlBackend, pictures: &[&Picture], rotation: Rotation) {
+        let mut frame = backend.begin_frame().unwrap();
+        for (x, picture) in (0..).step_by(2).zip(pictures) {
+            let view = picture.as_ref().unwrap().as_frame();
+            backend
+                .draw_source(
+                    &mut frame,
+                    SourceRef::Software(view),
+                    Rect {
+                        x,
+                        y: 0,
+                        width: 2,
+                        height: 2,
+                    },
+                    None,
+                    &FrameParams {
+                        rotation,
+                        content: picture.content(view),
+                        ..FrameParams::default()
+                    },
+                )
+                .unwrap();
+        }
+        backend
+            .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+            .unwrap();
+    }
+
+    fn picture(value: u8) -> Picture {
+        let mut picture = Picture::default();
+        picture.set(Some(solid(&[value; 16]).into()));
+        picture
+    }
+
+    fn solid(pixels: &[u8; 16]) -> FrameRef<'_> {
+        FrameRef {
+            pixels,
+            width: 2,
+            height: 2,
+            pitch: 8,
+            format: PixelFormat::Xrgb8888,
+            aspect: top_gfx::Ratio {
+                numerator: 1,
+                denominator: std::num::NonZeroU64::MIN,
+            },
+            field: None,
+        }
+    }
+
+    /// The red channel of the first texel of each 2x2 picture.
+    fn shown(backend: &mut SdlBackend) -> [u8; 2] {
+        let mut pixels = [0; 4 * 2 * 4];
+        backend
+            .read_back(ReadTarget::Composed, &mut pixels)
+            .unwrap();
+        [pixels[0], pixels[8]]
+    }
+
+    #[test]
+    fn unchanged_pictures_upload_once_each_and_new_pixels_always_upload() {
+        let cfg = SurfaceConfig { size: [4, 2] };
+        let mut backend = SdlBackend::default();
+        backend.configure_surface(&cfg).unwrap();
+        let (mut one, mut two) = (picture(10), picture(20));
+        for _ in 0..3 {
+            show(&mut backend, &[&one, &two], Rotation::R0);
+            assert_eq!(shown(&mut backend), [10, 20]);
+            assert_eq!((backend.source_uploads, backend.source_allocations), (2, 2));
+        }
+        // The same allocation returns with other pixels.
+        let mut recycled = one.set(None).unwrap();
+        recycled.refill(solid(&[30; 16]));
+        one.set(Some(recycled));
+        show(&mut backend, &[&one, &two], Rotation::R0);
+        assert_eq!(shown(&mut backend), [30, 20]);
+        assert_eq!((backend.source_uploads, backend.source_allocations), (3, 2));
+        two.set(Some(solid(&[40; 16]).into()));
+        show(&mut backend, &[&one, &two], Rotation::R0);
+        assert_eq!(shown(&mut backend), [30, 40]);
+        assert_eq!(backend.source_uploads, 4);
+        // The second picture closes: its texture goes, the first stays.
+        show(&mut backend, &[&one], Rotation::R0);
+        assert_eq!(shown(&mut backend), [30, 0]);
+        assert_eq!(backend.source_uploads, 4);
+        assert!(backend.sources[1].is_none());
+        // A frame with no source keeps the first picture too.
+        show(&mut backend, &[], Rotation::R0);
+        show(&mut backend, &[&one], Rotation::R0);
+        assert_eq!(shown(&mut backend), [30, 0]);
+        assert_eq!(backend.source_uploads, 4);
+        // A new renderer has no copy of anything.
+        for loss in [Loss::Surface, Loss::Device] {
+            let before = backend.source_uploads;
+            backend.invalidate(loss);
+            backend.configure_surface(&cfg).unwrap();
+            show(&mut backend, &[&one], Rotation::R0);
+            assert_eq!(shown(&mut backend), [30, 0]);
+            assert_eq!(backend.source_uploads, before + 1);
+        }
+    }
+
+    #[test]
+    fn a_source_without_an_identity_uploads_on_every_draw() {
+        let mut backend = SdlBackend::default();
+        backend
+            .configure_surface(&SurfaceConfig { size: [2, 2] })
+            .unwrap();
+        for draws in 1..=3 {
+            let mut frame = backend.begin_frame().unwrap();
+            backend
+                .draw_source(
+                    &mut frame,
+                    SourceRef::Software(solid(&[5; 16])),
+                    full([2, 2]),
+                    None,
+                    &FrameParams::default(),
+                )
+                .unwrap();
+            assert_eq!(backend.source_uploads, draws);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "kept its content identity")]
+    fn other_pixels_under_an_old_identity_fail_instead_of_showing_the_old_picture() {
+        let mut backend = SdlBackend::default();
+        backend
+            .configure_surface(&SurfaceConfig { size: [2, 2] })
+            .unwrap();
+        let stored = picture(1);
+        let params = FrameParams {
+            content: stored.content(stored.as_ref().unwrap().as_frame()),
+            ..FrameParams::default()
+        };
+        for pixels in [[1; 16], [2; 16]] {
+            let mut frame = backend.begin_frame().unwrap();
+            backend
+                .draw_source(
+                    &mut frame,
+                    SourceRef::Software(solid(&pixels)),
+                    full([2, 2]),
+                    None,
+                    &params,
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn rotated_pictures_reuse_the_scratch_and_the_upload() {
+        let mut backend = SdlBackend::default();
+        backend
+            .configure_surface(&SurfaceConfig { size: [4, 2] })
+            .unwrap();
+        let mut one = picture(1);
+        show(&mut backend, &[&one], Rotation::R90);
+        let scratch = (backend.rotated.as_ptr(), backend.rotated.capacity());
+        one.set(Some(solid(&[2; 16]).into()));
+        show(&mut backend, &[&one], Rotation::R90);
+        assert_eq!(shown(&mut backend), [2, 0]);
+        assert_eq!(backend.source_uploads, 2);
+        show(&mut backend, &[&one], Rotation::R90);
+        assert_eq!(backend.source_uploads, 2);
+        show(&mut backend, &[&one], Rotation::R180);
+        assert_eq!(backend.source_uploads, 3);
+        assert_eq!(
+            (backend.rotated.as_ptr(), backend.rotated.capacity()),
+            scratch
+        );
+    }
+
+    /// Every rotation, padded rows, odd sizes and formats of the shared
+    /// scenes: a reused texture shows the reference's pixels too.
+    #[test]
+    fn a_reused_source_matches_the_reference_in_every_scene() {
+        for scene in top_gfx::scenes::source_scenes() {
+            let mut stored = Picture::default();
+            stored.set(Some(scene.frame.as_frame().into()));
+            let view = stored.as_ref().unwrap().as_frame();
+            let render = |backend: &mut dyn GfxBackend| {
+                let mut frame = backend.begin_frame().unwrap();
+                backend
+                    .draw_source(
+                        &mut frame,
+                        SourceRef::Software(view),
+                        scene.destination,
+                        None,
+                        &FrameParams {
+                            rotation: scene.rotation,
+                            content: stored.content(view),
+                            ..FrameParams::default()
+                        },
+                    )
+                    .unwrap();
+                backend
+                    .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+                    .unwrap();
+                let [width, height] = scene.surface;
+                let mut pixels = vec![0; (width * height * 4) as usize];
+                backend
+                    .read_back(ReadTarget::Composed, &mut pixels)
+                    .unwrap();
+                pixels
+            };
+            let cfg = SurfaceConfig {
+                size: scene.surface,
+            };
+            let mut reference = top_gfx::reference::Reference::default();
+            reference.configure_surface(&cfg).unwrap();
+            let expected = render(&mut reference);
+            let mut sdl = SdlBackend::default();
+            sdl.configure_surface(&cfg).unwrap();
+            for _ in 0..2 {
+                assert_eq!(render(&mut sdl), expected);
+                assert_eq!(sdl.source_uploads, 1);
+            }
+        }
     }
 }

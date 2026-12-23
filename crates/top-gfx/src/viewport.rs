@@ -113,6 +113,15 @@ pub fn gun_aim(
 pub fn picture_pixel(pointer: [f64; 2], image: Rect, source: [u32; 2]) -> Option<[u32; 2]> {
     picture_position(pointer, image, source).map(|p| p.map(|v| v as u32))
 }
+/// Map a physical pointer or touch position through the presented image to
+/// 16-bit fractions of the picture: 0 is the left or top edge. For a device
+/// that reads an absolute position on its own surface, such as a pen tablet.
+/// The same half-open edges as the guns keep letterboxes off the surface.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn picture_fraction(pointer: [f64; 2], image: Rect) -> Option<[u16; 2]> {
+    picture_position(pointer, image, [0x1_0000; 2]).map(|p| p.map(|v| v as u16))
+}
 fn picture_position(pointer: [f64; 2], image: Rect, source: [u32; 2]) -> Option<[f64; 2]> {
     if image.width == 0 || image.height == 0 || source.contains(&0) {
         return None;
@@ -299,6 +308,27 @@ mod gun_tests {
                 }
             }
         }
+    }
+    #[test]
+    fn picture_fractions_span_the_image_and_stop_at_its_edges() {
+        let image = Rect {
+            x: 10,
+            y: 20,
+            width: 400,
+            height: 200,
+        };
+        assert_eq!(picture_fraction([10., 20.], image), Some([0, 0]));
+        assert_eq!(
+            picture_fraction([210., 120.], image),
+            Some([0x8000, 0x8000])
+        );
+        assert_eq!(picture_fraction([110., 70.], image), Some([0x4000, 0x4000]));
+        let [x, y] = picture_fraction([409.999, 219.999], image).unwrap();
+        assert!(x > 0xfff0 && y > 0xfff0);
+        for outside in [[9.999, 20.], [10., 19.999], [410., 20.], [10., 220.]] {
+            assert_eq!(picture_fraction(outside, image), None);
+        }
+        assert_eq!(picture_fraction([f64::NAN, 20.], image), None);
     }
     #[test]
     fn full_aperture_borders_and_active_crop_agree() {

@@ -40,7 +40,7 @@
 //! - **Expansion bus (XBUS) host interface**: 8-bit bi-directional host
 //!   controller with programmable bus timing (`TYPE1..4`), DIPIR media-change
 //!   protection latches, DMA handshake, and Device 15 overflow/hot-plug
-//!   monitoring toward `top-core::tdo::drive` (cross-reference `#445`)
+//!   monitoring toward `top-machine-tdo::drive` (cross-reference `#445`)
 //!   (official \[1]\[2]\[3]).
 //! - **DSPP host interface and audio FIFOs**: register and memory windows into
 //!   the embedded DSPP core (specified in `crates/top-dspp/src/lib.rs`), 13
@@ -514,7 +514,7 @@
 //!     `0x04` in its FIQ predicate at `opera_xbus.c:90-95`, while its read-only
 //!     CD-ROM device never asserts bit 6).
 //!
-//!     For bulk transfers toward `top-core::tdo::drive` (`#445`), software
+//!     For bulk transfers toward `top-machine-tdo::drive` (`#445`), software
 //!     programs MADAM's XBUS DMA channel (`0x0330_0540` address, `0x0330_0544`
 //!     length-4, CRC 20), writes `XFRCNT` (`0x040C`), configures `ExpCtl`
 //!     (`0x0400`/`0x0404`), and enables bit `20` in `DMAREQEN` (`0x0304`)

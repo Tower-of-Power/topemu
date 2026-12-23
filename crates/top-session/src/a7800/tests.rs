@@ -127,6 +127,33 @@ fn rewind_and_prediction_keep_the_authoritative_cut_and_digests() {
 }
 
 #[test]
+fn a_rewind_cut_keeps_the_picture_as_packed_codes() {
+    let mut session = fixture(|_| {});
+    assert!(session.configure_rewind(8 << 20, 4));
+    run(&mut session);
+    let shown = session.retained_picture().unwrap();
+    let pixels = shown.pixels.to_vec();
+    let shape = (shown.width, shown.height, shown.pitch, shown.field.copied());
+
+    let capture = session.capture_rewind().unwrap().unwrap();
+    let codes = session.picture.codes.clone();
+    let raw = session.rewind_storage().1;
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    let packed = session.rewind_storage().1;
+    assert!(packed + 2 * codes.len() < raw, "{packed} of {raw}");
+
+    run(&mut session);
+    session.rewind(1).unwrap();
+    assert!(session.picture.codes == codes);
+    let back = session.retained_picture().unwrap();
+    assert_eq!(
+        (back.width, back.height, back.pitch, back.field.copied()),
+        shape
+    );
+    assert!(back.pixels == pixels.as_slice());
+}
+
+#[test]
 fn file_and_positional_refusals_are_atomic() {
     for context in [StateContext::File, StateContext::SameBinary] {
         let mut original = fixture(|_| {});
@@ -1651,6 +1678,7 @@ fn atari7800_audio_inspector_shows_only_fitted_xm_chips() {
     let view = plain.a7800_audio().unwrap();
     assert!(view.xm_pokey.is_none());
     assert!(view.ym2151.is_none());
+    assert!(view.bupchip.is_none());
 
     let xm = fixture(|config| config.cartridge.expansion = Expansion::Xm);
     let view = xm.a7800_audio().unwrap();
@@ -1759,4 +1787,37 @@ fn a_state_with_ram_codes_in_its_prefix_is_refused() {
         );
         assert_eq!(session.state_hash(), before);
     }
+}
+
+/// The schema the running session publishes, which the active-entry list
+/// reads, not the one of the settings page.
+#[test]
+fn every_session_option_has_a_class() {
+    for def in super::options::schema() {
+        assert!(def.enhancement.is_some(), "{} has no class", def.key);
+        if def.key.ends_with("run_ahead") {
+            assert_eq!(
+                def.enhancement,
+                Some(top_host_api::EnhancementClass::InformedPresentation)
+            );
+        }
+    }
+}
+
+/// A movie recorded with run-ahead on stays standard.
+#[test]
+fn run_ahead_does_not_alter_the_machine() {
+    let mut session = fixture(|_| {});
+    session.set_run_ahead(NonZeroU8::new(2));
+    let entries = top_host_api::entry_list(&[], &session.integrity());
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.class != top_host_api::EnhancementClass::MachineAltering)
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.class == top_host_api::EnhancementClass::InformedPresentation)
+    );
 }

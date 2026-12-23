@@ -99,7 +99,8 @@
 //! For parallel saves (`sram`, `fram`, `parallel_eeprom`), `ParallelSave::gate`
 //! follows crates/top-cart/src/lib.rs D9 (`SaveGate::Standard { protect_wired: true }`)
 //! unless a verified PCB profile under [U-0161]
-//! establishes `SaveGate::Always`. For `i2c_eeprom` rows, `Eeprom::straps` defaults
+//! establishes `SaveGate::Always`. The `parallel_eeprom` boards are that case: their
+//! only logic is a 7400, which leaves no latch for `$A130F1`. For `i2c_eeprom` rows, `Eeprom::straps` defaults
 //! to `0` pending physical strap confirmation ([U-0162]).
 //!
 //!
@@ -112,7 +113,7 @@
 //! 3. **Exception table lookup in board-profiles.csv** by
 //!    normalized image SHA-1:
 //!    - If a unique `role=exception` row matches → select that board
-//!      (`Provenance::Exception`, or `Provenance::SaveDisabled` if only its save device is unsupported).
+//!      (`Provenance::Exception`).
 //!    - `role=unresolved` and `role=reference` rows leave selection to the same header
 //!      rules used for an absent image. An unresolved match can mark the resulting
 //!      board as unverified. It has no effect on mapping, saves or state identity.
@@ -235,8 +236,8 @@
 //!```text
 //! Missing `top-cart` type | Hardware requiring it | Citations
 //! `Mapper::Flatmap64` | `doragasu` Flatmap64 — 8 MiB flat linear (`$000000–$7FFFFF` via `A22` tied to `#CART`) | \[35\], \[34\] (`official`)
-//! `ParallelKind::ParallelEeprom` | Accolade `ACSGEE1191 REV A` boards (*Summer Challenge* `KM28C16-15`, *Winter Challenge* `KM28C16-20`, *Jack Nicklaus' Power Challenge Golf*) — 2 KiB × 8 parallel EEPROM, battery-less; write-cycle timing stays `unknown` (needs a registered default per `HACKS.md`) | \[25\], \[37\] (`hw-measured`)
-//! `Mapper::Codemasters2In1` | Codemasters `SR16V7-2` (*2 Games on One Cart*: *Fantastic Dizzy* 512 KiB + *Cosmic Spacehead* Rev 1 1 MiB) — 7400 + 7474 reset-triggered ROM `/CE` toggle (paired board only) | \[25\] (`hw-measured`)
+//! `ParallelKind::ParallelEeprom` | Accolade `ACSGEE1191 REV A` boards (*Summer Challenge* `KM28C16-15`, *Winter Challenge* `KM28C16-20`, *Jack Nicklaus' Power Challenge Golf*) — 2 KiB × 8 parallel EEPROM, battery-less; built in `eeprom::parallel` | \[25\], \[37\] (`hw-measured`)
+//! `Mapper::Codemasters2In1` | Codemasters `SR16V7-2` (*2 Games on One Cart*: *Fantastic Dizzy* 512 KiB + *Cosmic Spacehead* Rev 1 1 MiB) — 7400 + 7474 reset-triggered ROM `/CE` toggle (paired board only); built in `reset_pair` | \[25\] (`hw-measured`)
 //!```
 //!
 //! Explicitly **not** missing / **not** to build:
@@ -259,29 +260,31 @@
 //!    jgenesis (\[10\]) specify **256 × 8 (`X24c02`, `role=reference`)**.
 //! 2. ***College Slam* (`DG-COLLSLAM`, `670127 REV 1`):** `RetroShock`'s physical
 //!    `670127 REV 1` inspection (`collslam`, \[25\], `hw-measured`) records
-//!    **`256 × 8` (`X24c02`)**, whereas GPGX (\[9\]) specifies **`24C65` (8 KiB
-//!    Mode 3)** and Eke-Eke v1/v2 (\[27\], \[28\]) specify **`24C64` (8 KiB Mode 3)**.
-//!    Because Mode 2 and Mode 3 are wire-incompatible, all three rows carry
-//!    `role=unresolved` (tracked in [U-0162]).
+//!    **`256 × 8` (`X24c02`, `role=reference`)**. BlastEm (\[42\]), GPGX (\[43\])
+//!    and ares (\[44\]) agree on **`24C65` (8 KiB Mode 3, `role=exception`)**, and
+//!    Eke-Eke v1/v2 (\[27\], \[28\]) list the same size and mode as `24C64`. Mode 2
+//!    and Mode 3 are wire-incompatible, so the program works with only one of them
+//!    (tracked in [U-0162]).
 //! 3. ***Frank Thomas Big Hurt Baseball* (`DG-FRANKTHOMAS`) & *Brian Lara Cricket
 //!    '96* / *Shane Warne Cricket* (`DG-BLARA96-0`, `DG-BLARA96-1`, `DG-SWARNE`):**
 //!    GPGX (\[9\]) models Microchip **`24C65` (8 KiB Mode 3, `role=exception`)**;
 //!    Eke-Eke v1/v2 (\[27\], \[28\]) list **`24C64` (8 KiB Mode 3, `role=reference`)**
 //!    (tracked in [U-0162]).
 //! 4. ***Brian Lara Cricket (1995)* (`DG-BLARA95-EU`, `DG-BLARA95-AU`):** Eke-Eke
-//!    v2 (\[28\]) specifies **`X24C01` (128 B Mode 1)**; GPGX (\[9\]) specifies
-//!    **`24C08` (1 KiB Mode 2)**. Because Mode 1 and Mode 2 are wire-incompatible,
-//!    all rows carry `role=unresolved` (tracked in [U-0162]).
+//!    v2 (\[28\]) specifies **`X24C01` (128 B Mode 1, `role=reference`)**; BlastEm
+//!    (\[42\]), GPGX (\[43\]) and, for the European image, ares (\[44\]) specify
+//!    **`24C08` (1 KiB Mode 2, `role=exception`)** (tracked in [U-0162]).
 //! 5. ***Micro Machines 2: Turbo Tournament* (`DG-MICROMC2`):** Eke-Eke v1/v2
 //!    (\[27\], \[28\]) and jgenesis (\[10\]) specify **`24C08` (1 KiB, blank init `$FF`,
-//!    J-Cart)**; GPGX (\[9\]) specifies **`24C16` (2 KiB, J-Cart)**; `RetroShock`
-//!    (`micromc2`, \[25\]) lists PCB `SR16V4-1` with Mask ROM only (no J-Cart/EEPROM)
-//!    for the same ROM SHA-1. All three rows carry `role=unresolved` (tracked in
-//!    [U-0162]).
+//!    J-Cart)**; BlastEm (\[42\]), GPGX (\[43\]) and ares (\[44\]) specify **`24C16`
+//!    (2 KiB, J-Cart, `role=exception`)**; `RetroShock` (`micromc2`, \[25\]) lists PCB
+//!    `SR16V4-1` with Mask ROM only (no J-Cart/EEPROM) for the same ROM SHA-1. The
+//!    other two rows carry `role=reference` (tracked in [U-0162]).
 //! 6. ***Blockbuster World Video Game Championship II (USA)*:** Eke-Eke v1 (2007,
 //!    \[27\]) listed Acclaim Type #2 `24C02`; Eke-Eke v2 (2010-09-30, \[28\]) removed
 //!    it; Black Falcon Games (\[37\]) marks it **unconfirmed (possibly battery
-//!    SRAM)**. Recorded as `role=unresolved`, `confidence=unknown` ([U-0018]).
+//!    SRAM)**. BlastEm (\[42\]), GPGX (\[43\]) and ares (\[44\]) agree on **`24C04`
+//!    with the Acclaim Type #2 wiring (`role=exception`)** ([U-0018]).
 //! 7. **Electronic Arts EEPROM bus decode (`PWA P10003/P10004`):** Eke-Eke
 //!    (\[27\]/\[28\]) and GPGX (\[9\]) decode odd byte `$200001` D7/D6; jgenesis (\[10\])
 //!    decodes `$200000` (already recorded in crates/top-cart/src/lib.rs D4 and
@@ -299,7 +302,24 @@
 //!
 //!
 //!
-//! 7. **Required tests.**
+//! 7. **Rows taken from the reference emulators.**
+//!
+//! `CLEAN-ROOM.md` makes the behaviour that accurate emulators share the contract,
+//! and takes the reference emulator (BlastEm for this system) where they differ.
+//! The rows with the source key `BE` follow that rule. No board of theirs was
+//! inspected with the same result, so a hardware record can still replace them.
+//!
+//! - Five parallel-SRAM rows carry the size that BlastEm (\[42\]) and ares (\[44\])
+//!   agree on, and *Buck Rogers* has all three. GPGX (\[43\]) gives the other five
+//!   its general 64 KiB overlay, which says nothing about the chip.
+//! - BlastEm repeats these RAMs through `$200000–$3FFFFF`. The rows decode one copy
+//!   from `$200001`, like the inspected `PWA P10002` board ([U-0161]).
+//! - *PGA Tour Golf*, *Super Hydlide*, *FIFA Soccer 95 (Korea)* and *Psy-O-Blade*
+//!   stay `unresolved`: BlastEm has no entry for them, and at most one of the others
+//!   gives a size or they disagree.
+//!
+//!
+//! 8. **Required tests.**
 //!
 //! - One synthetic header test per rule in §6.2 (rules 1–5).
 //! - Boundary length tests at exactly `4 MiB`, `8 MiB`, `16 MiB`, and `32 MiB`,
@@ -403,6 +423,12 @@
 //!
 //! 41. This repo, crates/top-cart/src/lib.rs | Internal spec cross-reference
 //!
+//! 42. Save hardware by serial number (source key `BE`) | ref: BlastEm@3d3f23d70170:rom.db, romdb.c:1507–1545 | `single-source` alone, `consensus` where 43 or 44 agrees
+//!
+//! 43. Save hardware by serial number (source key `I1`, read again at this revision) | ref: Genesis-Plus-GX@6f6d34f4:core/cart_hw/eeprom_i2c.c:139–150, 748–888, `sram.c`:94–256 | as 42
+//!
+//! 44. Save hardware by image hash (source key `AR`) | ref: ares@99a40a48:mia/medium/mega-drive.cpp:329–395, 684–870 | as 42. Its entries were matched to our rows by title, not by hash
+//!
 //! [U-0018]: archived source
 //! [U-0161]: archived source
 //! [U-0162]: archived source
@@ -422,7 +448,6 @@ use crate::{
 #[derive(Clone, Copy)]
 enum ProfileSave {
     None,
-    Unsupported,
     Serial(Part, Wiring),
     Parallel(ParallelSave),
 }
@@ -477,20 +502,18 @@ fn lookup_in(rows: &[BoardProfileRow], image: &Image, ticks_per_ms: u32) -> Prof
 
 impl Profile {
     fn board(self, ticks_per_ms: u32) -> Board {
-        let (save, provenance) = match self.save {
-            ProfileSave::None => (Save::None, Provenance::Exception),
-            ProfileSave::Unsupported => (Save::None, Provenance::SaveDisabled),
-            ProfileSave::Serial(part, wiring) => (
-                Save::Eeprom(Eeprom::new(part, wiring, 0, ticks_per_ms)),
-                Provenance::Exception,
-            ),
-            ProfileSave::Parallel(save) => (Save::Parallel(save), Provenance::Exception),
+        let save = match self.save {
+            ProfileSave::None => Save::None,
+            ProfileSave::Serial(part, wiring) => {
+                Save::Eeprom(Eeprom::new(part, wiring, 0, ticks_per_ms))
+            }
+            ProfileSave::Parallel(save) => Save::Parallel(save),
         };
         Board {
             mapper: self.mapper,
             save,
             jcart: self.jcart,
-            provenance,
+            provenance: Provenance::Exception,
             ..Board::linear(ticks_per_ms)
         }
     }
@@ -530,7 +553,19 @@ mod tests {
                 ..
             })
         ));
-        assert!(find(ROWS, college_slam).unwrap().profile.is_none());
+        assert!(matches!(
+            find(ROWS, college_slam).unwrap().profile,
+            Some(Profile {
+                save: ProfileSave::Serial(Part::C24c65, Wiring::Acclaim32),
+                jcart: false,
+                ..
+            })
+        ));
+        let pga_tour_golf = [
+            0x73, 0x93, 0x5b, 0xfb, 0xdf, 0x63, 0xd3, 0x40, 0x02, 0x84, 0xa1, 0x6e, 0x46, 0x42,
+            0x86, 0xb7, 0x63, 0x09, 0x64, 0xaa,
+        ];
+        assert!(find(ROWS, pga_tour_golf).unwrap().profile.is_none());
         assert!(find(ROWS, fantastic_dizzy_chip).is_none());
         // Re-check R2 on prior discussion: two-chip boards come only from explicit or
         // revision profiles; their CSV chip rows stay `reference`, and the build
@@ -544,6 +579,56 @@ mod tests {
             row.profile
                 .is_none_or(|profile| !matches!(profile.mapper, Mapper::LockOn { .. }))
         }));
+    }
+
+    // consensus (BlastEm and ares, see the module header): the sizes. The first
+    // four bytes of a hash identify the row.
+    #[test]
+    fn reference_emulator_rows_select_their_saves() {
+        let board = |prefix: u32| {
+            let mut rows = ROWS
+                .iter()
+                .filter(|row| row.sha1[..4] == prefix.to_be_bytes());
+            let board = rows.next().unwrap().profile.unwrap().board(1000);
+            assert!(rows.next().is_none());
+            assert_eq!(board.mapper, Mapper::Linear);
+            assert_eq!(board.provenance, Provenance::Exception);
+            board
+        };
+        for (prefix, bytes) in [
+            (0x89c3_9f00, 0x2000),
+            (0x8881_2ae4, 0x8000),
+            (0x52e7_ade2, 0x8000),
+            (0x6771_e9b6, 0x8000),
+            (0x761e_0903, 0x4000),
+            (0x89b9_8867, 0x2000),
+        ] {
+            assert_eq!(
+                board(prefix).save,
+                Save::Parallel(ParallelSave {
+                    kind: ParallelKind::Sram,
+                    start: 0x20_0001,
+                    end: 0x20_0000 + 2 * bytes - 1,
+                    bytes,
+                    lane: Lane::Odd,
+                    retained: true,
+                    gate: SaveGate::Standard {
+                        protect_wired: true,
+                    },
+                    other_lane_rom: true,
+                })
+            );
+        }
+        for (prefix, part, wiring, jcart) in [
+            (0x1a06_213a, Part::At24c04, Wiring::Acclaim32, false),
+            (0x0f4b_ec98, Part::At24c08, Wiring::Codemasters, false),
+            (0x032e_b1a1, Part::At24c08, Wiring::Codemasters, false),
+            (0xab29_077a, Part::At24c16, Wiring::Codemasters, true),
+        ] {
+            let board = board(prefix);
+            assert_eq!(board.save, Save::Eeprom(Eeprom::new(part, wiring, 0, 1000)));
+            assert_eq!(board.jcart, jcart);
+        }
     }
 
     #[test]
@@ -587,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn accolade_parallel_eeprom_exceptions_load_with_saves_disabled() {
+    fn accolade_exceptions_select_the_parallel_eeprom() {
         // Summer Challenge, Winter Challenge revisions 0 and 1, and
         // Jack Nicklaus' Power Challenge Golf. These are hash identifiers.
         for sha1 in [
@@ -611,8 +696,20 @@ mod tests {
             let profile = find(ROWS, sha1).unwrap().profile.unwrap();
             let board = profile.board(1000);
             assert_eq!(board.mapper, Mapper::Linear);
-            assert_eq!(board.save, Save::None);
-            assert_eq!(board.provenance, Provenance::SaveDisabled);
+            assert_eq!(
+                board.save,
+                Save::Parallel(ParallelSave {
+                    kind: ParallelKind::ParallelEeprom,
+                    start: 0x20_0001,
+                    end: 0x20_0fff,
+                    bytes: 2048,
+                    lane: Lane::Odd,
+                    retained: true,
+                    gate: SaveGate::Always,
+                    other_lane_rom: true,
+                })
+            );
+            assert_eq!(board.provenance, Provenance::Exception);
         }
     }
 
@@ -643,9 +740,6 @@ mod tests {
             board.save,
             Save::Eeprom(Eeprom::new(Part::X24c02, Wiring::Acclaim16, 0, 1000))
         );
-        row.profile.as_mut().unwrap().save = ProfileSave::Unsupported;
-        assert!(matches!(select(&row, None, None), Ok(board)
-            if board.provenance == Provenance::SaveDisabled && board.save == Save::None));
         let linear = Board::linear(1000);
         let explicit = Some(linear);
         let revision = Some(Board {

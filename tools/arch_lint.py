@@ -105,6 +105,9 @@ Hack-registry rule:
   * Every `id` in docs/hacks/REGISTRY.toml has exactly one
     docs/hacks/HACK-NNNN-*.md file, and every such file (except
     TEMPLATE.md) is registered. An empty registry passes.
+  * Every entry has a boolean `default` and a `status` of active,
+    enhancement, replaced-by-model or removed. An `enhancement` (an
+    intentional user option, docs/process/HACKS.md) has `default = false`.
 
 Unknowns-ledger rule (docs/unknowns/README.md, tools/unknowns_index.py):
   * Every docs/unknowns/U-NNNN-*.md file has a valid metadata header and a
@@ -229,7 +232,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
     # the OPN2/PSG chips whose pins the mixer likewise accumulates.
     "top-audio": FOUNDATION | {"top-hucpsg", "top-opn2", "top-psg", "top-ym2413"},
-    "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
+    "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-pokey", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
     # Player shared by the Sega PAC and the NEC PAC, above the disc contract.
@@ -407,8 +410,6 @@ DYN_SITES: dict[str, dict[str, str]] = {
         "Fn": "board factory, once per cartridge mount",
         "M92Host": "M92 board behind a cartridge window",
     },
-    "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
-    "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
     "crates/top-x32/src/m92.rs": {"Host": "M92 board behind a cartridge window"},
 }
@@ -446,38 +447,10 @@ ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
 # Bound state structs that still derive Default (ADR-0007 section 9, #1919).
 # Only shrink this list: state each power-on value and delete the entry.
 DERIVED_POWER_ON: dict[str, set[str]] = {
-    "crates/top-audio/src/pce.rs": {"PceMixState"},
-    "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
-    "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
-    "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
-    "crates/top-core/src/ngp/mcu/adc.rs": {"Adc"},
-    "crates/top-core/src/ngp/mcu/interrupt.rs": {"Interrupts"},
-    "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
-    "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
-    "crates/top-core/src/pce/state.rs": {"StampedInput"},
     "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
     "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
-    "crates/top-hucpsg/src/chip.rs": {"ChannelState"},
-    "crates/top-k2ge/src/chip.rs": {"Sprite"},
-    "crates/top-v810/src/cache.rs": {"Entry"},
-    "crates/top-v810/src/cpu.rs": {"InterruptLines"},
-    "crates/top-v810/src/state.rs": {"Frame"},
-    "crates/top-v810/src/string.rs": {"Cursor", "StringWork"},
-    "crates/top-vdp/src/sms/legacy.rs": {"Cell", "Picture", "Sprite", "SpriteLine"},
-    "crates/top-vdp/src/sms/mod.rs": {"Scalars"},
-    "crates/top-vdp/src/sms/raster.rs": {"Raster"},
-    "crates/top-vdp/src/sms/render.rs": {
-        "MdMode4Picture", "PatternFetch", "Picture", "SatEntry", "SatScan", "Sprite",
-        "SpriteLine", "Tile",
-    },
-    "crates/top-pce/src/cd/adpcm.rs": {"AdpcmView"},
-    "crates/top-pce/src/cd/board.rs": {"SuperState"},
-    "crates/top-pce/src/input/mod.rs": {"PadState"},
-    "crates/top-pce/src/input/port.rs": {"PortEvent", "SlotState"},
-    "crates/top-pce/src/sound.rs": {"SoundState"},
-    "crates/top-pce/src/video/mod.rs": {"Raster"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003
@@ -507,6 +480,9 @@ ACTION_SCRUTINEE_RE = re.compile(r"\b(?:act|action|Act|Action)\b")
 
 HACK_ID_RE = re.compile(r"^HACK-\d{4}$")
 HACK_FILE_RE = re.compile(r"^(HACK-\d{4})-.+\.md$")
+#: `enhancement` is an intentional user option, not debt: docs/process/HACKS.md,
+#: "Optional enhancements".
+HACK_STATUSES = ("active", "enhancement", "replaced-by-model", "removed")
 
 
 def load_toml(path: Path) -> dict:
@@ -2551,6 +2527,13 @@ def check_hacks(root: Path, errors: list[str]) -> None:
         hack_id = str(entry["id"])
         if not isinstance(entry.get("default"), bool):
             errors.append(f"{hack_id}: default must be a TOML boolean")
+        status = entry.get("status")
+        if status not in HACK_STATUSES:
+            errors.append(
+                f"{hack_id}: status must be one of {', '.join(HACK_STATUSES)}, not {status!r}"
+            )
+        elif status == "enhancement" and entry.get("default") is not False:
+            errors.append(f"{hack_id}: an enhancement is off by default (default = false)")
         if not HACK_ID_RE.match(hack_id):
             errors.append(f"docs/hacks/REGISTRY.toml: invalid hack id '{hack_id}' (want HACK-NNNN)")
         if hack_id in registered:

@@ -480,6 +480,173 @@ fn a_core_that_cannot_be_resumed_is_a_failed_launch() {
     let dialog = app.dialog.take().expect("the failed launch is shown");
     assert_eq!(dialog.title, "“game” did not start");
 }
+/// Two games: the first plays, the session of the second is being built.
+fn starting_second(scratch: &Scratch) -> (Desktop, GameId) {
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second = write(&scratch.0, "second.bin", &counter(b'B'));
+    app.open(&first).unwrap();
+    let id = game(&mut app).id;
+    app.start_in_place = false;
+    app.open(&second).unwrap();
+    assert!(app.starting.is_some(), "the launch waits for the session");
+    (app, id)
+}
+
+/// Replace the session being built by one the test controls.
+fn no_answer(app: &mut Desktop) -> mpsc::Sender<starting::Built> {
+    let (answer, built) = mpsc::channel();
+    app.starting.as_mut().unwrap().built = built;
+    answer
+}
+
+/// A session that is never built neither blocks the window nor holds up
+/// closing.
+#[test]
+fn a_start_without_an_answer_can_be_polled_and_closed() {
+    let scratch = Scratch::new("desktop-start-hangs");
+    let (mut app, id) = starting_second(&scratch);
+    let _answer = no_answer(&mut app);
+    assert!(!app.poll_start());
+    assert_eq!(app.launch_pending().unwrap().title, "second");
+    assert_eq!(game(&mut app).id, id, "the first game is still installed");
+    app.close().unwrap();
+    assert!(app.starting.is_none());
+    assert!(app.launch_pending().is_none());
+    assert!(app.game.is_none());
+}
+
+/// A setting that preparation read changes: the prepared game is stale.
+#[test]
+fn a_start_is_refused_when_its_settings_changed() {
+    let scratch = Scratch::new("desktop-start-settings");
+    let (mut app, id) = starting_second(&scratch);
+    app.config
+        .settings
+        .options
+        .insert("some_option".into(), "other".into());
+    wait_for("the session", || app.poll_start());
+    assert!(app.starting.is_none());
+    assert!(app.dialog.is_some());
+    assert_eq!(game(&mut app).id, id);
+    assert!(!game(&mut app).paused());
+    app.close().unwrap();
+}
+
+#[test]
+fn an_answered_start_replaces_the_held_game() {
+    let scratch = Scratch::new("desktop-start-answers");
+    let (mut app, id) = starting_second(&scratch);
+    wait_for("the session's answer", || app.poll_start());
+    assert!(app.starting.is_none());
+    assert_ne!(game(&mut app).id, id);
+    assert!(app.dialog.is_none());
+    app.close().unwrap();
+}
+
+/// The helper stops without a session: a failed launch, and the held game goes
+/// on.
+#[test]
+fn a_start_whose_core_stops_is_refused_and_the_held_game_goes_on() {
+    let scratch = Scratch::new("desktop-start-stops");
+    let (mut app, id) = starting_second(&scratch);
+    drop(no_answer(&mut app));
+    assert!(app.poll_start());
+    assert!(app.starting.is_none());
+    assert!(app.dialog.is_some());
+    assert_eq!(game(&mut app).id, id);
+    assert!(!game(&mut app).paused());
+    app.close().unwrap();
+}
+
+/// Another launch replaces a start. If it is refused, the held game goes on.
+#[test]
+fn a_new_launch_abandons_a_start() {
+    let scratch = Scratch::new("desktop-start-replaced");
+    let (mut app, id) = starting_second(&scratch);
+    let _answer = no_answer(&mut app);
+    app.open(&scratch.0.join("missing.bin")).unwrap();
+    assert!(app.starting.is_none());
+    assert_eq!(game(&mut app).id, id);
+    assert!(!game(&mut app).paused());
+    app.close().unwrap();
+}
+
+/// The player resumes the held game meanwhile. Its save may have changed, so
+/// the new session is built again.
+#[test]
+fn a_start_is_rebuilt_when_the_held_game_ran_on() {
+    let scratch = Scratch::new("desktop-start-stale");
+    let (mut app, id) = starting_second(&scratch);
+    game(&mut app).send_pause(Command::Resume, false).unwrap();
+    let launched = app.launch_id;
+    wait_for("the first session", || app.poll_start());
+    assert!(app.starting.is_some(), "built again");
+    assert_eq!(app.launch_id, launched);
+    wait_for("the second session", || app.poll_start());
+    assert!(app.starting.is_none());
+    assert_ne!(game(&mut app).id, id);
+    assert_eq!(app.launch_id, launched + 1);
+    app.close().unwrap();
+}
+/// The game for screen 2 is built while screen 1's plays on, and closing
+/// screen 1's game gives it up.
+#[test]
+fn a_start_on_screen_two_leaves_screen_one_playing() {
+    let scratch = Scratch::new("desktop-start-two");
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second = top_content::Source::file(write(&scratch.0, "second.bin", &counter(b'B')));
+    app.open(&first).unwrap();
+    app.start_in_place = false;
+    app.open_compare(&second);
+    assert!(app.compare.is_none());
+    assert_eq!(app.launch_pending().unwrap().title, "second");
+    assert!(!game(&mut app).paused());
+    wait_for("screen 2's session", || app.poll_screen_two());
+    assert!(app.compare.is_some());
+    app.leave_compare().unwrap();
+
+    app.open_compare(&second);
+    let (_answer, built) = mpsc::channel();
+    app.starting_two.as_mut().unwrap().built = built;
+    assert!(!app.poll_screen_two());
+    app.close().unwrap();
+    assert!(app.starting_two.is_none());
+    assert!(app.game.is_none());
+}
+/// Closing a game whose core hangs gives the window back. The core may still
+/// write its save, so the same game does not start again until it has ended.
+#[test]
+fn a_hung_game_can_be_closed_and_keeps_its_save_to_itself() {
+    let scratch = Scratch::new("desktop-close-hangs");
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second = write(&scratch.0, "second.bin", &counter(b'B'));
+    app.open(&first).unwrap();
+    let (release, blocked) = mpsc::channel::<()>();
+    let (entered, hung) = mpsc::channel();
+    let _ = game(&mut app).core.runtime.inspect(move |_, _| {
+        entered.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(60)).is_ok()
+    });
+    hung.recv_timeout(Duration::from_secs(20)).unwrap();
+
+    assert_eq!(app.close().unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(app.game.is_none());
+    app.open(&first).unwrap();
+    assert!(app.game.is_none(), "its save is not free");
+    assert!(app.dialog.take().is_some());
+    app.open(&second).unwrap();
+    assert!(app.game.is_some(), "another game starts");
+
+    release.send(()).expect("closing did not wait for the core");
+    wait_for("the core to end", || app.left.iter().all(|left| left.finished()));
+    app.open(&first).unwrap();
+    assert!(app.dialog.is_none());
+    assert!(app.game.is_some());
+    app.close().unwrap();
+}
 fn describe_short(key: &str) -> String {
     let settings = {
         let mut settings = top_session::MdSettings::default();

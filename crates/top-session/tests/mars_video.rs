@@ -667,3 +667,224 @@ fn a_cpu_stop_on_the_field_end_finalizes_the_field_once() {
         assert_eq!(run_field(&mut reference), RunOutcome::FrameDone);
     }
 }
+
+/// A cartridge session whose master SH-2 runs `code` from `$08`, with `data`
+/// after it.
+fn sh2_session(code: &[u16], data: &[(usize, &[u8])]) -> Session {
+    let mut firmware = fixture::firmware();
+    for (i, word) in code.iter().enumerate() {
+        firmware.master[8 + i * 2..][..2].copy_from_slice(&word.to_be_bytes());
+    }
+    for (offset, bytes) in data {
+        firmware.master[*offset..][..bytes.len()].copy_from_slice(bytes);
+    }
+    top_session::MdSettings::default()
+        .load_s32x(
+            &fixture::cartridge(),
+            top_session::Format::Raw,
+            Box::default(),
+            firmware,
+            core::num::NonZeroU64::MIN,
+            None,
+        )
+        .unwrap()
+}
+
+fn sh2_watch(kind: top_host_api::AccessKind, address: u64) -> top_host_api::Rule {
+    use top_host_api::{AccessPhase, AccessSpace, Rule, RuleAction, RuleSelector};
+    Rule {
+        source: top_session::SH_MASTER,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(top_session::SH_MASTER_SPACE),
+            addresses: address..=address,
+            kind,
+            lanes: 0xf,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+#[test]
+fn sh2_watches_report_uncached_reads_and_writes() {
+    use top_host_api::{AccessKind, StopDetail};
+
+    let mut session = sh2_session(
+        &[
+            0xd107, // $08 MOV.L @($28,PC),R1  uncached SDRAM
+            0xe05a, // $0A MOV #$5A,R0
+            0x2102, // $0C MOV.L R0,@R1
+            0x6212, // $0E MOV.L @R1,R2
+            0xaffc, // $10 BRA $0C
+            0x0009, // $12 NOP
+        ],
+        &[(0x28, &[0x26, 0x00, 0x10, 0x00])],
+    );
+    for kind in [AccessKind::Write, AccessKind::Read] {
+        // The last byte of the long.
+        let rule = sh2_watch(kind, 0x2600_1003);
+        let id = session.probe().unwrap().set_rule(rule).unwrap();
+        let RunOutcome::Stopped(stop) = run_field(&mut session) else {
+            panic!("no {kind:?} stop");
+        };
+        assert_eq!(stop.stops[0].rule_id, id);
+        let StopDetail::Access {
+            address,
+            kind: seen,
+            value: Some(value),
+            ..
+        } = stop.stops[0].detail
+        else {
+            panic!("an access stop, got {:?}", stop.stops[0].detail);
+        };
+        assert!((0x2600_1000..=0x2600_1003).contains(&address));
+        assert_eq!((seen, value), (kind, 0x5a));
+        session.probe().unwrap().clear_rule(id).unwrap();
+    }
+}
+
+#[test]
+fn sh2_read_watch_reports_a_cache_hit() {
+    use top_host_api::{AccessKind, StopDetail};
+
+    let mut session = sh2_session(
+        &[
+            0x910e, // $08 MOV.W @($28,PC),R1   CCR address
+            0xe011, // $0A MOV #$11,R0          purge and enable the cache
+            0x2100, // $0C MOV.B R0,@R1
+            0xd107, // $0E MOV.L @($2C,PC),R1   cached SDRAM
+            0x6212, // $10 MOV.L @R1,R2
+            0xaffd, // $12 BRA $10
+            0x0009, // $14 NOP
+        ],
+        &[(0x28, &[0xfe, 0x92]), (0x2c, &[0x06, 0x00, 0x10, 0x00])],
+    );
+    // The line is in the cache by now.
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    }
+    let probe = session.probe().unwrap();
+    let id = probe
+        .set_rule(sh2_watch(AccessKind::Read, 0x0600_1000))
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_field(&mut session) else {
+        panic!("the loop reads the watched long from its cache");
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert!(matches!(
+        stop.stops[0].detail,
+        StopDetail::Access {
+            address: 0x0600_1000,
+            kind: AccessKind::Read,
+            lanes: 0xf,
+            ..
+        }
+    ));
+    session.probe().unwrap().clear_rule(id).unwrap();
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+}
+
+#[test]
+fn sh2_trace_lists_the_loop_and_leaves_the_field_alone() {
+    use top_host_api::TraceConfig;
+
+    let load = || sh2_session(&[0x7001, 0xaffd, 0x0009], &[]); // ADD #1,R0; BRA back; NOP
+    let (mut traced, mut plain) = (load(), load());
+    let probe = traced.probe().unwrap();
+    let mask = probe.trace_cpu_choices()[0].0;
+    probe
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 6,
+            ..TraceConfig::for_cpus(mask)
+        }))
+        .unwrap();
+    assert!(!probe.armed());
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut traced), RunOutcome::FrameDone);
+        assert_eq!(run_field(&mut plain), RunOutcome::FrameDone);
+    }
+    assert_eq!(traced.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(traced.digests(), plain.digests());
+
+    let probe = traced.probe().unwrap();
+    let log = probe.trace_log().unwrap();
+    assert_eq!(log.entries.len(), 6);
+    assert!(log.dropped > 0);
+    for pair in log.entries.windows(2) {
+        assert!(pair[0].cut.edge < pair[1].cut.edge);
+        assert_eq!(pair[1].seq, pair[0].seq + 1);
+    }
+    for entry in &log.entries {
+        assert_eq!(entry.source, top_session::SH_MASTER);
+        let expected: &[u8] = match entry.pc {
+            8 => &[0x70, 0x01],
+            10 => &[0xaf, 0xfd],
+            12 => &[0x00, 0x09],
+            pc => panic!("${pc:X} is outside the loop"),
+        };
+        assert_eq!(entry.instruction_bytes(), expected);
+        assert!(probe.disassemble_trace(entry).is_some());
+    }
+    probe.set_trace_logging(None).unwrap();
+    assert!(probe.trace_config().is_none());
+}
+
+#[test]
+fn sh2_memory_writes_reach_sdram_the_cache_and_the_drawn_page() {
+    use top_host_api::DebugError;
+
+    let mut session = sh2_session(
+        &[
+            0x910e, // $08 MOV.W @($28,PC),R1   CCR address
+            0xe011, // $0A MOV #$11,R0          purge and enable the cache
+            0x2100, // $0C MOV.B R0,@R1
+            0xd107, // $0E MOV.L @($2C,PC),R1   cached SDRAM
+            0x6212, // $10 MOV.L @R1,R2
+            0xaffd, // $12 BRA $10
+            0x0009, // $14 NOP
+        ],
+        &[(0x28, &[0xfe, 0x92]), (0x2c, &[0x06, 0x00, 0x10, 0x00])],
+    );
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    }
+    let space = top_session::SH_MASTER_SPACE;
+    let outside = session.outside_writes();
+    let probe = session.probe().unwrap();
+    // The master holds this line. The uncached write must reach its copy too.
+    probe
+        .edit_memory(space, 0x2600_1000, &[1, 2, 3, 4])
+        .unwrap();
+    for (space, address) in [
+        (space, 0x0600_1000),
+        (space, 0x2600_1000),
+        (top_session::SH_SLAVE_SPACE, 0x0600_1000),
+    ] {
+        let mut read = [0; 4];
+        probe.peek(space, address, &mut read).unwrap();
+        assert_eq!(read, [1, 2, 3, 4]);
+    }
+    probe.edit_memory(space, 0x2400_0010, &[0x5a]).unwrap();
+    let mut read = [0];
+    probe.peek(space, 0x2402_0010, &mut read).unwrap();
+    assert_eq!(read, [0x5a], "the overwrite image shows the same byte");
+    for refused in [0x2402_0010, 0x0000_0008, 0x2000_4000, 0xc000_0000] {
+        assert!(matches!(
+            probe.edit_memory(space, refused, &[0]),
+            Err(DebugError::RefusedBecause(_))
+        ));
+    }
+    assert_eq!(session.outside_writes(), outside + 2);
+
+    // The loop loads the new value from its cache.
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    let registers = session
+        .probe()
+        .unwrap()
+        .registers(top_session::SH_MASTER)
+        .unwrap();
+    let r2 = registers.iter().find(|register| register.name == "R2");
+    assert_eq!(r2.unwrap().value, 0x0102_0304);
+}

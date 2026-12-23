@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-cdi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Philips CD-i board modules for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-mcd212 = { path = "../top-mcd212" }
+top-scc68070 = { path = "../top-scc68070" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-mcd212", "top-scc68070"]

@@ -51,13 +51,18 @@ use crate::{
     thread_priority,
 };
 
+mod gb_phone;
 mod history;
 mod input;
 mod port;
+// The stage moves its seats onto workers in the next cut of #2078.
+#[cfg_attr(not(test), allow(dead_code))]
+mod resident;
 mod seat;
 mod slots;
 mod stage;
 
+pub use gb_phone::{GbPhoneSeat, PHONE_JACK, gb_phone_line};
 pub use slots::BenchSlots;
 
 use seat::FieldSeat;
@@ -74,6 +79,11 @@ pub struct BenchOptions {
     pub record: bool,
     /// How far back the whole bench can be rewound. Zero turns it off.
     pub rewind_seconds: u32,
+    /// Let machines that stand at the same instant begin their turns together
+    /// (ADR-0040 §2.12.1). Off takes one turn at a time. No state, log or
+    /// picture depends on it. It is not used while the bench is paused or a
+    /// debugger step is under way, so those take exactly one turn.
+    pub early_starts: bool,
 }
 
 impl Default for BenchOptions {
@@ -85,6 +95,7 @@ impl Default for BenchOptions {
             balance: Balance::default(),
             record: false,
             rewind_seconds: PlaybackConfig::default().rewind_seconds,
+            early_starts: false,
         }
     }
 }
@@ -120,6 +131,8 @@ pub enum BenchCommand {
     /// Start the history over with this length. Zero turns it off.
     SetRewindSeconds(u32),
     SetBalance(Balance),
+    /// See [`BenchOptions::early_starts`]. It counts from the next turn on.
+    SetEarlyStarts(bool),
     SetAudioBufferTarget(AudioBufferTarget),
     /// Encode the whole bench. The reply is [`BenchReply::State`].
     Save,
@@ -248,7 +261,8 @@ enum BenchMessage {
         reply: mpsc::Sender<io::Result<()>>,
     },
     Command(u64, BenchCommand),
-    Shutdown,
+    /// The sender is dropped as the bench takes the message.
+    Shutdown(mpsc::Sender<()>),
 }
 
 /// A free place on a bench, for one session. See the module text.
@@ -266,7 +280,7 @@ impl Place {
         self,
         paths: (Option<SavePath>, AuxiliaryPaths),
         create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S> + Send + 'static,
-        endpoints: Endpoints,
+        mut endpoints: Endpoints,
     ) -> io::Result<(thread::Thread, Closed)> {
         let Self {
             bench,
@@ -276,7 +290,8 @@ impl Place {
             options,
         } = self;
         let starter: Starter = Box::new(move || {
-            let opened = driver::open_session(paths, create)?;
+            let mut opened = driver::open_session(paths, create)?;
+            opened.content = std::mem::take(&mut endpoints.content);
             let (seat, refused) = FieldSeat::open(opened, system, media, options)?;
             Ok(NewSeat {
                 seat,
@@ -346,7 +361,8 @@ impl BenchRuntime {
 
     /// The place of the next seat. `system` names the machine, and the digests
     /// name its media and firmware and the options that change its state: they
-    /// are the identity that a bench file is checked against.
+    /// are the identity that a bench file is checked against. A session that
+    /// gives a manifest names itself, and its digests replace these two.
     #[must_use]
     pub fn place(&self, system: String, media: [u8; 32], options: [u8; 32]) -> Option<Place> {
         Some(Place {
@@ -416,25 +432,38 @@ impl BenchRuntime {
     /// # Errors
     /// Returns an error if the bench thread panicked.
     pub fn shutdown(mut self) -> io::Result<()> {
-        self.join()
+        self.join(None)
     }
 
-    fn join(&mut self) -> io::Result<()> {
+    /// Close like [`Self::shutdown`], but leave a bench that does not take the
+    /// request within `limit`.
+    ///
+    /// # Errors
+    /// Returns an error if the bench thread panicked or did not respond.
+    pub fn shutdown_within(mut self, limit: Duration) -> io::Result<()> {
+        self.join(Some(limit))
+    }
+
+    fn join(&mut self, limit: Option<Duration>) -> io::Result<()> {
         let Some(thread) = self.thread.take() else {
             return Ok(());
         };
-        let _ = self.messages.send(BenchMessage::Shutdown);
+        let (sender, request) = mpsc::channel();
+        let _ = self.messages.send(BenchMessage::Shutdown(sender));
         for queue in &*self.closers.lock().unwrap_or_else(PoisonError::into_inner) {
             queue.close();
         }
         thread.thread().unpark();
+        if !crate::taken(&request, limit) {
+            return Err(crate::unresponsive());
+        }
         thread.join().map_err(|payload| crate::panicked(&*payload))
     }
 }
 
 impl Drop for BenchRuntime {
     fn drop(&mut self) {
-        let _ = self.join();
+        let _ = self.join(None);
     }
 }
 

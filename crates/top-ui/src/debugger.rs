@@ -655,6 +655,11 @@ impl Debugger {
             vdp: None,
             windows: self.memory_windows.requests(),
             console: true,
+            watches: if cpus {
+                self.tools.watched_bytes()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -690,6 +695,18 @@ impl Debugger {
         symbols: &top_probe::symbols::v810::V810Symbols,
     ) {
         self.symbols = symbols::Browser::v810(source.0, symbols);
+    }
+
+    /// Show the RAM watch list that was kept for this game, in the text form
+    /// of [`Self::changed_watch_list`].
+    pub fn restore_watch_list(&mut self, text: String) {
+        self.tools.watches().restore(text);
+    }
+
+    /// The RAM watch list as text, if it changed since it was restored.
+    #[must_use]
+    pub fn changed_watch_list(&mut self) -> Option<String> {
+        self.tools.watches().changed()
     }
 
     pub fn clear_symbols(&mut self) {
@@ -1699,6 +1716,13 @@ impl Debugger {
             let is_md = probe.dma_fifo_tracking().is_some();
             if let Some((ram, lanes)) = probe.ram_write_watch(cpu.source) {
                 cmd = self.watch.show_md(ui, cpu, &ram, lanes, is_md).or(cmd);
+                if self.watch.kind == top_host_api::AccessKind::Read
+                    && let Some(note) = probe
+                        .md_ext()
+                        .and_then(|md| md.md_read_watch_note(cpu.source))
+                {
+                    ui.label(note);
+                }
             }
             if let Some(add) = self.conditional.show(ui, cpu, is_md) {
                 cmd = Some(add);

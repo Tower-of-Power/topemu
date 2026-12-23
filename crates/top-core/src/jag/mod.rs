@@ -28,6 +28,8 @@
 //! Console board, ROMs, DRAM     board, bus, firmware         Every unit
 //! Cartridge and its EEPROM      top-cart + cart              Cartridge bus, Jerry GPIO
 //! CD unit: Butch, drive, NVM    top-butch + cdunit, drive, nvm   Cartridge bus, Jerry serial
+//! Skunkboard cartridge          top-cart + cart              Cartridge bus
+//! GameDrive cartridge           top-cart + cart              Cartridge bus, Jerry GPIO
 //! Memory Track cartridge        nvm                          CD unit pass-through
 //! Controllers and adapters      ports                        Joystick ports
 //! Development upload            sideload                     Console board
@@ -296,6 +298,7 @@
 //! [plan]: https://plans.paulo.dev/p/m-jag-atari-jaguar-e-jaguar-cd-2da3dea0
 
 pub mod bus;
+pub mod cd_bios;
 pub mod debug;
 mod faults;
 pub mod ports;
@@ -318,10 +321,11 @@ mod options;
 mod play;
 mod save;
 mod sideload;
+mod stages;
 mod state;
 mod tom;
 
-pub use cart::{Cartridge, CartridgeFormat, CartridgeProfile};
+pub use cart::{Cartridge, CartridgeBoard, CartridgeFormat, CartridgeProfile};
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
 pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use nvm::MemoryTrack;
@@ -330,7 +334,7 @@ pub use options::{CdSpeed, ClockScale, ExecutionProfile, JagOptions};
 pub use play::PLAY_BEHAVIOUR_EPOCH;
 #[cfg(feature = "jag-play-stats")]
 pub use play::stats::{
-    BlitterFallbackCount, BlitterFallbackStats, CpuFallbackStats, OpFallbackStats,
+    BlitterFallbackCount, BlitterFallbackStats, CpuFallbackStats, EdgeStats, OpFallbackStats,
     PlayFallbackStats,
 };
 pub use ports::{Controller, Pad};

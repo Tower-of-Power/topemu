@@ -171,7 +171,7 @@ impl VideoFrame {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Tile {
     pixels: [u8; 8],
     palette: u8,
@@ -183,7 +183,25 @@ pod_struct!(Tile {
     1 => pixels: [u8; 8], 2 => palette: u8, 3 => priority: bool, 4 => flip_x: bool,
 });
 
-#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+impl Tile {
+    /// No tile fetched yet: colour 0 of the first palette, behind sprites.
+    /// Every line starts with an empty tile buffer.
+    const EMPTY: Self = Self {
+        pixels: [0; 8],
+        palette: 0,
+        priority: false,
+        flip_x: false,
+    };
+}
+
+impl Default for Tile {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PatternFetch {
     address: u16,
     low: [u8; 2],
@@ -194,6 +212,13 @@ pod_struct!(PatternFetch {
 });
 
 impl PatternFetch {
+    /// No fetch in progress. `start` writes both fields before a fetch reads
+    /// them.
+    const IDLE: Self = Self {
+        address: 0,
+        low: [0; 2],
+    };
+
     fn start(&mut self, pattern: u16, row: u8) {
         self.address = pattern * 32 + u16::from(row) * 4;
         self.low = [0; 2];
@@ -205,7 +230,7 @@ impl PatternFetch {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SatEntry {
     index: u8,
     row: u8,
@@ -217,7 +242,24 @@ pod_struct!(SatEntry {
     1 => index: u8 => 0..64, 2 => row: u8 => 0..16, 3 => tall: bool, 4 => zoom: bool,
 });
 
-#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+impl SatEntry {
+    /// An unused slot. `SatScan::valid` requires this value past `count`.
+    const EMPTY: Self = Self {
+        index: 0,
+        row: 0,
+        tall: false,
+        zoom: false,
+    };
+}
+
+impl Default for SatEntry {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SatScan {
     target: Option<u16>,
     entries: [SatEntry; SPRITE_LIMIT],
@@ -231,7 +273,23 @@ pod_struct!(SatScan {
     4 => stopped: bool, 5 => ninth: Option<u8>,
 });
 
+impl Default for SatScan {
+    #[inline]
+    fn default() -> Self {
+        Self::IDLE
+    }
+}
+
 impl SatScan {
+    /// No line is being evaluated, so nothing is selected or overflowed.
+    const IDLE: Self = Self {
+        target: None,
+        entries: [SatEntry::EMPTY; SPRITE_LIMIT],
+        count: 0,
+        stopped: false,
+        ninth: None,
+    };
+
     fn valid(&self, lines: u16) -> bool {
         let Some((entries, unused)) = self.entries.split_at_checked(usize::from(self.count)) else {
             return false;
@@ -296,7 +354,7 @@ impl SatScan {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Sprite {
     x: i16,
     zoom: bool,
@@ -305,18 +363,32 @@ struct Sprite {
 
 pod_struct!(Sprite { 1 => x: i16, 2 => zoom: bool, 3 => pixels: [u8; 8] });
 
+impl Default for Sprite {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl Sprite {
+    /// An unfilled slot: all pixels transparent.
+    const EMPTY: Self = Self {
+        x: 0,
+        zoom: false,
+        pixels: [0; 8],
+    };
+
     fn pixel(self, x: u16) -> u8 {
-        let offset = i32::from(x) - i32::from(self.x);
-        usize::try_from(offset)
-            .ok()
-            .and_then(|offset| self.pixels.get(offset >> usize::from(self.zoom)))
+        // A dot left of the sprite wraps to an offset past its last pixel.
+        let offset = x.wrapping_sub(u16::from_ne_bytes(self.x.to_ne_bytes()));
+        self.pixels
+            .get(usize::from(offset >> u8::from(self.zoom)))
             .copied()
             .unwrap_or(0)
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SpriteLine {
     rows: [Sprite; SPRITE_LIMIT],
     count: u8,
@@ -324,7 +396,20 @@ pub(crate) struct SpriteLine {
 
 pod_struct!(SpriteLine { 1 => rows: [Sprite; SPRITE_LIMIT], 2 => count: u8 => 0..9 });
 
+impl Default for SpriteLine {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl SpriteLine {
+    /// A line with no sprite.
+    const EMPTY: Self = Self {
+        rows: [Sprite::EMPTY; SPRITE_LIMIT],
+        count: 0,
+    };
+
     fn valid(&self) -> bool {
         self.rows.iter().all(|sprite| {
             (-8..256).contains(&sprite.x) && sprite.pixels.iter().all(|&pixel| pixel < 16)
@@ -336,7 +421,7 @@ impl SpriteLine {
     }
 
     fn collides(&self, x: u16) -> bool {
-        self.opaque_pixels(x).nth(1).is_some()
+        self.count > 1 && self.opaque_pixels(x).nth(1).is_some()
     }
 
     fn opaque_pixels(&self, x: u16) -> impl Iterator<Item = u8> + '_ {
@@ -347,7 +432,7 @@ impl SpriteLine {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Picture {
     h_scroll: u8,
     v_scroll: u8,
@@ -368,7 +453,33 @@ pod_struct!(Picture {
     8 => overflow: Option<u8>, 9 => pattern: PatternFetch,
 });
 
+impl Default for Picture {
+    #[inline]
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl Picture {
+    /// Cold state. The internal latches have no measured cold value
+    /// (U-0403), so these are the deterministic seeds of that entry.
+    pub(super) const POWER_ON: Self = Self {
+        // The scroll latches are sampled from R8 at a line event and from R9
+        // at the end of the field. The first line, and R9 for the whole first
+        // field, use these seeds.
+        h_scroll: 0,
+        v_scroll: 0,
+        // No left-edge seam tile chosen (U-0407), as at every line start.
+        seam_palette: 0,
+        // Nothing has been fetched, evaluated or selected.
+        tiles: [Tile::EMPTY; 4],
+        scan: SatScan::IDLE,
+        current_sprites: SpriteLine::EMPTY,
+        next_sprites: SpriteLine::EMPTY,
+        overflow: None,
+        pattern: PatternFetch::IDLE,
+    };
+
     pub(super) fn debug_scan(&self) -> (Option<u16>, [Option<u8>; 8]) {
         let scan = &self.scan;
         let entries = core::array::from_fn(|i| {
@@ -529,7 +640,7 @@ impl Picture {
 
 /// MD fetches pairs of sprite attributes before their respective pattern
 /// words. Keep the two partial fetches while sharing the Mode 4 evaluator.
-#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct MdMode4Picture {
     picture: Picture,
     sprite_patterns: [PatternFetch; 2],
@@ -537,7 +648,23 @@ pub(crate) struct MdMode4Picture {
 
 pod_struct!(MdMode4Picture { 1 => picture: Picture, 2 => sprite_patterns: [PatternFetch; 2] });
 
+impl Default for MdMode4Picture {
+    #[inline]
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl MdMode4Picture {
+    /// Cold state, also used when software switches Mode 4 on or off. These
+    /// are zero seeds, as on the 8-bit chips: no cited source gives the cold
+    /// or mode-switch latches of the Mega Drive VDP.
+    const POWER_ON: Self = Self {
+        picture: Picture::POWER_ON,
+        // No sprite pattern fetch is in progress.
+        sprite_patterns: [PatternFetch::IDLE; 2],
+    };
+
     pub(crate) fn valid(&self) -> bool {
         self.picture.valid(192)
             && self.picture.current_sprites.valid_unzoomed()
@@ -657,7 +784,7 @@ impl Vdp {
     pub(super) fn step_picture(&mut self, line: u16, dot: u16, slot: Option<u16>, height: u16) {
         let lines = self.config.lines_per_field();
         let pal = self.config.pal;
-        let next_line = (line + 1) % lines;
+        let next_line = if line + 1 == lines { 0 } else { line + 1 };
         let mode4 = self.state.legacy.mode == Mode::Mode4
             && stable_mode4(self.mode4_bits(), height, self.config);
         let registers = &self.state.registers;

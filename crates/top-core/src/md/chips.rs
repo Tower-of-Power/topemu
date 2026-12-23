@@ -5,7 +5,10 @@ use alloc::vec::Vec;
 pub(crate) use top_audio::md::ticks_per_second;
 pub(super) use top_audio::md::{FM_CONFIG, PSG_CONFIG};
 use top_audio::md::{MdAudioFrontEnd, MdAudioHooks, MdAudioStage, POWER_ON_PROJECTION};
-use top_audio::{FmReconstruction, MdAudioMix, MdMixer, MdProjection, PsgFilter, StemHistory};
+use top_audio::{
+    FmReconstruction, MdAudioMix, MdBoardFilter, MdMixer, MdOutputFilter, MdProjection, PsgFilter,
+    StemHistory,
+};
 use top_bus::guest::{GuestAccess, GuestCpu, GuestDiagnosticKind as GuestKind};
 use top_bus::observe::{self as obs, Detail, ObservationFact};
 use top_bus::{
@@ -14,7 +17,6 @@ use top_bus::{
     VdpFifoEvent, VdpSpace,
     av::{PixelCode, Span, md_raster::MdRasterEvent},
 };
-use top_cart::Driven;
 use top_io::{Io, PortId};
 use top_md::board::HL;
 pub(super) use top_md::board::{io_config, vdp_config};
@@ -28,11 +30,18 @@ use top_vdp::{
     VideoDot, VideoHacks,
 };
 
+mod av;
+mod slot;
+use av::AvStage;
+pub use av::MdOutput;
+pub(super) use av::{CdMixMode, Expansion, PendingCdAudio, Pulse};
+use slot::SlotContents;
+
 use super::{
     Board, MAIN, MAIN_CLOCK, MdExt, RESETS, Receiver, Resource, SOUND, SOUND_CLOCK, TIMEBASE,
     board::{BoardState, HostInput},
     clock,
-    decode::{Route, RouteExt, Target, bus_word, byte_value},
+    decode::{Route, Target, bus_word, byte_value},
     machine::VideoHackFirings,
     pbc::{Media, Pbc},
     scheduler::{DeviceEdges, DeviceView, Devices, InterruptLine, align},
@@ -157,6 +166,8 @@ pub(super) struct TimingState {
     debug_selector: u8,
     fm_reconstruction: FmReconstruction,
     projection: MdProjection,
+    /// The board output filter and its history (`top_audio::md::filter`).
+    board_filter: MdOutputFilter,
     pub hacks: u16,
     pub hazard: Option<u64>,
     pub copy_cd4_clear: Option<u64>,
@@ -182,7 +193,7 @@ macro_rules! clock_codec {
             fn from(s: TimingState) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector } }
         }
         impl From<TimingStateV4> for TimingState {
-            fn from(s: TimingStateV4) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: FmReconstruction::MISSING, projection: MdProjection::RawSlots } }
+            fn from(s: TimingStateV4) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: FmReconstruction::MISSING, projection: MdProjection::RawSlots, board_filter: MdOutputFilter::BYPASS } }
         }
         impl From<TimingStateV4> for TimingStateV3 {
             fn from(s: TimingStateV4) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems } }
@@ -197,9 +208,19 @@ macro_rules! clock_codec {
             fn from(s: TimingState) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction } }
         }
         impl From<TimingStateV5> for TimingState {
-            fn from(s: TimingStateV5) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction, projection: MdProjection::CompleteFrames } }
+            fn from(s: TimingStateV5) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction, projection: MdProjection::CompleteFrames, board_filter: MdOutputFilter::BYPASS } }
         }
-        pod_struct!(TimingState { $($id => $field: $ty),+, 11 => psg_filter: PsgFilter, 12 => stems: StemHistory, 13 => debug_selector: u8 => 0..16, 14 => fm_reconstruction: FmReconstruction, 15 => projection: MdProjection });
+        // MACH v6, and v7 on native MD and 32X: the layout before the board output filter.
+        #[derive(Clone, Copy)]
+        pub(super) struct TimingStateV6 { $($field: $ty),+, psg_filter: PsgFilter, stems: StemHistory, debug_selector: u8, fm_reconstruction: FmReconstruction, projection: MdProjection }
+        pod_struct!(TimingStateV6 { $($id => $field: $ty),+, 11 => psg_filter: PsgFilter, 12 => stems: StemHistory, 13 => debug_selector: u8 => 0..16, 14 => fm_reconstruction: FmReconstruction, 15 => projection: MdProjection });
+        impl From<TimingState> for TimingStateV6 {
+            fn from(s: TimingState) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction, projection: s.projection } }
+        }
+        impl From<TimingStateV6> for TimingState {
+            fn from(s: TimingStateV6) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter, stems: s.stems, debug_selector: s.debug_selector, fm_reconstruction: s.fm_reconstruction, projection: s.projection, board_filter: MdOutputFilter::BYPASS } }
+        }
+        pod_struct!(TimingState { $($id => $field: $ty),+, 11 => psg_filter: PsgFilter, 12 => stems: StemHistory, 13 => debug_selector: u8 => 0..16, 14 => fm_reconstruction: FmReconstruction, 15 => projection: MdProjection, 16 => board_filter: MdOutputFilter });
         impl From<TimingStateV3> for TimingStateV2 {
             fn from(s: TimingStateV3) -> Self { Self { $($field: s.$field),+, psg_filter: s.psg_filter } }
         }
@@ -232,6 +253,14 @@ impl TimingState {
     pub const fn projection(&self) -> MdProjection {
         self.projection
     }
+    pub const fn board_filter(&self) -> MdBoardFilter {
+        self.board_filter.board()
+    }
+    /// Select the board whose output filter the machine models. A new
+    /// value drops the filter history; the next kept sample seeds it.
+    pub fn set_board_filter(&mut self, board: MdBoardFilter) {
+        self.board_filter.select(board);
+    }
     pub fn seed_fm_history(&mut self, slot: u8) {
         self.fm_reconstruction.seed_missing(slot);
     }
@@ -249,6 +278,7 @@ impl TimingState {
             || !self.stems.valid()
             || !self.psg_filter.valid()
             || !self.fm_reconstruction.valid()
+            || !self.board_filter.valid()
             || !self.audio.valid(ticks_per_second(board.pal))
             || (self.dma.request.is_some() && self.dma.word.is_some())
             || (!self.dma.held && (self.dma.request.is_some() || self.dma.word.is_some()))
@@ -327,6 +357,7 @@ impl TimingState {
             psg_filter: PsgFilter::SILENT,
             fm_reconstruction: FmReconstruction::POWER,
             projection: POWER_ON_PROJECTION,
+            board_filter: MdOutputFilter::BYPASS,
             stems: StemHistory::EMPTY,
             debug_selector: 0,
             hacks: 0,
@@ -337,49 +368,13 @@ impl TimingState {
     }
 }
 
-#[derive(Default)]
-#[allow(clippy::struct_excessive_bools)] // Independent capture options and observed effects.
-/// Reusable capture staging, lent to the MD only while it runs.
-pub struct MdOutput {
-    pub(crate) palette: Option<Vec<PixelCode>>,
-    pub(crate) ld: Option<alloc::boxed::Box<crate::mld::Tracks>>,
-    pub(super) md_transparency: bool,
-    pub(crate) spans: Vec<(Span, usize)>,
-    pub(crate) codes: Vec<PixelCode>,
-    pub(super) audio: Vec<[i16; 2]>,
-    pub(super) first: u64,
-    pub(super) compare_backdrop: bool,
-    pub(super) non_backdrop: bool,
-    pub(super) sram_written: bool,
-    pub(super) video_hack_firings: VideoHackFirings,
-}
-
-// The existing expansion-source dispatch also owns MD+ audio. Silent/plain
-// compositions take the CDDA arm without probing cartridge PCM state.
-pub(super) enum Expansion {
-    Cdda,
-    Pwm(crate::x32::pwm::Integration),
-    MegaSd(crate::CdToc),
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct PendingCdAudio {
-    pub(super) tick: u64,
-    pub(super) index: u64,
-    pub(super) base: [i64; 2],
-    pub(super) pcm: Option<[i32; 2]>,
-    pub(super) cdda: Option<[i32; 2]>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CdMixMode {
-    Immediate,
-    Deferred,
-    /// CD and 32X producers settle independently of the MD audio cursor.
-    Combined,
-}
-
-pub(super) struct Chips {
+/// The console's own devices, and the latches and derived deadlines that go
+/// with them. Nothing here belongs to a unit on a connector.
+///
+/// The mixer cursor and its histories live in `timing`, because the console
+/// chunk serializes them.
+#[allow(clippy::struct_excessive_bools)] // Independent straps and derived latches.
+pub(super) struct BoardChips {
     pub(super) diagnostics: crate::diagnostics::Ring,
     #[cfg(feature = "serial-measurement")]
     pub work: Option<Vec<crate::measurement::Measurement>>,
@@ -388,15 +383,8 @@ pub(super) struct Chips {
     pub fm: Opn2,
     pub mix: MdAudioMix,
     pub psg: Psg,
-    pub cart: Media,
-    pub(super) pro: Option<alloc::boxed::Box<crate::x32::pro::Cart>>,
-    pub(super) pcb_ram_cart: Option<alloc::boxed::Box<crate::x32cd::ram_cart::PcbRamCart>>,
-    pub svp: Option<Svp<'static>>,
     pub timing: TimingState,
     interrupts: [InterruptLine; 2],
-    pub output: Option<MdOutput>,
-    pub(super) video_hack_firings: VideoHackFirings,
-    pub(super) cart_hack_firing: Option<HackId>,
     /// Derived guest diagnostics; never saved or hashed.
     pub(super) guest: super::guest::GuestWatch,
     pub error: Option<(u64, RenderError)>,
@@ -410,16 +398,18 @@ pub(super) struct Chips {
     hz: u64,
     io_next: u64,
     gun_attached: bool,
-    pcm_next: u64,
-    pub(super) pwm_events: alloc::collections::VecDeque<super::machine::Pulse>,
-    pub cdda: Option<(top_audio::PcmInput, top_time::Epoch)>,
-    pub pcm: Option<(top_audio::PcmInput, top_time::Epoch)>,
-    pub expansion: Expansion,
-    /// Expansion audio staging between settled cuts: never saved or hashed.
-    pub(super) cd_mix_mode: CdMixMode,
-    pub(super) pending_cd_audio: Vec<PendingCdAudio>,
-    /// Staged by the PAC dot sink, consumed at the next joint cut.
-    pub(super) ld_zero: Option<u64>,
+}
+
+/// Everything one Mega Drive window lends to the scheduler, in three parts
+/// with one owner each (ADR-0041 section 2.2). What needs more than one part
+/// (dot rendering, mixing, deadlines, SVP clocking) is written on this type;
+/// the rest is written on the part that owns the data.
+pub(super) struct Chips {
+    pub console: BoardChips,
+    /// What sits on the cartridge edge.
+    pub slot: SlotContents,
+    /// Picture and sound staged on the way to the last mixer. Not state.
+    pub av: AvStage,
 }
 
 #[derive(Clone, Copy)]
@@ -445,73 +435,9 @@ const fn audio_stage(stage: MdAudioStage) -> Stage {
     }
 }
 
-impl Chips {
+impl BoardChips {
     pub(super) fn tick_rate(&self) -> u64 {
         self.hz
-    }
-    pub fn new(
-        board: Board,
-        cart: Media,
-        svp: Option<Svp<'static>>,
-        options: super::MdOptions,
-        disk_present: bool,
-    ) -> Self {
-        let pad = match &cart {
-            Media::Native(_) => top_io::Accessory::Pad3,
-            Media::Pbc(media) => media.pad,
-        };
-        let mut chips = Self {
-            diagnostics: crate::diagnostics::Ring::default(),
-            #[cfg(feature = "serial-measurement")]
-            work: None,
-            vdp: Ports::new(vdp_config(board), 0),
-            io: Io::power_on(io_config(board, disk_present), 0),
-            fm: Opn2::new(FM_CONFIG),
-            mix: MdAudioMix::VA3,
-            psg: Psg::power_on(PSG_CONFIG),
-            cart,
-            pcb_ram_cart: None,
-            pro: None,
-            svp,
-            timing: TimingState::new(),
-            interrupts: [InterruptLine::LOW; 2],
-            output: None,
-            video_hack_firings: VideoHackFirings::default(),
-            cart_hack_firing: None,
-            guest: super::guest::GuestWatch::default(),
-            error: None,
-            #[cfg(test)]
-            fault_at: None,
-            observation: 0,
-            strict: options.strict_video,
-            early_debug_profile: board.version == 0 && !board.tmss,
-            override_stop: u64::MAX,
-            video_hacks: options.vdp_hacks(),
-            hz: ticks_per_second(board.pal),
-            io_next: u64::MAX,
-            gun_attached: false,
-            pcm_next: 0,
-            pwm_events: alloc::collections::VecDeque::new(),
-            cdda: None,
-            pcm: None,
-            expansion: Expansion::Cdda,
-            cd_mix_mode: CdMixMode::Immediate,
-            pending_cd_audio: Vec::new(),
-            ld_zero: None,
-        };
-        if chips.cart.native().is_none() {
-            chips.vdp.enable_pbc();
-            chips.mix.fm_enabled = 0;
-            chips.video_hacks = options.pbc_vdp_hacks();
-        }
-        for port in [PortId::One, PortId::Two] {
-            chips.input(
-                port,
-                top_io::Event::Attach(top_io::Attachment::single(pad, 0)),
-                0,
-            );
-        }
-        chips
     }
 
     pub fn next_raster(&self) -> top_vdp::Raster {
@@ -562,26 +488,364 @@ impl Chips {
         };
     }
 
-    pub fn refresh_deadlines(&mut self) {
-        self.pending_cd_audio.clear();
-        self.ld_zero = None;
-        if self.cd_mix_mode == CdMixMode::Combined {
-            self.pwm_events.clear();
-        } else {
-            self.cd_mix_mode = CdMixMode::Immediate;
+    #[inline]
+    fn settle_ipl<H: Hooks>(&mut self, hooks: H, at: u64) {
+        let ipl = self.vdp.raster().ipl();
+        if ipl != self.timing.ipl.level {
+            let previous = self.timing.ipl.level;
+            self.timing.ipl.drive(&TIMEBASE, &IPL, ipl, Time::md(at));
+            if H::OBSERVED {
+                let irq = self.vdp.raster().observed_irq();
+                let claim = match if ipl == 0 { previous } else { ipl } {
+                    6 => obs::CLAIM_IRQ_VINT,
+                    4 => obs::CLAIM_IRQ_HINT,
+                    _ => obs::CLAIM_IRQ_EXT,
+                };
+                let mut fact = ObservationFact::new(
+                    claim,
+                    obs::KIND_IRQ_LINE,
+                    obs::SOURCE_VDP,
+                    obs::SOURCE_M68000,
+                    Time::md(at),
+                    obs::Cause::Device,
+                    Detail::Ipl {
+                        before: obs::Irq {
+                            ipl: previous,
+                            ..irq
+                        },
+                        after: irq,
+                        causes: obs::IplCauses::default(),
+                    },
+                );
+                fact.slot = obs::SLOT_IPL;
+                hooks.fact(fact);
+            }
+            self.interrupts[usize::from(MAIN)] =
+                InterruptLine::from_receiver(&self.timing.ipl, &IPL);
         }
-        self.refresh_override_stop();
-        self.refresh_io();
-        self.gun_attached = self.io.has_light_gun();
-        self.pcm_next = self.timing.audio.next_tick(self.hz);
-        self.interrupts = [
-            InterruptLine::from_receiver(&self.timing.ipl, &IPL),
-            InterruptLine::from_receiver(&self.timing.int, &INT),
+    }
+
+    /// The live PBC pin follows the sources after all effects at this edge.
+    #[cold]
+    fn settle_pbc_irq<H: Hooks>(&mut self, hooks: H, at: u64) {
+        let level = u8::from(self.vdp.pbc_irq());
+        let previous = self.timing.int.level;
+        if previous == level {
+            return;
+        }
+        let time = Time::md(at);
+        self.timing.int.drive(&TIMEBASE, &INT, level, time);
+        self.interrupts[usize::from(SOUND)] = InterruptLine::from_receiver(&self.timing.int, &INT);
+        if H::OBSERVED {
+            let irq = self.vdp.raster().observed_irq();
+            let mut fact = ObservationFact::new(
+                obs::CLAIM_IRQ_Z80,
+                obs::KIND_IRQ_LINE,
+                obs::SOURCE_VDP,
+                obs::SOURCE_Z80,
+                time,
+                obs::Cause::Device,
+                Detail::Interrupt {
+                    before: irq,
+                    after: irq,
+                    from: previous,
+                    to: level,
+                },
+            );
+            fact.slot = obs::SLOT_Z80_INT;
+            hooks.fact(fact);
+        }
+    }
+
+    pub(super) fn peek_pbc_port(&self, target: Target) -> u8 {
+        match target {
+            Target::PbcVCounter => self.vdp.pbc_v_counter(),
+            Target::PbcHCounter => self.vdp.pbc_h_counter(),
+            Target::PbcVdpData => self.vdp.pbc_peek_data(),
+            Target::PbcVdpStatus => self.vdp.pbc_peek_status(),
+            Target::PbcPadA => self.io.pbc_pad_group(false),
+            Target::PbcPadB => self.io.pbc_pad_group(true),
+            _ => 0xff,
+        }
+    }
+
+    /// Delivers the dot just rendered at `at` to any gun aiming at it.
+    #[inline(never)]
+    fn gun_dot(&mut self, hooks: impl Hooks, at: u64) {
+        if let Some((x, y)) = self.vdp.beam_position()
+            && self.io.gun_targets(y).any(|target| target == x)
+        {
+            self.io.beam(
+                x,
+                y,
+                at,
+                &mut Hl {
+                    hooks,
+                    vdp: &mut self.vdp,
+                    high: &mut self.timing.hl,
+                },
+            );
+            self.refresh_io();
+        }
+    }
+
+    /// Earliest possible target after the last rendered dot. Inside the
+    /// active line X advances by one per dot. Stop at the line boundary
+    /// even when this line has no target; blanking and mode changes can
+    /// change the coordinate mapping.
+    #[inline(never)]
+    fn gun_frontier(&self) -> u64 {
+        let next = self.timing.next_dot;
+        let Some((x, y)) = self.vdp.beam_position() else {
+            return next;
+        };
+        let end = self.vdp.raster().width().pixels();
+        let target = self
+            .io
+            .gun_targets(y)
+            .filter(|&t| x < t && t < end)
+            .min()
+            .unwrap_or(end);
+        // H40 uses at least eight master clocks per dot, H32 at least ten.
+        next.saturating_add(u64::from(target - x - 1) * 24)
+    }
+
+    #[cfg(feature = "x32-bench")]
+    fn gun_frontier_with_queries(&self, queries: impl top_bus::diagnostic::Queries) -> u64 {
+        // Equality proof for this duplicate query body: tools/top-bench/src/x32.rs::native_counter_and_exact_replays_match.
+        let value = (|| {
+            let next = self.timing.next_dot;
+            let Some((x, y)) = self.vdp.beam_position() else {
+                return next;
+            };
+            let end = self.vdp.raster().width().pixels();
+            let target = self
+                .io
+                .gun_targets(y)
+                .filter(|&t| x < t && t < end)
+                .min()
+                .unwrap_or(end);
+            // H40 uses at least eight master clocks per dot, H32 at least ten.
+            next.saturating_add(u64::from(target - x - 1) * 24)
+        })();
+        queries.scalar("chips.gun_frontier", value)
+    }
+
+    fn ready_fifo<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>, i: usize) {
+        if let Some(wait) = edges.open_request(i)
+            && wait.route.target == Target::VdpData
+        {
+            let write = wait.kind.is_write();
+            if self.vdp.data_ready(write) {
+                // `edges.open_request` holds only accesses whose initial grant
+                // stayed open (`timing.end.is_none()`): for `Target::VdpData`
+                // writes that happens iff `fifo_wait` returned true (FIFO
+                // full), so every `write` reaching here was a real stall.
+                if H::VDP_DMA_FIFO && write && hooks.wants_vdp_fifo() {
+                    hooks.vdp_fifo(VdpFifoEvent::FifoWait {
+                        master: wait.master,
+                        ticks: edges.at().saturating_sub(wait.grant),
+                        at: Time::md(edges.at()),
+                    });
+                }
+                if H::BUS_IRQ_TELEMETRY && hooks.wants_bus_irq() && write {
+                    hooks.bus_irq(top_bus::BusIrqEvent::Wait {
+                        master: wait.master,
+                        category: top_bus::BusWaitCategory::VdpFifo,
+                        ticks: edges.at().saturating_sub(wait.grant),
+                        request: wait.grant,
+                        grant: edges.at(),
+                        at: Time::md(edges.at()),
+                    });
+                }
+                let effect = align(i, edges.at().saturating_add(1));
+                let sample = if i == usize::from(SOUND) {
+                    SampleAt::At(effect)
+                } else {
+                    SampleAt::None
+                };
+                let ready = edges.ready(wait.master, effect, effect, sample, effect);
+                debug_assert!(ready);
+            }
+        }
+    }
+
+    pub(super) fn diagnostic_vdp_mode(&mut self) {
+        let raster = self.vdp.raster();
+        let [_, r1, r12] = raster.observed_position().mode;
+        self.diagnostics.changed(
+            crate::diagnostics::Signal::Vdp,
+            crate::DiagnosticEvent::VdpMode {
+                h40: raster.width() == top_vdp::Width::H40,
+                interlace: (r12 >> 1) & 3,
+                display: r1 & 64 != 0,
+            },
+        );
+    }
+
+    fn control_effect<H: Hooks>(&mut self, hooks: H, req: &CycleReq, time: Time) {
+        let at = time.edge;
+        let before = H::OBSERVED.then(|| {
+            (
+                self.vdp.raster().observed_command(),
+                self.vdp.raster().observed_irq(),
+            )
+        });
+        let word = bus_word(req);
+        let watch_bus_start =
+            self.guest.wants_md(GuestKind::MdDmaSourceWrap) && !self.vdp.bus_request();
+        let fifo_before = (H::VDP_DMA_FIFO && hooks.wants_vdp_fifo()).then(|| self.vdp.fifo_view());
+        let result = if H::VDP_RASTER && hooks.wants_vdp_raster() {
+            self.vdp
+                .write_control_raster(word, at, req.master, &mut |event| hooks.vdp_raster(event))
+        } else {
+            self.vdp.write_control(word)
+        };
+        if H::VDP_DMA_FIFO
+            && let Some(before) = fifo_before
+        {
+            let after = self.vdp.fifo_view();
+            fifo_control_diff(&before, &after, result, time, &mut |event| {
+                hooks.vdp_fifo(event);
+            });
+        }
+        if matches!(result, Control::Register)
+            && matches!((word >> 8) & 31, 1 | 12)
+            && self.diagnostics.enabled()
+        {
+            self.diagnostic_vdp_mode();
+        }
+        if H::OBSERVED
+            && let Some((before, irq_before)) = before
+        {
+            let after = self.vdp.raster().observed_command();
+            let result = match result {
+                Control::Register => obs::ControlWrite::Register {
+                    index: word.to_be_bytes()[0] & 31,
+                    value: word.to_le_bytes()[0],
+                },
+                Control::Ignored => obs::ControlWrite::Ignored,
+                Control::FirstWord => obs::ControlWrite::First,
+                Control::Command { .. } => obs::ControlWrite::Command,
+                Control::DmaSourceHazard => obs::ControlWrite::SourceHazard,
+                Control::CopyWithoutCd4 => obs::ControlWrite::CopyWithoutCd4,
+            };
+            port(
+                hooks,
+                req,
+                time,
+                obs::CLAIM_VDP_CONTROL,
+                obs::KIND_VDP_CONTROL,
+                obs::SOURCE_VDP,
+                Detail::Control {
+                    word,
+                    before,
+                    after,
+                    result,
+                    irq: [irq_before, self.vdp.raster().observed_irq()],
+                },
+            );
+        }
+        match result {
+            Control::Command { .. } if watch_bus_start && self.vdp.bus_request() => {
+                self.guest
+                    .dma_source(self.vdp.source_address(), self.vdp.dma_length(), at);
+            }
+            Control::DmaSourceHazard => self.timing.hazard = Some(at),
+            Control::CopyWithoutCd4 => {
+                if self.guest.wants_md(GuestKind::MdVramCopyWithoutCd4) {
+                    let cpu = if req.master == MAIN {
+                        GuestCpu::M68000
+                    } else {
+                        GuestCpu::Z80
+                    };
+                    self.guest.found(
+                        GuestKind::MdVramCopyWithoutCd4,
+                        cpu,
+                        GuestAccess::Write,
+                        req.addr & 0xff_ffff,
+                        at,
+                    );
+                }
+                self.timing.copy_cd4_clear = Some(at);
+                if self.strict {
+                    self.error = Some((at, RenderError::DmaCopyCd4Clear));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Chips {
+    pub fn new(
+        board: Board,
+        cart: Media,
+        svp: Option<Svp<'static>>,
+        options: super::MdOptions,
+        disk_present: bool,
+    ) -> Self {
+        let pad = match &cart {
+            Media::Native(_) => top_io::Accessory::Pad3,
+            Media::Pbc(media) => media.pad,
+        };
+        let mut chips = Self {
+            console: BoardChips {
+                diagnostics: crate::diagnostics::Ring::default(),
+                #[cfg(feature = "serial-measurement")]
+                work: None,
+                vdp: Ports::new(vdp_config(board), 0),
+                io: Io::power_on(io_config(board, disk_present), 0),
+                fm: Opn2::new(FM_CONFIG),
+                mix: MdAudioMix::VA3,
+                psg: Psg::power_on(PSG_CONFIG),
+                timing: TimingState::new(),
+                interrupts: [InterruptLine::LOW; 2],
+                guest: super::guest::GuestWatch::default(),
+                error: None,
+                #[cfg(test)]
+                fault_at: None,
+                observation: 0,
+                strict: options.strict_video,
+                video_hacks: options.vdp_hacks(),
+                early_debug_profile: board.version == 0 && !board.tmss,
+                override_stop: u64::MAX,
+                hz: ticks_per_second(board.pal),
+                io_next: u64::MAX,
+                gun_attached: false,
+            },
+            slot: SlotContents::new(cart, svp),
+            av: AvStage::new(),
+        };
+        if chips.slot.has_converter() {
+            chips.console.vdp.enable_pbc();
+            chips.console.mix.fm_enabled = 0;
+            chips.console.video_hacks = options.pbc_vdp_hacks();
+        }
+        for port in [PortId::One, PortId::Two] {
+            chips.console.input(
+                port,
+                top_io::Event::Attach(top_io::Attachment::single(pad, 0)),
+                0,
+            );
+        }
+        chips
+    }
+
+    pub fn refresh_deadlines(&mut self) {
+        self.av.restored();
+        self.console.refresh_override_stop();
+        self.console.refresh_io();
+        self.console.gun_attached = self.console.io.has_light_gun();
+        self.av.pcm_next = self.console.timing.audio.next_tick(self.console.hz);
+        self.console.interrupts = [
+            InterruptLine::from_receiver(&self.console.timing.ipl, &IPL),
+            InterruptLine::from_receiver(&self.console.timing.int, &INT),
         ];
     }
 
     pub(super) fn sound_to(&mut self, hooks: impl Hooks, at: u64) {
-        if self.pro.is_some() {
+        if self.slot.pro.is_some() {
             self.sound_to_board::<_, true>(hooks, at);
         } else {
             self.sound_to_board::<_, false>(hooks, at);
@@ -589,29 +853,32 @@ impl Chips {
     }
 
     pub(super) fn sound_to_board<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
-        if self.cd_mix_mode == CdMixMode::Combined {
+        if self.av.cd_mix_mode == CdMixMode::Combined {
             // A lagging expansion may publish an event while the MD already
             // has base frames past that edge. PWM retains its own cursor.
-            if at > self.timing.audio.at() {
+            if at > self.console.timing.audio.at() {
                 self.mix_before::<H, PRO>(hooks, at);
             }
             return;
         }
-        while self.pwm_events.front().is_some_and(|e| e.at <= at) {
-            let e = self.pwm_events.pop_front().unwrap();
-            let tick = e.at.max(self.timing.audio.at());
+        while self.av.pwm_events.front().is_some_and(|e| e.at <= at) {
+            let e = self.av.pwm_events.pop_front().unwrap();
+            let tick = e.at.max(self.console.timing.audio.at());
             self.mix_before::<H, PRO>(hooks, tick);
-            self.apply_pulse(e, tick);
+            let pal = self.console.tick_rate() == ticks_per_second(true);
+            e.apply(self.pwm_channel(), tick, pal);
         }
         self.mix_before::<H, PRO>(hooks, at);
     }
 
     fn mix_before<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
         #[cfg(feature = "serial-measurement")]
-        if let Some(work) = &mut self.work {
+        if let Some(work) = &mut self.console.work {
             let period = u64::from(top_opn2::SLOT_TICKS);
             // Timestamp the native slot sample at its last consumed tick.
-            let first = self.timing.audio.at() + period - u64::from(self.fm.state().remainder) - 1;
+            let first = self.console.timing.audio.at() + period
+                - u64::from(self.console.fm.state().remainder)
+                - 1;
             if first < at {
                 let count = 1 + (at - 1 - first) / period;
                 work.push(crate::measurement::Measurement {
@@ -623,23 +890,27 @@ impl Chips {
                 });
             }
         }
-        let Self {
+        let Self { console, slot, av } = self;
+        let BoardChips {
             fm,
             psg,
             mix,
             hz,
-            pcm_next,
             timing,
+            ..
+        } = console;
+        let SlotContents { cart, pro, .. } = slot;
+        let AvStage {
             output,
-            pro,
+            pcm_next,
             expansion,
             pcm,
             cdda,
-            cart,
             cd_mix_mode,
             pending_cd_audio,
+            audible_filter,
             ..
-        } = self;
+        } = av;
         let mut audio = MdAudioFrontEnd {
             fm,
             psg,
@@ -648,6 +919,8 @@ impl Chips {
             stems: &mut timing.stems,
             reconstruction: &mut timing.fm_reconstruction,
             projection: timing.projection,
+            board_filter: &mut timing.board_filter,
+            audible_filter,
             mix: *mix,
             next_tick: pcm_next,
             hz: *hz,
@@ -720,7 +993,7 @@ impl Chips {
     /// Returns false once a dot has stopped the machine. The failing dot
     /// stays the next one, and its start is the stop's instant.
     fn render_dots<H: Hooks>(&mut self, hooks: H, until: u64) -> bool {
-        if self.pro.is_some() {
+        if self.slot.pro.is_some() {
             self.render_board_dots::<H, true>(hooks, until)
         } else {
             self.render_board_dots::<H, false>(hooks, until)
@@ -728,50 +1001,55 @@ impl Chips {
     }
 
     fn render_board_dots<H: Hooks, const PRO: bool>(&mut self, hooks: H, until: u64) -> bool {
-        if self.error.is_some() {
+        if self.console.error.is_some() {
             return false;
         }
         let _render = hooks.scope(Stage::Video);
-        if self.cart.native().is_none() {
+        if self.slot.has_converter() {
             return self.clock_pbc_dots(hooks, until);
         }
         self.render_md_dots::<H, PRO>(hooks, until)
     }
 
     fn render_md_dots<H: Hooks, const PRO: bool>(&mut self, hooks: H, until: u64) -> bool {
-        let hacks = self.video_hacks;
-        let first = self.timing.next_dot;
+        let hacks = self.console.video_hacks;
+        let first = self.console.timing.next_dot;
         let fifo_active = H::VDP_DMA_FIFO && hooks.wants_vdp_fifo();
         let mut fifo_queue = Vec::new();
         let mut sink = Dots::<H, PRO> {
             hooks,
             fifo_queue: fifo_active.then_some(&mut fifo_queue),
-            pro: if PRO { self.pro.as_deref_mut() } else { None },
+            pro: if PRO {
+                self.slot.pro.as_deref_mut()
+            } else {
+                None
+            },
             #[cfg(feature = "serial-measurement")]
-            work: self.work.as_mut(),
-            timing: &mut self.timing,
-            int: &mut self.interrupts[usize::from(SOUND)],
-            output: self.output.as_mut(),
-            observation: &mut self.observation,
+            work: self.console.work.as_mut(),
+            timing: &mut self.console.timing,
+            int: &mut self.console.interrupts[usize::from(SOUND)],
+            output: self.av.output.as_mut(),
+            observation: &mut self.console.observation,
         };
         let raster_active = H::VDP_RASTER && hooks.wants_vdp_raster();
         let mut raster = |event| hooks.vdp_raster(event);
         let result = if fifo_active {
             let raster = raster_active.then_some(&mut raster as &mut dyn FnMut(MdRasterEvent));
-            sample_md_dots_fifo(&mut self.vdp, hacks, until, &mut sink, raster)
+            sample_md_dots_fifo(&mut self.console.vdp, hacks, until, &mut sink, raster)
         } else if raster_active {
-            self.vdp
+            self.console
+                .vdp
                 .sample_dots_raster(hacks, first, until, &mut sink, &mut raster)
         } else {
-            self.vdp.sample_dots(hacks, first, until, &mut sink)
+            self.console.vdp.sample_dots(hacks, first, until, &mut sink)
         };
         if H::LD
             && let Some(at) = *sink.hooks.ld_line_zero()
         {
-            self.ld_zero = Some(at);
+            self.av.ld_zero = Some(at);
         }
         if let Err(error) = result {
-            self.error = Some((self.timing.next_dot, error));
+            self.console.error = Some((self.console.timing.next_dot, error));
             return false;
         }
         true
@@ -784,17 +1062,21 @@ impl Chips {
             fifo_queue: None,
             pro: None,
             #[cfg(feature = "serial-measurement")]
-            work: self.work.as_mut(),
-            timing: &mut self.timing,
-            int: &mut self.interrupts[usize::from(SOUND)],
-            output: self.output.as_mut(),
-            observation: &mut self.observation,
+            work: self.console.work.as_mut(),
+            timing: &mut self.console.timing,
+            int: &mut self.console.interrupts[usize::from(SOUND)],
+            output: self.av.output.as_mut(),
+            observation: &mut self.console.observation,
         };
         while sink.timing.next_dot < until {
             let at = sink.timing.next_dot;
-            let before = H::OBSERVED.then(|| self.vdp.raster().observed_irq());
-            if let Err(error) = self.vdp.pbc_clock_dot(at, self.video_hacks, &mut sink) {
-                self.error = Some((at, error));
+            let before = H::OBSERVED.then(|| self.console.vdp.raster().observed_irq());
+            if let Err(error) =
+                self.console
+                    .vdp
+                    .pbc_clock_dot(at, self.console.video_hacks, &mut sink)
+            {
+                self.console.error = Some((at, error));
                 return false;
             }
             if let Some(before) = before {
@@ -802,7 +1084,7 @@ impl Chips {
                     hooks,
                     Time::md(at),
                     before,
-                    self.vdp.raster().observed_irq(),
+                    self.console.vdp.raster().observed_irq(),
                 );
             }
         }
@@ -810,81 +1092,12 @@ impl Chips {
     }
 
     #[inline]
-    fn settle_ipl<H: Hooks>(&mut self, hooks: H, at: u64) {
-        let ipl = self.vdp.raster().ipl();
-        if ipl != self.timing.ipl.level {
-            let previous = self.timing.ipl.level;
-            self.timing.ipl.drive(&TIMEBASE, &IPL, ipl, Time::md(at));
-            if H::OBSERVED {
-                let irq = self.vdp.raster().observed_irq();
-                let claim = match if ipl == 0 { previous } else { ipl } {
-                    6 => obs::CLAIM_IRQ_VINT,
-                    4 => obs::CLAIM_IRQ_HINT,
-                    _ => obs::CLAIM_IRQ_EXT,
-                };
-                let mut fact = ObservationFact::new(
-                    claim,
-                    obs::KIND_IRQ_LINE,
-                    obs::SOURCE_VDP,
-                    obs::SOURCE_M68000,
-                    Time::md(at),
-                    obs::Cause::Device,
-                    Detail::Ipl {
-                        before: obs::Irq {
-                            ipl: previous,
-                            ..irq
-                        },
-                        after: irq,
-                        causes: obs::IplCauses::default(),
-                    },
-                );
-                fact.slot = obs::SLOT_IPL;
-                hooks.fact(fact);
-            }
-            self.interrupts[usize::from(MAIN)] =
-                InterruptLine::from_receiver(&self.timing.ipl, &IPL);
-        }
-    }
-
-    /// The live PBC pin follows the sources after all effects at this edge.
-    #[cold]
-    fn settle_pbc_irq<H: Hooks>(&mut self, hooks: H, at: u64) {
-        let level = u8::from(self.vdp.pbc_irq());
-        let previous = self.timing.int.level;
-        if previous == level {
-            return;
-        }
-        let time = Time::md(at);
-        self.timing.int.drive(&TIMEBASE, &INT, level, time);
-        self.interrupts[usize::from(SOUND)] = InterruptLine::from_receiver(&self.timing.int, &INT);
-        if H::OBSERVED {
-            let irq = self.vdp.raster().observed_irq();
-            let mut fact = ObservationFact::new(
-                obs::CLAIM_IRQ_Z80,
-                obs::KIND_IRQ_LINE,
-                obs::SOURCE_VDP,
-                obs::SOURCE_Z80,
-                time,
-                obs::Cause::Device,
-                Detail::Interrupt {
-                    before: irq,
-                    after: irq,
-                    from: previous,
-                    to: level,
-                },
-            );
-            fact.slot = obs::SLOT_Z80_INT;
-            hooks.fact(fact);
-        }
-    }
-
-    #[inline]
     fn write_psg<H: Hooks>(&mut self, hooks: H, req: &CycleReq, at: u64) {
         let time = Time::md(at);
         self.sound_to(hooks, at);
-        let latch = H::OBSERVED.then(|| self.psg.view().latched);
+        let latch = H::OBSERVED.then(|| self.console.psg.view().latched);
         let byte = req.data.to_le_bytes()[0];
-        self.psg.write(byte);
+        self.console.psg.write(byte);
         if H::OBSERVED
             && let Some(latch) = latch
         {
@@ -900,98 +1113,25 @@ impl Chips {
         }
     }
 
-    pub(super) fn peek_pbc_port(&self, target: Target) -> u8 {
-        match target {
-            Target::PbcVCounter => self.vdp.pbc_v_counter(),
-            Target::PbcHCounter => self.vdp.pbc_h_counter(),
-            Target::PbcVdpData => self.vdp.pbc_peek_data(),
-            Target::PbcVdpStatus => self.vdp.pbc_peek_status(),
-            Target::PbcPadA => self.io.pbc_pad_group(false),
-            Target::PbcPadB => self.io.pbc_pad_group(true),
-            _ => 0xff,
-        }
-    }
-
     /// The dot that starts at `at`, which is the next one.
     fn clock_dot(&mut self, hooks: impl Hooks, at: u64) -> bool {
-        debug_assert_eq!(at, self.timing.next_dot);
+        debug_assert_eq!(at, self.console.timing.next_dot);
         if !self.render_dots(hooks, at.saturating_add(1)) {
             return false;
         }
-        if self.gun_attached {
-            self.gun_dot(hooks, at);
+        if self.console.gun_attached {
+            self.console.gun_dot(hooks, at);
         }
         true
     }
 
-    /// Delivers the dot just rendered at `at` to any gun aiming at it.
-    #[inline(never)]
-    fn gun_dot(&mut self, hooks: impl Hooks, at: u64) {
-        if let Some((x, y)) = self.vdp.beam_position()
-            && self.io.gun_targets(y).any(|target| target == x)
-        {
-            self.io.beam(
-                x,
-                y,
-                at,
-                &mut Hl {
-                    hooks,
-                    vdp: &mut self.vdp,
-                    high: &mut self.timing.hl,
-                },
-            );
-            self.refresh_io();
-        }
-    }
-
-    /// Earliest possible target after the last rendered dot. Inside the
-    /// active line X advances by one per dot. Stop at the line boundary
-    /// even when this line has no target; blanking and mode changes can
-    /// change the coordinate mapping.
-    #[inline(never)]
-    fn gun_frontier(&self) -> u64 {
-        let next = self.timing.next_dot;
-        let Some((x, y)) = self.vdp.beam_position() else {
-            return next;
-        };
-        let end = self.vdp.raster().width().pixels();
-        let target = self
-            .io
-            .gun_targets(y)
-            .filter(|&t| x < t && t < end)
-            .min()
-            .unwrap_or(end);
-        // H40 uses at least eight master clocks per dot, H32 at least ten.
-        next.saturating_add(u64::from(target - x - 1) * 24)
-    }
-    #[cfg(feature = "x32-bench")]
-    fn gun_frontier_with_queries(&self, queries: impl top_bus::diagnostic::Queries) -> u64 {
-        // Equality proof for this duplicate query body: tools/top-bench/src/x32.rs::native_counter_and_exact_replays_match.
-        let value = (|| {
-            let next = self.timing.next_dot;
-            let Some((x, y)) = self.vdp.beam_position() else {
-                return next;
-            };
-            let end = self.vdp.raster().width().pixels();
-            let target = self
-                .io
-                .gun_targets(y)
-                .filter(|&t| x < t && t < end)
-                .min()
-                .unwrap_or(end);
-            // H40 uses at least eight master clocks per dot, H32 at least ten.
-            next.saturating_add(u64::from(target - x - 1) * 24)
-        })();
-        queries.scalar("chips.gun_frontier", value)
-    }
-
     pub(super) fn before_board_samples<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
         self.render_before::<H, PRO>(hooks, at);
-        if self.cart.native().is_none() {
+        if self.slot.has_converter() {
             // D2: the old PSG values clock through this edge; a coincident
             // VDP dot supplies the value observed by the byte strobe.
             self.sound_to_board::<H, false>(hooks, at);
-            if self.error.is_none() && self.timing.next_dot == at {
+            if self.console.error.is_none() && self.console.timing.next_dot == at {
                 self.clock_pbc_dots(hooks, at.saturating_add(1));
             }
         }
@@ -1002,8 +1142,8 @@ impl Chips {
         self.sound_to_board::<H, PRO>(hooks, to);
         // Cursor-only catch-up belongs to the scheduler cut. Intermediate FM
         // and PSG accesses need samples, but cannot observe MD+ cursor state.
-        if matches!(self.expansion, Expansion::MegaSd(_))
-            && let Some(cart) = self.cart.native_mut()
+        if matches!(self.av.expansion, Expansion::MegaSd(_))
+            && let Some(cart) = self.slot.cart.native_mut()
         {
             cart.advance_megasd_pcm(to.saturating_sub(1));
         }
@@ -1014,9 +1154,9 @@ impl Chips {
     }
 
     fn render_before<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
-        if self.gun_attached {
+        if self.console.gun_attached {
             self.render_gun_before::<H, PRO>(hooks, at);
-        } else if self.timing.next_dot < at {
+        } else if self.console.timing.next_dot < at {
             self.render_board_dots::<H, PRO>(hooks, at);
         }
     }
@@ -1025,13 +1165,13 @@ impl Chips {
     /// possible target and clock the target dots one at a time.
     #[inline(never)]
     fn render_gun_before<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
-        while self.timing.next_dot < at {
-            let edge = self.gun_frontier().min(at);
-            if self.timing.next_dot < edge {
+        while self.console.timing.next_dot < at {
+            let edge = self.console.gun_frontier().min(at);
+            if self.console.timing.next_dot < edge {
                 if !self.render_board_dots::<H, PRO>(hooks, edge) {
                     break;
                 }
-            } else if !self.clock_dot(hooks, self.timing.next_dot) {
+            } else if !self.clock_dot(hooks, self.console.timing.next_dot) {
                 break;
             }
         }
@@ -1041,21 +1181,21 @@ impl Chips {
     /// the next dot it will render. `deferred` is false under an observer
     /// and in exact mode, which keep one edge per dot.
     fn video_frontier(&self, deferred: bool) -> u64 {
-        let dot = self.timing.next_dot;
-        if dot == 0 || !deferred || self.strict || self.cart.native().is_none() {
+        let dot = self.console.timing.next_dot;
+        if dot == 0 || !deferred || self.console.strict || self.slot.has_converter() {
             return dot;
         }
-        if self.vdp.bus_request() && !self.timing.dma.held {
+        if self.console.vdp.bus_request() && !self.console.timing.dma.held {
             return dot;
         }
-        let Some((distance, clocks)) = self.vdp.quiet_interrupt_distance() else {
+        let Some((distance, clocks)) = self.console.vdp.quiet_interrupt_distance() else {
             return dot;
         };
         // A lower bound where dots are longer than `clocks`. The loop asks
         // again at that edge, and the bound is exact once `distance` is 1.
         let frontier = dot.saturating_add(3 * clocks * (distance - 1));
-        if self.gun_attached {
-            frontier.min(self.gun_frontier())
+        if self.console.gun_attached {
+            frontier.min(self.console.gun_frontier())
         } else {
             frontier
         }
@@ -1068,21 +1208,21 @@ impl Chips {
     ) -> u64 {
         // Equality proof for this duplicate query body: tools/top-bench/src/x32.rs::native_counter_and_exact_replays_match.
         let value = (|| {
-            let dot = self.timing.next_dot;
-            if dot == 0 || !deferred || self.strict || self.cart.native().is_none() {
+            let dot = self.console.timing.next_dot;
+            if dot == 0 || !deferred || self.console.strict || self.slot.has_converter() {
                 return dot;
             }
-            if self.vdp.bus_request() && !self.timing.dma.held {
+            if self.console.vdp.bus_request() && !self.console.timing.dma.held {
                 return dot;
             }
-            let Some((distance, clocks)) = self.vdp.quiet_interrupt_distance() else {
+            let Some((distance, clocks)) = self.console.vdp.quiet_interrupt_distance() else {
                 return dot;
             };
             // A lower bound where dots are longer than `clocks`. The loop asks
             // again at that edge, and the bound is exact once `distance` is 1.
             let frontier = dot.saturating_add(3 * clocks * (distance - 1));
-            if self.gun_attached {
-                frontier.min(self.gun_frontier_with_queries(queries))
+            if self.console.gun_attached {
+                frontier.min(self.console.gun_frontier_with_queries(queries))
             } else {
                 frontier
             }
@@ -1097,13 +1237,12 @@ impl Chips {
         // under Play, where a CPU can be granted ahead of deferred dots,
         // the change after the grant renders them first.
         let video = view.open_vdp_wait_grant().map_or(video, |grant| {
-            video.min(self.timing.next_dot.max(grant.saturating_add(1)))
+            video.min(self.console.timing.next_dot.max(grant.saturating_add(1)))
         });
-        video.min(self.override_stop).min(self.io_next).min(
-            self.cart
-                .native()
-                .map_or(u64::MAX, |cart| cart.next_output_change().edge),
-        )
+        video
+            .min(self.console.override_stop)
+            .min(self.console.io_next)
+            .min(self.slot.next_output_change())
     }
     #[cfg(feature = "x32-bench")]
     fn device_deadline_with_queries(
@@ -1120,13 +1259,12 @@ impl Chips {
             // under Play, where a CPU can be granted ahead of deferred dots,
             // the change after the grant renders them first.
             let video = view.open_vdp_wait_grant().map_or(video, |grant| {
-                video.min(self.timing.next_dot.max(grant.saturating_add(1)))
+                video.min(self.console.timing.next_dot.max(grant.saturating_add(1)))
             });
-            video.min(self.override_stop).min(self.io_next).min(
-                self.cart
-                    .native()
-                    .map_or(u64::MAX, |cart| cart.next_output_change().edge),
-            )
+            video
+                .min(self.console.override_stop)
+                .min(self.console.io_next)
+                .min(self.slot.next_output_change())
         };
         queries.scalar("chips.device_deadline", value)
     }
@@ -1140,7 +1278,7 @@ impl Chips {
         before: u64,
         overlay: bool,
     ) -> u64 {
-        let Some(svp) = &mut self.svp else {
+        let Some(svp) = &mut self.slot.svp else {
             return u64::MAX;
         };
         let next = svp.next_edge().edge;
@@ -1150,69 +1288,26 @@ impl Chips {
         let _scope = hooks.scope(Stage::Svp);
         let hack = VideoHacks::STRICT.with(HackId::SvpCartridgeBoot, true);
         let mut used_hack = false;
-        let mut count = 0;
-        while svp.next_edge().edge < before {
+        let batch = svp.run(before, overlay, |request| {
+            let granted = view.svp_available(request.resource, request.at.edge);
+            used_hack |= granted && request.resource == top_svp::Resource::RomOverlay;
+            granted
+        });
+        if batch.missing_irom {
+            // The DSP stays on the edge that needed the missing word.
             let at = svp.next_edge().edge;
-            let event = svp.clock_with_irom_overlay(before, overlay, |request| {
-                let granted = view.svp_available(request.resource, at);
-                used_hack |= granted && request.resource == top_svp::Resource::RomOverlay;
-                granted
-            });
-            count += 1;
-            if matches!(event, top_svp::Event::MissingIrom { .. }) {
-                self.error = Some((at, RenderError::DisabledHacks(hack)));
-                break;
-            }
-            used_hack |= svp.using_cartridge_boot() && event == top_svp::Event::Reset;
+            self.console.error = Some((at, RenderError::DisabledHacks(hack)));
         }
-        hooks.work(Stage::Svp, count);
+        used_hack |= batch.reset && svp.using_cartridge_boot();
+        hooks.work(Stage::Svp, batch.edges);
         if used_hack {
-            self.observation |= hack.legacy_bits() & !self.timing.hacks;
-            self.timing.hacks |= hack.legacy_bits();
-            if let Some(out) = &mut self.output {
+            self.console.observation |= hack.legacy_bits() & !self.console.timing.hacks;
+            self.console.timing.hacks |= hack.legacy_bits();
+            if let Some(out) = &mut self.av.output {
                 out.video_hack_firings.hacks |= hack.legacy_bits();
             }
         }
         svp.next_edge().edge
-    }
-
-    fn ready_fifo<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>, i: usize) {
-        if let Some(wait) = edges.open_request(i)
-            && wait.route.target == Target::VdpData
-        {
-            let write = wait.kind.is_write();
-            if self.vdp.data_ready(write) {
-                // `edges.open_request` holds only accesses whose initial grant
-                // stayed open (`timing.end.is_none()`): for `Target::VdpData`
-                // writes that happens iff `fifo_wait` returned true (FIFO
-                // full), so every `write` reaching here was a real stall.
-                if H::VDP_DMA_FIFO && write && hooks.wants_vdp_fifo() {
-                    hooks.vdp_fifo(VdpFifoEvent::FifoWait {
-                        master: wait.master,
-                        ticks: edges.at().saturating_sub(wait.grant),
-                        at: Time::md(edges.at()),
-                    });
-                }
-                if H::BUS_IRQ_TELEMETRY && hooks.wants_bus_irq() && write {
-                    hooks.bus_irq(top_bus::BusIrqEvent::Wait {
-                        master: wait.master,
-                        category: top_bus::BusWaitCategory::VdpFifo,
-                        ticks: edges.at().saturating_sub(wait.grant),
-                        request: wait.grant,
-                        grant: edges.at(),
-                        at: Time::md(edges.at()),
-                    });
-                }
-                let effect = align(i, edges.at().saturating_add(1));
-                let sample = if i == usize::from(SOUND) {
-                    SampleAt::At(effect)
-                } else {
-                    SampleAt::None
-                };
-                let ready = edges.ready(wait.master, effect, effect, sample, effect);
-                debug_assert!(ready);
-            }
-        }
     }
 }
 
@@ -1505,41 +1600,6 @@ impl<H: Hooks, const PRO: bool> Dots<'_, H, PRO> {
         }
         *self.int = InterruptLine::from_receiver(&self.timing.int, &INT);
     }
-}
-
-/// Game Genie substitution for a read the SVP drives on the cartridge
-/// edge. The patch device sits between the console and the cartridge,
-/// so it sees only the edge: a 68000 read or a VDP DMA source beat in
-/// the SVP ROM window (`0x000000..=0x1FFFFF`). It matches the bus
-/// address of the beat and replaces whatever the SVP drove there,
-/// including the word its one-word DMA latch releases on that beat.
-/// The SSP1601's own ROM port (program fetch, PMC reads) is internal
-/// to the cartridge and stays unpatched. See `top_cheats` quirk 4.
-fn svp_cheat(
-    cart: Option<&top_cart::Cartridge>,
-    req: &CycleReq,
-    sample: top_svp::HostResponse,
-) -> top_svp::HostResponse {
-    let Some(patches) = cart.map(top_cart::Cartridge::cheats) else {
-        return sample;
-    };
-    if patches.rom_is_empty()
-        || !sample.acknowledged
-        || sample.mask == 0
-        || req.kind.is_write()
-        || req.addr > 0x1f_ffff
-    {
-        return sample;
-    }
-    let Some(word) = patches.rom_word(req.addr & !1) else {
-        return sample;
-    };
-    let data = if req.size == Size::Byte {
-        u16::from(word.to_be_bytes()[(req.addr & 1) as usize])
-    } else {
-        word
-    };
-    top_svp::HostResponse { data, ..sample }
 }
 
 fn pending<H: Hooks>(hooks: H, at: Time, before: obs::Irq, after: obs::Irq) {
@@ -1844,137 +1904,29 @@ fn port<H: Hooks>(
     }
 }
 
-impl Chips {
-    pub(super) fn diagnostic_vdp_mode(&mut self) {
-        let raster = self.vdp.raster();
-        let [_, r1, r12] = raster.observed_position().mode;
-        self.diagnostics.changed(
-            crate::diagnostics::Signal::Vdp,
-            crate::DiagnosticEvent::VdpMode {
-                h40: raster.width() == top_vdp::Width::H40,
-                interlace: (r12 >> 1) & 3,
-                display: r1 & 64 != 0,
-            },
-        );
-    }
-
-    fn control_effect<H: Hooks>(&mut self, hooks: H, req: &CycleReq, time: Time) {
-        let at = time.edge;
-        let before = H::OBSERVED.then(|| {
-            (
-                self.vdp.raster().observed_command(),
-                self.vdp.raster().observed_irq(),
-            )
-        });
-        let word = bus_word(req);
-        let watch_bus_start =
-            self.guest.wants_md(GuestKind::MdDmaSourceWrap) && !self.vdp.bus_request();
-        let fifo_before = (H::VDP_DMA_FIFO && hooks.wants_vdp_fifo()).then(|| self.vdp.fifo_view());
-        let result = if H::VDP_RASTER && hooks.wants_vdp_raster() {
-            self.vdp
-                .write_control_raster(word, at, req.master, &mut |event| hooks.vdp_raster(event))
-        } else {
-            self.vdp.write_control(word)
-        };
-        if H::VDP_DMA_FIFO
-            && let Some(before) = fifo_before
-        {
-            let after = self.vdp.fifo_view();
-            fifo_control_diff(&before, &after, result, time, &mut |event| {
-                hooks.vdp_fifo(event);
-            });
-        }
-        if matches!(result, Control::Register)
-            && matches!((word >> 8) & 31, 1 | 12)
-            && self.diagnostics.enabled()
-        {
-            self.diagnostic_vdp_mode();
-        }
-        if H::OBSERVED
-            && let Some((before, irq_before)) = before
-        {
-            let after = self.vdp.raster().observed_command();
-            let result = match result {
-                Control::Register => obs::ControlWrite::Register {
-                    index: word.to_be_bytes()[0] & 31,
-                    value: word.to_le_bytes()[0],
-                },
-                Control::Ignored => obs::ControlWrite::Ignored,
-                Control::FirstWord => obs::ControlWrite::First,
-                Control::Command { .. } => obs::ControlWrite::Command,
-                Control::DmaSourceHazard => obs::ControlWrite::SourceHazard,
-                Control::CopyWithoutCd4 => obs::ControlWrite::CopyWithoutCd4,
-            };
-            port(
-                hooks,
-                req,
-                time,
-                obs::CLAIM_VDP_CONTROL,
-                obs::KIND_VDP_CONTROL,
-                obs::SOURCE_VDP,
-                Detail::Control {
-                    word,
-                    before,
-                    after,
-                    result,
-                    irq: [irq_before, self.vdp.raster().observed_irq()],
-                },
-            );
-        }
-        match result {
-            Control::Command { .. } if watch_bus_start && self.vdp.bus_request() => {
-                self.guest
-                    .dma_source(self.vdp.source_address(), self.vdp.dma_length(), at);
-            }
-            Control::DmaSourceHazard => self.timing.hazard = Some(at),
-            Control::CopyWithoutCd4 => {
-                if self.guest.wants_md(GuestKind::MdVramCopyWithoutCd4) {
-                    let cpu = if req.master == MAIN {
-                        GuestCpu::M68000
-                    } else {
-                        GuestCpu::Z80
-                    };
-                    self.guest.found(
-                        GuestKind::MdVramCopyWithoutCd4,
-                        cpu,
-                        GuestAccess::Write,
-                        req.addr & 0xff_ffff,
-                        at,
-                    );
-                }
-                self.timing.copy_cd4_clear = Some(at);
-                if self.strict {
-                    self.error = Some((at, RenderError::DmaCopyCd4Clear));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 impl Devices<3> for Chips {
     const PLAY_CENSUS: bool = true;
     fn observe_sound_denial(&mut self, req: &CycleReq, reset: bool, at: u64) {
-        self.guest.sound_denied(req, reset, at);
+        self.console.guest.sound_denied(req, reset, at);
     }
     fn observe_open_main(&mut self, board: &BoardState<3>, pc: u32, at: u64) {
-        self.guest.tmss_open(board, pc, at);
+        self.console.guest.tmss_open(board, pc, at);
     }
     fn play_dma_request(&self) -> bool {
-        self.vdp.bus_request()
+        self.console.vdp.bus_request()
     }
     const OWN_MASTER: Option<u8> = Some(DMA);
     const RESET_SOURCE_IS_BOARD_ONLY: bool = true;
     const RECEIVERS: [Receiver; 3] = RECEIVERS;
     const HOST_RESET_EXTRAS: bool = false;
     fn stopped(&self) -> bool {
-        self.error.is_some()
+        self.console.error.is_some()
     }
 
     fn observation(&mut self, at: u64) -> Option<top_bus::Event> {
-        let hacks = core::mem::take(&mut self.observation);
-        let dma_source_hazard = self.timing.hazard == Some(at);
-        let copy_cd4_clear = self.timing.copy_cd4_clear == Some(at);
+        let hacks = core::mem::take(&mut self.console.observation);
+        let dma_source_hazard = self.console.timing.hazard == Some(at);
+        let copy_cd4_clear = self.console.timing.copy_cd4_clear == Some(at);
         (hacks != 0 || dma_source_hazard || copy_cd4_clear).then_some(
             top_bus::Event::VideoObservation {
                 hacks,
@@ -1986,36 +1938,34 @@ impl Devices<3> for Chips {
     }
 
     fn now(&self, _: usize) -> u64 {
-        self.timing.dma.now
+        self.console.timing.dma.now
     }
 
     fn skip(&mut self, _: usize, to: u64) {
-        self.timing.dma.now = self.timing.dma.now.max(to);
+        self.console.timing.dma.now = self.console.timing.dma.now.max(to);
     }
 
     fn run<B: Bus>(&mut self, _: usize, bus: &mut B, _: AsyncIn, limit: Limit) -> Stop {
-        self.timing.dma.run(bus, limit)
+        self.console.timing.dma.run(bus, limit)
     }
 
     fn next_change(&self, view: DeviceView<'_, 3>, at: u64, deferred: bool) -> u64 {
-        let acquire =
-            if self.cart.native().is_some() && self.vdp.bus_request() && !self.timing.dma.held {
-                view.main_free().max(at)
-            } else {
-                u64::MAX
-            };
+        let acquire = if !self.slot.has_converter()
+            && self.console.vdp.bus_request()
+            && !self.console.timing.dma.held
+        {
+            view.main_free().max(at)
+        } else {
+            u64::MAX
+        };
         let next = self.device_deadline(view, deferred).min(acquire);
-        let next = if deferred && !self.strict {
+        let next = if deferred && !self.console.strict {
             next
         } else {
-            next.min(
-                self.svp
-                    .as_ref()
-                    .map_or(u64::MAX, |svp| svp.next_edge().edge),
-            )
+            next.min(self.slot.svp_edge())
         };
         #[cfg(test)]
-        let next = next.min(self.fault_at.unwrap_or(u64::MAX));
+        let next = next.min(self.console.fault_at.unwrap_or(u64::MAX));
         next
     }
     #[cfg(feature = "x32-bench")]
@@ -2028,9 +1978,9 @@ impl Devices<3> for Chips {
     ) -> u64 {
         // Equality proof for this duplicate query body: tools/top-bench/src/x32.rs::native_counter_and_exact_replays_match.
         let value = {
-            let acquire = if self.cart.native().is_some()
-                && self.vdp.bus_request()
-                && !self.timing.dma.held
+            let acquire = if !self.slot.has_converter()
+                && self.console.vdp.bus_request()
+                && !self.console.timing.dma.held
             {
                 view.main_free().max(at)
             } else {
@@ -2039,41 +1989,33 @@ impl Devices<3> for Chips {
             let next = self
                 .device_deadline_with_queries(view, deferred, queries)
                 .min(acquire);
-            let next = if deferred && !self.strict {
+            let next = if deferred && !self.console.strict {
                 next
             } else {
-                next.min(
-                    self.svp
-                        .as_ref()
-                        .map_or(u64::MAX, |svp| svp.next_edge().edge),
-                )
+                next.min(self.slot.svp_edge())
             };
             #[cfg(test)]
-            let next = next.min(self.fault_at.unwrap_or(u64::MAX));
+            let next = next.min(self.console.fault_at.unwrap_or(u64::MAX));
             next
         };
         queries.scalar("chips.next_change", value)
     }
 
     fn advance_private(&mut self, hooks: impl Hooks, view: DeviceView<'_, 3>, before: u64) -> u64 {
-        if self.strict {
+        if self.console.strict {
             return u64::MAX;
         }
         self.clock_svp(hooks, view, before, true)
     }
 
     fn semantic_deadline(&self, view: DeviceView<'_, 3>, _at: u64) -> u64 {
-        self.device_deadline(view, true).min(
-            self.svp
-                .as_ref()
-                .map_or(u64::MAX, |svp| svp.next_edge().edge),
-        )
+        self.device_deadline(view, true).min(self.slot.svp_edge())
     }
 
     fn cache_device_deadline(&self) -> bool {
         // With an unserved DMA request, a new reservation can move the
         // acquisition edge. The other deadlines are driven at change edges.
-        self.timing.dma.held || !self.vdp.bus_request()
+        self.console.timing.dma.held || !self.console.vdp.bus_request()
     }
 
     fn before_samples(&mut self, hooks: impl Hooks, at: u64) {
@@ -2083,65 +2025,87 @@ impl Devices<3> for Chips {
     fn change<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>) {
         let at = edges.at();
         #[cfg(test)]
-        if self.fault_at == Some(at) {
-            self.error = Some((at, RenderError::UnknownClock));
+        if self.console.fault_at == Some(at) {
+            self.console.error = Some((at, RenderError::UnknownClock));
         }
-        if self.error.is_some() {
+        if self.console.error.is_some() {
             return;
         }
-        if self.override_stop == at {
-            self.error = Some((at, RenderError::PsgOverride(self.psg.staged_test_word())));
+        if self.console.override_stop == at {
+            self.console.error = Some((
+                at,
+                RenderError::PsgOverride(self.console.psg.staged_test_word()),
+            ));
             return;
         }
-        if self.io_next == at {
-            self.io.advance_with_lines(
+        if self.console.io_next == at {
+            self.console.io.advance_with_lines(
                 Time::md(at.saturating_add(1)),
                 &mut Hl {
                     hooks,
-                    vdp: &mut self.vdp,
-                    high: &mut self.timing.hl,
+                    vdp: &mut self.console.vdp,
+                    high: &mut self.console.timing.hl,
                 },
             );
-            self.refresh_io();
+            self.console.refresh_io();
         }
         if self
+            .slot
             .svp
             .as_ref()
             .is_some_and(|svp| svp.next_edge().edge == at)
         {
             self.clock_svp(hooks, edges.view(), at.saturating_add(1), !edges.exact);
-            if self.error.is_some() {
+            if self.console.error.is_some() {
                 return;
             }
         }
         if self
+            .slot
             .cart
             .native()
             .is_some_and(|cart| cart.next_output_change().edge == at)
         {
-            if matches!(self.expansion, Expansion::MegaSd(_)) {
+            if matches!(self.av.expansion, Expansion::MegaSd(_)) {
                 self.sound_to(hooks, at);
             }
-            self.cart.native_mut().unwrap().advance_to(Time::md(at));
+            self.slot
+                .cart
+                .native_mut()
+                .unwrap()
+                .advance_to(Time::md(at));
         }
-        let _vdp = hooks.scope(Stage::Vdp);
-        hooks.work(Stage::Vdp, 1);
-        if self.cart.native().is_some() && self.vdp.bus_request() && !self.timing.dma.held {
-            self.timing.dma.held = edges.hold_main(DMA);
-            if self.timing.dma.held {
+        // The VDP has work at a dot edge and while a DMA asks for, holds or
+        // uses the bus. An edge that only clocks the SVP, the ports or a
+        // cartridge device is not counted as VDP work; the checks below
+        // still run there and find nothing to do.
+        let vdp_edge = self.console.timing.next_dot == at
+            || self.console.vdp.bus_request()
+            || self.console.timing.dma.held
+            || self.console.timing.dma.request.is_some();
+        let _vdp = vdp_edge.then(|| hooks.scope(Stage::Vdp));
+        if vdp_edge {
+            hooks.work(Stage::Vdp, 1);
+        }
+        if !self.slot.has_converter()
+            && self.console.vdp.bus_request()
+            && !self.console.timing.dma.held
+        {
+            self.console.timing.dma.held = edges.hold_main(DMA);
+            if self.console.timing.dma.held {
                 emit_dma_hold(hooks, true, at);
             }
         }
-        if self.timing.next_dot == at {
+        if self.console.timing.next_dot == at {
             for i in [usize::from(MAIN), usize::from(SOUND)] {
                 if let Some(wait) = edges.open_request(i)
                     && wait.route.target == Target::VdpData
                     && !wait.kind.is_write()
                 {
-                    self.vdp.start_data_read();
+                    self.console.vdp.start_data_read();
                 }
             }
-            let had_word = self.timing.dma.word.is_some();
+            let had_word = self.console.timing.dma.word.is_some();
             if !self.clock_dot(hooks, at) {
                 return;
             }
@@ -2149,31 +2113,31 @@ impl Devices<3> for Chips {
             // edge that consumed the latch. The VDP still admits each word
             // on an eligible source slot.
             if had_word
-                && self.timing.dma.word.is_none()
-                && let Some(address) = self.vdp.next_fast_dma_source()
+                && self.console.timing.dma.word.is_none()
+                && let Some(address) = self.console.vdp.next_fast_dma_source()
             {
-                self.timing.dma.post(address, at);
+                self.console.timing.dma.post(address, at);
             }
-            self.ready_fifo(hooks, edges, usize::from(MAIN));
-            self.ready_fifo(hooks, edges, usize::from(SOUND));
+            self.console.ready_fifo(hooks, edges, usize::from(MAIN));
+            self.console.ready_fifo(hooks, edges, usize::from(SOUND));
         }
-        if self.timing.dma.request.is_some() {
+        if self.console.timing.dma.request.is_some() {
             edges.wake(DMA);
         }
-        if self.timing.dma.held && !self.vdp.bus_request() {
-            self.timing.dma.held = false;
+        if self.console.timing.dma.held && !self.console.vdp.bus_request() {
+            self.console.timing.dma.held = false;
             let released = edges.release_main(DMA);
             debug_assert!(released);
             emit_dma_hold(hooks, false, at);
         }
-        self.settle_ipl(hooks, at);
-        if self.cart.native().is_none() {
-            self.settle_pbc_irq(hooks, at);
+        self.console.settle_ipl(hooks, at);
+        if self.slot.has_converter() {
+            self.console.settle_pbc_irq(hooks, at);
         }
     }
 
     fn advance(&mut self, hooks: impl Hooks, to: u64) {
-        if self.pro.is_some() {
+        if self.slot.pro.is_some() {
             self.advance_board::<_, true>(hooks, to);
         } else {
             self.advance_board::<_, false>(hooks, to);
@@ -2181,7 +2145,7 @@ impl Devices<3> for Chips {
     }
 
     fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
-        Some(self.cart.native()?.shared_rom())
+        self.slot.play_rom()
     }
 
     fn play_closed_cycle(&self, route: Route, req: &CycleReq) -> bool {
@@ -2196,12 +2160,13 @@ impl Devices<3> for Chips {
             }
             Target::Io | Target::Version | Target::VdpCounter => !req.kind.is_write(),
             Target::VdpData => {
-                self.vdp.data_ready(req.kind.is_write())
-                    && (!req.kind.is_write() || self.vdp.dma_phase() == top_vdp::DmaPhase::Idle)
+                self.console.vdp.data_ready(req.kind.is_write())
+                    && (!req.kind.is_write()
+                        || self.console.vdp.dma_phase() == top_vdp::DmaPhase::Idle)
             }
             Target::VdpStatus if req.kind.is_write() => {
-                self.vdp.dma_phase() == top_vdp::DmaPhase::Idle
-                    && !self.vdp.control_starts_dma(bus_word(req))
+                self.console.vdp.dma_phase() == top_vdp::DmaPhase::Idle
+                    && !self.console.vdp.control_starts_dma(bus_word(req))
             }
             Target::Ym | Target::VdpStatus => true,
             _ => false,
@@ -2209,57 +2174,14 @@ impl Devices<3> for Chips {
     }
 
     fn local_decode(&self, _fixture_rom: bool) -> super::scheduler::LocalDecode {
-        let Some(cart) = self.cart.native() else {
-            return super::scheduler::LocalDecode::default();
-        };
-        // This descriptor is cached across latch writes. Certify the stable
-        // ROM on either side of the overlay; linear_rom itself can also
-        // certify the closed overlay dynamically at each bus effect.
-        let device = if cart.rom_patched() {
-            // The kernel samples raw backing. Route cartridge beats, including
-            // translated expansion apertures, through the patch-aware sampler.
-            0..u32::MAX
-        } else if cart.board().megasd.is_some() {
-            0x03_f7f6..0x04_0000
-        } else {
-            cart.device_window()
-        };
-        super::scheduler::LocalDecode {
-            aperture: None,
-            enabled: self.svp.is_none(),
-            rom_before: device.start,
-            rom_after: device.end,
-            rom_end: 0x40_0000,
-        }
+        self.slot.local_decode()
     }
 
-    fn route(&self, mut route: Route, req: &CycleReq) -> Route {
+    fn route(&self, route: Route, req: &CycleReq) -> Route {
         if req.master == DMA {
             return Self::extra_route(route, req);
         }
-        if route.uses(Resource::Main)
-            && let Some(cart) = self.cart.native()
-        {
-            let local = CycleReq {
-                addr: route.address,
-                ..*req
-            };
-            if route.target != Target::TmssRom
-                && self
-                    .svp
-                    .as_ref()
-                    .is_some_and(|svp| svp.host_peek(&local).acknowledged)
-            {
-                route.target = Target::Svp;
-            } else if matches!(route.target, Target::Float)
-                && ((route.address <= 0x7f_ffff)
-                    || (0xa1_3000..=0xa1_30ff).contains(&route.address))
-                || route.target == Target::Open && cart.acknowledges(route.address)
-            {
-                route.target = Target::Cartridge;
-            }
-        }
-        route
+        self.slot.route(route, req)
     }
 
     fn extra_route(mut route: Route, _: &CycleReq) -> Route {
@@ -2290,35 +2212,19 @@ impl Devices<3> for Chips {
     }
 
     fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
-        self.cart.native()?.linear_rom(addr)
+        self.slot.linear_rom(addr)
     }
 
     fn selects_cartridge_save(&self, address: u32, req: &CycleReq) -> bool {
-        self.cart.native().is_some_and(|cart| {
-            cart.selects_save(&CycleReq {
-                addr: address,
-                ..*req
-            })
-        })
+        self.slot.selects_save(address, req)
     }
 
     fn inline_cart(&self, route: Route, req: &CycleReq) -> bool {
-        use top_cart::Mapper;
-        if req.kind.is_write() || route.address >= 0x80_0000 {
-            return false;
-        }
-        let Some(cart) = self.cart.native() else {
-            return false;
-        };
-        match cart.board().mapper {
-            Mapper::PapriumReplacement { .. } => false,
-            Mapper::PierSolar { .. } => req.size != Size::Byte,
-            _ => true,
-        }
+        self.slot.inline_cart(route, req)
     }
 
     fn fifo_wait(&self, route: Route, req: &CycleReq) -> bool {
-        route.target == Target::VdpData && !self.vdp.data_ready(req.kind.is_write())
+        route.target == Target::VdpData && !self.console.vdp.data_ready(req.kind.is_write())
     }
 
     fn sample(
@@ -2347,36 +2253,10 @@ impl Devices<3> for Chips {
         let word = |word| Some((word, 0xffff));
         let duplicate = |byte| word(u16::from_be_bytes([byte; 2]));
         match route.target {
-            Target::Cartridge => {
-                if req.master == DMA
-                    && let Some(svp) = &mut self.svp
-                {
-                    let sample = svp_cheat(self.cart.native(), req, svp.dma_source(req));
-                    if sample.acknowledged {
-                        return Some((sample.data, sample.mask));
-                    }
-                }
-                let Driven { data, mask } = self.cart.native()?.read_driven(req, Time::md(at));
-                let shift = if req.size == Size::Byte && req.addr & 1 == 0 {
-                    8
-                } else {
-                    0
-                };
-                Some((data << shift, mask << shift))
-            }
-            Target::Svp => {
-                let sample = svp_cheat(self.cart.native(), req, self.svp.as_ref()?.host_peek(req));
-                let pack = |value| {
-                    if req.size == Size::Byte && req.addr & 1 == 0 {
-                        value << 8
-                    } else {
-                        value
-                    }
-                };
-                Some((pack(sample.data), pack(sample.mask)))
-            }
+            Target::Cartridge => self.slot.sample_cartridge(req, at),
+            Target::Svp => self.slot.sample_svp(req),
             Target::Io | Target::Version => {
-                let (data, status) = self.io.sample(req, Time::md(at));
+                let (data, status) = self.console.io.sample(req, Time::md(at));
                 if status == CycleStatus::Ok {
                     duplicate(data.to_le_bytes()[0])
                 } else {
@@ -2385,24 +2265,24 @@ impl Devices<3> for Chips {
             }
             Target::Ym => {
                 self.sound_to(hooks, at);
-                duplicate(self.fm.read(req.addr.to_le_bytes()[0] & 3))
+                duplicate(self.console.fm.read(req.addr.to_le_bytes()[0] & 3))
             }
-            Target::VdpData => match self.vdp.read_data() {
+            Target::VdpData => match self.console.vdp.read_data() {
                 PortRead::Word(value) => word(value),
                 _ => Some((0, 0)),
             },
-            Target::VdpCounter => word(self.vdp.raster().hv()),
+            Target::VdpCounter => word(self.console.vdp.raster().hv()),
             Target::VdpStatus => {
-                let half = self.timing.next_dot.saturating_sub(at) * 2
-                    <= self.timing.next_dot - self.timing.last_dot;
+                let half = self.console.timing.next_dot.saturating_sub(at) * 2
+                    <= self.console.timing.next_dot - self.console.timing.last_dot;
                 // With M5 clear the read itself clears the requests.
-                let before = self.vdp.raster().observed_irq();
-                let status = self.vdp.read_status(0, half);
+                let before = self.console.vdp.raster().observed_irq();
+                let status = self.console.vdp.read_status(0, half);
                 pending(
                     hooks,
                     Time::md(at),
                     before,
-                    self.vdp.raster().observed_irq(),
+                    self.console.vdp.raster().observed_irq(),
                 );
                 Some((status, 0x03ff))
             }
@@ -2428,55 +2308,57 @@ impl Devices<3> for Chips {
         let time = Time::md(at);
         match route.target {
             Target::Cartridge if req.master != DMA => {
-                if req.kind.is_write() && matches!(self.expansion, Expansion::MegaSd(_)) {
+                if req.kind.is_write() && matches!(self.av.expansion, Expansion::MegaSd(_)) {
                     self.sound_to(hooks, at);
                 }
-                let wrote_sram = if let Some(cart) = self.cart.native_mut() {
+                let wrote_sram = if let Some(cart) = self.slot.cart.native_mut() {
                     if cart.xband_offline_status(local) {
-                        self.cart_hack_firing = Some(HackId::XbandOffline);
+                        self.slot.cart_hack_firing = Some(HackId::XbandOffline);
                     }
                     if local.kind.is_write()
-                        && self.diagnostics.enabled()
+                        && self.console.diagnostics.enabled()
                         && (0xa1_30f2..=0xa1_30ff).contains(&local.addr)
                         && local.strobes().1
                     {
-                        self.diagnostics.push(crate::DiagnosticEvent::MapperBank {
-                            register: (local.addr.to_le_bytes()[0] & 15) >> 1,
-                            data: local.data.to_le_bytes()[0],
-                        });
+                        self.console
+                            .diagnostics
+                            .push(crate::DiagnosticEvent::MapperBank {
+                                register: (local.addr.to_le_bytes()[0] & 15) >> 1,
+                                data: local.data.to_le_bytes()[0],
+                            });
                     }
                     cart.apply_with_sram_report(local, time)
                 } else {
                     false
                 };
-                if wrote_sram && let Some(out) = &mut self.output {
+                if wrote_sram && let Some(out) = &mut self.av.output {
                     out.sram_written = true;
                 }
             }
 
             Target::Svp => {
-                self.svp.as_mut().unwrap().host_effect(local);
+                self.slot.svp.as_mut().unwrap().host_effect(local);
             }
             Target::Io => {
-                self.io.change_with_lines(
+                self.console.io.change_with_lines(
                     local,
                     time,
                     &mut Hl {
                         hooks,
-                        vdp: &mut self.vdp,
-                        high: &mut self.timing.hl,
+                        vdp: &mut self.console.vdp,
+                        high: &mut self.console.timing.hl,
                     },
                 );
-                self.refresh_io();
+                self.console.refresh_io();
             }
             Target::Autovector => {
                 let level = ((req.addr >> 1) & 7).to_le_bytes()[0];
-                let before = H::OBSERVED.then(|| self.vdp.raster().observed_irq());
-                self.vdp.acknowledge(level);
+                let before = H::OBSERVED.then(|| self.console.vdp.raster().observed_irq());
+                self.console.vdp.acknowledge(level);
                 if H::OBSERVED
                     && let Some(before) = before
                 {
-                    let after = self.vdp.raster().observed_irq();
+                    let after = self.console.vdp.raster().observed_irq();
                     pending(hooks, time, before, after);
                     port(
                         hooks,
@@ -2497,7 +2379,7 @@ impl Devices<3> for Chips {
                 self.sound_to(hooks, at);
                 let index = local.addr.to_le_bytes()[0] & 3;
                 let byte = byte_value(req);
-                self.fm.write(index, byte);
+                self.console.fm.write(index, byte);
                 if H::OBSERVED {
                     port(
                         hooks,
@@ -2512,11 +2394,11 @@ impl Devices<3> for Chips {
             }
             Target::Psg => self.write_psg(hooks, req, at),
             Target::VdpData if req.kind.is_write() => {
-                let before = H::OBSERVED.then(|| self.vdp.raster().observed_command());
-                let fifo_before =
-                    (H::VDP_DMA_FIFO && hooks.wants_vdp_fifo()).then(|| self.vdp.fifo_view());
+                let before = H::OBSERVED.then(|| self.console.vdp.raster().observed_command());
+                let fifo_before = (H::VDP_DMA_FIFO && hooks.wants_vdp_fifo())
+                    .then(|| self.console.vdp.fifo_view());
                 let word = bus_word(req);
-                let accepted = self.vdp.write_data(word);
+                let accepted = self.console.vdp.write_data(word);
                 if H::VDP_DMA_FIFO
                     && accepted
                     && let Some(before) = fifo_before
@@ -2528,7 +2410,7 @@ impl Devices<3> for Chips {
                         dest_address: before.address,
                         code: before.code,
                         value: word,
-                        fifo_count: self.vdp.fifo_view().count,
+                        fifo_count: self.console.vdp.fifo_view().count,
                         at: time,
                     });
                 }
@@ -2543,30 +2425,36 @@ impl Devices<3> for Chips {
                         obs::CLAIM_VDP_DATA,
                         obs::KIND_VDP_DATA,
                         obs::SOURCE_VDP,
-                        data_detail(word, command, self.vdp.fifo_view().registers[1] & 4 != 0),
+                        data_detail(
+                            word,
+                            command,
+                            self.console.vdp.fifo_view().registers[1] & 4 != 0,
+                        ),
                     );
                 }
                 debug_assert!(accepted);
             }
-            Target::VdpStatus if req.kind.is_write() => self.control_effect(hooks, req, time),
+            Target::VdpStatus if req.kind.is_write() => {
+                self.console.control_effect(hooks, req, time)
+            }
             Target::VdpDebug if req.kind.is_write() => {
                 let word = bus_word(req);
                 if route.address & 4 == 0 {
-                    self.timing.debug_selector = word.to_be_bytes()[0] & 15;
+                    self.console.timing.debug_selector = word.to_be_bytes()[0] & 15;
                     return;
                 }
-                let selector = self.timing.debug_selector;
+                let selector = self.console.timing.debug_selector;
                 let unresolved = word & 0x803f != 0;
                 let missing = VideoHacks::STRICT.with(
                     HackId::DebugUnresolved,
-                    unresolved && !self.video_hacks.used(HackId::DebugUnresolved),
+                    unresolved && !self.console.video_hacks.used(HackId::DebugUnresolved),
                 );
                 if selector != 0
-                    || (unresolved && !self.early_debug_profile)
+                    || (unresolved && !self.console.early_debug_profile)
                     || missing.bits() != 0
-                    || self.vdp.write_debug(word).is_err()
+                    || self.console.vdp.write_debug(word).is_err()
                 {
-                    self.error = Some((
+                    self.console.error = Some((
                         at,
                         RenderError::DebugWrite {
                             selector,
@@ -2574,8 +2462,8 @@ impl Devices<3> for Chips {
                             master: req.master,
                             pc: None,
                             required: if selector == 0
-                                && self.early_debug_profile
-                                && self.vdp.debug_subset_supported()
+                                && self.console.early_debug_profile
+                                && self.console.vdp.debug_subset_supported()
                             {
                                 missing
                             } else {
@@ -2586,15 +2474,15 @@ impl Devices<3> for Chips {
                     return;
                 }
                 self.sound_to(hooks, at);
-                self.psg.set_test_word(word);
-                self.refresh_override_stop();
+                self.console.psg.set_test_word(word);
+                self.console.refresh_override_stop();
             }
             _ => {}
         }
     }
 
     fn pbc_peek(&self, target: Target) -> u8 {
-        self.peek_pbc_port(target)
+        self.console.peek_pbc_port(target)
     }
 
     fn pbc_strobe<H: Hooks>(&mut self, hooks: H, route: Route, req: &CycleReq, at: u64) {
@@ -2604,67 +2492,74 @@ impl Devices<3> for Chips {
                 self.write_psg(hooks, req, at);
                 Ok(())
             }
-            Target::PbcVdpData if req.kind.is_write() => self.vdp.pbc_write_data(byte_value(req)),
-            Target::PbcVdpData => self.vdp.pbc_refill_data(),
+            Target::PbcVdpData if req.kind.is_write() => {
+                self.console.vdp.pbc_write_data(byte_value(req))
+            }
+            Target::PbcVdpData => self.console.vdp.pbc_refill_data(),
             Target::PbcVdpStatus => {
-                let before = H::OBSERVED.then(|| self.vdp.raster().observed_irq());
-                self.vdp.pbc_acknowledge_status();
+                let before = H::OBSERVED.then(|| self.console.vdp.raster().observed_irq());
+                self.console.vdp.pbc_acknowledge_status();
                 if let Some(before) = before {
-                    pending(hooks, time, before, self.vdp.raster().observed_irq());
+                    pending(
+                        hooks,
+                        time,
+                        before,
+                        self.console.vdp.raster().observed_irq(),
+                    );
                 }
                 Ok(())
             }
-            Target::PbcVdpControl => self.vdp.pbc_write_control(byte_value(req)),
+            Target::PbcVdpControl => self.console.vdp.pbc_write_control(byte_value(req)),
             Target::PbcPinControl => {
-                if self.io.write_pbc_control(
+                if self.console.io.write_pbc_control(
                     byte_value(req),
                     at,
                     &mut Hl {
                         hooks,
-                        vdp: &mut self.vdp,
-                        high: &mut self.timing.hl,
+                        vdp: &mut self.console.vdp,
+                        high: &mut self.console.timing.hl,
                     },
                 ) {
-                    self.vdp.pbc_latch_h();
+                    self.console.vdp.pbc_latch_h();
                 }
-                self.refresh_io();
+                self.console.refresh_io();
                 Ok(())
             }
             _ => Ok(()),
         };
         if let Err(error) = result {
-            self.error = Some((at, error));
+            self.console.error = Some((at, error));
         }
     }
 
     fn pbc_media(&mut self) -> Option<&mut Pbc> {
-        match &mut self.cart {
+        match &mut self.slot.cart {
             Media::Pbc(media) => Some(media),
             Media::Native(_) => None,
         }
     }
 
     fn irq_sources(&self) -> u8 {
-        let irq = self.vdp.raster().observed_irq();
-        (irq.enabled & irq.pending) | (u8::from(self.timing.int.level != 0) << 3)
+        let irq = self.console.vdp.raster().observed_irq();
+        (irq.enabled & irq.pending) | (u8::from(self.console.timing.int.level != 0) << 3)
     }
 
     fn interrupts(&self) -> &[InterruptLine; 2] {
-        &self.interrupts
+        &self.console.interrupts
     }
 
     fn pbc_pause(&self) -> top_bus::Received {
-        match &self.cart {
+        match &self.slot.cart {
             Media::Pbc(media) => media.pause,
             Media::Native(_) => top_bus::Received::default(),
         }
     }
 
     fn sound_reset(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
-        if !super::pbc::WARM_RESET_Z80_ONLY || self.cart.native().is_some() {
+        if !super::pbc::WARM_RESET_Z80_ONLY || !self.slot.has_converter() {
             self.sound_to(hooks, at);
-            self.fm.reset();
-            self.timing.fm_reconstruction.reset();
+            self.console.fm.reset();
+            self.console.timing.fm_reconstruction.reset();
         }
     }
 
@@ -2673,37 +2568,26 @@ impl Devices<3> for Chips {
             return false;
         };
         if let top_io::Event::ConverterPause(pressed) = event {
-            let Media::Pbc(media) = &mut self.cart else {
+            let Media::Pbc(media) = &mut self.slot.cart else {
                 return false;
             };
             media.set_pause(at, pressed);
             return true;
         }
-        self.input_with(hooks, input.port, event, at)
+        self.console.input_with(hooks, input.port, event, at)
     }
 
     fn host_reset(&mut self, _: u64) {
-        if let Some(cart) = self.pro.as_deref_mut() {
-            cart.reset();
-        }
-        if let Some(cart) = self.pcb_ram_cart.as_mut() {
-            cart.pages = crate::x32cd::ram_cart::PcbRamCart::RESET_PAGES;
-        }
-        if super::pbc::WARM_RESET_Z80_ONLY && self.cart.native().is_none() {
+        self.slot.reset();
+        if super::pbc::WARM_RESET_Z80_ONLY && self.slot.has_converter() {
             return;
         }
-        self.io.reset_keyboard_locks();
-        if let Some(out) = &mut self.output {
+        self.console.io.reset_keyboard_locks();
+        if let Some(out) = &mut self.av.output {
             out.video_hack_firings = VideoHackFirings {
                 reset: true,
                 hacks: 0,
             };
-        }
-        if let Some(cart) = self.cart.native_mut() {
-            cart.reset();
-        }
-        if let Some(svp) = &mut self.svp {
-            svp.reset();
         }
     }
 }
@@ -2754,5 +2638,10 @@ fn hl_pending_uses_the_line_sinks_time_and_only_real_transitions() {
 #[test]
 fn current_clock_schema_is_registered() {
     let digest = top_state::file::layout::<TimingState>();
-    top_state::file::assert_locked_layout(*b"MACH", 6, digest);
+    top_state::file::assert_locked_layout(*b"MACH", 8, digest);
+    // Native MD and 32X Files carry the same layout under their own number.
+    top_state::file::assert_locked_layout(*b"MACH", 9, digest);
+    let filterless = top_state::file::layout::<TimingStateV6>();
+    top_state::file::assert_locked_layout(*b"MACH", 6, filterless);
+    top_state::file::assert_locked_layout(*b"MACH", 7, filterless);
 }

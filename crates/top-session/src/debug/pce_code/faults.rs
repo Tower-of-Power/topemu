@@ -14,6 +14,11 @@
 //!    above them is dropped and still advances the address, and nothing is
 //!    mirrored (single-source, Mesen2). U-1628 covers reads there. The VDC
 //!    serves the write later than the port access, so no instruction is named.
+//! 5. Board quirk 3 leaves the physical banks $88 to $F6 and $FC to $FE open on every
+//!    supported board. The physical bus is undriven there. The $FF that a read returns is
+//!    the board model's fixed fill (single-source, Mesen2), and a write has no effect.
+//!    Banks that optional hardware can fill are left out, because programs probe them. So
+//!    are opcode, operand and dummy accesses, which are not the program's data.
 //!
 //! `HuC6270` quirk 1 also permits reusing the low write latch. There is no general
 //! requirement for consecutive ST0/ST1/ST2 writes.
@@ -26,9 +31,14 @@ use top_time::PceTimebase as Grid;
 
 const PAD_USUAL_CLOCKS: u64 = 27;
 
+/// Whether no supported board puts anything in the bank of `physical`.
+const fn empty_bank(physical: u32) -> bool {
+    matches!(physical >> 13, 0x88..=0xf6 | 0xfc..=0xfe)
+}
+
 #[derive(Default)]
 pub(super) struct Faults {
-    rows: [Option<PceFault>; 5],
+    rows: [Option<PceFault>; 6],
     select: Option<(Time, u8)>,
     instruction: Option<ProfileAddress>,
     block: bool,
@@ -80,6 +90,21 @@ impl Faults {
                     if clocks < PAD_USUAL_CLOCKS {
                         self.report(0, PceFaultKind::PadSelectInterval, at, Some(clocks), None);
                     }
+                }
+            }
+            PceFact::Transfer {
+                address: PceAddress::Mapped { physical, .. },
+                role:
+                    PceAccessRole::Data
+                    | PceAccessRole::Stack
+                    | PceAccessRole::BlockRead
+                    | PceAccessRole::BlockWrite,
+                phase: TransferPhase::Strobe { storage: None, .. },
+                ..
+            } if empty_bank(physical) => {
+                self.report(5, PceFaultKind::EmptyBank, at, None, None);
+                if let Some(row) = &mut self.rows[5] {
+                    row.physical = Some(physical);
                 }
             }
             PceFact::ActivePaletteWrite => {
@@ -144,6 +169,7 @@ impl Faults {
             interval,
             source,
             vram: None,
+            physical: None,
         });
         row.last = at;
         row.count = row.count.saturating_add(1);
@@ -202,6 +228,51 @@ mod tests {
         assert_eq!(found.kind, PceFaultKind::UnpopulatedVramWrite);
         assert_eq!((found.vram, found.count), (Some(0x8001), 2));
         assert_eq!(found.instruction, None);
+    }
+
+    #[test]
+    fn a_data_access_to_an_empty_bank_is_reported_and_a_probe_of_optional_hardware_is_not() {
+        let mut faults = Faults::default();
+        let pc = ProfileAddress {
+            pc: 0xe000,
+            bank: Some(0),
+        };
+        faults.opcode(pc, 0xad);
+        let access = |bank: u32, role, write| PceObservation {
+            at: Time::pce(3 * Grid::MASTER),
+            fact: PceFact::Transfer {
+                seq: 0,
+                address: PceAddress::Mapped {
+                    logical: 0x4010,
+                    physical: bank << 13 | 0x10,
+                },
+                role,
+                write,
+                phase: TransferPhase::Strobe {
+                    data: 0xff,
+                    open_bus: !write,
+                    storage: None,
+                },
+            },
+        };
+        for (bank, role) in [
+            (0x80, PceAccessRole::Data),
+            (0xf7, PceAccessRole::Data),
+            (0xff, PceAccessRole::Data),
+            (0x90, PceAccessRole::Dummy),
+            (0x90, PceAccessRole::Opcode),
+        ] {
+            faults.event(access(bank, role, false));
+        }
+        assert!(faults.view().findings.is_empty());
+        faults.event(access(0x88, PceAccessRole::Data, false));
+        faults.event(access(0xfe, PceAccessRole::BlockWrite, true));
+        let view = faults.view();
+        assert_eq!(view.findings.len(), 1);
+        let found = view.findings[0];
+        assert_eq!(found.kind, PceFaultKind::EmptyBank);
+        assert_eq!((found.physical, found.count), (Some(0x1f_c010), 2));
+        assert_eq!(found.instruction, Some(pc));
     }
 
     fn video(

@@ -166,7 +166,8 @@ pub(crate) fn file_error(error: file::Error) -> StateError {
 #[derive(Default)]
 pub(crate) struct X32CdStates {
     file: Option<S32xCdFileTools>,
-    undo: Option<(Slot<S32xCdMachine>, u64)>,
+    pub(crate) rewind: Option<crate::cd_rewind::CdRing>,
+    pub(crate) undo: Option<(Slot<S32xCdMachine>, u64)>,
 }
 
 impl X32CdStates {
@@ -232,6 +233,7 @@ impl NativeSession<S32xCd> {
         self.integrity_gate.record_load_report(report);
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
+        self.clear_rewind();
         self.restore_x32cd_timeline();
         Ok(())
     }
@@ -253,6 +255,7 @@ impl NativeSession<S32xCd> {
         self.integrity_gate.invalidate_cold_boot();
         self.next_index = *index;
         self.staging.states.undo = None;
+        self.clear_rewind();
         self.restore_x32cd_timeline();
         Ok(())
     }
@@ -292,6 +295,7 @@ impl NativeSession<S32xCd> {
             .map_err(file_error)?;
         self.integrity_gate.record_load_report(report);
         self.staging.states.undo = None;
+        self.clear_rewind();
         self.restore_x32cd_timeline();
         Ok(())
     }
@@ -305,12 +309,12 @@ impl NativeSession<S32xCd> {
         Ok(())
     }
 
-    fn check_x32cd_load(&self) -> Result<(), StateError> {
+    pub(crate) fn check_x32cd_load(&self) -> Result<(), StateError> {
         self.check_x32cd_board()?;
         self.integrity_gate.check().map_err(|_| StateError::Refused)
     }
 
-    fn restore_x32cd_timeline(&mut self) {
+    pub(crate) fn restore_x32cd_timeline(&mut self) {
         self.port_movie = None;
         self.confirm_cartridge_save();
         self.staging.bram.restore(
@@ -500,6 +504,9 @@ impl NativeSession<Md> {
 
     fn loaded_inner(&mut self, check_prefix: bool, rewind: bool) {
         self.port_movie = None;
+        // A converter's pad is state: its option names the pad just loaded.
+        self.settings
+            .show_converter_pad(self.system.accessory(top_core::PortId::One));
         self.staging.missing_prefix = check_prefix
             && self.cut().edge != 0
             && self
@@ -596,6 +603,7 @@ impl NativeSession<Md> {
 pub(crate) struct CdStates {
     file: Option<CdFileTools>,
     pub(crate) scratch: Scratch<CdMachine>,
+    pub(crate) rewind: Option<crate::cd_rewind::CdRing>,
     bytes: Vec<u8>,
     pub(crate) undo: Option<(Slot<CdMachine>, u64)>,
 }
@@ -605,6 +613,7 @@ impl CdStates {
         Self {
             file: None,
             scratch: system.state_scratch(),
+            rewind: None,
             bytes: Vec::new(),
             undo: None,
         }
@@ -646,7 +655,7 @@ impl NativeSession<MdCd> {
                 |projection| thumbnail(projection.frame()),
             )
         } else {
-            thumbnail(self.surface.frame(&info))
+            thumbnail(self.picture().ok_or(StateError::Invalid)?)
         };
         let tools = self.staging.states.tools(&self.system)?;
         encode_slot(
@@ -693,6 +702,7 @@ impl NativeSession<MdCd> {
         self.staging.states.undo = Some((before, self.next_index));
         self.next_index = next;
         self.integrity_gate.record_load_report(report);
+        self.clear_rewind();
         self.restored_timeline(false);
         Ok(report)
     }
@@ -711,6 +721,7 @@ impl NativeSession<MdCd> {
         self.integrity_gate.invalidate_cold_boot();
         self.next_index = *index;
         self.staging.states.undo = None;
+        self.clear_rewind();
         self.restored_timeline(true);
         Ok(())
     }
@@ -749,6 +760,7 @@ impl NativeSession<MdCd> {
             debug.reset_timeline();
         }
         self.staging.partial = None;
+        self.staging.rewound = None;
         self.field_info = None;
         self.digests = None;
         self.surface.clear();
@@ -789,6 +801,7 @@ impl NativeSession<MdCd> {
         self.check_load()?;
         self.decode_cd_bytes(ctx, src)?;
         self.staging.states.undo = None;
+        self.clear_rewind();
         self.restored_timeline(true);
         Ok(())
     }
@@ -889,7 +902,8 @@ pub fn guarded_load(
 use top_core::sms::{Sms, SmsExt, SmsFileTools, SmsMachine, SmsStateExt};
 
 pub(crate) struct SmsStates {
-    scratch: Scratch<SmsMachine>,
+    pub(crate) scratch: Scratch<SmsMachine>,
+    pub(crate) rewind: Option<crate::sms::SmsRing>,
     file: Option<SmsFileTools>,
     bytes: Vec<u8>,
 }
@@ -898,6 +912,7 @@ impl SmsStates {
     pub(crate) fn new(system: &System<Sms>) -> Self {
         Self {
             scratch: system.state_scratch(),
+            rewind: None,
             file: None,
             bytes: Vec::new(),
         }
@@ -917,7 +932,7 @@ impl crate::SmsSession {
         self.slot_field().is_some()
     }
 
-    fn slot_field(&self) -> Option<top_host_api::FieldInfo> {
+    pub(crate) fn slot_field(&self) -> Option<top_host_api::FieldInfo> {
         self.field_info
             .filter(|info| info.complete && info.end == self.cut())
     }
@@ -928,7 +943,7 @@ impl crate::SmsSession {
     /// Refuses a cut without a complete picture or an unencodable core state.
     pub fn save_named_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
         let info = self.slot_field().ok_or(StateError::Invalid)?;
-        let thumb = thumbnail(self.surface.frame(&info));
+        let thumb = thumbnail(self.shown_frame(&info));
         let tools = self.staging.states.tools(&self.system)?;
         encode_slot(
             info.index,
@@ -992,11 +1007,18 @@ impl crate::SmsSession {
         self.system.sms_positional_len()
     }
 
+    /// Start a new timeline here, without the rewind history.
     pub(crate) fn sms_discard_output(&mut self) {
+        self.clear_rewind();
+        self.sms_restored();
+    }
+
+    pub(crate) fn sms_restored(&mut self) {
         self.sync_port_settings();
         self.staging.debug.loaded();
         self.staging.speaker = crate::sms::speaker_level(&self.system);
         self.staging.partial = None;
+        self.staging.rewound = None;
         self.field_info = None;
         self.digests = None;
         self.surface.clear();
@@ -1095,7 +1117,7 @@ use top_core::sms::{GgPair, GgPairExt, GgPairFileTools, GgPairMachine, GgPairSta
 
 pub(crate) struct PairStates {
     pub(crate) scratch: Scratch<GgPairMachine>,
-    pub(crate) rewind: Option<crate::rewind::Ring>,
+    pub(crate) rewind: Option<crate::rewind::PairRing>,
     cache: top_state::HashCache,
     file: Option<GgPairFileTools>,
     bytes: Vec<u8>,
@@ -1250,7 +1272,7 @@ impl crate::GgPairSession {
     }
 }
 pub(crate) struct MarsStates<const PEER: bool> {
-    pub(crate) rewind: Option<crate::rewind::Ring<crate::video::MarsSnapshot>>,
+    pub(crate) rewind: Option<crate::rewind::Ring<crate::cd_rewind::FieldPicture>>,
     file: Option<top_core::S32xFileTools<false, true, PEER>>,
     pub(crate) scratch: Scratch<top_core::S32xMachine<false, true, PEER>>,
     bytes: Vec<u8>,

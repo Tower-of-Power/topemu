@@ -414,14 +414,14 @@ fn every_discarded_hit_releases_its_kind_before_the_next_run() {
         let mut saved = machine.slot();
         machine.save(&mut saved).unwrap();
         run(&mut machine, END);
-        assert_eq!(machine.machine.sys.chips.guest.staged[0].kind, kind);
+        assert_eq!(machine.machine.sys.chips.console.guest.staged[0].kind, kind);
         machine.load(&mut saved).unwrap();
 
         // Run without draining at the restored cut. Ensure entry released the
         // first hit before the same program reaches it again.
         run(&mut machine, 1);
-        assert!(machine.machine.sys.chips.guest.wants(kind));
-        assert!(machine.machine.sys.chips.guest.staged.is_empty());
+        assert!(machine.machine.sys.chips.console.guest.wants(kind));
+        assert!(machine.machine.sys.chips.console.guest.staged.is_empty());
         let mut recovery = machine.slot();
         let mut inspect = Inspect::trace(Silent, TableKind::Exact);
         let target = Time::md(END);
@@ -447,6 +447,12 @@ impl AudioSink for Pcm {
 }
 
 fn field(machine: &mut System<Md>) -> (u64, u64, u64) {
+    field_in(machine, 1)
+}
+
+/// The field after startup, captured by `runs` consecutive runs of equal
+/// length that lend their pixels and PCM to one writer and one sink.
+fn field_in(machine: &mut System<Md>, runs: u64) -> (u64, u64, u64) {
     // At most one span per dot, with 24 ticks per dot in H40.
     const DOTS: usize = 314 * 3420 * 3 / 24 + 1;
     // Let startup settle the display mode before capturing a canonical field.
@@ -454,17 +460,19 @@ fn field(machine: &mut System<Md>) -> (u64, u64, u64) {
     run(machine, boot.end);
     let mut recovery = machine.slot();
     let interval = machine.predict_field().unwrap();
-    let target = Time::md(interval.end);
     let mut lines = vec![SourceLine::default(); 322];
     let mut spans = vec![SourceSpan::default(); DOTS];
     let mut codes = vec![PixelCode(0); DOTS];
     let mut video = FieldWriter::new(&mut lines, &mut spans, &mut codes);
     let mut audio = Pcm::default();
     let first = machine.audio_position();
-    assert_eq!(
-        machine.run_with_sinks(&mut Play, target, &mut recovery, &mut video, &mut audio),
-        RunOutcome::Reached(target)
-    );
+    for piece in 1..=runs {
+        let target = Time::md(boot.end + (interval.end - boot.end) * piece / runs);
+        assert_eq!(
+            machine.run_with_sinks(&mut Play, target, &mut recovery, &mut video, &mut audio),
+            RunOutcome::Reached(target)
+        );
+    }
     let (mut scratch, mut cache) = machine.hash_tools();
     (
         machine.state_hash(&mut scratch, &mut cache).unwrap(),
@@ -474,6 +482,22 @@ fn field(machine: &mut System<Md>) -> (u64, u64, u64) {
             .unwrap(),
         audio_digest(first, &audio.0).unwrap(),
     )
+}
+
+/// A run that ends inside a field lends what it produced, and the next run
+/// continues the same field: the capture is not restarted. A stopped run
+/// publishes through the same path as one that reaches its target.
+#[test]
+fn a_field_cut_into_several_runs_keeps_its_state_hash_and_digests() {
+    let [(board, code, _), ..] = faults();
+    let expected = field(&mut cart(board, &code));
+    for runs in [2, 3, 7] {
+        assert_eq!(
+            field_in(&mut cart(board, &code), runs),
+            expected,
+            "{runs} runs"
+        );
+    }
 }
 
 #[test]

@@ -20,6 +20,7 @@ pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
+pub mod pokey;
 pub mod sms;
 
 use alloc::{boxed::Box, vec::Vec};
@@ -27,7 +28,7 @@ use core::{borrow::Borrow, ops::Range};
 use expansion::{PcmFeed, PcmWrite, PwmFeed, PwmPort};
 pub use top_audio::RATE as SAMPLE_RATE;
 use top_audio::md::{FM_CONFIG, MdAudioFrontEnd, POWER_ON_PROJECTION, PSG_CONFIG};
-use top_audio::{FmReconstruction, MdAudioMix, MdMixer, PsgFilter, StemHistory};
+use top_audio::{FmReconstruction, MdAudioMix, MdMixer, MdOutputFilter, PsgFilter, StemHistory};
 pub use top_audio::{RATE, md::ticks_per_second};
 use top_opn2::Opn2;
 pub use top_opn2::SLOT_TICKS as OPN2_SLOT_TICKS;
@@ -190,6 +191,9 @@ struct Chips {
     filter: PsgFilter,
     stems: StemHistory,
     reconstruction: FmReconstruction,
+    /// The rig renders the unfiltered mix: both stay at the bypass.
+    board_filter: MdOutputFilter,
+    audible_filter: MdOutputFilter,
     mix: MdAudioMix,
     next_tick: u64,
     hz: u64,
@@ -219,6 +223,8 @@ impl<L: Borrow<EventLog>> SoundRig<L> {
                 filter: PsgFilter::SILENT,
                 stems: StemHistory::EMPTY,
                 reconstruction: FmReconstruction::POWER,
+                board_filter: MdOutputFilter::BYPASS,
+                audible_filter: MdOutputFilter::BYPASS,
                 mix: MdAudioMix::VA3,
                 next_tick: 0,
                 hz: ticks_per_second(pal),
@@ -321,6 +327,8 @@ impl Chips {
             stems: &mut self.stems,
             reconstruction: &mut self.reconstruction,
             projection: POWER_ON_PROJECTION,
+            board_filter: &mut self.board_filter,
+            audible_filter: &mut self.audible_filter,
             mix: self.mix,
             next_tick: &mut self.next_tick,
             hz: self.hz,

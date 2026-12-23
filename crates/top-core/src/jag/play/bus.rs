@@ -6,16 +6,19 @@ use top_jrisc::{Cpu, Kind, PlayAccess, PlayMemory, PlayReply, Variant, Width};
 
 use super::video;
 
-use crate::jag::{
-    av::VideoCapture,
-    board::Board,
-    bus::{
-        Arbiter, Target,
-        arbiter::{Request, local_beats},
-        deadline, risc_kind,
+use crate::{
+    jag::{
+        av::VideoCapture,
+        board::Board,
+        bus::{
+            Arbiter, Target,
+            arbiter::{Request, local_beats},
+            deadline, risc_kind,
+        },
+        jerry::Jerry,
+        machine::{DSP, GPU},
     },
-    jerry::Jerry,
-    machine::{DSP, GPU},
+    profile::{Hooks, Stage},
 };
 
 pub(super) struct Risc<'a> {
@@ -27,17 +30,9 @@ pub(super) struct Risc<'a> {
     pub reschedule: bool,
 }
 
-impl PlayMemory for Risc<'_> {
-    fn peek_code(&self, address: u32) -> Option<u16> {
-        if !self.quiet_operand(address, Width::Word, Kind::Fetch) {
-            return None;
-        }
-        let offset = (address & super::super::board::DRAM_MASK) as usize;
-        let bytes = self.board.dram.bytes().get(offset..offset + 2)?;
-        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
-    }
-
-    fn quiet_operand(&self, address: u32, width: Width, kind: Kind) -> bool {
+impl Risc<'_> {
+    /// DRAM in the current map. Its data needs no device callback.
+    fn quiet_dram(&self, address: u32, width: Width, kind: Kind) -> bool {
         let high = self.bus.state.memcon1 & 1 != 0;
         let physical = if high {
             address
@@ -52,11 +47,55 @@ impl PlayMemory for Risc<'_> {
         self.board.state.overlay_done && physical.saturating_add(width as u32) <= limit
     }
 
+    /// A read that lies wholly in ROM no access can change: the cartridge
+    /// outside the Memory Track pass-through width, and the CD boot ROM. A
+    /// development board is not ROM.
+    /// The 68000 port keeps the same reads inside its budget.
+    fn immutable_rom(&self, address: u32, width: Width) -> bool {
+        let memcon1 = self.bus.state.memcon1;
+        let owner = match self.variant {
+            Variant::Dsp => DSP,
+            Variant::Gpu => GPU,
+        };
+        let last = address.saturating_add(width as u32 - 1);
+        self.board.state.overlay_done
+            && [address, last].into_iter().all(|addr| {
+                match self.board.decode(addr, owner, CycleKind::Read, 0, memcon1) {
+                    Target::Expansion => true,
+                    Target::Cart => {
+                        self.board.cart.is_rom() && (self.board.cd.is_none() || memcon1 & 7 != 3)
+                    }
+                    _ => false,
+                }
+            })
+    }
+}
+
+impl PlayMemory for Risc<'_> {
+    fn peek_code(&self, address: u32) -> Option<u16> {
+        if !self.quiet_dram(address, Width::Word, Kind::Fetch) {
+            return None;
+        }
+        let offset = (address & super::super::board::DRAM_MASK) as usize;
+        let bytes = self.board.dram.bytes().get(offset..offset + 2)?;
+        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn quiet_operand(&self, address: u32, width: Width, kind: Kind) -> bool {
+        self.quiet_dram(address, width, kind)
+            || (kind == Kind::Read && self.immutable_rom(address, width))
+    }
+
     fn stable_local_read(&self, address: u32, width: Width) -> bool {
-        self.variant == Variant::Gpu
-            && address >= 0xf0_2238
-            && address.saturating_add(width as u32) <= 0xf0_223c
-            && self.board.blitter.stable_play_status()
+        let end = address.saturating_add(width as u32);
+        match self.variant {
+            Variant::Gpu => {
+                address >= 0xf0_2238 && end <= 0xf0_223c && self.board.blitter.stable_play_status()
+            }
+            // The wave table ROM on the DSP's local bus. Jerry answers it
+            // from the fitted image alone, with no register or time input.
+            Variant::Dsp => address >= 0xf1_d000 && end <= 0xf1_e000,
+        }
     }
 
     fn repeat_stamp(&self, clock: u64) -> Option<[Option<u32>; 2]> {
@@ -140,7 +179,7 @@ impl PlayMemory for Risc<'_> {
     }
 }
 
-pub(super) struct Main<'a, const QUIET: bool> {
+pub(super) struct Main<'a, H, const QUIET: bool> {
     pub board: &'a mut Board,
     pub bus: &'a mut Arbiter,
     pub at: u64,
@@ -148,9 +187,10 @@ pub(super) struct Main<'a, const QUIET: bool> {
     pub until: u64,
     pub reschedule: bool,
     pub writes: u64,
+    pub hooks: H,
 }
 
-impl Main<'_, true> {
+impl<H> Main<'_, H, true> {
     pub fn repeat_stamp(&self, at: u64) -> Option<([Option<u32>; 2], u64)> {
         if at < self.at {
             return None;
@@ -171,7 +211,11 @@ fn sync_video(board: &mut Board, bus: &Arbiter, at: u64, video: &mut VideoCaptur
     video::advance(board, bus.period, deadline(at, 1, bus.period), video);
 }
 
-impl<const QUIET: bool> Bus for Main<'_, QUIET> {
+impl<H: Hooks, const QUIET: bool> Bus for Main<'_, H, QUIET> {
+    fn instruction_retired(&mut self, _: u64) {
+        self.hooks.work(Stage::M68000, 1);
+    }
+
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let at = if QUIET {
             self.at.max(req.request.edge)
@@ -205,6 +249,7 @@ impl<const QUIET: bool> Bus for Main<'_, QUIET> {
             let immutable_rom = !req.kind.is_write()
                 && (target == Target::Expansion
                     || (target == Target::Cart
+                        && self.board.cart.is_rom()
                         && (self.board.cd.is_none() || self.bus.state.memcon1 & 7 != 3)));
             if QUIET
                 && !immutable_rom

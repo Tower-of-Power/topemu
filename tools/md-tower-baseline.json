@@ -210,7 +210,7 @@
         "warmup_fields": 60,
         "median_instructions": 42462744839,
         "per_field": 141542482.8,
-        "final_hash": "658f3b39d8f667d7",
+        "final_hash": "4dccfac82804b36d",
         "native_digests": "Some(FrameDigests { vid2: 11893557156655582978, aud1: 2753764190126351329 })",
         "program_sha1": "e6514865404c7bcceff3c711d5b499907412ce78"
       },

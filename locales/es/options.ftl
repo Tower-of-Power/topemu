@@ -70,7 +70,7 @@ option-hack-0021-4 = 4×
 
 # Context: 32X game settings, check box that removes cartridge wait states for homebrew. Room: ~40 characters.
 option-hack-0027 = Acceso rápido a la ROM del cartucho (homebrew)
-    .help = Elimina los estados de espera de lectura del cartucho de 32X. Algunos homebrew hechos en emuladores lo necesitan para funcionar a tasa completa. No es fiel al hardware real; déjalo desactivado para juegos comerciales. Los cambios se aplican en el siguiente inicio porque la temporización del cartucho forma parte del estado guardado de la máquina y de la identidad de repetición.
+    .help = Elimina los estados de espera de lectura del cartucho de 32X. Algunos homebrew hechos en emuladores lo necesitan para funcionar a tasa completa. Los procesadores de 32X ejecutan entonces más código en cada fotograma, así que la emulación necesita más CPU de este ordenador y puede bajar de la velocidad completa. No es fiel al hardware real; déjalo desactivado para juegos comerciales. Los cambios se aplican en el siguiente inicio porque la temporización del cartucho forma parte del estado guardado de la máquina y de la identidad de repetición.
 
 ## Mega Drive family: controllers.
 
@@ -184,6 +184,7 @@ option-mcd-internal-resolution-4x = 4×
 
 # Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
 option-md-mix-profile = Perfil de mezcla
+    .help = Usa el equilibrio entre FM y PSG medido en el modelo de consola elegido. Personalizado permite ajustar los dos niveles.
 # Context: Mix profile choice that unlocks the two volume rows. Room: ~32 characters.
 option-md-mix-profile-custom = Personalizado
 

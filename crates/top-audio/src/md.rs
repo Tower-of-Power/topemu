@@ -11,10 +11,14 @@
 //! projection details. The default profile uses the VA3 gains documented in
 //! [`MdAudioMix::VA3`].
 
+pub mod filter;
+
 use top_opn2::Opn2;
 use top_psg::Psg;
 
-use crate::{FmReconstruction, MdAudioMix, MdMixer, MdProjection, PsgFilter, StemHistory};
+use crate::{
+    FmReconstruction, MdAudioMix, MdMixer, MdOutputFilter, MdProjection, PsgFilter, StemHistory,
+};
 
 pub const FM_CONFIG: top_opn2::Config = top_opn2::Config::YM2612;
 pub const PSG_CONFIG: top_psg::PsgConfig = top_psg::PsgConfig {
@@ -60,6 +64,12 @@ pub struct MdAudioFrontEnd<'a> {
     pub stems: &'a mut StemHistory,
     pub reconstruction: &'a mut FmReconstruction,
     pub projection: MdProjection,
+    /// The board output filter and its saved history ([`filter`]).
+    pub board_filter: &'a mut MdOutputFilter,
+    /// History for the audible sum while a channel mute is active. It is
+    /// host presentation: keep it outside the saved state and unseed it
+    /// after a load.
+    pub audible_filter: &'a mut MdOutputFilter,
     pub mix: MdAudioMix,
     /// Cache of `mixer.next_tick(hz)`. Refresh it if the mixer is restored.
     pub next_tick: &'a mut u64,
@@ -71,6 +81,12 @@ impl MdAudioFrontEnd<'_> {
     /// finish clocking both chips to `at`. The sink receives the grid tick,
     /// frame index and stereo base in PCM units before the final clamp.
     /// A host discarding PCM may skip PSG projection while keeping its history.
+    ///
+    /// The board output filter runs only on samples whose PCM is kept
+    /// (`project_psg`). Its saved history follows the complete sources: it
+    /// advances while no channel is muted and is dropped otherwise, when a
+    /// second, unsaved history filters the audible sum. A discarded sample
+    /// drops both, so it costs no filter work and no PSG projection.
     pub fn advance_before(
         &mut self,
         at: u64,
@@ -97,9 +113,32 @@ impl MdAudioFrontEnd<'_> {
             } else {
                 0
             };
-            let (index, base) =
+            let (index, base) = if project_psg && self.board_filter.active() {
+                let complete = self.mix.fm_enabled & MdAudioMix::VA3.fm_enabled
+                    == MdAudioMix::VA3.fm_enabled
+                    && self.mix.psg_enabled & MdAudioMix::VA3.psg_enabled
+                        == MdAudioMix::VA3.psg_enabled;
+                let history = if complete {
+                    self.audible_filter.unseed();
+                    &mut *self.board_filter
+                } else {
+                    self.board_filter.unseed();
+                    self.audible_filter.select(self.board_filter.board());
+                    &mut *self.audible_filter
+                };
+                self.mixer.sample_filtered_base(
+                    psg_level,
+                    self.mix,
+                    fm_sum,
+                    self.projection,
+                    history,
+                )
+            } else {
+                self.board_filter.unseed();
+                self.audible_filter.unseed();
                 self.mixer
-                    .sample_projected_base(psg_level, self.mix, fm_sum, self.projection);
+                    .sample_projected_base(psg_level, self.mix, fm_sum, self.projection)
+            };
             emit(next, index, base);
             next = self.mixer.next_tick(self.hz);
         }
@@ -135,5 +174,142 @@ impl MdAudioFrontEnd<'_> {
             hooks.work(MdAudioStage::Psg, tail);
             self.psg.advance_master_ticks(tail);
         });
+    }
+}
+
+#[cfg(test)]
+mod board_filter_tests {
+    extern crate std;
+    use super::*;
+    use crate::MdBoardFilter;
+    use std::vec::Vec;
+
+    /// The histories a host keeps for one front end.
+    struct Bench {
+        fm: Opn2,
+        psg: Psg,
+        mixer: MdMixer,
+        filter: PsgFilter,
+        stems: StemHistory,
+        reconstruction: FmReconstruction,
+        board: MdOutputFilter,
+        audible: MdOutputFilter,
+        mix: MdAudioMix,
+        next_tick: u64,
+    }
+
+    /// About 1 ms: 48 grid samples.
+    const MILLISECOND: u64 = ticks_per_second(false) / 1000;
+
+    impl Bench {
+        fn new(board: MdBoardFilter) -> Self {
+            let mut psg = Psg::power_on(PSG_CONFIG);
+            // Tone 0 at full level with a period long enough to pass the
+            // PSG low-pass, so the PSG stem moves between samples.
+            for byte in [0x90, 0x80, 0x10] {
+                psg.write(byte);
+            }
+            Self {
+                fm: Opn2::new(FM_CONFIG),
+                psg,
+                mixer: MdMixer::power_on(),
+                filter: PsgFilter::SILENT,
+                stems: StemHistory::EMPTY,
+                reconstruction: FmReconstruction::POWER,
+                board: MdOutputFilter::new(board),
+                audible: MdOutputFilter::BYPASS,
+                mix: MdAudioMix::VA3,
+                next_tick: 0,
+            }
+        }
+
+        /// Advance to `at` and return the frames of the grid points before it.
+        fn run(&mut self, at: u64, keep: bool) -> Vec<[i64; 2]> {
+            let mut frames = Vec::new();
+            let mut audio = MdAudioFrontEnd {
+                fm: &mut self.fm,
+                psg: &mut self.psg,
+                mixer: &mut self.mixer,
+                filter: &mut self.filter,
+                stems: &mut self.stems,
+                reconstruction: &mut self.reconstruction,
+                projection: POWER_ON_PROJECTION,
+                board_filter: &mut self.board,
+                audible_filter: &mut self.audible,
+                mix: self.mix,
+                next_tick: &mut self.next_tick,
+                hz: ticks_per_second(false),
+            };
+            audio.advance_before(at, keep, (), |_, _, base| frames.push(base));
+            frames
+        }
+    }
+
+    #[test]
+    fn the_bypass_keeps_both_histories_empty() {
+        let mut bench = Bench::new(MdBoardFilter::Bypass);
+        assert!(!bench.run(20 * MILLISECOND, true).is_empty());
+        bench.run(40 * MILLISECOND, false);
+        assert_eq!(bench.board, MdOutputFilter::BYPASS);
+        assert_eq!(bench.audible, MdOutputFilter::BYPASS);
+    }
+
+    #[test]
+    fn a_selected_board_changes_kept_samples_only_through_the_filter() {
+        let mut plain = Bench::new(MdBoardFilter::Bypass);
+        let mut filtered = Bench::new(MdBoardFilter::COMMON);
+        let plain = plain.run(20 * MILLISECOND, true);
+        let frames = filtered.run(20 * MILLISECOND, true);
+        assert_eq!(plain.len(), frames.len());
+        // The first kept sample seeds the history from its own input.
+        assert_eq!(plain[0], frames[0]);
+        assert_ne!(plain, frames);
+        assert!(filtered.board.seeded() && filtered.board.valid());
+        assert_eq!(filtered.audible, MdOutputFilter::BYPASS);
+    }
+
+    #[test]
+    fn a_discarded_sample_drops_the_saved_history() {
+        let mut bench = Bench::new(MdBoardFilter::COMMON);
+        bench.run(20 * MILLISECOND, true);
+        assert!(bench.board.seeded());
+        bench.run(21 * MILLISECOND, false);
+        assert_eq!(bench.board, MdOutputFilter::new(MdBoardFilter::COMMON));
+        assert_eq!(bench.audible, MdOutputFilter::BYPASS);
+        bench.run(40 * MILLISECOND, true);
+        assert!(bench.board.seeded());
+    }
+
+    #[test]
+    fn a_channel_mute_filters_with_the_unsaved_history() {
+        let mut bench = Bench::new(MdBoardFilter::Model2Va3);
+        bench.run(20 * MILLISECOND, true);
+        assert!(bench.board.seeded());
+        // Mute the PSG noise channel: the saved history must not follow
+        // the muted sum.
+        bench.mix.psg_enabled = 0b0111;
+        bench.run(40 * MILLISECOND, true);
+        assert_eq!(bench.board, MdOutputFilter::new(MdBoardFilter::Model2Va3));
+        assert!(bench.audible.seeded());
+        assert_eq!(bench.audible.board(), MdBoardFilter::Model2Va3);
+        bench.mix.psg_enabled = MdAudioMix::VA3.psg_enabled;
+        bench.run(60 * MILLISECOND, true);
+        assert!(bench.board.seeded());
+        assert_eq!(bench.audible, MdOutputFilter::new(MdBoardFilter::Model2Va3));
+    }
+
+    #[test]
+    fn kept_runs_split_anywhere_give_the_same_frames_and_history() {
+        for board in [MdBoardFilter::COMMON, MdBoardFilter::Model2Va1] {
+            let mut whole = Bench::new(board);
+            let expected = whole.run(40 * MILLISECOND, true);
+            for cut in [1, MILLISECOND + 7, 13 * MILLISECOND, 40 * MILLISECOND - 1] {
+                let mut split = Bench::new(board);
+                let mut frames = split.run(cut, true);
+                frames.extend(split.run(40 * MILLISECOND, true));
+                assert_eq!(frames, expected, "{board:?} cut at {cut}");
+                assert_eq!(split.board, whole.board, "{board:?} cut at {cut}");
+            }
+        }
     }
 }

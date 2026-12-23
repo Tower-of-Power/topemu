@@ -712,6 +712,51 @@ fn desktop_guest_faults_respect_integrity_claims() {
     assert!(!session.nes_faults_enabled());
 }
 
+/// The debugger page reaches the detectors through the probe. A new session has them off, and
+/// stopping them returns it to the unobserved run.
+#[test]
+fn debugger_guest_faults_are_off_until_asked_for() {
+    use top_host_api::{CoreSession, DebugError, guest::GuestDiagnosticKind};
+
+    let boot = || {
+        let mut rom = battery_rom();
+        rom[16..21].copy_from_slice(&[0x8b, 0xff, 0x4c, 0x02, 0xc0]);
+        boot_desktop_session(
+            &rom,
+            NesConfig::ntsc(),
+            super::NesBootOptions::default(),
+            None,
+        )
+        .unwrap()
+    };
+    let mut plain = boot();
+    let mut watched = boot();
+    let probe = watched.probe().unwrap();
+    let nes = probe.nes_ext_mut().unwrap();
+    assert!(!nes.nes_faults_tracking());
+    assert_eq!(nes.nes_faults_view(), Err(DebugError::Unavailable));
+    assert_eq!(nes.clear_nes_faults(), Err(DebugError::Unavailable));
+
+    nes.set_nes_faults(true).unwrap();
+    plain.run_frame().unwrap();
+    watched.run_frame().unwrap();
+    assert_eq!(plain.state_hash().unwrap(), watched.state_hash().unwrap());
+    let unstable = GuestDiagnosticKind::NesUnstableOpcode;
+    let taken = CoreSession::take_guest_diagnostics(&mut watched);
+    assert_eq!(taken[0].kind, unstable);
+
+    let probe = watched.probe().unwrap();
+    let nes = probe.nes_ext_mut().unwrap();
+    let found = nes.nes_faults_view().unwrap().found;
+    assert_eq!(found[0].kind, unstable, "delivery keeps the page's list");
+    nes.clear_nes_faults().unwrap();
+    assert!(nes.nes_faults_view().unwrap().found.is_empty());
+
+    nes.set_nes_faults(false).unwrap();
+    assert!(!nes.nes_faults_tracking());
+    assert!(CoreSession::take_guest_diagnostics(&mut plain).is_empty());
+}
+
 #[test]
 fn desktop_guest_faults_report_retained_frames_and_restart_on_cold_boot() {
     use top_host_api::{
@@ -977,7 +1022,6 @@ fn integrity_gate_refuses_nes_specific_non_stock_options_and_admits_presentation
         for (key, value) in [
             (super::NES_EXPANSION_AUDIO_MOD_KEY, "nes001-mod"),
             (super::NES_SPRITE_LIMIT_KEY, "on"),
-            (super::NES_OVERCLOCK_KEY, "on"),
             (super::NES_RUN_AHEAD_KEY, "1"),
             (super::NES_REGION_KEY, "pal"),
             (super::NES_CONSOLE_KEY, "famicom"),
@@ -1001,6 +1045,34 @@ fn integrity_gate_refuses_nes_specific_non_stock_options_and_admits_presentation
             );
         }
     }
+}
+
+#[test]
+fn sprite_limit_option_reaches_the_machine_and_survives_a_reboot() {
+    use top_host_api::OptionSet;
+
+    let mut session = boot_desktop_session(
+        &battery_rom(),
+        NesConfig::ntsc(),
+        super::NesBootOptions {
+            machine_altering_options: vec![super::NES_SPRITE_LIMIT_KEY.into()],
+            ..super::NesBootOptions::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(session.system().nes_shows_extra_sprites());
+    push_opt(&mut session, super::NES_REGION_KEY, "pal").unwrap();
+    assert!(session.system().nes_shows_extra_sprites());
+    push_opt(&mut session, super::NES_SPRITE_LIMIT_KEY, "off").unwrap();
+    assert!(!session.system().nes_shows_extra_sprites());
+    push_opt(&mut session, super::NES_SPRITE_LIMIT_KEY, "on").unwrap();
+    assert!(session.system().nes_shows_extra_sprites());
+    assert_eq!(session.value(super::NES_SPRITE_LIMIT_KEY), Some("on"));
+    assert_eq!(
+        push_opt(&mut session, "nes.cpu_overclock", "on"),
+        Err(EventError::Unsupported)
+    );
 }
 
 #[test]

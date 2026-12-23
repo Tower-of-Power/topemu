@@ -2,7 +2,7 @@
 //! Hardcore / Softcore eligibility allowlist (ADR-0005 §10, ADR-0006 §1.6 &
 //! Q19, ADR-0022 §5).
 //!
-//! Native approved builds require a clean [`IntegrityReport`] with neither
+//! Native approved builds require an active-entry list with neither
 //! [`EnhancementClass::MachineAltering`] nor
 //! [`EnhancementClass::InformedPresentation`]. Hosted third-party libretro
 //! cores start with an **empty** allowlist (ADR-0006 Q19); `rc_libretro`
@@ -10,7 +10,10 @@
 //! `rc_libretro_is_system_allowed` returns allowed for empty or unknown names.
 
 use top_host_api::achievements::AchievementConsole;
-use top_host_api::{EnhancementClass, IntegrityClaim, IntegrityReport, entry_list, refused_class};
+use top_host_api::{
+    EnhancementClass, IntegrityClaim, refused_class,
+    wire::{Entry, EntryKind},
+};
 use top_rcheevos::libretro;
 
 use crate::media::ContentIdentity;
@@ -48,8 +51,12 @@ pub struct EligibilityRequest<'a> {
     pub console: Option<AchievementConsole>,
     /// Resolved content identity metadata (ADR-0005 §10.5).
     pub content: &'a ContentIdentity,
-    /// Active integrity report from the session.
-    pub integrity: &'a IntegrityReport,
+    /// Active-entry list of the session that will run, as the runtime's
+    /// `inspect` hands it out.
+    pub entries: &'a [Entry],
+    /// Why the host refuses Hardcore for this launch (cheats, rewind, an open
+    /// debugger), or `None`. The session does not know these.
+    pub hardcore_blocker: Option<&'a str>,
     /// Present when running a hosted third-party libretro core.
     pub hosted_core: Option<&'a HostedCoreInfo>,
 }
@@ -142,9 +149,8 @@ impl EligibilityPolicy {
     ///
     /// Hacks at their registry default are classified as
     /// [`EnhancementClass::Configuration`] and remain admissible; hacks
-    /// switched away from default arrive as
-    /// [`EnhancementClass::MachineAltering`] in `request.integrity.enhancements`
-    /// and [`refused_class`] refuses them for Hardcore per ADR-0005 §§8.1–8.2, §10.3.
+    /// switched away from default are [`EnhancementClass::MachineAltering`]
+    /// rows of `request.entries`, and [`refused_class`] refuses them for Hardcore per ADR-0005 §§8.1–8.2, §10.3.
     #[must_use]
     pub fn evaluate(&self, request: &EligibilityRequest<'_>) -> EligibilityDecision {
         let Some(console) = request.console else {
@@ -159,10 +165,13 @@ impl EligibilityPolicy {
             };
         }
 
-        // The request carries no option schema, so the classes the session
-        // reports decide.
-        let entries = entry_list(&[], request.integrity);
-        if let Some(class) = refused_class(IntegrityClaim::Hardcore, &entries) {
+        if let Some(reason) = request.hardcore_blocker {
+            return EligibilityDecision::SoftcoreOnly {
+                reason: reason.to_owned(),
+            };
+        }
+
+        if let Some(class) = refused_class(IntegrityClaim::Hardcore, request.entries) {
             return EligibilityDecision::SoftcoreOnly {
                 reason: if class == EnhancementClass::InformedPresentation {
                     "informed presentation enhancement is active (ADR-0005 §10.3)"
@@ -174,7 +183,7 @@ impl EligibilityPolicy {
         }
 
         if let Some(hosted) = request.hosted_core {
-            return self.evaluate_hosted(hosted, console, request.integrity);
+            return self.evaluate_hosted(hosted, console, request.entries);
         }
 
         if request.build_id.is_empty()
@@ -206,7 +215,7 @@ impl EligibilityPolicy {
         &self,
         hosted: &HostedCoreInfo,
         console: AchievementConsole,
-        integrity: &IntegrityReport,
+        entries: &[Entry],
     ) -> EligibilityDecision {
         // ADR-0006 Q19: absence from rc_libretro's denylist is never approval.
         // Require an explicit allowlist entry first.
@@ -243,7 +252,12 @@ impl EligibilityPolicy {
             }
         }
 
-        for (setting, value) in hosted.settings.iter().chain(integrity.options.iter()) {
+        let listed = entries
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::Option)
+            .map(|entry| (&entry.id, &entry.value));
+        let settings = hosted.settings.iter().map(|(key, value)| (key, value));
+        for (setting, value) in settings.chain(listed) {
             match libretro::is_setting_allowed(
                 &hosted.library_name,
                 console.console_id(),

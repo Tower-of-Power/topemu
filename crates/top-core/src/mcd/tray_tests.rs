@@ -128,13 +128,19 @@ fn swap_cuts_and_idle_toc_match_global_exact() {
             if let Some(index) = select {
                 s.select_cd_disc(cut, Some(index)).unwrap();
             }
-            assert_eq!(s.machine.sys.c.cdd.state, if open { 5 } else { 9 });
-            assert_eq!(s.machine.sys.c.cdd.deadline(), None);
+            assert_eq!(
+                s.machine.sys.expansion.island.c.cdd.state,
+                if open { 5 } else { 9 }
+            );
+            assert_eq!(s.machine.sys.expansion.island.c.cdd.deadline(), None);
         }
-        assert_eq!(play.machine.sys.c.inserted, exact.machine.sys.c.inserted);
         assert_eq!(
-            play.machine.sys.c.stream.held,
-            exact.machine.sys.c.stream.held
+            play.machine.sys.expansion.island.c.inserted,
+            exact.machine.sys.expansion.island.c.inserted
+        );
+        assert_eq!(
+            play.machine.sys.expansion.island.c.stream.held,
+            exact.machine.sys.expansion.island.c.stream.held
         );
     }
     for cut in [
@@ -150,18 +156,24 @@ fn swap_cuts_and_idle_toc_match_global_exact() {
             exact.run_until(&mut inspect, cut, &mut exact.slot()),
             RunOutcome::Reached(cut)
         );
-        assert_eq!(play.machine.sys.c.cdd.state, exact.machine.sys.c.cdd.state);
         assert_eq!(
-            play.machine.sys.c.cdd.deadline(),
-            exact.machine.sys.c.cdd.deadline()
+            play.machine.sys.expansion.island.c.cdd.state,
+            exact.machine.sys.expansion.island.c.cdd.state
         );
-        assert_eq!(play.machine.sys.c.inserted, exact.machine.sys.c.inserted);
+        assert_eq!(
+            play.machine.sys.expansion.island.c.cdd.deadline(),
+            exact.machine.sys.expansion.island.c.cdd.deadline()
+        );
+        assert_eq!(
+            play.machine.sys.expansion.island.c.inserted,
+            exact.machine.sys.expansion.island.c.inserted
+        );
     }
-    assert_eq!(play.machine.sys.c.cdd.state, 9);
+    assert_eq!(play.machine.sys.expansion.island.c.cdd.state, 9);
     play.set_cd_tray(play.cut(), true).unwrap();
     play.select_cd_disc(play.cut(), None).unwrap();
     play.set_cd_tray(play.cut(), false).unwrap();
-    assert_eq!(play.machine.sys.c.cdd.state, 11);
+    assert_eq!(play.machine.sys.expansion.island.c.cdd.state, 11);
     assert!(
         play.set_cd_tray(Time::drive(DriveClock::SECTOR_EDGES + 2), true)
             .is_err()
@@ -173,15 +185,18 @@ fn restoring_disc_two_refetches_its_frame_after_disc_one_populated_the_cache() {
     let mut source = machine(discs(), Some(1), 1);
     let mut restored = machine(discs(), Some(0), 2);
     for s in [&mut source, &mut restored] {
-        s.machine.sys.c.cdd.acquiring(150, 80);
+        s.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
         let cut = Time::drive(81);
         assert_eq!(
             s.run_until(&mut Play, cut, &mut s.slot()),
             RunOutcome::Reached(cut)
         );
     }
-    assert_eq!(source.machine.sys.c.stream.held, [514; 2]);
-    assert_eq!(restored.machine.sys.c.stream.held, [257; 2]);
+    assert_eq!(source.machine.sys.expansion.island.c.stream.held, [514; 2]);
+    assert_eq!(
+        restored.machine.sys.expansion.island.c.stream.held,
+        [257; 2]
+    );
     let mut tools = source.cd_file_tools().unwrap();
     let mut file = vec![0; tools.size_bound()];
     let used = source.save_cd_file(&mut file, &mut tools).unwrap();
@@ -192,7 +207,10 @@ fn restoring_disc_two_refetches_its_frame_after_disc_one_populated_the_cache() {
         restored.run_until(&mut Play, cut, &mut restored.slot()),
         RunOutcome::Reached(cut)
     );
-    assert_eq!(restored.machine.sys.c.stream.held, [514; 2]);
+    assert_eq!(
+        restored.machine.sys.expansion.island.c.stream.held,
+        [514; 2]
+    );
 }
 
 #[test]
@@ -238,13 +256,13 @@ fn host_tray_mute_publishes_zero_cdda_stem_at_the_exact_cut() {
         }
     }
     let mut s = machine(discs(), Some(0), 1);
-    s.machine.sys.c.cdd.acquiring(150, 80);
+    s.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
     let cut = Time::drive(81);
     assert_eq!(
         s.run_until(&mut Play, cut, &mut s.slot()),
         RunOutcome::Reached(cut)
     );
-    assert_ne!(s.machine.sys.c.stream.held, [0; 2]);
+    assert_ne!(s.machine.sys.expansion.island.c.stream.held, [0; 2]);
     s.set_cd_tray(cut, true).unwrap();
     let mut inspect = Inspect::trace(Stems::default(), TableKind::Exact);
     let end = Time::drive(82);

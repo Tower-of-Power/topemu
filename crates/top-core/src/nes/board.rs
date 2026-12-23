@@ -672,6 +672,10 @@ impl NesBoardTrait for NesBoard {
         dispatch_board!(self, peek_ppu(addr14, ciram))
     }
 
+    fn peek_sprite_pattern(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
+        dispatch_board!(self, peek_sprite_pattern(addr14, ciram))
+    }
+
     fn nvram_dirty(&self) -> bool {
         dispatch_board!(self, nvram_dirty())
     }

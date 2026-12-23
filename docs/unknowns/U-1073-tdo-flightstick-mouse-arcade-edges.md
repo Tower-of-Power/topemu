@@ -11,7 +11,7 @@ impact_note: edge cases in analog calibration, fast mouse motion, and rare contr
 - System — `tdo`
 - Component — PBUS peripherals (Flightstick, Mouse, Arcade Sticks)
 - Impact — **low** — edge cases in analog range, high-speed mouse movement, and rare third-party controllers
-- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-core/src/tdo/pbus.rs`), S-3DO-IO #448, M-3DO epic #422
+- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-machine-tdo/src/pbus.rs`), S-3DO-IO #448, M-3DO epic #422
 
 ## Question
 
@@ -33,4 +33,4 @@ Capture raw PBUS packets from an authentic CH Products Flightstick Pro, Panasoni
 
 ## Current implementation choice
 
-Follow Opera (`crates/top-core/src/tdo/pbus.rs` §§5, 7, 8): 10-bit unsigned `0..1023` (center `512`) with capability `0x02` for Flightstick, signed 10-bit clamped `-512..+511` Y-then-X deltas for Mouse, `0x80` for retail pads and fighting sticks, and `0xC0` for Orbatak arcade buttons.
+Follow Opera (`crates/top-machine-tdo/src/pbus.rs` §§5, 7, 8): 10-bit unsigned `0..1023` (center `512`) with capability `0x02` for Flightstick, signed 10-bit clamped `-512..+511` Y-then-X deltas for Mouse, `0x80` for retail pads and fighting sticks, and `0xC0` for Orbatak arcade buttons.
