@@ -497,7 +497,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/pcfx/soundbox.rs": {"Channel", "GainFilter"},
     "crates/top-core/src/pcfx/soundbox/mixer.rs": {"Mixer"},
     "crates/top-core/src/pcfx/timer.rs": {"Timer"},
-    "crates/top-sms/src/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
     "crates/top-core/src/snes/apu.rs": {"ApuPhase"},
     "crates/top-core/src/snes/dma.rs": {"Hdma"},
     "crates/top-snes/src/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
