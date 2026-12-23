@@ -34,7 +34,7 @@ use super::{
     machine::{KEY, VideoOut, drive, finish_pcm, validate_target},
     video::{NoVideo, SinkOut},
 };
-use crate::System;
+use top_core::System;
 
 pub(super) trait Tap: DsppObserver {
     const FAULTS: bool = false;
@@ -1786,7 +1786,7 @@ pub(super) trait TdoObserve {
     );
 }
 
-impl<X: crate::Exec> TdoObserve for crate::Execution<'_, X> {
+impl<X: top_core::Exec> TdoObserve for top_core::Execution<'_, X> {
     fn tdo_system(
         &mut self,
         stamp: top_bus::tdo_observe::TdoRasterStamp,
@@ -1804,8 +1804,8 @@ mod tests {
     use core::num::NonZeroU64;
 
     use super::*;
-    use crate::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile, tests::tamper};
-    use crate::{Play, RunOutcome};
+    use crate::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile, tests::tamper};
+    use top_core::{Play, RunOutcome};
 
     const ROM_PC: u32 = 0x0300_0040;
     const HORIZON: Time = Time::tdo(32_000_000);

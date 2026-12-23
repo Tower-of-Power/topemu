@@ -3,10 +3,8 @@ use super::{
     DST, LOOP, NTSC, TdoController as Host, TdoPbusState, TdoProfile, arm_dma, boot_synthetic,
     digest, dram_word, file_bytes, positional_bytes, run_to, tamper,
 };
-use crate::{
-    System,
-    tdo::{Tdo, prelude::*},
-};
+use crate::{Tdo, prelude::*};
+use top_core::System;
 use top_state::StateError;
 
 const STICK: Host = Host::Flightstick {

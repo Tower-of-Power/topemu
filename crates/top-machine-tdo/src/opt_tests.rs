@@ -28,7 +28,7 @@ use super::{
     qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
     tests::{file_bytes, positional_bytes, run_to, tamper},
 };
-use crate::{CdMedia, CdSector, CdTrack, Inspect, Rewind, RunOutcome, System, TableKind};
+use top_core::{CdMedia, CdSector, CdTrack, Inspect, Rewind, RunOutcome, System, TableKind};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -1111,7 +1111,7 @@ fn fast_cel_latency_reduction_pixel_equivalence_and_round_trips() {
         cut += bus_period;
         let target = Time::tdo(cut);
         assert_eq!(
-            mid_sys.run_until(&mut crate::Play, target, &mut search_slot),
+            mid_sys.run_until(&mut top_core::Play, target, &mut search_slot),
             RunOutcome::Reached(target)
         );
         if mid_sys.tdo_peek_cel_state().phase == CelPhase::ScanPixel

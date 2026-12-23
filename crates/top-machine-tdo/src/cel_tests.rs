@@ -31,7 +31,7 @@ use super::{
     prelude::*,
     tests::{file_bytes, positional_bytes, run_to, tamper},
 };
-use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
+use top_core::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 

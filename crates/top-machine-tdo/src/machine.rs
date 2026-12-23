@@ -29,7 +29,7 @@ use super::{
     state::{TdoParameters, TdoScalars},
     video::{NoVideo, SinkOut},
 };
-use crate::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
+use top_core::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
 
 mod system;
 
@@ -37,7 +37,7 @@ pub(super) use system::{KEY, drive, finish_pcm, validate_target};
 
 pub(super) const POLICY: &[u8] = b"tdo/epoch-17/tie-11";
 pub(super) const BEHAVIOUR_EPOCH: u32 = 17;
-crate::register_masters!(Slot {
+top_core::register_masters!(Slot {
     Arm,
     Pbus,
     XbusDma,
@@ -244,7 +244,7 @@ pub(super) trait VideoOut {
     fn span(&mut self, span: Span, codes: &[PixelCode]);
 }
 
-/// 3DO Interactive Multiplayer family marker for [`System<Tdo>`](crate::System).
+/// 3DO Interactive Multiplayer family marker for [`System<Tdo>`](top_core::System).
 pub enum Tdo {}
 
 /// Complete 3DO machine owning ARM60, MADAM, CLIO, XBUS, empty drive, board
@@ -2416,7 +2416,7 @@ fn emit_sport_probe_obs<X: Exec>(
 #[cfg(test)]
 mod arbitration_tests {
     use super::*;
-    use crate::tdo::{TdoProfile, tests::boot_synthetic};
+    use crate::{TdoProfile, tests::boot_synthetic};
 
     #[test]
     fn registration_preserves_identity_and_service_order() {

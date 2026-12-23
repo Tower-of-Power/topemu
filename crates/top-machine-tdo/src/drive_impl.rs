@@ -12,7 +12,7 @@ use top_state::{MemBlock, Pod, StateError};
 use top_time::TdoTimebase;
 
 use super::config::TdoCdSpeed;
-use crate::{CdMedia, CdTrack, Frame, MediaFault};
+use top_core::{CdMedia, CdTrack, Frame, MediaFault};
 
 /// Savestate chunk tag for the MEI CD-ROM drive.
 pub const DRIVE_CHUNK: [u8; 4] = *b"TDRV";

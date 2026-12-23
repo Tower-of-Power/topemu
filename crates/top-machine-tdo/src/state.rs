@@ -424,7 +424,7 @@ fn visit<T: Pod>(
     )
 }
 
-/// Reusable File serializer and decode staging area for [`System<Tdo>`](crate::System).
+/// Reusable File serializer and decode staging area for [`System<Tdo>`](top_core::System).
 pub struct TdoFileTools {
     pub(super) scratch: Scratch<TdoMachine>,
     pub(super) directory: Directory,

@@ -19,11 +19,11 @@
 //!    negative LEN cancels the frame. Illegal silicon results remain U-1070 [1,6].
 //!
 //! [1] `crates/top-madam/src/lib.rs:348`, `:583`, `:600`, `:725`.
-//! [2] `crates/top-core/src/tdo/board.rs:123`, `:214`, `:287`, `:344`.
+//! [2] `crates/top-machine-tdo/src/board.rs:123`, `:214`, `:287`, `:344`.
 //! [3] `crates/top-madam/src/lib.rs:744` (BWACC, U-1002).
 //! [4] `crates/top-clio/src/lib.rs:427` (serial clocks).
 //! [5] `crates/top-dspp/src/lib.rs:475`, `:487`.
-//! [6] `crates/top-core/src/tdo/pbus.rs:475` (active rewrite/cancellation).
+//! [6] `crates/top-machine-tdo/src/pbus.rs:475` (active rewrite/cancellation).
 //!
 //! Confidence follows the settled contracts in those specs. Reports about
 //! unclaimed and active PBUS accesses describe the model and flag portability risk.

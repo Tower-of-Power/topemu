@@ -14,6 +14,12 @@
 //! | GameGun and optical timing | `pbus_chain::devices`, `pbus_chain::gun` | None |
 //! | FMV expansion connector and MPEG cartridge | `pbus` (survey only, #903) | No cartridge implementation |
 
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+extern crate alloc;
+
 pub mod board;
 pub mod bus;
 pub mod debug;

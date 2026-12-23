@@ -16,7 +16,7 @@ use super::{
     ROM_LEN, Tdo, TdoBootError, TdoClockMultiplier, TdoConfig, TdoFirmware, TdoMachine, TdoProfile,
     UNCLAIMED_WORD, machine::KEY, prelude::*,
 };
-use crate::{Play, RunOutcome, System};
+use top_core::{Play, RunOutcome, System};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
