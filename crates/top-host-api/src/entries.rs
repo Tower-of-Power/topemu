@@ -148,6 +148,23 @@ pub fn cheat_entry(index: usize, value: String) -> Entry {
     }
 }
 
+/// The row of a medium that is another image with patches applied.
+///
+/// `medium` is its place among the seat's media. `digests` are the SHA-256 of
+/// the base, of each patch in the order it applies (the digest of a pack for
+/// an overlay pack), and of the result.
+#[must_use]
+pub fn patch_entry(medium: usize, digests: Vec<[u8; 32]>) -> Entry {
+    Entry {
+        id: format!("patch:{medium}"),
+        kind: EntryKind::ContentPatch,
+        class: EnhancementClass::Content,
+        value: String::new(),
+        default: false,
+        digests,
+    }
+}
+
 fn row(id: &str, class: EnhancementClass, value: &str, default: bool) -> Entry {
     Entry {
         id: String::from(id),
@@ -276,6 +293,16 @@ mod tests {
         assert_eq!(ids, ["key", "cheat:0", "cheat:1"]);
         assert_eq!(refused_class(Hardcore, &entries), Some(C::MachineAltering));
         assert_eq!(refused_class(Verify, &entries), Some(C::MachineAltering));
+    }
+
+    #[test]
+    fn a_patched_medium_keeps_the_list_clean() {
+        let patch = patch_entry(0, vec![[1; 32], [2; 32], [3; 32]]);
+        let entries = entry_list_with(&[], &report(&[]), vec![patch]);
+        assert_eq!(entries[0].id, "patch:0");
+        for claim in [Hardcore, Ranked, Verify] {
+            assert_eq!(refused_class(claim, &entries), None);
+        }
     }
 
     #[test]

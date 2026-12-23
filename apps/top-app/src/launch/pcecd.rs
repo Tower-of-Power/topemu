@@ -805,6 +805,7 @@ pub(crate) fn stage(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
+        content: Vec::new(),
         source: source.clone(),
         key,
         files,

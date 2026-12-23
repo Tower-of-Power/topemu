@@ -4,20 +4,30 @@
 use std::fmt;
 
 use sha2::{Digest as _, Sha256};
-use top_host_api::{EnhancementClass, wire::Entry};
+use top_host_api::{
+    EnhancementClass,
+    wire::{Entry, EntryKind},
+};
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatManifest};
 
 use crate::{RuntimeSession, session::Inspected};
 
 /// The manifest row of a machine that has not run yet. `None` for one that
 /// cannot record.
-pub fn seat_manifest(session: &mut dyn RuntimeSession, system: &str) -> Option<SeatManifest> {
+///
+/// `content` holds the rows only the host knows
+/// ([`RuntimeOptions::content`](crate::RuntimeOptions::content)).
+pub fn seat_manifest(
+    session: &mut dyn RuntimeSession,
+    system: &str,
+    content: &[Entry],
+) -> Option<SeatManifest> {
     let law = session.replay_law()?;
     let consoles = session.manifest_consoles()?;
     Some(SeatManifest {
         system: system.to_owned(),
         law,
-        entries: Inspected::of(session).entries,
+        entries: Inspected::of(session, content).entries,
         consoles,
     })
 }
@@ -211,10 +221,11 @@ pub const fn binds(class: EnhancementClass) -> bool {
     )
 }
 
+/// A content patch is not compared: its result is a medium, which is.
 fn compare_entries(movie: &[Entry], live: &[Entry]) -> Result<(), Mismatch> {
     let missing = |from: &[Entry], other: &[Entry]| {
         from.iter()
-            .filter(|entry| binds(entry.class))
+            .filter(|entry| binds(entry.class) && entry.kind != EntryKind::ContentPatch)
             .find(|entry| !other.contains(entry))
             .map(|entry| entry.id.clone())
     };
@@ -229,7 +240,7 @@ mod tests {
     use super::*;
 
     fn row() -> SeatManifest {
-        seat_manifest(&mut crate::tests::native(None), "md").unwrap()
+        seat_manifest(&mut crate::tests::native(None), "md", &[]).unwrap()
     }
 
     #[test]
@@ -282,5 +293,19 @@ mod tests {
             .unwrap();
         entry.value = "another".into();
         assert_eq!(compare(&movie, &live), Ok(()));
+    }
+
+    #[test]
+    fn a_patched_image_and_its_result_are_the_same_medium() {
+        let movie = SeatManifest {
+            entries: vec![top_host_api::patch_entry(0, vec![[1; 32], [2; 32]])],
+            ..row()
+        };
+        let live = SeatManifest {
+            entries: Vec::new(),
+            ..row()
+        };
+        assert_eq!(compare(&movie, &live), Ok(()));
+        assert_eq!(compare(&live, &movie), Ok(()));
     }
 }

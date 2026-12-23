@@ -210,6 +210,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                             source: game.source,
                             title: printable(&game.title),
                             bytes: game.image,
+                            lineage: game.lineage,
                             card: game.card.map(|card| (card, game.family)),
                         },
                         unchecked: false,
