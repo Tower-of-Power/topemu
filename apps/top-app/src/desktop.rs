@@ -17,7 +17,7 @@ mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
-mod gb_camera;
+pub(crate) mod gb_camera;
 mod gb_pair;
 mod gba_link;
 mod gba_sensors;

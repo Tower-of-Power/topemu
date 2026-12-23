@@ -854,9 +854,8 @@ impl Driver<'_> {
                     let _ = reply.send(self.session.hosted_snapshot());
                 }
                 Ok(Message::Inspect(read)) => {
-                    let core = self.session.core();
-                    let integrity = core.integrity();
-                    read(core.probe().map(|probe| &*probe), integrity);
+                    let inspected = crate::Inspected::of(&mut *self.session);
+                    read(self.session.core().probe().map(|probe| &*probe), inspected);
                 }
                 Ok(Message::Mld(operation)) => {
                     operation(self.session.mld());
