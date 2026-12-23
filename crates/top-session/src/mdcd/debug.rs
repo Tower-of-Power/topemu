@@ -23,7 +23,7 @@ use top_host_api::{
 };
 use top_probe::listing::{self, Cpu};
 
-use super::{SUB_68K, SUB_CPU, WORD_RAM_SPACE, WordWriterMark, WordWriters};
+use super::{SUB_CPU, WORD_RAM_SPACE, WordWriterMark, WordWriters};
 use crate::{
     NativeSession,
     debug::{
@@ -781,7 +781,7 @@ fn location(system: &System<MdCd>, slot: usize) -> Result<Location, DebugError> 
 }
 
 impl NativeSession<MdCd> {
-    /// Whether the session offers a debugger. The LaserActive's laser output
+    /// Whether the session offers a debugger. The `LaserActive`'s laser output
     /// has no staging for a stop inside a field, so Mega LD has none.
     pub(crate) fn debugger_admitted(&self) -> bool {
         !self.integrity_gate.forced && self.staging.ld.is_none()

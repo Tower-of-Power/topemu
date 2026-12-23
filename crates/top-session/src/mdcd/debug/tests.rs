@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use crate::FrameDigests;
+use crate::{FrameDigests, SUB_68K};
 use alloc::vec;
 use core::num::NonZeroU64;
 use top_core::{CdBios, CdBiosStatus, CdModel, CdRegion, Mode2Config, WordRamProfile};
@@ -267,4 +267,29 @@ fn writes_count_as_outside_and_integrity_closes_the_debugger() {
     assert!(run(&mut session).is_none());
     session.set_integrity_mode(false).unwrap();
     assert!(!session.probe().unwrap().armed());
+}
+
+#[test]
+fn a_state_load_keeps_the_rules_and_drops_the_step() {
+    let mut session = session();
+    assert!(run(&mut session).is_none());
+    let state = session.save_slot("debugger").unwrap();
+    let probe = session.probe().unwrap();
+    let old = probe.set_rule(breakpoint(SUB_68K, SUB_START)).unwrap();
+    let rule = breakpoint(SUB_68K, SUB_START + 2);
+    let id = probe.replace_rule(old, rule.clone()).unwrap();
+    assert_eq!(probe.clear_rule(old), Err(DebugError::UnknownRule));
+    let step = StepUnit::Instruction { master: M68K };
+    let cancelled = probe.step(step).unwrap();
+    probe.clear_rule(cancelled).unwrap();
+    probe.step(step).unwrap();
+    session.load_slot(&state).unwrap();
+    assert_eq!(session.probe().unwrap().rules(), [(id, rule)]);
+    let reason = run(&mut session).expect("the kept breakpoint");
+    assert!(!reason.step_pending);
+    assert_eq!(reason.stops.len(), 1);
+    assert_eq!(
+        reason.stops[0].detail,
+        StopDetail::Instruction { pc: SUB_START + 2 }
+    );
 }
