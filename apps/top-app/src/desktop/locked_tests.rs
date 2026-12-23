@@ -52,7 +52,7 @@ fn locked_time_keeps_both_games_where_they_were() {
     assert!(app.compare_model().unwrap().locked.is_none());
     app.leave_compare().unwrap();
     app.close().unwrap();
-    for title in [b'A', b'B'] {
+    for title in *b"AB" {
         let save = save_of(&scratch.0.join("config"), &counter(title));
         assert_eq!(fs::read(save).unwrap()[0], 1, "one power-on by its own count");
     }
