@@ -132,6 +132,9 @@ impl A8PalPicture {
                 let start = usize::try_from(span.start / COLOUR_TICKS)
                     .unwrap_or(WIDTH)
                     .saturating_mul(2);
+                if start >= WIDTH {
+                    continue;
+                }
                 let words = &field.codes[first..first + usize::from(span.count)];
                 for (n, &word) in words.iter().enumerate() {
                     if let Some(pair) = row.get_mut(start + 2 * n..start + 2 * n + 2) {
@@ -171,12 +174,13 @@ mod tests {
     }
 
     /// Render a field of short runs, each `(raster, colour clock, words)`.
-    fn render(
+    fn render_into(
+        picture: &mut A8PalPicture,
         runs: &[(u16, u64, &[PixelCode])],
         source: SourceId,
         standard: VideoStandard,
         crop: A8Crop,
-    ) -> A8PalPicture {
+    ) -> bool {
         let mut lines = vec![SourceLine::default(); 8];
         let mut spans = vec![SourceSpan::default(); 8];
         let mut codes = vec![PixelCode(0); 64];
@@ -205,8 +209,17 @@ mod tests {
             start_cut: None,
         });
         field.source = source;
+        picture.render(&field, crop)
+    }
+
+    fn render(
+        runs: &[(u16, u64, &[PixelCode])],
+        source: SourceId,
+        standard: VideoStandard,
+        crop: A8Crop,
+    ) -> A8PalPicture {
         let mut picture = A8PalPicture::default();
-        picture.render(&field, crop);
+        render_into(&mut picture, runs, source, standard, crop);
         picture
     }
 
@@ -309,13 +322,70 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_picture_keeps_nothing_from_the_previous_field() {
+        let hue = [word(1, 8, 8)];
+        let grey = [word(0, 8, 8)];
+        let mut picture = pal(&[(20, 40, &hue), (21, 40, &hue)]);
+        assert!(render_into(
+            &mut picture,
+            &[(22, 40, &grey)],
+            SourceId::A8Gtia,
+            VideoStandard::Pal,
+            A8Crop::Active,
+        ));
+        let frame = picture.frame().unwrap();
+        assert_eq!((frame.width, frame.height), (376, 240));
+        // Colour clock 40 and rasters 20 to 22 in the active crop. A stale
+        // raster 21 would also tint the grey below it.
+        assert_eq!(pixel(&picture, 12, 12), 0);
+        assert_eq!(pixel(&picture, 12, 13), 0);
+        assert_eq!(pixel(&picture, 12, 14), 0x7f_7f_7f);
+    }
+
+    #[test]
+    fn an_empty_field_and_runs_outside_the_raster_stay_black() {
+        let empty = pal(&[]);
+        let frame = empty.frame().unwrap();
+        assert_eq!((frame.width, frame.height), (456, 312));
+        assert!(frame.pixels.iter().all(|&byte| byte == 0));
+
+        // Raster 312 and colour clocks from 228 do not exist. A run starting
+        // on the last clock keeps only its first word.
+        let white = word(0, 15, 15);
+        let picture = pal(&[
+            (312, 40, &[white]),
+            (40, 228, &[white]),
+            (41, 1_000, &[white]),
+            (50, 227, &[white, white, white]),
+        ]);
+        assert_eq!(pixel(&picture, 454, 50), 0xff_ff_ff);
+        assert_eq!(pixel(&picture, 455, 50), 0xff_ff_ff);
+        let lit = picture
+            .frame()
+            .unwrap()
+            .pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel.iter().any(|&byte| byte != 0))
+            .count();
+        assert_eq!(lit, 2);
+    }
+
+    #[test]
     fn other_fields_leave_no_picture() {
         let grey = [word(0, 8, 8)];
         for (source, standard) in [
             (SourceId::A5200Gtia, VideoStandard::Pal),
             (SourceId::A8Gtia, VideoStandard::Ntsc),
         ] {
-            let picture = render(&[(8, 40, &grey)], source, standard, A8Crop::Active);
+            let mut picture = pal(&[(8, 40, &grey)]);
+            assert!(picture.frame().is_some());
+            assert!(!render_into(
+                &mut picture,
+                &[(8, 40, &grey)],
+                source,
+                standard,
+                A8Crop::Active,
+            ));
             assert!(picture.frame().is_none());
         }
     }

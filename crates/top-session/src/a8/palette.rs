@@ -57,16 +57,22 @@ mod tests {
 
     #[test]
     fn mixing_keeps_the_luminance_and_averages_the_chroma() {
-        // Level 8: ladder 14161 of 27463, so in Q12
-        // Y' = (104 * 425984 / 100 * 14161 / 27463 - 4 * 4096) / 100 = 2032,
+        // Level 8 is 14161 of the ladder's 27463, and 425984 is 104 * 4096,
+        // so in Q12 Y' = (425984 * 14161 / 27463 - 4 * 4096) / 100 = 2032,
         // and 2032 * 255 / 4096 rounds to 127.
         assert_eq!(a8_pal_colour(0x08), 0x7f_7f_7f);
-        // Hue 1 is I = 446, Q = -687. R' = 2032 + 0, G' = 2032 + 322,
+        // Hue 1 is I = 446, Q = -687. R' = 2032 + 0, G' = 2032 + 323,
         // B' = 2032 - 1664: 127, 147, 23.
         assert_eq!(a8_pal_colour(0x18), 0x7f_93_17);
         // Beside a grey line, I = 223, Q = -343: R' = 2032, G' = 2193,
         // B' = 1201, which are 127, 137, 75. Either line can be the grey one.
         assert_eq!(mixed(0x18, 0x08), 0x7f_89_4b);
         assert_eq!(mixed(0x08, 0x18), 0x7f_89_4b);
+        // The previous line gives chroma only, whatever its luminance. Above
+        // hue 1 at level 8, black changes the result as grey 8 does.
+        assert_eq!(mixed(0x18, 0x00), 0x7f_89_4b);
+        // Grey at level 10 has Y' = 2643. Under hue 1 at level 8 it has
+        // R' = 2643, G' = 2804, B' = 1812: 165, 175, 113.
+        assert_eq!(mixed(0x0a, 0x18), 0xa5_af_71);
     }
 }

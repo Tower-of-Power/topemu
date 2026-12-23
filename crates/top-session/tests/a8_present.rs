@@ -6,7 +6,7 @@ use core::num::NonZeroU64;
 use top_core::{
     Play, RunOutcome, System,
     a8::{A8, A8Ext, BoardProfile, Config, Model, RomImages, VideoStandard},
-    av::{FieldWriter, FrameSink, PixelCode, SourceLine, SourceSpan},
+    av::{Field, FieldWriter, FrameSink, PixelCode, SourceId, SourceLine, SourceSpan},
 };
 use top_session::{A8Crop, A8PalPicture, a8_pal_colour};
 use top_time::Time;
@@ -43,49 +43,120 @@ fn hash(machine: &mut System<A8>) -> top_state::StateHash {
     machine.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
-#[test]
-fn presenting_a_pal_field_changes_no_machine_digest() {
+fn system(instance: u64) -> System<A8> {
     let mut config = Config {
         profile: BoardProfile::new(Model::Xegs, VideoStandard::Pal, None).unwrap(),
         ..Config::default()
     };
     config.power.profile = top_state::file::FillProfile::Zeros;
-    let mut machine = A8::power_on(config, program(), NonZeroU64::MIN).unwrap();
-    let first = machine.a8_field_target().unwrap().target;
-    run(&mut machine, first, &mut ());
-    let target = machine.a8_field_target().unwrap();
-    let mut lines = vec![SourceLine::default(); 320];
-    let mut spans = vec![SourceSpan::default(); 1024];
-    let mut codes = vec![PixelCode(0); 320 * 228];
-    let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
-    run(&mut machine, target.target, &mut writer);
-    let field = machine.a8_finish_field(target, writer).unwrap();
+    A8::power_on(config, program(), NonZeroU64::new(instance).unwrap()).unwrap()
+}
 
-    let video = field.digest().unwrap();
-    let state = hash(&mut machine);
+/// Caller-owned storage for one captured field.
+struct Arenas {
+    lines: Vec<SourceLine>,
+    spans: Vec<SourceSpan>,
+    codes: Vec<PixelCode>,
+}
+
+impl Arenas {
+    fn new() -> Self {
+        Self {
+            lines: vec![SourceLine::default(); 320],
+            spans: vec![SourceSpan::default(); 1024],
+            codes: vec![PixelCode(0); 320 * 228],
+        }
+    }
+
+    /// Run `machine` to its next field cut and capture that field.
+    fn capture(&mut self, machine: &mut System<A8>) -> Field<'_> {
+        let target = machine.a8_field_target().unwrap();
+        let mut writer = FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
+        run(machine, target.target, &mut writer);
+        machine.a8_finish_field(target, writer).unwrap()
+    }
+}
+
+/// The colour code the program leaves in COLBK for a visible raster line: the
+/// VCOUNT of the previous line, shifted left.
+fn background(raster: u16) -> u8 {
+    ((raster - 1) & 0xfe).to_le_bytes()[0]
+}
+
+/// Check a visible line's native words, then its rendered pixels at colour
+/// clock 100, against the colour code the program wrote.
+fn check_lines(field: &Field<'_>, picture: &A8PalPicture, left: usize, top: u16) {
+    let frame = picture.frame().unwrap();
+    let pixel = |column: usize, raster: u16| {
+        let at = usize::from(raster - top) * frame.pitch as usize + (column - left) * 4;
+        u32::from_ne_bytes(frame.pixels[at..at + 4].try_into().unwrap())
+    };
+    let mut checked = 0;
+    let mut mixed = 0;
+    for line in field.lines {
+        let raster = line.raster;
+        if !(8..248).contains(&raster) {
+            continue;
+        }
+        let code = background(raster);
+        // The native stream holds the written code itself on both halves. The
+        // next write lands after colour clock 200.
+        let luma = u32::from(code & 15);
+        let word = SourceId::A8Gtia.pixel_tag() | u32::from(code >> 4) << 8 | luma << 4 | luma;
+        let first = field.spans[line.first_span as usize].first as usize;
+        assert!(
+            field.codes[first + 34..first + 200]
+                .iter()
+                .all(|native| native.0 == word),
+            "raster {raster}"
+        );
+        // Only a hue step from the line above changes the presented colour.
+        // Above raster 8 the picture is blank.
+        let steps = raster > 8 && background(raster - 1) >> 4 != code >> 4;
+        for column in [200, 201] {
+            assert_eq!(
+                pixel(column, raster) != a8_pal_colour(code),
+                steps,
+                "raster {raster}"
+            );
+        }
+        checked += 1;
+        mixed += u32::from(steps);
+    }
+    assert_eq!((checked, mixed), (240, 15));
+    // Code $10 under $0E, then $20 under $1E, worked out from GTIA note 30.
+    assert_eq!(a8_pal_colour(0x10), 0x00_0a_00);
+    assert_eq!(pixel(200, 17), 0x00_00_00);
+    assert_eq!(a8_pal_colour(0x20), 0x10_00_00);
+    assert_eq!(pixel(200, 33), 0x03_02_00);
+}
+
+#[test]
+fn presenting_a_pal_field_changes_no_machine_digest() {
+    let mut presented = system(1);
+    let mut control = system(2);
+    for machine in [&mut presented, &mut control] {
+        let first = machine.a8_field_target().unwrap().target;
+        run(machine, first, &mut ());
+    }
+
+    let (mut arenas, mut control_arenas) = (Arenas::new(), Arenas::new());
+    let field = arenas.capture(&mut presented);
+    let twin = control_arenas.capture(&mut control);
+    assert!(field.digest().is_some());
+    assert_eq!(field.digest(), twin.digest());
+
+    // Only one machine's field is presented.
     let mut picture = A8PalPicture::default();
     assert!(picture.render(&field, A8Crop::FullRaster));
-    let full = picture.frame().unwrap().pixels.to_vec();
+    check_lines(&field, &picture, 0, 0);
     assert!(picture.render(&field, A8Crop::Active));
-    let active = picture.frame().unwrap().pixels.to_vec();
-    assert!(picture.render(&field, A8Crop::FullRaster));
-    assert_eq!(picture.frame().unwrap().pixels, full);
-    assert_eq!(field.digest(), Some(video));
-    assert_eq!(hash(&mut machine), state);
+    check_lines(&field, &picture, 68, 8);
 
-    // Line mixing reached this picture: at colour clock 100, some line differs
-    // from the unmixed colour of its own word. Column 200 of the raster is
-    // column 132 of the active crop.
-    let mixed = field
-        .lines
-        .iter()
-        .filter(|line| (8..248).contains(&line.raster))
-        .any(|line| {
-            let span = field.spans[line.first_span as usize];
-            let word = field.codes[span.first as usize + 100].0;
-            let code = (((word >> 4) & 0xf0) | (word & 0x0f)).to_le_bytes()[0];
-            let at = (usize::from(line.raster - 8) * 376 + 132) * 4;
-            u32::from_ne_bytes(active[at..at + 4].try_into().unwrap()) != a8_pal_colour(code)
-        });
-    assert!(mixed);
+    let (mut arenas, mut control_arenas) = (Arenas::new(), Arenas::new());
+    let field = arenas.capture(&mut presented);
+    let twin = control_arenas.capture(&mut control);
+    assert!(field.digest().is_some());
+    assert_eq!(field.digest(), twin.digest());
+    assert_eq!(hash(&mut presented), hash(&mut control));
 }
