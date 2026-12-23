@@ -97,7 +97,8 @@
 //!
 //! A closed drive with a disc accepts TC0 = 6 and 7 in every state. None of
 //! G, A and B refuses them after a stop, so the rule below is `consensus`
-//! for acceptance. The rows give the resulting RS0.
+//! for acceptance. The rows give the resulting RS0 in hexadecimal. A resume
+//! with the head at or past the lead-out gives C in every row.
 //!
 //! ```text
 //! | State before | Pause (6) | Resume (7) | Evidence |
@@ -105,7 +106,7 @@
 //! | 1, 4 | 4, head kept | 1, head kept | G, A `consensus` |
 //! | 2 seeking | 2 until arrival, then 4 | 2 until arrival, then 1 | End state: G, A, B `consensus`. Report during travel: A, B; G shows the new state at once. |
 //! | 3 scanning | 4 in place | 1 in place | G, `single-source` |
-//! | C lead-out | 4, head kept | C | G, A for pause; G for resume, which it reaches after one playing report. |
+//! | C lead-out | 4, head kept | C at once | G, A for pause. For resume G reports playing once and then C; this model leaves out that one report. |
 //! | 6, 7, 8 error | 4 | 1 | A leaves the error on both commands; B acts on the state under the error. |
 //! | 5 tray open | 5 | 5 | Project rule: an open tray ignores transport commands. |
 //! | B no disc | B, payload kept | B, payload kept | Project rule: the no-disc reply of §7.1. G accepts both without checking for a disc, B reports a command error once. Physical reply `unknown`. |
@@ -217,8 +218,8 @@
 //! (CD "Command and status space"; G `cdd.c:224`, A `cdd.cpp:540`, B
 //! `cdd_mcu.c:236`, `consensus`). With no disc:
 //!
-//! - Commands that need media (3, 4, 7, 8, 9) leave the no-disc state and
-//!   report it. This matches the existing CD table and G's rule that stop and
+//! - Commands that need media (3, 4, 6, 7, 8, 9, A) keep the no-disc state
+//!   and report it. This matches the existing CD table and G's rule that stop and
 //!   close-tray return to "no disc" (`cdd.c:2102–2118,2310–2332`).
 //! - Close tray (C) reports Stopped once, then no disc (G `single-source`,
 //!   CD row C).
@@ -1788,6 +1789,7 @@ mod tests {
         for command in [8, 9] {
             assert_eq!(transact(&mut stopped(), &toc, op(command))[0], 3);
         }
+        assert_eq!(transact(&mut stopped(), &toc, op(0xa))[0], 4);
         for format in 3..=5 {
             let report = [2, 0, 0, format, 0, 1, 0, 0, 0, 0];
             let reply = transact(&mut stopped(), &toc, report);
