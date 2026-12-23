@@ -8,7 +8,6 @@ mod a7800;
 mod gba;
 mod jag;
 mod nes;
-mod ngp;
 
 use alloc::{format, string::String};
 use core::fmt::Write;
@@ -66,8 +65,7 @@ impl PromptContext<'_> {
             | GuestCpu::JagGpu
             | GuestCpu::JagDsp
             | GuestCpu::JagOp
-            | GuestCpu::JagBlitter
-            | GuestCpu::Tlcs900h => 6,
+            | GuestCpu::JagBlitter => 6,
         };
         (self.symbol)(cpu, address).map_or_else(
             || format!("${address:0width$X}"),
@@ -196,7 +194,6 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         kind if kind.is_jag() => return jag::notice(d),
         kind if kind.is_snes() => return snes_notice(d),
         kind if kind.is_nes() => return nes::notice(d),
-        kind if kind.is_ngp() => return ngp::notice(d),
         kind if kind.is_lynx() => return lynx_notice(d),
         kind if kind.is_gb() => return gb_notice(d, &|address| format!("${address:04X}")),
         _ => return a2600_notice(d, &|address| format!("${address:04X}")),
@@ -980,9 +977,6 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
     }
     if d.kind.is_nes() {
         return nes::prompt(d, context);
-    }
-    if d.kind.is_ngp() {
-        return ngp::prompt(d, context);
     }
     if d.kind.is_a7800() {
         return a7800::prompt(d, context);

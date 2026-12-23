@@ -250,7 +250,7 @@ impl Stage {
             Self::NgpMcu | Self::A7800Io => "device updates",
             Self::Svp => "DSP edges",
             Self::SnesDsp => "DSP slots",
-            Self::CdDrive => "Sub CDC host reads",
+            Self::CdDrive => "CDC host reads",
             Self::XDevices => "DREQ DMA read bytes",
             Self::Scheduler => "bus requests",
             Self::PceInput => "input effects",

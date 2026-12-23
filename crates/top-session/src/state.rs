@@ -1114,7 +1114,7 @@ use top_core::sms::{GgPair, GgPairExt, GgPairFileTools, GgPairMachine, GgPairSta
 
 pub(crate) struct PairStates {
     pub(crate) scratch: Scratch<GgPairMachine>,
-    pub(crate) rewind: Option<crate::rewind::Ring>,
+    pub(crate) rewind: Option<crate::rewind::PairRing>,
     cache: top_state::HashCache,
     file: Option<GgPairFileTools>,
     bytes: Vec<u8>,

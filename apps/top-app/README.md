@@ -231,8 +231,8 @@ selects No disc. Events are admitted at the current cut:
 ]}
 ```
 
-`overlays` lists overlay packs of the `sectors` form, folders or zips, in the
-order they are laid over the selected disc. The game is then the result, with
+`overlays` lists overlay packs of the `sectors` or `files` form, folders or
+zips, in the order they are laid over the selected disc. The game is then the result, with
 its own identity. If one pack is refused, nothing starts:
 
 ```json
@@ -241,7 +241,9 @@ its own identity. If one pack is refused, nothing starts:
 
 `topemu --headless-disc DISC BIOS [FIELDS] [--overlay PACK]...` does the same
 without a script. `topemu pack check PACK --base DISC` prints the identity of
-the result, which is what a pack on top of it lists in `[[game]]`.
+the result, which is what a `sectors` pack on top of it lists in `[[game]]`; a
+`files` pack lists the base disc. For a `files` pack it also prints where each
+file went.
 
 ## Companion discs
 

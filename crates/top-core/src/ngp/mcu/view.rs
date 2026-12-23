@@ -114,8 +114,6 @@ pub struct McuView {
     pub watchdog_elapsed: u32,
     /// The watchdog period in the same states.
     pub watchdog_period: u32,
-    /// The tick where the watchdog runs out if nothing restarts it and no standby stops it.
-    pub watchdog_due: Option<u64>,
     /// `ODE` (`$58`).
     pub open_drain: u8,
     /// The clocks are gated by a standby mode.
@@ -136,9 +134,6 @@ impl Mcu {
             watchdog: self.watchdog,
             watchdog_elapsed: self.elapsed,
             watchdog_period: self.period(),
-            watchdog_due: self
-                .watchdog
-                .then(|| self.now + u64::from(self.period() - self.elapsed)),
             open_drain: self.ode,
             gated: self.gated,
         }

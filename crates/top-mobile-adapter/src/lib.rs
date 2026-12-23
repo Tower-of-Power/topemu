@@ -233,6 +233,9 @@
 //! 19. **Reply time.** Every command that the adapter answers by itself takes
 //!     [`LOCAL_REPLY_TICKS`]. No measurement exists (U-3782).
 //!
+//! 20. **Two adapters.** [`Exchange`] joins two phones without a service. Its
+//!     rules are in the header of `call.rs` (U-3870).
+//!
 //! # Known unknowns
 //!
 //! - U-3780: Bytes returned while the adapter wakes up, the exact sleep limit
@@ -245,6 +248,7 @@
 //! - U-3787: Content of a new adapter's memory.
 //! - U-3788: Time limits of calls and connections.
 //! - U-3786: Incomplete bytes, the slow clock and exact clock edges.
+//! - U-3870: Delay and set-up of a call between two phones.
 //!
 //! # References
 //!
@@ -269,13 +273,15 @@
 
 extern crate alloc;
 
+mod call;
 mod packet;
 mod session;
 
+pub use call::{Exchange, Handset, LINE_LATENCY_TICKS, RING_TICKS};
 pub use packet::{MAX_DATA, Packets, SLEEP_TICKS};
 pub use session::{
-    Connection, EMPTY_TRANSFER_TICKS, Fitting, LOCAL_REPLY_TICKS, Line, MEMORY_BYTES,
-    MobileAdapter, Phone, Refused, ServiceAnswer, ServiceEvent, ServiceRequest,
+    Connection, EMPTY_TRANSFER_TICKS, Fitting, LOCAL_REPLY_TICKS, Line, MEMORY_BYTES, Mark,
+    MobileAdapter, Phone, Refused, ServiceAnswer, ServiceEvent, ServiceRequest, Signal,
 };
 
 /// Clock of every time in this crate.

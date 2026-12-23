@@ -49,6 +49,7 @@ pub(super) mod tdo_audio;
 pub(super) mod tdo_portfolio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
+mod watch_list;
 pub(super) mod ym2610;
 use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
 use egui::Ui;
@@ -954,12 +955,6 @@ impl Request {
                             TdoCommand::ClearFaults,
                         ))),
                     }
-                } else if let Some(ngp) = ngp_faults(probe) {
-                    Data::OpenFaults {
-                        view: ngp.ngp_faults_view().ok().map(Box::new),
-                        memory_rule: false,
-                        clear: Box::new(ngp::command(NgpCommand::ClearFaults)),
-                    }
                 } else if let Some(on) = sms_faults(probe) {
                     Data::SmsFaults {
                         on,
@@ -1838,8 +1833,6 @@ pub(super) fn fault_switch(probe: &dyn Probe) -> Option<fn(bool) -> Action> {
         Some(nes_faults)
     } else if probe.tdo_ext().is_some() {
         Some(tdo_faults)
-    } else if ngp_faults(probe).is_some() {
-        Some(|on| ngp::command(NgpCommand::Faults(on)))
     } else {
         None
     }
@@ -1855,13 +1848,6 @@ const fn nes_faults(on: bool) -> Action {
 
 const fn snes_faults(on: bool) -> Action {
     Action::Family(top_host_api::FamilyCommand::Snes(SnesCommand::Faults(on)))
-}
-
-/// The Pocket's extension, when its session has the detectors.
-fn ngp_faults(probe: &dyn Probe) -> Option<&dyn NgpProbeExt> {
-    probe
-        .ngp_ext()
-        .filter(|ngp| ngp.ngp_faults_tracking().is_some())
 }
 
 /// Whether the Master System detectors run, when the session has them.

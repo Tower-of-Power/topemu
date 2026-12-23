@@ -10,7 +10,7 @@
 //! - [`CdLayout`]: optional session, track and index extents.
 //! - [`cdrom`]: Mode 1 error detection and correction, and the sector
 //!   provenance used for disc protection ([`SectorEvidence`]).
-//! - [`iso9660`]: primary volume and root-file discovery.
+//! - [`iso9660`]: primary volume, root-file discovery and directory tree.
 //!
 //! [`MediaFault`] describes a host failure. It is never guest data and never
 //! part of serialized machine state.
