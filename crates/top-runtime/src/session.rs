@@ -1551,6 +1551,10 @@ impl RuntimeSession for top_session::A7800Session {
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_battery(id, ack);
     }
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::A7800Session::take_save_notice(self)
+    }
+
     fn a7800_eeprom_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let (write, base) = self.eeprom_write()?;
         Some(save_image(write, base))
@@ -2537,6 +2541,10 @@ impl RuntimeSession for top_session::LynxSession {
         Some(save_image(&write, self.persisted_save(store)))
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::LynxSession::take_save_notice(self)
+    }
+
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_save(top_session::LynxSaveStore::Eeprom, id, ack);
     }
@@ -2901,6 +2909,10 @@ impl RuntimeSession for LinkedLynxSession {
         let write = self.link.save_write(seat, store)?.clone();
         let persisted = self.link.persisted_save(seat, store)?;
         Some(save_image(&write, persisted))
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.link.take_save_notice()
     }
 
     fn acknowledge_lynx_link_save(

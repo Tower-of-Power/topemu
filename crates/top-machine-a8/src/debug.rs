@@ -17,6 +17,9 @@
 //! There is no backing for a hardware page, for a cartridge that drives no
 //! single byte of its ROM, or for a write that ROM ignores.
 //!
+//! The board also sends ANTIC's slot owners, DMA reads, NMI edges and chip
+//! writes as `top_bus::a5200::Event`s, positioned like the probes.
+//!
 //! `Context::interrupt` reports an NMI as `Nmi` and any `/IRQ` as `Pokey`. The
 //! PIA shares that line and the board does not say which chip pulled it.
 
@@ -27,18 +30,23 @@ use alloc::vec::Vec;
 pub use top_6502::DebugRegister;
 use top_6502::{DebugPokeError, Direction, Proposal};
 use top_a8::mmu::{Io, Region};
-use top_antic::Beam;
+use top_antic::{Beam, DmaKind, MemoryLayout};
 use top_bus::{
     CycleBacking, Observer, ProbeEvent,
-    a5200::{BIOS_BACKING, Context, Interrupt, Position, RAM_BACKING, ROM_BACKING},
+    a5200::{
+        BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position, RAM_BACKING,
+        ROM_BACKING,
+    },
 };
 use top_core::{Exec, Execution, System};
 use top_pia::Side;
+use top_time::Time;
 
 use crate::{
     A8, Machine,
     machine::{SLOT_TICKS, previous},
     run::owner::KEY,
+    state::SlotPhase,
 };
 
 pub const CARTRIDGE: u8 = ROM_BACKING;
@@ -72,6 +80,12 @@ impl Machine {
     #[must_use]
     pub fn region(&self, address: u16) -> Region {
         self.board.decode(address)
+    }
+
+    /// ANTIC's character and player/missile areas, for an inspector.
+    #[must_use]
+    pub fn antic_memory_layout(&self) -> MemoryLayout {
+        self.antic.debug_memory_layout()
     }
 
     /// The GTIA, for an inspector.
@@ -210,6 +224,49 @@ impl Machine {
         });
     }
 
+    pub(crate) fn observe_event<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+        detail: Detail,
+    ) {
+        run.observe(|observer| {
+            Observer::a5200_event(
+                observer,
+                Event {
+                    at: Time::md(at),
+                    position: self.position(beam),
+                    detail,
+                },
+            );
+        });
+    }
+
+    /// Who has the bus in the open slot.
+    pub(crate) fn slot_owner(&self) -> Owner {
+        match self.bus.phase {
+            SlotPhase::Granted => Owner::Cpu,
+            SlotPhase::Rdy => Owner::Wsync,
+            SlotPhase::Reset | SlotPhase::Closed => Owner::Idle,
+            SlotPhase::Dma => dma_owner(self.antic.transfer_dma()),
+        }
+    }
+
+    /// The write-only record of a chip register, for the DMA map.
+    pub(crate) fn chip_register(&self, address: u16) -> Option<(Chip, u8)> {
+        match self.board.decode(address) {
+            Region::Io(Io::Gtia(register)) => Some((Chip::Gtia, register)),
+            Region::Io(Io::Pokey(register)) => Some((Chip::Pokey, register)),
+            Region::Io(Io::Antic(register)) => Some((Chip::Antic, register)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn nmi_pending(&self) -> bool {
+        self.cpu.debug_nmi_pending()
+    }
+
     pub(crate) fn probe_request<X: Exec>(
         &self,
         run: &mut Execution<'_, X>,
@@ -222,6 +279,19 @@ impl Machine {
             ..Facts::default()
         };
         self.probe(run, event, slot, Some(request.pin_address), facts);
+    }
+}
+
+pub(crate) const fn dma_owner(kind: DmaKind) -> Owner {
+    match kind {
+        DmaKind::Refresh => Owner::Refresh,
+        DmaKind::DisplayList => Owner::DisplayList,
+        DmaKind::Lms => Owner::Lms,
+        DmaKind::CharacterName => Owner::CharacterName,
+        DmaKind::CharacterData => Owner::CharacterData,
+        DmaKind::CharacterNameAndData => Owner::CharacterNameAndData,
+        DmaKind::Playfield => Owner::Playfield,
+        DmaKind::PlayerMissile => Owner::PlayerMissile,
     }
 }
 

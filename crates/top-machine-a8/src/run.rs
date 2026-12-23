@@ -12,7 +12,7 @@ use top_antic::{Antic, Beam, DmaKind};
 use top_audio::a5200::RATE;
 use top_bus::{
     CycleKind, Observer, ProbeEvent, Size,
-    a5200::Interrupt,
+    a5200::{Detail, Interrupt, Owner},
     av::{
         Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, Retain,
         VideoStandard as RasterStandard,
@@ -32,7 +32,7 @@ use top_time::{DomainId, Time};
 use crate::{
     Config, ConsoleInput, ControllerInput, InputError, KeyboardInput, LaunchError, Machine,
     RomImages, Scalars, VideoStandard,
-    debug::Facts,
+    debug::{Facts, dma_owner},
     input::PanelInput,
     machine::{COLOUR_TICKS, LINE_TICKS, MAX_CUT, SLOT_TICKS, changes_pins, grid, previous},
     state::SlotPhase,
@@ -156,7 +156,7 @@ impl Board for Machine {
     const CPU_MASTER: u8 = SALLY;
 
     type Select = crate::Region;
-    type Completion = (Option<u16>, bool, bool);
+    type Completion = (Option<u16>, bool, bool, bool);
 
     #[inline]
     fn cpu(&mut self) -> &mut Cpu<Sally> {
@@ -378,6 +378,15 @@ impl Board for Machine {
                 at,
             };
             self.probe_request(run, &event, (at, beam), request);
+            if let Direction::Write(value) = request.direction {
+                let address = request.pin_address;
+                let detail = Detail::Write {
+                    address,
+                    value,
+                    register: self.chip_register(address),
+                };
+                self.observe_event(run, at, beam, detail);
+            }
         }
         byte
     }
@@ -385,14 +394,22 @@ impl Board for Machine {
     #[inline]
     fn dma_read<X: Exec>(
         &mut self,
-        _: &mut Execution<'_, X>,
+        run: &mut Execution<'_, X>,
         at: u64,
         _: Self::Select,
         address: u16,
-        _: Option<DmaKind>,
+        kind: Option<DmaKind>,
     ) {
         let sample = self.read_bus(at, address);
         self.bus.shared = sample.value;
+        if X::OBSERVED {
+            let detail = Detail::Read {
+                owner: kind.map_or(Owner::Idle, dma_owner),
+                address,
+                value: sample.value,
+            };
+            self.observe_event(run, at, self.antic.beam(), detail);
+        }
         if changes_pins(sample.region) {
             if at % SLOT_TICKS == 0 {
                 // A P/M or display-list opening strobe belongs to this edge.
@@ -492,6 +509,7 @@ impl Board for Machine {
             self.cpu.debug_interrupt_vector(),
             self.cpu.debug_completing_instruction(),
             self.cpu.debug_completing_return(),
+            self.cpu.debug_nmi_selected(),
         )
     }
 
@@ -500,10 +518,13 @@ impl Board for Machine {
         run: &mut Execution<'_, X>,
         at: u64,
         beam: Beam,
-        (vector, instruction, returning): Self::Completion,
+        (vector, instruction, returning, nmi_selected): Self::Completion,
     ) {
         if !X::OBSERVED {
             return;
+        }
+        if !nmi_selected && self.cpu.debug_nmi_selected() {
+            self.observe_event(run, at, beam, Detail::NmiAccepted);
         }
         if let Some(vector) = vector
             && !self.inputs.reset_pending
@@ -514,15 +535,17 @@ impl Board for Machine {
                 pc: u32::from(pc),
                 at,
             };
+            let source = if vector == 0xfffa {
+                Interrupt::Nmi
+            } else {
+                Interrupt::Pokey
+            };
             let facts = Facts {
-                interrupt: Some(if vector == 0xfffa {
-                    Interrupt::Nmi
-                } else {
-                    Interrupt::Pokey
-                }),
+                interrupt: Some(source),
                 ..Facts::default()
             };
             self.probe(run, &event, (at, beam), Some(pc), facts);
+            self.observe_event(run, at, beam, Detail::InterruptEntry { source, pc });
         } else if instruction && self.cpu.debug_at_dispatch() {
             let event = ProbeEvent::InsnEnd { master: SALLY, at };
             let facts = Facts {
@@ -535,17 +558,47 @@ impl Board for Machine {
 
     fn observe_timing<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64, _: Beam, _: bool, _: bool) {
     }
-    fn observe_reset<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64) {}
+
+    fn observe_reset<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
+        self.observe_event(run, at, self.antic.beam(), Detail::Reset);
+    }
+
     fn observe_opening<X: Exec>(
         &self,
-        _: &mut Execution<'_, X>,
-        _: u64,
-        _: Beam,
-        _: bool,
-        _: Option<DmaKind>,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+        nmi: bool,
+        kind: Option<DmaKind>,
     ) {
+        if nmi {
+            let source = if beam.line == 248 {
+                Interrupt::Vbi
+            } else {
+                Interrupt::Dli
+            };
+            let already_pending = self.nmi_pending();
+            self.observe_event(
+                run,
+                at,
+                beam,
+                Detail::NmiEdge {
+                    source,
+                    already_pending,
+                },
+            );
+        }
+        if let Some(kind) = kind {
+            let owner = dma_owner(kind);
+            self.observe_event(run, at, beam, Detail::Slot { owner });
+        }
     }
-    fn observe_slot_owner<X: Exec>(&self, _: &mut Execution<'_, X>, _: u64, _: Beam) {}
+
+    fn observe_slot_owner<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64, beam: Beam) {
+        let owner = self.slot_owner();
+        self.observe_event(run, at, beam, Detail::Slot { owner });
+    }
+
     fn observe_colour<X: Exec>(&self, run: &mut Execution<'_, X>, beam: Beam, x: u8, signals: u32) {
         run.observe(|observer| Observer::a5200_colour_clock(observer, beam.line, x, signals));
     }

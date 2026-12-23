@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Field-local ANTIC capture, rolled back with the shared Inspect observer.
+//! Field-local ANTIC capture, rolled back with the shared Inspect observer. The
+//! Atari XEGS session shares it.
 
 use alloc::{vec, vec::Vec};
 
@@ -14,44 +15,45 @@ use top_host_api::{
 use super::A5200Session;
 
 // Each slot has one owner and at most a handful of transfers and edges.
-const MAX_EVENTS: usize = 8 * A5200_CYCLES * A5200_LINES;
+// A PAL field has the most lines.
+const MAX_EVENTS: usize = 8 * A5200_CYCLES * 312;
 
 #[derive(Default)]
-pub(super) struct Capture {
-    pub(super) events: Vec<A5200VideoEvent>,
+pub(crate) struct Capture {
+    pub(crate) events: Vec<A5200VideoEvent>,
     pc: Option<u16>,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Mark {
+pub(crate) struct Mark {
     len: usize,
     pc: Option<u16>,
 }
 
 impl Capture {
-    pub(super) fn mark(&self) -> Mark {
+    pub(crate) fn mark(&self) -> Mark {
         Mark {
             len: self.events.len(),
             pc: self.pc,
         }
     }
 
-    pub(super) fn rewind(&mut self, mark: Mark) {
+    pub(crate) fn rewind(&mut self, mark: Mark) {
         self.events.truncate(mark.len);
         self.pc = mark.pc;
     }
 
-    pub(super) fn reset_pc(&mut self) {
+    pub(crate) fn reset_pc(&mut self) {
         self.pc = None;
     }
 
-    pub(super) fn probe(&mut self, probe: &ProbeEvent) {
+    pub(crate) fn probe(&mut self, probe: &ProbeEvent) {
         if let ProbeEvent::Insn { pc, .. } | ProbeEvent::HandlerEntry { pc, .. } = *probe {
             self.pc = u16::try_from(pc).ok();
         }
     }
 
-    pub(super) fn record(&mut self, event: Event) {
+    pub(crate) fn record(&mut self, event: Event) {
         match event.detail {
             Detail::InterruptEntry { pc, .. } => self.pc = Some(pc),
             Detail::Reset => self.reset_pc(),
@@ -73,43 +75,49 @@ impl Capture {
     }
 }
 
+impl Capture {
+    /// The events of the newest frame.
+    pub(crate) fn last_frame(&self) -> &[A5200VideoEvent] {
+        let Some(last) = self.events.last() else {
+            return &[];
+        };
+        let start = self
+            .events
+            .partition_point(|event| event.position.frame != last.position.frame);
+        &self.events[start..]
+    }
+}
+
 impl A5200Session {
     pub(super) fn video_events(&self) -> &[A5200VideoEvent] {
         self.staging
             .inspect
             .as_ref()
             .and_then(|inspect| inspect.obs.video.as_ref())
-            .map_or(&[], |capture| {
-                let events = &capture.events;
-                let Some(last) = events.last() else {
-                    return &[];
-                };
-                let start =
-                    events.partition_point(|event| event.position.frame != last.position.frame);
-                &events[start..]
-            })
+            .map_or(&[], Capture::last_frame)
     }
 
     pub(super) fn dma_view(&self) -> A5200DmaView {
-        project(self.video_events())
+        project(self.video_events(), A5200_LINES)
     }
 }
 
-fn project(events: &[A5200VideoEvent]) -> A5200DmaView {
+/// Lay the events of one frame out over a field of `lines` lines.
+pub(crate) fn project(events: &[A5200VideoEvent], lines: usize) -> A5200DmaView {
     let mut view = A5200DmaView {
         frame: events.last().map(|event| event.position.frame),
-        slots: vec![A5200DmaSlot::default(); A5200_LINES * A5200_CYCLES],
-        lines: vec![A5200CycleBudget::default(); A5200_LINES],
+        slots: vec![A5200DmaSlot::default(); lines * A5200_CYCLES],
+        lines: vec![A5200CycleBudget::default(); lines],
         events: Vec::new(),
         dli: A5200CycleBudget::default(),
         vbi: A5200CycleBudget::default(),
         screen: A5200CycleBudget::default(),
     };
-    let mut dli = [false; A5200_LINES];
+    let mut dli = vec![false; lines];
     for &event in events {
         let line = usize::from(event.position.scanline);
         let cycle = usize::from(event.position.cycle);
-        if line >= A5200_LINES || cycle >= A5200_CYCLES {
+        if line >= lines || cycle >= A5200_CYCLES {
             continue;
         }
         if let Detail::Slot { owner } = event.detail {
@@ -193,7 +201,7 @@ mod tests {
             already_pending: false,
         };
         capture.record(event);
-        let view = project(&capture.events);
+        let view = project(&capture.events, A5200_LINES);
         assert_eq!(view.slots[8 * A5200_CYCLES].pc, Some(0x4000));
         assert_eq!(view.slots[8 * A5200_CYCLES + 2].owner, None);
         assert_eq!(
