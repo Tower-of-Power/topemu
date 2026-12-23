@@ -309,6 +309,7 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
     /// Replay from `recovery` up to a fault that ended a pass, publish that
     /// prefix with its receipts and return the cut it reached with the fault.
     /// The replay can meet an earlier fault, which then takes its place.
+    /// Receipts of an older debug epoch are dropped first.
     ///
     /// `from` is the cut saved in `recovery`, and `entry` the observer position
     /// at that cut. The replay enters through `Composition::run_interval`, so a
@@ -335,6 +336,7 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
             domain: C::reference_domain(machine),
             edge: reference_from,
         };
+        self.system.validate_receipts();
         let mut run = Execution::new_reference(policy, start, table);
         self.system
             .retain_fault_prefix(&mut run, recovery, entry, (from, reference_from), fault)
