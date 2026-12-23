@@ -4495,7 +4495,10 @@ fn the_revealed_menu_bar_shields_the_toolbar_under_it() {
         .bounds()
         .unwrap();
     #[allow(clippy::cast_possible_truncation)] // Window coordinates.
-    let (x, top) = (((button.x0 + button.x1) / 2.) as f32, button.y0 as f32 + 8.);
+    let (x, top) = (
+        f64::midpoint(button.x0, button.x1) as f32,
+        button.y0 as f32 + 8.,
+    );
 
     // With the menu bar away, the button's top acts.
     assert_eq!(click(&mut script, [x, top]), [ShellCommand::OpenSettings]);
