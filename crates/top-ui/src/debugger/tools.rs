@@ -166,6 +166,8 @@ pub(super) enum Panel {
 pub(super) struct Request {
     panel: Panel,
     offset: usize,
+    /// The addresses the RAM watch list reads, while its panel is shown.
+    watch: Vec<watch_list::Target>,
     cdl: Option<(Option<AddressSpace>, u64)>,
     cdl_export: Option<inspection::CdlExport>,
     lspc_sprite: u32,
@@ -197,7 +199,11 @@ pub(super) enum Data {
     A7800DisplayList(Option<Box<top_host_api::A7800DisplayListView>>),
     A7800Symbols(Vec<(u16, Option<usize>)>),
     Cpu,
-    Search(usize, Option<top_host_api::MemorySearchPage>),
+    Search(
+        usize,
+        Option<top_host_api::MemorySearchPage>,
+        watch_list::Values,
+    ),
     Edits(TranscriptView, Vec<FreezeEntry>),
     Trace(TraceLogView, TraceMeta),
     Cdl(
@@ -640,6 +646,7 @@ impl Request {
             Panel::Search => Data::Search(
                 self.offset,
                 probe.memory_search_page(self.offset, search::PAGE).ok(),
+                watch_list::read_all(probe, &self.watch),
             ),
             Panel::Edits => Data::Edits(probe.mutation_transcript()?, probe.freezes()),
             Panel::Trace => {
@@ -1203,6 +1210,11 @@ impl Tools {
             jag: self.jag.request(),
             panel: self.panel,
             offset: self.search.offset,
+            watch: if self.panel == Panel::Search {
+                self.search.watch_targets()
+            } else {
+                Vec::new()
+            },
             cdl: (self.panel == Panel::Cdl)
                 .then(|| self.inspection.cdl_request())
                 .flatten(),
@@ -1558,8 +1570,9 @@ impl Tools {
                 }
                 cmd
             }
-            (Panel::Search, Data::Search(offset, page)) => {
-                self.search.show(ui, probe, running, *offset, page.as_ref())
+            (Panel::Search, Data::Search(offset, page, watched)) => {
+                self.search
+                    .show(ui, probe, running, *offset, page.as_ref(), watched)
             }
             (Panel::Edits, Data::Edits(log, freezes)) => {
                 self.inspection.edits(ui, probe, cpu, running, log, freezes)

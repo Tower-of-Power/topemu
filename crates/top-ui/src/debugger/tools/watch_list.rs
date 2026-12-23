@@ -2,8 +2,10 @@
 //! RAM watch: physical addresses and the values they hold now.
 //!
 //! A row names a storage, a byte offset and a format. Its value is read with
-//! [`Probe::peek`], which has no side effect, each time the panel is drawn. A
-//! row also shows the value it held before its last change. A freeze goes
+//! [`Probe::peek`], which has no side effect, each time the workspace takes a
+//! snapshot of the machine: the panel is drawn from that snapshot, which holds
+//! no memory of its own, so the rows it wants travel in the request. A row
+//! also shows the value it held before its last change. A freeze goes
 //! through the debugger's freeze table, like one from a search result, and a
 //! new value through the debugger's memory edits.
 //!
@@ -21,6 +23,12 @@ use top_host_api::{
 
 use super::super::{parse_address, space_digits};
 use super::search::{input, storage};
+
+/// What one row reads: a storage, a byte offset and a format.
+pub(super) type Target = (AddressSpace, u64, MemorySearchFormat);
+/// What the rows held when the snapshot was taken. `None` if the read was
+/// refused.
+pub(super) type Values = Vec<(Target, Option<i64>)>;
 
 /// The rows the list holds at most.
 const MAX_WATCHES: usize = 64;
@@ -205,11 +213,24 @@ fn fits(probe: &dyn Probe, space: AddressSpace, address: u64, width: Width) -> b
         .is_some_and(|last| address <= last)
 }
 
-fn read(probe: &dyn Probe, watch: &Watch) -> Option<i64> {
+fn read(probe: &dyn Probe, (space, address, format): Target) -> Option<i64> {
     let mut bytes = [0; 4];
-    let bytes = &mut bytes[..watch.format.width.bytes()];
-    probe.peek(watch.space, watch.address, bytes).ok()?;
-    Some(decode(watch.format, bytes))
+    let bytes = &mut bytes[..format.width.bytes()];
+    probe.peek(space, address, bytes).ok()?;
+    Some(decode(format, bytes))
+}
+
+/// Read every target from the machine itself. This runs beside the session,
+/// where the probe still reaches all of the memory.
+pub(super) fn read_all(probe: &dyn Probe, targets: &[Target]) -> Values {
+    let value = |&target: &Target| (target, read(probe, target));
+    targets.iter().map(value).collect()
+}
+
+impl Watch {
+    const fn target(&self) -> Target {
+        (self.space, self.address, self.format)
+    }
 }
 
 fn width(width: Width) -> &'static str {
@@ -252,10 +273,19 @@ impl WatchList {
         true
     }
 
-    /// Read every row where the machine stands.
-    fn sample(&mut self, probe: &dyn Probe) {
+    /// What the next snapshot has to read for this list.
+    pub(super) fn targets(&self) -> Vec<Target> {
+        self.rows.iter().map(Watch::target).collect()
+    }
+
+    /// Take the values the snapshot read. A row the snapshot did not ask for,
+    /// because it was added after the request, keeps what it shows.
+    fn sample(&mut self, values: &[(Target, Option<i64>)]) {
         for row in &mut self.rows {
-            let value = read(probe, row);
+            let target = row.target();
+            let Some(&(_, value)) = values.iter().find(|(at, _)| *at == target) else {
+                continue;
+            };
             if value != row.value {
                 if row.value.is_some() {
                     row.before = row.value;
@@ -405,7 +435,13 @@ impl WatchList {
 
     /// Draw the list below the search. Returns the freeze or the write the
     /// user asked for.
-    pub(super) fn show(&mut self, ui: &mut Ui, probe: &dyn Probe, running: bool) -> Option<Action> {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        probe: &dyn Probe,
+        running: bool,
+        values: &[(Target, Option<i64>)],
+    ) -> Option<Action> {
         ui.separator();
         ui.heading("RAM watch");
         self.take_kept(probe);
@@ -415,7 +451,7 @@ impl WatchList {
             ui.weak("Add an address here, or use Watch on a search result.");
             return None;
         }
-        self.sample(probe);
+        self.sample(values);
         let editable = probe.editable_spaces();
         let mut action = None;
         let mut removed = None;

@@ -210,10 +210,16 @@ impl Search {
         running: bool,
         offset: usize,
         page: Option<&MemorySearchPage>,
+        watched: &[(super::watch_list::Target, Option<i64>)],
     ) -> Option<Action> {
         let action = self.results(ui, probe, running, offset, page);
-        let watch = self.watch.show(ui, probe, running);
+        let watch = self.watch.show(ui, probe, running, watched);
         action.or(watch)
+    }
+
+    /// What the RAM watch list needs the next snapshot to read.
+    pub(super) fn watch_targets(&self) -> Vec<super::watch_list::Target> {
+        self.watch.targets()
     }
 
     fn results(
