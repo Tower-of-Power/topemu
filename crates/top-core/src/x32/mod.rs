@@ -1603,7 +1603,7 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
     /// States saved before the filter existed load as the bypass.
     #[must_use]
     pub const fn board_filter(&self) -> top_audio::MdBoardFilter {
-        self.machine.sys.m.board.board_filter()
+        self.machine.sys.md.board_filter()
     }
 
     /// Select the board output filter between two runs. A new value drops
@@ -1611,7 +1611,7 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
     /// input. Power-on is the bypass; `MdBoardFilter::COMMON` is the usual
     /// console.
     pub fn set_board_filter(&mut self, board: top_audio::MdBoardFilter) {
-        self.machine.sys.m.board.set_board_filter(board);
+        self.machine.sys.md.set_board_filter(board);
     }
 
     /// # Errors
