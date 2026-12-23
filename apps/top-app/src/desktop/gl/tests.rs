@@ -247,3 +247,100 @@ fn child_records_a_refused_release() {
     drop(super::Bound::new(Arc::new(Refusing), &exit));
     assert!(exit.held.load(Ordering::Acquire));
 }
+
+/// A context whose first bind waits for the test and then fails. It reports
+/// the thread that destroys it.
+struct Stuck {
+    binding: mpsc::Sender<()>,
+    release: std::sync::Mutex<mpsc::Receiver<()>>,
+    destroyed: mpsc::Sender<Option<String>>,
+}
+impl top_gfx_gl::WindowContext for Stuck {
+    fn make_current(&self) -> Result<(), String> {
+        let _ = self.binding.send(());
+        let _ = self
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(20));
+        Err("injected bind failure".into())
+    }
+    fn release(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn proc_address(&self, _: &std::ffi::CStr) -> *const std::ffi::c_void {
+        std::ptr::null()
+    }
+    fn swap(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        let thread = thread::current().name().map(str::to_owned);
+        let _ = self.destroyed.send(thread);
+    }
+}
+
+/// The desktop's builds alone, through the real way out.
+struct OnlyBuilds(super::Builds<super::Prepared>);
+impl crate::desktop::shutdown::Shutdown for OnlyBuilds {
+    fn close(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn settle_builds(&mut self, limit: Duration) -> bool {
+        self.0.finish(limit)
+    }
+    fn keep_builds(&mut self) {
+        self.0.keep_until_exit();
+    }
+    fn release_window(&mut self) {}
+}
+
+/// Issue 207: Quit runs out of time for a build, the desktop is dropped, and
+/// the build then fails before the process has exited. The context must not
+/// be destroyed on the build's thread, which has already released GL.
+#[test]
+fn a_build_that_outlives_quit_does_not_destroy_the_context() {
+    use crate::desktop::shutdown::{Leave, shut_down};
+    use std::sync::{Arc, atomic::Ordering};
+    let (binding_tx, binding) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let (destroyed_tx, destroyed) = mpsc::channel();
+    let context = Arc::new(Stuck {
+        binding: binding_tx,
+        release: std::sync::Mutex::new(wait),
+        destroyed: destroyed_tx,
+    });
+    let compile = super::start_build(
+        "scanlines",
+        context,
+        top_gfx_gl::BuiltIn::ALL[0],
+        [64, 32],
+        std::convert::identity,
+    );
+    let state = Arc::clone(&compile.state);
+    let mut desktop = OnlyBuilds(super::Builds::default());
+    desktop.0.start(compile);
+    binding
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the build binds the context");
+
+    let quitting = Instant::now();
+    let leave = shut_down(&mut desktop, |_| Ok(()));
+    assert!(
+        quitting.elapsed() < Duration::from_secs(5),
+        "Quit is bounded"
+    );
+    assert!(matches!(leave, Leave::Exit { code: 0, .. }), "{leave:?}");
+    drop(desktop);
+
+    release.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while state.load(Ordering::Acquire) == super::RUNNING {
+        assert!(Instant::now() < until, "the build ends");
+        thread::sleep(Duration::from_millis(1));
+    }
+    // The build has dropped every reference of its own by now.
+    assert_eq!(destroyed.try_recv(), Err(mpsc::TryRecvError::Empty));
+}

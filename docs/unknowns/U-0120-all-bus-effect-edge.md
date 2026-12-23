@@ -33,7 +33,7 @@ Per bus, a self-measuring ROM: one CPU writes a location the other can observe (
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-core/src/md/scheduler.rs` (`timing_with_refresh`) for the Mega Drive buses.
 
 ADR interim (`docs/adr/0002-timebase-and-scheduling.md` §0 and §4.2): `effect` is a per-target table entry, and the placeholder is the end of the cycle. `grant < effect ≤ end`. The target changes once. A spec that knows an earlier strobe moves the table entry; it does not add a second write.
 

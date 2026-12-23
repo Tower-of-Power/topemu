@@ -630,7 +630,12 @@ impl MdSettings {
             strap,
             port_option(0),
             port_option(1),
-            option("md_strict_video", "Strict video", "hacks", TOGGLE, 0),
+            OptionDef {
+                // A video choice by subject, but it changes the machine:
+                // integrity mode locks it.
+                enhancement: Some(EnhancementClass::MachineAltering),
+                ..option("md_strict_video", "Strict video", "video", TOGGLE, 0)
+            },
             OptionDef {
                 description: "Selects the colour table used for video output.".into(),
                 takes_effect_on_load: false,

@@ -3120,6 +3120,7 @@ impl Probe for DebugSession {
 }
 
 pub(crate) mod sms;
+mod sms_faults;
 
 const M68K_SR: &[RegisterFlag] = &[
     flag("T", 15),
