@@ -4,7 +4,9 @@ use core::num::NonZeroU64;
 use top_core::{
     System,
     av::{self, FieldPrefix},
-    sms::{FIELD_TICKS, GgPair, GgPairSessionIdentity, GgSeat, SmsInput},
+    sms::{
+        FIELD_TICKS, GgPair, GgPairExt, GgPairSessionIdentity, GgPairStateExt, GgSeat, SmsInput,
+    },
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError,

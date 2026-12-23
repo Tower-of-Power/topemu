@@ -3,7 +3,10 @@ use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, sync::Arc, vec, vec:
 
 use top_core::neogeo::prelude::*;
 use top_core::ngcd::prelude::*;
-use top_core::{Composition, Md, System};
+use top_core::{
+    Composition, Md, System,
+    sms::{GgPairExt, GgPairStateExt},
+};
 use top_host_api::{StateError, Time};
 use top_state::{Cursor, Put, Scratch, ack};
 
