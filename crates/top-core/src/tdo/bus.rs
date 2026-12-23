@@ -649,7 +649,7 @@ impl TdoBus {
     pub(super) fn is_plain_memory(&self, kind: CycleKind, size: Size, addr: u32) -> bool {
         let ram = addr < 0x0030_0000 && self.ram_target(addr).is_some();
         let rom = matches!(addr, 0x0300_0000..=0x030f_ffff | 0x0600_0000..=0x060f_ffff);
-        addr.is_multiple_of(4)
+        addr.trailing_zeros() >= 2
             && size == Size::Long
             && !matches!(kind, CycleKind::RmwRead | CycleKind::RmwWrite)
             && (ram || rom && !kind.is_write())
