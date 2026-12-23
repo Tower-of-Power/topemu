@@ -402,18 +402,19 @@ impl NesExt for System<Nes> {
     }
 
     fn set_pad(&mut self, port: usize, buttons: u8) {
-        with_live_machine(self, |machine| machine.joy.set_pad(port, buttons));
+        self.access(&owner::KEY)
+            .drive(|machine| machine.joy.set_pad(port, buttons));
     }
 
     fn set_pad2_mic(&mut self, active: bool) {
-        with_live_machine(self, |machine| {
+        self.access(&owner::KEY).drive(|machine| {
             let profile = machine.config.profile;
             machine.joy.set_mic_ptt(profile, active);
         });
     }
 
     fn set_pad2_mic_level(&mut self, active: bool) {
-        with_live_machine(self, |machine| {
+        self.access(&owner::KEY).drive(|machine| {
             let profile = machine.config.profile;
             machine.joy.set_mic_level(profile, active);
         });
@@ -515,7 +516,8 @@ impl NesExt for System<Nes> {
     }
 
     fn nes_set_expansion_sample(&mut self, sample: i16) {
-        with_live_machine(self, |machine| machine.set_expansion_sample(sample));
+        self.access(&owner::KEY)
+            .drive(|machine| machine.set_expansion_sample(sample));
     }
 
     fn nes_shutter_eye(&self) -> Option<crate::sms::ShutterEye> {
@@ -620,12 +622,10 @@ impl NesExt for System<Nes> {
         let pages = self.machine().cheat_ram_pages(patches);
         let mut changed = false;
         for (id, page, bytes) in pages {
-            // KERNEL-GAP: import a page through the state write barrier without
-            // advancing the debug epoch. Called once per retained field by
-            // `NesSession`. It must stamp the block for incremental snapshots
-            // and keep resume waivers and pending hits, which
-            // `MachineAccess::import_page` discards by advancing the epoch.
-            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+            changed |= self
+                .access(&owner::KEY)
+                .patch_page(id, page, &bytes)
+                .unwrap_or(false);
         }
         changed
     }
@@ -715,15 +715,18 @@ impl NesDebugExt for System<Nes> {
     }
 
     fn attach_scripted_dmc(&mut self, requester: ScriptedDmcRequester) {
-        with_live_machine(self, |machine| machine.attach_scripted_dmc(requester));
+        self.access(&owner::KEY)
+            .drive(|machine| machine.attach_scripted_dmc(requester));
     }
 
     fn set_scripted_dmc(&mut self, requester: Option<ScriptedDmcRequester>) {
-        with_live_machine(self, |machine| machine.set_scripted_dmc(requester));
+        self.access(&owner::KEY)
+            .drive(|machine| machine.set_scripted_dmc(requester));
     }
 
     fn clear_scripted_dmc(&mut self) {
-        with_live_machine(self, NesMachine::clear_scripted_dmc);
+        self.access(&owner::KEY)
+            .drive(NesMachine::clear_scripted_dmc);
     }
 
     fn run_stoppable<O, R>(
@@ -850,21 +853,11 @@ impl NesDebugExt for System<Nes> {
             |_| NesEditError::Refused,
             |machine| {
                 let changes = edit_memory(machine, edits)?;
-                let changed = !changes.is_empty();
-                Ok((changes, changed))
+                let edited = !changes.is_empty();
+                Ok((changes, edited))
             },
         )
     }
-}
-
-/// Change live board inputs in place, outside the edit and admission counters.
-// KERNEL-GAP: change canonical machine state without advancing the debug
-// epoch or the admission count. Called by the live pad, microphone, held
-// expansion stem and scripted DMC setters, which tests and direct hosts use
-// between runs. It must keep the published cut and the accepted debugger
-// history. `with_auxiliary` does this but is documented for auxiliary data.
-fn with_live_machine<T>(system: &mut System<Nes>, op: impl FnOnce(&mut NesMachine) -> T) -> T {
-    system.access(&owner::KEY).with_auxiliary(op)
 }
 
 /// Resolve and apply debugger edits at an instruction boundary.

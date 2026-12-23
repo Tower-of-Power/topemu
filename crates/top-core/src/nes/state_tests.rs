@@ -142,7 +142,7 @@ fn famicom_shutter_portable_v5_migration_keeps_board_state() {
     let body = id + 23;
     prior[body..body + 4].copy_from_slice(&epoch);
     prior[body + 14..body + 18].copy_from_slice(&epoch);
-    let fingerprint = file::FileMachine::prior_file_fingerprint(&source.machine(), 17).unwrap();
+    let fingerprint = file::FileMachine::prior_file_fingerprint(source.machine(), 17).unwrap();
     prior[end - 25..end - 9].copy_from_slice(&fingerprint);
     update_checksum(&mut prior, id, end);
 
@@ -218,7 +218,7 @@ fn nes_peripherals_portable_v6_migration_preserves_board_zapper_and_shutter() {
     let body = id + 23;
     prior[body..body + 4].copy_from_slice(&epoch);
     prior[body + 14..body + 18].copy_from_slice(&epoch);
-    let fingerprint = file::FileMachine::prior_file_fingerprint(&source.machine(), 18).unwrap();
+    let fingerprint = file::FileMachine::prior_file_fingerprint(source.machine(), 18).unwrap();
     prior[end - 25..end - 9].copy_from_slice(&fingerprint);
     update_checksum(&mut prior, id, end);
 

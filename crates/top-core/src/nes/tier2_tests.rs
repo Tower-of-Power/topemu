@@ -585,11 +585,11 @@ fn bandai_eeprom(mapper: u8, submapper: u8, prg_memory: u8) {
     }
     .bytes();
     let mut sys = boot(&rom);
+    let address = 0x35;
     tamper(&mut sys, |m| {
         let cart = &mut m.cart;
         assert_eq!(cart.peek_cpu(0x6000, 0xa5).resolve(0xa5), 0xb5);
         assert_eq!(prg_ram_range(cart), None);
-        let address = 0x35;
         serial_start(cart);
         if mapper == 16 {
             serial_byte(cart, 0xa0);
