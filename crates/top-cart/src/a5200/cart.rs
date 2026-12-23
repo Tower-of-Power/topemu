@@ -8,7 +8,10 @@ use super::Scheme;
 
 /// Mapper state of any 5200 scheme. Unused registers are zero. Bounty Bob
 /// keeps the `$4000` and `$5000` window banks, `SuperCart` its bank in the first.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+///
+/// There is no scheme-independent cold value: [`Cartridge::state`] reports the
+/// mounted cartridge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CartState {
     /// CART type ID of the mounted scheme.
     scheme: u8,
@@ -380,7 +383,11 @@ mod tests {
         let mut cart = Cartridge::new(Scheme::Linear8, rom(0x2000)).unwrap();
         let state = cart.state();
         assert_eq!(cart.restore(state), Ok(()));
-        assert!(cart.restore(CartState::default()).is_err());
+        let foreign = CartState {
+            scheme: 0,
+            banks: [0; 2],
+        };
+        assert!(cart.restore(foreign).is_err());
     }
 
     /// Each 4 KiB chunk holds its own index.

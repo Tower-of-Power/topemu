@@ -10,11 +10,15 @@
 //! 3. `HuC6280` §§7–8 document level-sensitive IRQ1/IRQ2 and deferred
 //!    acceptance until block retirement. Require an eligible sample and a
 //!    later sample confirming withdrawal during that same block instruction.
+//! 4. `HuC6270` quirk 1 gives one PC Engine VDC $8000 populated words. A write
+//!    above them is dropped and still advances the address, and nothing is
+//!    mirrored (single-source, Mesen2). U-1628 covers reads there. The VDC
+//!    serves the write later than the port access, so no instruction is named.
 //!
-//! `HuC6270` quirk 1 permits reusing the low write latch. There is no general
+//! `HuC6270` quirk 1 also permits reusing the low write latch. There is no general
 //! requirement for consecutive ST0/ST1/ST2 writes.
 
-use top_core::pce::{PceFact, PceObservation, TransferPhase};
+use top_core::pce::{PceFact, PceObservation, TransferPhase, VideoOwner};
 use top_host_api::{
     PceAccessRole, PceAddress, PceFault, PceFaultKind, PceFaultsView, ProfileAddress, Time,
 };
@@ -24,7 +28,7 @@ const PAD_USUAL_CLOCKS: u64 = 27;
 
 #[derive(Default)]
 pub(super) struct Faults {
-    rows: [Option<PceFault>; 4],
+    rows: [Option<PceFault>; 5],
     select: Option<(Time, u8)>,
     instruction: Option<ProfileAddress>,
     block: bool,
@@ -81,6 +85,20 @@ impl Faults {
             PceFact::ActivePaletteWrite => {
                 self.report(1, PceFaultKind::ActivePaletteWrite, at, None, None);
             }
+            PceFact::VideoBus {
+                owner: VideoOwner::CpuPort,
+                address,
+                write: true,
+                storage: None,
+                ..
+            } => {
+                self.report(4, PceFaultKind::UnpopulatedVramWrite, at, None, None);
+                if let Some(row) = &mut self.rows[4] {
+                    // The queued write can follow the instruction that asked for it.
+                    row.instruction = None;
+                    row.vram = Some(address);
+                }
+            }
             PceFact::IrqSample { raw, masked } if self.block => {
                 for (index, bit) in [(0, 1), (1, 2)] {
                     if masked & bit != 0 {
@@ -125,6 +143,7 @@ impl Faults {
             instruction: self.instruction,
             interval,
             source,
+            vram: None,
         });
         row.last = at;
         row.count = row.count.saturating_add(1);
@@ -136,6 +155,7 @@ impl Faults {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use top_core::MemId;
 
     #[test]
     fn only_observed_eligible_pulses_that_disappear_inside_the_block_are_reported() {
@@ -156,5 +176,49 @@ mod tests {
         assert_eq!(view.findings[0].kind, PceFaultKind::BlockIrqWithdrawn);
         assert_eq!(view.findings[0].source, Some(2));
         assert_eq!(view.findings[0].interval, Some(9));
+    }
+
+    #[test]
+    fn only_a_cpu_write_to_an_unpopulated_word_is_reported() {
+        let mut faults = Faults::default();
+        let store = MemId {
+            path: *b"VRAM",
+            key: 0,
+        };
+        for (owner, address, write, storage) in [
+            (VideoOwner::CpuPort, 0x7fff, true, Some(store)),
+            (VideoOwner::CpuPort, 0x8000, false, None),
+            (VideoOwner::VramDma, 0x8000, true, None),
+        ] {
+            faults.event(video(owner, address, write, storage));
+        }
+        assert!(faults.view().findings.is_empty());
+        for address in [0x8000, 0x8001] {
+            faults.event(video(VideoOwner::CpuPort, address, true, None));
+        }
+        let view = faults.view();
+        assert_eq!(view.findings.len(), 1);
+        let found = view.findings[0];
+        assert_eq!(found.kind, PceFaultKind::UnpopulatedVramWrite);
+        assert_eq!((found.vram, found.count), (Some(0x8001), 2));
+        assert_eq!(found.instruction, None);
+    }
+
+    fn video(
+        owner: VideoOwner,
+        address: u16,
+        write: bool,
+        storage: Option<MemId>,
+    ) -> PceObservation {
+        PceObservation {
+            at: Time::pce(3 * Grid::MASTER),
+            fact: PceFact::VideoBus {
+                owner,
+                address,
+                word: 0,
+                write,
+                storage,
+            },
+        }
     }
 }

@@ -2678,7 +2678,8 @@ impl Staged {
     }
 
     /// SHA-1 of the primary cartridge bytes the session starts with, or the
-    /// catalogue identity of a PC Engine disc.
+    /// catalogue identity of a PC Engine disc. A Neo Geo game is named by its
+    /// normalized 68000 program.
     pub fn rom_sha1(&self) -> String {
         if let Some(sha1) = self.pce_disc_sha1() {
             return sha1.into();
@@ -2689,6 +2690,7 @@ impl Staged {
             Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
             Launch::Nes(nes) => nes.canonical_payload(),
             Launch::Pce(pce) => pce.canonical_rom_bytes(),
+            Launch::NeoGeo(neogeo) => neogeo.cheat_program().unwrap_or(&[]),
             Launch::Jag(jag) => jag
                 .launch
                 .cartridge
@@ -2697,6 +2699,11 @@ impl Staged {
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
+    }
+
+    /// Whether [`Self::rom_sha1`] names one game, so its cheats have a place.
+    pub(crate) fn names_one_game(&self) -> bool {
+        !matches!(&self.launch, Launch::NeoGeo(neogeo) if neogeo.cheat_program().is_none())
     }
 
     pub(crate) fn pce_disc_sha1(&self) -> Option<&str> {

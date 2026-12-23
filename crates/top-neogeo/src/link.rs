@@ -13,7 +13,7 @@
 use top_state::pod_struct;
 
 /// The command and reply latches and the NMI level.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Link {
     command: u8,
     reply: u8,
@@ -36,14 +36,34 @@ pub struct NmiSample {
     pub edge_id: u64,
 }
 
+impl Default for Link {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl Link {
+    /// Power-on and reset values (quirk 10).
+    const RESET: Self = Self {
+        // Both latches read zero and no command is pending.
+        command: 0,
+        reply: 0,
+        pending: false,
+        // The Z80 has not enabled NMIs, so the level is low.
+        enabled: false,
+        level: false,
+        // A restarted Z80 has seen no edge.
+        edges: 0,
+        edge_at: 0,
+    };
+
     /// Reset: the NMI enable is cleared, a pending command is acknowledged and
     /// both latches read zero.
     ///
     /// The Z80 restarts with it, so the edge count restarts too: a restarted
     /// Z80 has seen no edge and must not see a stale one.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self::RESET;
     }
 
     fn refresh(&mut self, at: u64) {

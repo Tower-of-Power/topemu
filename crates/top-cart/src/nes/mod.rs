@@ -624,8 +624,9 @@
 //!     - Bit 4 — PRG-RAM chip-enable disable on `MMC1B`/`MMC1C` (`0` = enabled,
 //!       `1` = disabled, returning CPU open bus in Mesen2 `BaseMapper.cpp:854-864` vs
 //!       `$00` in ares `hvc-sxrom.cpp:134-141`; see `U-1140`). On **`MMC1A`** (also
-//!       assigned iNES Mapper `155`, `MMC1_155.h:7-12`), bit 4 does not exist
-//!       and PRG-RAM is always enabled \[1]\[2].
+//!       assigned iNES Mapper `155`, `MMC1_155.h:7-12`), PRG-RAM is always
+//!       enabled \[1]\[2], and bit 4 changes the fixed bank instead (quirk 5 of
+//!       `mmc1.rs`).
 //! - **Board wiring variants (`SxROM` family):**
 //!   - **`SEROM` / `SHROM` / `SH1ROM` (NES 2.0 Submapper 5):** Fixed 32 KiB
 //!     PRG-ROM (`PRG A14` wired directly to `CPU A14`; PRG banking bits ignored)

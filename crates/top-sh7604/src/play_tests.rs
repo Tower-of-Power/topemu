@@ -88,7 +88,7 @@ fn sdram_snapshot_survives_every_cut_in_the_twelve_clock_tail() {
         }; // MOV #42,R0
         assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, cut, true), cut);
         assert!(p.matches_cpu(&cpu.s, cut));
-        assert_eq!((p.peer, p.owed, cpu.s.retired), (3, 12, 0));
+        assert_eq!((p.peer, p.owed, cpu.retired), (3, 12, 0));
         bus.backing = 0xe011_0009;
         let mut at = cut;
         while at < 14 * TICK {
@@ -96,7 +96,7 @@ fn sdram_snapshot_survives_every_cut_in_the_twelve_clock_tail() {
         }
         assert_eq!(bus.captures.get(), 1);
         assert_eq!(
-            (cpu.s.regs.r[0], cpu.s.retired, p.peer, p.md),
+            (cpu.s.regs.r[0], cpu.retired, p.peer, p.md),
             (42, 1, 10, 36)
         );
     }
@@ -112,14 +112,14 @@ fn cart_fill_reads_eight_ascending_words_then_charges_one_tail() {
     for cut in 1..=61 * TICK {
         cpu.play_turn(&mut p, &mut bus, cut - 1, cut, true);
         assert!(p.matches_cpu(&cpu.s, cut));
-        assert_eq!(cpu.s.retired, 0);
+        assert_eq!(cpu.retired, 0);
     }
     assert_eq!(bus.words.len(), 8);
     for (i, &word) in (0u32..).zip(&bus.words) {
         assert_eq!(word, (0x0200_0000 + i * 2, (7 + 6 * u64::from(i)) * TICK));
     }
     cpu.play_turn(&mut p, &mut bus, 61 * TICK, 62 * TICK, true);
-    assert_eq!(cpu.s.retired, 1);
+    assert_eq!(cpu.retired, 1);
 }
 
 #[test]
@@ -278,7 +278,7 @@ fn immediate_sdram_keeps_the_completion_latches_at_the_next_cut() {
                 cpu.s.regs.r[1] - alias,
                 cpu.s.values,
                 cpu.s.operand,
-                cpu.s.retired,
+                cpu.retired,
                 p.value,
                 p.owed,
                 bus.backing,
@@ -299,7 +299,7 @@ fn sleep_repeats_until_sampled_irq_without_skipping_the_issue_clock() {
         let mut bus = Memory::default();
         assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, TICK, true), TICK);
         assert_eq!(cpu.s.regs.pc, pc + if irq { 2 } else { 0 });
-        assert_eq!((cpu.s.retired, p.owed, p.peer), (1, 1, 4));
+        assert_eq!((cpu.retired, p.owed, p.peer), (1, 1, 4));
         assert!(p.matches_cpu(&cpu.s, TICK));
     }
 }
@@ -322,7 +322,7 @@ fn a_free_line_leaves_the_state_of_its_eight_free_words() {
             (
                 bus.words.len(),
                 cpu.s.now,
-                cpu.s.retired,
+                cpu.retired,
                 cpu.s.regs.r,
                 cpu.s.regs.pc,
                 cpu.s.cache.tags,

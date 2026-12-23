@@ -716,7 +716,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         // wait. This residual must not be interpreted as UI-only CPU work.
         let frontend = elapsed
             .saturating_sub(timing.encode + timing.submit + timing.drawable.unwrap_or_default());
-        recorder.sink.push(RecordRow::Frame(Frame {
+        recorder.sink.push(RecordRow::Frame(Box::new(Frame {
             host_ns: u64::try_from(returned.as_nanos()).unwrap_or(u64::MAX),
             interval_ms,
             emulation_ms: field.map(|f| f.emulation.as_secs_f64() * 1000.),
@@ -738,7 +738,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             fast_forward: status.fast_forward.is_some(),
             rewind: status.rewinding,
             latency: latency.unwrap_or_default(),
-        }));
+        })));
     }
 }
 
