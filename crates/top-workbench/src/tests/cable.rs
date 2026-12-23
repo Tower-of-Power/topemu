@@ -545,6 +545,27 @@ fn the_speculative_schedule_cannot_be_told_from_the_reference() {
     }
 }
 
+/// A drives for the first time one tick before the last of the turn and
+/// yields. The value it causes ends the round just there, a tick earlier than
+/// what A was handed. A is in its place and does not run again.
+#[test]
+fn a_seat_that_yields_at_the_new_end_of_a_round_stays_there() {
+    let quiet = 1 << 40;
+    let mut alone = Node::new(1, 40);
+    let drive = (0..1000).find(|_| alone.tick(None).is_some()).unwrap();
+    let [reference, ahead] = [Schedule::Lockstep, Schedule::Speculative].map(|schedule| {
+        let nodes = vec![Node::new(1, 40), Node::new(2, quiet)];
+        let mut bench = linked(nodes, Bus::new(1, drive + 2, None));
+        bench.set_schedule(schedule);
+        run(&mut bench, &mut Still(Silence::default()), 1);
+        bench
+    });
+    assert_eq!(machines(&ahead), machines(&reference));
+    // One run up to the drive and one tick with its echo, for both.
+    let work = ahead.seats().map(|(_, node)| (node.turns, node.restores));
+    assert_eq!(work.collect::<Vec<_>>(), [(2, 0); 2]);
+}
+
 #[test]
 fn a_seat_on_two_cables_hears_both_in_order_of_time() {
     let [reference, ahead] = [Schedule::Lockstep, Schedule::Speculative].map(|schedule| {
