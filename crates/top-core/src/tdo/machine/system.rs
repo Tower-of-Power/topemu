@@ -23,7 +23,7 @@ use top_state::{
 };
 use top_time::{TdoStandard, TdoTimebase, Time};
 
-use super::{BEHAVIOUR_EPOCH, TABLE, Tdo, TdoMachine, VideoOut};
+use super::{TABLE, Tdo, TdoMachine, VideoOut, behaviour_epoch};
 use crate::{
     Composition, Exec, Execution, Inspect, MachineOwner, Play, Rewind, RunOutcome, System,
     tdo::{
@@ -68,7 +68,7 @@ impl Tdo {
         let parameters = TdoParameters::new(config, &firmware, disc.as_ref());
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
-            behaviour_epoch: BEHAVIOUR_EPOCH,
+            behaviour_epoch: behaviour_epoch(config.execution),
             tables: TABLE.fingerprint(),
             continuations: &[],
             host_event_capacity: 0,

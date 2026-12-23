@@ -1340,6 +1340,7 @@ fn option_identity_separation_rejects_cross_option_states_atomically() {
         ..stock_cfg
     };
     let fast_cel_cfg = stock_cfg.with_cel_speed(TdoCelSpeed::Fast);
+    let play_cfg = stock_cfg.with_execution(TdoExecutionProfile::Play);
 
     let mut stock = System::<Tdo>::tdo_power_on(stock_cfg, fw.clone(), INSTANCE).unwrap();
     run_to(&mut stock, 200_000);
@@ -1347,7 +1348,7 @@ fn option_identity_separation_rejects_cross_option_states_atomically() {
     let stock_pos = positional_bytes(&stock);
     let stock_file = file_bytes(&stock);
 
-    for other_cfg in [fast_cd_cfg, overclock_cfg, fast_cel_cfg] {
+    for other_cfg in [fast_cd_cfg, overclock_cfg, fast_cel_cfg, play_cfg] {
         let mut other = System::<Tdo>::tdo_power_on(other_cfg, fw.clone(), INSTANCE).unwrap();
         assert_ne!(other.tdo_state_identity().0, stock_id);
         let before = xxh64(0, &positional_bytes(&other));

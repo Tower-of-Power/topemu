@@ -31,6 +31,7 @@ use top_time::Time;
 use super::{
     Tdo, TdoDebugExt, TdoExt, TdoMachine,
     bus::{TdoBus, TdoTarget},
+    config::TdoExecutionProfile,
     machine::{KEY, VideoOut, drive, finish_pcm},
     video::{NoVideo, SinkOut},
 };
@@ -234,6 +235,8 @@ pub enum Error {
     InvalidRule,
     UnknownRule,
     Unavailable,
+    /// Tracing, stops and replay need the Exact execution profile.
+    PlayProfile,
     State(StateError),
 }
 
@@ -976,6 +979,15 @@ impl Debugger {
         }
     }
 
+    /// Admits an operation that depends on the Exact schedule (ADR-0026).
+    fn permit_exact(&self) -> Result<(), Error> {
+        self.permit()?;
+        match self.system.tdo_config().execution {
+            TdoExecutionProfile::Exact => Ok(()),
+            TdoExecutionProfile::Play => Err(Error::PlayProfile),
+        }
+    }
+
     fn allocate_id(&mut self) -> Result<u64, Error> {
         let id = self.next_id;
         self.next_id = id.checked_add(1).ok_or(Error::Unavailable)?;
@@ -983,9 +995,9 @@ impl Debugger {
     }
 
     /// # Errors
-    /// Refuses integrity sessions or selectors outside the CPU's address space.
+    /// Refuses integrity sessions, the Play profile, or selectors outside the CPU's address space.
     pub fn set_rule(&mut self, rule: Rule) -> Result<u64, Error> {
-        self.permit()?;
+        self.permit_exact()?;
         let valid = match (rule.space, rule.access) {
             (Space::Arm, _) => true,
             (Space::Data, Access::Read | Access::Write)
@@ -1022,9 +1034,9 @@ impl Debugger {
     }
 
     /// # Errors
-    /// Refuses integrity sessions or exhausted rule IDs.
+    /// Refuses integrity sessions, the Play profile, or exhausted rule IDs.
     pub fn step(&mut self, cpu: Cpu, mode: Step) -> Result<u64, Error> {
-        self.permit()?;
+        self.permit_exact()?;
         let id = self.allocate_id()?;
         if self
             .nav
@@ -1045,9 +1057,9 @@ impl Debugger {
     }
 
     /// # Errors
-    /// Refuses integrity sessions.
+    /// Refuses integrity sessions or the Play profile.
     pub fn record(&mut self, enabled: bool) -> Result<(), Error> {
-        self.permit()?;
+        self.permit_exact()?;
         if enabled != self.recording {
             self.history.sample_start = None;
             self.history.sample.clear();
@@ -1059,9 +1071,9 @@ impl Debugger {
     /// Enable SWI tracing with a passive guest metadata resolver, or suspend it.
     ///
     /// # Errors
-    /// Refuses integrity sessions.
+    /// Refuses integrity sessions or the Play profile.
     pub fn record_swi(&mut self, resolver: Option<SwiResolver>) -> Result<(), Error> {
-        self.permit()?;
+        self.permit_exact()?;
         self.swi_resolver = resolver;
         Ok(())
     }
@@ -1235,9 +1247,9 @@ impl Debugger {
     /// Advance with instruction tracking for an attached ARM debugger.
     ///
     /// # Errors
-    /// Refuses integrity sessions or an invalid target or state.
+    /// Refuses integrity sessions, the Play profile, or an invalid target or state.
     pub fn run_for_arm_debugger(&mut self, target: Time) -> Result<Outcome, Error> {
-        self.permit()?;
+        self.permit_exact()?;
         self.run(target, &mut NoVideo, &mut (), Capture::ArmPc)
     }
 

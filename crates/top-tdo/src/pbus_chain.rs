@@ -394,7 +394,7 @@ impl TdoPbusState {
     ///
     /// # Errors
     /// Returns `InvalidScalar` if the deadline falls outside the current phase window.
-    pub fn validate_cut(&self, cut: u64, clock: u64) -> Result<(), StateError> {
+    pub fn validate_cut(&self, serviced: u64, cut: u64, clock: u64) -> Result<(), StateError> {
         let window = if self.phase == Phase::Load {
             LOAD_CLOCKS
         } else {
@@ -402,7 +402,7 @@ impl TdoPbusState {
         };
         if self
             .next_edge
-            .is_some_and(|edge| edge < cut || edge - cut > clock * window)
+            .is_some_and(|edge| edge < serviced || edge.saturating_sub(cut) > clock * window)
         {
             return Err(StateError::InvalidScalar);
         }

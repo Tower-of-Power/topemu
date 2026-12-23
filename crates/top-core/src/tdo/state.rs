@@ -22,8 +22,8 @@ use top_time::{TdoStandard, TdoTimebase, Time};
 
 use super::{
     bus::{self, TdoBoardState},
-    config::{ROM_LEN, TdoConfig, TdoFirmware},
-    machine::{BEHAVIOUR_EPOCH, POLICY, TdoMachine},
+    config::{ROM_LEN, TdoConfig, TdoExecutionProfile, TdoFirmware},
+    machine::{TdoMachine, behaviour_epoch, play, policy},
     xbus::{
         DRIVE_CHUNK, DRIVE_VERSION, MeiDriveState, TdoDisc, XBUS_CHUNK, XBUS_VERSION,
         XbusFabricState,
@@ -128,8 +128,8 @@ impl TdoParameters {
     pub(super) fn fingerprint(&self) -> [u8; 16] {
         let mut digest = Sha256::new();
         digest.update(b"tdo");
-        digest.update(POLICY);
-        digest.update(BEHAVIOUR_EPOCH.to_le_bytes());
+        digest.update(policy(self.config.execution));
+        digest.update(behaviour_epoch(self.config.execution).to_le_bytes());
         digest.update(self.config.seed.to_le_bytes());
         digest.update(self.identity_bytes);
         let mut fingerprint = [0u8; 16];
@@ -152,7 +152,7 @@ impl TdoParameters {
                 },
                 IdentityField {
                     name: "composition",
-                    bytes: POLICY,
+                    bytes: policy(self.config.execution),
                 },
                 IdentityField {
                     name: "profile, asic, clock, firmware",
@@ -288,11 +288,13 @@ impl Stateful for TdoMachine {
         s.pbus
             .validate(TdoTimebase::new(config.config.profile.standard()))?;
         s.audio.validate()?;
+        // Play grants DMA without ARM60 contention, so grants can overlap.
+        let exact = config.config.execution == TdoExecutionProfile::Exact;
         let grant = s.madam.active_dma_effect();
         if (s.pbus.frame_open() && !s.madam.pbus_requested())
             || (s.madam.pbus_effect().is_some() && s.pbus.next_edge().is_some())
-            || (grant.is_some() && (s.board.in_flight_active || s.board.arm_swap_locked))
-            || (s.board.arm_retry_at.is_some() && s.board.arm_retry_at != grant)
+            || (exact && grant.is_some() && (s.board.in_flight_active || s.board.arm_swap_locked))
+            || (s.board.arm_retry_at.is_some() && (!exact || s.board.arm_retry_at != grant))
             || ((s.board.in_flight_active || s.board.arm_swap_locked)
                 && s.board.arm_swap_locked != matches!(s.board.in_flight_kind, 6 | 7))
             || (s.xbus.dma_active
@@ -319,26 +321,34 @@ impl Stateful for TdoMachine {
         let cel_delay_bound = MAX_CEL_DELAY_B_TICKS.saturating_mul(u64::from(bus_period));
         let matrix_delay_bound = MAX_MATRIX_DELAY_B_TICKS.saturating_mul(u64::from(bus_period));
         let matrix_phase = s.madam.matrix_phase();
+        // A Play cut can leave devices waiting at the start of its turn.
+        let exact = config.config.execution == TdoExecutionProfile::Exact;
+        let serviced = if exact {
+            cut.edge
+        } else {
+            play::turn_start(cut.edge, timebase)
+        };
         let bad_matrix_cut = match matrix_phase {
             MatrixPhase::Idle => false,
             MatrixPhase::Running => {
-                s.madam.matrix_early_at() < cut.edge
-                    || s.madam.matrix_ready_at() < cut.edge
+                s.madam.matrix_early_at() < serviced
+                    || s.madam.matrix_ready_at() < serviced
                     || s.madam.matrix_early_at() > cut.edge.saturating_add(matrix_delay_bound)
                     || s.madam.matrix_ready_at() > cut.edge.saturating_add(matrix_delay_bound)
             }
             MatrixPhase::Finishing => {
                 s.madam.matrix_early_at() > cut.edge
-                    || s.madam.matrix_ready_at() < cut.edge
+                    || s.madam.matrix_ready_at() < serviced
                     || s.madam.matrix_ready_at() > cut.edge.saturating_add(matrix_delay_bound)
             }
         };
         if s.madam.active_dma_effect().is_some_and(|effect| {
-            effect < cut.edge
-                || effect - cut.edge > dma_duration
-                || effect
-                    .checked_sub(dma_duration)
-                    .is_none_or(|grant| grant < s.board.in_flight_end)
+            effect < serviced
+                || effect.saturating_sub(cut.edge) > dma_duration
+                || exact
+                    && effect
+                        .checked_sub(dma_duration)
+                        .is_none_or(|grant| grant < s.board.in_flight_end)
         }) || s.madam.audio_gap_until() > cut.edge.saturating_add(gap_duration)
             || s.madam.cel_ready_at() > cut.edge.saturating_add(cel_delay_bound)
             || bad_matrix_cut
@@ -350,8 +360,9 @@ impl Stateful for TdoMachine {
             return Err(StateError::InvalidScalar);
         }
         s.board.validate_cut(cut.edge)?;
-        s.pbus.validate_cut(cut.edge, u64::from(timebase.dspp()))?;
-        s.audio.validate_cut(cut.edge, timebase)
+        s.pbus
+            .validate_cut(serviced, cut.edge, u64::from(timebase.dspp()))?;
+        s.audio.validate_cut(serviced, cut.edge, timebase)
     }
 
     top_state::ordered_blocks!(
