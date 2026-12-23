@@ -2464,10 +2464,13 @@ impl RuntimeRewind for top_session::NesSession {
 struct LinkedGbSession {
     pair: top_session::gb_pair::GbPairSession,
     saves: [Option<PathBuf>; 2],
+    mobile: Option<crate::gb_mobile::MemoryFile>,
 }
 
 impl crate::Runtime {
-    /// Start a paused pair with an independent durable worker for each battery slot.
+    /// Start a paused pair with an independent durable worker for each battery
+    /// slot and for the memory of an attached Mobile Adapter GB. The receiver
+    /// reports failures of the last one.
     ///
     /// # Errors
     /// Returns runtime startup or battery-slot errors.
@@ -2476,15 +2479,29 @@ impl crate::Runtime {
         pair: top_session::gb_pair::GbPairSession,
         folder: &Path,
         options: crate::RuntimeOptions,
-    ) -> io::Result<(Self, crate::FrameReceiver)> {
+    ) -> io::Result<(
+        Self,
+        crate::FrameReceiver,
+        std::sync::mpsc::Receiver<io::Error>,
+    )> {
         use top_core::gb::pair::GbSeat;
         let saves = GbSeat::ALL.map(|seat| {
             pair.battery_save_filename(seat)
                 .map(|name| folder.join(name))
         });
-        Self::spawn_with(clock, None, options, move |_| {
-            Ok(LinkedGbSession { pair, saves })
-        })
+        let mobile = pair.mobile_save_filename().map(|name| folder.join(name));
+        let (failures, notices) = std::sync::mpsc::channel();
+        let (runtime, frames) = Self::spawn_with(clock, None, options, move |_| {
+            let mobile = mobile
+                .map(|path| crate::gb_mobile::MemoryFile::open(path, failures))
+                .transpose()?;
+            Ok(LinkedGbSession {
+                pair,
+                saves,
+                mobile,
+            })
+        })?;
+        Ok((runtime, frames, notices))
     }
 }
 
@@ -2528,6 +2545,30 @@ impl RuntimeSession for LinkedGbSession {
 
     fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
         self.pair.acknowledge_save(gb_seat(seat), id, ack);
+    }
+
+    fn run_field<'frame>(
+        &'frame mut self,
+        journal: &mut top_session::EffectJournal,
+        index: u64,
+        control: top_host_api::RunControl,
+        out: &mut top_host_api::FrameOutputs<'_, 'frame>,
+    ) -> top_host_api::RunOutcome {
+        if let Some(mobile) = &mut self.mobile {
+            mobile.poll(&mut self.pair);
+        }
+        journal.run_frame(index, &mut self.pair, control, out)
+    }
+
+    fn commit_durable(&mut self) -> io::Result<()> {
+        self.mobile
+            .as_mut()
+            .map_or(Ok(()), |mobile| mobile.flush(&mut self.pair))
+    }
+
+    fn finish_console(&mut self) -> io::Result<()> {
+        let result = self.commit_durable();
+        result.and(self.mobile.take().map_or(Ok(()), |mobile| mobile.close()))
     }
 }
 

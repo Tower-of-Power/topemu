@@ -949,6 +949,13 @@ impl TdoBus {
     }
 }
 
+/// A physical RAM block of the console.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RamBlock {
+    Dram,
+    Vram,
+}
+
 /// One committed instruction issue of an observed run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Issue {
@@ -1104,6 +1111,11 @@ impl DebugState {
     pub fn step(&mut self, system: &System<Tdo>, cpu: Cpu, mode: Step) -> Result<u64, Error> {
         self.permit()?;
         let id = self.allocate_id()?;
+        // Standing before the target already, a run to it goes round once more.
+        let standing = match cpu {
+            Cpu::Arm => self.arm_next(system),
+            Cpu::Dspp => self.dspp_stop_pc,
+        };
         if self
             .nav
             .arm_boundary
@@ -1111,11 +1123,6 @@ impl DebugState {
         {
             self.nav.arm_boundary = None;
         }
-        // Standing on the target already, a run to it goes round once more.
-        let standing = match cpu {
-            Cpu::Arm => self.arm_instruction(system)?,
-            Cpu::Dspp => self.dspp_stop_pc,
-        };
         self.nav.goal = Some(Goal {
             id,
             cpu,
@@ -1190,27 +1197,39 @@ impl DebugState {
     }
 
     /// The ARM instruction in progress, or the next one between instructions.
-    /// `None` at a cut inside an instruction that this debugger did not observe.
+    /// `None` while reset is held.
     ///
     /// # Errors
     /// Refuses integrity sessions.
-    ///
-    /// # Panics
-    /// Never panics; index 15 is always within `[u32; 16]`.
     pub fn arm_instruction(&self, system: &System<Tdo>) -> Result<Option<u32>, Error> {
         self.permit()?;
-        let state = system.tdo_registers();
-        // KERNEL-GAP: `Arm60` has no accessor for the address of the
-        // instruction in progress, so an unobserved cut inside one has none.
         Ok(self
-            .arm_stop_pc
-            .or_else(|| match self.nav.arm_boundary {
-                Some((at, handler)) if at <= system.cut().edge => {
-                    handler.or_else(|| Some(arm_pc(state.r[15].wrapping_sub(8), state.cpsr)))
-                }
-                _ => self.nav.arm_current,
+            .arm_observed_next(system)
+            .or(self.nav.arm_current)
+            .or_else(|| system.machine().arm.current_pc()))
+    }
+
+    /// The ARM instruction that has yet to start at a cut between instructions.
+    fn arm_next(&self, system: &System<Tdo>) -> Option<u32> {
+        self.arm_observed_next(system)
+            .or_else(|| match self.nav.arm_current {
+                Some(_) => None,
+                None => system.machine().arm.synchronous_pc(),
             })
-            .or_else(|| system.machine().arm.synchronous_pc()))
+    }
+
+    fn arm_observed_next(&self, system: &System<Tdo>) -> Option<u32> {
+        self.arm_stop_pc.or_else(|| {
+            let (at, handler) = self.nav.arm_boundary?;
+            if at > system.cut().edge {
+                return None;
+            }
+            handler.or_else(|| {
+                let state = system.tdo_registers();
+                let [.., pc] = state.r;
+                Some(arm_pc(pc.wrapping_sub(8), state.cpsr))
+            })
+        })
     }
 
     /// The program word the DSPP issues next at a debugger stop. At any other
@@ -1267,6 +1286,42 @@ impl DebugState {
         self.permit()?;
         let changed = system.access(&KEY).edit(|machine| {
             let changed = machine.bus.edit_arm_ram(address, bytes)?;
+            Ok::<_, Error>((changed, changed))
+        })?;
+        if changed {
+            self.resume.clear();
+            self.nav.goal = None;
+        }
+        Ok(changed)
+    }
+
+    /// Edit a physical RAM block, whatever the ARM bus maps now, and report
+    /// whether it changed.
+    ///
+    /// # Errors
+    /// Refuses integrity mode and ranges outside the block.
+    /// Returns a state error if the machine is provisional.
+    pub fn write_ram(
+        &mut self,
+        system: &mut System<Tdo>,
+        block: RamBlock,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<bool, Error> {
+        self.permit()?;
+        let changed = system.access(&KEY).edit(|machine| {
+            let ram = match block {
+                RamBlock::Dram => &mut machine.bus.dram,
+                RamBlock::Vram => &mut machine.bus.vram,
+            };
+            let end = offset
+                .checked_add(bytes.len())
+                .ok_or(Error::InvalidTarget)?;
+            let before = ram.bytes().get(offset..end).ok_or(Error::InvalidTarget)?;
+            let changed = before != bytes;
+            if changed && !ram.write(offset, bytes) {
+                return Err(Error::InvalidTarget);
+            }
             Ok::<_, Error>((changed, changed))
         })?;
         if changed {

@@ -3413,6 +3413,7 @@ dependencies = [
  "top-mikey",
  "top-mld",
  "top-mmi-synth",
+ "top-mobile-adapter",
  "top-music",
  "top-neogeo",
  "top-nes",
@@ -3866,6 +3867,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "top-mobile-adapter"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]

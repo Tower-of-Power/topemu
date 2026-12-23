@@ -27,7 +27,7 @@
 //! | System ASIC: input visibility for each SH-2 (contract B/3) | `input` | constants only: `M_MASTERS` and `MASTERS`, derived from `MasterSlot` |
 //! | 32X VDP: registers, two framebuffers, CRAM, raster | `video` | constants only: `Storage`; also `diagnostics::Ring` |
 //! | Video cable and pixel switch | `video::scanout` | no, but takes the console's `MdOutput` |
-//! | Audio mix of PWM with the console | `crates/top-core/src/md/chips.rs` | yes: it is part of the console mixer |
+//! | Audio mix of PWM with the console | `crates/top-core/src/md/chips/av.rs` | yes: it is part of the console mixer |
 //! | Two SH7604, 256 KiB SDRAM, two boot ROMs, SCI cross-link | `top_sh7604` cores in `pair` | yes: `Execution`, `MasterSlot`, `Storage` |
 //! | Mega `EverDrive` PRO: mapper and bus delivery | `pro` | no; held here by `MdOptions` and the M92 window, which `top-cart` cannot name |
 //! | Mega `EverDrive` PRO: FPGA renderers, SD card, MD+ music | `top_cart::x32` | no |
