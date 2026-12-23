@@ -33,6 +33,7 @@ mod cheats;
 mod chips;
 mod claims;
 mod debug;
+mod faults;
 mod input;
 mod memory;
 mod movie;

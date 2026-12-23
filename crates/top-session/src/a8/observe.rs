@@ -23,7 +23,9 @@ use top_probe::{
     },
 };
 
-use super::{A8Operation, A8Refusal, A8Session, A8Staging, debug::SALLY, memory::Writers};
+use super::{
+    A8Operation, A8Refusal, A8Session, A8Staging, debug::SALLY, faults::Faults, memory::Writers,
+};
 use crate::{
     Pcm,
     a5200::rules::{self, ArmedRule, Condition, Goal, PendingStep, Sample},
@@ -48,6 +50,7 @@ pub(super) struct A8Observer {
     pub writers: Option<Writers>,
     pub render: Option<Render>,
     pub video: Option<dma::Capture>,
+    pub faults: Option<Faults>,
     /// The source of the NMI edge SALLY has not taken yet, and of the one it took.
     nmi: [Option<Interrupt>; 2],
 }
@@ -72,6 +75,7 @@ impl A8Observer {
             || self.writers.is_some()
             || self.render.is_some()
             || self.video.is_some()
+            || self.faults.is_some()
             || self.stopping()
             || self.rules.keys().any(|id| self.live(*id))
     }
@@ -85,6 +89,7 @@ impl A8Observer {
             && self.writers.is_none()
             && self.render.is_none()
             && self.video.is_none()
+            && self.faults.is_none()
             && self.stop_pc.is_none()
             && self.step.is_none()
             && self.rules.is_empty()
@@ -106,6 +111,9 @@ impl A8Observer {
         self.nmi = [None; 2];
         if self.video.is_some() {
             self.video = Some(dma::Capture::default());
+        }
+        if self.faults.is_some() {
+            self.faults = Some(Faults::default());
         }
     }
 
@@ -196,6 +204,9 @@ impl Observer for A8Observer {
         if let Some(video) = &mut self.video {
             video.probe(event);
         }
+        if let Some(faults) = &mut self.faults {
+            faults.probe(event, ctx);
+        }
         let Some(sample) = Sample::new(event, ctx.interrupt, None) else {
             return Flow::Continue;
         };
@@ -238,6 +249,7 @@ pub(super) struct Mark {
     writers: Option<(usize, Option<u32>)>,
     render: usize,
     video: Option<dma::Mark>,
+    faults: Option<Faults>,
     nmi: [Option<Interrupt>; 2],
     statuses: BTreeMap<RuleId, RuleStatus>,
     hits: VecDeque<RuleHit>,
@@ -252,6 +264,7 @@ impl Rewind for A8Observer {
             writers: self.writers.as_ref().map(Writers::mark),
             render: self.render.as_ref().map_or(0, Render::mark),
             video: self.video.as_ref().map(dma::Capture::mark),
+            faults: self.faults,
             nmi: self.nmi,
             statuses: self.statuses.clone(),
             hits: self.hits.clone(),
@@ -269,6 +282,7 @@ impl Rewind for A8Observer {
         if let (Some(video), Some(mark)) = (&mut self.video, mark.video) {
             video.rewind(mark);
         }
+        self.faults = mark.faults;
         self.nmi = mark.nmi;
         self.statuses.clone_from(&mark.statuses);
         self.hits.clone_from(&mark.hits);

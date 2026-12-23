@@ -8,9 +8,9 @@ use top_core::{
     cartridge::a8::{Fact, Scheme, resolve},
 };
 use top_host_api::{
-    A8Storage, A5200EventDetail, A5200SlotOwner, AddressSpace, AudioSink, BeamTarget, CoreSession,
-    DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, GtiaRenderOptions, HostEvent,
-    HostEventKind, LastWriter, PcmBatch, PortSet, Probe, ResetKind, Rule, RuleOptions,
+    A8FaultKind, A8Storage, A5200EventDetail, A5200SlotOwner, AddressSpace, AudioSink, BeamTarget,
+    CoreSession, DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, GtiaRenderOptions,
+    HostEvent, HostEventKind, LastWriter, PcmBatch, PortSet, Probe, ResetKind, Rule, RuleOptions,
     RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId, StateContext, StateError,
     StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
 };
@@ -923,6 +923,12 @@ const SALLY: SourceId = SourceId(0);
 /// An OS that calls `$A000` in banks 2 and 3 in turn, through a cartridge whose
 /// banks differ only in the byte their routine loads.
 fn banked() -> A8Session {
+    // LDA #bank; RTS.
+    banked_with(|bank| vec![0xa9, bank, 0x60])
+}
+
+/// [`banked`] with the routine `code` gives for each bank.
+fn banked_with(routine: impl Fn(u8) -> Vec<u8>) -> A8Session {
     let code = [
         0x78, 0xa2, 0xff, 0x9a, // SEI; LDX #$FF; TXS.
         0xad, 0x02, 0xd5, 0x20, 0x00, 0xa0, // $D804: bank 2; JSR $A000.
@@ -934,8 +940,8 @@ fn banked() -> A8Session {
     os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
     let mut payload = vec![0xea; 0x1_0000];
     for (bank, bytes) in payload.chunks_exact_mut(0x2000).enumerate() {
-        // LDA #bank; RTS.
-        bytes[..3].copy_from_slice(&[0xa9, bank.to_le_bytes()[0], 0x60]);
+        let code = routine(bank.to_le_bytes()[0]);
+        bytes[..code.len()].copy_from_slice(&code);
     }
     let cart = resolve(&payload, Some(Scheme::Williams64.cart_type()), &[]).unwrap();
     A8Session::boot(
@@ -1229,6 +1235,50 @@ fn the_map_and_the_last_writers_are_inspected_without_a_side_effect() {
     machine.load_bytes(FILE, &state).unwrap();
     assert_eq!(machine.last_writer_tracking(), Some(true));
     assert_eq!(origin(machine.last_writer(DRAM, 0x600).unwrap()), None);
+}
+
+#[test]
+fn guest_faults_name_the_ignored_write_and_the_jam_without_a_side_effect() {
+    // Bank 2 writes under the OS ROM and to DRAM. Bank 3 halts SALLY.
+    let boot = || {
+        banked_with(|bank| match bank {
+            3 => vec![0x02],                                     // JAM.
+            _ => vec![0x8d, 0x23, 0xc1, 0x8d, 0x00, 0x06, 0x60], // STA $C123; STA $0600; RTS.
+        })
+    };
+    let mut straight = boot();
+    let expected = frame(&mut straight);
+    let state = straight.save_bytes(FILE).unwrap();
+
+    let mut machine = boot();
+    let faults = machine.a8_ext().unwrap();
+    assert!(!faults.a8_faults_tracking());
+    assert_eq!(faults.a8_faults_view(), Err(DebugError::Unavailable));
+    machine.a8_ext_mut().unwrap().set_a8_faults(true).unwrap();
+    assert!(!machine.armed());
+    assert_eq!(frame(&mut machine), expected);
+    let found: Vec<_> = machine
+        .a8_ext()
+        .unwrap()
+        .a8_faults_view()
+        .unwrap()
+        .found
+        .iter()
+        .map(|found| (found.kind, found.address, found.pc, found.count))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (A8FaultKind::OsRomWrite, 0xc123, Some(0xa000), 1),
+            (A8FaultKind::Jam, 0xa000, Some(0xa000), 1),
+        ]
+    );
+    assert_eq!(machine.save_bytes(FILE).unwrap(), state);
+
+    // A load starts the list again.
+    machine.load_bytes(FILE, &state).unwrap();
+    let view = machine.a8_ext().unwrap().a8_faults_view().unwrap();
+    assert!(view.found.is_empty());
 }
 
 #[test]

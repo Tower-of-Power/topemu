@@ -9,6 +9,7 @@ mod a7800_graphics;
 mod a7800_guest;
 mod a7800_memory;
 pub(super) use a5200::memory::shadow_label as a5200_shadow_label;
+mod a8_faults;
 mod beam;
 mod faults;
 mod gb_apu;
@@ -369,6 +370,10 @@ pub(super) enum Data {
     A7800Graphics(Option<Box<top_host_api::A7800GraphicsView>>),
     A7800Memory(Box<a7800_memory::Snapshot>),
     A7800Guest(Box<GuestFaultsView>),
+    A8Faults {
+        on: bool,
+        view: Option<Box<top_host_api::A8FaultsView>>,
+    },
     SmsFaults {
         on: bool,
         view: Option<Box<top_host_api::SmsFaultsView>>,
@@ -534,6 +539,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.a5200_faults_tracking().is_some()
         || probe.a2600_faults_tracking().is_some()
         || probe.gb_faults_tracking().is_some()
+        || probe.a8_ext().is_some()
         || sms_faults(probe).is_some()
         || fault_switch(probe).is_some()
         || probe.lynx_faults_tracking().is_some()
@@ -998,6 +1004,11 @@ impl Request {
                         view: ngp.ngp_faults_view().ok().map(Box::new),
                         memory_rule: false,
                         clear: Box::new(ngp::command(NgpCommand::ClearFaults)),
+                    }
+                } else if let Some(a8) = probe.a8_ext() {
+                    Data::A8Faults {
+                        on: a8.a8_faults_tracking(),
+                        view: a8.a8_faults_view().ok().map(Box::new),
                     }
                 } else if let Some(on) = sms_faults(probe) {
                     Data::SmsFaults {
@@ -1792,6 +1803,9 @@ impl Tools {
             }
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
+            }
+            (Panel::Faults, Data::A8Faults { on, view }) => {
+                a8_faults::show(ui, *on, view.as_deref())
             }
             (Panel::Faults, Data::SmsFaults { on, view }) => {
                 sms_faults::show(ui, *on, view.as_deref())

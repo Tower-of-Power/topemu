@@ -181,10 +181,13 @@ impl A8Session {
             if origin != MutationOrigin::Freeze {
                 inspect.obs.step = None;
             }
-            if origin == MutationOrigin::RegisterPoke
-                && let Some(writers) = &mut inspect.obs.writers
-            {
-                writers.forget_instruction();
+            if origin == MutationOrigin::RegisterPoke {
+                if let Some(writers) = &mut inspect.obs.writers {
+                    writers.forget_instruction();
+                }
+                if let Some(faults) = &mut inspect.obs.faults {
+                    faults.forget_instruction();
+                }
             }
         }
         self.detach_idle_observer();

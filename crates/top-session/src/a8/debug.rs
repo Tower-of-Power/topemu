@@ -29,7 +29,7 @@
 //! restarts the raster, and the step still ends at its tick.
 //!
 //! The ANTIC, GTIA and POKEY inspectors are in the `chips` module. The memory views and the PIA are in the `memory` module, and edits in
-//! `mutation`.
+//! `mutation`. The guest-fault detectors are in `faults`.
 //!
 //! Interrupt selectors are not offered: the board reports an NMI and an `/IRQ`
 //! but not their sources.

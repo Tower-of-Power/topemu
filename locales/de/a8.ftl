@@ -24,3 +24,45 @@ a8-mcp-cartridge = Gib das Atari-XEGS-Modul in path an.
 
 # Context: An MCP request supplied both the general bios argument and an XEGS firmware option.
 a8-mcp-firmware = Gib die Atari-XEGS-Firmware in bios oder in den a8-Optionen an.
+
+# Context: Atari XEGS Guest faults panel, button that turns the fault detectors on. Room: ~24 characters.
+debug-a8-fault-start = Prüfungen starten
+
+# Context: Atari XEGS Guest faults panel, button that turns the fault detectors off. Room: ~24 characters.
+debug-a8-fault-stop = Prüfungen stoppen
+
+# Context: Atari XEGS Guest faults panel, button that empties the list of findings. Room: ~24 characters.
+debug-a8-fault-clear = Meldungen löschen
+
+# Context: Atari XEGS Guest faults panel, hint while the detectors are off. Room: one or two lines.
+debug-a8-fault-hint = Starte die Prüfungen und führe das Spiel dann normal oder schrittweise aus, um Hardwarefehler zu finden.
+
+# Context: Atari XEGS Guest faults panel, note while the detectors are on. Room: one or two lines.
+debug-a8-fault-coverage = Jede Regel behält eine Meldung und zählt Wiederholungen. Beim Stoppen werden die Meldungen verworfen.
+
+# Context: Atari XEGS Guest faults panel, empty state while the detectors run. Room: one line.
+debug-a8-fault-empty = Noch keine Meldungen.
+
+# Context: Atari XEGS Guest faults panel, button under a finding that copies a question for an AI assistant. Room: ~24 characters.
+debug-a8-fault-copy = Prompt kopieren
+
+# Context: Atari XEGS Guest faults panel, $pc is the hex address of the CPU instruction behind a finding. SALLY is the name of the CPU. Followed by the number of occurrences. Room: ~32 characters.
+debug-a8-fault-pc = SALLY-Befehl { $pc }
+
+# Context: Atari XEGS Guest faults panel, how often a finding happened. Room: ~32 characters.
+debug-a8-fault-count = Vorkommen: { $count }
+
+# Context: Atari XEGS Guest faults panel, question ending the copied prompt for a finding; read by an AI assistant. Room: a paragraph.
+debug-a8-fault-prompt = Hilf mir, die Ursache für diese Meldung beim Atari XEGS zu finden, und schlage bei Bedarf eine Änderung vor.
+
+# Context: Atari XEGS Guest faults panel, title: the game wrote to RAM that a ROM was covering. OS is the console firmware. Room: ~48 characters.
+debug-a8-fault-rom = Schreibzugriff unter dem OS-ROM verloren
+
+# Context: Atari XEGS Guest faults panel, description (also in the copied prompt): $value and $address are hexadecimal, such as $5A and $C123. PORTB is a hardware register, keep it. Room: a paragraph.
+debug-a8-fault-rom-text = Das Spiel hat { $value } nach { $address } geschrieben, während dort das OS-ROM den RAM verdeckte. Die Hardware verwirft diesen Schreibzugriff. Lösche Bit 0 von PORTB, um den RAM ab $C000 zu erreichen, oder setze Bit 7 für den RAM bei $5000.
+
+# Context: Atari XEGS Guest faults panel, title: the CPU met an opcode that stops it. Room: ~48 characters.
+debug-a8-fault-jam = Die CPU blieb an einem JAM-Opcode stehen
+
+# Context: Atari XEGS Guest faults panel, description (also in the copied prompt): $value and $address are hexadecimal, such as $02 and $A000. SALLY is the name of the CPU. Room: a paragraph.
+debug-a8-fault-jam-text = SALLY hat bei { $address } den Opcode { $value } ausgeführt, der sie bis zu einem Reset anhält. Das Spiel ist vermutlich in Daten oder in die falsche Modulbank gesprungen.
