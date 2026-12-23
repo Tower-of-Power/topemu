@@ -235,7 +235,7 @@ impl King {
         self.state.results[client as usize] = None;
     }
 
-    fn grant(&mut self, mut occupied: u8, observe: &mut dyn FnMut(DmaEvent)) {
+    fn grant(&mut self, mut occupied: u8, observe: &mut impl FnMut(DmaEvent)) {
         for client in 0..=CPU {
             if client == KramClient::SoundBox as usize && self.active_display() {
                 continue;
@@ -256,7 +256,7 @@ impl King {
         &mut self,
         client: usize,
         request: Request,
-        observe: &mut (impl FnMut(DmaEvent) + ?Sized),
+        observe: &mut impl FnMut(DmaEvent),
     ) {
         let address = KramAddress(request.word);
         self.state.requests[client] = None;
@@ -364,7 +364,7 @@ impl King {
     /// Advances the chip as in [`King::step`], reporting any observed DMA
     /// write on the grant edge that makes it visible in KRAM. The callback
     /// receives the zero-based clock offset within this step.
-    pub fn step_with_dma(&mut self, clocks: u64, observe: &mut dyn FnMut(u64, DmaEvent)) {
+    pub fn step_with_dma(&mut self, clocks: u64, observe: &mut impl FnMut(u64, DmaEvent)) {
         for elapsed in 0..clocks {
             let clock = self.state.clock;
             // Phase the dot grid from active start. Its phase restarts at HSYNC.

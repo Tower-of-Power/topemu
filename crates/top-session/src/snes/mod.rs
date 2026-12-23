@@ -2189,6 +2189,10 @@ impl CoreSession for SnesSession {
         }
     }
 
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debug.take_guest_diagnostics()
+    }
+
     fn probe(&mut self) -> Option<&mut dyn Probe> {
         // An integrity claim refuses the debugger, as on the other systems.
         self.claim.is_none().then_some(&mut self.debug)
