@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Board-owned Game Pak opcode stream (board notes 8–10).
+
+use top_bus::Size;
+use top_state::Pod;
+
+#[derive(Clone, Copy, Default, Pod)]
+pub struct Prefetch {
+    #[id(1)]
+    words: [u32; 8],
+    #[id(2)]
+    pub head: u32,
+    #[id(3)]
+    pub fill: u32,
+    #[id(4)]
+    index: u8,
+    #[id(5)]
+    pub count: u8,
+    #[id(6)]
+    duty: u8,
+    #[id(7)]
+    pub remaining: u8,
+    #[id(8)]
+    pub width: u8,
+    #[id(9)]
+    low: u16,
+    #[id(10)]
+    pub force_n: bool,
+}
+
+/// One cartridge halfword of the entry at `addr`.
+#[derive(Clone, Copy)]
+pub struct PrefetchRead {
+    pub addr: u32,
+    pub size: Size,
+    /// Halfword within the entry.
+    pub index: u8,
+    /// Clocks since the read began.
+    pub clocks: u8,
+}
+
+impl Prefetch {
+    const fn capacity(self) -> u8 {
+        if self.width == 4 { 4 } else { 8 }
+    }
+
+    pub fn arm(&mut self, addr: u32, size: Size, duty: u8) {
+        *self = Self {
+            head: addr,
+            fill: addr,
+            duty,
+            remaining: duty,
+            width: size as u8,
+            ..Self::default()
+        };
+    }
+
+    pub fn stop(&mut self, in_rom: bool, thumb: bool) -> u8 {
+        let extra = u8::from(
+            in_rom
+                && self.width != 0
+                && (self.remaining == 1 || !thumb && self.remaining == self.duty / 2 + 1),
+        );
+        *self = Self {
+            force_n: self.force_n,
+            ..Self::default()
+        };
+        extra
+    }
+
+    pub fn wait(self, addr: u32, size: Size) -> Option<u8> {
+        if self.width != size as u8 {
+            None
+        } else if self.count != 0 && addr == self.head {
+            Some(1)
+        } else if self.remaining > 0 && addr == self.fill {
+            Some(self.remaining)
+        } else {
+            None
+        }
+    }
+
+    pub fn take(&mut self, addr: u32) -> Option<u32> {
+        let delta = addr.wrapping_sub(self.head);
+        let width = u32::from(self.width);
+        if width == 0 || delta % width != 0 || delta / width >= u32::from(self.count) {
+            return None;
+        }
+        let consumed = u8::try_from(delta / width + 1).ok()?;
+        let result = self.words[usize::from((self.index + consumed - 1) & 7)];
+        self.index = (self.index + consumed) & 7;
+        self.head = addr.wrapping_add(width);
+        self.count -= consumed;
+        Some(result)
+    }
+
+    /// Clocks on which [`Self::step`] only counts down, before one that
+    /// reads the cartridge.
+    pub const fn countdown(self) -> u64 {
+        let clocks = if self.width == 0 || self.remaining == 0 && self.count >= self.capacity() {
+            return u64::MAX;
+        } else if self.width == 4 && self.remaining > self.duty / 2 {
+            self.remaining - self.duty / 2
+        } else {
+            self.remaining
+        };
+        clocks.saturating_sub(1) as u64
+    }
+
+    /// Run `clocks` steps, at most [`Self::countdown`].
+    pub fn skip(&mut self, clocks: u64) {
+        if self.remaining != 0 {
+            self.remaining -= u8::try_from(clocks).unwrap_or(self.remaining);
+        }
+    }
+
+    pub fn step(&mut self, enabled: bool, mut read: impl FnMut(PrefetchRead) -> u16) {
+        if self.width == 0 {
+            return;
+        }
+        // The reference keeps an expired stream credited on subsequent
+        // clocks. Refill the newly exposed slot without adding a fresh duty.
+        if self.remaining == 0 {
+            if self.count < self.capacity() {
+                let value = self.read_opcode(&mut read);
+                self.push(value, enabled);
+            }
+            return;
+        }
+        self.remaining -= 1;
+        if self.width == 4 && self.remaining == self.duty / 2 {
+            self.low = read(self.halfword(0, self.duty - self.duty / 2));
+        }
+        if self.remaining == 0 {
+            let value = if self.width == 4 {
+                u32::from(self.low) | (u32::from(read(self.halfword(1, self.duty / 2))) << 16)
+            } else {
+                u32::from(read(self.halfword(0, self.duty)))
+            };
+            self.push(value, enabled);
+        }
+    }
+
+    const fn halfword(&self, index: u8, clocks: u8) -> PrefetchRead {
+        PrefetchRead {
+            addr: self.fill,
+            size: if self.width == 4 {
+                Size::Long
+            } else {
+                Size::Word
+            },
+            index,
+            clocks,
+        }
+    }
+
+    fn read_opcode(&self, read: &mut impl FnMut(PrefetchRead) -> u16) -> u32 {
+        let low = u32::from(read(self.halfword(0, 0)));
+        if self.width == 4 {
+            low | (u32::from(read(self.halfword(1, 0))) << 16)
+        } else {
+            low
+        }
+    }
+
+    fn push(&mut self, value: u32, enabled: bool) {
+        self.words[usize::from((self.index + self.count) & 7)] = value;
+        self.count += 1;
+        self.fill = self.fill.wrapping_add(u32::from(self.width));
+        if self.count < self.capacity() && enabled {
+            self.remaining = self.duty;
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        matches!(self.width, 0 | 2 | 4)
+            && self.duty <= 18
+            && self.remaining <= self.duty
+            && self.index < 8
+            && self.count <= self.capacity()
+            && self.fill
+                == self
+                    .head
+                    .wrapping_add(u32::from(self.width) * u32::from(self.count))
+            && (self.width != 0 || self.count == 0 && self.duty == 0)
+    }
+}

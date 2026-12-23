@@ -1139,7 +1139,7 @@ impl System<Ngp> {
             tables: TABLE.fingerprint(),
             continuations: &[
                 Cpu::continuation_digest(),
-                crate::md::continuation_identity()[1],
+                crate::cpu_identity::z80_continuations(),
             ],
             host_event_capacity: u16::try_from(CAPACITY).map_err(|_| StateError::Layout)?,
         };
@@ -1532,9 +1532,6 @@ impl Composition for Ngp {
     }
     fn device_can_stop(_: &Machine) -> bool {
         true
-    }
-    fn device_stop_source() -> top_bus::SourceId {
-        top_bus::SourceId::Master(0)
     }
     fn run<X: Exec>(m: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
         Self::run_interval(m, exec, from, Time::ngp(exec.target)).expect("retained Pocket prefix");

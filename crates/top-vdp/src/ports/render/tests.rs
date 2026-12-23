@@ -463,7 +463,7 @@ fn simultaneous_hypotheses_can_be_disabled_independently_and_retried() {
         .with(HackId::DebugForcing, true);
     let before = p.scalars();
     for id in [HackId::DisplayTransition, HackId::DebugForcing] {
-        let selected = VideoHacks::default().with(id, false);
+        let selected = VideoHacks::DEFAULT.with(id, false);
         assert_eq!(
             p.step_video(selected, &mut (), |_| None),
             Err(RenderError::DisabledHacks(
@@ -488,7 +488,7 @@ fn display_transition_is_observed_in_border_but_not_dac_vblank() {
         p.raster.state.h = 30;
         p.write_control(0x8104);
         let dot = p
-            .step_video(VideoHacks::default(), &mut (), |_| None)
+            .step_video(VideoHacks::DEFAULT, &mut (), |_| None)
             .unwrap();
         assert_eq!(dot.hack.used(HackId::DisplayTransition), visible);
     }
@@ -1635,7 +1635,7 @@ fn hypothesis_switch_sweep_changes_only_its_own_firings() {
         assert_eq!(error, None, "{name}");
         assert_eq!(codes(&spans), codes(&want), "{name}: spans");
 
-        let mut masks = vec![VideoHacks::STRICT, VideoHacks(0x5ff)];
+        let mut masks = vec![VideoHacks::STRICT, VideoHacks::from_bits(0x5ff)];
         for id in ALL_IDS {
             masks.push(VideoHacks::DEFAULT.with(id, false));
             masks.push(VideoHacks::DEFAULT.with(id, true));
@@ -1650,7 +1650,7 @@ fn hypothesis_switch_sweep_changes_only_its_own_firings() {
                     assert_eq!(got, want, "{name} {mask:?}");
                 }
                 Some(i) => {
-                    let missing = VideoHacks(want[i].2 & !mask.bits());
+                    let missing = VideoHacks::from_bits(want[i].2 & !mask.bits());
                     assert_eq!(
                         error,
                         Some(RenderError::DisabledHacks(missing)),
@@ -1688,11 +1688,11 @@ fn strict_resume_reports_every_needed_hypothesis() {
             if missing != 0 {
                 assert_eq!(
                     reports.first(),
-                    Some(&VideoHacks(missing)),
+                    Some(&VideoHacks::from_bits(missing)),
                     "{name} dot {i}"
                 );
                 reports.remove(0);
-                enabled = enabled.union(VideoHacks(missing));
+                enabled = enabled.union(VideoHacks::from_bits(missing));
             }
         }
         assert!(reports.is_empty(), "{name}: {reports:?}");

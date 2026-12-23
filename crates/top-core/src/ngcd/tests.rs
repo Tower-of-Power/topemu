@@ -132,7 +132,7 @@ fn drive_service_at(m: &mut NgcdMachine, deadline: u64) {
 
 fn delay_main(m: &mut NgcdMachine, delay: u64) {
     assert_eq!(delay % u64::from(Grid::M68000.get()), 0);
-    m.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), delay);
+    m.main = M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), delay);
 }
 
 fn hash(sys: &mut System<Ngcd>) -> crate::StateHash {
@@ -166,7 +166,8 @@ fn cpu_access(
         )
         .0;
     let mut play = Play;
-    let mut exec = crate::Execution::new(&mut play, at, Ngcd::table(TableKind::Fast));
+    let mut exec =
+        crate::Execution::new_reference(&mut play, Time::ngcd(at), Ngcd::table(TableKind::Fast));
     m.drive_strobe(&mut exec, req, at).unwrap();
     value
 }
@@ -390,7 +391,7 @@ fn simultaneous_cd_assertions_select_decoder_first() {
     for dt in [t - 1, t, t + 1] {
         let mut sys = boot(&[0x60fe]);
         let m = &mut sys.machine.sys;
-        m.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), t + 2);
+        m.main = M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), t + 2);
         m.sound = Z80::new(SOUND_CPU, top_z80::Registers::power_on(), t + 2);
         m.controls.irq.cd_mask = 0x550;
         m.controls.irq.comm_enabled = true;
@@ -526,7 +527,11 @@ fn sound_strobes_across_coincident_command_request_and_reset() {
             let m = &mut sys.machine.sys;
             assert!(m.memory.ram[board::SOUND_RAM].write(0, &[op, port, 0x76]));
             write(m, 0xff_0183, Size::Byte, 1);
-            m.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), t - main_effect);
+            m.main = M68000::power_on(
+                MAIN_CPU,
+                crate::cpu_identity::initial_main(),
+                t - main_effect,
+            );
             m.sound = Z80::new(
                 SOUND_CPU,
                 top_z80::Registers::power_on(),
@@ -1221,7 +1226,8 @@ fn shifted_main(system: &mut System<Ngcd>, code: &[u16], address: u32, at: u64) 
     run(&mut origin, &mut trace, 100_000, &mut slot);
     let shift = at - effect_edge(&trace.obs, MAIN, address);
     assert_eq!(shift % u64::from(Grid::M68000.get()), 0);
-    system.machine.sys.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), shift);
+    system.machine.sys.main =
+        M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), shift);
 }
 
 fn visible_sprite(system: &mut System<Ngcd>) {

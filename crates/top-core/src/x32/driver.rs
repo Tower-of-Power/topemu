@@ -1365,7 +1365,11 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
 
     fn deliver_inputs<const CD: bool, X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
         if self.x.receiver.failed() {
-            exec.stop_device(at, crate::RenderError::LegacySchedule);
+            exec.stop_device(
+                at,
+                crate::md::VDP_FAULT_SOURCE,
+                crate::RenderError::LegacySchedule,
+            );
             return;
         }
         let mut sources = take_irqs(self.irq_edges, at);
@@ -1393,7 +1397,11 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                 self.x.video.adopt_phase(phase);
             }
             if self.x.receiver.failed() {
-                exec.stop_device(at, crate::RenderError::LegacySchedule);
+                exec.stop_device(
+                    at,
+                    crate::md::VDP_FAULT_SOURCE,
+                    crate::RenderError::LegacySchedule,
+                );
                 return;
             }
             for pin in delivery.pins() {
@@ -2721,7 +2729,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             if GRID {
                 self.deliver_inputs::<CD, _>(exec, from);
             }
-            if exec.device_stop.is_some_and(|(at, _)| at <= from) {
+            if exec.device_stop.is_some_and(|stop| stop.at.edge <= from) {
                 return from;
             }
             #[cfg(feature = "x32-bench")]
@@ -3246,7 +3254,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                         ));
                     }
                 }
-                if exec.device_stop.is_some_and(|(at, _)| at <= cursor) {
+                if exec.device_stop.is_some_and(|stop| stop.at.edge <= cursor) {
                     return from;
                 }
                 let is_cart = match WindowPost::take(&mut window, cd.as_mut()) {
@@ -3394,7 +3402,11 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                 }
             }
             if GRID && self.x.receiver.failed() {
-                exec.stop_device(irq_edge, crate::RenderError::LegacySchedule);
+                exec.stop_device(
+                    irq_edge,
+                    crate::md::VDP_FAULT_SOURCE,
+                    crate::RenderError::LegacySchedule,
+                );
                 return from;
             }
             self.accept_sh_post(exec, from);
@@ -3653,7 +3665,7 @@ fn first_cart_strobe(
 
 #[test]
 fn exact_pcb_rv_rise_between_words_only_stalls_the_second_word() {
-    // Single-source F, crates/top-core/src/x32cd/ram_cart.rs and the reference 868 PCB finding.
+    // Single-source F, crates/top-cart/src/x32cd/ram_cart.rs and the reference 868 PCB finding.
     use crate::x32::map::CartridgeSlot;
     use crate::x32cd::ram_cart::{PcbCapacity, PcbConfig, PcbRamCart, PcbSlot};
     use crate::{Inspect, RunOutcome, TableKind, Time};
@@ -3696,7 +3708,7 @@ fn exact_pcb_rv_rise_between_words_only_stalls_the_second_word() {
 
 #[test]
 fn exact_pro_latches_the_invalid_word_before_rv_falls() {
-    // Tower's reference 868 invalid word policy, crates/top-core/src/x32cd/ram_cart.rs.
+    // Tower's reference 868 invalid word policy, crates/top-cart/src/x32cd/ram_cart.rs.
     use crate::x32::map::CartridgeSlot;
     use crate::{Inspect, RunOutcome, TableKind, Time};
     let mut system = split_cart_test_system();
