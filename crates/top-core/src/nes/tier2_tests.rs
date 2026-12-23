@@ -4262,3 +4262,114 @@ board_case!(
         assert_prg_pages(cart, [138, 139, 138, 139]);
     }
 );
+
+board_case!(
+    mapper_091_banks_and_a12_counter,
+    (91, 0, 32, 128, 0, 0),
+    |cart| {
+        for (addr, value) in [
+            (0x6ffc, 0x81),
+            (0x6001, 2),
+            (0x6002, 3),
+            (0x6003, 4),
+            (0x7000, 0xf5),
+            (0x7ffd, 6),
+        ] {
+            write(cart, addr, value);
+        }
+        assert_prg_pages(cart, [5, 6, 14, 15]);
+        assert_eq!(chr_page(cart, 0x0400), Some(0x103));
+        assert_eq!(chr_page(cart, 0x1c00), Some(9));
+        // The outer banks come from the address, not from the data.
+        write(cart, 0x9ff5, 0);
+        assert_prg_pages(cart, [37, 38, 46, 47]);
+        assert_eq!(chr_page(cart, 0x0400), Some(0x303));
+        write(cart, 0xa000, 0);
+        assert_prg_pages(cart, [37, 38, 46, 47]);
+
+        let edges = |cart: &mut NesBoard, count| {
+            for _ in 0..count {
+                cart.observe_ppu_addr(0, 0);
+                cart.observe_ppu_addr(0x1000, 0);
+                cart.observe_ppu_addr(0x1fff, 0);
+            }
+            cart.irq_asserted()
+        };
+        assert!(!edges(cart, 100));
+        write(cart, 0x7007, 0);
+        assert!(!edges(cart, 63));
+        assert!(edges(cart, 1));
+        assert!(edges(cart, 1));
+        write(cart, 0x7006, 0);
+        assert!(!edges(cart, 100));
+        write(cart, 0x7003, 0);
+        assert!(!edges(cart, 5));
+    }
+);
+
+board_case!(
+    mapper_156_ten_bit_chr_banks,
+    (156, 0, 64, 128, 7, 0),
+    |cart| {
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenLow);
+        for slot in 0u8..8 {
+            let reg = 0xc000 | u16::from(slot & 3) | (u16::from(slot & 4) << 1);
+            write(cart, reg, 0x10 + slot);
+            write(cart, reg | 4, 0xfc | (slot & 3));
+        }
+        for slot in 0u16..8 {
+            let page = ((slot & 3) << 8) | (0x10 + slot);
+            assert_eq!(chr_page(cart, slot * 0x400), Some(page));
+        }
+        write(cart, 0xffd0, 0x85);
+        assert_prg_pages(cart, [10, 11, 126, 127]);
+        write(cart, 0xc014, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0xc014, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0x7fff, 0x5a);
+        assert_eq!(cart.peek_cpu(0x7fff, 0), CpuReadResult::Driven(0x5a));
+    }
+);
+
+board_case!(
+    mapper_518_prg_sizes_and_chr_ram_switch,
+    (518, 0, 128, 0, 7, 7),
+    |cart| {
+        write(cart, 0x5000, 0x83);
+        assert_prg_pages(cart, [6, 7, 0, 1]);
+        write(cart, 0x5000, 0x43);
+        assert_prg_pages(cart, [134, 135, 0, 1]);
+        write(cart, 0x5000, 3);
+        write(cart, 0x5200, 6);
+        assert_prg_pages(cart, [12, 13, 14, 15]);
+        assert_eq!(
+            cart.peek_cpu(0x5300, 0),
+            CpuReadResult::Partial {
+                value: 0x8f,
+                mask: 0x8f
+            }
+        );
+        let mut ciram = CIRAM;
+        // A write to the first half is not switched.
+        cart.observe_ppu_addr(0x2400, 0);
+        cart.write_ppu(0x0123, 0xa1, &mut ciram, 0);
+        cart.write_ppu(0x1123, 0xa2, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0x0123, &ciram), 0xa2);
+        // The latch keeps its value until the next rising edge of A13.
+        cart.observe_ppu_addr(0x2000, 0);
+        assert_eq!(cart.peek_ppu(0x0123, &ciram), 0xa2);
+        cart.observe_ppu_addr(0x0000, 0);
+        assert_eq!(cart.peek_ppu(0x0123, &ciram), 0xa2);
+        cart.observe_ppu_addr(0x2000, 0);
+        assert_eq!(cart.peek_ppu(0x0123, &ciram), 0xa1);
+        assert_eq!(cart.peek_ppu(0x1123, &ciram), 0xa2);
+        // With horizontal nametables, $2800 is the second page.
+        write(cart, 0x5200, 3);
+        cart.observe_ppu_addr(0x0000, 0);
+        cart.observe_ppu_addr(0x2800, 0);
+        assert_eq!(cart.peek_ppu(0x0123, &ciram), 0xa2);
+        write(cart, 0x5200, 1);
+        assert_eq!(cart.peek_ppu(0x0123, &ciram), 0xa1);
+    }
+);

@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 85 tier-2 mapper IDs. Together with the
+The staged loader and core implement 88 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-109 cartridge mapper IDs.
+112 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -131,6 +131,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Irem G-101, H3001 and TAM-S1 | 32.0/1, 65.0, 97.0 |
 | Irem board with split nametable RAM (77) | 77.0 |
 | Cony and Yoko boards | 83.0/1/2, 264.0 |
+| J.Y. Company JY830623C, Daou DIS23C01 and Subor DANCE2000 | 91.0, 156.0, 518.0 |
 | Taito TC0190, TC0690, X1-005, X1-005A and X1-017 | 33.0, 48.0/1, 80.0, 207.0, 552.0 |
 | Tengen RAMBO-1 and 800008 | 64.0, 148.0 |
 | Sunsoft-1, Sunsoft-2, Sunsoft-3 and Sunsoft-4 | 184.0, 93.0 and 89.0, 67.0, 68.0/1 |

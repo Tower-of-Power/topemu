@@ -1340,6 +1340,7 @@ mod mmc3_boards;
 mod mmc3_clones;
 mod namco;
 mod sachen;
+mod small_asics;
 mod sunsoft3;
 mod txc;
 mod vrc3;
@@ -1528,6 +1529,7 @@ impl Registers {
             37 => simple && self.outer <= 7,
             47 => simple && self.outer <= 1,
             76 | 95 => simple && self.namco108_reachable(),
+            91 | 156 | 518 => self.valid_small_asic(mapper),
             112 => simple && self.valid_mapper112(),
             93 => simple && bank <= 7 && self.chr[0] == 0 && self.ram_control <= 1,
             94 => simple && bank <= 7 && self.chr[0] == 0,
@@ -1968,6 +1970,7 @@ impl Tier2Board {
             36 | 132 | 136 | 147 => [false, false, false, false],
             172 | 173 => [true, true, true, true],
             83 | 264 => self.yoko_prg_fixed(),
+            91 | 156 | 518 => self.small_asic_prg_fixed(),
             13 => [true, true, true, true],
             89 => [false, false, true, true],
             97 => [true, true, false, false],
@@ -2074,6 +2077,7 @@ impl Tier2Board {
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
             552 => self.x1_017_ram_enabled(addr),
             162 | 163 | 178 | 551 => true,
+            156 | 518 => true,
             177 | 227 | 240 | 241 | 242 => true,
             118 => self.state.mmc3.tier2_ram_enabled(write),
             74 | 192 => self.state.mmc3.tier2_ram_enabled(write),
@@ -2161,6 +2165,7 @@ impl Tier2Board {
             93 if regs.ram_control == 0 => return None,
             173 => self.txc173_chr_bank()? * 8 + slot,
             83 | 264 => self.yoko_chr_bank(slot),
+            91 | 156 | 518 => self.small_asic_chr_bank(slot),
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
@@ -2217,6 +2222,9 @@ impl Tier2Board {
             75 | 184 => 4 * KIB,
             83 if self.config.submapper == 1 => 2 * KIB,
             264 => 2 * KIB,
+            91 => 2 * KIB,
+            156 => KIB,
+            518 => 4 * KIB,
             83 => KIB,
             13 => 4 * KIB,
             _ => 8 * KIB,
@@ -2277,6 +2285,7 @@ impl NesBoardTrait for Tier2Board {
             105 => self.write_event(addr, value),
             36 | 132 | 136 | 147 | 172 | 173 => self.write_txc(addr, value),
             83 | 264 => self.write_yoko(addr, value),
+            91 | 156 | 518 => self.write_small_asic(addr, value),
             72 => self.write_jf17(addr, value),
             86 => self.write_jf13(addr, value),
             92 => self.write_jf17(addr, value),
@@ -2302,6 +2311,8 @@ impl NesBoardTrait for Tier2Board {
                 .irq
                 .observe(self.config.mapper, self.config.submapper, addr14),
             83 | 264 => self.observe_yoko(addr14),
+            91 => self.state.irq.observe_mapper91(addr14),
+            518 => self.observe_dance2000(addr14),
             118 | 119 => self
                 .state
                 .mmc3
@@ -2411,6 +2422,9 @@ impl NesBoardTrait for Tier2Board {
         {
             return read;
         }
+        if let Some(value) = self.speech_status(addr) {
+            return CpuReadResult::Partial { value, mask: value };
+        }
         if let Some(value) = self.waixing_feedback(addr) {
             return CpuReadResult::Partial { value, mask: 4 };
         }
@@ -2471,6 +2485,9 @@ impl NesBoardTrait for Tier2Board {
                 ciram[self.nametable_offset(addr14)] = value;
                 None
             }
+        } else if self.config.mapper == 518 {
+            // The automatic CHR-RAM switch applies to reads only.
+            Some(usize::from(addr14))
         } else {
             self.chr_location(usize::from(addr14 >> 10))
                 .filter(|&(ram, _)| ram && !self.chr_ram_locked())

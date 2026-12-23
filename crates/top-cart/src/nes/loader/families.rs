@@ -23,7 +23,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         224 => "Jncota KT-008",
         253 => "Waixing VRC4 clone",
         268 => "AA6023 (COOLBOY / MINDKIDS)",
-        518 => "Subor UNL-DANCE2000",
         547 => "Konami QTa adapter",
         555 => "Nintendo Campus Challenge 1991",
         558 => "Yancheng YC-03-09",
