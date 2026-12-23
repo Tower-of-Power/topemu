@@ -845,7 +845,7 @@ tdo-firmware-source = Origem do firmware
 tdo-firmware-source-help = Use o firmware configurado em Configurações de BIOS ou procure os arquivos originais do modelo na pasta de BIOS. Os arquivos são identificados pelo conteúdo.
 # Context: 3DO firmware source option that uses the files chosen in BIOS settings.
 tdo-firmware-configured = Configurações de BIOS
-# Context: 3DO firmware source option that scans the BIOS folder by filename.
+# Context: 3DO firmware source option that scans the BIOS folder and identifies files by content.
 tdo-firmware-folder = Pasta de BIOS
 # Context: 3DO BIOS settings validation error when an unsupported file is chosen; $role is the firmware slot name.
 tdo-firmware-invalid = Escolha um arquivo original compatível com { $role }.

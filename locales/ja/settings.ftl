@@ -845,7 +845,7 @@ tdo-firmware-source = ファームウェアの場所
 tdo-firmware-source-help = BIOS 設定で指定したファイルを使うか、BIOS フォルダーから機種に合う純正ファイルを探します。ファイルは内容で識別します。
 # Context: 3DO firmware source option that uses the files chosen in BIOS settings.
 tdo-firmware-configured = BIOS 設定
-# Context: 3DO firmware source option that scans the BIOS folder by filename.
+# Context: 3DO firmware source option that scans the BIOS folder and identifies files by content.
 tdo-firmware-folder = BIOS フォルダー
 # Context: 3DO BIOS settings validation error when an unsupported file is chosen; $role is the firmware slot name.
 tdo-firmware-invalid = { $role } に対応する純正ファイルを選んでください。
