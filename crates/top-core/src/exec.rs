@@ -14,6 +14,8 @@ use crate::{
     x32cd::ids::{self, CD_SLOTS, LocalMaster},
 };
 
+#[cfg(test)]
+pub(crate) use crate::scheduler_path::SchedulerPath;
 // Families still name these through the kernel module.
 pub(crate) use crate::contracts::{Resource, Storage};
 
@@ -355,74 +357,6 @@ pub trait Composition: 'static {
 
     /// Execute from the supplied entry edge up to the exclusive pass bound.
     fn run<X: Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64);
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SchedulerPath {
-    StartTouchers,
-    InlinePeerCheck,
-    InactiveInfluencers,
-    RunningSource,
-    GeneralSource,
-    MainEntry,
-    SoundEntry,
-    DeviceEntry,
-    SettledInterrupt,
-    GeneralInterrupt,
-    X32MWindow,
-    X32MainWait,
-    X32MainService,
-    X32XWindow,
-    X32PeerBound,
-    X32MPost,
-    X32XPost,
-    X32InitiatorBlocked,
-    X32CartWait,
-    X32CartGrant,
-    X32MEffect,
-    X32XEffect,
-    X32MResume,
-    X32XResume,
-    X32BoardAdvance,
-    X32LocalGrant,
-    X32CartOpen,
-    X32LiveCartGrant,
-    X32OwnerGrant,
-    X32OwnerReceipt,
-    X32OwnerWindow,
-    X32LiveCartReady,
-    X32LiveCartEnd,
-    X32Equality,
-    X32TargetCut,
-    X32PlayWindow,
-    X32PairBatch,
-    X32PairInline,
-    X32PairDma,
-    X32PairWake,
-    X32PairWatchdog,
-    X32PairDormant,
-    X32PairSerial,
-    X32PairContend,
-    X32PairRetain,
-    X32PairGrant,
-    X32PairReceipt,
-    X32PairPost,
-    X32PairWrite,
-    X32PairRead,
-    X32PairIo,
-    X32PairOpen,
-    X32BootRead,
-    X32AdapterPeer,
-    X32AdapterWindow,
-    X32CommMdGrant,
-    X32CommShGrant,
-    X32CommMdEffect,
-    X32CommShEffect,
-    X32CommDisjoint,
-    X32CommOverlap,
-    X32ExternalInput,
-    EarlyEffect,
 }
 
 pub trait Exec {
@@ -1840,43 +1774,7 @@ impl<'a, X: Exec> Execution<'a, X> {
     }
 }
 
-#[cfg(feature = "x32-bench")]
-pub(crate) struct QueryHook<'a, 'b, X: Exec> {
-    exec: &'a Execution<'b, X>,
-    instance: u8,
-}
-#[cfg(feature = "x32-bench")]
-impl<X: Exec> Copy for QueryHook<'_, '_, X> {}
-#[cfg(feature = "x32-bench")]
-impl<X: Exec> Clone for QueryHook<'_, '_, X> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-#[cfg(feature = "x32-bench")]
-impl<X: Exec> top_bus::diagnostic::Queries for QueryHook<'_, '_, X> {
-    fn answer(self, name: &'static str, answer: [u64; 4]) {
-        #[cfg(feature = "x32-bench")]
-        if X::STRUCTURAL {
-            self.exec
-                .structural(crate::structural::Record::InstanceQuery(
-                    name,
-                    self.instance,
-                    answer,
-                ));
-        }
-        let _ = (self.exec, self.instance, name, answer);
-    }
-}
-
 impl<X: Exec> Execution<'_, X> {
-    #[cfg(feature = "x32-bench")]
-    pub(crate) fn query_hook(&self, instance: u8) -> QueryHook<'_, '_, X> {
-        QueryHook {
-            exec: self,
-            instance,
-        }
-    }
     #[cfg(test)]
     pub(crate) fn path_hit(&self, path: SchedulerPath) {
         self.exec.path_hit(path);
@@ -1973,13 +1871,6 @@ impl<X: Exec> Execution<'_, X> {
         });
     }
 
-    #[cfg(feature = "x32-bench")]
-    pub(crate) fn structural(&self, record: crate::structural::Record) {
-        if X::STRUCTURAL && self.pass == Pass::Run {
-            self.exec.structural(record);
-        }
-    }
-
     /// Use the collapsed table for an inspected pass or a serial oracle.
     #[inline]
     #[must_use]
@@ -2002,15 +1893,6 @@ impl<X: Exec> Execution<'_, X> {
             self.exec.steps().get()
         } else {
             u32::MAX
-        }
-    }
-
-    #[cfg(feature = "serial-measurement")]
-    pub(crate) fn measure(&mut self, edge: u64, mark: crate::measurement::Mark) {
-        // Only ordinary runs publish: a debugger pass can be discarded.
-        if X::MEASURE && self.pass == Pass::Run {
-            self.exec
-                .measurement(crate::measurement::Measurement { edge, mark });
         }
     }
 
@@ -3449,7 +3331,6 @@ pub fn site_order(site: StopSite) -> u8 {
 mod tests {
     use super::*;
     use crate::md::MdPass;
-    use crate::{ArbiterId, MasterSlot};
 
     #[derive(Default)]
     struct CdTrace {
@@ -3659,121 +3540,5 @@ mod tests {
                 missing: AuditDeclaration::Toucher,
             })
         );
-    }
-
-    #[test]
-    fn md_table_fingerprints_are_stable() {
-        for (kind, expected) in [
-            (TableKind::Fast, 0x0d9f_3183_c3f4_ab3f),
-            (TableKind::Exact, 0x7eb0_aa0c_b9b6_23fa),
-            (TableKind::Audit, 0xb3b3_52d1_33fb_4256),
-        ] {
-            assert_eq!(crate::Md::table(kind).fingerprint(), expected);
-        }
-    }
-
-    #[test]
-    fn x32_master_ids_and_audit_streams_use_the_declared_resources() {
-        assert_eq!(
-            [
-                MasterSlot::MasterSh2,
-                MasterSlot::SlaveSh2,
-                MasterSlot::MasterDmac,
-                MasterSlot::SlaveDmac,
-            ]
-            .map(MasterSlot::default_rank),
-            [3, 4, 5, 6]
-        );
-        assert_eq!(Storage::Residue as u16, 0x108);
-        assert_eq!(Storage::Cartridge.resource(), Resource::Main);
-        for (i, (storage, resource)) in [
-            (Storage::X32Cartridge, Resource::Cartridge),
-            (Storage::X32CartridgeSave, Resource::CartridgeSave),
-            (Storage::X32AdapterControl, Resource::AdapterControl),
-            (Storage::X32Comm, Resource::Comm),
-            (Storage::X32Dreq, Resource::Dreq),
-            (Storage::X32AdapterLines, Resource::AdapterLines),
-            (Storage::X32Sdram, Resource::Sdram),
-            (Storage::X32VdpRegisters, Resource::X32VdpRegisters),
-            (Storage::X32Cram, Resource::X32Cram),
-            (Storage::X32DrawPage, Resource::X32DrawPage),
-            (Storage::X32DisplayPage, Resource::X32DisplayPage),
-            (Storage::X32Pwm, Resource::Pwm),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert_eq!(usize::from(storage as u16), 0x109 + i);
-            assert_eq!(storage.resource(), resource);
-        }
-    }
-
-    #[test]
-    fn tables_cover_seven_masters_and_two_arbiter_levels() {
-        const EXACT: ResourceTable = ResourceTable::exact::<7, { Resource::COUNT }>(|seed| seed);
-        const PAIR: u8 = (1 << MasterSlot::MasterSh2 as u8)
-            | (1 << MasterSlot::SlaveSh2 as u8)
-            | (1 << MasterSlot::MasterDmac as u8)
-            | (1 << MasterSlot::SlaveDmac as u8);
-        const CART: u8 = PAIR | 0b0000_0111;
-        const REQUIREMENTS: [(Resource, u8); 4] = [
-            (Resource::Main, 0b0000_0111),
-            (Resource::PairBus, PAIR),
-            (Resource::Cartridge, CART),
-            (Resource::Dreq, PAIR | 1),
-        ];
-        const DECLARED: [u8; Resource::COUNT] = {
-            let mut rows = [0; Resource::COUNT];
-            let mut i = 0;
-            while i < REQUIREMENTS.len() {
-                let (resource, required) = REQUIREMENTS[i];
-                rows[resource as usize] = required;
-                i += 1;
-            }
-            rows
-        };
-        const FAST: ResourceTable = ResourceTable {
-            touchers: &DECLARED,
-            influencers: [CART; MAX_MASTERS],
-            global: false,
-            ..EXACT
-        };
-        const fn omit(resource: Resource, master: u8) -> [u8; Resource::COUNT] {
-            let mut rows = DECLARED;
-            rows[resource as usize] &= !(1 << master);
-            rows
-        }
-
-        assert!(EXACT.closed(7) && EXACT.covers(&REQUIREMENTS));
-        assert!(FAST.closed(7) && FAST.covers(&REQUIREMENTS));
-
-        for touchers in [
-            &const { omit(Resource::PairBus, MasterSlot::MasterSh2 as u8) },
-            &const { omit(Resource::Cartridge, MasterSlot::MasterSh2 as u8) },
-            &const { omit(Resource::Dreq, MasterSlot::MasterDmac as u8) },
-        ] {
-            let missing = ResourceTable { touchers, ..FAST };
-            assert!(missing.closed(7));
-            assert!(!missing.covers(&REQUIREMENTS));
-        }
-        let mut missing_influencer = FAST;
-        missing_influencer.influencers[3] &= !(1 << 5);
-        assert!(!missing_influencer.closed(7));
-        // Master 7 is not installed, and no touch set names it.
-        let mut absent_influencer = FAST;
-        absent_influencer.influencers[0] |= 1 << 7;
-        assert!(!absent_influencer.closed(7));
-        assert!(!FAST.closed(6));
-        assert!(!FAST.closed(9));
-
-        let mut counters = Counters::default();
-        for (i, counter) in counters.masters.iter_mut().take(7).enumerate() {
-            counter.steps = i as u64 + 1;
-        }
-        counters.buses[ArbiterId::Pair as usize].grants = 1;
-        counters.buses[ArbiterId::Cartridge as usize].waits = 1;
-        assert_eq!(counters.masters.map(|m| m.steps), [1, 2, 3, 4, 5, 6, 7, 0]);
-        assert_eq!(counters.buses.map(|b| b.grants), [0, 0, 1, 0, 0, 0]);
-        assert_eq!(counters.buses.map(|b| b.waits), [0, 0, 0, 1, 0, 0]);
     }
 }

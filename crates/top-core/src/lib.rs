@@ -42,6 +42,8 @@ pub mod pce;
 pub mod pcfx;
 pub mod profile;
 pub mod run;
+#[cfg(test)]
+mod scheduler_path;
 pub mod sms;
 pub mod snes;
 pub mod tdo;
