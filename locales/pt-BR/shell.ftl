@@ -64,6 +64,10 @@ shell-menu-rom-hacks = ROM hacks…
 shell-menu-apply-patch-file = Aplicar arquivo de patch…
 # Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
 shell-menu-export-patched-rom = Exportar ROM com patch…
+# Context: Tools menu item. Starts recording the player's input, with the present state of the game, to a movie file. Room: ~28 characters.
+shell-menu-record-movie = Gravar filme daqui
+# Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.
+shell-menu-stop-movie = Parar e salvar filme
 
 ## Status line chips (UX-A2).
 
@@ -108,6 +112,12 @@ shell-notice-patched-rom-exported = { $file } exportado
 shell-notice-patched-rom-original = Escolha outro arquivo. Este é o jogo original.
 # Context: Notice when Export patched ROM ended without a result. Room: one or two lines.
 shell-notice-patched-rom-stopped = A ROM com patch não foi gravada. A exportação parou.
+# Context: Notice after a movie recording ended; $file is the file name. Room: one or two lines.
+shell-notice-movie-saved = Filme salvo: { $file }
+# Context: Error when a movie recording could not be written; $error is the reason. Room: one or two lines.
+shell-notice-movie-not-saved = O filme não foi salvo: { $error }
+# Context: Error when the game refuses to record, or refuses a command during a recording; $reason is an English phrase. Room: one or two lines.
+shell-notice-movie-refused = Gravação de filme: { $reason }
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
 shell-notice-both-failed = As duas telas: não funcionou. { $error }
 # Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.
@@ -634,6 +644,12 @@ shell-chip-debug-modified-description = Edições externas de depuração altera
 shell-chip-debugger-armed = DBG
 # Context: Description of the DBG chip. Room: one sentence.
 shell-chip-debugger-armed-description = O depurador está armado: um breakpoint ou um passo pode parar o jogo.
+# Context: Status line chip while a movie records; $turn counts the recorded fields. Room: ~12 characters.
+shell-chip-movie = REC { $turn }
+# Context: Description of the movie chip; $turn is the number of recorded fields and $rerecords how often the player went back and recorded again. Room: two lines.
+shell-chip-movie-description = Gravando um filme: { $turn } campos, { $rerecords } regravações. Selecione para parar e salvar.
+# Context: Added to the description of the movie chip after a debugger write. Room: one sentence.
+shell-chip-movie-tainted = O depurador alterou o jogo durante esta gravação.
 # Context: Status line chip: how much rewind history is kept; $seconds has one decimal. Room: ~20 characters.
 shell-chip-rewind = Retroceder { $seconds } s
 # Context: Status line chip while rewinding: the history left; $seconds has one decimal. Room: ~20 characters.

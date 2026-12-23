@@ -83,7 +83,7 @@ use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
     AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, HostedCoreReading,
-    NeoGeoBoardReading, PceSave, ShellStatus, SpeedBand, SpeedReading,
+    MovieReading, NeoGeoBoardReading, PceSave, ShellStatus, SpeedBand, SpeedReading,
 };
 use top_i18n::t;
 
@@ -386,6 +386,8 @@ pub enum ShellCommand {
     ApplyPatchFile(Option<GameId>),
     /// Choose a file for the patched ROM the running game started from.
     ExportPatchedRom,
+    /// Start a movie recording from here, or end it and write the file.
+    ToggleMovieRecording,
     FindLibraryHack(GameId, usize),
     /// Start a variant that packs make of a library game.
     PlayVariant(GameId, usize),
@@ -2618,6 +2620,9 @@ impl Shell {
                             ShellCommand::ExportPatchedRom,
                             out,
                         );
+                    }
+                    if let Some(label) = model.status.movie_label() {
+                        menu_item(ui, &label, true, ShellCommand::ToggleMovieRecording, out);
                     }
                     if self.compare.is_some() {
                         // A compare open when the view changed can still be left.
