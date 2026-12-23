@@ -1088,7 +1088,7 @@ impl SnesSession {
 
     /// Advance the machine to an arbitrary mid-field cut through [`SnesAvStage`],
     /// preserving `#882` prefix staging. Intended for exact continuation fixtures
-    /// and debugger/stop workflows.
+    /// and debugger/stop workflows. Rules and logs do not see this run.
     #[must_use]
     pub fn run_to_cut(&mut self, target: Time) -> StopOutcome {
         self.stage.run_to(
