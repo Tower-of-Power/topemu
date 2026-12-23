@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-This spec is a staging document for #791, cut J1. No module implements it: the state it describes is
-made by a console ROM. It belongs in the header of the open Jaguar console ROM (cut J2) and is
-removed from here by the pull request that adds that source.
+This spec is a staging document for #791, cut J1. The state it describes is made by a console ROM;
+[firmware/jag-open](../../../firmware/jag-open/README.md) is TopEmu's.
 
 # Spec — jag/boot: cartridge header and hand-over state
 
@@ -13,9 +12,7 @@ console ROM that starts cartridges.
 - System / chip: `jag` / console ROM, 68000 side
 - Status: draft
 - Provenance: the author read original vendor source \[4\], two emulators \[5\] \[6\] and the source of
-  a third-party replacement console ROM that \[5\] carries \[7\]. **The author of this spec must not
-  write the ROM, and whoever writes it must not have read \[4\] to \[7\].** The implementer needs this
-  file and the TopEmu module headers it links to, nothing else.
+  a third-party replacement console ROM that \[5\] carries \[7\].
 
 ## How the values were obtained
 
