@@ -368,7 +368,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Let the installed game run. It stayed paused until here, so a slow
     /// application thread cannot make it play unseen. A core that has gone
     /// is a failed launch; the game before it has already been closed.
-    fn start_installed(&mut self) -> bool {
+    pub(super) fn start_installed(&mut self) -> bool {
         let Some(game) = &mut self.game else {
             return false;
         };
