@@ -91,13 +91,15 @@ breakpoint.create {"address": "0x000204", "condition": "m68k.D0 == $1234"}
 A `condition` is a debugger expression. Names differ by system. See
 <https://github.com/Tower-of-Power/topemu/blob/main/docs/debug-expressions.md>.
 
-**A silent conditional breakpoint proves nothing by itself.** When an operand
-is not available at that moment, the condition does not stop the run and no
-error is returned. `breakpoint.list` can still show it as `armed`. On the
-Mega Drive this happens with a condition that peeks at memory. First confirm
-that the same address stops without a condition. To test memory, use a
-watchpoint with `value`, or stop without a condition and read the memory
-yourself.
+**A condition can fail instead of being false.** When an operand is not
+available at that moment, the run ends when that frame is complete, with
+`"hit": false` and an `error` in `breakpoint_hit`. If another point stops the
+run first, the error comes with the next complete frame. `breakpoint.list`
+keeps the text in `condition_error`, and `armed` is false if the debugger
+switched the point off. On the Mega Drive a condition that peeks at memory
+fails this way. Delete the point, then create it with another condition. To
+test memory, use a watchpoint with `value`, or stop without a condition and
+read the memory yourself.
 
 On systems with bank switching, one processor address can be different code at
 different times. Compare the bytes from `cpu.disassemble` with the ROM before

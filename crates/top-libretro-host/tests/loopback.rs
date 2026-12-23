@@ -620,7 +620,7 @@ fn registration(host: &mut LibretroSession) {
     for port in 0..2 {
         // Light guns, the EA 4 Way Play adapter and the XBAND keyboard are port 2 devices.
         let devices = settings.port_devices();
-        let expected = if port == 0 { &devices[..10] } else { devices };
+        let expected = if port == 0 { &devices[..11] } else { devices };
         assert_eq!(host.ports().devices(port), expected);
     }
     let labels: Vec<_> = host

@@ -734,6 +734,28 @@ impl DesktopOptions {
         }
     }
 
+    /// Offer the 32X CD execution profile on the 32X page while it shows a
+    /// cartridge paired with a Mega CD disc. That cartridge starts as 32X CD,
+    /// so the choice has to be reachable before its first start.
+    pub fn set_paired_profile(&mut self, paired: bool) {
+        let is_profile = |option: &OptionDef| option.key == top_session::X32CD_PROFILE_KEY;
+        let schema = &mut self.mars.schema;
+        if schema.iter().any(is_profile) == paired {
+            return;
+        }
+        if !paired {
+            schema.retain(|option| !is_profile(option));
+            return;
+        }
+        let row = self.x32cd.schema.iter().find(|option| is_profile(option));
+        let row = row.expect("32X CD has an execution profile").clone();
+        let at = schema
+            .iter()
+            .rposition(|option| option.category == row.category)
+            .map_or(schema.len(), |last| last + 1);
+        schema.insert(at, row);
+    }
+
     pub fn region_option(&self) -> &OptionDef {
         self.md
             .schema
@@ -1062,6 +1084,68 @@ mod tests {
         settings::{ApplySetting, SettingsChange},
     };
 
+    /// Every schema of our own families, as the settings pages and the
+    /// sessions publish it. The options of a hosted libretro core are not
+    /// here: they are another program's, carry no class, and `rc_libretro`
+    /// judges them.
+    #[test]
+    fn every_family_option_has_a_class() {
+        let desktop = DesktopOptions::default();
+        let mut rows: Vec<_> = System::CATALOG
+            .into_iter()
+            .flat_map(|system| {
+                let schema = desktop.for_system(system).schema().to_vec();
+                schema
+                    .into_iter()
+                    .map(move |row| (format!("{system:?} page"), row))
+            })
+            .collect();
+        for (schema, defs) in [
+            ("Atari 2600", top_session::a2600_option_schema(true).1),
+            ("Neo Geo", top_session::neogeo_option_schema().1),
+            ("Neo Geo Pocket", top_session::ngp_option_schema().1),
+            ("SNES", top_session::snes_option_schema().1),
+            ("NES", top_session::nes_option_schema().1),
+            ("Atari 5200", crate::launch::a5200::option_schema().1),
+            (
+                "Atari 7800",
+                top_runtime::launch::a7800::a7800_option_schema().1,
+            ),
+            ("Game Boy", top_runtime::launch::gb::gb_option_schema().1),
+            (
+                "Game Boy Advance",
+                top_runtime::launch::gba::gba_option_schema().1,
+            ),
+            ("Lynx", top_runtime::launch::lynx::lynx_option_schema().1),
+            ("PC Engine", crate::launch::pce::options().1),
+            ("PC Engine CD", crate::launch::pce::disc_options().1),
+            ("Jaguar", crate::launch::jag::options(false).1),
+            ("Jaguar CD", crate::launch::jag::options(true).1),
+            ("PC-FX", crate::launch::pcfx::options()),
+            ("3DO", crate::launch::tdo::options()),
+            ("Neo Geo CD", crate::launch::ngcd::options().to_vec()),
+            ("Game Boy Camera", crate::desktop::gb_camera::options()),
+        ] {
+            rows.extend(defs.into_iter().map(|row| (schema.to_owned(), row)));
+        }
+        assert!(rows.len() > 100, "the walk found only {} rows", rows.len());
+        for (schema, row) in rows {
+            assert!(
+                row.enhancement.is_some(),
+                "{schema}: {} has no class",
+                row.key
+            );
+            if row.key.ends_with("run_ahead") {
+                assert_eq!(
+                    row.enhancement,
+                    Some(EnhancementClass::InformedPresentation),
+                    "{schema}: {}",
+                    row.key
+                );
+            }
+        }
+    }
+
     #[test]
     fn explicit_resolver_covers_all_catalog_systems_and_disc_and_sg_paths() {
         let desktop = DesktopOptions::default();
@@ -1132,6 +1216,33 @@ mod tests {
                 .any(|category| category.key == "video"),
             "Neo Geo CD has a Video tab for its shader"
         );
+    }
+
+    #[test]
+    fn the_32x_page_offers_the_execution_profile_only_for_a_paired_cartridge() {
+        let mut desktop = DesktopOptions::default();
+        let rows = |desktop: &DesktopOptions| {
+            let schema = desktop.for_system(System::S32x).schema();
+            schema.iter().map(|row| row.key.clone()).collect::<Vec<_>>()
+        };
+        let plain = rows(&desktop);
+        assert!(
+            !plain
+                .iter()
+                .any(|key| key == top_session::X32CD_PROFILE_KEY)
+        );
+        for _ in 0..2 {
+            desktop.set_paired_profile(true);
+        }
+        let paired = rows(&desktop);
+        assert_eq!(paired.len(), plain.len() + 1);
+        assert!(
+            paired
+                .iter()
+                .any(|key| key == top_session::X32CD_PROFILE_KEY)
+        );
+        desktop.set_paired_profile(false);
+        assert_eq!(rows(&desktop), plain);
     }
 
     #[test]
@@ -1242,7 +1353,7 @@ mod tests {
             assert_eq!(run_ahead.category.as_deref(), Some("general"));
             assert_eq!(
                 run_ahead.enhancement,
-                Some(EnhancementClass::MachineAltering)
+                Some(EnhancementClass::InformedPresentation)
             );
             assert!(!run_ahead.allowed_in_integrity_mode());
 

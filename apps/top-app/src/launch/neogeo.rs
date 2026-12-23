@@ -460,7 +460,7 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 4] {
                 ),
                 true,
             ),
-            Some((path, Err(error))) => (format!("{} · {error}", images::label(path)), true),
+            Some((path, Err(error))) => (format!("{} · {error}", path.display()), true),
             None => (format!("Missing · {}", role_files(role)), true),
         };
         BiosRow {
@@ -1765,7 +1765,7 @@ mod tests {
                 }
                 assert!(game.runtime.status().cut.edge > before, "{choice} {field}");
                 presenter.take(&mut game.frames);
-                let Some(picture) = &presenter.picture else {
+                let Some(picture) = presenter.picture.as_ref() else {
                     continue;
                 };
                 let frame = picture.as_frame();

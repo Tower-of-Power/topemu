@@ -952,6 +952,7 @@ pub(crate) const fn is_port_input(kind: &HostEventKind) -> bool {
         kind,
         HostEventKind::Ps2Byte { .. }
             | HostEventKind::TenKey { .. }
+            | HostEventKind::Activator { .. }
             | HostEventKind::TapPad { .. }
             | HostEventKind::Mouse { .. }
             | HostEventKind::SaturnKey { .. }
@@ -966,8 +967,8 @@ pub(crate) fn peripheral_input(
     ports: &impl PortSet,
 ) -> Result<Option<(PortId, InputEvent)>, EventError> {
     use crate::{
-        MD_EA_TAP, MD_MEGA_MOUSE, MD_PS2_HIGH, MD_PS2_LOW, MD_SATURN_KEYBOARD, MD_SEGA_MOUSE,
-        MD_TEAM_PLAYER, MD_TEN_KEY, MD_XBAND_KEYBOARD,
+        MD_ACTIVATOR, MD_EA_TAP, MD_MEGA_MOUSE, MD_PS2_HIGH, MD_PS2_LOW, MD_SATURN_KEYBOARD,
+        MD_SEGA_MOUSE, MD_TEAM_PLAYER, MD_TEN_KEY, MD_XBAND_KEYBOARD,
     };
     let (port, event, accepted) = match *kind {
         HostEventKind::Ps2Byte { port, byte } => (
@@ -979,6 +980,11 @@ pub(crate) fn peripheral_input(
             port,
             InputEvent::TenKey(rows),
             ports.device(port) == Some(MD_TEN_KEY),
+        ),
+        HostEventKind::Activator { port, sensors } => (
+            port,
+            InputEvent::Activator(sensors),
+            ports.device(port) == Some(MD_ACTIVATOR),
         ),
         HostEventKind::TapPad {
             port,
