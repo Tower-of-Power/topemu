@@ -1567,6 +1567,21 @@ mod claims {
     }
 
     #[test]
+    fn a_claim_refuses_cheats() {
+        let mut session = qualified();
+        ranked(&mut session).unwrap();
+        assert_eq!(
+            session.set_cheats(&super::ram_cheat(0x1800, 1)),
+            top_cheats::Support::NONE
+        );
+        assert!(session.cheats().is_empty());
+        assert_eq!(
+            session.active_integrity_claim(),
+            Some(IntegrityClaim::Ranked)
+        );
+    }
+
+    #[test]
     fn a_claim_refuses_mutation_and_keeps_presentation() {
         let mut session = qualified();
         session.set_run_ahead(NonZeroU8::new(2));
@@ -1647,4 +1662,101 @@ fn atari7800_audio_inspector_shows_only_fitted_xm_chips() {
             .iter()
             .all(|channel| channel.key_on == [false; 4])
     );
+}
+
+fn ram_cheat(address: u32, value: u8) -> top_cheats::Patches {
+    top_cheats::Patches::from_patches([top_cheats::Patch::RamByte { address, value }])
+}
+
+#[test]
+fn ram_cheats_switch_on_and_off_during_play() {
+    let mut session = fixture(|_| {});
+    run(&mut session);
+    // The last byte of the SRAM, which the fixture's program leaves alone.
+    let before = session.system.a7800_sram()[0xfff];
+    let support = session.set_cheats(&ram_cheat(0x27ff, !before));
+    assert!(support.ram && !support.rom);
+    run(&mut session);
+    assert_eq!(session.system.a7800_sram()[0xfff], !before);
+    assert!(
+        session
+            .integrity()
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    );
+
+    assert!(session.set_cheats(&top_cheats::Patches::new()).ram);
+    assert!(session.cheats().is_empty());
+    session.system.a7800_edit_sram(0xfff, before);
+    run(&mut session);
+    assert_eq!(session.system.a7800_sram()[0xfff], before);
+}
+
+#[test]
+fn a_cheat_outside_the_sram_is_dropped() {
+    let mut session = fixture(|_| {});
+    session.set_cheats(&ram_cheat(0x80, 1));
+    assert!(session.cheats().is_empty());
+    let word = top_cheats::Patch::RamWord {
+        address: 0x1800,
+        value: 1,
+    };
+    session.set_cheats(&top_cheats::Patches::from_patches([word]));
+    assert!(session.cheats().is_empty());
+    assert_eq!(session.outside_writes(), 0);
+    run(&mut session);
+}
+
+#[test]
+fn a_saved_state_loads_under_another_set_of_cheats() {
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let mut session = fixture(|_| {});
+        let plain = session.save_bytes(context).unwrap();
+        session.set_cheats(&ram_cheat(0x27ff, 7));
+        session.load_bytes(context, &plain).unwrap();
+        run(&mut session);
+        let cheated = session.save_bytes(context).unwrap();
+        let hash = session.state_hash();
+        session.set_cheats(&top_cheats::Patches::new());
+        run(&mut session);
+        session.load_bytes(context, &cheated).unwrap();
+        assert_eq!(session.state_hash(), hash);
+    }
+}
+
+#[test]
+fn a_changed_cheat_set_ends_the_recording() {
+    let mut session = fixture(|_| {});
+    session.begin_movie().unwrap();
+    session.set_cheats(&top_cheats::Patches::new());
+    assert!(session.movie.is_some());
+    session.set_cheats(&ram_cheat(0x27ff, 7));
+    assert!(session.finish_movie().is_none());
+
+    session.begin_movie().unwrap();
+    let movie = session.finish_movie().unwrap();
+    session.set_cheats(&top_cheats::Patches::new());
+    assert_eq!(
+        movie.restore_start(&mut session),
+        Err(StateError::Incompatible)
+    );
+}
+
+/// Builds before live cheats hashed the RAM codes into the prefix.
+#[test]
+fn a_state_with_ram_codes_in_its_prefix_is_refused() {
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let mut session = fixture(|_| {});
+        session.set_cheats(&ram_cheat(0x27ff, 7));
+        run(&mut session);
+        let mut old = session.save_bytes(context).unwrap();
+        old[8..40].copy_from_slice(&session.replay_identity());
+        run(&mut session);
+        let before = session.state_hash();
+        assert_eq!(
+            session.load_bytes(context, &old),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.state_hash(), before);
+    }
 }
