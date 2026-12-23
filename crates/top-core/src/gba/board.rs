@@ -1625,7 +1625,7 @@ impl Machine {
 
     /// Row 1 of the same-edge table: close the audio window and publish the
     /// sample due at `edge`.
-    fn publish_audio(&mut self, edge: u64, out: &mut dyn FrameSink) {
+    pub(super) fn publish_audio(&mut self, edge: u64, out: &mut dyn FrameSink) {
         let cut = GbaCut::new(edge);
         self.devices.sound.close_area(cut);
         if self.devices.sound.next_sample_edge() != cut {

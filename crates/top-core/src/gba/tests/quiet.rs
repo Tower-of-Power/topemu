@@ -167,7 +167,14 @@ fn step_to(system: &mut System<Gba>, to: GbaCut, out: &mut Output) {
 }
 
 /// Run both forms to the same random cuts, at most `gap` cycles apart.
-fn compare(quiet: &mut System<Gba>, single: &mut System<Gba>, seed: u32, until: u64, gap: u32) {
+/// Returns the output of both.
+fn compare(
+    quiet: &mut System<Gba>,
+    single: &mut System<Gba>,
+    seed: u32,
+    until: u64,
+    gap: u32,
+) -> Output {
     let mut random = Random(seed);
     let (mut fast, mut slow) = (Output::default(), Output::default());
     let mut cycle = 0;
@@ -182,6 +189,7 @@ fn compare(quiet: &mut System<Gba>, single: &mut System<Gba>, seed: u32, until: 
         assert!(state(quiet) == state(single), "{seed}: {cycle}");
     }
     assert!(fast == slow, "{seed}");
+    fast
 }
 
 #[test]
@@ -615,5 +623,59 @@ fn dma_bursts_match_single_steps() {
         };
         compare_program(&halves(&words), seed, prepare);
         compare_facts(&halves(&words), true, seed, prepare);
+    }
+}
+
+/// A square wave and a FIFO fed by DMA, while the PWM rate changes and the
+/// sound registers are read, so that windows and latches of every period fall
+/// inside CPU batches, waits and I/O accesses.
+#[test]
+fn sound_edges_match_single_steps() {
+    let mut words = Vec::new();
+    load(&mut words, 10, 0x0400_0000);
+    load(&mut words, 9, 0x0300_0100);
+    for (register, value) in [
+        (0x84, 0x80),
+        (0x80, 0x0b06_ff77),
+        (0x68, 0xf080),
+        (0x6c, 0x8700),
+        (0xbc, 0x0800_0000),
+        (0xc0, 0x0400_00a0),
+        (0xc4, 0xb640_0000),
+        (0x100, 0x0080_ff40),
+    ] {
+        load(&mut words, 1, value);
+        // STR r1, [r10, #register]
+        words.push(0xe58a_1000 | register);
+    }
+    let top = words.len();
+    let mut random = Random(0x1905);
+    while words.len() < top + 200 {
+        words.push(random.pick(&[
+            0xe3a0_4c02, // MOV r4, #0x200
+            0xe3a0_4c42, // MOV r4, #0x4200
+            0xe3a0_4c82, // MOV r4, #0x8200
+            0xe3a0_4cc2, // MOV r4, #0xc200
+            0xe599_3000, // LDR r3, [r9]
+            0xe599_3000,
+            0xe589_7004, // STR r7, [r9, #4]
+            0xe003_0793, // MUL r3, r3, r7
+            0xe003_0793,
+            0xe1da_38b4, // LDRH r3, [r10, #0x84]
+        ]));
+        // ADD r7, r3, r7, ROR #3
+        words.push(0xe083_71e7);
+        if words.len().is_multiple_of(40) {
+            words.push(0xe1ca_48b8); // STRH r4, [r10, #0x88]
+        }
+    }
+    words.push(branch(words.len(), top));
+    let code = halves(&words);
+    for (seed, until, gap) in [(1, 12_000, 40), (2, 24_000, 400), (3, 48_000, 6000)] {
+        let mounted = || rom_cpu(&code, false, true);
+        let out = compare(&mut mounted(), &mut mounted(), seed, until, gap);
+        let mut levels: Vec<_> = out.pcm.iter().map(|(_, frame)| *frame).collect();
+        levels.dedup();
+        assert!(levels.len() > 8, "{seed}: {}", levels.len());
     }
 }

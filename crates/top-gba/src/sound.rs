@@ -858,6 +858,13 @@ impl Sound {
         GbaCut::new(number.saturating_mul(GbaTimebase::AUDIO_SAMPLE))
     }
 
+    /// Reference edge of the next window to close or sample to publish.
+    #[must_use]
+    pub fn next_window_edge(&self) -> u64 {
+        let sample = self.next_sample_edge().edge();
+        sample.min(self.next_area_edge().edge())
+    }
+
     /// Publish the sample due at or before `at`: sample `n` (one-based) leaves
     /// at edge `n * 131_072`. Also runs while stopped.
     pub fn publish_sample(&mut self, at: GbaCut) -> Option<PcmSample> {

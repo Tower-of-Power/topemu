@@ -8,6 +8,11 @@
 //! the first edge that needs the full same-edge order of ADR-0034, with the
 //! same machine state that stepping would have left. It adds no state.
 //!
+//! The sound unit's own edges do not end it: closing and publishing a 48 kHz
+//! window and the PWM latch depend on nothing but that unit, whose inputs only
+//! move at a timer overflow, which ends the stretch, or an I/O access, which
+//! brings the unit up to date first. [`Machine::run_sound`] runs them late.
+//!
 //! The stretch ends early when a bus effect can move that edge: an I/O write,
 //! an interrupt request or a new cartridge deadline.
 
@@ -126,7 +131,7 @@ impl Machine {
 
     /// Run every edge before `limit` that leaves the devices alone.
     pub(in crate::gba) fn run_quiet(&mut self, limit: u64, out: &mut dyn FrameSink) {
-        let end = self.quiet_end(limit);
+        let end = self.devices_end(limit);
         if self.board.tick >= end {
             return;
         }
@@ -157,6 +162,9 @@ impl Machine {
                 self.skip_to(next);
                 continue;
             }
+            if self.touches_io() {
+                self.run_sound(self.board.tick, out);
+            }
             let (phase, io_write) = self.quiet_bus(out);
             if io_write {
                 let edge = self.firmware.power.edge(self.board.tick);
@@ -180,7 +188,34 @@ impl Machine {
     pub(in crate::gba) fn settle(&mut self, out: &mut dyn FrameSink) {
         let last = self.board.tick - 1;
         self.settle_video(last, out);
+        self.run_sound(last, out);
         self.devices.sound.clock_psg(MasterCycle(last));
+    }
+
+    /// Whether the next edge completes an I/O access.
+    fn touches_io(&self) -> bool {
+        self.board
+            .held
+            .is_some_and(|tx| tx.due == self.board.tick && tx.region() == Region::Io)
+    }
+
+    /// Run the sound edges up to the one of oscillator cycle `last`, in the
+    /// order of [`Machine::step`]: a window closes and its sample leaves
+    /// before a PWM latch on the same edge.
+    fn run_sound(&mut self, last: u64, out: &mut dyn FrameSink) {
+        let power = self.firmware.power;
+        loop {
+            let sound = &mut self.devices.sound;
+            let window = sound.next_window_edge();
+            let latch = sound.next_deadline().filter(|latch| latch.0 <= last);
+            if window <= power.edge(latch.map_or(last, |latch| latch.0)) {
+                self.publish_audio(window, out);
+            } else if let Some(latch) = latch {
+                sound.latch_pwm(latch);
+            } else {
+                return;
+            }
+        }
     }
 
     /// Pass wait states that [`Machine::idle_until`] found empty.
@@ -192,19 +227,24 @@ impl Machine {
         self.board.tick = next;
     }
 
+    /// The first oscillator cycle, not before the current one, with work for
+    /// any device, the sound unit included.
+    pub(in crate::gba) fn quiet_end(&self, limit: u64) -> u64 {
+        let sound = &self.devices.sound;
+        self.devices_end(limit.min(sound.next_window_edge()))
+            .min(sound.next_deadline().map_or(u64::MAX, |cycle| cycle.0))
+    }
+
     /// The first oscillator cycle, not before the current one, that needs
     /// [`Machine::step`].
-    pub(in crate::gba) fn quiet_end(&self, limit: u64) -> u64 {
+    fn devices_end(&self, limit: u64) -> u64 {
         let tick = self.board.tick;
         let power = self.firmware.power;
         if tick == 0 || power.waiting() || !self.board.irq.settled() {
             return tick;
         }
-        let sound = &self.devices.sound;
         let edge = [
             limit,
-            sound.next_sample_edge().edge(),
-            sound.next_area_edge().edge(),
             self.devices
                 .cart
                 .next_deadline()
@@ -220,7 +260,6 @@ impl Machine {
             .div_ceil(CYCLE)
             .min(self.devices.ppu.next_strobe().0)
             .min(self.timers.next_event())
-            .min(sound.next_deadline().map_or(u64::MAX, |cycle| cycle.0))
             .min(self.devices.sio.next_clock())
     }
 
