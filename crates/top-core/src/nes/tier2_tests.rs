@@ -1558,6 +1558,210 @@ fn only_mapper_137_ignores_the_four_screen_bit() {
     }
 }
 
+fn assert_prg_pages(cart: &NesBoard, pages: [u8; 4]) {
+    for (addr, page) in [0x8001, 0xa001, 0xc001, 0xe001].into_iter().zip(pages) {
+        assert_prg(cart, addr, page);
+    }
+}
+
+fn mixed_chr_ram(cart: &mut NesBoard, first_rom: u8) {
+    let mut ciram = CIRAM;
+    let slots = [0x1000, 0x1400, 0x1800, 0x1c00];
+    mmc3_banks(cart, [12, 14, 8, 9, 10, 11, 1, 2]);
+    for (value, addr) in (0xd0..).zip(slots) {
+        cart.write_ppu(addr, value, &mut ciram, 0);
+    }
+    for ((value, bank), addr) in (0xd0..).zip(8..).zip(slots) {
+        let expected = if bank < first_rom { value } else { bank };
+        assert_eq!(cart.peek_ppu(addr, &ciram), expected);
+    }
+    assert_eq!(cart.peek_ppu(0, &ciram), 12);
+    // The 2 KiB registers reach the same RAM.
+    mmc3_banks(cart, [8, 7, 0, 1, 2, 3, 1, 2]);
+    assert_eq!(cart.peek_ppu(0, &ciram), 0xd0);
+    assert_eq!(cart.peek_ppu(0x400, &ciram), 0xd1);
+    assert_eq!(cart.peek_ppu(0x800, &ciram), 6);
+    // PRG-RAM follows the MMC3 protection register.
+    write(cart, 0x6000, 0x5a);
+    assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+    write(cart, 0xa001, 0x80);
+    write(cart, 0x6000, 0x5a);
+    assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x5a));
+    assert_prg_pages(cart, [1, 2, 14, 15]);
+}
+
+board_case!(
+    mapper_074_waixing_chr_ram_banks,
+    (74, 0, 8, 16, 0x70, 5),
+    |cart| {
+        mixed_chr_ram(cart, 10);
+    }
+);
+
+board_case!(
+    mapper_192_waixing_chr_ram_banks,
+    (192, 0, 8, 16, 0x70, 6),
+    |cart| {
+        mixed_chr_ram(cart, 12);
+    }
+);
+
+board_case!(mapper_189_txc_prg_latch, (189, 0, 8, 16, 0, 0), |cart| {
+    mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+    assert_prg_pages(cart, [0, 1, 2, 3]);
+    write(cart, 0x4132, 0x20);
+    assert_prg_pages(cart, [8, 9, 10, 11]);
+    write(cart, 0x7fff, 0x12);
+    assert_prg_pages(cart, [12, 13, 14, 15]);
+    write(cart, 0x401f, 0);
+    assert_prg_pages(cart, [12, 13, 14, 15]);
+    assert_eq!(cart.peek_ppu(0x1000, &CIRAM), 6);
+});
+
+fn first_chr_page(cart: &NesBoard) -> Option<u16> {
+    let NesBoard::Tier2(board) = cart else {
+        panic!("MMC3 clones are tier-2 boards");
+    };
+    board.mapped_chr_page(0)
+}
+
+board_case!(
+    mapper_115_kasheng_prg_and_chr_registers,
+    (115, 0, 32, 64, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        write(cart, 0x6000, 0x40);
+        assert_prg_pages(cart, [37, 38, 62, 63]);
+        write(cart, 0x6000, 0x83);
+        assert_prg_pages(cart, [6, 7, 6, 7]);
+        write(cart, 0x7ffc, 0xe3);
+        assert_prg_pages(cart, [36, 37, 38, 39]);
+        assert_eq!(first_chr_page(cart), Some(2));
+        write(cart, 0x6001, 0xff);
+        assert_eq!(first_chr_page(cart), Some(258));
+        // $6002 is not a write register, and only D2-D0 answer a read.
+        write(cart, 0x6002, 0);
+        assert_prg_pages(cart, [36, 37, 38, 39]);
+        assert_eq!(
+            cart.peek_cpu(0x6002, 0),
+            CpuReadResult::Partial { value: 0, mask: 7 }
+        );
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+    }
+);
+
+/// One accepted rising edge of PPU A12.
+fn clock_a12(cart: &mut NesBoard) {
+    cart.observe_ppu_addr(0, 0);
+    for cycle in 0..8 {
+        cart.tick_m2(cycle);
+    }
+    cart.observe_ppu_addr(0x1000, 0);
+}
+
+/// Interrupts of three edges after a reload with latch 0.
+fn irqs_with_latch_zero(cart: &mut NesBoard, latch: u16, reload: u16) -> [bool; 3] {
+    write(cart, latch, 0);
+    write(cart, reload, 0);
+    [(); 3].map(|()| {
+        write(cart, 0xe000, 0);
+        write(cart, 0xe001, 0);
+        clock_a12(cart);
+        cart.irq_asserted()
+    })
+}
+
+board_case!(
+    mapper_115_latch_zero_interrupts_every_line,
+    (115, 0, 8, 16, 0, 0),
+    |cart| {
+        assert_eq!(irqs_with_latch_zero(cart, 0xc000, 0xc001), [true; 3]);
+    }
+);
+
+board_case!(
+    mapper_114_scramble_submapper_0,
+    (114, 0, 16, 64, 0, 0),
+    |cart| {
+        // Written index -> MMC3 register: 0>0, 1>3, 2>1, 3>5, 4>6, 5>7, 6>2, 7>4.
+        for (index, value) in (0..).zip([2, 23, 4, 25, 5, 6, 22, 24]) {
+            write(cart, 0xa000, index);
+            write(cart, 0xc000, value);
+        }
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        let page = |cart: &NesBoard, addr| cart.peek_ppu(addr, &CIRAM);
+        assert_eq!(page(cart, 0), 2);
+        assert_eq!(page(cart, 0x800), 4);
+        assert_eq!(page(cart, 0x1000), 22);
+        assert_eq!(page(cart, 0x1400), 23);
+        assert_eq!(page(cart, 0x1800), 24);
+        assert_eq!(page(cart, 0x1c00), 25);
+        write(cart, 0x8001, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x8001, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0x6000, 0xa3);
+        assert_prg_pages(cart, [4, 5, 6, 7]);
+        write(cart, 0x6001, 1);
+        assert_eq!(first_chr_page(cart), Some(258));
+        assert_eq!(
+            irqs_with_latch_zero(cart, 0xa001, 0xc001),
+            [true, false, false]
+        );
+    }
+);
+
+board_case!(
+    mapper_114_scramble_submapper_1,
+    (114, 1, 16, 32, 0, 0),
+    |cart| {
+        // Written index -> MMC3 register: 0>0, 1>2, 2>5, 3>3, 4>6, 5>1, 6>7, 7>4.
+        for (index, value) in (0..).zip([2, 22, 25, 23, 5, 4, 6, 24]) {
+            write(cart, 0xa000, index);
+            write(cart, 0x8001, value);
+        }
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        let chr = [0, 0x800, 0x1000, 0x1400, 0x1800, 0x1c00];
+        assert_eq!(
+            chr.map(|addr| cart.peek_ppu(addr, &CIRAM)),
+            [2, 4, 22, 23, 24, 25]
+        );
+        write(cart, 0xc000, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        assert_eq!(
+            irqs_with_latch_zero(cart, 0xc001, 0xa001),
+            [true, false, false]
+        );
+    }
+);
+
+#[test]
+fn waixing_boards_default_their_chr_ram() {
+    for (mapper, bytes) in [(74, 0x800), (192, 0x1000)] {
+        let mut rom = Image {
+            mapper,
+            submapper: 0,
+            prg_16k: 8,
+            chr_8k: 16,
+            prg_memory: 0x70,
+            chr_ram: 0,
+        }
+        .bytes();
+        // An iNES 1.0 header states no CHR-RAM.
+        rom[7] &= !8;
+        rom[8] = 0;
+        rom[10] = 0;
+        let sys = boot(&rom);
+        let NesBoard::Tier2(board) = &sys.machine().cart else {
+            panic!("mapper {mapper} is a tier-2 board");
+        };
+        assert_eq!(board.chr_ram_block().unwrap().len(), bytes);
+        assert_eq!(board.prg_ram_len(), 0x2000);
+        assert!(board.battery());
+    }
+}
+
 board_case!(
     mapper_087_jaleco_swapped_chr_bits,
     (87, 0, 1, 4, 0, 0),

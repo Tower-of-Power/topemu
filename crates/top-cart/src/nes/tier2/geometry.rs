@@ -100,6 +100,10 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         88 | 154 => (1, (32, 8, 128), (1, 128, true)),
         37 => (1, (256, 256, 256), (256, 256, true)),
         47 => (1, (256, 256, 256), (256, 256, true)),
+        74 | 192 => (1, (32, 8, 512), (1, 256, true)),
+        189 => (1, (32, 32, 256), (8, 256, true)),
+        115 => (1, (32, 16, 512), (8, 512, true)),
+        114 => (3, (32, 16, 256), (8, 512, true)),
         76 => (1, (32, 8, 128), (2, 128, true)),
         95 => (1, (32, 8, 128), (1, 64, true)),
         93 => (1, (32, 16, 128), (8, 0, false)),
@@ -170,6 +174,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
         ) | (32, 0)
             | (210, 2)
             | (552, _)
+            | (74 | 114 | 115 | 189 | 192, _)
             | (137..=139 | 141 | 150 | 243, _)
     )
 }
@@ -188,6 +193,7 @@ pub(in crate::nes) const fn memory_aperture(
         (73, _) => 8 * KIB,
         (18 | 32 | 68 | 118 | 153, _) => 8 * KIB,
         (105, _) => 8 * KIB,
+        (74 | 192, _) => 8 * KIB,
         _ => return None,
     };
     Some((0x6000, 0x2000, capacity))
@@ -228,6 +234,8 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
     let valid = match (board.mapper.value, chr) {
         (13, _) => ram == 16 * KIB,
         (28, 0) => matches!(ram, 8192 | 16384 | 32768),
+        (74, _) => ram == 2 * KIB,
+        (192, _) => ram == 4 * KIB,
         (119, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,
     };
