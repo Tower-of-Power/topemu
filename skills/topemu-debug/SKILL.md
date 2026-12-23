@@ -92,12 +92,14 @@ A `condition` is a debugger expression. Names differ by system. See
 <https://github.com/Tower-of-Power/topemu/blob/main/docs/debug-expressions.md>.
 
 **A condition can fail instead of being false.** When an operand is not
-available at that moment, the run ends with `"hit": false` and an `error` in
-`breakpoint_hit`. `breakpoint.list` keeps the text in `condition_error`, and
-`armed` is false if the debugger switched the point off. On the Mega Drive a
-condition that peeks at memory fails this way. Create the point again with
-another condition. To test memory, use a watchpoint with `value`, or stop
-without a condition and read the memory yourself.
+available at that moment, the run ends when that frame is complete, with
+`"hit": false` and an `error` in `breakpoint_hit`. If another point stops the
+run first, the error comes with the next complete frame. `breakpoint.list`
+keeps the text in `condition_error`, and `armed` is false if the debugger
+switched the point off. On the Mega Drive a condition that peeks at memory
+fails this way. Delete the point, then create it with another condition. To
+test memory, use a watchpoint with `value`, or stop without a condition and
+read the memory yourself.
 
 On systems with bank switching, one processor address can be different code at
 different times. Compare the bytes from `cpu.disassemble` with the ROM before

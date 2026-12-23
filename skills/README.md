@@ -23,7 +23,8 @@ with TopEmu, without reading TopEmu's source.
    cp -r skills/topemu-* /path/to/project/.claude/skills/
    ```
 
-3. Register the MCP server with your agent. For Claude Code:
+3. Register the MCP server with your agent. For Claude Code, run this inside
+   that project:
 
    ```sh
    claude mcp add topemu -- topemu --mcp --bios-dir /path/to/firmware
