@@ -154,7 +154,7 @@ const ALARM_MASKS: [u8; 13] = [0, 0, 15, 7, 15, 3, 7, 15, 3, 0, 1, 3, 0];
 const MONTHS: [u64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     index: u8,
     #[id(2)]
@@ -172,7 +172,7 @@ pub(super) struct Registers {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Clock {
+pub struct Clock {
     #[id(1)]
     pub pages: [u8; 64],
     #[id(2)]
@@ -180,6 +180,7 @@ pub(super) struct Clock {
 }
 
 impl Clock {
+    #[must_use]
     pub const fn cold() -> Self {
         let mut pages = [0; 64];
         pages[7] = 1;
@@ -190,6 +191,7 @@ impl Clock {
 }
 
 impl Registers {
+    #[must_use]
     pub const fn cold() -> Self {
         Self {
             index: 0,
@@ -202,6 +204,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub fn valid(&self) -> bool {
         self.index < 16
             && self.rom_bank < 32
@@ -215,6 +218,7 @@ impl Registers {
                 .all(|(index, &value)| value & !page_mask(index) == 0)
     }
 
+    #[must_use]
     pub const fn read(self, addr: u16) -> u8 {
         if addr & 1 != 0 {
             return 0xff;

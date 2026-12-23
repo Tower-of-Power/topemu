@@ -38,8 +38,8 @@ use top_core::{
     av::{FrameSink, PcmBatch, PixelCode, Span},
     gba::{
         GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaCartConfig, GbaConfig, GbaConsole, GbaContent, GbaCut,
-        GbaEntry, GbaFirmwareSource, GbaIdentity, GbaTimebase, MediaId, cart, layout_identity,
-        resolve_gba_firmware,
+        GbaEntry, GbaExt, GbaFirmwareSource, GbaIdentity, GbaTimebase, MediaId, cart,
+        layout_identity, resolve_gba_firmware,
     },
 };
 

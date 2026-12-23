@@ -426,7 +426,7 @@ use super::{
     timers::Timers,
 };
 
-crate::exec::register_masters!(Initiator {
+crate::register_masters!(Initiator {
     Arm,
     Dma0,
     Dma1,
@@ -1082,6 +1082,12 @@ impl Board {
 }
 
 impl Machine {
+    /// Identity of the mounted console, for readers in const context.
+    #[must_use]
+    pub const fn identity(&self) -> GbaIdentity {
+        self.identity
+    }
+
     pub(super) fn mount(config: GbaConfig, fingerprint: [u8; 16]) -> Result<Self, GbaConfigError> {
         let (pak, multiboot) = match config.identity.content {
             GbaContent::Cartridge(_) => (

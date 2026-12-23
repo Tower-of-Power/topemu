@@ -187,7 +187,7 @@ const DAY: u64 = 1440;
 const CYCLE: u64 = DAY * 65536;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     pub rom_bank: u8,
     #[id(2)]
@@ -230,6 +230,7 @@ impl Registers {
         phase: 0,
     };
 
+    #[must_use]
     pub fn valid(&self, mapper: MapperKind) -> bool {
         if mapper == MapperKind::Huc1 {
             return self.rom_bank < 64
@@ -280,6 +281,7 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub fn read_port(&self, mapper: MapperKind) -> Option<u8> {
         match self.mode {
             0xc => Some(0x80 | self.response),

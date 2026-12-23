@@ -11,7 +11,9 @@ use core::num::NonZeroU64;
 
 use top_state::MemBlock;
 
-use super::{NVRAM_LEN, Tdo, TdoBootError, TdoConfig, TdoFirmware, TdoProfile};
+use super::{
+    NVRAM_LEN, Tdo, TdoBootError, TdoConfig, TdoExt, TdoFirmware, TdoProfile, machine::host_edit,
+};
 use crate::System;
 
 // TdoProfile skips discriminant 6, leaving slot 6 unused.
@@ -82,7 +84,9 @@ impl TdoNvramProfiles {
     ) -> Result<System<Tdo>, TdoBootError> {
         let mut system = System::<Tdo>::tdo_power_on(config, firmware, instance)?;
         if let Some(image) = self.image(config.profile) {
-            assert!(system.machine.sys.bus.nvram.write(0, image));
+            assert!(host_edit(&mut system, |machine| {
+                machine.bus.nvram.write(0, image)
+            }));
         }
         Ok(system)
     }

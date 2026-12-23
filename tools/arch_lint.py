@@ -460,7 +460,7 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
     "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
     "crates/top-core/src/a7800/slots.rs": {"BoardState"},
-    "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
+    "crates/top-cart/src/gb/mbc3.rs": {"RtcSnapshot"},
     "crates/top-core/src/gb/pair.rs": {"Drives"},
     "crates/top-core/src/gba/board.rs": {"Context"},
     "crates/top-cart/src/gba/cart/eeprom.rs": {"Eeprom"},

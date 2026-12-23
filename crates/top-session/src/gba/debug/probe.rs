@@ -4,7 +4,7 @@
 use alloc::{format, string::String, vec::Vec};
 
 use top_core::gba::{
-    Arm7Instruction, GbaDebugView, GbaDebugWrite, GbaRegion, GbaSnapshot, Size, Thumb,
+    Arm7Instruction, GbaDebugExt, GbaDebugView, GbaDebugWrite, GbaRegion, GbaSnapshot, Size, Thumb,
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, CdlConfig, CdlFlags,
