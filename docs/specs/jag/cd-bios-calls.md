@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 This spec is a staging document for #770. It moves into the header of the module that implements the
-trace, in the same pull request, and this file is then removed.
+trace, in the later pull request that adds it, and this file is then removed.
 
 # Spec — jag/debug: Jaguar CD BIOS calls
 
@@ -37,30 +37,30 @@ not assume that every slot has the same encoding.
 
 ### Jump table
 
-"Uses" is the manual's *Register Usage* box: the registers the call changes [5]. "Waits" says whether
-the call returns before the drive has finished. Numbers in brackets are pages of \[1\].
+"Uses" is the manual's *Register Usage* box: the registers the call changes (p. 5). "Waits" says whether
+the call returns before the drive has finished. Page numbers in this spec refer to \[1\].
 
 | Entry | Name | Input | Uses | Result | Waits |
 |---|---|---|---|---|---|
-| `$3000` | `CD_init` | A0.L: long-aligned block of 224 bytes in GPU RAM | A1, D0 | none | not stated [9] |
-| `$3006` | `CD_mode` | D0.W: bit 0 speed (0 single, 1 double), bit 1 type (0 audio, 1 data) | D1, D2 | `err_flag` | yes, by the acknowledge rule below [10] |
-| `$300C` | `CD_ack` | none | D1 | `err_flag` | yes: waits for the pending command [8] |
-| `$3012` | `CD_jeri` | D0.W: 0 stops CD data to Jerry's I²S input, any other value sends it | D1 | none | not stated [10] |
-| `$3018` | `CD_spin` | D0.W: wait flag. D1.W: session | none | `err_flag` | D0 selects [13] |
-| `$301E` | `CD_stop` | D0.W: wait flag | D1 | `err_flag` | D0 selects [13] |
-| `$3024` | `CD_mute` | D0.W: wait flag. Audio mode only | D1 | `err_flag` | D0 selects [10] |
-| `$302A` | `CD_umute` | D0.W: wait flag. Audio mode only | D1 | `err_flag` | D0 selects [13–14] |
-| `$3030` | `CD_paus` | D0.W: wait flag | D1 | `err_flag` | D0 selects [11] |
-| `$3036` | `CD_upaus` | D0.W: wait flag | D1 | `err_flag` | D0 selects [14] |
-| `$303C` | `CD_read` | See "Read calls" | A2, D1 | `err_flag` | never [12] |
-| `$3042` | `CD_uread` | none | D0 | `err_flag` | not stated [14] |
-| `$3048` | `CD_setup` | none | none | none | not stated [13] |
-| `$304E` | `CD_ptr` | none | none | A0: last longword written. A1: approximate address of the latest read error | not stated [11] |
-| `$3054` | `CD_osamp` | D0.W: 0 to 3, oversampling by 2 to that power, audio mode | none | `err_flag` | yes, by the acknowledge rule below [11] |
-| `$305A` | `CD_getoc` | A0.L: 1024-byte DRAM buffer | none | table of contents in the buffer | not stated [8–9] |
-| `$3060` | `CD_initm` | A0.L: long-aligned block of 336 bytes in GPU RAM | A1, D0 | none | not stated [10] |
-| `$3066` | `CD_initf` | A0.L: long-aligned block of 216 bytes in GPU RAM | A1, D0 | none | not stated [9] |
-| `$306C` | `CD_switch` | none | D0, D1, A0 | new table of contents at `$2C00` | yes: until the lid opened and closed on a disc [13] |
+| `$3000` | `CD_init` | A0.L: long-aligned block of 224 bytes in GPU RAM | A1, D0 | none | not stated (p. 9) |
+| `$3006` | `CD_mode` | D0.W: bit 0 speed (0 single, 1 double), bit 1 type (0 audio, 1 data) | D1, D2 | `err_flag` | inferred yes (U-3762) (p. 10) |
+| `$300C` | `CD_ack` | none | D1 | `err_flag` | yes: waits for the pending command (p. 8) |
+| `$3012` | `CD_jeri` | D0.W: 0 stops CD data to Jerry's I²S input, any other value sends it | D1 | none | not stated (p. 10) |
+| `$3018` | `CD_spin` | D0.W: wait flag. D1.W: session | none | `err_flag` | D0 selects (p. 13) |
+| `$301E` | `CD_stop` | D0.W: wait flag | D1 | `err_flag` | D0 selects (p. 13) |
+| `$3024` | `CD_mute` | D0.W: wait flag. Audio mode only | D1 | `err_flag` | D0 selects (p. 10) |
+| `$302A` | `CD_umute` | D0.W: wait flag. Audio mode only | D1 | `err_flag` | D0 selects (pp. 13–14) |
+| `$3030` | `CD_paus` | D0.W: wait flag | D1 | `err_flag` | D0 selects (p. 11) |
+| `$3036` | `CD_upaus` | D0.W: wait flag | D1 | `err_flag` | D0 selects (p. 14) |
+| `$303C` | `CD_read` | See "Read calls" | A2, D1 | `err_flag` | never (p. 12) |
+| `$3042` | `CD_uread` | none | D0 | `err_flag` | not stated (p. 14) |
+| `$3048` | `CD_setup` | none | none | none | not stated (p. 13) |
+| `$304E` | `CD_ptr` | none | none | A0: last longword written. A1: approximate address of the latest read error | not stated (p. 11) |
+| `$3054` | `CD_osamp` | D0.W: 0 to 3, oversampling by 2 to that power, audio mode | none | `err_flag` | inferred yes (U-3762) (p. 11) |
+| `$305A` | `CD_getoc` | A0.L: 1024-byte DRAM buffer | none | table of contents in the buffer | not stated (pp. 8–9) |
+| `$3060` | `CD_initm` | A0.L: long-aligned block of 336 bytes in GPU RAM | A1, D0 | none | not stated (p. 10) |
+| `$3066` | `CD_initf` | A0.L: long-aligned block of 216 bytes in GPU RAM | A1, D0 | none | not stated (p. 9) |
+| `$306C` | `CD_switch` | none | D0, D1, A0 | new table of contents at `$2C00` | yes: until the lid opened and closed on a disc (p. 13) |
 
 The wait flag is 0 to return at once and 1 to wait. The manual defines no other value.
 
@@ -70,7 +70,7 @@ is not documented ([U-3761](../../unknowns/U-3761-jag-cd-bios-revision-and-slots
 
 ### Registers
 
-The manual lists, for each call, "what registers are changed by the call" [5]. By implication a call
+The manual lists, for each call, "what registers are changed by the call" (p. 5). By implication a call
 preserves every register that is neither in that box nor a result, inputs included. The manual never
 states the converse, and says nothing about the condition codes ([U-3762](../../unknowns/U-3762-jag-cd-bios-preserved-registers-and-waits.md)). A trace shows the
 documented registers and never reports a "violation".
@@ -78,28 +78,28 @@ documented registers and never reports a "violation".
 ### Waiting and acknowledge
 
 - A command started with "return at once" stays pending. The program must call `CD_ack` before any
-  other BIOS call [8].
-- A call that waits does so through the same path as `CD_ack`, so it also sets `err_flag` [8]. The
+  other BIOS call (p. 8).
+- A call that waits does so through the same path as `CD_ack`, so it also sets `err_flag` (p. 8). The
   table applies this rule to `CD_mode` and `CD_osamp`: they report through `err_flag` and offer no
   wait flag. That is an inference, not a statement about those two calls (claim 9).
 - `CD_read` always returns at once. Only a read with "Just Seek" set leaves an acknowledge pending
-  [8, 12].
+  (pp. 8, 12).
 - `CD_switch` never returns on development units that have no lid (claim 10).
 
-`err_flag` is valid only after a call documented to set it; any other call may change it [5]. The
-manual says 0 means no error and any other value an error [5, 8]. It also tells programs to add their
-own timeout, because a call can wait for ever after an unhandled error [5]. The 4.05 release
+`err_flag` is valid only after a call documented to set it; any other call may change it (p. 5). The
+manual says 0 means no error and any other value an error (pp. 5, 8). It also tells programs to add their
+own timeout, because a call can wait for ever after an unhandled error (p. 5). The 4.05 release
 notes say the sense changed in that release without giving the values. The trace therefore shows
 the raw value ([U-3760](../../unknowns/U-3760-jag-cd-bios-err-flag-sense.md)).
 
 ### Order of calls
 
-`CD_setup` comes before every other call [13]. One of the three init calls comes before the
+`CD_setup` comes before every other call (p. 13). One of the three init calls comes before the
 first data read through the GPU, and after the title has loaded its own GPU program, since it
-installs interrupt code [7, 9, 10]. A title that reads through the DSP needs no init call: it installs its own I²S
-handler, calls `CD_jeri` and sets SMODE to `$14` [7, 12].
+installs interrupt code (pp. 7, 9, 10). A title that reads through the DSP needs no init call: it installs its own I²S
+handler, calls `CD_jeri` and sets SMODE to `$14` (pp. 7, 12).
 
-The three init calls differ as follows [9, 10, 12]:
+The three init calls differ as follows (pp. 9, 10, 12):
 
 | | `CD_init` | `CD_initf` | `CD_initm` |
 |---|---|---|---|
@@ -113,7 +113,7 @@ The interrupt code runs only while a GPU main program is running, and that progr
 
 ### Read calls
 
-`CD_read` input [12]:
+`CD_read` input (p. 12):
 
 | Register | Content |
 |---|---|
@@ -125,20 +125,20 @@ The interrupt code runs only while a GPU main program is running, and that progr
 
 Minutes are in bits 23–16, seconds in 15–8 and frames in 7–0. (claim 11).
 
-- With Just Seek the disc advances and no data is stored. This is how a title starts CD audio [8, 12].
+- With Just Seek the disc advances and no data is stored. This is how a title starts CD audio (pp. 8, 12).
 - After `CD_init` or `CD_initf`, the program starts 6 frames early and looks for the marker itself in
-  the first 31 frames [12].
+  the first 31 frames (p. 12).
 - After `CD_initm`, data is stored from the first longword after the marker. If the marker never
-  comes, the search never ends [12]. The marker is a run of 16 equal longwords (claim 13).
-- A circular read continues until `CD_uread`, or until the pointer passes A1 [12].
-- `CD_uread` stops storing. It does not stop the disc [14].
+  comes, the search never ends (p. 12). The marker is a run of 16 equal longwords (claim 13).
+- A circular read continues until `CD_uread`, or until the pointer passes A1 (p. 12).
+- `CD_uread` stops storing. It does not stop the disc (p. 14).
 - `CD_ptr` returns one longword before the buffer when nothing has arrived. The pointer moves in
-  steps whose size depends on the revision [11]. A1 is 0 when there was no error (claim 14).
-- Recovery from a read error is single speed, double speed, then the read again [8].
+  steps whose size depends on the revision (p. 11). A1 is 0 when there was no error (claim 14).
+- Recovery from a read error is single speed, double speed, then the read again (p. 8).
 
 ### Table of contents
 
-`CD_getoc` and the boot sequence write 8-byte records [8–9]. The first describes the disc and one
+`CD_getoc` and the boot sequence write 8-byte records (pp. 8–9). The first describes the disc and one
 follows for each track, in time order.
 
 | Offset | First record | Track record |
@@ -153,7 +153,7 @@ follows for each track, in time order.
 | +7 | Last lead-out, absolute frames | Duration, frames |
 
 The manual prohibits `CD_getoc` in a bootable title: the boot sequence has already filled `$2C00`
-[7, 8]. From release 4.04, a negative first word after `CD_switch` means the directory of the new
+(pp. 7, 8). From release 4.04, a negative first word after `CD_switch` means the directory of the new
 disc could not be read (claim 10).
 
 ### VLM and audio player
@@ -180,7 +180,7 @@ their internal variables.
 | 10 | `CD_switch` waits for the lid, hangs without one, and reports an unreadable directory from 4.04 | \[4\] lines 45–69, \[1\] p. 13 | `official` |
 | 11 | Byte positions of the time code | \[1\] p. 12 for the order, \[9\] for the bytes | `official (vendor source)` |
 | 12 | TOC record layout and 1024-byte buffer | \[1\] pp. 8–9 | `official` |
-| 13 | The marker is 16 equal, long-aligned longwords | \[4\] lines 20–22 | `official (vendor source)` |
+| 13 | The marker is 16 long-aligned longwords, each equal to D1 | \[4\] lines 20–28, \[1\] p. 12 | `official (vendor source)` |
 | 14 | `CD_ptr` returns A1 = 0 without an error | \[8\] lines 155–156 | `official (vendor source)` |
 | 15 | Arguments, register use and results in the call table | \[1\] §2.7, pages in the table | `official` |
 | 16 | *Register Usage* lists the registers a call changes | \[1\] p. 5 | `official` |
