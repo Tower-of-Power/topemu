@@ -42,13 +42,15 @@ mod stops;
 mod timeline;
 mod video_debug;
 
-pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE};
+pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE, TIMING_DEBUGGER_REQUIRES_EXACT};
 
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
-    IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity, SIDELOAD_CLAIM_REFUSAL,
-    UNQUALIFIED_CLAIM_REFUSAL, option_schema,
+    EXECUTION_PROFILE_KEY, IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity,
+    PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL, UNQUALIFIED_CLAIM_REFUSAL, option_schema,
 };
+
+pub use top_core::jag::{STATE_REQUIRES_EXACT, STATE_REQUIRES_OLDER_PLAY, STATE_REQUIRES_PLAY};
 
 /// Stable identifier for host diagnostics on identity mismatch.
 pub const STATE_SETTINGS: &str = "Jaguar board, firmware or machine options";
@@ -155,6 +157,19 @@ pub struct JagSession {
 }
 
 impl JagSession {
+    /// Start a new interval of Play fallback measurements.
+    #[cfg(feature = "jag-play-stats")]
+    pub fn start_play_fallback_stats(&mut self) {
+        self.system.jag_start_play_fallback_stats();
+    }
+
+    /// Play fallback measurements since collection began.
+    #[cfg(feature = "jag-play-stats")]
+    #[must_use]
+    pub fn play_fallback_stats(&self) -> Option<top_core::jag::PlayFallbackStats> {
+        self.system.jag_play_fallback_stats()
+    }
+
     /// Start a new interval of Play blitter fallback measurements.
     #[cfg(feature = "jag-play-stats")]
     pub fn start_blitter_fallback_stats(&mut self) {
