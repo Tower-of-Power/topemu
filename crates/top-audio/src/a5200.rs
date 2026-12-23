@@ -241,12 +241,12 @@ mod tests {
     }
 
     #[test]
-    fn xl_xe_ntsc_pcm_uses_its_exact_rate() {
+    fn xegs_ntsc_pcm_uses_its_exact_rate() {
         rate_witness(NTSC_GRID, &[0, -2_138, -2_658]);
     }
 
     #[test]
-    fn xl_xe_pal_pcm_uses_its_exact_rate() {
+    fn xegs_pal_pcm_uses_its_exact_rate() {
         rate_witness(
             NonZeroU32::new(159_610_272).unwrap(),
             &[0, -2_176, -2_590, -3_999],

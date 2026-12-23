@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Canonical XL/XE identity, chip instances and bus continuation.
+//! Canonical Atari XEGS identity, chip instances and bus continuation.
 
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Lines, Registers, Sally, Snapshot, Timing};
@@ -17,8 +17,7 @@ use top_state::{
 use top_time::{DomainId, Time};
 
 use crate::{
-    BEHAVIOUR_EPOCH, Boot, Config, MACHINE_TAG, Machine, Model, RomImages, TIE_REVISION,
-    VideoStandard,
+    BEHAVIOUR_EPOCH, Boot, Config, MACHINE_TAG, Machine, RomImages, TIE_REVISION, VideoStandard,
     input::{CAPACITY, Inputs},
     machine::{
         BOARD_PATH, COLOUR_TICKS, CPU_PATH, MAX_CUT, PIA_PATH, SLOT_TICKS, antic_timing, grid,
@@ -30,39 +29,30 @@ use crate::{
 const BOARD_CHUNK: [u8; 4] = *b"A8BD";
 const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
-const WIRING: &[u8] = b"SALLY/ANTIC/GTIA/POKEY/PIA; fixed keyboard, console, empty jacks/SIO/cart";
+const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detached keyboard, console, two empty jacks, empty cart";
 
 /// Immutable launch inputs used by continuation validation.
 pub struct Parameters {
     config: Config,
-    medium: [Medium; 2],
-    geometry: [u8; 6],
+    medium: [Medium; 3],
+    geometry: [u8; 3],
     tables: u64,
     fingerprint: [u8; 16],
 }
 
 impl Parameters {
     pub(super) fn new(config: Config, rom: &RomImages) -> Self {
-        let model = match config.profile.model() {
-            Model::Atari800Xl => 0,
-            Model::Atari65Xe => 1,
-            Model::Atari800Xe => 2,
-            Model::Atari130Xe => 3,
-            // The constructor refuses the other models before we get here.
-            _ => u8::MAX,
-        };
         let standard = match config.profile.video() {
             VideoStandard::Ntsc => 0,
             VideoStandard::Pal => 1,
         };
-        let [ram_hi, ram_lo] = config.profile.ram_kib().to_be_bytes();
         let boot = match config.boot {
             Boot::BasicOff => 0,
             Boot::Basic => 1,
             Boot::Game => 2,
         };
-        let geometry = [model, standard, ram_hi, ram_lo, boot, AUDIO_PROFILE];
-        let medium = [&rom.os, &rom.basic].map(|image| {
+        let geometry = [standard, boot, AUDIO_PROFILE];
+        let medium = [&rom.os, &rom.basic, &rom.game].map(|image| {
             image.as_ref().map_or(
                 Medium {
                     hash: [0; 32],
@@ -373,7 +363,7 @@ impl Stateful for Machine {
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         let profile = params.config.profile;
-        s.board.pins.validate(profile)?;
+        s.board.pins.validate()?;
         let claims = s.board.pins.claims();
         if claims.rd4 || claims.rd5 {
             return Err(StateError::InvalidScalar);
@@ -382,10 +372,7 @@ impl Stateful for Machine {
         Antic::validate(&s.antic, &antic_timing(profile.video()))?;
         Pokey::validate(&s.pokey, &())?;
         Gtia::validate(&s.gtia, &gtia_config(profile.video()))?;
-        Pia::validate(
-            &s.pia,
-            &pia_wiring::config(profile, PIA_PATH, params.config.power),
-        )
+        Pia::validate(&s.pia, &pia_wiring::config(PIA_PATH, params.config.power))
     }
 
     fn validate_cut(s: &Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {

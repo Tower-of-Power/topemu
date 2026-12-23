@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! XL/XE execution witnesses using a project-authored reset program.
+//! Atari XEGS execution witnesses using a project-authored reset program.
 
 use core::num::NonZeroU64;
 
@@ -11,30 +11,30 @@ use top_core::{
     Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind, run::StopWorkspace,
 };
 use top_machine_a8::{
-    A8, A8Ext, BoardProfile, BusMaster, Config, ConsoleInput, ConsoleKey, Machine, Model,
-    RomImages, VideoStandard,
+    A8, A8Ext, BoardProfile, Config, ConsoleInput, ConsoleKey, Machine, Model, RomImages,
+    VideoStandard,
 };
 use top_state::Slot;
 use top_time::Time;
 
 const END: u64 = 160_001;
 
-// Start in the OS mapping, select a 130XE bank for CPU and then for ANTIC.
-// Write the base view separately and give ANTIC a one-row display list.
+// Start in the OS mapping, write the RAM beneath the built-in game, then
+// select the game and point ANTIC at the mapped window.
 fn program() -> RomImages {
     let mut os = vec![0xea; 0x4000];
     let mut code = vec![0x78]; // SEI
     for (address, value) in [
-        (0xd303_u16, 0x00), // Select DDRB.
+        (0xd303_u16, 0x04), // Set ORB while DDRB is still input.
         (0xd301, 0xff),
-        (0xd303, 0x04), // Select ORB.
-        (0xd301, 0xe3), // CPU bank 3, ANTIC base.
-        (0x4000, 0x5a),
-        (0xd301, 0xd3), // CPU base, ANTIC bank 3.
-        (0x4000, 0x11),
-        (0x3000, 0x42), // Mode 2 with LMS at $4000.
+        (0xd303, 0x00), // Set DDRB.
+        (0xd301, 0xff),
+        (0xd303, 0x04), // Re-select ORB.
+        (0xa000, 0x11), // RAM while DDRB drives the cold mapping.
+        (0xd301, 0xbf), // Map the built-in game over RAM.
+        (0x3000, 0x42), // Mode 2 with LMS at $A000.
         (0x3001, 0x00),
-        (0x3002, 0x40),
+        (0x3002, 0xa0),
         (0x3003, 0x41), // Jump and wait for vertical blank.
         (0x3004, 0x00),
         (0x3005, 0x30),
@@ -52,13 +52,14 @@ fn program() -> RomImages {
     os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
     RomImages {
         os: Some(os.into()),
+        game: Some(vec![0x5a; 0x2000].into()),
         ..RomImages::default()
     }
 }
 
 fn system(instance: u64, standard: VideoStandard) -> System<A8> {
     let mut config = Config {
-        profile: BoardProfile::new(Model::Atari130Xe, standard, None).unwrap(),
+        profile: BoardProfile::new(Model::Xegs, standard, None).unwrap(),
         ..Config::default()
     };
     config.power.profile = top_state::file::FillProfile::Zeros;
@@ -77,11 +78,8 @@ fn run(
     );
 }
 
-fn peek(machine: &System<A8>, bus: BusMaster, address: u16) -> u8 {
-    machine
-        .machine()
-        .peek(bus, machine.cut().edge, address)
-        .value
+fn peek(machine: &System<A8>, address: u16) -> u8 {
+    machine.machine().peek(machine.cut().edge, address).value
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -147,14 +145,13 @@ fn console_events(machine: &mut System<A8>) {
 }
 
 #[test]
-fn sally_program_switches_the_cpu_and_real_antic_fetches_to_distinct_ram() {
+fn real_antic_fetches_follow_sally_portb_writes() {
     let mut machine = system(1, VideoStandard::Ntsc);
     let mut recovery = machine.slot();
     run(&mut machine, &mut recovery, END, &mut ());
-    assert_eq!(peek(&machine, BusMaster::Cpu, 0x0080), 0x42);
+    assert_eq!(peek(&machine, 0x0080), 0x42);
     assert_eq!(machine.machine().cpu_registers().a, 0x42);
-    assert_eq!(peek(&machine, BusMaster::Cpu, 0x4000), 0x11);
-    assert_eq!(peek(&machine, BusMaster::Antic, 0x4000), 0x5a);
+    assert_eq!(peek(&machine, 0xa000), 0x5a);
     assert_eq!(machine.machine().line_buffer()[0], 0x5a);
 }
 
@@ -194,7 +191,7 @@ fn continuous_split_and_restored_mid_cycle_have_equal_raster_pcm_and_state() {
         let hash = straight.state_hash(&mut scratch, &mut cache).unwrap();
         let (mut scratch, mut cache) = split.hash_tools();
         assert_eq!(split.state_hash(&mut scratch, &mut cache), Ok(hash));
-        assert_eq!(peek(&split, BusMaster::Cpu, 0xd01f) & 1, 0);
+        assert_eq!(peek(&split, 0xd01f) & 1, 0);
     }
 }
 
@@ -256,7 +253,7 @@ fn stoppable_run_retains_the_exclusive_prefix_and_resumes_once() {
     };
     assert_eq!(stops.len(), 1);
     assert_eq!(cut, machine.cut());
-    assert_eq!(peek(&machine, BusMaster::Cpu, 0x80), 0);
+    assert_eq!(peek(&machine, 0x80), 0);
 
     let mut straight_output = Capture::default();
     let mut straight_recovery = straight.slot();
@@ -275,7 +272,7 @@ fn stoppable_run_retains_the_exclusive_prefix_and_resumes_once() {
         &mut straight_output,
     );
     assert!(straight_output == output);
-    assert_eq!(peek(&machine, BusMaster::Cpu, 0x80), 0x42);
+    assert_eq!(peek(&machine, 0x80), 0x42);
 }
 
 #[test]
@@ -286,24 +283,24 @@ fn reset_preserves_the_original_field_target_and_reports_retiming() {
     assert_eq!(original.target, Time::md(2_544_480));
     machine
         .a8_console(
-            Time::md(10_001),
+            Time::md(20_001),
             ConsoleInput {
                 key: ConsoleKey::Reset,
                 pressed: true,
             },
         )
         .unwrap();
-    run(&mut machine, &mut recovery, 10_080, &mut ());
-    assert_eq!(peek(&machine, BusMaster::Antic, 0x4000), 0x5a);
-    run(&mut machine, &mut recovery, 10_081, &mut ());
-    assert_eq!(peek(&machine, BusMaster::Antic, 0x4000), 0x11);
-    assert_eq!(peek(&machine, BusMaster::Cpu, 0x80), 0x42);
+    run(&mut machine, &mut recovery, 20_070, &mut ());
+    assert_eq!(peek(&machine, 0xa000), 0x5a);
+    run(&mut machine, &mut recovery, 20_071, &mut ());
+    assert_eq!(peek(&machine, 0xa000), 0x11);
+    assert_eq!(peek(&machine, 0x80), 0x42);
     assert_eq!(machine.machine().beam().line, 0);
     run(&mut machine, &mut recovery, original.target.edge, &mut ());
     let info = machine.a8_field_info(original).unwrap();
     assert!(!info.complete && !info.aligned);
     assert_eq!(
         machine.a8_field_target().unwrap().target,
-        Time::md(2_554_560)
+        Time::md(2_564_550)
     );
 }

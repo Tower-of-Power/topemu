@@ -3737,7 +3737,6 @@ dependencies = [
  "top-gtia",
  "top-pia",
  "top-pokey",
- "top-sio",
  "top-state",
  "top-time",
 ]

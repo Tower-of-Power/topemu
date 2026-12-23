@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! XL/XE execution on the shared SALLY/ANTIC arbiter (ADR-0039 §2).
+//! Atari XEGS execution on the shared SALLY/ANTIC arbiter (ADR-0039 §2).
 
 extern crate alloc;
 
@@ -29,7 +29,6 @@ use top_state::{Slot, StateError, Synced};
 use top_time::{DomainId, Time};
 
 use crate::{
-    BusMaster::{Antic as Dma, Cpu as SALLY_BUS},
     Config, ConsoleInput, InputError, LaunchError, Machine, RomImages, Scalars, VideoStandard,
     machine::{COLOUR_TICKS, LINE_TICKS, MAX_CUT, SLOT_TICKS, changes_pins, grid, previous},
     state::SlotPhase,
@@ -49,7 +48,7 @@ pub enum PowerOnError {
 }
 
 impl A8 {
-    /// Power on a resolved XL/XE machine at local tick zero.
+    /// Power on a resolved Atari XEGS machine at local tick zero.
     ///
     /// # Errors
     ///
@@ -70,6 +69,7 @@ impl A8 {
 
 impl Composition for A8 {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Md;
 
     fn table(_: TableKind) -> &'static ResourceTable {
         Machine::resource_table()
@@ -118,15 +118,6 @@ impl Machine {
         self.bus.reset_held = true;
         self.inputs.reset_pending = false;
         self.output.retime = self.output.retime.wrapping_add(1);
-        if !self.sio.units().is_empty() {
-            self.sio_receive(at);
-        }
-    }
-
-    #[cold]
-    fn settle_pin_deadline(&mut self, at: u64) {
-        self.sio_transmit(at);
-        self.sio_receive(at);
     }
 }
 
@@ -215,7 +206,7 @@ impl Board for Machine {
     }
 
     fn peek_held_read(&mut self, address: u16) {
-        self.bus.held_read = Some(self.peek(SALLY_BUS, self.bus.next_half, address).value);
+        self.bus.held_read = Some(self.peek(self.bus.next_half, address).value);
     }
 
     #[inline]
@@ -242,17 +233,8 @@ impl Board for Machine {
     }
 
     #[inline]
-    fn next_pin_edge(&self) -> u64 {
-        if self.sio.units().is_empty() {
-            u64::MAX
-        } else {
-            self.sio.deadline().unwrap_or(u64::MAX)
-        }
-    }
-
-    #[inline]
     fn begin_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
-        if self.inputs.next() == at || self.next_pin_edge() == at {
+        if self.inputs.next() == at {
             self.output
                 .audio
                 .finish_at_rate(grid(self.profile().video()), at, |index, pcm| {
@@ -262,27 +244,9 @@ impl Board for Machine {
     }
 
     #[inline]
-    fn service_pins(&mut self, at: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
-        self.settle_pin_deadline(at);
-    }
-
-    #[inline]
-    fn before_pokey(&mut self, at: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
-        // The scoped SIO connector leaves external PIA control inputs high.
-        // Settle scheduled DATA IN changes before the whole POKEY clock.
-        if self.next_pin_edge() == at {
-            self.sio_transmit(at);
-        }
-    }
-
-    #[inline]
-    fn after_transfer(&mut self, at: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
+    fn after_transfer(&mut self, _: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
         if core::mem::take(&mut self.publish_pins) {
             self.publish_mapping();
-        }
-        // Receivers see clocked SOD and the final post-strobe C2 outputs.
-        if !self.sio.units().is_empty() {
-            self.sio_receive(at);
         }
     }
 
@@ -303,12 +267,12 @@ impl Board for Machine {
 
     #[inline]
     fn cpu_select(&self, address: u16, _: Direction) -> Self::Select {
-        self.board.decode(SALLY_BUS, address)
+        self.board.decode(address)
     }
 
     #[inline]
     fn antic_select(&self, address: u16) -> Self::Select {
-        self.board.decode(Dma, address)
+        self.board.decode(address)
     }
 
     #[inline]
@@ -365,7 +329,7 @@ impl Board for Machine {
         address: u16,
         _: Option<DmaKind>,
     ) {
-        let sample = self.read_bus(Dma, at, address);
+        let sample = self.read_bus(at, address);
         self.bus.shared = sample.value;
         if changes_pins(sample.region) {
             if at % SLOT_TICKS == 0 {

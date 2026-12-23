@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! XL/XE motherboard assembly. The board owns the address map and the
+//! Atari XEGS motherboard assembly. The board owns the address map and the
 //! distinction between retained bus data and the byte sampled by ANTIC.
 
 use core::num::NonZeroU32;
@@ -9,25 +9,20 @@ use top_a8::{
     board::{Board, apply_boot_inputs},
     console::ConsolePanel,
     controller::{ControllerDevice, PotDrive},
-    drive::DiskShelf,
-    early_board::{PotLine, pot_lines},
     keyboard::{KeyboardConnector, KeyboardMatrix},
     mmu::Io,
     pia_wiring,
-    sio_port::SioPort,
 };
 use top_antic::{Antic, Beam, SLOTS_PER_LINE, Timing};
 use top_cart::a8::{CartEdge, Driven, Slot};
 use top_core::{Resource, ResourceTable};
 use top_gtia::{Gtia, Standard, Variant};
-use top_pia::{C2Drive, Side};
 use top_pokey::{Pokey, PotInput};
-use top_sio::bus::HostLines;
 use top_state::{MemId, file::PowerOn, xxh64};
 use top_time::Time;
 
 use crate::{
-    BoardProfile, Boot, BusMaster, BusSample, LaunchError, Model, Parameters, Region, RomImages,
+    BoardProfile, Boot, BusSample, LaunchError, MissingGameRom, Parameters, Region, RomImages,
     VideoStandard,
     input::Inputs,
     state::{BusCycle, OutputState},
@@ -58,7 +53,7 @@ pub struct Config {
     pub power: PowerOn,
 }
 
-/// The XL/XE motherboard, its chips and their physical connections.
+/// The Atari XEGS motherboard, its chips and their physical connections.
 pub struct Machine {
     pub(super) params: Parameters,
     pub(super) board: Board,
@@ -69,8 +64,7 @@ pub struct Machine {
     pub(super) bus: BusCycle,
     pub(super) console: ConsolePanel,
     pub(super) keyboard: KeyboardConnector,
-    pub(super) ports: [ControllerDevice; 4],
-    pub(super) sio: SioPort,
+    pub(super) ports: [ControllerDevice; 2],
     pub(super) inputs: Inputs,
     pub(super) output: OutputState,
     // Both phases of a strobe run at the same tick. This flag is clear at
@@ -85,21 +79,9 @@ impl Machine {
     ///
     /// # Errors
     ///
-    /// Refuses unimplemented board models or RAM upgrades, and absent or
-    /// incompatible firmware for the selected boot.
+    /// Refuses missing or wrong-size firmware for the selected boot.
     pub fn new(config: Config, rom: RomImages) -> Result<Self, LaunchError> {
         let profile = config.profile;
-        match profile.model() {
-            Model::Atari800Xl | Model::Atari65Xe | Model::Atari800Xe | Model::Atari130Xe => {}
-            _ => return Err(LaunchError::UnsupportedModel),
-        }
-        if profile.expansion().is_some() {
-            return Err(LaunchError::InvalidRamProfile {
-                model: profile.model(),
-                kib: profile.ram_kib(),
-            });
-        }
-
         let params = Parameters::new(config, &rom);
         let board = Board::new(
             profile,
@@ -131,20 +113,22 @@ impl Machine {
             bus: BusCycle::cold(board.refresh_sample()),
             board,
             console: ConsolePanel::default(),
-            keyboard: KeyboardConnector::Fixed(KeyboardMatrix::default()),
-            ports: [ControllerDevice::Empty; 4],
-            sio: SioPort::new(DiskShelf::default()),
+            keyboard: KeyboardConnector::Detachable {
+                matrix: KeyboardMatrix::default(),
+                connected: false,
+            },
+            ports: [ControllerDevice::Empty; 2],
             inputs: Inputs::COLD,
             output: OutputState::COLD,
             publish_pins: false,
         };
-        apply_boot_inputs(profile, config.boot, machine.keyboard, &mut machine.console);
-        // The computer starts with the CONSOL latch clear (GTIA note 31).
+        apply_boot_inputs(config.boot, machine.keyboard, &mut machine.console);
+        // The XEGS starts with the CONSOL latch clear (GTIA note 31).
         let _ = machine.gtia.write(0, 0x1f, 0);
         machine.publish_console();
         machine.publish_triggers();
         machine.drive_pots();
-        machine.pokey.set_serial_inputs(machine.sio.data_in(), true);
+        machine.pokey.set_serial_inputs(true, true);
         Ok(machine)
     }
 
@@ -172,19 +156,24 @@ impl Machine {
         self.antic.beam()
     }
 
-    /// Inspect the given CPU or ANTIC view at a local tick. The peek never
+    /// Inspect the map shared by SALLY and ANTIC at a local tick. A peek never
     /// acknowledges a PIA flag, strobes a mapper or changes bus retention.
     #[must_use]
-    pub fn peek(&self, master: BusMaster, at: u64, address: u16) -> BusSample {
+    pub fn peek(&self, at: u64, address: u16) -> BusSample {
         self.board.peek(
-            master,
             CartEdge {
                 time: Time::md(at),
                 address,
             },
-            pia_wiring::samples(self.profile(), self.ports),
+            pia_wiring::samples(self.ports),
             |io| read_chip(&self.gtia, &self.pokey, &self.antic, io),
         )
+    }
+
+    /// Missing built-in game firmware when a different boot was requested.
+    #[must_use]
+    pub const fn warning(&self) -> Option<MissingGameRom> {
+        self.board.warning()
     }
 
     /// The bytes ANTIC has fetched for the current text or bitmap line.
@@ -212,22 +201,25 @@ impl Machine {
     }
 
     pub(super) fn drive_pots(&mut self) {
-        let inputs = pot_lines(self.profile(), self.ports).map(|line| match line {
-            PotLine::Grounded => PotInput::Grounded,
-            PotLine::Jack(PotDrive::Open) => PotInput::Open,
-            PotLine::Jack(PotDrive::Position(position)) => PotInput::from_position(position),
-        });
+        let mut inputs = [PotInput::Grounded; 8];
+        for (port, device) in self.ports.iter().enumerate() {
+            let pots = device.pot_drives().map(|drive| match drive {
+                PotDrive::Open => PotInput::Open,
+                PotDrive::Position(position) => PotInput::from_position(position),
+            });
+            inputs[port * 2..port * 2 + 2].copy_from_slice(&pots);
+        }
         self.pokey.set_pot_inputs(inputs);
     }
 
     #[inline]
-    pub(super) fn read_bus(&mut self, master: BusMaster, at: u64, address: u16) -> BusSample {
+    pub(super) fn read_bus(&mut self, at: u64, address: u16) -> BusSample {
         let edge = CartEdge {
             time: Time::md(at),
             address,
         };
-        let samples = pia_wiring::samples(self.profile(), self.ports);
-        self.board.read(master, edge, samples, |io| {
+        let samples = pia_wiring::samples(self.ports);
+        self.board.read(edge, samples, |io| {
             read_chip(&self.gtia, &self.pokey, &self.antic, io)
         })
     }
@@ -236,7 +228,7 @@ impl Machine {
     pub(super) fn cpu_transfer(&mut self, at: u64, address: u16, direction: Direction) -> u8 {
         let (region, value) = match direction {
             Direction::Read => {
-                let sample = self.read_bus(BusMaster::Cpu, at, address);
+                let sample = self.read_bus(at, address);
                 (sample.region, sample.value)
             }
             Direction::Write(value) => {
@@ -266,24 +258,6 @@ impl Machine {
     pub(super) fn publish_mapping(&mut self) {
         self.board.publish_after_strobe();
         self.publish_triggers();
-    }
-
-    pub(super) fn sio_transmit(&mut self, at: u64) {
-        let sid = self.sio.transmit(at);
-        self.pokey.set_serial_inputs(sid, true);
-    }
-
-    pub(super) fn sio_receive(&mut self, at: u64) {
-        let pia = self.board.pia();
-        let sid = self.sio.receive(
-            at,
-            HostLines {
-                sod: self.pokey.serial_output(),
-                command: pia.c2(Side::B) != C2Drive::Low,
-                motor: pia.c2(Side::A) != C2Drive::Low,
-            },
-        );
-        self.pokey.set_serial_inputs(sid, true);
     }
 }
 
@@ -358,9 +332,8 @@ mod tests {
 
     use super::*;
 
-    fn fixture(model: Model, boot: Boot) -> Machine {
+    fn fixture(boot: Boot) -> Machine {
         let config = Config {
-            profile: BoardProfile::new(model, VideoStandard::Ntsc, None).unwrap(),
             boot,
             ..Config::default()
         };
@@ -373,7 +346,7 @@ mod tests {
             RomImages {
                 os: Some(os.into()),
                 basic: Some(vec![0x44; 0x2000].into()),
-                game: None,
+                game: Some(vec![0x77; 0x2000].into()),
             },
         )
         .unwrap()
@@ -398,90 +371,86 @@ mod tests {
         write(machine, 0xd301, value);
     }
 
-    fn views(machine: &Machine, address: u16) -> [u8; 2] {
-        [BusMaster::Cpu, BusMaster::Antic].map(|master| machine.peek(master, 90, address).value)
+    fn peek(machine: &Machine, address: u16) -> u8 {
+        machine.peek(90, address).value
     }
 
     #[test]
-    fn stock_xl_xe_boot_pins_and_overlays() {
-        for model in [
-            Model::Atari800Xl,
-            Model::Atari65Xe,
-            Model::Atari800Xe,
-            Model::Atari130Xe,
+    fn xegs_boot_pins_and_portb_matrix() {
+        let mut machine = fixture(Boot::BasicOff);
+        for (address, value) in [
+            (0xfffc, 0),
+            (0xfffd, 0xd8),
+            (0x033d, 0),
+            (0xd01f, 0x0b), // Option held.
+            (0xd012, 0),    // Keyboard detached.
+            (0xd013, 0),    // Empty cartridge slot.
+            (0xd014, 0x0f),
+            (0xd40f, 0x7f),
         ] {
-            let mut machine = fixture(model, Boot::BasicOff);
-            assert_eq!(views(&machine, 0xfffc), [0; 2]);
-            assert_eq!(views(&machine, 0xfffd), [0xd8; 2]);
-            assert_eq!(views(&machine, 0x033d), [0; 2]);
-            assert_eq!(views(&machine, 0xd01f), [0x0b; 2]); // Boot Option is held.
-            assert_eq!(views(&machine, 0xd013), [0; 2]); // Empty cart does not claim RD5.
-            assert_eq!(views(&machine, 0xd014), [0x0f; 2]);
-            assert_eq!(views(&machine, 0xd40f), [0x7f; 2]);
+            assert_eq!(peek(&machine, address), value);
+        }
+        assert_eq!(peek(&fixture(Boot::Game), 0xd01f), 0x0f);
+        assert_eq!(peek(&fixture(Boot::Basic), 0xd01f), 0x0d);
 
-            portb(&mut machine, 0xfe);
-            for address in [0x5000, 0xa000, 0xc000, 0xd800] {
-                write(&mut machine, address, 0x55);
-            }
-            portb(&mut machine, 0x7d); // OS, BASIC and self-test on, neither master extended.
-            for (address, expected) in [
-                (0x5000, 0x22),
-                (0xa000, 0x44),
-                (0xc000, 0x11),
-                (0xd800, 0x33),
-            ] {
-                assert_eq!(views(&machine, address), [expected; 2]);
-                write(&mut machine, address, 0x66);
-            }
-            portb(&mut machine, 0x7e); // OS off suppresses self-test even with PB7 low.
-            for address in [0x5000, 0xa000, 0xc000, 0xd800] {
-                assert_eq!(views(&machine, address), [0x55; 2]);
+        portb(&mut machine, 0xfe);
+        let addresses = [0x5000, 0xa000, 0xc000, 0xd800];
+        for address in addresses {
+            write(&mut machine, address, 0x55);
+        }
+        // Exercise all combinations of OS, BASIC, game and self-test selects,
+        // with RAM sentinels behind every mapped ROM window.
+        for flags in 0..16_u8 {
+            let os = flags & 1 != 0;
+            let basic = flags & 2 != 0;
+            let game = flags & 4 != 0;
+            let self_test = flags & 8 != 0;
+            let pins = 0xff
+                ^ u8::from(!os)
+                ^ (u8::from(basic) << 1)
+                ^ (u8::from(game) << 6)
+                ^ (u8::from(self_test) << 7);
+            portb(&mut machine, pins);
+            let expected = [
+                if os && self_test { 0x22 } else { 0x55 },
+                if basic {
+                    0x44
+                } else if game {
+                    0x77
+                } else {
+                    0x55
+                },
+                if os { 0x11 } else { 0x55 },
+                if os { 0x33 } else { 0x55 },
+            ];
+            assert_eq!(addresses.map(|address| peek(&machine, address)), expected);
+            for (address, value) in addresses.into_iter().zip(expected) {
+                if value != 0x55 {
+                    write(&mut machine, address, 0x66);
+                    assert_eq!(peek(&machine, address), value);
+                }
             }
         }
-    }
-
-    #[test]
-    fn xe_130_banks_use_one_selector_and_independent_enables() {
-        let mut machine = fixture(Model::Atari130Xe, Boot::Basic);
-        write(&mut machine, 0x4000, 0xa0);
-        write(&mut machine, 0x7fff, 0xb0);
-        for bank in 0..4 {
-            let selector = (!bank & 3) << 2;
-            portb(&mut machine, 0xe3 | selector); // CPU only.
-            write(&mut machine, 0x4000, 0xa1 + bank);
-            write(&mut machine, 0x7fff, 0xb1 + bank);
-        }
-        for bank in 0..4 {
-            let selector = (!bank & 3) << 2;
-            for (enable, cpu, antic) in [
-                (0x30, 0, 0),
-                (0x20, bank + 1, 0),
-                (0x10, 0, bank + 1),
-                (0x00, bank + 1, bank + 1),
-            ] {
-                portb(&mut machine, 0xc3 | selector | enable);
-                assert_eq!(views(&machine, 0x4000), [0xa0 + cpu, 0xa0 + antic]);
-                assert_eq!(views(&machine, 0x7fff), [0xb0 + cpu, 0xb0 + antic]);
-            }
-        }
+        portb(&mut machine, 0xfe);
+        assert_eq!(addresses.map(|address| peek(&machine, address)), [0x55; 4]);
     }
 
     #[test]
     fn cold_slot_restores_ram_and_published_portb() {
-        let machine = fixture(Model::Atari130Xe, Boot::BasicOff);
+        let machine = fixture(Boot::BasicOff);
         let identity = machine.identity();
         let mut synced = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
         synced.set_cut(Time::md(0));
         let mut slot = StateSlot::new(&synced, synced.sys.scalars());
-        let original = views(&synced.sys, 0x4000);
+        let original = peek(&synced.sys, 0x4000);
         save(&mut synced, &mut slot).unwrap();
 
-        write(&mut synced.sys, 0x4000, original[0] ^ 0xff);
+        write(&mut synced.sys, 0x4000, original ^ 0xff);
         portb(&mut synced.sys, 0xfe);
-        assert_ne!(views(&synced.sys, 0x4000), original);
+        assert_ne!(peek(&synced.sys, 0x4000), original);
 
         load(&mut synced, &mut slot).unwrap();
-        assert_eq!(views(&synced.sys, 0x4000), original);
-        assert_eq!(views(&synced.sys, 0xc000), [0x11; 2]);
+        assert_eq!(peek(&synced.sys, 0x4000), original);
+        assert_eq!(peek(&synced.sys, 0xc000), 0x11);
     }
 }

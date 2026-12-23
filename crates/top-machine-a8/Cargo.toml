@@ -22,7 +22,6 @@ top-core = { path = "../top-core", default-features = false }
 top-gtia = { path = "../top-gtia" }
 top-pia = { path = "../top-pia" }
 top-pokey = { path = "../top-pokey" }
-top-sio = { path = "../top-sio" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
@@ -31,4 +30,4 @@ sha1 = { version = "0.10", default-features = false }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-6502", "top-a8", "top-antic", "top-audio", "top-cart", "top-core", "top-gtia", "top-pia", "top-pokey", "top-sio"]
+deps = ["top-6502", "top-a8", "top-antic", "top-audio", "top-cart", "top-core", "top-gtia", "top-pia", "top-pokey"]

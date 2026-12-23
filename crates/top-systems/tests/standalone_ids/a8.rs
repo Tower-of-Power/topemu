@@ -12,11 +12,11 @@ use top_state::{
 use top_systems::a8::{Config, Machine, RomImages};
 
 #[test]
-fn a8_xl_xe_resource_and_cold_identity() {
+fn a8_xegs_resource_and_cold_identity() {
     let rom = RomImages {
         os: Some(vec![0xaa; 0x4000].into()),
         basic: Some(vec![0xbb; 0x2000].into()),
-        game: None,
+        game: Some(vec![0xcc; 0x2000].into()),
     };
     let config = Config::default();
     let machine = Machine::new(config, rom.clone()).unwrap();
@@ -29,7 +29,7 @@ fn a8_xl_xe_resource_and_cold_identity() {
     assert_eq!(identity.behaviour_epoch, 1);
     assert_eq!(
         identity.fingerprint,
-        0x2a27_be81_8807_6f61_2abf_37a3_1daa_e472_u128.to_be_bytes()
+        0x9f45_44f6_4707_f93c_fc3d_e2f8_f13d_d651_u128.to_be_bytes()
     );
 
     let mut changed = config;
@@ -40,15 +40,24 @@ fn a8_xl_xe_resource_and_cold_identity() {
         config,
         RomImages {
             basic: Some(vec![0xbc; 0x2000].into()),
-            ..rom
+            ..rom.clone()
         },
     )
     .unwrap();
     assert_ne!(identity.fingerprint, new_basic.identity().fingerprint);
+    let new_game = Machine::new(
+        config,
+        RomImages {
+            game: Some(vec![0xcd; 0x2000].into()),
+            ..rom
+        },
+    )
+    .unwrap();
+    assert_ne!(identity.fingerprint, new_game.identity().fingerprint);
 }
 
 #[test]
-fn a8_xl_xe_file_instances_are_registered() {
+fn a8_xegs_file_instances_are_registered() {
     struct Witness(Vec<([u8; 4], [u8; 4])>);
 
     impl Visitor for Witness {
