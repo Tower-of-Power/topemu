@@ -512,23 +512,23 @@ mod tests {
                                 },
                                 ..Serial::default()
                             };
+                            let refused = mode == INTERNAL
+                                || (mode == EVERYWORD && bits == 0 && run.rises() != 0);
                             let mut batch = before;
-                            if !batch.advance_run(run) {
-                                assert_eq!(mode, EVERYWORD);
-                                assert_eq!(bits, 0);
-                                continue;
-                            }
+                            assert_eq!(batch.advance_run(run), !refused);
                             let mut scalar = before;
-                            for half in first..first + edges {
-                                let pins = SerialInput {
-                                    clock: half & 1 != 0,
-                                    data: run.word & (1 << (15 - half / 2)) != 0,
-                                    word_select: select,
-                                };
-                                assert_eq!(
-                                    scalar.sample(u64::from(half), 7, Some(pins)),
-                                    (false, None)
-                                );
+                            if !refused {
+                                for half in first..first + edges {
+                                    let pins = SerialInput {
+                                        clock: half & 1 != 0,
+                                        data: run.word & (1 << (15 - half / 2)) != 0,
+                                        word_select: select,
+                                    };
+                                    assert_eq!(
+                                        scalar.sample(u64::from(half), 7, Some(pins)),
+                                        (false, None)
+                                    );
+                                }
                             }
                             let mut a = Image::default();
                             let mut b = Image::default();
