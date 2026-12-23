@@ -45,6 +45,15 @@ impl fmt::Display for CartridgeError {
 
 impl core::error::Error for CartridgeError {}
 
+/// ROM a cartridge aperture shows a debugger at one address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Window {
+    /// Selected bank, in units of the geometry's bank size.
+    pub bank: u8,
+    /// Offset of the byte in the mounted, CPU-order image.
+    pub offset: u32,
+}
+
 /// One mounted unit with ROM bytes in CPU order and independent bank latches.
 #[derive(Clone, Debug)]
 pub struct Cartridge {
@@ -267,6 +276,59 @@ impl Cartridge {
             return sdx.peek(&self.rom, address, select, usize::from(offset));
         }
         self.peek_selected(select, offset)
+    }
+
+    /// The bank and ROM offset mapped at an aperture address, without a
+    /// strobe. `None` where the board drives no byte of its own ROM, where two
+    /// ROMs drive at once, and for a downstream cartridge, which has its own
+    /// image.
+    #[must_use]
+    pub fn window(&self, address: u16) -> Option<Window> {
+        let (select, offset) = Select::decode(address)?;
+        let claims = self.board.claims();
+        let lower = match select {
+            Select::Lower if claims.rd4 => true,
+            Select::Upper if claims.rd5 => false,
+            _ => return None,
+        };
+        let offset = usize::from(offset);
+        let pair_offset = if lower { offset } else { WINDOW + offset };
+        let (bank, offset) = match &self.board {
+            Board::Fixed {
+                lower: true,
+                upper: true,
+                ..
+            }
+            | Board::OneShot { lower: true, .. } => (0, pair_offset),
+            Board::Fixed { pad, .. } => (0, offset.checked_sub(*pad)?),
+            Board::Xegs { lower: bank, .. } => {
+                let bank = if lower {
+                    (*bank)?
+                } else {
+                    self.scheme.geometry().banks - 1
+                };
+                (bank, bank * WINDOW + offset)
+            }
+            Board::Mega { bank } => {
+                let bank = (*bank)?;
+                (bank, bank * 2 * WINDOW + pair_offset)
+            }
+            Board::Upper { bank, .. } => {
+                let bank = (*bank)?;
+                (bank, bank * WINDOW + offset)
+            }
+            Board::OneShot { mirror: true, .. } => (0, offset & 0x0fff),
+            Board::OneShot { .. } => (0, offset),
+            Board::Oss(oss) => oss.window(offset)?,
+            Board::Sparta(sdx) => {
+                let bank = sdx.local_bank()?;
+                (bank, bank * WINDOW + offset)
+            }
+        };
+        Some(Window {
+            bank: u8::try_from(bank).ok()?,
+            offset: u32::try_from(offset).ok()?,
+        })
     }
 
     fn peek_selected(&self, select: Select, offset: u16) -> Driven {

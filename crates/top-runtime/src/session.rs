@@ -27,11 +27,8 @@ pub struct Inspected {
 impl Inspected {
     pub(crate) fn of(session: &mut dyn RuntimeSession) -> Self {
         let hosted = session.hosted_snapshot().is_some();
-        let cheats = session.enabled_cheats().into_iter().flat_map(|set| {
-            set.patches()
-                .enumerate()
-                .map(|(index, patch)| cheat_entry(index, patch.to_string()))
-        });
+        let texts = session.cheat_texts().into_iter().enumerate();
+        let cheats = texts.map(|(index, text)| cheat_entry(index, text));
         let cheats = cheats.collect();
         let core = session.core();
         let report = core.integrity();
@@ -406,11 +403,21 @@ pub trait RuntimeSession {
         top_cheats::Support::NONE
     }
 
-    /// The cheat patches that apply, for the active-entry list. A session that
-    /// keeps its cheats in another form answers `None`; its report then raises
-    /// the class.
+    /// The cheat patches that apply. `None` for a session that keeps its cheats
+    /// in another form or has none.
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         None
+    }
+
+    /// The cheats that apply, in the notation of the active-entry list. A
+    /// session that cannot name them gives none; its report then raises the
+    /// class.
+    fn cheat_texts(&self) -> Vec<String> {
+        self.enabled_cheats()
+            .into_iter()
+            .flat_map(top_cheats::Patches::patches)
+            .map(|patch| patch.to_string())
+            .collect()
     }
 
     /// Replace the enabled GBA cheat list. An empty list removes every code.
