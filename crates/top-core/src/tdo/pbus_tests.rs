@@ -7,7 +7,8 @@ use crate::{
     System,
     tdo::{
         Tdo, TdoFaultProbe, TdoProfile,
-        tests::{boot_synthetic, file_bytes, positional_bytes, run_faults_to, run_to},
+        prelude::*,
+        tests::{boot_synthetic, file_bytes, positional_bytes, run_faults_to, run_to, tamper},
     },
 };
 use top_tdo::pbus_chain::{BIT_CLOCKS, LOAD_CLOCKS, Phase, TdoController, TdoPbusState};
@@ -19,15 +20,17 @@ const SRC: u32 = 0x200;
 const INT1: u32 = 0x0340_0060;
 
 fn arm_dma(system: &mut System<Tdo>, count: u32) {
-    let madam = &mut system.machine.sys.bus.madam;
-    for (offset, value) in [
-        (0x570, DST),
-        (0x574, count),
-        (0x578, SRC),
-        (8, mctl::PBUS_DMA),
-    ] {
-        madam.write_word(offset, value);
-    }
+    tamper(system, |m| {
+        let madam = &mut m.bus.madam;
+        for (offset, value) in [
+            (0x570, DST),
+            (0x574, count),
+            (0x578, SRC),
+            (8, mctl::PBUS_DMA),
+        ] {
+            madam.write_word(offset, value);
+        }
+    });
 }
 
 fn dram_word(system: &System<Tdo>, offset: u32) -> u32 {
@@ -42,20 +45,23 @@ fn digest(system: &System<Tdo>) -> u64 {
 fn arm_tie(grant_boundary: bool, delta: i32) -> (System<Tdo>, u64, u64) {
     let mut system = boot_synthetic(TdoProfile::Fz1Usa, LOOP);
     run_to(&mut system, 1);
-    let bus = &mut system.machine.sys.bus;
-    assert!(bus.board.in_flight_active);
-    let end = bus.board.in_flight_end;
+    let board = &system.machine().bus.board;
+    assert!(board.in_flight_active);
+    let end = board.in_flight_end;
     let tie = if grant_boundary {
         end
     } else {
-        bus.board.in_flight_effect
+        board.in_flight_effect
     };
     // Place the last serial bit from an earlier frame at t-1, t or t+1.
     // Once it arrives, the newly armed descriptor can compete for RAM.
-    bus.pbus.phase = Phase::Shift;
-    bus.pbus.shifted = 31;
-    bus.pbus.incoming_bit = 31;
-    bus.pbus.next_edge = tie.checked_add_signed(i64::from(delta));
+    tamper(&mut system, |m| {
+        let pbus = &mut m.bus.pbus;
+        pbus.phase = Phase::Shift;
+        pbus.shifted = 31;
+        pbus.incoming_bit = 31;
+        pbus.next_edge = tie.checked_add_signed(i64::from(delta));
+    });
     arm_dma(&mut system, 0);
     (system, tie, end)
 }
@@ -77,8 +83,8 @@ fn pbus_dma_respects_arm_strobe_and_fresh_grant_ties() {
             split.save(&mut slot).unwrap();
 
             if grant_boundary && delta == 1 {
-                assert!(split.machine.sys.bus.board.in_flight_active);
-                assert_eq!(split.machine.sys.bus.board.in_flight_grant, arm_end);
+                assert!(split.machine().bus.board.in_flight_active);
+                assert_eq!(split.machine().bus.board.in_flight_grant, arm_end);
                 assert_eq!(split.tdo_madam().state().pbus_effect(), None);
             } else {
                 run_to(&mut split, arm_end + 1);
@@ -87,7 +93,7 @@ fn pbus_dma_respects_arm_strobe_and_fresh_grant_ties() {
                     Some(arm_end + 2 * clock)
                 );
                 assert_eq!(
-                    split.machine.sys.bus.board.arm_retry_at,
+                    split.machine().bus.board.arm_retry_at,
                     Some(arm_end + 2 * clock)
                 );
                 assert_eq!(dram_word(&split, DST), 0);
@@ -181,7 +187,7 @@ fn completion_and_final_wire_edges_survive_each_state_format() {
 #[test]
 fn malformed_link_is_rejected_without_committing_the_target() {
     let mut broken = chain_dma();
-    broken.machine.sys.bus.pbus.shifted = 32;
+    tamper(&mut broken, |m| m.bus.pbus.shifted = 32);
     let mut slot = broken.slot();
     broken.save(&mut slot).unwrap();
     let pos = positional_bytes(&broken);
@@ -368,7 +374,7 @@ fn rearm_after_completion_waits_for_the_last_outgoing_bit() {
         .find_map(|step| {
             let cut = first_wire_end + step * clock + 1;
             run_to(&mut system, cut);
-            let board = &system.machine.sys.bus.board;
+            let board = &system.machine().bus.board;
             (board.in_flight_active
                 && board.in_flight_addr == 0x0330_0008
                 && board.in_flight_data == mctl::PBUS_DMA
@@ -449,7 +455,7 @@ fn live_arm_descriptor_rewrite_or_cancel_while_wire_is_active() {
             .find_map(|step| {
                 let cut = step * clock + 1;
                 run_to(&mut system, cut);
-                let board = &system.machine.sys.bus.board;
+                let board = &system.machine().bus.board;
                 (board.in_flight_active
                     && board.in_flight_addr == 0x0330_0000 + offset
                     && board.in_flight_data == value
@@ -517,14 +523,14 @@ fn locked_arm_swap_excludes_pbus_until_the_write_releases_ram() {
     let read_end = (0..1000)
         .find_map(|step| {
             run_to(&mut system, step * clock + 1);
-            let board = &system.machine.sys.bus.board;
+            let board = &system.machine().bus.board;
             (board.in_flight_active && board.in_flight_kind == 6).then_some(board.in_flight_end)
         })
         .expect("locked ARM read grant");
     arm_dma(&mut system, 0);
 
     run_to(&mut system, read_end + 1);
-    let board = &system.machine.sys.bus.board;
+    let board = &system.machine().bus.board;
     assert!(board.in_flight_active && board.in_flight_kind == 7);
     assert!(board.arm_swap_locked);
     assert_eq!(system.tdo_madam().state().pbus_effect(), None);
