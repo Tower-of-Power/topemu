@@ -128,7 +128,7 @@ pub use top_core::lynx::link::LynxSeat;
 mod mars;
 mod mars_debug;
 mod sh_listing;
-pub use mars_debug::{SH_MASTER, SH_SLAVE};
+pub use mars_debug::{SH_MASTER, SH_MASTER_SPACE, SH_SLAVE, SH_SLAVE_SPACE};
 pub use mdcd::{SUB_68K, SUB_68K_SPACE, WORD_RAM_SPACE};
 pub use settings::X32CD_PROFILE_KEY;
 mod md;
@@ -282,7 +282,7 @@ pub use persistence::{
     GgPairBootError, PcbBatteryWrite, SavePage, SaveStoreId, SaveWrite, WriteAck,
     pcfx_backup_filename,
 };
-pub use rewind::{RewindCapture, RewindResult};
+pub use rewind::{RewindCapture, RewindCounters, RewindResult};
 pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
 mod run_ahead;
 mod sealed;

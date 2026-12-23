@@ -7,7 +7,7 @@ use core::fmt::Write;
 use super::*;
 use crate::wire::xxh64;
 
-fn hex(text: &str) -> Vec<u8> {
+pub(super) fn hex(text: &str) -> Vec<u8> {
     let digits: Vec<_> = text.split_whitespace().flat_map(str::chars).collect();
     digits
         .chunks(2)
@@ -15,7 +15,7 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn print(bytes: &[u8]) -> String {
+pub(super) fn print(bytes: &[u8]) -> String {
     let mut text = String::new();
     for byte in bytes {
         write!(text, "{byte:02x}").unwrap();
@@ -25,7 +25,7 @@ fn print(bytes: &[u8]) -> String {
 
 /// Two seats, a cable and one of every route, matching the fixtures that an
 /// independent encoder wrote from the grammar in the module headers.
-fn sample() -> BenchFile {
+pub(super) fn sample() -> BenchFile {
     let seat = |system: &str, fill, rate, domain, phase| PlacedSeat {
         seat: SeatIdentity {
             system: system.to_string(),
@@ -105,16 +105,16 @@ fn mirror() -> Route {
     }
 }
 
-fn sample_movie() -> BenchMovie {
+/// The movie of the version 1 fixture.
+pub(super) fn sample_movie() -> BenchMovie {
     let reset = |seat, kind| Record::Bench {
         turn: 3,
         event: BenchEvent::Reset { seat, kind },
     };
+    let start = MovieStart::PowerOn {
+        router: InputRouter::new(vec![Route::Seat { seat: A, port: 1 }]),
+    };
     BenchMovie {
-        start: MovieStart::PowerOn {
-            identity: sample().identity,
-            router: InputRouter::new(vec![Route::Seat { seat: A, port: 1 }]),
-        },
         end: 6,
         log: BenchLog::from_ordered(vec![
             Record::Input {
@@ -173,6 +173,7 @@ fn sample_movie() -> BenchMovie {
                 },
             },
         ]),
+        ..BenchMovie::new(Manifest::Unknown(sample().identity), start)
     }
 }
 
@@ -184,16 +185,37 @@ fn version_one_of_both_containers_is_frozen() {
     assert_eq!(BenchFile::decode(&file), Ok(sample()));
 
     let movie = hex(include_str!("../../tests/fixtures/movie-v1.hex"));
-    let encoded = sample_movie().encode();
-    assert!(encoded == movie, "movie is {}", print(&encoded));
     assert_eq!(BenchMovie::decode(&movie), Ok(sample_movie()));
+    // It is never written again.
+    assert_eq!(sample_movie().encode(), Err(MovieDefect::NoManifest));
+    assert_eq!(
+        BenchMovie::binding_range(&movie),
+        Err(FileError::Version(1))
+    );
 
-    // The other start of a movie is the state of the file.
-    let mut cut = sample_movie();
+    // The other start of a movie is the state of the file, without its frame.
     let mut start = sample();
     start.turns = 0;
+    let state = start.encode();
+    let mut bytes = movie[..6].to_vec();
+    bytes.push(1);
+    bytes.extend(&state[6..state.len() - 8]);
+    let log = [0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 10];
+    let at = movie.windows(16).position(|bytes| bytes == log).unwrap();
+    bytes.extend(&movie[at..]);
+    reseal(&mut bytes);
+    let mut cut = sample_movie();
     cut.start = MovieStart::Cut(start);
-    assert_eq!(BenchMovie::decode(&cut.encode()), Ok(cut));
+    assert_eq!(BenchMovie::decode(&bytes), Ok(cut));
+
+    // Version 1 has no record 9.
+    let mut taint = movie;
+    // The last record is a value from outside, 19 bytes long.
+    taint.truncate(taint.len() - 8 - 19);
+    taint.extend([9, 0, 0, 0, 0, 0, 0, 0, 6, 0, 2]);
+    taint.extend([0; 8]);
+    reseal(&mut taint);
+    assert_eq!(BenchMovie::decode(&taint), Err(FileError::Malformed));
 }
 
 #[test]
@@ -208,14 +230,15 @@ fn the_layouts_are_the_registered_ones() {
         let (magic, version) = (word().to_string(), word().parse::<u16>().unwrap());
         rows.insert((magic, version), word().to_string());
     }
-    for (magic, version, layout) in [
+    let registered = [
         (BENCH_FILE_MAGIC, BENCH_FILE_VERSION, BENCH_FILE_LAYOUT),
         (BENCH_MOVIE_MAGIC, BENCH_MOVIE_VERSION, BENCH_MOVIE_LAYOUT),
-    ] {
-        let magic = print(&magic);
+        (BENCH_MOVIE_MAGIC, BENCH_MOVIE_V2, BENCH_MOVIE_V2_LAYOUT),
+    ];
+    assert_eq!(rows.len(), registered.len());
+    for (magic, version, layout) in registered {
         let digest = format!("{:016x}", xxh64(layout.as_bytes()));
-        assert_eq!(rows.get(&(magic.clone(), version)), Some(&digest));
-        assert!(!rows.contains_key(&(magic, version + 1)));
+        assert_eq!(rows.get(&(print(&magic), version)), Some(&digest));
     }
 }
 
@@ -238,7 +261,7 @@ fn xxh64_gives_the_reference_answers() {
 }
 
 /// Frame a changed body again, so that only the change is wrong.
-fn reseal(bytes: &mut Vec<u8>) {
+pub(super) fn reseal(bytes: &mut Vec<u8>) {
     bytes.truncate(bytes.len() - 8);
     let sum = xxh64(bytes);
     bytes.extend(sum.to_be_bytes());
@@ -247,11 +270,12 @@ fn reseal(bytes: &mut Vec<u8>) {
 #[test]
 fn damaged_and_foreign_containers_are_refused() {
     let file = sample().encode();
-    let movie = sample_movie().encode();
+    let movie = hex(include_str!("../../tests/fixtures/movie-v1.hex"));
+    let movie_2 = super::movie::sample_v2().encode().unwrap();
     assert_eq!(BenchFile::decode(&movie), Err(FileError::WrongKind));
     assert_eq!(BenchMovie::decode(&file), Err(FileError::WrongKind));
     assert_eq!(BenchFile::decode(b"TOP"), Err(FileError::WrongKind));
-    for bytes in [&file, &movie] {
+    for bytes in [&file, &movie, &movie_2] {
         for index in 6..bytes.len() {
             let mut bad = bytes.clone();
             bad[index] ^= 0x10;
@@ -264,8 +288,9 @@ fn damaged_and_foreign_containers_are_refused() {
         for end in 6..bytes.len() {
             let mut short = bytes[..end].to_vec();
             assert!(BenchFile::decode(&short).is_err() && BenchMovie::decode(&short).is_err());
-            // A valid frame around a body that ends early.
-            if end >= 14 {
+            // A valid frame around a body that ends early. Version 2 may end
+            // after any informative section and has a test of its own.
+            if end >= 14 && bytes[5] == 1 {
                 reseal(&mut short);
                 assert!(BenchFile::decode(&short).is_err() && BenchMovie::decode(&short).is_err());
             }
@@ -287,12 +312,12 @@ fn damaged_and_foreign_containers_are_refused() {
         BenchFile::decode(&lopsided.encode()),
         Err(FileError::Malformed)
     );
-    let mut backwards = sample_movie();
-    backwards.end = 4;
-    assert_eq!(
-        BenchMovie::decode(&backwards.encode()),
-        Err(FileError::Malformed)
-    );
+    let mut backwards = movie.clone();
+    let end = [0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 10];
+    let at = backwards.windows(16).position(|bytes| bytes == end);
+    backwards[at.unwrap() + 7] = 4;
+    reseal(&mut backwards);
+    assert_eq!(BenchMovie::decode(&backwards), Err(FileError::Malformed));
 
     // The tag of the first record's event is 0001. A later build may use
     // 0x4001.
@@ -352,14 +377,14 @@ fn an_identity_names_its_first_difference() {
     );
 }
 
-fn pair() -> Bench<Pulse> {
+pub(super) fn pair() -> Bench<Pulse> {
     bench(
         vec![Pulse::new(60, 1, 10), Pulse::new(50, 1, 10)],
         straight(),
     )
 }
 
-fn run(bench: &mut Bench<Pulse>, host: &mut Host, turns: usize) {
+pub(super) fn run(bench: &mut Bench<Pulse>, host: &mut Host, turns: usize) {
     for _ in 0..turns {
         assert_eq!(bench.step(host).unwrap().end, TurnEnd::Complete);
     }
@@ -432,53 +457,6 @@ fn a_held_seat_is_saved_held_beside_its_place() {
     }
     replay.finish(&mut other).unwrap();
     assert_eq!(other.save(), live.save());
-}
-
-#[test]
-fn a_movie_plays_from_power_on_and_from_a_cut() {
-    let mut live = pair();
-    let mut host = Host {
-        motion: true,
-        ..Host::default()
-    };
-    let start = MovieStart::PowerOn {
-        identity: live.identity().clone(),
-        router: live.router().clone(),
-    };
-    run(&mut live, &mut host, 25);
-    let first = BenchMovie {
-        start,
-        end: live.turns(),
-        log: live.take_log(),
-    };
-    let middle = states(&live);
-    let start = MovieStart::Cut(live.save().unwrap());
-    run(&mut live, &mut host, 25);
-    live.apply(BenchEvent::Remove { seat: A }).unwrap();
-    let second = BenchMovie {
-        start,
-        end: live.turns(),
-        log: live.take_log(),
-    };
-
-    for (movie, expected) in [(first, middle), (second, states(&live))] {
-        let movie = BenchMovie::decode(&movie.encode()).unwrap();
-        // The movie brings its routes; this bench starts without any.
-        let mut bench = bench(
-            vec![Pulse::new(60, 1, 10), Pulse::new(50, 1, 10)],
-            InputRouter::default(),
-        );
-        let mut replay = movie.play(&mut bench).unwrap();
-        while bench.turns() < movie.end {
-            replay.step(&mut bench, &mut host).unwrap();
-        }
-        replay.finish(&mut bench).unwrap();
-        assert_eq!(states(&bench), expected);
-        assert_eq!(bench.log(), &movie.log);
-        if matches!(movie.start, MovieStart::PowerOn { .. }) {
-            assert_eq!(movie.play(&mut bench).err(), Some(PlayError::NotAtPowerOn));
-        }
-    }
 }
 
 #[test]

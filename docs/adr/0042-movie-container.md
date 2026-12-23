@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0042 — One movie container: recording, replay and the active-entry list
 
-- Status: Accepted. Amended 2026-12-23 in §2.4: the class of an option's value
+- Status: Accepted. Amended 2026-12-23 in §2.3: no section count, and in §2.4:
+  the class of an option's value
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -353,6 +354,20 @@ Integers, lists, text and the checksum are those of
 `crates/top-workbench/src/wire.rs`: big-endian, `u64` counts and lengths,
 XXH64 with seed 0 over everything before the checksum. Version is 2.
 
+**Amendment, guardian decision of 2026-12-23** (found while implementing §4,
+step 3). The sections have no count in front:
+
+```text
+movie    := "TOPM" version:u16 section* checksum:u64
+```
+
+The movie digest of §2.9 covers the file from the magic to the end of `ILOG`
+and must not change when an informative section is added; a count inside that
+range would change with it, and every body already carries its length. The
+reader takes sections until exactly 8 bytes, the checksum, remain. A file with
+fewer bytes than that, or with a section that runs past that point, is
+refused.
+
 | Tag | Content | Kind |
 |---|---|---|
 | `MNFT` | manifest (§2.4) | binding |
@@ -464,6 +479,12 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
     of a debugger write, is listed as a row with the id `unlisted:<class>`
     (`unlisted:machine-altering`, for example), kind 1, value `on`, not at
     its default. The list so never admits what the report refuses.
+
+    A key that the report carries and the schema does not know stays
+    configuration for now, because reports still carry facts of the machine in
+    `options`. The fail-closed rule for unknown keys lands with the step that
+    removes `enhancements`, which also moves those facts out of `options`: they
+    belong to the manifest fields of the seat above, not to this list.
   - `IntegrityReport` becomes a view of the list. The achievements policy
     reads classes from it. The loose `enhancements` list goes away.
   - Entries are sorted by `(class, kind, id)`, so two equal sets have equal

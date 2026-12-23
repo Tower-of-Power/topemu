@@ -536,7 +536,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         }
         let layers = (ctl.video && self.staging.view != S32xView::Composite)
             .then(|| self.staging.layers.get_or_insert_with(Default::default));
-        let complete = if self.integrity_gate.check().is_ok() && self.staging.debugger.armed() {
+        let complete = if self.integrity_gate.check().is_ok() && self.staging.debugger.active() {
             let (outcome, complete) = crate::x32_video::debug_field(
                 &mut self.system,
                 &mut self.staging.debugger,

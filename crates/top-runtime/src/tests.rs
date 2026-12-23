@@ -6,7 +6,7 @@ mod vsync;
 use super::*;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    num::NonZeroU64,
+    num::{NonZeroU8, NonZeroU64},
     sync::atomic::{AtomicU64, Ordering},
 };
 use top_gfx::FramePacket;
@@ -595,9 +595,6 @@ fn native_with_video_registers(
     initial: Option<&[u8]>,
     registers: &[u16],
 ) -> top_session::DebugSession {
-    use top_core::{Board, MdOptions, System, cartridge::Format};
-    use top_session::DebugSession;
-
     let mut rom = vec![0; 0x800];
     rom[..8].copy_from_slice(&[0x00, 0xff, 0x10, 0x00, 0, 0, 2, 0]);
     rom[0x100..0x104].copy_from_slice(b"SEGA");
@@ -615,9 +612,25 @@ fn native_with_video_registers(
         0x4e, 0x72, 0x27, 0x00, // stop #$2700
         0x60, 0xfe, // bra.s *
     ]);
+    native_from_image(&rom, initial)
+}
+
+/// A machine that runs `program` from its reset vector.
+pub(crate) fn native_running(program: &[u8]) -> top_session::DebugSession {
+    let mut rom = vec![0; 0x800];
+    rom[..8].copy_from_slice(&[0x00, 0xff, 0x10, 0x00, 0, 0, 2, 0]);
+    rom[0x100..0x104].copy_from_slice(b"SEGA");
+    rom[0x200..0x200 + program.len()].copy_from_slice(program);
+    native_from_image(&rom, None)
+}
+
+fn native_from_image(rom: &[u8], initial: Option<&[u8]>) -> top_session::DebugSession {
+    use top_core::{Board, MdOptions, System, cartridge::Format};
+    use top_session::DebugSession;
+
     let mut system = System::load_image(
         Board::EARLY_NTSC,
-        &rom,
+        rom,
         Format::Auto,
         Box::new([]),
         &[],
@@ -2269,6 +2282,37 @@ fn workspace_admits_edits_only_when_paused_and_publishes_changes() {
             .recv()
             .unwrap(),
         Some(true)
+    );
+}
+
+#[test]
+fn inspect_hands_out_the_active_entry_list() {
+    let (rt, _) = Runtime::spawn(VirtualClock::default(), None, |_| Ok(native(None))).unwrap();
+    let inspected = rt.inspect(|_, inspected| inspected).unwrap();
+    let Inspected { report, entries } = inspected.recv().unwrap();
+    for (key, value) in &report.options {
+        let row = entries.iter().find(|row| row.id == *key).unwrap();
+        assert_eq!(row.value, *value, "{key}");
+    }
+    assert_eq!(refused_class(IntegrityClaim::Hardcore, &entries), None);
+}
+
+/// The PC Engine report is empty, so the list takes the depth from the
+/// session's option.
+#[test]
+fn an_option_the_report_leaves_out_is_listed_with_its_live_value() {
+    let rom = [0xea; 0x2000];
+    let profile = top_core::pce::PceProfile::default();
+    let mut session = top_session::PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap();
+    session.set_run_ahead(NonZeroU8::new(1));
+    let Inspected { report, entries } = Inspected::of(&mut session);
+    assert!(report.options.is_empty());
+    let key = top_session::PCE_RUN_AHEAD_KEY;
+    let row = entries.iter().find(|row| row.id == key).unwrap();
+    assert_eq!((row.value.as_str(), row.default), ("1", false));
+    assert_eq!(
+        refused_class(IntegrityClaim::Hardcore, &entries),
+        Some(EnhancementClass::InformedPresentation)
     );
 }
 

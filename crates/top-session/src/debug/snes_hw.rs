@@ -387,6 +387,26 @@ impl DebugObserver for HardwareObserver<'_> {
 mod tests {
     use super::*;
 
+    /// The core skips its per-edge hooks for a quiet observer, so no debugger
+    /// observer may claim to be one, with or without a tool armed.
+    #[test]
+    fn debugger_observers_are_never_quiet() {
+        use super::super::access_observer::SharedObserver;
+
+        let mut audio = AudioTools::default();
+        let mut hardware = HardwareObserver {
+            tools: &mut audio,
+            events: None,
+            monitor: None,
+        };
+        assert!(!hardware.is_quiet());
+        assert!(!SharedObserver::snes(&mut hardware).is_quiet());
+        assert!(
+            !SharedObserver::snes(&mut ()).is_quiet(),
+            "the wrapper does not vouch for its inner observer"
+        );
+    }
+
     #[test]
     fn brr_directory_wrap_decode_and_wave_export() {
         let mut aram = vec![0; 0x1_0000];

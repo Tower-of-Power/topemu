@@ -53,7 +53,7 @@ fn timer_dividers_cover_all_targets_and_output_wrap() {
                 target,
                 enabled: true,
                 output: 15,
-                ..super::Timer::default()
+                ..super::Timer::RESET
             };
             for _ in 1..u16::from(half_period) * divider {
                 timer.clock(2, half_period, true);

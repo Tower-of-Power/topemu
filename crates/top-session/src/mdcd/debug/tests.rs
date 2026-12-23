@@ -208,6 +208,8 @@ fn the_sub_steps_and_its_trace_holds_the_bytes_that_ran() {
         run(&mut session).expect("one step");
         assert_eq!(Probe::location(&session, SUB_68K).unwrap().pc, expected);
     }
+    // Each instruction here ends with a bus cycle, so the next one starts before
+    // the stop and is already listed. The NOP started before the log was cleared.
     let log = session.trace_log().unwrap();
     let entries: Vec<_> = log
         .entries
@@ -217,12 +219,12 @@ fn the_sub_steps_and_its_trace_holds_the_bytes_that_ran() {
     assert_eq!(
         entries,
         [
-            (SUB_68K, SUB_START, vec![0x4e, 0x71]),
             (
                 SUB_68K,
                 SUB_START + 2,
                 vec![0x13, 0xfc, 0, 0x5a, 0, 0, 0x20, 0]
             ),
+            (SUB_68K, SUB_START + 10, vec![0x60, 0xf4]),
         ]
     );
     assert!(log.entries.iter().all(|entry| entry.registers.is_some()));

@@ -1699,6 +1699,13 @@ impl Debugger {
             let is_md = probe.dma_fifo_tracking().is_some();
             if let Some((ram, lanes)) = probe.ram_write_watch(cpu.source) {
                 cmd = self.watch.show_md(ui, cpu, &ram, lanes, is_md).or(cmd);
+                if self.watch.kind == top_host_api::AccessKind::Read
+                    && let Some(note) = probe
+                        .md_ext()
+                        .and_then(|md| md.md_read_watch_note(cpu.source))
+                {
+                    ui.label(note);
+                }
             }
             if let Some(add) = self.conditional.show(ui, cpu, is_md) {
                 cmd = Some(add);

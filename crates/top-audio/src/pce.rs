@@ -104,7 +104,7 @@ impl OutputPath {
 pub struct Past;
 
 /// The saved continuation of the mixer.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PceMixState {
     /// Last integrated tick.
     at: u64,
@@ -127,6 +127,28 @@ pod_struct!(PceMixState {
     5 => cdda: [i16; 2], 6 => adpcm: i16, 7 => fader: u8, 8 => fade_origin: u64,
     9 => fade_left: u64, 10 => filter_in: [i64; 2], 11 => filter_out: [i64; 2],
 });
+
+impl PceMixState {
+    /// A silent mixer at tick 0. It is our output stage, not a chip (ADR-0033
+    /// section 5).
+    const POWER_ON: Self = Self {
+        // Pair 0 starts at tick 0 with nothing integrated.
+        at: 0,
+        index: 0,
+        area: [0; 2],
+        // Every stem is silent until its source reports a level.
+        psg: [0; 2],
+        cdda: [0; 2],
+        adpcm: 0,
+        // The `$180F` latch is clear, so the fader is off and has no origin.
+        fader: 0,
+        fade_origin: 0,
+        fade_left: 0,
+        // Section 5 starts the DC block history at zero on cold power.
+        filter_in: [0; 2],
+        filter_out: [0; 2],
+    };
+}
 
 const fn fade_length(fader: u8) -> u64 {
     if fader & FADE_FAST != 0 {
@@ -165,7 +187,7 @@ impl PceMixer {
         Self {
             revision,
             path,
-            s: PceMixState::default(),
+            s: PceMixState::POWER_ON,
             ld: None,
         }
     }
