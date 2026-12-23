@@ -3,7 +3,7 @@ system: a7800
 component: "Cartridge audio level and polarity against the TIA"
 question: "How large is a cartridge POKEY against the TIA at the console audio node, with which polarity and frequency response?"
 impact: medium
-filed_from: "[S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585)"
+filed_from: "[S-A78-POKEY wiring specification](../../crates/top-a7800/src/sound.rs) (issue #585)"
 ---
 # U-1836 — Cartridge audio level and polarity against the TIA
 
@@ -25,7 +25,7 @@ The balance between music on the POKEY and effects on the TIA is audible in ever
 - A7800@4dbf85ea routes TIA and each POKEY at unit gain (single-source, low).
 - ProSystem and js7800 give one channel of each chip the same weight. The Atari7800 MiSTer core sums its own two scales.
 
-See the [wiring specification](../../crates/top-core/src/a7800/sound.rs).
+See the [wiring specification](../../crates/top-a7800/src/sound.rs).
 
 ## How it could be settled
 
