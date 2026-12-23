@@ -29,9 +29,20 @@
 //!    presentation code turns it into a colour.
 //! 6. A new record kind or field bumps [`DRAW_LIST_VERSION`]. The list is
 //!    host data and is never stored.
+//! 7. A [`Scan`] says which memory the display read for a raster line, and
+//!    comes with the codes it read
+//!    ([`Observer::scan`](crate::Observer::scan)). It ties the picture to a
+//!    surface: the codes are the native samples a renderer checks against.
+//!
+//! # Versions
+//!
+//! | Version | Change |
+//! | --- | --- |
+//! | 1 | `Target`, `Quad`, `Dot`, `Clear` |
+//! | 2 | `Scan` and `Observer::scan` |
 
 /// Version of the record set below.
-pub const DRAW_LIST_VERSION: u16 = 1;
+pub const DRAW_LIST_VERSION: u16 = 2;
 
 /// The surface the following records draw into.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,6 +89,24 @@ pub struct Clear {
     pub surface: u32,
     pub x: [u16; 2],
     pub y: [u16; 2],
+}
+
+/// One raster line the display read from guest memory. The codes it read
+/// travel beside this record as bytes, in the machine's own byte order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Scan {
+    /// Raster line of the field that shows the row.
+    pub line: u16,
+    /// Address of the first dot read, in the address space the producer
+    /// uses for [`Target::surface`]. The family's presentation code turns it
+    /// into a surface and a dot.
+    pub address: u32,
+    /// Dots read.
+    pub dots: u16,
+    /// Bytes of one code.
+    pub code_bytes: u8,
+    /// Whether a code is stored most significant byte first.
+    pub big_endian: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

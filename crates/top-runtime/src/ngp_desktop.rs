@@ -440,10 +440,6 @@ impl RuntimeSession for NgpDesktop {
         self.session.digests()
     }
 
-    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
-        Some(self.session.cheats())
-    }
-
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         self.session.set_cheats(patches)
     }

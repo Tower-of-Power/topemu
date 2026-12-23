@@ -13,7 +13,7 @@ use top_state::{Cursor, Put, Scratch, ack};
 use crate::{
     NativeSession,
     cd_rewind::FieldPicture,
-    hosted_rewind::{HostedRewindPicture, PackedPicture},
+    hosted_rewind::{HostedRewindPicture, PackedPicture, StoredPicture},
     sealed::{PackedField, SealedField, SealedPicture},
     state::positional_error,
 };
@@ -210,6 +210,9 @@ pub(crate) trait RewindPicture {
         None
     }
 }
+
+/// The history of two linked Game Gears, with one picture of both screens.
+pub(crate) type PairRing = Ring<StoredPicture<top_host_api::FieldInfo>>;
 
 pub(crate) struct Ring<P = SealedPicture> {
     entries: VecDeque<Entry<P>>,
@@ -990,13 +993,50 @@ pub(crate) fn unpack(mut bytes: &[u8], len: usize) -> Result<Vec<u8>, StateError
 impl crate::GgPairSession {
     /// Start a fresh rewind ring budgeted for whole-pair checkpoints.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
+        if !self.configure_rewind(byte_limit, DEFAULT_FIELDS) {
+            return false;
+        }
+        self.clear_rewind();
+        true
+    }
+
+    /// Set the byte and older-cut limits, and keep the history that fits.
+    /// Refuses limits that cannot hold one state, and a closed integrity gate.
+    pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
         if self.gate.forced
-            || self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
+            || field_limit == 0
+            || self.positional_len()
+                + core::mem::size_of::<Entry<StoredPicture<top_host_api::FieldInfo>>>()
+                > byte_limit
         {
             return false;
         }
-        self.states.rewind = Some(Ring::new(byte_limit, DEFAULT_FIELDS));
+        let field_limit = field_limit.min(usize::MAX - 1);
+        if let Some(ring) = &mut self.states.rewind {
+            ring.resize_limits(byte_limit, field_limit);
+        } else {
+            self.states.rewind = Some(Ring::new(byte_limit, field_limit));
+        }
         true
+    }
+
+    pub fn disable_rewind(&mut self) {
+        self.states.rewind = None;
+    }
+
+    /// Retained cuts strictly before the live cut.
+    #[must_use]
+    pub fn rewind_available(&self) -> usize {
+        let ring = self.states.rewind.as_ref();
+        ring.map_or(0, |ring| ring.available(self.cut()))
+    }
+
+    /// Retained cuts and their size, including pictures, plus whether the byte
+    /// limit has shortened the requested history.
+    #[must_use]
+    pub fn rewind_storage(&self) -> (usize, usize, bool) {
+        let ring = self.states.rewind.as_ref();
+        ring.map_or((0, 0, false), Ring::usage)
     }
 
     pub(crate) fn clear_rewind(&mut self) {
@@ -1024,11 +1064,12 @@ impl crate::GgPairSession {
         if ring.entries.back().is_some_and(|last| last.cut == cut) {
             return Ok(None);
         }
+        let picture = self.presentation.store().map(Arc::new);
         ring.capture(
             &mut self.system,
             &mut self.states.scratch,
             (info.index, len),
-            None,
+            picture,
         )
     }
 
@@ -1040,31 +1081,41 @@ impl crate::GgPairSession {
             .is_some_and(|ring| ring.accept(result))
     }
 
-    /// Atomically recover both machines and the cable, then fork the ring.
+    /// Atomically recover both machines and the cable, then fork the ring. The
+    /// battery images of that cut become the ones to save.
     ///
     /// # Errors
     /// Refuses a gated load, an unavailable cut, or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.gate.check().map_err(|_| StateError::Refused)?;
         let cut = self.cut();
-        let ring = self.states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let live_is_last = ring.entries.back().is_some_and(|last| last.cut == cut);
-        let past = ring.entries.len() - usize::from(live_is_last);
-        if fields == 0 || fields > (past - ring.hidden).min(ring.field_limit) {
-            return Err(StateError::Invalid);
-        }
-        let target = past - fields;
-        let image = ring.restore(target)?;
-        self.system
-            .gg_pair_decode(&image, &mut self.states.scratch)
-            .map_err(positional_error)?;
-        ring.drop_newer(target);
-        ring.fork();
+        let states = &mut *self.states;
+        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
+        let (_, picture) = ring.restore_cut(cut, fields, |image| {
+            self.system
+                .gg_pair_decode(image, &mut states.scratch)
+                .map_err(positional_error)
+        })?;
         self.gate.cold_boot_invalidated = true;
         self.discard_pair_output();
+        self.saves.confirm(&self.system);
+        if let Some(picture) = picture {
+            self.presentation.restore(&picture);
+        }
         Ok(())
     }
+
+    /// Both screens of the last completed field or of the cut that a rewind
+    /// went back to.
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        match self.presentation.frame() {
+            top_host_api::VideoOut::Software(frame) => Some(frame),
+            _ => None,
+        }
+    }
 }
+
 impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     /// Start a fresh rewind ring with at most this many stored payload bytes
     /// and 600 fields of history. Returns false if a keyframe exceeds the limit.

@@ -32,7 +32,7 @@
 use crate::Scale;
 use alloc::{vec, vec::Vec};
 use core::ops::Range;
-use top_bus::av::draw::{Clear, Dot, DrawRecord, Quad, Target};
+use top_bus::av::draw::{Clear, Dot, DrawRecord, Quad, Scan, Target};
 
 /// A sample that holds no code.
 const NONE: u32 = u32::MAX;
@@ -53,6 +53,16 @@ pub struct DrawList {
     records: Vec<DrawRecord>,
     target: Option<Target>,
     quad: Option<Quad>,
+    /// Each scanned line and where its codes end in `codes`.
+    scans: Vec<(Scan, usize)>,
+    codes: Vec<u8>,
+}
+
+/// A position of a [`DrawList`] to return to with [`DrawList::rewind`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Mark {
+    records: usize,
+    scans: usize,
 }
 
 impl DrawList {
@@ -62,7 +72,49 @@ impl DrawList {
             records: Vec::new(),
             target: None,
             quad: None,
+            scans: Vec::new(),
+            codes: Vec::new(),
         }
+    }
+
+    /// Where the list stands, records and scanned lines.
+    #[must_use]
+    pub fn mark(&self) -> Mark {
+        Mark {
+            records: self.records.len(),
+            scans: self.scans.len(),
+        }
+    }
+
+    /// Drop everything recorded after `mark`.
+    pub fn rewind(&mut self, mark: &Mark) {
+        self.truncate(mark.records);
+        self.scans.truncate(mark.scans);
+        let codes = self.scans.last().map_or(0, |&(_, end)| end);
+        self.codes.truncate(codes);
+    }
+
+    /// Drop everything, at the end of a field.
+    pub fn clear(&mut self) {
+        self.rewind(&Mark {
+            records: 0,
+            scans: 0,
+        });
+    }
+
+    /// Record a line the display read, with the codes it read.
+    pub fn scan(&mut self, scan: Scan, codes: &[u8]) {
+        self.codes.extend_from_slice(codes);
+        self.scans.push((scan, self.codes.len()));
+    }
+
+    /// The scanned lines of the run, in order, each with its codes.
+    pub fn scans(&self) -> impl Iterator<Item = (Scan, &[u8])> + '_ {
+        let starts = core::iter::once(0).chain(self.scans.iter().map(|&(_, end)| end));
+        self.scans
+            .iter()
+            .zip(starts)
+            .map(|(&(scan, end), start)| (scan, &self.codes[start..end]))
     }
 
     /// Position to return to with [`Self::truncate`].
@@ -148,7 +200,8 @@ impl Canvas {
         self.surfaces.clear();
     }
 
-    /// Fold the records of a finished field and empty the list.
+    /// Fold the draw records of a finished field and drop them. The scanned
+    /// lines stay in the list until [`DrawList::clear`], for the painter.
     pub fn resolve(&mut self, list: &mut DrawList) {
         if list.is_empty() {
             return;
@@ -540,6 +593,38 @@ mod tests {
         let canvas = canvas(&[huge, dot(2, 1, 7)]);
         assert_eq!(canvas.surfaces().count(), 0);
         assert_eq!(read(&canvas, 2, 1, 7), None);
+    }
+
+    #[test]
+    fn scanned_lines_keep_their_codes_and_follow_a_rewind() {
+        let line = |line| Scan {
+            line,
+            address: SURFACE,
+            dots: 2,
+            code_bytes: 2,
+            big_endian: true,
+        };
+        let mut list = DrawList::new();
+        list.scan(line(5), &[1, 2, 3, 4]);
+        let mark = list.mark();
+        list.push(target());
+        list.scan(line(6), &[5, 6, 7, 8]);
+        let rows: Vec<_> = list.scans().collect();
+        assert_eq!(
+            rows,
+            [(line(5), &[1, 2, 3, 4][..]), (line(6), &[5, 6, 7, 8][..])]
+        );
+        list.rewind(&mark);
+        assert!(list.is_empty());
+        assert_eq!(list.scans().count(), 1);
+        list.scan(line(7), &[9, 9, 9, 9]);
+        assert_eq!(list.scans().last(), Some((line(7), &[9, 9, 9, 9][..])));
+        // Folding the records leaves the lines for the painter.
+        list.push(target());
+        Canvas::new(Scale::Two).resolve(&mut list);
+        assert_eq!(list.scans().count(), 2);
+        list.clear();
+        assert_eq!(list.scans().count(), 0);
     }
 
     #[test]

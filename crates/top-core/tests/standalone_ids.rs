@@ -186,7 +186,7 @@ fn jaguar_core_state_identity() {
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
     assert_eq!(BEHAVIOUR_EPOCH, 18);
-    assert_eq!(PLAY_BEHAVIOUR_EPOCH, 1001);
+    assert_eq!(PLAY_BEHAVIOUR_EPOCH, 1000);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 3));
     assert_eq!(
         DEVICE_CHUNKS,
