@@ -18,7 +18,7 @@ use super::{
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JOPR", [3, 2, 0, 0]);
 pub(super) const VERSION: u16 = 2;
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct ObjectProcessor {
     #[id(1)]
     pub engine: Engine,
@@ -28,9 +28,19 @@ pub(super) struct ObjectProcessor {
     seq: u32,
 }
 
+impl ObjectProcessor {
+    pub(super) const RESET: Self = Self {
+        engine: Engine::RESET,
+        // No bus request is waiting for a grant.
+        posted_at: None,
+        // Number of the first bus request.
+        seq: 0,
+    };
+}
+
 impl Device for ObjectProcessor {
     fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self::RESET;
     }
 
     fn mmio(&mut self, beat: Beat, write: bool, _: u64) -> Option<u64> {

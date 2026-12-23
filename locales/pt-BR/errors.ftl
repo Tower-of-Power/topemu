@@ -396,7 +396,7 @@ jaguar-mouse-amiga = Mouse de Amiga
 # Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = Mouse de Amiga no adaptador ST
 # Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
-jaguar-launch-usage = topemu --jaguar --console ARQUIVO --wave ARQUIVO [--cart ARQUIVO] [--boot k|m|stub93|stub94|open] [--cd ARQUIVO] [--cd-eeprom ARQUIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+jaguar-launch-usage = topemu --jaguar --console ARQUIVO --wave ARQUIVO [--cart ARQUIVO] [--boot k|m|stub93|stub94|open] [--cd ARQUIVO] [--cd-eeprom ARQUIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--execution-profile exact|play]
 # Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
 jaguar-launch-read = Não foi possível ler { $role } de { $path }. { $error }
 # Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.

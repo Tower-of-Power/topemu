@@ -232,6 +232,31 @@ fn settings_swap_and_reset_to_global_keep_the_running_game_and_cut() {
 }
 
 #[test]
+fn a_disc_that_starts_takes_the_options_set_before_it_could() {
+    let row = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|&(key, value)| (key.into(), value.into()))
+            .collect()
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "disc".into(),
+        row(&[("md_region", "japan"), ("md_aperture", "aperture")]),
+    );
+    options.insert("game".into(), row(&[("md_dac", "kept")]));
+    super::settings_ui::adopt_disc_options(&mut options, "disc", "game");
+    assert_eq!(options["disc"], row(&[("md_region", "japan")]));
+    assert_eq!(
+        options["game"],
+        row(&[("md_aperture", "aperture"), ("md_dac", "kept")])
+    );
+    let settled = options.clone();
+    super::settings_ui::adopt_disc_options(&mut options, "disc", "game");
+    assert_eq!(options, settled);
+}
+
+#[test]
 fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
     use top_ui::accesskit::{Role, TreeUpdate};
 

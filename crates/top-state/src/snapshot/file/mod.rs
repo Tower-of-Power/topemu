@@ -301,6 +301,32 @@ fn check_identity(
     Ok(cut)
 }
 
+/// Check a File's framing, checksums and identity without importing it.
+///
+/// # Errors
+/// Returns the same framing and identity errors as a File decode.
+pub fn validate_identity(
+    input: &[u8],
+    id: &Identity<'_>,
+    fingerprint: [u8; 16],
+    directory: &mut Directory,
+) -> Result<(), Error> {
+    let (epoch, schema, chunks) = header(input, id.release)?;
+    format::directory(input, chunks, &mut directory.0)?;
+    let mut reader = Reader {
+        input,
+        entries: &mut directory.0,
+        compatibility: Compatibility::Exact,
+    };
+    check_identity(
+        id,
+        (epoch, schema),
+        fingerprint,
+        reader.fixed(IDENTITY, xxh64(0, ID_FORMAT))?,
+    )?;
+    Ok(())
+}
+
 /// Per-chip format. A migration decodes its immediate predecessor with
 /// `Prior::decode`, then maps that typed value into the current representation.
 pub type Migration<T> = fn(Prior<'_>, &mut T) -> Result<(), Error>;
