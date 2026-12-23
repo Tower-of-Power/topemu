@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use top_mcp::LoadRequest;
 use top_runtime::{
-    Clock, Command, CommandError, Event, PlaybackConfig, Reply, RuntimeOptions,
+    Clock, Command, CommandError, Event, PlaybackConfig, Reply, RuntimeOptions, Status,
     input::{Button, Control, ControlChange, Input, Layout, ScriptedInput, default_bindings},
     performance::{STAGES, Stage},
 };
@@ -168,21 +168,38 @@ impl Instructions {
     #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_self))]
     fn read(&mut self) -> Option<u64> {
         #[cfg(target_os = "linux")]
-        return self.counter.as_mut()?.read().ok();
+        return self.times().map(|times| times.count);
         #[cfg(not(target_os = "linux"))]
         None
+    }
+
+    /// The kernel can report a counter that ran for longer than it was enabled,
+    /// and the crate panics on it. Read again, and give the count up if it stays.
+    #[cfg(target_os = "linux")]
+    fn times(&mut self) -> Option<perf_event::CountAndTime> {
+        let counter = self.counter.as_mut()?;
+        (0..3).find_map(|_| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                counter.read_count_and_time().ok()
+            }))
+            .ok()
+        })?
     }
 
     /// Whether the counter ran for as long as it was enabled.
     #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_self))]
     fn whole(&mut self) -> bool {
         #[cfg(target_os = "linux")]
-        return self.counter.as_mut().is_some_and(|counter| {
-            counter.disable().is_ok()
-                && counter
-                    .read_count_and_time()
-                    .is_ok_and(|read| read.time_running == read.time_enabled)
-        });
+        {
+            let stopped = self
+                .counter
+                .as_mut()
+                .is_some_and(|counter| counter.disable().is_ok());
+            return stopped
+                && self
+                    .times()
+                    .is_some_and(|times| times.time_running == times.time_enabled);
+        }
         #[cfg(not(target_os = "linux"))]
         false
     }
@@ -505,7 +522,7 @@ fn layout(staged: &Staged) -> Layout {
 }
 
 /// Take events until `wanted` answers. `Err` when the machine fails, or when it
-/// stops while it is `measuring`; after that a stop is the answer to `Pause`.
+/// stops while it is `measuring`; after that a stop is the answer to `UserPause`.
 fn events<T>(
     game: &GameRuntime,
     measuring: bool,
@@ -565,13 +582,44 @@ fn command(game: &mut GameRuntime, command: Command) -> io::Result<Reply> {
     })
 }
 
+/// Pause at the end of the field and save, as a player does. A refused save
+/// is an answer of its own.
+fn save(game: &mut GameRuntime) -> io::Result<(Status, io::Result<Reply>)> {
+    // Not `Pause`, the debugger's: that one may stop inside a field, where a
+    // session refuses to save.
+    command(game, Command::UserPause)?;
+    let status = game.runtime.status();
+    let state = command(
+        game,
+        Command::Save {
+            label: "census".into(),
+        },
+    );
+    Ok((status, state))
+}
+
+/// Share of each stage in percent, the largest first.
+fn shares(spent: &[Duration; STAGES]) -> Vec<(&'static str, f64)> {
+    let total: Duration = spent.iter().sum();
+    let mut shares: Vec<_> = Stage::ALL
+        .iter()
+        .map(|&stage| {
+            let share = spent[stage as usize].as_secs_f64() / total.as_secs_f64();
+            (stage.label(), (share * 1000.).round() / 10.)
+        })
+        .filter(|&(_, share)| share > 0.)
+        .collect();
+    shares.sort_by(|a, b| b.1.total_cmp(&a.1));
+    shares
+}
+
 #[allow(clippy::cast_precision_loss)] // Host-only report arithmetic.
 fn measure(
     staged: &Staged,
     options: &Options,
     sha1: &str,
     plain: Option<&[Sample]>,
-    stages: bool,
+    split: bool,
 ) -> io::Result<(Row, Vec<Sample>)> {
     let rewind = plain.is_some();
     let (clock, readings) = MeterClock::new(options);
@@ -590,7 +638,7 @@ fn measure(
             },
         )
         .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
-    if stages {
+    if split {
         command(&mut game, Command::Performance(true))?;
     }
     command(&mut game, Command::Resume)?;
@@ -613,14 +661,7 @@ fn measure(
             Err(error) => Err(io::Error::other(error)),
         }
     })?;
-    command(&mut game, Command::Pause)?;
-    let status = game.runtime.status();
-    let state = command(
-        &mut game,
-        Command::Save {
-            label: "census".into(),
-        },
-    );
+    let (status, state) = save(&mut game)?;
     game.runtime.shutdown()?;
 
     let samples = readings.samples;
@@ -648,19 +689,6 @@ fn measure(
         ratio(av.sample_rate) / ratio(av.fps)
     });
     let (cuts, bytes) = status.rewind_storage;
-    let stages = stages.then(|| {
-        let total: Duration = spent.iter().sum();
-        let mut shares: Vec<_> = Stage::ALL
-            .iter()
-            .map(|&stage| {
-                let share = spent[stage as usize].as_secs_f64() / total.as_secs_f64();
-                (stage.label(), (share * 1000.).round() / 10.)
-            })
-            .filter(|&(_, share)| share > 0.)
-            .collect();
-        shares.sort_by(|a, b| b.1.total_cmp(&a.1));
-        shares
-    });
     let row = Row {
         system: staged.system_label(),
         sha1: sha1.into(),
@@ -685,7 +713,7 @@ fn measure(
         state_error: state.err().map(|error| error.to_string()),
         rewind_cut_bytes: rewind.then(|| bytes.checked_div(cuts)).flatten(),
         rewind_limited: status.rewind_memory_limited,
-        stages,
+        stages: split.then(|| shares(&spent)),
     };
     Ok((row, samples))
 }

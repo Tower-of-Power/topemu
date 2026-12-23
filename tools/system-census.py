@@ -41,6 +41,15 @@ BUSY = 2
 TRACKS = {".bin", ".iso", ".wav", ".img", ".sub"}
 
 
+def digest(path, name):
+    """`hashlib.file_digest` needs Python 3.11; macOS comes with an older one."""
+    hash_ = hashlib.new(name)
+    with path.open("rb") as data:
+        while block := data.read(1 << 20):
+            hash_.update(block)
+    return hash_.hexdigest()
+
+
 def flat_firmware(source, target):
     """Every firmware image in one folder, zips unpacked beside the original."""
     def put(name, write):
@@ -100,9 +109,7 @@ def staged(path, scratch, copy):
 
 def settings(media, options, scratch):
     """A settings file with per-game options, which are keyed by SHA-256."""
-    with media.open("rb") as data:
-        game = hashlib.file_digest(data, "sha256").hexdigest()
-    lines = [f'[game_options."{game}"]']
+    lines = [f'[game_options."{digest(media, "sha256")}"]']
     lines += [f"{json.dumps(key)} = {json.dumps(value)}" for key, value in options.items()]
     path = scratch / "census-settings.toml"
     path.write_text("\n".join(lines) + "\n")
@@ -155,10 +162,8 @@ def measure(args, work, path, firmware):
         if error is not None:
             # The message of the program can hold a path; the rows are shared.
             error = error.replace(str(media), "MEDIA").replace(str(folder), "SCRATCH")
-            with media.open("rb") as data:
-                sha1 = hashlib.file_digest(data, "sha1").hexdigest()
             rows.append({"system": work.get("label", work.get("system", "?")),
-                         "sha1": sha1, "error": error})
+                         "sha1": digest(media, "sha1"), "error": error})
         for row in rows:
             for key in ("label", "note", "options"):
                 if key in work:

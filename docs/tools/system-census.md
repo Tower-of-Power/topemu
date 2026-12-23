@@ -26,7 +26,7 @@ device that pulls what the runtime resampled, so the time of a real device is
 not included. Neither is the work of the presenter thread.
 
 `tools/system-census.py` runs a folder of media, or a list, and prints the
-table. It needs only Python 3.11:
+table. It needs only Python 3.9:
 
 ```sh
 python3 tools/system-census.py run --binary target/release/topemu \
