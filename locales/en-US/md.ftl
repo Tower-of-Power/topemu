@@ -38,7 +38,7 @@ md-state-machine-mismatch = Slot { $slot } was saved on a different console. Cho
 
 ## Mega CD BIOS.
 
-# Context: Game settings, General tab: the BIOS of a Mega CD game on a American console. Room: ~32 characters.
+# Context: Game settings, General tab: the BIOS of a Mega CD game on an American console. Room: ~32 characters.
 option-mega-cd-usa = Mega CD BIOS · USA
     .help = The BIOS this game starts with. Until you choose one, it follows the Mega CD settings for all games.
 # Context: Game settings, General tab: the BIOS of a Mega CD game on a European console. Room: ~32 characters.
@@ -57,6 +57,8 @@ md-bios-automatic-none = Automatic (none found)
 md-bios-unverified = Unverified · { $file } · SHA-1 { $hash }
 # Context: Mega CD BIOS menu, a game's chosen BIOS that is no longer in the folder. $hash is the start of its SHA-1. Room: ~48 characters.
 md-bios-missing = Missing · SHA-1 { $hash }
+# Context: Mega CD BIOS menu of a game: the file chosen for all games cannot be used. $file is its name. Room: ~48 characters.
+md-bios-unusable = Unavailable · { $file }
 # Context: Launch error when the BIOS chosen for one game is gone. $hash is the start of its SHA-1.
 md-bios-missing-for-game = The Mega CD BIOS chosen for this game (SHA-1 { $hash }) was not found. Put it back in the BIOS folder, or choose another one in this game's settings.
 # Context: BIOS settings row status: files were found, but none that is picked automatically. Room: one line.

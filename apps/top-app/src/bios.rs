@@ -62,6 +62,9 @@ pub(crate) fn x32cd_firmware(
 
 /// A game's own choice of the automatic rule.
 const AUTOMATIC: &str = "auto";
+/// The choice for all games, listed for a game only when its file is unusable
+/// and so has no image to stand for it.
+const GLOBAL: &str = "global";
 
 /// The Mega CD BIOS file for `slot`: the game's own choice, then the choice
 /// for all games, then the automatic rule (`Folder::detected`). A game keeps
@@ -76,7 +79,8 @@ fn cd_image(
     let own = config
         .game_options
         .get(game)
-        .and_then(|options| options.get(slot.key()));
+        .and_then(|options| options.get(slot.key()))
+        .filter(|own| *own != GLOBAL);
     let global = path(config, slot.key());
     let Some(own) = own else {
         return Ok(folder.resolve(slot, global, None));
@@ -196,6 +200,18 @@ pub(crate) fn cd_option(
         key: AUTOMATIC.into(),
         label: images.automatic.clone(),
     }];
+    let default = match (images.chosen, path(config, slot.key())) {
+        (Some(at), _) => images.images[at].sha1.clone(),
+        (None, None) => AUTOMATIC.into(),
+        // The launch refuses this file. It does not fall back to the rule.
+        (None, Some(file)) => {
+            values.push(OptionValue {
+                key: GLOBAL.into(),
+                label: t!("md-bios-unusable", file = name(file)),
+            });
+            GLOBAL.into()
+        }
+    };
     values.extend(images.images.iter().map(|image| OptionValue {
         key: image.sha1.clone(),
         label: image.label.clone(),
@@ -215,9 +231,7 @@ pub(crate) fn cd_option(
         key: slot.key().into(),
         label: slot_label(slot).0.into(),
         description: String::new(),
-        default: images
-            .chosen
-            .map_or_else(|| AUTOMATIC.into(), |at| images.images[at].sha1.clone()),
+        default,
         values,
         ..like.clone()
     })

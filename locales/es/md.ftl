@@ -38,7 +38,7 @@ md-state-machine-mismatch = La ranura { $slot } se guardó en otra consola. Elig
 
 ## Mega CD BIOS.
 
-# Context: Game settings, General tab: the BIOS of a Mega CD game on a American console. Room: ~32 characters.
+# Context: Game settings, General tab: the BIOS of a Mega CD game on an American console. Room: ~32 characters.
 option-mega-cd-usa = BIOS de Mega CD · EE. UU.
     .help = La BIOS con la que arranca este juego. Mientras no elijas una, se usa la de los ajustes de Mega CD para todos los juegos.
 # Context: Game settings, General tab: the BIOS of a Mega CD game on a European console. Room: ~32 characters.
@@ -57,6 +57,8 @@ md-bios-automatic-none = Automática (no hay ninguna)
 md-bios-unverified = Sin verificar · { $file } · SHA-1 { $hash }
 # Context: Mega CD BIOS menu, a game's chosen BIOS that is no longer in the folder. $hash is the start of its SHA-1. Room: ~48 characters.
 md-bios-missing = Falta · SHA-1 { $hash }
+# Context: Mega CD BIOS menu of a game: the file chosen for all games cannot be used. $file is its name. Room: ~48 characters.
+md-bios-unusable = No disponible · { $file }
 # Context: Launch error when the BIOS chosen for one game is gone. $hash is the start of its SHA-1.
 md-bios-missing-for-game = No se encontró la BIOS de Mega CD elegida para este juego (SHA-1 { $hash }). Vuelve a ponerla en la carpeta de BIOS o elige otra en los ajustes del juego.
 # Context: BIOS settings row status: files were found, but none that is picked automatically. Room: one line.

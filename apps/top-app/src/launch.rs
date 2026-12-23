@@ -5048,6 +5048,22 @@ pub(crate) mod no_disc_tests {
             assert_eq!(missing.key, gone);
             assert!(missing.label.contains("Missing"), "{}", missing.label);
 
+            // A file for all games that is gone is shown as the reason, not
+            // as the automatic choice.
+            let mut broken = config.clone();
+            broken.game_options.remove(&settings_key);
+            crate::bios::set_path(&mut broken, Slot::CdUsa.key(), Some("gone.bin"));
+            assert!(launch(&broken).is_err());
+            let shown = row(&broken);
+            let value = shown
+                .values
+                .iter()
+                .find(|value| value.key == shown.default)
+                .unwrap();
+            assert!(value.label.contains("gone.bin"), "{}", value.label);
+            choose(&mut broken, &shown.default);
+            assert!(launch(&broken).is_err());
+
             // Another region does not see the choice.
             config
                 .game_options
