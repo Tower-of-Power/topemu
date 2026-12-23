@@ -116,6 +116,7 @@ pub(super) fn show(
 pub(super) fn show_open(
     ui: &mut Ui,
     view: Option<&GuestFaultsView>,
+    memory_rule: bool,
     clear: &Action,
 ) -> Option<Action> {
     let mut action = None;
@@ -128,7 +129,7 @@ pub(super) fn show_open(
     let Some(view) = view else {
         return action;
     };
-    if !view.ram_armed {
+    if memory_rule && !view.ram_armed {
         ui.weak(t!("debug-guest-fault-no-ram"));
     }
     if view.found.is_empty() {
