@@ -429,6 +429,7 @@ impl Debugger {
 
     pub(super) fn forget_rule(&mut self, id: RuleId) {
         self.observer.waived.retain(|&(_, rule)| rule != id);
+        self.observer.hits.retain(|hit| hit.rule_id != id);
     }
 
     pub(super) fn end_field_step(&mut self, cut: Time) -> Option<DebugStop> {
