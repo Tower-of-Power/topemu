@@ -623,7 +623,12 @@ fn game_mix_inherits_global_and_overrides_only_its_entries() {
 fn svp_irom(path: &Path) -> io::Result<Vec<u8>> {
     top_runtime::firmware::Slot::Svp
         .read(path)
-        .map_err(|_| io::Error::other(load_error::SvpIromFile(path.to_owned())))
+        .map_err(|cause| {
+            io::Error::other(load_error::SvpIromFile {
+                path: path.to_owned(),
+                cause,
+            })
+        })
 }
 
 fn native(
