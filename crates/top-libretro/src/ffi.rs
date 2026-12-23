@@ -915,6 +915,7 @@ impl Core {
                     loaded.av.geometry.base_width,
                     loaded.av.geometry.base_height,
                 )
+                || av.geometry.aspect_ratio.to_bits() != loaded.av.geometry.aspect_ratio.to_bits()
             {
                 self.environment
                     .call(abi::RETRO_ENVIRONMENT_SET_GEOMETRY, &mut av.geometry);

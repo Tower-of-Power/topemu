@@ -66,6 +66,13 @@ conflict instead of picking a side. Duplicate questions are merged into one file
 source that raised them. Owner decisions (stack, licence, scope) are not unknowns and do not belong
 here.
 
+## Citations of `docs/research/`
+
+Many files here cite reports under `docs/research/`, such as `docs/research/docs-census.md`. Only a
+few reports are published in that folder. A citation of any other report there refers to
+unpublished research notes, so its missing path is not a link to repair. The confidence level beside
+the citation still applies.
+
 ## Refreshing the index (maintainer only)
 
 ```sh

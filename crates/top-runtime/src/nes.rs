@@ -808,7 +808,6 @@ fn build_fds_session(bytes: &[u8], launch: &NesLaunch<'_>) -> Result<NesSession,
     // The Famicom default uses NTSC. An explicit timing override changes the
     // CPU clock while the drive retains its 150-M2 byte period (S-NES-FDS §3).
     let profile = match launch.region {
-        NesRegionChoice::Auto => console,
         NesRegionChoice::Pal => NesConsoleProfile::PalNes,
         NesRegionChoice::Dendy => NesConsoleProfile::Dendy,
         NesRegionChoice::Ntsc
@@ -819,7 +818,7 @@ fn build_fds_session(bytes: &[u8], launch: &NesLaunch<'_>) -> Result<NesSession,
         {
             NesConsoleProfile::FamicomRf
         }
-        NesRegionChoice::Ntsc => console,
+        NesRegionChoice::Auto | NesRegionChoice::Ntsc => console,
     };
     let config = launch_config(profile, launch);
     check_runtime_integrity(config, false, launch).map_err(NesLaunchError::Integrity)?;
