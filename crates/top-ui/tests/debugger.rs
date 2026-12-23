@@ -320,11 +320,14 @@ fn when(p: &dyn Probe, edge: u64) -> String {
 }
 /// The raster line a stop's log line shows after its time.
 fn raster(p: &dyn Probe) -> String {
-    let line = p.md_ext().and_then(|md| md.md_raster_line());
+    let line = p
+        .md_ext()
+        .and_then(top_host_api::MdProbeExt::md_raster_line);
     line.map_or_else(String::new, |line| format!("  line {line:<3}"))
 }
 /// The end of a stop's log line. The scripts here take no exception.
 fn activity(stop: &StopReason) -> String {
+    use std::fmt::Write as _;
     use top_host_api::CycleKind;
     let seen = stop.stops[0].activity.as_ref();
     let mut text = String::new();
@@ -342,7 +345,7 @@ fn activity(stop: &StopReason) -> String {
     }
     for change in seen.iter().flat_map(|seen| &seen.address_registers) {
         let (name, before, after) = (change.name, change.before, change.after);
-        text += &format!("  {name} ${before:X} to ${after:X}");
+        let _ = write!(text, "  {name} ${before:X} to ${after:X}");
     }
     text
 }

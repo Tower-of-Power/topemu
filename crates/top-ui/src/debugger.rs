@@ -1819,6 +1819,7 @@ fn show_rule_hits(ui: &mut Ui, probe: &dyn Probe) {
 /// session names one. That line is the cut's, so an event before the cut has
 /// none, and neither has a view that was captured at another cut.
 fn stamp(probe: &dyn Probe, at: Time, cut: Time) -> String {
+    use std::fmt::Write as _;
     let mut text = timestamp(probe, at);
     // A stop's cut is the first tick after its event.
     if cut.edge.saturating_sub(at.edge) <= 1
@@ -1827,7 +1828,7 @@ fn stamp(probe: &dyn Probe, at: Time, cut: Time) -> String {
             .md_ext()
             .and_then(top_host_api::MdProbeExt::md_raster_line)
     {
-        text += &format!("  line {line:<3}");
+        let _ = write!(text, "  line {line:<3}");
     }
     text
 }
@@ -1835,6 +1836,7 @@ fn stamp(probe: &dyn Probe, at: Time, cut: Time) -> String {
 /// What the CPU had done by the stop, for the end of its log line. An access
 /// rule already names its access, and every CPU is always fetching.
 fn activity(hit: &DebugStop) -> String {
+    use std::fmt::Write as _;
     use top_host_api::CycleKind;
     let Some(activity) = &hit.activity else {
         return String::new();
@@ -1852,20 +1854,21 @@ fn activity(hit: &DebugStop) -> String {
             CycleKind::Fetch | CycleKind::Iack | CycleKind::Pin => None,
         };
         if let Some(verb) = verb {
-            text += &format!("  {verb} ${:X}", access.address);
+            let _ = write!(text, "  {verb} ${:X}", access.address);
             if access.pending {
                 text += " pending";
             }
         }
     }
     for change in &activity.address_registers {
-        text += &format!(
+        let _ = write!(
+            text,
             "  {} ${:X} to ${:X}",
             change.name, change.before, change.after
         );
     }
     if let Some(vector) = activity.exception_vector {
-        text += &format!("  exception vector {vector}");
+        let _ = write!(text, "  exception vector {vector}");
     }
     if activity.interrupt_accepted {
         text += "  interrupt accepted";
