@@ -15,7 +15,7 @@ import math
 import pathlib
 import sys
 
-OUT = pathlib.Path(__file__).resolve().parent.parent / "crates/top-session/src/a2600/palette_data.rs"
+OUT = pathlib.Path(__file__).resolve().parent.parent / "crates/top-session/src/tia/palette_data.rs"
 NTSC_SHA1 = "89b05dc0344993d38e6bc000b32ace045eb6e220"
 PAL_SHA1 = "82bb6592a62f39507c28265976db638fd2fedd20"
 SECAM = [0x000000, 0x2121FF, 0xF03C79, 0xFF50FF, 0x7FFF00, 0x7FFFFF, 0xFFFF3F, 0xFFFFFF]
@@ -82,13 +82,13 @@ def main():
 // SHA-256 of the 384 PAL bytes:
 // {hashlib.sha256(flat(p)).hexdigest()}
 
-pub(super) const NTSC: [[u8; 3]; 128] = [
+pub(crate) const NTSC: [[u8; 3]; 128] = [
 {rows(n)}];
 
-pub(super) const PAL: [[u8; 3]; 128] = [
+pub(crate) const PAL: [[u8; 3]; 128] = [
 {rows(p)}];
 
-pub(super) const SECAM: [[u8; 3]; 8] = [
+pub(crate) const SECAM: [[u8; 3]; 8] = [
 {rows(secam)}];
 """
     if "--check" in sys.argv:

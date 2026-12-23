@@ -50,7 +50,7 @@
 //! `crates/top-vdp/src/ports/pbc.rs`. Field prediction is in
 //! `crates/top-vdp/src/field.rs`. [`Ports::render_until`] outputs timestamped
 //! spans to a session-owned sink and [`Ports::step_video`] exposes the same
-//! path one DAC sample at a time. [`VideoHacks::default`] selects the
+//! path one DAC sample at a time. [`VideoHackDefaults::DEFAULT`] selects the
 //! registered timing and picture hypotheses; strict mode reports each disabled
 //! [`HackId`] required by the next dot. Undefined DMA destinations stop in
 //! [`DmaPhase::Unsupported`].
@@ -258,7 +258,7 @@
 //!
 //! A register write is a word store to the control port whose top two bits are `10`:
 //!
-//! ```
+//! ```text
 //! bit 15 14 | 13 | 12 11 10 9 8 | 7 6 5 4 3 2 1 0
 //!     1  0  |  x |   register    |      data
 //! ```
@@ -410,7 +410,7 @@
 //! register map, not source-derived pseudocode. `s` is log2 of the row stride in
 //! entries, `X` and `Y` are masks on cell coordinates. Addresses are byte addresses.
 //!
-//! ```
+//! ```text
 //! column = x AND X
 //! row = y AND Y
 //! offset = 2 * ((row * 2^s) + column)
@@ -1408,7 +1408,7 @@ pub mod sms;
 pub mod ti;
 pub use ports::{
     CommitPreview, DebugView, DmaPhase, DotSink, FifoEntryView, FifoView, HackId, PortRead,
-    PortScalars, PortView, Ports, RenderError, VideoDot, VideoHacks,
+    PortScalars, PortView, Ports, RenderError, VideoDot, VideoHackDefaults, VideoHacks,
 };
 pub use slots::{Access, Line, Width};
 pub use ti::TiVdp;

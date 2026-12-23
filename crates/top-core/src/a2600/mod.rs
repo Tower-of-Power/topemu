@@ -108,8 +108,8 @@ use crate::{
 };
 use cart::{Cartridge, ElfOptions, Mapper, MapperError};
 use top_bus::av::{
-    Aperture, AudioSink, AvSink, Field, FieldCut, FieldInfo, FieldPrefix, FieldWriter, FrameSink,
-    Parity, SourceId,
+    Aperture, AudioSink, AvSink, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity,
+    SourceId,
 };
 pub use top_tia::{HBLANK, Revision, TAG_PRIORITY, TAG_SCORE, TAG_SOURCES, VBLANK};
 use top_tia::{Tia, TimingShell};
@@ -118,11 +118,11 @@ pub use cart::Scheme;
 pub use cart::tape::{Load, Tape, TapeError, TapeKey, TapeMedia, TapeStatus, WavError};
 pub use eeprom::EEPROM_LEN;
 use io::InputKind;
-pub(crate) use io::{A2600InputChange, Jack, mates};
+use io::{A2600InputChange, Jack};
 pub use io::{ConsoleSwitch, Controller, Input};
 pub use state::A2600FileTools;
 use state::with_identity;
-pub use top_bus::av::VideoStandard;
+pub use top_bus::av::{Retain, VideoStandard};
 pub use top_riot::RegistersView as RiotRegisters;
 use top_tia::TriggerInputs;
 pub use top_tia::{
@@ -488,6 +488,7 @@ pub struct FrameWorkspace<'a> {
 
 impl Composition for A2600 {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -534,35 +535,6 @@ impl core::fmt::Display for PowerOnError {
 }
 
 impl core::error::Error for PowerOnError {}
-
-/// Output that a stopped run can roll back to the end of its retained prefix.
-///
-/// A discarded pass writes tentative spans and samples. The sink must forget
-/// them when the run restores its entry state and replays only the prefix, and
-/// it must append the replayed prefix once, so that a run with stops produces
-/// the output of one without.
-pub trait Retain: FrameSink {
-    /// A position in the output.
-    type Mark: Copy;
-
-    /// The end of what the sink holds.
-    fn mark(&self) -> Self::Mark;
-
-    /// Forget everything after `mark`.
-    fn resume(&mut self, mark: Self::Mark);
-}
-
-impl Retain for FieldWriter<'_> {
-    type Mark = FieldPrefix;
-
-    fn mark(&self) -> FieldPrefix {
-        self.prefix()
-    }
-
-    fn resume(&mut self, mark: FieldPrefix) {
-        FieldWriter::resume(self, mark);
-    }
-}
 
 impl System<A2600> {
     /// # Errors
@@ -1465,7 +1437,7 @@ impl System<A2600> {
             RunOutcome::Reached(from)
         } else {
             self.machine.begin_provisional();
-            let mut run = Execution::new(exec, horizon.edge, &TABLE);
+            let mut run = Execution::new_reference(exec, horizon, &TABLE);
             self.machine.sys.render(&mut run, from.edge, true, output);
             let cut = Time::md(run.stop_at);
             self.machine.set_cut(cut);

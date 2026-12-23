@@ -323,6 +323,7 @@ const fn batched<X: Exec>() -> bool {
 impl Composition for Ngcd {
     type Machine = NgcdMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Ngcd;
+    const PROFILE_RECOVERY: bool = true;
 
     fn table(_kind: TableKind) -> &'static ResourceTable {
         &TABLE
@@ -336,10 +337,6 @@ impl Composition for Ngcd {
         !m.hypotheses.used(dma::HYPOTHESIS)
             || !m.hypotheses.used(VRAM_HYPOTHESIS)
             || !m.config.discs.is_empty()
-    }
-
-    fn device_stop_source() -> top_bus::SourceId {
-        HYPOTHESIS_SOURCE
     }
 
     fn run<X: Exec>(m: &mut NgcdMachine, exec: &mut Execution<'_, X>, from: u64) {
@@ -693,7 +690,7 @@ impl NgcdMachine {
         self.memory.video.reset(at);
         self.main = M68000::power_on(
             MAIN_CPU,
-            crate::md::initial_main(),
+            crate::cpu_identity::initial_main(),
             Grid.align_up(&MAIN_CLOCK, Time::ngcd(at)),
         );
         self.sound = Z80::new(
@@ -1046,7 +1043,7 @@ impl System<Ngcd> {
                     options,
                     rules_digest,
                 },
-                main: M68000::power_on(MAIN_CPU, crate::md::initial_main(), 0),
+                main: M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), 0),
                 sound: Z80::new(SOUND_CPU, top_z80::Registers::power_on(), 0),
                 memory: Memory::new(firmware, card),
                 controls,
@@ -1061,7 +1058,7 @@ impl System<Ngcd> {
                 fingerprint,
                 behaviour_epoch: BEHAVIOUR_EPOCH,
                 tables: TABLE.fingerprint(),
-                continuations: &crate::md::continuation_identity(),
+                continuations: &crate::cpu_identity::continuation_identity(),
                 host_event_capacity: u16::try_from(HOST_CAPACITY)
                     .map_err(|_| StateError::Layout)?,
             },

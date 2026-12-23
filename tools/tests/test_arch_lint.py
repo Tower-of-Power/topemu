@@ -703,6 +703,25 @@ class CrateRegistrationTests(FixtureCase):
                 self.assertEqual(len(errors), 1)
                 self.assertIn(f"'top-core' may not depend on '{dep}'", errors[0])
 
+    def test_consumers_reach_the_core_through_the_facade_only(self) -> None:
+        for package, section in (
+            ("top-content", "dependencies"), ("top-probe", "dependencies"),
+            ("top-session", "dependencies"), ("top-runtime", "dependencies"),
+            ("top-libretro", "dependencies"), ("top-ui", "dev-dependencies"),
+            ("top-libretro-host", "dev-dependencies"),
+        ):
+            for dep, expected in (("top-systems", 0), ("top-core", 1)):
+                with self.subTest(package=package, dep=dep):
+                    self.add_crate(
+                        package,
+                        f'[{section}]\ntop-core = {{ package = "{dep}", path = "../{dep}" }}\n',
+                    )
+                    errors = self.errors_of(arch_lint.check_crates)
+                    self.assertEqual(len(errors), expected, errors)
+                    if errors:
+                        self.assertIn(f"'{package}' may not depend on 'top-core'", errors[0])
+            (self.root / f"crates/{package}/Cargo.toml").unlink()
+
     def test_family_declaration_rejects_forbidden_edges_without_dependencies(self) -> None:
         self.add_crate("top-core")
         self.add_crate("top-other-family", top_arch("family"))

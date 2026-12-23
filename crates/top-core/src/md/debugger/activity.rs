@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{Md, MdMachine};
+use crate::md::MdPass;
 use crate::{
     AddressRegister, Composition, Exec, Execution, IssuedAccess, MasterActivity, Play,
     RegisterChange, System, TableKind,

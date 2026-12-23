@@ -52,19 +52,11 @@ use crate::{
     system::stopped,
 };
 
-pub(crate) mod chips;
+mod chips;
 #[cfg(test)]
 mod chips_tests;
 mod debug;
 mod launch;
-mod palette_data;
-pub(crate) const fn regional_rgb_palette(pal: bool) -> &'static [[u8; 3]; 128] {
-    if pal {
-        &palette_data::PAL
-    } else {
-        &palette_data::NTSC
-    }
-}
 mod present;
 mod render;
 mod source;
