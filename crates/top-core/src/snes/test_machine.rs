@@ -5,7 +5,7 @@ use alloc::{vec, vec::Vec};
 use top_time::Time;
 
 use super::{
-    DebugObserver, DebugRequest, KEY, Machine, Snes, SnesAvStage, SnesDebugExt, SnesStateExt,
+    DebugObserver, DebugRequest, KEY, Machine, Snes, SnesAvStage, SnesExt, SnesStateExt,
     StopOutcome,
 };
 use crate::System;

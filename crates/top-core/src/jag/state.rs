@@ -88,7 +88,7 @@ pub struct Parameters {
     pub(super) options: super::JagOptions,
     eeprom: Option<Part>,
     memory_track: Option<MemoryTrack>,
-    cart_board: CartridgeBoard,
+    pub(super) cart_board: CartridgeBoard,
     seed: u64,
     geometry: [u8; 42],
     media: Vec<Medium>,
