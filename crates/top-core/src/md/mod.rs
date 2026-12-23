@@ -50,6 +50,7 @@
 //! that own an [`MdMachine`]: `S32x`, `MdCd` and `S32xCd`.
 
 mod adapter;
+mod attached;
 #[cfg(any(test, feature = "md-bench"))]
 pub(super) mod benchmark;
 #[path = "../mcd/adapter.rs"]
