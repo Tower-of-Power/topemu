@@ -22,9 +22,6 @@
 //! revision 1 is not modelled: it has 4 MiB of flash with another command set.
 //! Statements about revisions 2 and 3 come from software that runs on them.
 //!
-//! Whoever changes this module works from this header and not from the board's
-//! published sources ([CLEAN-ROOM.md](../../../docs/process/CLEAN-ROOM.md)).
-//!
 //! # Register / port map
 //!
 //! The CPLD decodes one address line, so each window repeats its function at
@@ -192,9 +189,10 @@
 //!     read a line of text from the host, returned in the other buffer; 3 and 4
 //!     open a file to write or to read, its name follows and ends in 0; 5 write
 //!     up to 4060 bytes; 6 read a block, returned in the other buffer, length 0
-//!     on error; 7 close. One file is open at a time, access is sequential and
-//!     paths are removed from names. A program in 6 MiB mode has to leave that
-//!     mode to use the buffers. [`console`] is the host's side.
+//!     on error, where the length field holds the bytes wanted; 7 close. One
+//!     file is open at a time, access is sequential and paths are removed from
+//!     names. A program in 6 MiB mode has to leave that mode to use the
+//!     buffers. [`console`] is the host's side.
 //! 16. **USB side** \[4\], for reference only. The device is `04B4:7200`, and
 //!     vendor control requests read and write controller memory. The host
 //!     resets the console by writing 2 and then 0 to controller register
@@ -207,7 +205,6 @@
 //! - `U-3767` — flash part and its times.
 //! - `U-3768` — EEPROM on each revision.
 //! - `U-3769` — firmware 4.0.0.
-//! - `U-3501` — how a host orders its reply to a console request.
 //!
 //! # References
 //!
