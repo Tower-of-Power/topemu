@@ -26,7 +26,7 @@ The CD ROM is a resident library of 19 calls, not only a loader. Its documented 
 
 The [call list](../specs/jag/cd-bios-calls.md) has the 19 entries at `$3000`. The [CD boot specification](../specs/jag/cd-boot.md) has the memory layout, the entry state and the revision: retail units install 4.05. Atari documents no call into the ROM.
 
-Virtual Jaguar's BIOS replacement catches jumps to `$800000` and above and says that boot code may call CD ROM routines (`src/cd/jagcd_hle.c:2201-2212`, single-source). No such call was observed for the specification, which ran no commercial disc.
+Virtual Jaguar's BIOS replacement catches jumps to `$800000` and above and describes boot code calling BIOS routines that the replacement lacks (`src/cd/jagcd_hle.c:2201-2212`, single-source). No such call was observed for the specification, which ran no commercial disc.
 
 ## How it could be settled
 

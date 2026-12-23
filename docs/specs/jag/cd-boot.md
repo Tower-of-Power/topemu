@@ -29,10 +29,10 @@ measured on a console.
 | Retail | 256 KiB | `687068D5` | `73883e7a6e9b132452436f7ab1aeaeb0776428e5` |
 | Developer | 256 KiB | `55A0669C` | `d61b7b5912118f114ef00cf44966a5ef62e455a5` |
 
-- **Retail** ran from the console ROM to its own display program. It cannot accept a synthetic disc, because
-  it authenticates discs (official, \[1\] p. 7), so its last stage was not executed.
+- **Retail** ran from the console ROM to its own display program. It authenticates discs
+  (official, \[1\] p. 7) and did not get past that with a synthetic one, so its last stage was not executed.
 - **Developer** ran to the jump into the disc. A stock console ROM does not start this image, so for
-  this run its blank header fields were filled in and the cartridge check was forced.
+  this run its blank header fields were filled in, with the flags at 0, and the cartridge check was forced.
 - **The loader did not copy the disc's code**: it never accepted the synthetic boot track in \[5\]. It gave
   up waiting and went on to the jump with a zero address. Everything except the address and the loaded code is
   what the ROM leaves.
@@ -54,8 +54,8 @@ console ROM treats it as a cartridge (observed, both console ROMs, retail CD ROM
 
 - The CD ROM is entered at `$802000` in the **short path** state of the cartridge hand-over spec: SR
   `$2704`, SSP `$4000`, no video set up, no vector at `$100`.
-- The developer image is `$FF` in all of these. Only a development console starts it (inference; \[3\] tells
-  developers to load it at `$802000` and run it from the debugger).
+- The developer image is `$FF` in all of these, and a stock console ROM did not start it unmodified (observed).
+  \[3\] describes a related image that developers load at `$802000` and run from the debugger.
 
 **Consequences.**
 
@@ -73,25 +73,25 @@ How the board decides between the CD ROM and a cartridge plugged into the CD uni
 These are effects, observed on both images unless marked. An open ROM does not have to repeat them; they
 show which state is gone by the time a disc starts.
 
-- It moves its code to DRAM at once and runs from there, `$050000` upwards, with SSP `$200000`. The ROM is 8 bits
-  wide while Butch and cartridges want 32, so the code switches `MEMCON1` between `$1861` to read the ROM
-  and a 32-bit setting for the rest. Code that does this cannot run from the ROM itself.
-- It sets big-endian mode on both processors, stops them, clears the border and background, turns the display
+- It moves its code to DRAM at once and runs from there, `$050000` upwards, with SSP `$200000`. It sets
+  `MEMCON1` to `$1861`, the ROM's 8 bits, whenever it reads the ROM, and to a 32-bit setting otherwise. Code that does this cannot run from the ROM itself.
+- It sets big-endian mode on both processors (`G_END` `$F0210C` and `D_END` `$F1A10C`, both `$00070007`), stops them, clears the border and background, turns the display
   window fully open and sets `VI` to a line that never comes.
-- It reads the unit's EEPROM through `$DFFF2C`.
+- It drives the unit's EEPROM through `$DFFF2C`.
 - It shows its animation. (The retail ROM then authenticates the disc. How is out of scope.)
 
 What it asks of the drive, as DSA words written to `$DFFF0A` (observed, developer image, disc with two sessions):
 
 | Step | Words | Purpose |
 |---|---|---|
-| 1 | `$7001`, `$150A` | set up the unit and the mode, through `CD_setup` and `CD_mode` |
+| 1 | `$7001`, `$150A` | set up the unit and the mode, written from inside the installed BIOS, by `CD_setup` and `CD_mode` (inference from the address) |
 | 2 | `$0300`, `$1400`, `$0301`, `$1401`, `$0302` | read the TOC, one session after another, until a session does not exist |
 | 3 | `$10mm`, `$11ss`, `$12ff` | go to a time: **6 frames before** the start of the boot track |
 
 The meaning of the words is in the Butch specification. The 6 frames agree with the manual's rule for every
-read (official, \[1\] p. 12). For boot tracks that start at 02:38:00 and 02:34:04 the request was 02:37:69
-and 02:33:73.
+read (official, \[1\] p. 12). The numbers are
+binary, not BCD: for a boot track that the TOC puts at `$02 $26 $00` (02:38:00) the words were `$1002`, `$1125`,
+`$1245` (02:37:69).
 
 ## What the disc finds in memory
 
@@ -103,8 +103,9 @@ and 02:33:73.
 | `$3E00–$3E07` | `err_flag` and BIOS data | official (vendor source), see the call list |
 | Entry address up | up to 64 KB of the boot track | official, \[1\] p. 7 |
 
-- **The retail unit installs revision 4.05.** The word at `$3004` is `$0405`, and the installed code equals
-  Atari's published 4.05 text file \[4\] except for 4 of 2,544 bytes. So the developer documentation and
+- **The retail unit installs revision 4.05.** The word at `$3004` is `$0405`, and the copy in the
+  retail ROM equals Atari's published 4.05 text file \[4\] except at `$39EA` and `$39EC–$39EE`, 4 of 2,544
+  bytes, past the last documented routine. The copy that the developer ROM installed differs at `$39EA` only. So the developer documentation and
   the developer jump table apply to retail titles (observed).
 - **TOC, session byte.** The session number at offset +4 of a track record counts from 0: a disc with one track in the first
   session and three in the second gave 0, 1, 1, 1 (observed). The manual says only "Session #".
@@ -131,10 +132,10 @@ header come two big-endian longs, load address and length, then the code (offici
 3. **`err_flag` at `$3E00`**, and the version word at `$3004`.
 4. **Private data of the BIOS.** The first entry of the table branches over `$3072–$3077`. Some discs read
    the long at `$3074`, the address of the BIOS's transfer data in GPU RAM, and follow it
-   (single-source, \[5\] `src/cd/jagcd_hle.c:1683,1716,1829`). Atari never documented it. A replacement has to keep that pointer
+   (single-source, \[5\] `src/cd/jagcd_hle.c:1683,1713-1722,1829`). Atari never documented it. A replacement has to keep that pointer
    and the first long behind it, the write position (U-3877).
-5. **Calls into the ROM.** \[5\] catches jumps to `$800000` and above after boot, with the comment that boot code
-   may call CD ROM routines (`src/cd/jagcd_hle.c:2201-2212`, single-source). No such call was observed
+5. **Calls into the ROM.** \[5\] catches jumps to `$800000` and above after boot, and its comment describes boot
+   code calling BIOS routines that its replacement lacks (`src/cd/jagcd_hle.c:2201-2212`, single-source). No such call was observed
    here. Atari documents none. Open in U-3811.
 6. **Memory Track.** The save library's entry at `$2404` belongs to that accessory; see note 11 of the Butch
    specification.
@@ -146,32 +147,33 @@ The player and the light-show program are not services: nothing documents a way 
 At the jump into the disc's code. NTSC, Series K, developer CD ROM. Rows marked **S** are written by the
 last boot stage itself, which is the same code in both CD ROMs, so they do not depend on what ran before.
 The other rows are what the earlier programs left, and the retail ROM's authentication may change them.
-All rows are observed in \[5\].
+The rows are observed in \[5\] at the jump instruction, except where a
+row says that it was read in the installed code. The disc's own first instruction was not reached with a loaded disc.
 
 | Item | Value | |
 |---|---|---|
-| PC, A0 | load address from the boot track | S |
+| PC, A0 | load address from the boot track: **read in the code**, which jumps through A0. In the run it was 0, as no code was loaded | S |
 | SR | `$2000`: supervisor, mask 0 (condition codes vary) | |
 | SSP | `$200000`, the top of DRAM | |
 | USP, other registers | residue | |
 | `INT1` | `$0101`: **video interrupt enabled**, pending video request cleared | S |
 | `VI` | `$FFFF`: no line matches, so that interrupt never comes | S |
-| Vector `$100` | a handler in the last boot stage, `$3B0E` | S |
-| `OLP` | a list at `$3AF0` holding only a STOP object | S |
+| Vector `$100` | a handler in the last boot stage, `$3B0E`; the value is observed in DRAM, the store read in the code | S |
+| `OLP` | a list at `$3AF0` holding only STOP objects: every word there is `$0004`, and type 4 in the low bits is STOP | S |
 | `BORD1`, `BORD2`, `BG` | 0 | S |
 | GPU | stopped; `G_END` `$00070007` | |
-| DSP | told to stop, and waited for until it has | S |
-| CD data to Jerry | off, through `CD_jeri` with 0 | S |
+| DSP | stopped: observed. That the last stage asks its DSP program to stop and polls `D_CTRL` until it has is read in the code | S |
+| CD data to Jerry | off: `CD_jeri` with 0 clears bit 1 of `$DFFF10`, last write `$00100015` | S |
 | `VMODE` | `$06C1`, on | |
 | `HDB1`, `HDB2`, `HDE` | `$007B`, `$007B`, `$06BF` | |
 | `VDB`, `VDE` | `$0026`, `$FFFF` | |
 | Sync, blanking and clock registers, `MEMCON2` | as the console ROM left them | |
-| `MEMCON1` | `$1875`: 32-bit ROM, 6 cycles | |
+| `MEMCON1` | `$1875`: 32-bit ROM, `ROMSPEED` 2, which is 6 cycles (Software Reference Manual V10, p. 12) | |
 | `SCLK` | `$13` | |
 | `SMODE` | **`$14`**, external clock | |
 | `JOYSTICK` | last write `$0000`: outputs off, audio bit off | |
 | Jerry timers | first pair 0, second pair `$FFFF`, `$FFFF` | |
-| Drive | spinning, double speed, data mode | |
+| Drive | seek done; last mode word `$150A`, double speed and data | |
 
 `SMODE` and `JOYSTICK` deserve care. The manual gives `$15` as the boot ROM's default for `SMODE`
 (official, \[1\], transcription `bios-api.md`, `CD_jeri`), but the boot loader receives the disc through the DSP,
@@ -181,9 +183,11 @@ to rely on `$14` (U-3878).
 
 ### If the boot track cannot be read
 
-The last stage starts the read up to 5 times. After that it sets `MEMCON1` back to `$1861`, reinstalls the CD ROM's
-own program from the ROM and returns to it with an error number (read in the code, not executed). No disc
-code runs.
+The last stage, at `$3A00–$3A8E`, starts the read up to 5 times. It retries when the wait for the seek fails or when
+bit 14 of `$DFFF00` is set after the transfer. After that it sets `MEMCON1` back to `$1861`, reinstalls the CD ROM's own
+program from the ROM and returns to it with the number 13 in D0. All of this was read in the code and not executed. The
+meaning of 13 to that program is not known and does not matter to a disc: no disc code runs. An open ROM
+is free to show its own message.
 
 ## Required end state for an open CD ROM
 
@@ -192,8 +196,8 @@ code runs.
 3. The 19 calls of BIOS 4.05 at `$3000`, resident, with `$0405` at `$3004`, `err_flag` at `$3E00` and the pointer
    at `$3074`. The BIOS stays below `$4000`, because discs load code from `$4000` up
    (single-source, \[5\] `docs/cd-known-issues.md:22`).
-4. The boot track's code at its address. The loader must not lie where that code goes: a loader in a
-   free part of `$2000–$3FFF`, or in GPU or DSP RAM, is safe; one at `$050000` is not. Leave `$2404` to the
+4. The boot track's code at its address. The loader must not lie where that code goes: a loader
+   below `$2C00`, in the space left under `$4000` after the BIOS, or in GPU or DSP RAM is safe; one at `$050000` is not. Leave `$2404` to the
    Memory Track library.
 5. The entry state above. `INT1` with the video bit on and `VI` out of range is the stock state. An
    `INT1` of 0 is a deliberate difference and needs a reason.
@@ -205,14 +209,14 @@ code runs.
 | # | Statement | Source | Confidence |
 |---|---|---|---|
 | 1 | The console ROM starts the CD ROM through the cartridge header, short path | observed, K and M | single-source (stock ROM in Virtual Jaguar) |
-| 2 | The retail unit installs CD BIOS 4.05 | observed; comparison with \[4\] | consensus |
+| 2 | The retail ROM carries CD BIOS 4.05 | the image compared with \[4\] | official (vendor source) |
 | 3 | TOC at `$2C00`, boot track loaded to its address, 64 KB limit | \[1\] p. 7 | official |
-| 4 | Installed BIOS, TOC, then a stop just before the jump | \[2\], \[3\] lines 14–16 | official (vendor source) |
-| 5 | Session byte counts from 0 | observed; \[5\] `src/cd/jagcd_bios.c`, comment on the TOC layout | consensus |
+| 4 | Installed BIOS, TOC, then a stop just before the jump | \[3\] lines 14–16; \[2\], last two commands | official (vendor source) |
+| 5 | Session byte counts from 0 | observed; \[5\] `src/cd/jagcd_bios.c`, comment on the TOC layout | single-source (stock ROM in Virtual Jaguar) |
 | 6 | Seek 6 frames early | \[1\] p. 12; observed | official |
 | 7 | Entry state, rows S | observed on the developer ROM; same bytes in the retail ROM | single-source (stock ROM in Virtual Jaguar) |
 | 8 | Entry state, other rows | observed on the developer ROM | single-source (stock ROM in Virtual Jaguar) |
-| 9 | Up to 5 attempts, then back to the CD ROM | read in the installed code | single-source (stock ROM) |
+| 9 | Up to 5 attempts, then back to the CD ROM | read in the installed code, `$3A00–$3A8E` | single-source (stock ROM) |
 | 10 | Pointer at `$3074` | \[5\] | single-source (Virtual Jaguar) |
 
 Claim 4 confirms the observation: Atari's script stops at `$3AEC`, one instruction before the disc's code, and
@@ -220,7 +224,7 @@ the observed jump is at that address.
 
 ## Divergences between references
 
-- **Boot shortcut.** \[5\] normally enters disc code at an earlier point, straight after the CD ROM has moved
+- **Boot shortcut.** \[5\] (`src/cd/jagcd_bios.c:114-166`) normally enters disc code at an earlier point, straight after the CD ROM has moved
   itself to DRAM. The state it gives a disc is not the stock state and was not used.
 - **`SMODE`.** Manual `$15`, observed `$14`. See above.
 - **Boot code size.** Manual at most 64 KB; one disc is larger (U-3876).
@@ -237,7 +241,8 @@ the observed jump is at that address.
 
 1. Stock retail CD ROM behind an open console ROM: entered at `$802000` with `MEMCON1` `$1861`.
 2. A synthetic disc with two sessions: the TOC at `$2C00` has session bytes 0 and 1 and `$3004` holds `$0405`.
-3. The boot track's first instruction runs with the entry state above; each row is one assertion.
+3. The boot track's first instruction runs with the entry state above; each row is one
+   assertion, except `SMODE` and `JOYSTICK` until U-3878 is settled.
 4. Boot code that loads at `$4000`, and one that covers `$050000`, both start.
 5. Boot code that calls each of the 19 entries returns from all that do not wait for the lid.
 6. An unreadable boot track ends in a message and never in disc code.
