@@ -2,10 +2,10 @@
 //! The debugger probe of the playing session.
 
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, MemorySearchEndian, MemorySearchFormat,
-    MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness,
-    MemorySearchWidth, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit,
-    StopDetail, TraceConfig, TraceCpuMask, TraceRegisters,
+    AccessKind, AccessPhase, AccessSpace, CdlConfig, CdlFlags, CdlSummary, MemorySearchEndian,
+    MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction, RuleId,
+    RuleSelector, SourceId, StepUnit, StopDetail, TraceConfig, TraceCpuMask, TraceRegisters,
 };
 
 use super::*;
@@ -502,6 +502,49 @@ fn a_search_result_can_be_frozen() {
     session.reset(ResetKind::PowerOn).unwrap();
     assert_eq!(
         session.memory_search_page(0, 8),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
+fn the_code_and_data_log_is_by_storage_and_outlives_a_load() {
+    let mut session = boot_program();
+    assert_eq!(session.cdl_summary(), Ok(CdlSummary::default()));
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    let code = CdlFlags::CODE;
+    let operand = CdlFlags::OPERAND;
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x68, 4).unwrap(),
+        [code, operand, operand, operand]
+    );
+    // The literal pool is data, and nothing reads the word after it.
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x70, 1).unwrap(),
+        [CdlFlags::DATA_READ]
+    );
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x74, 1).unwrap(),
+        [CdlFlags::NONE]
+    );
+    let epoch = session.cdl_summary().unwrap().epoch;
+
+    let state = session.save_bytes(StateContext::SameBinary).unwrap();
+    session
+        .load_bytes(StateContext::SameBinary, &state)
+        .unwrap();
+    assert!(session.cdl_summary().unwrap().epoch > epoch);
+    assert_eq!(session.cdl_read(ROM_WINDOW, 0x68, 1).unwrap(), [code]);
+
+    session.clear_cdl().unwrap();
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0x68, 1).unwrap(),
+        [CdlFlags::NONE]
+    );
+    session.set_cdl_logging(None).unwrap();
+    assert_eq!(session.clear_cdl(), Err(DebugError::Unavailable));
+    assert_eq!(
+        session.cdl_read(ROM_WINDOW, 0, 1),
         Err(DebugError::Unavailable)
     );
 }

@@ -4,8 +4,8 @@
 use std::{ffi::OsString, num::NonZeroU64, path::PathBuf};
 use top_content::{Family, FamilyChoice, Source};
 use top_core::{
-    a7800::{HscMedia, cartridge_battery_key},
-    cartridge::a7800::{BoardChoice, Expansion, resolve_with_expansion},
+    a7800::{HscMedia, SaveMedia, cartridge_battery_key},
+    cartridge::a7800::{BoardChoice, Expansion, resolve_with_music},
 };
 use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut};
 use top_session::{
@@ -86,10 +86,18 @@ impl Options {
 
 pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let (path, opts) = Options::parse(args)?;
-    let (image, _, _) = Source::file(path)
+    let source = Source::file(path);
+    let (image, _, _) = source
         .read_family(FamilyChoice::Explicit(Family::Atari7800), None)
         .map_err(|error| error.to_string())?;
-    let cart = resolve_with_expansion(&image, opts.board, opts.hsc.expansion())
+    let expansion = opts.hsc.expansion();
+    let loose = source.member.is_none().then_some(source.path.as_path());
+    let music = top_runtime::launch::a7800::cartridge_music(&image, opts.board, expansion, loose)
+        .unwrap_or_else(|error| {
+            eprintln!("BupChip music: {error}");
+            None
+        });
+    let cart = resolve_with_music(&image, opts.board, expansion, music.is_some())
         .map_err(|error| format!("Atari 7800 content: {error:?}"))?;
     let bios = top_runtime::launch::a7800::resolve_bios(
         cart.board().region,
@@ -118,14 +126,18 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
         .map(|folder| A7800BatteryFile::open(folder.join(hsc_filename(cart.board().region))))
         .transpose()
         .map_err(|error| error.to_string())?;
-    let mut session = A7800Session::boot_with_hsc(
+    let mut session = A7800Session::boot_with_saves(
         &cart,
         PowerOn::default(),
         Some(&bios),
         store.as_ref().and_then(A7800BatteryFile::initial),
-        HscMedia {
-            rom: hsc_rom.as_deref(),
-            sram: hsc_store.as_ref().and_then(A7800BatteryFile::initial),
+        SaveMedia {
+            hsc: HscMedia {
+                rom: hsc_rom.as_deref(),
+                sram: hsc_store.as_ref().and_then(A7800BatteryFile::initial),
+            },
+            eeprom: None,
+            bupchip: music.as_ref(),
         },
         top_cheats::Patches::from_patches(opts.patches),
         NonZeroU64::MIN,

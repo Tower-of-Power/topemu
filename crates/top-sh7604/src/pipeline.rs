@@ -357,12 +357,27 @@ impl Interlocks {
         depends
     }
 }
+/// Destination and source registers that can take part in a load-use stall
+/// (U-0026). Bits 0–15 are R0–R15, 16 is SR, 17 PR, 18 MACH and 19 MACL.
+///
+/// Sources leave out MACH and MACL, which the multiplier rules cover, and GBR
+/// and VBR, which no tracked load writes. MAC and TRAPA are empty for the
+/// reasons given at their rows. Sources count only
+/// with [`load_source_stalls`](crate::master::Config::load_source_stalls).
+///
+/// Destinations leave out two groups on purpose, because they would change
+/// timing under the destination-only reading and no source settles them:
+/// - the pointer that a post-increment or pre-decrement updates, except for
+///   `MOV.x Rm,@-Rn`, and R15 for `RTE`;
+/// - the system register that `LDS Rm,PR/MACH/MACL` writes.
 #[allow(clippy::match_same_arms)] // Keep the instruction families grouped as in P tables 5.3–5.8.
 #[allow(clippy::too_many_lines)] // One exhaustive row per operation.
+#[deny(clippy::wildcard_enum_match_arm)] // A default hides an omission (#193).
 const fn operands(op: I, n: u8, m: u8) -> (u32, u32) {
     let rn = 1 << n;
     let rm = 1 << m;
     let sr = 1 << 16;
+    let pr = 1 << 17;
     match op {
         I::Add | I::Sub | I::And | I::Or | I::Xor | I::Xtrct => (rn, rn | rm),
         I::Addc | I::Subc | I::Div1 => (rn | sr, rn | rm | sr),
@@ -384,18 +399,17 @@ const fn operands(op: I, n: u8, m: u8) -> (u32, u32) {
         | I::Extuw
         | I::Not => (rn, rm),
         I::Movt => (rn, sr),
-        I::MovImm
-        | I::LoadPcL
-        | I::LoadPcW
-        | I::StsMacl
-        | I::StsMach
-        | I::StsPr
-        | I::StcVbr
-        | I::StcGbr => (rn, 0),
+        I::MovImm | I::LoadPcL | I::LoadPcW | I::StsMacl | I::StsMach | I::StcVbr | I::StcGbr => {
+            (rn, 0)
+        }
+        I::StsPr => (rn, pr),
         I::StcSr => (rn, sr),
         I::Bt | I::Bf | I::Bfs | I::Bts => (0, sr),
-        I::Bsr | I::Bsrf | I::Jsr => (1 << 17, rn),
-        I::Rts => (0, 1 << 17),
+        // The n field of BSR is part of its displacement.
+        I::Bsr => (pr, 0),
+        I::Bsrf | I::Jsr => (pr, rn),
+        I::Rts => (0, pr),
+        I::Rte => (0, 1 << 15),
         I::Jmp | I::Braf | I::LdcVbr | I::LdcGbr | I::LdsMacl | I::LdsMach | I::LdsPr => (0, rn),
         I::LoadB | I::LoadW | I::LoadL | I::PopB | I::PopW | I::PopL | I::LoadDispL => (rn, rm),
         I::LoadIndexB | I::LoadIndexW | I::LoadIndexL => (rn, rm | 1),
@@ -422,29 +436,17 @@ const fn operands(op: I, n: u8, m: u8) -> (u32, u32) {
         I::Bra | I::Trapa | I::Clrmac | I::Nop | I::Sleep | I::Illegal => (0, 0),
         // `Decoded::form` exempts MAC from the interlock.
         I::Macw | I::Macl => (0, 0),
-        // These use registers that the table does not list. The empty masks are
-        // the behaviour so far, kept until issue #193 settles each one.
-        I::StoreGlobalB
-        | I::StoreGlobalW
-        | I::StoreGlobalL
-        | I::TstByte
-        | I::AndByte
-        | I::XorByte
-        | I::OrByte
-        | I::Tas
-        | I::Rte
-        | I::PopSr
-        | I::PopGbr
-        | I::PopVbr
-        | I::PushSr
-        | I::PushGbr
-        | I::PushVbr
-        | I::PopMach
-        | I::PopMacl
-        | I::PopPr
-        | I::PushMach
-        | I::PushMacl
-        | I::PushPr => (0, 0),
+        I::StoreGlobalB | I::StoreGlobalW | I::StoreGlobalL => (0, 1),
+        I::TstByte => (sr, 1),
+        I::AndByte | I::XorByte | I::OrByte => (0, 1),
+        I::Tas => (sr, rn),
+        I::PopSr => (sr, rn),
+        I::PopPr => (pr, rn),
+        I::PopMach => (1 << 18, rn),
+        I::PopMacl => (1 << 19, rn),
+        I::PopGbr | I::PopVbr | I::PushGbr | I::PushVbr | I::PushMach | I::PushMacl => (0, rn),
+        I::PushSr => (0, rn | sr),
+        I::PushPr => (0, rn | pr),
     }
 }
 #[derive(Clone, Copy)]
@@ -727,6 +729,55 @@ mod tests {
                 assert_eq!(decoded.dest, 1 << (decoded.load - 1));
             }
         }
+    }
+
+    /// Whether `next` stalls behind `load`, for each reading of U-0026.
+    fn stalls(load: u16, next: u16) -> [bool; 2] {
+        [false, true].map(|source_stalls| {
+            let mut interlocks = Interlocks::EMPTY;
+            interlocks.record_load(Decoded::new(load));
+            interlocks.load_hazard(Decoded::new(next), source_stalls)
+        })
+    }
+
+    #[test]
+    fn source_operands_stall_only_under_the_source_reading() {
+        const R0: u16 = 0x6012; // MOV.L @R1,R0
+        const R4: u16 = 0x6412; // MOV.L @R1,R4
+        const R15: u16 = 0x6f12; // MOV.L @R1,R15
+        const PR: u16 = 0x4126; // LDS.L @R1+,PR
+        for (load, next) in [
+            (R0, 0xc001),  // MOV.B R0,@(1,GBR)
+            (R0, 0xc101),  // MOV.W R0,@(1,GBR)
+            (R0, 0xc201),  // MOV.L R0,@(1,GBR)
+            (R0, 0xcc01),  // TST.B #1,@(R0,GBR)
+            (R0, 0xcd01),  // AND.B #1,@(R0,GBR)
+            (R0, 0xce01),  // XOR.B #1,@(R0,GBR)
+            (R0, 0xcf01),  // OR.B #1,@(R0,GBR)
+            (R4, 0x441b),  // TAS.B @R4
+            (R4, 0x4407),  // LDC.L @R4+,SR
+            (R4, 0x4417),  // LDC.L @R4+,GBR
+            (R4, 0x4427),  // LDC.L @R4+,VBR
+            (R4, 0x4406),  // LDS.L @R4+,MACH
+            (R4, 0x4416),  // LDS.L @R4+,MACL
+            (R4, 0x4426),  // LDS.L @R4+,PR
+            (R4, 0x4403),  // STC.L SR,@-R4
+            (R4, 0x4413),  // STC.L GBR,@-R4
+            (R4, 0x4423),  // STC.L VBR,@-R4
+            (R4, 0x4402),  // STS.L MACH,@-R4
+            (R4, 0x4412),  // STS.L MACL,@-R4
+            (R4, 0x4422),  // STS.L PR,@-R4
+            (R15, 0x002b), // RTE
+            (PR, 0x042a),  // STS PR,R4
+            (PR, 0x4422),  // STS.L PR,@-R4
+            (PR, 0x000b),  // RTS
+        ] {
+            assert_eq!(stalls(load, next), [false, true], "{load:04x} {next:04x}");
+        }
+        // The displacement of BSR is not a register number.
+        assert_eq!(stalls(R4, 0xb400), [false; 2]);
+        // A pre-decrement store names its pointer as a destination.
+        assert_eq!(stalls(R4, 0x2456), [true; 2]); // MOV.L R5,@-R4
     }
 
     #[test]
