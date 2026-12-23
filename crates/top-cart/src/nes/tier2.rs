@@ -127,6 +127,8 @@
 //!         Sunsoft-3 board                                               (4-bit, split field)
 //! 97      Irem TAM-S1           0              $8000-$BFFF              16K fix(last) + 16K (4-bit) /  None / bit 7 -> H/V / no PRG-RAM
 //!                                                                       8K CHR-RAM
+//! 77      Irem discrete,        0              $8000-$FFFF (BC)         32K (4-bit) / 2K CHR (4-bit) + None / 4 pages: 2 on 8K RAM, 2 in
+//!         RAM as nametables                                             6K CHR-RAM fix                 CIRAM / no PRG-RAM
 //! 80      Taito X1-005          0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF6.0 H,V / 128 B int RAM
 //! 207     Taito X1-005A         0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF0/$7EF1.7 NT / 128 B RAM
 //! 87      Jaleco JF-05..10      0              $6000-$7FFF              16K/32K fix / 8K CHR (swapped) None / H or V pad / no PRG-RAM
@@ -929,6 +931,42 @@
 //!     - **Power-on latch:** not documented. The common cold policy applies
 //!       (`0`), which selects bank `0` and horizontal mirroring.
 //!
+//! 24. **Mapper 77 — discrete board with nametables in cartridge RAM (`single-source` \[24], except where noted; `U-3467`).**
+//!     - **Circuit:** two `74161` latches, a `74138` decoder and a `74x21` gate.
+//!       The board has PRG-ROM, CHR-ROM and 8 KiB of RAM on the PPU bus. No
+//!       PRG-RAM, no IRQ, no expansion sound. One released game uses it.
+//!     - **Decode:** any CPU write to `$8000–$FFFF` loads both latches.
+//!     - **Data:** bits `3..0` select the 32 KiB PRG-ROM bank (`regs.prg[0]`).
+//!       Bits `7..4` select the 2 KiB CHR-ROM bank (`regs.chr[0]`).
+//!     - **Bus conflicts:** yes. The latch takes the CPU byte `AND` the ROM
+//!       byte (`AND` is the model of item 16).
+//!     - **PPU map:** the `74138` divides the PPU space into 2 KiB regions.
+//!
+//!       ```text
+//!       $0000-$07FF  CHR-ROM, switched
+//!       $0800-$1FFF  cartridge RAM $0800-$1FFF
+//!       $2000-$27FF  cartridge RAM $0000-$07FF
+//!       $2800-$2FFF  console RAM, 2 KiB
+//!       $3000-$3EFF  nothing
+//!       ```
+//!
+//!       The RAM takes PPU `A12..A0`, which gives the bank order on the page.
+//!     - **Nametables:** four different pages. The console RAM shows its two
+//!       pages at `$2800` and `$2C00`, so CIRAM `A10` is PPU `A10`. The page
+//!       implies this: it calls `$0800–$2FFF` 10 KiB of RAM. The mirroring
+//!       bits of a header have no effect.
+//!     - **Open area:** the page calls `$3000–$3FFF` open bus, so there is no
+//!       copy of the nametables there. A read returns the low address byte,
+//!       because the PPU multiplexes it with the data (item 17, `U-3467`). The
+//!       palette is inside the PPU and does not change.
+//!     - **Memory (`TopEmu policy`):** a NES 2.0 header must declare 8 KiB of
+//!       CHR-RAM next to the CHR-ROM. iNES 1.0 cannot, so it is inferred. The
+//!       latches allow 512 KiB PRG-ROM and 32 KiB CHR-ROM.
+//!     - **Bank wrap:** a bank number above the populated ROM wraps
+//!       (`TopEmu policy`).
+//!     - **Power-on latch:** not documented. The common cold policy applies
+//!       (`0`).
+//!
 //! ## 4. `loader.rs` geometry, submapper, and UNIF validation rules (`TopEmu policy` \[10])
 //!
 //! Stage 2 implementation (`#848`) extends `crates/top-cart/src/nes/loader.rs`
@@ -964,6 +1002,7 @@
 //! 13      0           32 / 32 / 32            8 / 0 / false (16K CRAM)   none                     Fixed(H/V) / true
 //! 89      0           32 / 16 / 128           8 / 128 / true             none                     MapperControlled / true
 //! 97      0           32 / 16 / 256           8 / 0 / false (8K CRAM)    none                     MapperControlled / false
+//! 77      0           32 / 32 / 512           8 / 32 / true (+8K CRAM)   none                     Fixed (hint unused) / true
 //! 80      0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
 //! 207     0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
 //! 87      0           16 / 16 / 32            8 / 32 / true              none                     Fixed(H/V) / false
@@ -1096,6 +1135,7 @@
 //! - `U-1181` (`docs/unknowns/U-1181-nes-namco-taito-sunsoft-tier2-divergences.md`): `Namco 340` (`210.2`) `$E000` mirroring codes `2`/`3`, `Namco 175` (`210.1`) `$C000` RAM disable, `Sunsoft-4` (`68`) NTB timer duration, `X1-005` (`80`/`207`) bit-0 masking, `Sunsoft-1` (`184`) `H|4` vs `|0x80`, `Sunsoft-2` (`93`) bus conflicts, `Action 53` (`28`) power-on outer bank, and `TxSROM` (`118`) live `$8000.7` mirroring switch.
 //! - `U-3455` (`docs/unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md`): Sachen `SA-008-A` (`148`) latch address decode, `$E000` mask against the whole `$8000–$FFFF` range.
 //! - `U-3456` (`docs/unknowns/U-3456-nes-cnrom-disabled-chr-read.md`): value of a pattern-table read while the CHR-ROM of Mapper `185` is disabled.
+//! - `U-3467` (`docs/unknowns/U-3467-nes-mapper-77-open-nametable-area.md`): value of a PPU read at `$3000–$3EFF` on Mapper `77`.
 //!
 //! # References
 //!
@@ -1135,6 +1175,7 @@
 //! 18. **CPROM:** `NESdev` Wiki, <https://www.nesdev.org/wiki/CPROM> (revision `1200`), and Kevin Horton's board study, <http://kevtris.org/mappers/nes_discrete/NES_CPROM.html>. UNIF board name and CHR-RAM size: <https://www.nesdev.org/wiki/UNIF_to_NES_2.0_Mapping> (revision `24185`).
 //! 19. **`NESdev` Wiki — iNES Mapper 089**, <https://www.nesdev.org/wiki/INES_Mapper_089> (revision `24544`; register layout, bus conflicts, fixed bank), and **Sunsoft-2 pinout**, <https://www.nesdev.org/wiki/Sunsoft_2_pinout> (revision `23880`; CHR and PRG address lines, equivalent circuit, board jumpers).
 //! 20. **`NESdev` Wiki — iNES Mapper 097**, <https://www.nesdev.org/wiki/INES_Mapper_097> (revision `22478`), **Irem TAM-S1 pinout**, <https://www.nesdev.org/wiki/Irem_TAM-S1_pinout> (revision `6044`), and the chip study by krzysiobal, <https://forums.nesdev.org/viewtopic.php?t=19769> (address decode, ROM enable during writes, data bit wiring, memory sizes).
+//! 24. **`NESdev` Wiki — iNES Mapper 077**, <https://www.nesdev.org/wiki/INES_Mapper_077> (revision `24538`; latch bits, PPU map, bus conflicts, parts).
 //!
 //! # Provenance
 //!
@@ -1152,6 +1193,8 @@
 //! - **Mappers `13`, `89`, `97` and `185` (issue `#2131`):** Written by
 //!   `claude-opus-5-6` from references 17–20 only. No emulator source was opened
 //!   for these boards.
+//! - **Mapper `77` (issue `#2131`):** Written by `claude-opus-5-6` from
+//!   reference 24 only. No emulator source was opened for this board.
 //! - **Vendor source exposure:** Zero original vendor source code was read,
 //!   referenced, or quoted.
 
@@ -1327,6 +1370,7 @@ impl Registers {
             }
             67 => self.valid_sunsoft3(),
             70 | 78 | 113 | 152 => simple && bank <= 7 && self.chr[0] <= 15,
+            77 => self.only_latches(15, [15, 0]),
             75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
             73 => {
                 bank <= 7
@@ -1649,8 +1693,9 @@ impl Tier2Board {
         let prg_fixed = self.debug_prg_fixed();
         let nametable_targets = core::array::from_fn(|quad| {
             let addr = 0x2000 + u16::try_from(quad * KIB).unwrap_or(0);
-            if let Some(offset) = self.nametable_chr_offset(addr) {
-                let bank = u16::try_from(offset / KIB).unwrap_or(u16::MAX);
+            if let Some((ram, offset)) = self.nametable_chr_offset(addr) {
+                let base = if ram { self.chr.len() } else { 0 };
+                let bank = u16::try_from((base + offset) / KIB).unwrap_or(u16::MAX);
                 Tier2NametableTarget::ChrBank1k(bank)
             } else {
                 let page = u8::try_from(self.nametable_offset(addr) / KIB).unwrap_or(0);
@@ -1722,6 +1767,7 @@ impl Tier2Board {
             105 => event::prg_fixed(regs),
             73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
+            77 => [false, false, false, false],
             72 => [false, false, true, true],
             86 => [false, false, false, false],
             92 => [true, true, false, false],
@@ -1810,14 +1856,27 @@ impl Tier2Board {
         usize::from(bank) * KIB + usize::from(addr & 0x03ff)
     }
 
-    fn nametable_chr_offset(&self, addr: u16) -> Option<usize> {
+    /// Whether console RAM answers only at `$2800–$2FFF`. Cartridge RAM then
+    /// covers `$2000–$27FF`, and nothing drives `$3000–$3EFF`.
+    #[must_use]
+    pub const fn splits_nametables(&self) -> bool {
+        self.config.mapper == 77
+    }
+
+    /// Cartridge memory behind a nametable address: `true` for RAM, and the
+    /// offset in that chip.
+    fn nametable_chr_offset(&self, addr: u16) -> Option<(bool, usize)> {
+        if self.splits_nametables() {
+            return (addr & 0x0800 == 0).then(|| (true, usize::from(addr & 0x07ff)));
+        }
         if self.config.mapper != 68 || self.state.regs.mode == 0 {
             return None;
         }
         let page = self.nametable_offset(addr) / KIB;
         let bank = self.state.regs.nametables[page] | 0x80;
         let len = self.chr.len().max(self.config.chr_ram);
-        Some((usize::from(bank) * KIB + usize::from(addr & 0x03ff)) % len)
+        let offset = (usize::from(bank) * KIB + usize::from(addr & 0x03ff)) % len;
+        Some((self.chr.is_empty(), offset))
     }
 
     fn chr_location(&self, slot: usize) -> Option<(bool, usize)> {
@@ -1833,6 +1892,8 @@ impl Tier2Board {
             75 | 184 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             88 | 154 => paired_chr_bank(regs.chr, slot) | if slot >= 4 { 64 } else { 0 },
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
+            77 if slot >= 2 => return Some((true, slot * KIB)),
+            77 => usize::from(regs.chr[0]) * 2 + slot,
             93 if regs.ram_control == 0 => return None,
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
@@ -1871,6 +1932,7 @@ impl Tier2Board {
         match self.config.mapper {
             16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 118 | 119 | 154 | 159 | 207 | 210 => KIB,
             68 => 2 * KIB,
+            77 => 2 * KIB,
             67 => 2 * KIB,
             75 | 184 => 4 * KIB,
             13 => 4 * KIB,
@@ -2007,9 +2069,13 @@ impl NesBoardTrait for Tier2Board {
 
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
         if addr14 >= 0x2000 {
+            if addr14 >= 0x3000 && self.splits_nametables() {
+                // The bus keeps the low address byte (item 24, `U-3467`).
+                return addr14.to_le_bytes()[0];
+            }
             return self.nametable_chr_offset(addr14).map_or_else(
                 || ciram[self.nametable_offset(addr14)],
-                |offset| self.read_chr(self.chr.is_empty(), offset),
+                |(ram, offset)| self.read_chr(ram, offset),
             );
         }
         let Some((ram, base)) = self.chr_location(usize::from(addr14 >> 10)) else {
@@ -2025,8 +2091,10 @@ impl NesBoardTrait for Tier2Board {
 
     fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], _m2_cycle: u64) {
         let offset = if addr14 >= 0x2000 {
-            if let Some(offset) = self.nametable_chr_offset(addr14) {
-                Some(offset)
+            if addr14 >= 0x3000 && self.splits_nametables() {
+                None
+            } else if let Some((ram, offset)) = self.nametable_chr_offset(addr14) {
+                ram.then_some(offset)
             } else {
                 ciram[self.nametable_offset(addr14)] = value;
                 None
