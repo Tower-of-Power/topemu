@@ -17,7 +17,7 @@ use std::{
 
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
-use top_content::{FamilyResolution, ResidentDisc, Source};
+use top_content::{FamilyResolution, ResidentDisc, Source, firmware::images};
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_i18n::t;
 use top_runtime::{
@@ -453,32 +453,21 @@ impl Slot {
     }
 }
 
-/// A file of the BIOS folder with a Jaguar firmware length.
+/// An image of the BIOS folder with a Jaguar firmware length.
 struct Dump {
     path: PathBuf,
     sha1: String,
 }
 
 fn scan(folder: &Path) -> Vec<Dump> {
-    let mut paths: Vec<_> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            fs::metadata(path).is_ok_and(|meta| {
-                meta.is_file() && [BOOT_LEN, WAVE_LEN, CD_LEN].contains(&meta.len())
-            })
-        })
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .filter_map(|path| {
-            let sha1 = sha1_hex(&fs::read(&path).ok()?);
-            Some(Dump { path, sha1 })
-        })
-        .collect()
+    images::scan(
+        folder,
+        |len| [BOOT_LEN, WAVE_LEN, CD_LEN].contains(&len),
+        |bytes| Some(sha1_hex(bytes)),
+    )
+    .into_iter()
+    .map(|(sha1, path)| Dump { path, sha1 })
+    .collect()
 }
 
 fn find(dumps: &[Dump], sha1: &str) -> Option<PathBuf> {
@@ -496,14 +485,8 @@ fn sha1_hex(bytes: &[u8]) -> String {
 }
 
 fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other(t!("jaguar-bios-not-a-file")));
-    }
-    let mut bytes = Vec::new();
     // One byte past the limit keeps an oversized file from matching.
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    Ok(bytes)
+    images::read(path, limit + 1).map(|(bytes, _)| bytes)
 }
 
 fn format_of(path: &Path) -> CartridgeFormat {

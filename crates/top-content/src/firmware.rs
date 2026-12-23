@@ -316,6 +316,7 @@ pub mod a8;
 pub mod fds;
 pub mod gb;
 pub mod gba;
+pub mod images;
 pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
@@ -329,8 +330,7 @@ use top_cart::a7800::Firmware as A7800Firmware;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::{
-    fs::{self, File},
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
 };
 use top_core::{CdRegion, SegaPacBios};
@@ -477,7 +477,7 @@ impl Slot {
     }
 
     fn read_and_identify(self, path: &Path) -> io::Result<(Vec<u8>, Dump)> {
-        let bytes = read_image(open_image(path)?, self.size())?;
+        let bytes = images::read_exact(images::open(path)?, self.size())?;
         let dump = Dump::identify(path.to_owned(), &bytes, CATALOG);
         dump.validate_slot(self)?;
         Ok((bytes, dump))
@@ -1049,8 +1049,11 @@ pub struct Folder {
 }
 
 impl Folder {
-    /// Scan the folder itself. Unreadable files are skipped, as are subfolders
-    /// and files of sizes that no slot accepts.
+    /// Scan the folder and the ZIP archives in it ([`images::visit`]).
+    /// Unreadable files are skipped, as are subfolders and images of sizes
+    /// that no slot accepts. Loose files come first. An archive member counts
+    /// only when the catalog knows it and no earlier image has its content: a
+    /// matching size alone says nothing about one file of a large set.
     ///
     /// # Errors
     /// Reports failure to open the folder.
@@ -1059,19 +1062,19 @@ impl Folder {
     }
 
     fn scan_with(path: &Path, catalog: &[Known]) -> io::Result<Self> {
-        let mut dumps = Vec::new();
-        for entry in fs::read_dir(path)?.flatten() {
-            let path = entry.path();
-            let Ok(size) = image_size(&path) else {
-                continue;
-            };
-            if Slot::ALL.iter().any(|slot| slot.size() == size)
-                && let Ok(bytes) = open_image(&path).and_then(|file| read_image(file, size))
-            {
-                dumps.push(Dump::identify(path, &bytes, catalog));
-            }
-        }
-        dumps.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        let mut dumps: Vec<Dump> = Vec::new();
+        images::visit(
+            path,
+            |size| Slot::ALL.iter().any(|slot| slot.size() == size),
+            |image| {
+                let dump = Dump::identify(image.path.to_owned(), image.bytes, catalog);
+                if !image.archived
+                    || (dump.known.is_some() && dumps.iter().all(|other| other.sha1 != dump.sha1))
+                {
+                    dumps.push(dump);
+                }
+            },
+        )?;
         Ok(Self { dumps })
     }
 
@@ -1195,7 +1198,7 @@ fn cd_bios_with_catalog(
 }
 
 fn read_cd_image(path: &Path, catalog: &[Known]) -> io::Result<(Vec<u8>, Dump)> {
-    let bytes = read_image(open_image(path)?, top_core::CD_BIOS_LEN as u64)?;
+    let bytes = images::read_exact(images::open(path)?, top_core::CD_BIOS_LEN as u64)?;
     let dump = Dump::identify(path.to_owned(), &bytes, catalog);
     Ok((bytes, dump))
 }
@@ -1417,39 +1420,10 @@ fn check_x32cd_cd(
     Ok(())
 }
 
-fn image_size(path: &Path) -> io::Result<u64> {
-    let meta = fs::metadata(path)?;
-    if !meta.is_file() {
-        return Err(io::Error::other("Choose a regular file."));
-    }
-    Ok(meta.len())
-}
-
-fn open_image(path: &Path) -> io::Result<File> {
-    image_size(path)?;
-    let file = File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("Choose a regular file."));
-    }
-    Ok(file)
-}
-
-fn read_image(file: File, size: u64) -> io::Result<Vec<u8>> {
-    let wrong_size = || io::Error::other(format!("Expected {size} bytes."));
-    if file.metadata()?.len() != size {
-        return Err(wrong_size());
-    }
-    let mut bytes = Vec::new();
-    file.take(size + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != size {
-        return Err(wrong_size());
-    }
-    Ok(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     struct Scratch(PathBuf);
     impl Drop for Scratch {
@@ -1661,6 +1635,46 @@ mod tests {
             folder.resolve(Slot::CdUsa, Some(Path::new("chosen")), None),
             Some("chosen".into())
         );
+    }
+
+    #[test]
+    fn archives_supply_catalogued_images_and_loose_files_win() {
+        use std::io::Write as _;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let dir = tempfile::tempdir().unwrap();
+        let known = vec![1_u8; 131_072];
+        let sha1: &'static str = Box::leak(format!("{:x}", Sha1::digest(&known)).into_boxed_str());
+        let catalog = [Known {
+            slot: Slot::CdUsa,
+            sha1,
+            revision: "known",
+            cd: Some(CdRevision {
+                model: CdClass::Model1,
+                selection: CdSelection::Automatic(1),
+            }),
+        }];
+        let archive = dir.path().join("a set.zip");
+        let mut zip = ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, bytes) in [("unknown.bin", &vec![2; 131_072]), ("any name", &known)] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let folder = Folder::scan_with(dir.path(), &catalog).unwrap();
+        let slot = catalog[0].slot;
+        let member = archive.join("any name");
+        assert_eq!(folder.detected(slot).unwrap().path, member);
+        // The unknown member is not offered as a candidate.
+        assert_eq!(folder.candidates(slot).count(), 1);
+        assert_eq!(slot.read(&member).unwrap(), known);
+
+        let loose = dir.path().join("z loose.bin");
+        fs::write(&loose, &known).unwrap();
+        let folder = Folder::scan_with(dir.path(), &catalog).unwrap();
+        assert_eq!(folder.detected(slot).unwrap().path, loose);
+        assert_eq!(folder.candidates(slot).count(), 1);
     }
 
     #[test]
