@@ -8,7 +8,7 @@ use super::{
     Desktop,
     hack_browser::{Base, Patched, Target},
 };
-use crate::launch;
+use crate::{launch, patch_text};
 use std::{
     io,
     path::Path,
@@ -103,15 +103,15 @@ fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
     } = patch_file::read(path)?;
     let format = patch::detect(&patch)
         .ok_or(patch::PatchError::UnknownFormat)
-        .map_err(io::Error::other)?;
+        .map_err(|error| io::Error::other(patch_text::patch(&error)))?;
     let Base {
         source,
         bytes: base,
         card,
         ..
     } = Base::read(target, config)?;
-    let patch::Applied { bytes, checked } =
-        patch::apply_reporting(format, &base, &patch).map_err(io::Error::other)?;
+    let patch::Applied { bytes, checked } = patch::apply_reporting(format, &base, &patch)
+        .map_err(|error| io::Error::other(patch_text::patch(&error)))?;
     if bytes == *base {
         return Err(io::Error::other(t!("shell-notice-patch-no-change")));
     }
@@ -121,6 +121,7 @@ fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
             source,
             title,
             bytes,
+            lineage: vec![launch::sha256(&base), launch::sha256(&patch)],
             card,
         },
         unchecked: !checked,
