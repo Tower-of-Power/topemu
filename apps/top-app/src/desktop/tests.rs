@@ -250,6 +250,7 @@ fn diagnostic_log_records_a_synthetic_md_run() {
         "Logged duration:",
         "Average emulation speed:",
         "Audio underruns:",
+        "Audio frames dropped, queue full:",
         "Dropped frames:",
         "Duplicated frames:",
         "State loaded from ~",

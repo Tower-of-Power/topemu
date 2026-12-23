@@ -1879,7 +1879,7 @@ impl Driver<'_> {
             if self.stepping.is_none() && !self.gdb_stepping() {
                 let speed = self.audio_speed();
                 self.audio
-                    .observe_speed(now, speed, self.status.fast_forward.is_some());
+                    .observe_speed(now, speed, self.status.fast_forward.is_some(), &self.pcm);
                 if !pacing_changed {
                     self.account_part(
                         |parts| &mut parts.audio,
