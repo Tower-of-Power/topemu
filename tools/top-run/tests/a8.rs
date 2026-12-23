@@ -27,6 +27,12 @@ fn fixtures(dir: &Path) {
 }
 
 fn run(dir: &Path, args: &[&str]) -> String {
+    // Boot keys belong to the cold boot, so a restored run does not take them.
+    let boot_keys: &[&str] = if args.contains(&"--state-in") {
+        &[]
+    } else {
+        &["--boot-key", "start"]
+    };
     let output = Command::new(env!("CARGO_BIN_EXE_top-run"))
         .current_dir(dir)
         .arg("--a8")
@@ -42,11 +48,10 @@ fn run(dir: &Path, args: &[&str]) -> String {
             "joystick",
             "--port2",
             "paddles",
-            "--boot-key",
-            "start",
             "--seed",
             "1234",
         ])
+        .args(boot_keys)
         .output()
         .unwrap();
     assert!(
