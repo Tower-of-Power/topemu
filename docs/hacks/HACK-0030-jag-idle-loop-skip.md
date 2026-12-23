@@ -9,4 +9,4 @@
 - Integrity policy: Launch-only and bound to state, replay and peer identity. Hardcore, Ranked and Verify refuse it.
 - Removal criteria: Replace with batching that preserves the fetches, bus contention and CPU state at every observable cut.
 - References: [ADR-0035](../adr/0035-atari-jaguar-family.md#session-aware-media-and-machine-options), `crates/top-core/src/jag/machine.rs`, `crates/top-m68000/src/engine.rs`.
-- Issue: #681.
+- Issue: #2265

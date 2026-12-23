@@ -141,6 +141,7 @@ impl SessionSystem for System<Sms> {
             let horizon = staging.debug.horizon(self, target);
             let mut reason = if staging.debug.cpu_armed() {
                 staging.debug.exec.stopping = true;
+                staging.debug.anchor_faults(self);
                 let outcome = self.run_sms_stoppable(
                     &mut staging.debug.exec,
                     horizon,

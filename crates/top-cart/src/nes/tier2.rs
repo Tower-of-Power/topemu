@@ -120,6 +120,13 @@
 //! 113     HES NINA-06 multicart 0              $4100-$5FFF (&$E100)     32K (3-bit) / 8K CHR (4-bit)   None / bit 7 -> H/V / no PRG-RAM
 //! 148     Tengen 800008 /       0              $8000-$FFFF (BC)         32K (1-bit) / 8K CHR (3-bit)   None / H or V pad / no PRG-RAM
 //!         Sachen SA-008-A
+//! 185     CNROM + CHR disable   4, 5, 6, 7     $8000-$FFFF (BC)         16K/32K fix / 8K CHR, on or off None / H or V pad / no PRG-RAM
+//! 13      NES-CPROM             0              $8000-$FFFF (BC)         32K fix / 4K fix(0) + 4K sw    None / H or V wired / no PRG-RAM /
+//!                                                                                                      16K CHR-RAM
+//! 89      Sunsoft-2 on the      0              $8000-$FFFF (BC)         16K (3-bit) + 16K fix / 8K CHR None / bit 3 -> 1A/1B / no PRG-RAM
+//!         Sunsoft-3 board                                               (4-bit, split field)
+//! 97      Irem TAM-S1           0              $8000-$BFFF              16K fix(last) + 16K (4-bit) /  None / bit 7 -> H/V / no PRG-RAM
+//!                                                                       8K CHR-RAM
 //! 80      Taito X1-005          0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF6.0 H,V / 128 B int RAM
 //! 207     Taito X1-005A         0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF0/$7EF1.7 NT / 128 B RAM
 //! 87      Jaleco JF-05..10      0              $6000-$7FFF              16K/32K fix / 8K CHR (swapped) None / H or V pad / no PRG-RAM
@@ -833,6 +840,95 @@
 //!     - **Power-on latch:** not documented. The common cold policy applies
 //!       (`0`).
 //!
+//! 17. **Mapper 185 — `CNROM` with CHR-ROM disable (`single-source` \[17], except where noted; `U-3456`).**
+//!     - **Circuit:** the `CNROM` board, whose `74HC161` latch drives two chip
+//!       select inputs of the CHR-ROM in place of its two highest address
+//!       lines. The enabling level of each input is fixed when the ROM is made.
+//!       No PRG-RAM, no IRQ, no expansion sound.
+//!     - **Decode:** any CPU write to `$8000–$FFFF` loads the latch.
+//!     - **Data:** bits `1..0` are the chip select value (`regs.chr[0]`). Bits
+//!       `5..4` reach only two security diodes, which \[17] says need no
+//!       emulation. The other bits are not connected.
+//!     - **Enable value:** submapper `4`, `5`, `6` or `7` enables the CHR-ROM
+//!       for the value `0`, `1`, `2` or `3`. Any other value disables it.
+//!       Submapper `0`, and so every iNES 1.0 header, does not state the value:
+//!       the loader refuses it and does not guess (`TopEmu policy`).
+//!     - **Reads while disabled:** the CHR-ROM does not drive the bus. The PPU
+//!       multiplexes the data lines with the low address byte, so that byte
+//!       usually comes back, but real results vary. One board pulls `D0` high
+//!       with a 10 kΩ resistor, and its program needs a value other than `$00`
+//!       at PPU `$0000`. `TopEmu policy`: a read returns the low address byte
+//!       with bit `0` set (`U-3456`).
+//!     - **Bus conflicts:** always. The latch receives the CPU value `AND` the
+//!       PRG-ROM byte.
+//!     - **Banking:** none. PRG-ROM is 16 KiB, mirrored, or 32 KiB. CHR-ROM is
+//!       8 KiB.
+//!     - **Mirroring:** solder pads, so the header decides.
+//!     - **Power-on latch:** not documented. The common cold policy applies
+//!       (`0`), which enables the CHR-ROM on submapper `4` only.
+//!
+//! 18. **Mapper 13 — `NES-CPROM` (`consensus`: two documents \[18], except where noted).**
+//!     - **Circuit:** one `74HC161` latch, one `74HC08` and one `74HC04`, with
+//!       16 KiB of CHR-RAM. No PRG-RAM, no IRQ, no expansion sound.
+//!     - **Decode:** any CPU write to `$8000–$FFFF` loads the latch.
+//!     - **Data:** bits `1..0` select the 4 KiB CHR-RAM page at PPU
+//!       `$1000–$1FFF` (`regs.chr[1]`). PPU `$0000–$0FFF` always shows page
+//!       `0` (`regs.chr[0]` stays `0`). Bits `7..2` have no effect.
+//!     - **Aliasing:** page `0` can appear in both halves. It is the same
+//!       memory, so a write through one half is visible in the other.
+//!     - **Bus conflicts:** always, with the `AND` rule of `S-NES-BOARD`.
+//!     - **PRG-ROM:** 32 KiB, not banked.
+//!     - **Mirroring:** wired on the board. The wiki page gives vertical
+//!       (`single-source`). The header decides, and vertical is the default
+//!       when a file does not state it.
+//!     - **Old headers:** iNES 1.0 and UNIF cannot state the CHR-RAM size. The
+//!       loader infers 16 KiB. A NES 2.0 header must state 16 KiB. The UNIF
+//!       board name is `*-CPROM`.
+//!     - **Power-on:** not documented. The common cold policy applies (latch
+//!       `0`, zero-filled CHR-RAM).
+//!
+//! 19. **Mapper 89 — Sunsoft-2 on the Sunsoft-3 board (two documents \[19], except where noted).**
+//!     - **Circuit:** the IC of Mapper `93`, equivalent to one octal latch and
+//!       four `OR` gates. The board connects its CHR lines to a CHR-ROM of up
+//!       to 128 KiB. No PRG-RAM, no IRQ, no expansion sound.
+//!     - **Decode:** any CPU write to `$8000–$FFFF` loads the latch.
+//!     - **Data:** bits `6..4` select the 16 KiB PRG-ROM bank at `$8000–$BFFF`
+//!       (`regs.prg[0]`). Bits `2..0` drive CHR `A15..A13` and bit `7` drives
+//!       CHR `A16`, so the 8 KiB CHR-ROM bank is bit `7` × 8 + bits `2..0`
+//!       (`regs.chr[0]`). The mapper page shows only a split field; the bit
+//!       order comes from the pinout (`single-source`).
+//!     - **Fixed bank:** the `OR` gates force the PRG lines high while CPU
+//!       `A14` is high, so `$C000–$FFFF` shows the last 16 KiB.
+//!     - **Mirroring:** bit `3` drives CIRAM `A10`: `0` selects the low
+//!       nametable page, `1` the high page.
+//!     - **Bus conflicts:** always. The ROM byte is the one under the bank that
+//!       was selected before the write.
+//!     - **Bank wrap:** a bank number above the populated ROM wraps
+//!       (`TopEmu policy`).
+//!     - **Power-on latch:** not documented. The common cold policy applies
+//!       (`0`), which selects the low nametable page.
+//!
+//! 20. **Mapper 97 — Irem TAM-S1 (two documents and a chip study \[20], except where noted).**
+//!     - **Circuit:** one IC. The only known cartridge has 256 KiB PRG-ROM and
+//!       8 KiB CHR-RAM. No PRG-RAM, no IRQ, no expansion sound.
+//!     - **Decode:** a CPU write to `$8000–$BFFF` loads the latch
+//!       (`hw-measured`). A write to `$C000–$FFFF` has no effect.
+//!     - **Data:** bits `3..0` select the 16 KiB PRG-ROM bank at `$C000–$FFFF`
+//!       (`regs.prg[0]`). Bit `7` selects the mirroring. The mapper page gives
+//!       the bank five bits, and the IC has five. The board ties the fifth
+//!       input to ground and leaves its output open (`hw-measured`), so bit `4`
+//!       has no effect. Bits `6..5` are not connected to the CPU.
+//!     - **Fixed bank:** `$8000–$BFFF` shows the last 16 KiB. The IC inverts
+//!       CPU `A14` before it forces the PRG lines high.
+//!     - **Mirroring:** `0` is horizontal (CIRAM `A10` = PPU `A11`), `1` is
+//!       vertical (CIRAM `A10` = PPU `A10`).
+//!     - **Bus conflicts:** none. The IC disables the ROM during a write to the
+//!       register range (`hw-measured`).
+//!     - **Bank wrap:** a bank number above the populated ROM wraps
+//!       (`TopEmu policy`).
+//!     - **Power-on latch:** not documented. The common cold policy applies
+//!       (`0`), which selects bank `0` and horizontal mirroring.
+//!
 //! ## 4. `loader.rs` geometry, submapper, and UNIF validation rules (`TopEmu policy` \[10])
 //!
 //! Stage 2 implementation (`#848`) extends `crates/top-cart/src/nes/loader.rs`
@@ -864,6 +960,10 @@
 //! 79      0           32 / 32 / 64            8 / 64 / true              none                     Fixed(H/V) / false
 //! 113     0           32 / 32 / 256           8 / 128 / true             none                     MapperControlled / false
 //! 148     0           32 / 32 / 64            8 / 64 / true              none                     Fixed(H/V) / true
+//! 185     4, 5, 6, 7  16 / 16 / 32            8 / 8 / true               none                     Fixed(H/V) / true
+//! 13      0           32 / 32 / 32            8 / 0 / false (16K CRAM)   none                     Fixed(H/V) / true
+//! 89      0           32 / 16 / 128           8 / 128 / true             none                     MapperControlled / true
+//! 97      0           32 / 16 / 256           8 / 0 / false (8K CRAM)    none                     MapperControlled / false
 //! 80      0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
 //! 207     0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
 //! 87      0           16 / 16 / 32            8 / 32 / true              none                     Fixed(H/V) / false
@@ -995,6 +1095,7 @@
 //! - `U-1180` (`docs/unknowns/U-1180-nes-ss88006-and-h3001-irq-and-wram-edges.md`): Jaleco `SS 88006` (`18`) IRQ wrap vs reload and `$9002` WRAM gating, plus Irem `H3001` (`65`) `$9000` PRG mode, `$9001` bit-6 mirroring, and counter stop semantics.
 //! - `U-1181` (`docs/unknowns/U-1181-nes-namco-taito-sunsoft-tier2-divergences.md`): `Namco 340` (`210.2`) `$E000` mirroring codes `2`/`3`, `Namco 175` (`210.1`) `$C000` RAM disable, `Sunsoft-4` (`68`) NTB timer duration, `X1-005` (`80`/`207`) bit-0 masking, `Sunsoft-1` (`184`) `H|4` vs `|0x80`, `Sunsoft-2` (`93`) bus conflicts, `Action 53` (`28`) power-on outer bank, and `TxSROM` (`118`) live `$8000.7` mirroring switch.
 //! - `U-3455` (`docs/unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md`): Sachen `SA-008-A` (`148`) latch address decode, `$E000` mask against the whole `$8000–$FFFF` range.
+//! - `U-3456` (`docs/unknowns/U-3456-nes-cnrom-disabled-chr-read.md`): value of a pattern-table read while the CHR-ROM of Mapper `185` is disabled.
 //!
 //! # References
 //!
@@ -1030,6 +1131,10 @@
 //! 14. **Xicor 1990 Data Book**, <https://bitsavers.trailing-edge.com/components/xicor/1990_Xicor_Data_Book.pdf>, `X24C01` and `X24C02` data sheets (MSB-first serial protocol, 4-byte page writes, 5 ms typical write cycle).
 //! 15. **`NESdev` Wiki — iNES Mapper 148**, <https://www.nesdev.org/wiki/INES_Mapper_148> (revision `24534`; boards, capacity, latch bits, address masks, bus conflicts).
 //! 16. **Kevin Horton — Tengen `800008` board study**, <http://kevtris.org/mappers/tengen/800008.html> (`74LS161` latch, capacity, bus conflicts, mirroring pads, only known cartridge).
+//! 17. **`NESdev` Wiki — CNROM**, <https://www.nesdev.org/wiki/CNROM> (revision `24797`; Mapper `185` chip selects, submappers, bus conflicts, disabled reads, security diodes), with <https://www.nesdev.org/wiki/NES_2.0_submappers> (revision `24451`) and <https://www.nesdev.org/wiki/Open_bus_behavior> (revision `23814`; PPU video memory bus).
+//! 18. **CPROM:** `NESdev` Wiki, <https://www.nesdev.org/wiki/CPROM> (revision `1200`), and Kevin Horton's board study, <http://kevtris.org/mappers/nes_discrete/NES_CPROM.html>. UNIF board name and CHR-RAM size: <https://www.nesdev.org/wiki/UNIF_to_NES_2.0_Mapping> (revision `24185`).
+//! 19. **`NESdev` Wiki — iNES Mapper 089**, <https://www.nesdev.org/wiki/INES_Mapper_089> (revision `24544`; register layout, bus conflicts, fixed bank), and **Sunsoft-2 pinout**, <https://www.nesdev.org/wiki/Sunsoft_2_pinout> (revision `23880`; CHR and PRG address lines, equivalent circuit, board jumpers).
+//! 20. **`NESdev` Wiki — iNES Mapper 097**, <https://www.nesdev.org/wiki/INES_Mapper_097> (revision `22478`), **Irem TAM-S1 pinout**, <https://www.nesdev.org/wiki/Irem_TAM-S1_pinout> (revision `6044`), and the chip study by krzysiobal, <https://forums.nesdev.org/viewtopic.php?t=19769> (address decode, ROM enable during writes, data bit wiring, memory sizes).
 //!
 //! # Provenance
 //!
@@ -1044,6 +1149,9 @@
 //!   and tests without opening reference emulator source.
 //! - **Mapper `148` (issue `#2131`):** Written from references 15 and 16 only.
 //!   No emulator source was opened for this board.
+//! - **Mappers `13`, `89`, `97` and `185` (issue `#2131`):** Written by
+//!   `claude-opus-5-6` from references 17–20 only. No emulator source was opened
+//!   for these boards.
 //! - **Vendor source exposure:** Zero original vendor source code was read,
 //!   referenced, or quoted.
 
@@ -1074,6 +1182,7 @@ pub(super) mod geometry;
 mod irq;
 mod licensed;
 mod namco;
+mod vrc3;
 mod x1_017;
 
 use irq::Irq;
@@ -1157,6 +1266,21 @@ impl Registers {
             rom_timer: 0,
         }
     }
+    /// Whether the PRG latch and the first two CHR latches are in range and
+    /// every other register is cold.
+    fn only_latches(self, prg: u8, chr: [u8; 2]) -> bool {
+        self.prg[0] <= prg
+            && self.prg[1..] == [0; 2]
+            && self.chr[0] <= chr[0]
+            && self.chr[1] <= chr[1]
+            && self.chr[2..] == [0; 6]
+            && self.select == 0
+            && self.outer == 0
+            && self.mode == 0
+            && self.ram_control == 0
+            && self.nametables == [0; 2]
+            && self.rom_timer == 0
+    }
     fn valid(self, mapper: u16, submapper: u8) -> bool {
         let bank = self.prg[0];
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
@@ -1196,7 +1320,28 @@ impl Registers {
             }
             70 | 78 | 113 | 152 => simple && bank <= 7 && self.chr[0] <= 15,
             75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
+            73 => {
+                bank <= 7
+                    && self
+                        == Self {
+                            prg: [bank, 0, 0],
+                            mirroring: self.mirroring,
+                            ..Self::cold(Mirroring::Horizontal)
+                        }
+            }
             79 | 148 => simple && bank <= 1 && self.chr[0] <= 7,
+            13 => self.only_latches(0, [0, 3]),
+            89 => {
+                self.only_latches(7, [15, 0])
+                    && (self.mirroring == Mirroring::OneScreenLow as u8
+                        || self.mirroring == Mirroring::OneScreenHigh as u8)
+            }
+            97 => {
+                self.only_latches(15, [0, 0])
+                    && (self.mirroring == Mirroring::Horizontal as u8
+                        || self.mirroring == Mirroring::Vertical as u8)
+            }
+            185 => self.only_latches(0, [3, 0]),
             80 | 207 => {
                 self.rom_timer == 0
                     && self
@@ -1567,7 +1712,12 @@ impl Tier2Board {
                     [false, false, true, true]
                 }
             }
+            73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
+            13 => [true, true, true, true],
+            89 => [false, false, true, true],
+            97 => [true, true, false, false],
+            185 => [true, true, true, true],
             87 | 184 => [true, true, true, true],
             118 | 119 => {
                 let swap = (self.state.mmc3.select & 0x40) != 0;
@@ -1629,6 +1779,7 @@ impl Tier2Board {
         let enabled = match self.config.mapper {
             18 | 32 => true,
             68 | 153 => control != 0,
+            73 => true,
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
             552 => self.x1_017_ram_enabled(addr),
             118 => self.state.mmc3.tier2_ram_enabled(write),
@@ -1671,6 +1822,9 @@ impl Tier2Board {
             88 | 154 => paired_chr_bank(regs.chr, slot) | if slot >= 4 { 64 } else { 0 },
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
             93 if regs.ram_control == 0 => return None,
+            13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
+            185 if regs.chr[0] + 4 != self.config.submapper => return None,
+            185 => slot,
             _ => usize::from(regs.chr[0]) * 8 + slot,
         };
         let ram = self.chr.is_empty() || (self.config.mapper == 119 && bank & 0x40 != 0);
@@ -1707,6 +1861,7 @@ impl Tier2Board {
             552 => KIB,
             68 => 2 * KIB,
             75 | 184 => 4 * KIB,
+            13 => 4 * KIB,
             _ => 8 * KIB,
         }
     }
@@ -1757,6 +1912,7 @@ impl NesBoardTrait for Tier2Board {
             16 | 153 | 159 => self.write_bandai(addr, value, m2_cycle),
             18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
             552 => self.write_x1_017(addr, value),
+            73 => self.write_vrc3(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
             _ => self.write_discrete(addr, value),
         }
@@ -1841,7 +1997,12 @@ impl NesBoardTrait for Tier2Board {
             );
         }
         let Some((ram, base)) = self.chr_location(usize::from(addr14 >> 10)) else {
-            return 0;
+            return match self.config.mapper {
+                // The bus keeps the low address byte, and a resistor pulls
+                // D0 high (item 17, `U-3456`).
+                185 => addr14.to_le_bytes()[0] | 1,
+                _ => 0,
+            };
         };
         self.read_chr(ram, base + usize::from(addr14 & 0x03ff))
     }

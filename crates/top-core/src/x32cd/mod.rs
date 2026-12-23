@@ -742,7 +742,7 @@
 //! [U-0007]: archived source
 //! [U-0058]: archived source
 
-mod debugger;
+pub(crate) mod debugger;
 mod driver;
 pub(super) mod file;
 pub(crate) mod ids;
@@ -800,7 +800,7 @@ impl S32xCdFirmware {
 pub struct S32xCd;
 
 // 0x32434401 is reserved for the complete C4b contract.
-const BEHAVIOUR_EPOCH: u32 = 0x3243_4409;
+const BEHAVIOUR_EPOCH: u32 = 0x3243_440a;
 const PROFILE_CONTRACT: &[u8] = b"32X CD; unwired SCI; default X grid; C4.1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

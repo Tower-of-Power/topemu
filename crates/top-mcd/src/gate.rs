@@ -1007,8 +1007,14 @@ impl Gate {
     }
 
     pub fn debug_main_prg(&self, address: u32, ram: &MemBlock) -> Option<u8> {
-        self.granted
-            .then(|| ram.bytes()[self.main_prg_offset(address)])
+        self.debug_main_prg_offset(address)
+            .map(|offset| ram.bytes()[offset])
+    }
+
+    /// Debugger use only: PRG RAM offset behind the Main window, while Main
+    /// holds the Sub bus.
+    pub fn debug_main_prg_offset(&self, address: u32) -> Option<usize> {
+        self.granted.then(|| self.main_prg_offset(address))
     }
 
     fn main_prg_offset(&self, address: u32) -> usize {

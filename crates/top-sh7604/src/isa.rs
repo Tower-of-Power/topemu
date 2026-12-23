@@ -141,7 +141,7 @@ pub struct IsaHypotheses {
     pub untaken_slot: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Operand {
     pub kind: CycleKind,
     pub size: Size,
@@ -154,6 +154,25 @@ pod_struct!(Operand {
     3 => address: u32,
     4 => data: u32,
 });
+
+impl Operand {
+    /// Blank target for decoding a saved access, which overwrites every
+    /// field. No access is in progress at power-on.
+    const BLANK: Self = Self {
+        kind: CycleKind::Read,
+        size: Size::Byte,
+        address: 0,
+        data: 0,
+    };
+}
+
+impl Default for Operand {
+    #[inline]
+    fn default() -> Self {
+        Self::BLANK
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     Access(Operand),

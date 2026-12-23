@@ -1007,6 +1007,8 @@ impl Runtime {
     }
 
     /// Acknowledge a successfully presented packet by its mailbox ticket.
+    /// The core may latch the next field's input at once, so publish what
+    /// arrived during the swap first.
     ///
     /// # Errors
     /// Returns an error if the core thread has exited.

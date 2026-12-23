@@ -374,6 +374,15 @@ pub struct Acceptance {
     pub retire_index: u64,
 }
 
+/// The core entered or left sleep mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunStateChange {
+    /// First clock in the new state.
+    pub clock: u64,
+    /// The new state.
+    pub asleep: bool,
+}
+
 /// Initial state handed to [`Sh2Ref::new`].
 #[derive(Clone, Debug)]
 pub struct Init {

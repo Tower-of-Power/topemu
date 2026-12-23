@@ -50,7 +50,7 @@ pub struct Beam {
 }
 
 /// The latched display list and live zone countdown.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Zone {
     /// Address of the current DLL entry.
     #[id(1)]
@@ -67,6 +67,18 @@ pub struct Zone {
     /// H8 pattern suppression.
     #[id(5)]
     pub hole_8: bool,
+}
+
+impl Zone {
+    /// Live DLL state of the reference reset (note 11). Silicon contents are
+    /// not known (U-1816).
+    pub(crate) const COLD: Self = Self {
+        dll: 0,
+        list: 0,
+        offset: 0,
+        hole_16: false,
+        hole_8: false,
+    };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -139,7 +151,7 @@ impl Maria {
             charbase: 0,
             dpp: 0,
             dma_enabled: false,
-            zone: Zone::default(),
+            zone: Zone::COLD,
             wide_cells: false,
             dma: Dma::IDLE,
             pins: CpuPins {
