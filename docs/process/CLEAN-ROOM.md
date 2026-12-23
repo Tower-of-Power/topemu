@@ -372,6 +372,58 @@ applied first to 68000 address-error frames).
 Code may implement `single-source` behaviour, but the test that covers it is
 tagged as such, so we know which green tests are only "agrees with X".
 
+## Similarity scan
+
+`tools/similarity_scan.py` compares this repository with the references of the
+baseline table and reports the places that are suspiciously close. It is a
+safety net behind the two-stage pipeline, not a replacement for it: a clean
+scan does not prove that a component was written from its spec.
+
+**What it compares.** The code pass compares functions after removing comments,
+names, types and literal values, across C, C++ and Rust. The table pass looks
+for runs of 16 or more equal numbers. Tables are listed apart from code because
+hardware-defined values (a sine ROM, ADPCM steps, cycle counts) match by nature.
+The module documentation of the tool lists what it cannot see.
+
+**When it runs.** Before every release, and on demand when the architecture
+guardian asks for it, for example after a new family lands. It does not run per
+pull request.
+
+**How it runs.** Someone checks out the references named in
+`tools/similarity_references.toml`, at their pinned revisions, in a directory
+outside the repository. The tool never downloads anything, and reference sources
+never enter the repository.
+
+```sh
+python3 tools/similarity_scan.py --references <directory>
+```
+
+Exit status 0 means nothing to review, 1 means there are matches to review, and
+2 means the scan did not run as asked, for example because a checkout is missing
+or at another revision. Status 2 is never a pass. When a row of the baseline
+table changes, change the manifest in the same pull request.
+
+**Who may read what.** The report holds only paths, line ranges, scores and the
+kind of match, so anyone may read it, including the implementer of the
+component. Opening the reference at a reported range is stage 1 reading. Only a
+reviewer who does not implement that component may do it, and from then on that
+reviewer does not implement it. The reviewer reports a verdict in their own
+words and never quotes the reference to the implementer, in an issue or in a
+pull request.
+
+**What happens to a match.**
+
+- *Not a copy* (hardware-defined values, or a shape that the hardware forces):
+  add an entry to `tools/similarity_allow.toml` with the printed id and the
+  reason. For a table, the reason names the hardware source of the values. The
+  id changes when our side changes, so an edited region is reviewed again.
+- *Confirmed copy*: it blocks the release. File an issue that gives our path and
+  lines, the reference and the score, without any source text. Remove the code,
+  and have an agent that has read neither the reference nor the removed code
+  write it again from the spec. If the spec carries the copied expression, fix
+  the spec first. A confirmed copy never goes into the allow file.
+- *Undecided*: treat it as confirmed.
+
 ## Licences of references
 
 Reading is fine for every reference. Licences of references are informational
