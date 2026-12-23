@@ -17,7 +17,9 @@
 //! 2. **States.** A Positional image is valid at any cut. A File and a named
 //!    slot are taken at field cuts only. Every load stages the whole image
 //!    first: a refusal changes neither the machine, the output nor either
-//!    durable image. A load or a rewind ends any recording in progress.
+//!    durable image. A load or a rewind ends any recording in progress. A state
+//!    of an earlier launch loads: the clock, console settings and cartridge
+//!    save it holds replace this launch's, and the session is detached.
 //! 3. **Confirmed saves.** Only a completed, retained, non-speculative field
 //!    feeds the durable writer. Run-ahead and rewind never do. An external
 //!    restore (File or Positional bytes, a rewind whose cut holds different
@@ -78,7 +80,8 @@
 //!     by itself and treats Power as "off", so it gets neither press. The
 //!     player still answers the first-boot setup screens.
 //!     [`NGP_POWER_KEY`] switches on a console that waits, without a fence,
-//!     and closes one that is on.
+//!     and closes one that is on. A close holds Power for 40 fields, because a
+//!     running BIOS shuts down only at the 31st VBlank with the button down.
 //!
 //! # Known unknowns
 //!
@@ -305,7 +308,8 @@ pub struct NgpMovieEntry {
 }
 
 /// An input recording: the File checkpoint of the start, the boot and flash
-/// records a replay must agree on, and the accepted inputs in order.
+/// records only a verified replay must agree on, and the accepted inputs in
+/// order.
 pub struct NgpMovie {
     checkpoint: Vec<u8>,
     /// The boot record of the machine the recording started on.
@@ -316,16 +320,12 @@ pub struct NgpMovie {
 }
 
 impl NgpMovie {
-    /// Restore the starting cut.
+    /// Restore the starting cut. The checkpoint holds the clock, console
+    /// profile and flash, so the launch that replays it may have other inputs.
     ///
     /// # Errors
-    /// Refuses a different RTC start or flash origin, and any incompatible File.
+    /// Refuses a checkpoint of another board, BIOS or cartridge.
     pub fn restore_start(&self, session: &mut NgpSession) -> Result<(), StateError> {
-        if self.boot != session.system.ngp_boot_record()
-            || self.flash != session.system.ngp_flash_record()
-        {
-            return Err(StateError::Incompatible);
-        }
         session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
     }
 
@@ -814,7 +814,10 @@ impl NgpSession {
                 .submit_ngp(Time::ngp(at), Input::Power(true))
                 .map_err(event_error)?;
             self.system
-                .submit_ngp(Time::ngp(at + persist::RELEASE_TICKS), Input::Power(false))
+                .submit_ngp(
+                    Time::ngp(at + persist::CLOSE_HOLD_TICKS),
+                    Input::Power(false),
+                )
                 .map_err(event_error)?;
         }
         self.cold_boot_invalidated = true;

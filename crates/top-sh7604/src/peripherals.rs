@@ -1093,6 +1093,21 @@ impl PeripheralState {
         }
     }
 
+    /// `count` one-clock steps. One step of the same length is equal as long
+    /// as it holds at most one timer tick: a compare can clear the counter.
+    #[inline]
+    pub(crate) fn play_issues(&mut self, count: u8) {
+        let select = usize::from(self.frt.control & 3);
+        let two_ticks = [16, 64, 256, 0][select];
+        if u16::from(self.frt.phase) + u16::from(count) < two_ticks {
+            self.play_step(count);
+        } else {
+            for _ in 0..count {
+                self.play_step(1);
+            }
+        }
+    }
+
     #[inline]
     pub(crate) fn play_irq(&self, mask: u8, start: u8) -> Option<(u8, u8, u8)> {
         let flags = self.frt.status & self.frt.tier & 0x8e;
@@ -1248,5 +1263,49 @@ mod tests {
         assert!(!state.boundary_frt_only());
         state.standby = 1;
         assert!(state.boundary_frt_only());
+    }
+}
+
+#[cfg(test)]
+mod play_issues_tests {
+    use super::PeripheralState;
+
+    #[test]
+    fn a_batch_of_issues_equals_single_steps() {
+        for select in 0..4 {
+            // Interval mode at every rate, stopped, and watchdog mode.
+            for wdt in (0x38..=0x3f).chain([0x18, 0x78, 0x7f]) {
+                for compare in [0, 1, 5, 0xffff] {
+                    for clear in [0, 1] {
+                        let mut batch = PeripheralState::POWER;
+                        batch.frt.control = select;
+                        batch.frt.compare = [compare, 3];
+                        batch.frt.status = clear;
+                        batch.wdt.control = wdt;
+                        batch.wdt.count = 0xfe;
+                        let mut single = batch;
+                        for step in 0..3000_usize {
+                            let count = [9, 1, 5, 8, 3, 9, 9, 2][step % 8];
+                            batch.play_issues(count);
+                            for _ in 0..count {
+                                single.play_step(1);
+                            }
+                            let (mut a, mut b) = (Bytes::default(), Bytes::default());
+                            top_state::Pod::put(&batch, &mut a);
+                            top_state::Pod::put(&single, &mut b);
+                            assert!(a.0 == b.0, "{select} {wdt} {compare} {clear} {step}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Bytes(alloc::vec::Vec<u8>);
+    impl top_state::Put for Bytes {
+        fn put(&mut self, data: &[u8]) {
+            self.0.extend_from_slice(data);
+        }
     }
 }

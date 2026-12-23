@@ -182,6 +182,8 @@ impl Game {
 pub enum GameListCommand {
     FindHacks(GameId),
     FindHack(GameId, usize),
+    /// Choose a local patch file for this game.
+    ApplyPatchFile(GameId),
     GameSettings(GameId),
     Reveal(GameId),
     LinkGameGears(GameId),
@@ -1776,6 +1778,10 @@ impl GameList {
                 }
                 if !game.details.missing && ui.button(t!("library-find-rom-hacks")).clicked() {
                     command = Some(GameListCommand::FindHacks(*id));
+                    ui.close();
+                }
+                if !game.details.missing && ui.button(t!("shell-menu-apply-patch-file")).clicked() {
+                    command = Some(GameListCommand::ApplyPatchFile(*id));
                     ui.close();
                 }
                 if game.supports_game_gear_link()
