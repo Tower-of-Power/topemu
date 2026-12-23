@@ -2,10 +2,11 @@
 //! The debugger probe of the playing session.
 
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, CdlConfig, CdlFlags, CdlSummary, MemorySearchEndian,
-    MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction, RuleId,
-    RuleSelector, SourceId, StepUnit, StopDetail, TraceConfig, TraceCpuMask, TraceRegisters,
+    AccessKind, AccessPhase, AccessSpace, CdlConfig, CdlFlags, CdlSummary, LastWriter,
+    MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction,
+    RuleId, RuleSelector, SourceId, StepUnit, StopDetail, TraceConfig, TraceCpuMask,
+    TraceRegisters, WriterOrigin,
 };
 
 use super::*;
@@ -547,4 +548,69 @@ fn the_code_and_data_log_is_by_storage_and_outlives_a_load() {
         session.cdl_read(ROM_WINDOW, 0, 1),
         Err(DebugError::Unavailable)
     );
+}
+
+#[test]
+fn the_last_writer_is_kept_until_the_timeline_breaks() {
+    let mut session = boot_program();
+    assert_eq!(session.last_writer_tracking(), Some(false));
+    assert_eq!(
+        session.last_writer(DRAM, 0x103),
+        Err(DebugError::Unavailable)
+    );
+    session.set_last_writer_tracking(true).unwrap();
+    let start = session.cut();
+    run(&mut session, ExecutionPhase::Retained);
+
+    let LastWriter::Covered {
+        from,
+        through,
+        write,
+    } = session.last_writer(DRAM, 0x103).unwrap()
+    else {
+        panic!("the store to 0x100 was not seen")
+    };
+    assert_eq!((from, through), (start, session.cut()));
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: ROM + 0x50 });
+    assert_eq!((write.source, write.value), (ARM60, 0x29));
+    // The ARM60 bus names the same byte.
+    assert_eq!(
+        session.last_writer_storage(ARM60_BUS, 0x103),
+        Some((DRAM, 0x103))
+    );
+    assert_eq!(
+        session.last_writer(ARM60_BUS, 0x103),
+        session.last_writer(DRAM, 0x103)
+    );
+    assert_eq!(session.last_writer_storage(ROM_WINDOW, 0), None);
+    assert_eq!(
+        session.last_writer(DRAM, DRAM_LEN as u64),
+        Err(DebugError::InvalidTarget)
+    );
+    assert!(matches!(
+        session.last_writer(DRAM, 0x200),
+        Ok(LastWriter::UnknownBeforeCoverage { .. })
+    ));
+
+    session.edit_memory(VRAM, 0x40, &[9]).unwrap();
+    assert!(matches!(
+        session.last_writer(VRAM, 0x40),
+        Ok(LastWriter::Covered { write, .. })
+            if write.origin == WriterOrigin::DebugMutation && write.value == 9
+    ));
+
+    let state = session.save_bytes(StateContext::SameBinary).unwrap();
+    session
+        .load_bytes(StateContext::SameBinary, &state)
+        .unwrap();
+    let cut = session.cut();
+    assert_eq!(
+        session.last_writer(DRAM, 0x103),
+        Ok(LastWriter::UnknownBeforeCoverage {
+            from: cut,
+            through: cut
+        })
+    );
+    session.set_last_writer_tracking(false).unwrap();
+    assert_eq!(session.last_writer_tracking(), Some(false));
 }
