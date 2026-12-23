@@ -156,7 +156,12 @@ pub struct ColumnStyle {
 pub struct LibraryView {
     pub mode: ViewMode,
     pub tile: TileSize,
+    /// The toolbar in the library, over a paused game and in the Developer
+    /// view.
     pub toolbar: bool,
+    /// The toolbar while a game runs in the Player view: off until the
+    /// player asks for it there (#2120).
+    pub toolbar_in_play: bool,
     pub systems_open: bool,
     pub details_open: bool,
     pub details_width: u16,
@@ -175,6 +180,7 @@ impl Default for LibraryView {
             mode: ViewMode::Table,
             tile: TileSize::Medium,
             toolbar: true,
+            toolbar_in_play: false,
             systems_open: true,
             details_open: true,
             details_width: 360,
