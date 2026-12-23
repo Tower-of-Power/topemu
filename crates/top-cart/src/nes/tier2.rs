@@ -1072,6 +1072,7 @@ mod bandai;
 mod discrete;
 pub(super) mod geometry;
 mod irq;
+mod jaleco;
 mod licensed;
 mod namco;
 
@@ -1216,6 +1217,9 @@ impl Registers {
             93 => simple && bank <= 7 && self.chr[0] == 0 && self.ram_control <= 1,
             94 => simple && bank <= 7 && self.chr[0] == 0,
             140 => simple && bank <= 3 && self.chr[0] <= 15,
+            72 => simple && bank <= 7 && self.chr[0] <= 15 && self.mode <= 15,
+            86 => simple && bank <= 3 && self.chr[0] <= 7 && self.mode == 0,
+            92 => simple && bank <= 15 && self.chr[0] <= 15 && self.mode <= 15,
             184 => simple && bank == 0 && self.chr[0] <= 7 && (4..=7).contains(&self.chr[1]),
             210 => {
                 simple
@@ -1553,6 +1557,9 @@ impl Tier2Board {
                 }
             }
             79 | 113 | 140 | 148 => [false, false, false, false],
+            72 => [false, false, true, true],
+            86 => [false, false, false, false],
+            92 => [true, true, false, false],
             87 | 184 => [true, true, true, true],
             118 | 119 => {
                 let swap = (self.state.mmc3.select & 0x40) != 0;
@@ -1739,6 +1746,9 @@ impl NesBoardTrait for Tier2Board {
             16 | 153 | 159 => self.write_bandai(addr, value, m2_cycle),
             18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
+            72 => self.write_jf17(addr, value),
+            86 => self.write_jf13(addr, value),
+            92 => self.write_jf17(addr, value),
             _ => self.write_discrete(addr, value),
         }
         None

@@ -143,6 +143,9 @@ impl Tier2Board {
                 prg16,
             ),
             79 | 87 | 113 | 140 | 148 | 184 => (bank, 32 * KIB),
+            72 => (if upper { len / prg16 - 1 } else { bank }, prg16),
+            86 => (bank, 32 * KIB),
+            92 => (if upper { bank } else { 0 }, prg16),
             _ => (self.prg_8k_bank(usize::from((addr >> 13) & 3)), 8 * KIB),
         };
         Some((bank * bytes + (usize::from(addr) & (bytes - 1))) % len)

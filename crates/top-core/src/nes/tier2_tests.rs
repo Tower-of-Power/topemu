@@ -515,6 +515,155 @@ board_case!(
     }
 );
 
+board_case!(
+    mapper_072_jaleco_strobed_latches,
+    (72, 0, 8, 16, 0, 0),
+    |cart| {
+        // Power-on banks, then a write just below the latch.
+        assert_prg(cart, 0x8001, 0);
+        assert_prg(cart, 0xc001, 14);
+        write(cart, 0x7fff, 0xc5);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // P alone loads three PRG bits and leaves CHR alone.
+        write(cart, 0x8000, 0x8d);
+        assert_prg(cart, 0x8001, 10);
+        assert_prg(cart, 0xa001, 11);
+        assert_prg(cart, 0xe001, 15);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // P stays high: no edge. C rises in the same write.
+        write(cart, 0xffff, 0xc9);
+        assert_prg(cart, 0x8001, 10);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 79);
+        // Both stay high: nothing loads.
+        write(cart, 0x8000, 0xc2);
+        assert_prg(cart, 0x8001, 10);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+        // The falling edge and the speech bits load nothing.
+        write(cart, 0x8000, 0x33);
+        assert_prg(cart, 0x8001, 10);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 72);
+        // Both strobes rise together.
+        write(cart, 0x8000, 0xc6);
+        assert_prg(cart, 0x8001, 12);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 48);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+board_case!(
+    mapper_072_jaleco_bus_conflict,
+    (72, 0, 8, 16, 0, 0),
+    |cart| {
+        // PRG page 15 drives $0F at $E001: the strobes read as 0.
+        write(cart, 0xe001, 0xc3);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0x8000, 0xc3);
+        assert_prg(cart, 0x8001, 6);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 24);
+        // The conflict byte at $E001 also releases both strobes.
+        write(cart, 0xe001, 0xc5);
+        assert_prg(cart, 0x8001, 6);
+        write(cart, 0x8000, 0xc5);
+        assert_prg(cart, 0x8001, 10);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 40);
+    }
+);
+
+board_case!(
+    mapper_092_jaleco_switches_the_upper_window,
+    (92, 0, 16, 16, 0, 0),
+    |cart| {
+        assert_prg(cart, 0xc001, 0);
+        write(cart, 0x7fff, 0xcb);
+        assert_prg(cart, 0xc001, 0);
+        // All four data bits reach the PRG bank.
+        write(cart, 0x8000, 0x8b);
+        assert_prg(cart, 0x8001, 0);
+        assert_prg(cart, 0xa001, 1);
+        assert_prg(cart, 0xc001, 22);
+        assert_prg(cart, 0xe001, 23);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0xffff, 0xce);
+        assert_prg(cart, 0xc001, 22);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 112);
+        // Page 1 drives $01 at $A001 and releases the strobes.
+        write(cart, 0xa001, 0xc4);
+        assert_prg(cart, 0xc001, 22);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 112);
+        write(cart, 0x8000, 0xc4);
+        assert_prg(cart, 0xc001, 8);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 32);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+board_case!(
+    mapper_086_jaleco_low_register_and_copies,
+    (86, 0, 8, 8, 0, 0),
+    |cart| {
+        write(cart, 0x5fff, 0x73);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0x6000, 0x62);
+        assert_prg(cart, 0x8001, 8);
+        assert_prg(cart, 0xe001, 11);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 48);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 55);
+        // Bits 7, 3 and 2 are not connected.
+        write(cart, 0x6fff, 0x8c);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // The speech register, its copy and the rest of ROM space bank nothing.
+        for addr in [0x7000, 0x7fff, 0x8000, 0xdfff, 0xf000, 0xffff] {
+            write(cart, addr, 0x73);
+            assert_prg(cart, 0x8001, 0);
+            assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        }
+        // The copy has no bus conflict: page 3 holds $03 at $E001.
+        write(cart, 0xe001, 0x51);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 40);
+        write(cart, 0xefff, 0x73);
+        assert_prg(cart, 0x8001, 12);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 56);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+#[test]
+fn jaleco_speech_boards_wrap_small_roms_and_keep_the_mirroring_pads() {
+    // (mapper, PRG 16 KiB units, bank write, switched window, page after wrap)
+    for (mapper, prg_16k, addr, value, window, page) in [
+        (72, 2, 0x8000, 0xc7, 0x8001, 2),
+        (92, 2, 0x8000, 0xcf, 0xc001, 2),
+        (86, 2, 0x6000, 0x73, 0x8001, 0),
+    ] {
+        let mut rom = Image {
+            mapper,
+            submapper: 0,
+            prg_16k,
+            chr_8k: 2,
+            prg_memory: 0,
+            chr_ram: 0,
+        }
+        .bytes();
+        rom[6] |= 1;
+        let mut sys = boot(&rom);
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
+            write(cart, addr, value);
+            assert_prg(cart, window, page);
+            assert_eq!(cart.peek_ppu(0, &CIRAM), 8);
+            assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        });
+        round_trip_and_refuse_corruption(&mut sys, &rom);
+    }
+}
+
 board_case!(mapper_088_namco_chr_a16, (88, 0, 8, 16, 0, 0), |cart| {
     write(cart, 0x8000, 2);
     write(cart, 0x8001, 5);
