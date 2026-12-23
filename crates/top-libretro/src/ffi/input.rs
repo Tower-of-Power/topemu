@@ -91,6 +91,7 @@ pub fn register_devices(environment: Environment, devices: &[PortDevice]) {
             c"Mega Anser Ten Key Pad",
             c"PS/2 keyboard (D0/D1 adapter)",
             c"PS/2 keyboard (D2/D3 adapter)",
+            c"Activator",
             c"Menacer",
             c"Justifier (1 gun)",
             c"Justifier (2 guns)",
@@ -108,7 +109,7 @@ pub fn register_devices(environment: Environment, devices: &[PortDevice]) {
     };
     let mut ports = [
         abi::ControllerInfo {
-            num_types: 10,
+            num_types: 11,
             ..info
         },
         info,

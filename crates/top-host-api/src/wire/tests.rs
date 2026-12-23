@@ -343,7 +343,7 @@ fn every_tag_has_its_golden_bytes() {
         assert_eq!(encode(&event), expected, "{event:?}");
         assert_eq!(decode_event(&mut &expected[..]), Ok(event));
     }
-    let all: Vec<u16> = (1..=38).filter(|&tag| tag != 28).collect();
+    let all: Vec<u16> = (1..=39).filter(|&tag| tag != 28).collect();
     assert_eq!(tags, all);
     for (kind, hex) in nested() {
         let event = cut(kind);
