@@ -4,11 +4,11 @@
 use top_state::pod_struct;
 
 #[derive(Clone, Copy)]
-pub(super) struct Math {
-    pub(super) factor: u8,
-    pub(super) dividend: u16,
-    pub(super) quotient: u16,
-    pub(super) product: u16,
+pub struct Math {
+    pub factor: u8,
+    pub dividend: u16,
+    pub quotient: u16,
+    pub product: u16,
     shift: u32,
     dividing: bool,
     remaining: u8,
@@ -34,19 +34,19 @@ impl Default for Math {
 }
 
 impl Math {
-    pub(super) const fn busy_state(self) -> (bool, u8) {
+    pub const fn busy_state(self) -> (bool, u8) {
         (self.dividing, self.remaining)
     }
 
-    pub(super) const fn valid(self) -> bool {
+    pub const fn valid(self) -> bool {
         self.remaining <= if self.dividing { 16 } else { 8 }
     }
 
-    pub(super) fn idle(&mut self) {
+    pub fn idle(&mut self) {
         self.remaining = 0;
     }
 
-    pub(super) fn tick(&mut self) -> bool {
+    pub fn tick(&mut self) -> bool {
         if self.remaining == 0 {
             return false;
         }
@@ -70,7 +70,7 @@ impl Math {
         self.remaining == 0
     }
 
-    pub(super) fn multiply(&mut self, value: u8, finished: bool) {
+    pub fn multiply(&mut self, value: u8, finished: bool) {
         self.product = 0;
         if self.remaining == 0 {
             self.quotient = u16::from_le_bytes([self.factor, value]);
@@ -82,7 +82,7 @@ impl Math {
         }
     }
 
-    pub(super) fn divide(&mut self, value: u8, finished: bool) {
+    pub fn divide(&mut self, value: u8, finished: bool) {
         self.product = self.dividend;
         if self.remaining == 0 && !finished {
             self.shift = u32::from(value) << 16;

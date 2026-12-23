@@ -312,11 +312,11 @@
 //!
 //! # Known unknowns
 //!
-//! - [U-3030](../../../../../docs/unknowns/U-3030-cx4-cycle-timing.md) — Silicon cycle costs and bus/IRQ transition timing.
-//! - [U-3031](../../../../../docs/unknowns/U-3031-cx4-rom-arbitration.md) — Host ROM ownership, vector overlay and open bus.
-//! - [U-3032](../../../../../docs/unknowns/U-3032-cx4-cache-dma-interlocks.md) — Forced fills, locks and DMA interlocks.
-//! - [U-3033](../../../../../docs/unknowns/U-3033-cx4-opcode-edge-cases.md) — Reserved encodings, arithmetic boundaries and stack wrap.
-//! - [U-3034](../../../../../docs/unknowns/U-3034-cx4-board-latches.md) — Dual-ROM select, reset values and IRQ acknowledgement edges.
+//! - [U-3030](../../../../docs/unknowns/U-3030-cx4-cycle-timing.md) — Silicon cycle costs and bus/IRQ transition timing.
+//! - [U-3031](../../../../docs/unknowns/U-3031-cx4-rom-arbitration.md) — Host ROM ownership, vector overlay and open bus.
+//! - [U-3032](../../../../docs/unknowns/U-3032-cx4-cache-dma-interlocks.md) — Forced fills, locks and DMA interlocks.
+//! - [U-3033](../../../../docs/unknowns/U-3033-cx4-opcode-edge-cases.md) — Reserved encodings, arithmetic boundaries and stack wrap.
+//! - [U-3034](../../../../docs/unknowns/U-3034-cx4-board-latches.md) — Dual-ROM select, reset values and IRQ acknowledgement edges.
 //!
 //! # References
 //!
@@ -437,7 +437,7 @@ use top_hg51b::{Bus as Hg51bBus, BusKind, Core, CycleResult, ReadBus as Hg51bRea
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::{DomainId, Time};
 
-use crate::snes::{Board, cart::mirror};
+use crate::{Board, cart::mirror};
 
 /// Pre-allocated volatile Data RAM block ID for Cx4 (3 KiB shared data RAM).
 pub const CX4_RAM_MEM_ID: MemId = MemId {
@@ -556,7 +556,7 @@ pub fn synthetic_data_rom(words: &[u32]) -> (Vec<u8>, Cx4FirmwareSpec) {
 /// repeat the first 4 KiB of the second mask ROM (`$100000–$100FFF`) at every
 /// 4 KiB boundary per the Mesen2 comparison contract (U-3034).
 #[must_use]
-pub(crate) fn rom_offset(two_rom: bool, rom_len: usize, address: u32) -> Option<usize> {
+pub fn rom_offset(two_rom: bool, rom_len: usize, address: u32) -> Option<usize> {
     if rom_len == 0 {
         return None;
     }
@@ -585,7 +585,7 @@ pub(crate) fn rom_offset(two_rom: bool, rom_len: usize, address: u32) -> Option<
 /// Whether `address` falls in the Cx4 host RAM / register aperture
 /// (`$00–$3F,$80–$BF:$6000–$7FFF`).
 #[must_use]
-pub(crate) const fn is_host_window(address: u32) -> bool {
+pub const fn is_host_window(address: u32) -> bool {
     let [lo, hi, bank, _] = address.to_le_bytes();
     let offset = u16::from_le_bytes([lo, hi]);
     (bank & 0x40 == 0) && (offset & 0xE000) == 0x6000
@@ -646,19 +646,19 @@ impl Cx4Scalars {
     }
 }
 
-/// Runtime Cx4 device owned by [`crate::snes::Machine`].
-pub(crate) struct Cx4 {
+/// Runtime Cx4 device owned by `top_core::snes::Machine`.
+pub struct Cx4 {
     identity: Cx4BootIdentity,
     data_bytes: Box<[u8]>,
     data_words: Box<[u32]>,
     /// 3 KiB shared volatile data RAM (`MemId` key `16`).
-    pub(crate) ram: MemBlock,
+    pub ram: MemBlock,
     /// 2 × 256-word volatile program cache RAM (`MemId` key `17`).
-    pub(crate) pram: MemBlock,
+    pub pram: MemBlock,
 }
 
 impl Cx4 {
-    pub(crate) fn from_verified(spec: Cx4BoardSpec, verified: VerifiedCx4Firmware) -> Self {
+    pub fn from_verified(spec: Cx4BoardSpec, verified: VerifiedCx4Firmware) -> Self {
         let data_words: Vec<u32> = verified
             .data_le
             .chunks_exact(3)
@@ -679,32 +679,32 @@ impl Cx4 {
     }
 
     #[must_use]
-    pub(crate) const fn identity(&self) -> Cx4BootIdentity {
+    pub const fn identity(&self) -> Cx4BootIdentity {
         self.identity
     }
 
     #[must_use]
-    pub(crate) fn data_bytes(&self) -> &[u8] {
+    pub fn data_bytes(&self) -> &[u8] {
         &self.data_bytes
     }
 
     #[must_use]
-    pub(crate) fn ram_bytes(&self) -> &[u8] {
+    pub fn ram_bytes(&self) -> &[u8] {
         self.ram.bytes()
     }
 
     #[must_use]
-    pub(crate) fn pram_bytes(&self) -> &[u8] {
+    pub fn pram_bytes(&self) -> &[u8] {
         self.pram.bytes()
     }
 
-    pub(crate) fn reset_pram(&mut self) {
+    pub fn reset_pram(&mut self) {
         let zeros = [0u8; CX4_PRAM_BYTES];
         let _ = self.pram.write(0, &zeros);
     }
 
     #[must_use]
-    pub(crate) fn peek_host(&self, core: &Core, rom: &[u8], offset: u16) -> u8 {
+    pub fn peek_host(&self, core: &Core, rom: &[u8], offset: u16) -> u8 {
         let bus = Cx4BusRead {
             rom,
             two_rom: self.identity.two_rom,
@@ -715,7 +715,7 @@ impl Cx4 {
         core.read_host(&bus, offset)
     }
 
-    pub(crate) fn write_host(&mut self, core: &mut Core, rom: &[u8], offset: u16, value: u8) {
+    pub fn write_host(&mut self, core: &mut Core, rom: &[u8], offset: u16, value: u8) {
         let mut bus = Cx4BusBridge {
             rom,
             two_rom: self.identity.two_rom,
@@ -727,7 +727,7 @@ impl Cx4 {
     }
 
     #[must_use]
-    pub(crate) fn peek_instruction(&self, core: &Core, rom: &[u8], logical_pc: u32) -> u16 {
+    pub fn peek_instruction(&self, core: &Core, rom: &[u8], logical_pc: u32) -> u16 {
         let bus = Cx4BusRead {
             rom,
             two_rom: self.identity.two_rom,
@@ -738,7 +738,7 @@ impl Cx4 {
         core.peek_instruction(&bus, logical_pc)
     }
 
-    pub(crate) fn step_cycle(&mut self, core: &mut Core, rom: &[u8]) -> CycleResult {
+    pub fn step_cycle(&mut self, core: &mut Core, rom: &[u8]) -> CycleResult {
         let mut bus = Cx4BusBridge {
             rom,
             two_rom: self.identity.two_rom,

@@ -207,7 +207,7 @@
 //!    - Power-on defaults are `CXB = $00`, `DXB = $01`, `EXB = $02`, and
 //!      `FXB = $03` (consensus \[2]\[3]\[4]\[5]).
 //!    - Physical ROM smaller than 8 MiB mirrors per the cartridge binary-decode
-//!      folding rule (`top-core/src/snes/cart.rs`, note 2). On `BSC-1L3B-01`
+//!      folding rule (`top-snes/src/cart.rs`, note 2). On `BSC-1L3B-01`
 //!      and `BSC-1L5B-01` boards with an attached BS-X memory pack, ROM
 //!      addresses with bit 22 set (1 MiB banks `4..7`) route to the memory
 //!      pack instead of mask ROM (single-source ares/bsnes \[3]\[4],
@@ -668,7 +668,7 @@
 //! 1. `TopEmu`, [M-SNES epic #651](https://github.com/Tower-of-Power/topemu/issues/651)
 //!    (decisions D1–D12 and architecture rules),
 //!    [S-SNES-CART #859](https://github.com/Tower-of-Power/topemu/issues/859)
-//!    (`crates/top-cart/src/snes/mod.rs`, `crates/top-core/src/snes/cart.rs`),
+//!    (`crates/top-cart/src/snes/mod.rs`, `crates/top-snes/src/cart.rs`),
 //!    and [S-SNES-SA1 #904](https://github.com/Tower-of-Power/topemu/issues/904).
 //! 2. `SourMesen`, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
 //!    <https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb>.
@@ -832,14 +832,14 @@
 use top_state::{MemBlock, pod_struct};
 use top_w65c816::{Cpu, CycleCompletion, CycleKind, CycleProposal, InterruptLines, Registers};
 
-use crate::snes::{
+use crate::{
     cart::{Cartridge, mirror},
-    machine::{offset, system_bank},
+    decode::{offset, system_bank},
 };
 
 const ADDRESS_MASK: u32 = 0xff_ffff;
-const RESULT_MASK: u64 = (1 << 40) - 1;
-pub(in crate::snes) const IRAM_LEN: usize = 0x800;
+pub const RESULT_MASK: u64 = (1 << 40) - 1;
+pub const IRAM_LEN: usize = 0x800;
 
 /// One completed SA-1 CPU cycle on the SNES master timeline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -851,7 +851,7 @@ pub struct Sa1Cycle {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::snes) enum Target {
+pub enum Target {
     Rom(usize),
     Iram(usize),
     Bwram(usize),
@@ -878,7 +878,7 @@ impl Target {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::snes) struct HostMap {
+pub struct HostMap {
     pub bank: [u8; 4],
     pub bw_bank: u8,
     pub cc1: bool,
@@ -886,11 +886,11 @@ pub(in crate::snes) struct HostMap {
 }
 
 impl HostMap {
-    pub(in crate::snes) fn target(self, address: u32) -> Target {
+    pub fn target(self, address: u32) -> Target {
         decode(address, self.bank, self.bw_bank, false)
     }
 
-    pub(in crate::snes) fn vector_register(self, address: u32) -> Option<u16> {
+    pub fn vector_register(self, address: u32) -> Option<u16> {
         match address {
             0xffea..=0xffeb if self.vector_switch & 0x10 != 0 => {
                 Some(offset(address) - 0xffea + 0x220c)
@@ -956,11 +956,11 @@ pod_struct!(Pending {
 });
 
 #[derive(Clone, Copy, Default)]
-struct Math {
-    remaining: u8,
-    mode: u8,
-    a: u16,
-    b: u16,
+pub struct Math {
+    pub remaining: u8,
+    pub mode: u8,
+    pub a: u16,
+    pub b: u16,
 }
 
 pod_struct!(Math {
@@ -969,13 +969,13 @@ pod_struct!(Math {
 
 #[derive(Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)] // Independent bus, DMA, CPU and math latches.
-pub(in crate::snes) struct Sa1Scalars {
+pub struct Sa1Scalars {
     cpu: Cpu,
     pending: Option<Pending>,
     // Write registers from CCNT (2200) through VDAB (225B).
-    regs: [u8; 92],
-    host_flags: u8,
-    flags: u8,
+    pub regs: [u8; 92],
+    pub host_flags: u8,
+    pub flags: u8,
     mdr: u8,
     host_bus: u8,
     host_fast: bool,
@@ -985,15 +985,15 @@ pub(in crate::snes) struct Sa1Scalars {
     prefetch: u8,
     dma_clocks: u8,
     dma_active: bool,
-    cc1: bool,
-    cc2_row: u8,
-    math: Math,
-    result: u64,
-    overflow: bool,
-    vbit: u8,
-    h: u16,
+    pub cc1: bool,
+    pub cc2_row: u8,
+    pub math: Math,
+    pub result: u64,
+    pub overflow: bool,
+    pub vbit: u8,
+    pub h: u16,
     v: u16,
-    latched_h: u16,
+    pub latched_h: u16,
     latched_v: u16,
 }
 
@@ -1043,7 +1043,7 @@ impl Default for Sa1Scalars {
 }
 
 impl Sa1Scalars {
-    pub(in crate::snes) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.cpu
             .valid_continuation(self.pending.map(|cycle| cycle.pins))
             && self
@@ -1063,19 +1063,19 @@ impl Sa1Scalars {
                 .all(|count| count < 512)
     }
 
-    fn reg(&self, reg: u16) -> u8 {
+    pub fn reg(&self, reg: u16) -> u8 {
         self.regs[usize::from(reg - 0x2200)]
     }
 
-    fn set(&mut self, reg: u16, value: u8) {
+    pub fn set(&mut self, reg: u16, value: u8) {
         self.regs[usize::from(reg - 0x2200)] = value;
     }
 
-    fn word(&self, reg: u16) -> u16 {
+    pub fn word(&self, reg: u16) -> u16 {
         u16::from_le_bytes([self.reg(reg), self.reg(reg + 1)])
     }
 
-    fn addr(&self, reg: u16) -> u32 {
+    pub fn addr(&self, reg: u16) -> u32 {
         u32::from_le_bytes([self.reg(reg), self.reg(reg + 1), self.reg(reg + 2), 0])
     }
 
@@ -1096,7 +1096,7 @@ impl Sa1Scalars {
     }
 
     #[inline]
-    pub(in crate::snes) fn host_map(&self) -> HostMap {
+    pub fn host_map(&self) -> HostMap {
         HostMap {
             bank: self.banks(),
             bw_bank: self.reg(0x2224),
@@ -1106,20 +1106,20 @@ impl Sa1Scalars {
     }
 
     #[inline]
-    pub(in crate::snes) fn host_access(&mut self, address: u32, fast: bool) {
+    pub fn host_access(&mut self, address: u32, fast: bool) {
         self.host_bus = self.host_map().target(address).class();
         self.host_fast = fast;
     }
 
-    pub(in crate::snes) fn host_irq(&self) -> bool {
+    pub fn host_irq(&self) -> bool {
         self.host_flags & self.reg(0x2201) & 0xa0 != 0
     }
 
-    pub(in crate::snes) fn registers(&self) -> Registers {
+    pub fn registers(&self) -> Registers {
         self.cpu.registers()
     }
 
-    pub(in crate::snes) fn pending_pc(&self) -> Option<u32> {
+    pub fn pending_pc(&self) -> Option<u32> {
         let cycle = self.pending?;
         (!self.paused()
             && !self.dma_active
@@ -1133,7 +1133,7 @@ impl Sa1Scalars {
         self.reg(0x2200) & 0x60 != 0
     }
 
-    fn lines(&self) -> InterruptLines {
+    pub fn lines(&self) -> InterruptLines {
         let pending = self.flags & self.reg(0x220a);
         InterruptLines {
             irq: pending & 0xe0 != 0,
@@ -1143,7 +1143,7 @@ impl Sa1Scalars {
     }
 
     #[inline]
-    pub(in crate::snes) fn host_peek(
+    pub fn host_peek(
         &self,
         cart: &Cartridge,
         iram: &MemBlock,
@@ -1170,11 +1170,7 @@ impl Sa1Scalars {
     }
 
     #[inline]
-    pub(in crate::snes) fn host_read_plain_rom(
-        &self,
-        cart: &Cartridge,
-        address: u32,
-    ) -> Option<u8> {
+    pub fn host_read_plain_rom(&self, cart: &Cartridge, address: u32) -> Option<u8> {
         if matches!(address, 0xffea..=0xffeb | 0xffee..=0xffef) || !cart.cheats_empty() {
             return None;
         }
@@ -1200,7 +1196,7 @@ impl Sa1Scalars {
     }
 
     #[inline]
-    pub(in crate::snes) fn host_read(
+    pub fn host_read(
         &mut self,
         cart: &Cartridge,
         iram: &mut MemBlock,
@@ -1227,7 +1223,7 @@ impl Sa1Scalars {
         self.host_peek(cart, iram, address, open)
     }
 
-    pub(in crate::snes) fn host_write(
+    pub fn host_write(
         &mut self,
         cart: &mut Cartridge,
         iram: &mut MemBlock,
@@ -1243,7 +1239,7 @@ impl Sa1Scalars {
         true
     }
 
-    pub(in crate::snes) fn peek(&self, cart: &Cartridge, iram: &MemBlock, address: u32) -> u8 {
+    pub fn peek(&self, cart: &Cartridge, iram: &MemBlock, address: u32) -> u8 {
         let target = self.target(address);
         match target {
             Target::Register(reg) => self.peek_reg(cart, iram, reg),
@@ -1252,7 +1248,7 @@ impl Sa1Scalars {
     }
 
     #[inline]
-    fn target(&self, address: u32) -> Target {
+    pub fn target(&self, address: u32) -> Target {
         decode(address, self.banks(), self.reg(0x2225), true)
     }
 
@@ -1301,7 +1297,7 @@ impl Sa1Scalars {
     }
 
     #[inline]
-    fn write_memory(
+    pub fn write_memory(
         &self,
         cart: &mut Cartridge,
         iram: &mut MemBlock,
@@ -1339,7 +1335,7 @@ impl Sa1Scalars {
         }
     }
 
-    fn write_reg(&mut self, iram: &mut MemBlock, reg: u16, value: u8, sa1: bool) {
+    pub fn write_reg(&mut self, iram: &mut MemBlock, reg: u16, value: u8, sa1: bool) {
         let old = match (sa1, reg) {
             (false, 0x2200..=0x2208 | 0x2220..=0x2224 | 0x2226 | 0x2228..=0x2229)
             | (
@@ -1398,7 +1394,7 @@ impl Sa1Scalars {
         }
     }
 
-    fn peek_reg(&self, cart: &Cartridge, iram: &MemBlock, reg: u16) -> u8 {
+    pub fn peek_reg(&self, cart: &Cartridge, iram: &MemBlock, reg: u16) -> u8 {
         match reg {
             0x2301 => self.flags | (self.reg(0x2200) & 15),
             0x2302 => self.h.to_le_bytes()[0],
@@ -1431,7 +1427,7 @@ impl Sa1Scalars {
         self.vbit = next & 7;
     }
 
-    fn tick_timer(&mut self, pal: bool) {
+    pub fn tick_timer(&mut self, pal: bool) {
         let mode = self.reg(0x2210);
         let (width, height) = if mode & 0x80 == 0 {
             (341, if pal { 312 } else { 262 })
@@ -1458,7 +1454,7 @@ impl Sa1Scalars {
         }
     }
 
-    fn tick_math(&mut self) {
+    pub fn tick_math(&mut self) {
         let math = &mut self.math;
         if math.remaining == 0 {
             return;
@@ -1612,7 +1608,7 @@ impl Sa1Scalars {
         self.cc2_row = (self.cc2_row + 1) & 15;
     }
 
-    pub(in crate::snes) fn tick(
+    pub fn tick(
         &mut self,
         cart: &mut Cartridge,
         iram: &mut MemBlock,
@@ -1719,7 +1715,7 @@ impl Sa1Scalars {
     /// in Play mode without constructing `Sa1Cycle` trace records or copying
     /// full register snapshots per cycle.
     #[inline]
-    pub(in crate::snes) fn tick_batch_play(
+    pub fn tick_batch_play(
         &mut self,
         cart: &mut Cartridge,
         iram: &mut MemBlock,
@@ -1849,7 +1845,7 @@ impl Sa1Scalars {
         }
     }
 
-    fn read_reg(&mut self, cart: &Cartridge, iram: &MemBlock, reg: u16) -> u8 {
+    pub fn read_reg(&mut self, cart: &Cartridge, iram: &MemBlock, reg: u16) -> u8 {
         let data = self.peek_reg(cart, iram, reg);
         if reg == 0x2302 {
             self.latched_h = self.h;
@@ -1879,7 +1875,7 @@ fn plane(pixels: impl Fn(usize) -> u8, p: usize) -> u8 {
     (0..8).fold(0, |bits, x| bits | (((pixels(x) >> p) & 1) << (7 - x)))
 }
 
-fn plane_offset(p: usize) -> usize {
+pub fn plane_offset(p: usize) -> usize {
     (p / 2) * 16 + (p & 1)
 }
 
@@ -1897,6 +1893,3 @@ fn branch_taken(opcode: u8, status: u8) -> bool {
         _ => false,
     }
 }
-
-#[cfg(test)]
-mod tests;
