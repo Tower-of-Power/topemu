@@ -51,6 +51,30 @@ pub enum BenchEvent {
     },
 }
 
+/// Why the log does not hold a change of a seat. It is for a label only, so a
+/// value without a name here is kept and shown as a number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TaintReason(pub u8);
+
+impl TaintReason {
+    /// A write by the debugger.
+    pub const DEBUGGER: Self = Self(1);
+    /// A write by a tool or a script.
+    pub const TOOL: Self = Self(2);
+    pub const OTHER: Self = Self(3);
+}
+
+/// Where a log stands: `turns` turns are complete and its first `records`
+/// records are applied (ADR-0042 §2.1).
+///
+/// Records are admitted at a boundary before its turn runs, so a turn alone
+/// does not say it. Positions of one log are ordered in time.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Position {
+    pub turns: u64,
+    pub records: u64,
+}
+
 /// One accepted record. `turn` is the number of turns completed before it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Record {
@@ -63,13 +87,20 @@ pub enum Record {
         turn: u64,
         event: BenchEvent,
     },
+    /// The seat's state changed here by a route the log does not hold
+    /// (ADR-0042 §2.6, L6). Only a [`crate::Recorder`] writes it.
+    Taint {
+        turn: u64,
+        seat: SeatIndex,
+        reason: TaintReason,
+    },
 }
 
 impl Record {
     #[must_use]
     pub const fn turn(&self) -> u64 {
         match self {
-            Self::Input { turn, .. } | Self::Bench { turn, .. } => *turn,
+            Self::Input { turn, .. } | Self::Bench { turn, .. } | Self::Taint { turn, .. } => *turn,
         }
     }
 }
@@ -84,6 +115,20 @@ impl BenchLog {
     #[must_use]
     pub fn records(&self) -> &[Record] {
         &self.records
+    }
+
+    /// Whether the log can stand at `at`: every record before it was admitted
+    /// by then and none after it was admitted earlier.
+    #[must_use]
+    pub fn holds(&self, at: Position) -> bool {
+        let Some((before, after)) = usize::try_from(at.records)
+            .ok()
+            .and_then(|records| self.records.split_at_checked(records))
+        else {
+            return false;
+        };
+        before.last().is_none_or(|record| record.turn() <= at.turns)
+            && after.first().is_none_or(|record| record.turn() >= at.turns)
     }
 
     /// The caller has checked that turn numbers never decrease.
@@ -186,6 +231,9 @@ impl<'a> Replay<'a> {
                     // record was made, too.
                     bench.apply(event.clone()).map_err(ReplayError::Bench)?;
                 }
+                // Nothing to apply: the change itself is what the log lacks.
+                // The bench does not log it either.
+                Record::Taint { .. } => {}
             }
             self.records = rest;
         }

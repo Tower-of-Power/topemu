@@ -233,7 +233,7 @@ impl Running {
     ) {
         log.detail(format_args!("Active settings:"));
         let integrity = runtime
-            .inspect(|_, integrity| integrity)
+            .inspect(|_, inspected| inspected.report)
             .ok()
             .and_then(|reply| reply.recv_timeout(Duration::from_millis(100)).ok());
         if let Some(integrity) = integrity {

@@ -242,25 +242,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let achievements_span = staged.trace.step("achievements_prepare");
             let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
             // A game on a bench earns no achievements (ADR-0040 §2.9).
-            let mut enter_integrity = false;
             if on_bench {
                 self.achievements.unload_game();
             } else {
-                self.achievements.block_hardcore(staged.hardcore_blocker());
-                let ra_prep = self.achievements.prepare_launch(
-                    &self.config.settings,
-                    &staged.key,
-                    cheats_enabled,
-                    rewind_enabled,
-                    self.show_debugger,
-                    staged.achievement_media(),
-                );
-                options.achievement_hook = ra_prep.hook;
-                enter_integrity = ra_prep.enter_integrity;
+                options.achievement_hook = self
+                    .achievements
+                    .launch_hook(&self.config.settings, staged.achievement_media().as_ref());
             }
-            for line in self.achievements.drain_logs() {
-                self.diagnostic(format_args!("{line}"));
-            }
+            let judged = self.config.settings.retroachievements.enabled
+                && staged.achievement_media().is_some();
             drop(achievements_span);
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
@@ -281,15 +271,42 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     core.send(Command::Performance(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
+                let entries = core
+                    .runtime
+                    .inspect(|_, inspected| inspected.entries)
+                    .map_err(|e| staged.refusal(&e))?;
+                // Hardcore is judged from the settings the session runs with,
+                // so the launch waits for them. No answer means that the core
+                // thread has gone, which is a failed start.
+                let entries = if judged {
+                    entries.recv().map_err(|_| {
+                        staged.refusal(&io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "The core stopped while the game was starting.",
+                        ))
+                    })?
+                } else {
+                    Vec::new()
+                };
+                self.achievements.block_hardcore(staged.hardcore_blocker());
+                let enter_integrity = self.achievements.prepare_launch(
+                    &self.config.settings,
+                    &staged.key,
+                    cheats_enabled,
+                    rewind_enabled,
+                    self.show_debugger,
+                    staged.achievement_media(),
+                    entries,
+                );
                 if enter_integrity {
                     core.send(Command::SetIntegrityMode(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
-                core.runtime
-                    .inspect(|_, _| ())
-                    .map_err(|e| staged.refusal(&e))?;
                 Ok(core)
             });
+            for line in self.achievements.drain_logs() {
+                self.diagnostic(format_args!("{line}"));
+            }
             match result {
                 Ok(started) => break (started, audio, gate),
                 Err(refusal) => {
@@ -582,6 +599,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_audio_panel: false,
             jag_device_capture: None,
             jag_bus_timeline_capture: false,
+            guest_faults_capture: None,
             event_feed: None,
             refresh: true,
             display_rate: None,

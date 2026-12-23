@@ -96,7 +96,7 @@ pub enum GpioReadback {
 }
 
 /// The three overlay registers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Gpio {
     #[id(1)]
     latch: u8,
@@ -126,6 +126,8 @@ impl GpioRegister {
 }
 
 impl Gpio {
+    /// Reset clears the data latch and the read enable, and sets all four
+    /// pins to input (note 1).
     pub(super) const COLD: Self = Self {
         latch: 0,
         direction: 0,

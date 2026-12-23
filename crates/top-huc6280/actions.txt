@@ -1,6 +1,6 @@
-behaviour_rev 1
+behaviour_rev 1 737fb4185521589b Added since the lock: run_memory, which runs whole memory-only bus cycles to the state step reaches at the same clock, read-only queries, debugger register edits, and a written-out power-on state with the derived values. The TSB/TRB flag rule is the locked one: alu.rs is unchanged.
 Alu 1 Next
-Bus 1 Next
-Core 1 Next
+Bus 1 Next c4cdfcfe272676fa Only the Memory trait and the MemoryRun result of run_memory were added.
+Core 1 Next 2857cbc76b5770c8 run_memory applies the same sampling, commit and step selection as step. The rest is debugger access, read-only queries, a shared decode table and the written-out power-on state.
 Io 1 Next
 Micro 1 Next
