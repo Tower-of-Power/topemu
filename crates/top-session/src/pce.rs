@@ -695,7 +695,7 @@ pub fn pce_option_schema() -> [OptionDef; 3] {
                 .collect(),
             default: "off".into(),
             takes_effect_on_load: false,
-            enhancement: Some(top_host_api::EnhancementClass::FinalPresentation),
+            enhancement: Some(top_host_api::EnhancementClass::InformedPresentation),
         },
         OptionDef {
             key: PCE_LCD_KEY.into(),

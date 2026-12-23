@@ -464,6 +464,12 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
     of a debugger write, is listed as a row with the id `unlisted:<class>`
     (`unlisted:machine-altering`, for example), kind 1, value `on`, not at
     its default. The list so never admits what the report refuses.
+
+    A key that the report carries and the schema does not know stays
+    configuration for now, because reports still carry facts of the machine in
+    `options`. The fail-closed rule for unknown keys lands with the step that
+    removes `enhancements`, which also moves those facts out of `options`: they
+    belong to the manifest fields of the seat above, not to this list.
   - `IntegrityReport` becomes a view of the list. The achievements policy
     reads classes from it. The loose `enhancements` list goes away.
   - Entries are sorted by `(class, kind, id)`, so two equal sets have equal

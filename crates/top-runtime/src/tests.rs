@@ -6,7 +6,7 @@ mod vsync;
 use super::*;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    num::NonZeroU64,
+    num::{NonZeroU8, NonZeroU64},
     sync::atomic::{AtomicU64, Ordering},
 };
 use top_gfx::FramePacket;
@@ -2269,6 +2269,37 @@ fn workspace_admits_edits_only_when_paused_and_publishes_changes() {
             .recv()
             .unwrap(),
         Some(true)
+    );
+}
+
+#[test]
+fn inspect_hands_out_the_active_entry_list() {
+    let (rt, _) = Runtime::spawn(VirtualClock::default(), None, |_| Ok(native(None))).unwrap();
+    let inspected = rt.inspect(|_, inspected| inspected).unwrap();
+    let Inspected { report, entries } = inspected.recv().unwrap();
+    for (key, value) in &report.options {
+        let row = entries.iter().find(|row| row.id == *key).unwrap();
+        assert_eq!(row.value, *value, "{key}");
+    }
+    assert_eq!(refused_class(IntegrityClaim::Hardcore, &entries), None);
+}
+
+/// The PC Engine report is empty, so the list takes the depth from the
+/// session's option.
+#[test]
+fn an_option_the_report_leaves_out_is_listed_with_its_live_value() {
+    let rom = [0xea; 0x2000];
+    let profile = top_core::pce::PceProfile::default();
+    let mut session = top_session::PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap();
+    session.set_run_ahead(NonZeroU8::new(1));
+    let Inspected { report, entries } = Inspected::of(&mut session);
+    assert!(report.options.is_empty());
+    let key = top_session::PCE_RUN_AHEAD_KEY;
+    let row = entries.iter().find(|row| row.id == key).unwrap();
+    assert_eq!((row.value.as_str(), row.default), ("1", false));
+    assert_eq!(
+        refused_class(IntegrityClaim::Hardcore, &entries),
+        Some(EnhancementClass::InformedPresentation)
     );
 }
 

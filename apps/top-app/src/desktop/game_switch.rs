@@ -24,6 +24,10 @@ use crate::{
     load_error::{self, Problem},
 };
 
+/// How long a launch waits for the settings of the session it has started.
+/// Past it the game starts without Hardcore.
+const ENTRIES_WAIT: Duration = Duration::from_secs(1);
+
 /// What a test runs between a switch's hold and its answer.
 #[cfg(test)]
 pub(super) type AfterHoldSent = Box<dyn FnOnce(&top_runtime::Runtime)>;
@@ -242,25 +246,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let achievements_span = staged.trace.step("achievements_prepare");
             let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
             // A game on a bench earns no achievements (ADR-0040 §2.9).
-            let mut enter_integrity = false;
             if on_bench {
                 self.achievements.unload_game();
             } else {
-                self.achievements.block_hardcore(staged.hardcore_blocker());
-                let ra_prep = self.achievements.prepare_launch(
-                    &self.config.settings,
-                    &staged.key,
-                    cheats_enabled,
-                    rewind_enabled,
-                    self.show_debugger,
-                    staged.achievement_media(),
-                );
-                options.achievement_hook = ra_prep.hook;
-                enter_integrity = ra_prep.enter_integrity;
+                options.achievement_hook = self
+                    .achievements
+                    .launch_hook(&self.config.settings, staged.achievement_media().as_ref());
             }
-            for line in self.achievements.drain_logs() {
-                self.diagnostic(format_args!("{line}"));
-            }
+            let earns = options.achievement_hook.is_some();
             drop(achievements_span);
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
@@ -281,15 +274,34 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     core.send(Command::Performance(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
+                let entries = core
+                    .runtime
+                    .inspect(|_, inspected| inspected.entries)
+                    .map_err(|e| staged.refusal(&e))?;
+                // Hardcore is judged from the settings the session runs with,
+                // so the launch waits for them when it can earn anything.
+                let entries = earns
+                    .then(|| entries.recv_timeout(ENTRIES_WAIT).ok())
+                    .flatten();
+                self.achievements.block_hardcore(staged.hardcore_blocker());
+                let enter_integrity = self.achievements.prepare_launch(
+                    &self.config.settings,
+                    &staged.key,
+                    cheats_enabled,
+                    rewind_enabled,
+                    self.show_debugger,
+                    staged.achievement_media(),
+                    entries,
+                );
                 if enter_integrity {
                     core.send(Command::SetIntegrityMode(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
-                core.runtime
-                    .inspect(|_, _| ())
-                    .map_err(|e| staged.refusal(&e))?;
                 Ok(core)
             });
+            for line in self.achievements.drain_logs() {
+                self.diagnostic(format_args!("{line}"));
+            }
             match result {
                 Ok(started) => break (started, audio, gate),
                 Err(refusal) => {

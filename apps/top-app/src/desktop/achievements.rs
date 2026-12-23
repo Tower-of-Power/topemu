@@ -46,8 +46,8 @@ use top_achievements::{
     hosted_console_for_core, validate_badge_key,
 };
 use top_host_api::{
-    EnhancementClass, IntegrityReport,
     achievements::{AchievementConsole, AchievementMemory},
+    wire::Entry,
 };
 use top_runtime::{
     AchievementHook,
@@ -177,21 +177,24 @@ enum ServiceCommand {
         bytes: Vec<u8>,
         path_hint: Option<String>,
         is_patched: bool,
-        integrity: IntegrityReport,
+        entries: Vec<Entry>,
+        hardcore_blocker: Option<String>,
     },
     LoadDiscPath {
         build_id: String,
         console: AchievementConsole,
         disc_paths: Vec<PathBuf>,
         initial: usize,
-        integrity: IntegrityReport,
+        entries: Vec<Entry>,
+        hardcore_blocker: Option<String>,
     },
     LoadHostedCartridge {
         build_id: String,
         console: AchievementConsole,
         bytes: Vec<u8>,
         path_hint: Option<String>,
-        integrity: IntegrityReport,
+        entries: Vec<Entry>,
+        hardcore_blocker: Option<String>,
         hosted_core: HostedCoreInfo,
     },
     LoadHostedDiscPath {
@@ -199,7 +202,8 @@ enum ServiceCommand {
         console: AchievementConsole,
         disc_paths: Vec<PathBuf>,
         initial: usize,
-        integrity: IntegrityReport,
+        entries: Vec<Entry>,
+        hardcore_blocker: Option<String>,
         hosted_core: HostedCoreInfo,
     },
     UnloadGame,
@@ -303,7 +307,8 @@ impl OwnerState {
                 bytes,
                 path_hint,
                 is_patched,
-                integrity,
+                entries,
+                hardcore_blocker,
             } => {
                 self.disc_console = None;
                 self.disc_paths.clear();
@@ -313,7 +318,8 @@ impl OwnerState {
                     build_id: &build_id,
                     console: Some(console),
                     content: &content,
-                    integrity: &integrity,
+                    entries: &entries,
+                    hardcore_blocker: hardcore_blocker.as_deref(),
                     hosted_core: None,
                 };
                 let media = CartridgeMedia {
@@ -330,7 +336,8 @@ impl OwnerState {
                 console,
                 disc_paths,
                 initial,
-                integrity,
+                entries,
+                hardcore_blocker,
             } => {
                 let Some(path) = disc_paths.get(initial).cloned() else {
                     self.emit_error("no disc image available for achievements");
@@ -353,7 +360,8 @@ impl OwnerState {
                     build_id: &build_id,
                     console: Some(console),
                     content: &content,
-                    integrity: &integrity,
+                    entries: &entries,
+                    hardcore_blocker: hardcore_blocker.as_deref(),
                     hosted_core: None,
                 };
                 if let Err(err) = self.service.load_disc_path(&req, &path) {
@@ -365,7 +373,8 @@ impl OwnerState {
                 console,
                 bytes,
                 path_hint,
-                integrity,
+                entries,
+                hardcore_blocker,
                 hosted_core,
             } => {
                 self.disc_console = None;
@@ -376,7 +385,8 @@ impl OwnerState {
                     build_id: &build_id,
                     console: Some(console),
                     content: &content,
-                    integrity: &integrity,
+                    entries: &entries,
+                    hardcore_blocker: hardcore_blocker.as_deref(),
                     hosted_core: Some(&hosted_core),
                 };
                 let media = CartridgeMedia {
@@ -393,7 +403,8 @@ impl OwnerState {
                 console,
                 disc_paths,
                 initial,
-                integrity,
+                entries,
+                hardcore_blocker,
                 hosted_core,
             } => {
                 let Some(path) = disc_paths.get(initial).cloned() else {
@@ -417,7 +428,8 @@ impl OwnerState {
                     build_id: &build_id,
                     console: Some(console),
                     content: &content,
-                    integrity: &integrity,
+                    entries: &entries,
+                    hardcore_blocker: hardcore_blocker.as_deref(),
                     hosted_core: Some(&hosted_core),
                 };
                 if let Err(err) = self.service.load_disc_path(&req, &path) {
@@ -721,12 +733,6 @@ pub(super) enum EditOutcome {
 pub(super) struct PollOutcome {
     pub save_config: bool,
     pub changed: bool,
-}
-
-/// Result of preparing a game launch for `RetroAchievements`.
-pub(super) struct LaunchPrep {
-    pub hook: Option<Box<dyn AchievementHook>>,
-    pub enter_integrity: bool,
 }
 
 /// Builds the sidecar path storing Softcore achievement progress alongside a
@@ -1156,9 +1162,49 @@ impl DesktopAchievements {
         self.machine_blocker = reason;
     }
 
-    /// Evaluates eligibility, starts game identification, and returns the hook
-    /// to pass in `RuntimeOptions::achievement_hook`.
-    #[allow(clippy::too_many_lines)]
+    /// The hook to pass in `RuntimeOptions::achievement_hook`, or `None` when
+    /// the launch earns no achievements. Eligibility waits for
+    /// [`Self::prepare_launch`], which judges the session itself.
+    pub(super) fn launch_hook(
+        &self,
+        config: &Config,
+        media: Option<&AchievementMedia<'_>>,
+    ) -> Option<Box<dyn AchievementHook>> {
+        if !config.retroachievements.enabled {
+            return None;
+        }
+        let (console, hosted) = match media? {
+            AchievementMedia::Cartridge { console, .. }
+            | AchievementMedia::DiscPath { console, .. } => (*console, false),
+            AchievementMedia::Hosted {
+                system_name,
+                extension,
+                rom_path,
+                rom_bytes,
+                ..
+            } => {
+                if rom_path.is_none() && rom_bytes.is_none() {
+                    return None;
+                }
+                (hosted_console_for_core(system_name, extension)?, true)
+            }
+        };
+        let owner = self.owner.as_ref()?;
+        Some(Box::new(DesktopAchievementHook {
+            cmd_tx: owner.cmd_tx.clone(),
+            buf_pool: Arc::clone(&owner.buf_pool),
+            frames_in_flight: Arc::clone(&owner.frames_in_flight),
+            hardcore: Arc::clone(&self.hardcore_active),
+            console: Some(console),
+            hosted,
+        }))
+    }
+
+    /// Evaluates eligibility for the session that has just started, begins
+    /// game identification, and returns whether the session must enter
+    /// integrity mode. `entries` is the session's own active-entry list;
+    /// without it Hardcore is refused.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) fn prepare_launch(
         &mut self,
         config: &Config,
@@ -1167,7 +1213,8 @@ impl DesktopAchievements {
         rewind_enabled: bool,
         debugger_open: bool,
         media: Option<AchievementMedia<'_>>,
-    ) -> LaunchPrep {
+        entries: Option<Vec<Entry>>,
+    ) -> bool {
         self.last_ineligible_reason = None;
         self.last_error = None;
         self.reset_prompt = None;
@@ -1179,10 +1226,7 @@ impl DesktopAchievements {
         if !ra.enabled {
             self.game_active = false;
             self.hardcore_active.store(false, Ordering::Release);
-            return LaunchPrep {
-                hook: None,
-                enter_integrity: false,
-            };
+            return false;
         }
 
         let Some(media) = media else {
@@ -1190,10 +1234,7 @@ impl DesktopAchievements {
             self.hardcore_active.store(false, Ordering::Release);
             self.push_log("RA skipped: unsupported or deferred system");
             self.send(ServiceCommand::UnloadGame);
-            return LaunchPrep {
-                hook: None,
-                enter_integrity: false,
-            };
+            return false;
         };
 
         let run_ahead = configured_run_ahead(config, game_key);
@@ -1203,15 +1244,17 @@ impl DesktopAchievements {
             rewind_enabled,
             debugger_open,
             // No desktop launch-time informed-presentation pack exists yet;
-            // the session's IntegrityReport and EligibilityPolicy stay authoritative.
+            // the session's entry list and EligibilityPolicy stay authoritative.
             false,
         )
-        .or_else(|| machine_blocker.map(str::to_owned));
-        let mut integrity = IntegrityReport::default();
+        .or_else(|| machine_blocker.map(str::to_owned))
+        .or_else(|| {
+            entries
+                .is_none()
+                .then(|| "The settings of the running game could not be read.".to_owned())
+        });
+        let entries = entries.unwrap_or_default();
         if let Some(reason) = &blocker {
-            integrity
-                .enhancements
-                .push(EnhancementClass::MachineAltering);
             self.push_log(&format!("RA Hardcore disqualified at launch: {reason}"));
             if ra.hardcore {
                 self.last_ineligible_reason = Some(reason.clone());
@@ -1236,7 +1279,8 @@ impl DesktopAchievements {
                 ra,
                 &build_id,
                 wants_hardcore,
-                &integrity,
+                entries,
+                blocker,
                 core_name,
                 core_version,
                 system_name,
@@ -1276,7 +1320,8 @@ impl DesktopAchievements {
                     bytes: bytes.to_vec(),
                     path_hint: path_hint.map(str::to_owned),
                     is_patched,
-                    integrity: integrity.clone(),
+                    entries: entries.clone(),
+                    hardcore_blocker: blocker.clone(),
                 });
                 (console, identity)
             }
@@ -1303,7 +1348,8 @@ impl DesktopAchievements {
                     console,
                     disc_paths,
                     initial,
-                    integrity: integrity.clone(),
+                    entries: entries.clone(),
+                    hardcore_blocker: blocker.clone(),
                 });
                 (console, identity)
             }
@@ -1314,7 +1360,8 @@ impl DesktopAchievements {
             build_id: &build_id,
             console: Some(console),
             content: &content_identity,
-            integrity: &integrity,
+            entries: &entries,
+            hardcore_blocker: blocker.as_deref(),
             hosted_core: None,
         });
         let enter_integrity = wants_hardcore && decision.hardcore_allowed();
@@ -1329,21 +1376,7 @@ impl DesktopAchievements {
         }
 
         self.game_active = true;
-        let hook = self.owner.as_ref().map(|owner| {
-            Box::new(DesktopAchievementHook {
-                cmd_tx: owner.cmd_tx.clone(),
-                buf_pool: Arc::clone(&owner.buf_pool),
-                frames_in_flight: Arc::clone(&owner.frames_in_flight),
-                hardcore: Arc::clone(&self.hardcore_active),
-                console: Some(console),
-                hosted: false,
-            }) as Box<dyn AchievementHook>
-        });
-
-        LaunchPrep {
-            hook,
-            enter_integrity,
-        }
+        enter_integrity
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1352,7 +1385,8 @@ impl DesktopAchievements {
         ra: &RetroAchievementsConfig,
         build_id: &str,
         wants_hardcore: bool,
-        integrity: &IntegrityReport,
+        entries: Vec<Entry>,
+        hardcore_blocker: Option<String>,
         core_name: &str,
         core_version: &str,
         system_name: &str,
@@ -1361,7 +1395,7 @@ impl DesktopAchievements {
         rom_path: Option<&Path>,
         rom_bytes: Option<&[u8]>,
         is_disc: bool,
-    ) -> LaunchPrep {
+    ) -> bool {
         let console = hosted_console_for_core(system_name, extension);
         let path_hint = rom_path
             .and_then(|path| path.file_name())
@@ -1380,10 +1414,7 @@ impl DesktopAchievements {
             self.hardcore_active.store(false, Ordering::Release);
             self.push_log("RA skipped for hosted core without content");
             self.send(ServiceCommand::UnloadGame);
-            return LaunchPrep {
-                hook: None,
-                enter_integrity: false,
-            };
+            return false;
         };
 
         let policy = desktop_policy();
@@ -1394,7 +1425,8 @@ impl DesktopAchievements {
             core_version,
             console,
             &content_identity,
-            integrity,
+            &entries,
+            hardcore_blocker.as_deref(),
             core_options,
         );
         if !decision.softcore_allowed() {
@@ -1407,20 +1439,14 @@ impl DesktopAchievements {
                 ));
             }
             self.send(ServiceCommand::UnloadGame);
-            return LaunchPrep {
-                hook: None,
-                enter_integrity: false,
-            };
+            return false;
         }
 
         let Some(console) = console else {
             self.game_active = false;
             self.hardcore_active.store(false, Ordering::Release);
             self.send(ServiceCommand::UnloadGame);
-            return LaunchPrep {
-                hook: None,
-                enter_integrity: false,
-            };
+            return false;
         };
 
         let enter_integrity = wants_hardcore && decision.hardcore_allowed();
@@ -1457,7 +1483,8 @@ impl DesktopAchievements {
                 console,
                 bytes: bytes.to_vec(),
                 path_hint: path_hint.map(str::to_owned),
-                integrity: integrity.clone(),
+                entries,
+                hardcore_blocker,
                 hosted_core,
             });
         } else if let Some(path) = rom_path {
@@ -1473,27 +1500,14 @@ impl DesktopAchievements {
                 console,
                 disc_paths,
                 initial,
-                integrity: integrity.clone(),
+                entries,
+                hardcore_blocker,
                 hosted_core,
             });
         }
 
         self.game_active = true;
-        let hook = self.owner.as_ref().map(|owner| {
-            Box::new(DesktopAchievementHook {
-                cmd_tx: owner.cmd_tx.clone(),
-                buf_pool: Arc::clone(&owner.buf_pool),
-                frames_in_flight: Arc::clone(&owner.frames_in_flight),
-                hardcore: Arc::clone(&self.hardcore_active),
-                console: Some(console),
-                hosted: true,
-            }) as Box<dyn AchievementHook>
-        });
-
-        LaunchPrep {
-            hook,
-            enter_integrity,
-        }
+        enter_integrity
     }
 
     /// Unloads the active game from the RA service.
@@ -2481,16 +2495,14 @@ mod tests {
 
         ra.hardcore_active.store(true, Ordering::Release);
         config.settings.retroachievements.enabled = false;
-        let prep = ra.prepare_launch(&config.settings, "game", false, false, false, None);
-        assert!(prep.hook.is_none());
-        assert!(!prep.enter_integrity);
+        assert!(ra.launch_hook(&config.settings, None).is_none());
+        assert!(!ra.prepare_launch(&config.settings, "game", false, false, false, None, None));
         assert!(!ra.is_hardcore_active());
 
         ra.hardcore_active.store(true, Ordering::Release);
         config.settings.retroachievements.enabled = true;
-        let prep = ra.prepare_launch(&config.settings, "mld", false, false, false, None);
-        assert!(prep.hook.is_none());
-        assert!(!prep.enter_integrity);
+        assert!(ra.launch_hook(&config.settings, None).is_none());
+        assert!(!ra.prepare_launch(&config.settings, "mld", false, false, false, None, None));
         assert!(!ra.is_hardcore_active());
     }
 
@@ -2562,7 +2574,7 @@ mod tests {
         config.settings.retroachievements.hardcore = true;
         let mut ra = DesktopAchievements::offline_for_test();
         let rom = PathBuf::from("game.md");
-        let prep = ra.prepare_launch(
+        let enter_integrity = ra.prepare_launch(
             &config.settings,
             "hosted-key",
             false,
@@ -2578,8 +2590,9 @@ mod tests {
                 rom_bytes: Some(b"synthetic-rom"),
                 is_disc: false,
             }),
+            Some(Vec::new()),
         );
-        assert!(!prep.enter_integrity);
+        assert!(!enter_integrity);
         assert!(!ra.is_hardcore_active());
         assert!(
             ra.last_ineligible_reason
@@ -2588,6 +2601,44 @@ mod tests {
             "expected Q19 refusal reason, got {:?}",
             ra.last_ineligible_reason
         );
+    }
+
+    #[test]
+    fn a_launch_is_judged_from_the_entries_of_its_session() {
+        let (_dir, mut config) = temp_config();
+        config.settings.retroachievements.enabled = true;
+        config.settings.retroachievements.hardcore = true;
+        let mut ra = DesktopAchievements::offline_for_test();
+        let mut reason = |entries| {
+            let media = AchievementMedia::Cartridge {
+                console: AchievementConsole::MegaDrive,
+                bytes: b"synthetic-rom",
+                path_hint: Some("game.md"),
+                is_patched: false,
+            };
+            let hardcore = ra.prepare_launch(
+                &config.settings,
+                "game",
+                false,
+                false,
+                false,
+                Some(media),
+                entries,
+            );
+            assert!(!hardcore);
+            ra.last_ineligible_reason.clone().unwrap()
+        };
+        let altered = Entry {
+            id: "md_strict_video".to_owned(),
+            kind: top_host_api::wire::EntryKind::Option,
+            class: top_host_api::EnhancementClass::MachineAltering,
+            value: "on".to_owned(),
+            default: false,
+            digests: Vec::new(),
+        };
+        assert!(reason(Some(vec![altered])).contains("machine-altering"));
+        assert!(reason(Some(Vec::new())).contains("allowlist"));
+        assert!(reason(None).contains("could not be read"));
     }
 
     #[test]

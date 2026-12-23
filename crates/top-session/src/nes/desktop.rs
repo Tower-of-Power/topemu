@@ -2471,7 +2471,7 @@ pub fn nes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             ],
             default: "0".into(),
             takes_effect_on_load: false,
-            enhancement: None,
+            enhancement: Some(EnhancementClass::InformedPresentation),
         },
         OptionDef {
             key: NES_PALETTE_KEY.into(),
