@@ -1083,6 +1083,7 @@ impl Stateful for Machine {
 
 impl Composition for S32xCd {
     type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         ids::tables(kind).0
@@ -1845,6 +1846,7 @@ pub(crate) mod differential;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::md::MdPass;
     use crate::{CD_BIOS_LEN, CdBiosStatus, CdModel, CdRegion, CdTrack, MemClass, Time};
     use alloc::vec;
     use top_state::Slot;

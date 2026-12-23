@@ -59,7 +59,6 @@ pub(crate) use cd_adapter::CdPort;
 mod board;
 mod chips;
 pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
-pub(crate) use chips::ticks_per_second;
 mod debugger;
 pub(crate) use debugger::M68kPhaseRegisters;
 pub use debugger::{
@@ -70,6 +69,20 @@ mod decode;
 
 pub(crate) const VDP_FAULT_SOURCE: top_bus::SourceId =
     top_bus::SourceId::Device(decode::Target::VdpData as u16);
+
+/// Starts a pass on the Mega Drive grid from a bare edge. Every Sega machine
+/// in the kernel runs on this grid.
+pub(crate) trait MdPass<'a, X> {
+    fn new(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self;
+}
+
+impl<'a, X: crate::Exec> MdPass<'a, X> for Execution<'a, X> {
+    #[inline]
+    fn new(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self {
+        Self::new_reference(exec, Time::md(target), table)
+    }
+}
+
 mod effects;
 mod guest;
 mod machine;
@@ -77,7 +90,7 @@ mod pbc;
 pub use machine::{
     FieldInterval, HackId, MdFileTools, MdLoadError, MdMachine, MdMemoryRegion, MdOptions,
     MdOutput, MdScalars, RamImport, RamImportError, RenderError, SvpClockMultiplier,
-    VideoHackFirings, VideoHacks, VideoObservations, cartridge_ticks_per_ms,
+    VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations, cartridge_ticks_per_ms,
 };
 pub use pbc::{PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia};
 mod scheduler;
@@ -258,6 +271,7 @@ pub struct Md;
 
 impl Composition for Md {
     type Machine = MdMachine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -284,6 +298,7 @@ impl Composition for Md {
         if exec.exact() && machine.video_hacks_at().used(HackId::SvpClockMultiplier) {
             exec.stop_device(
                 from,
+                VDP_FAULT_SOURCE,
                 RenderError::DisabledHacks(
                     VideoHacks::STRICT.with(HackId::SvpClockMultiplier, true),
                 ),
@@ -303,7 +318,7 @@ impl Composition for Md {
             machine.island.run(&mut machine.chips, exec, from);
         }
         if let Some((at, error)) = machine.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
     }
 }

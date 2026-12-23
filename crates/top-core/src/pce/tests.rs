@@ -16,6 +16,11 @@ use super::{
 };
 use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind};
 
+mod input;
+mod mapper;
+mod memory_base;
+mod video;
+
 const END: Time = Time::pce(4096 * Grid::MASTER);
 
 /// Synthetic block-transfer fixture. Set up MPR1/MPR2, poll the controller, use a
