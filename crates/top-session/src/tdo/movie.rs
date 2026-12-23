@@ -5,6 +5,8 @@ use alloc::{sync::Arc, vec::Vec};
 use top_host_api::{StateContext, StateError, Time};
 use top_state::Get;
 
+use top_core::tdo::prelude::*;
+
 use super::{
     TdoSession,
     input::{EVENT_LEN, TdoMovieEntry, decode_entry, encode_entry, take},

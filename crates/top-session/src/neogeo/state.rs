@@ -9,6 +9,7 @@
 
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
+use top_core::neogeo::prelude::*;
 use top_core::{
     Slot, System,
     neogeo::{NeoGeo, NeoGeoMachine},
@@ -61,7 +62,7 @@ impl NeoGeoSession {
     }
 
     #[must_use]
-    pub const fn positional_len(&self) -> usize {
+    pub fn positional_len(&self) -> usize {
         self.system.neogeo_positional_size()
     }
 

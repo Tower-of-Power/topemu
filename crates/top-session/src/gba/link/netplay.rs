@@ -7,7 +7,7 @@
 
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 
-use top_core::gba::{GbaCut, GbaInput, InputError, SeatId, cart::RtcSeed};
+use top_core::gba::{GbaCut, GbaInput, GbaLinkExt, InputError, SeatId, cart::RtcSeed};
 use top_host_api::{StateContext, StateError};
 use top_state::StateHash;
 
