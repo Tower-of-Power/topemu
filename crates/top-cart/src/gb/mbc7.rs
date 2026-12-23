@@ -181,7 +181,7 @@ enum Phase {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     pub rom_bank: u8,
     #[id(2)]
@@ -206,11 +206,12 @@ impl Registers {
         serial: Serial::COLD,
     };
 
-    pub(super) const fn enabled(&self) -> bool {
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
         self.gates == (GATE_1 | GATE_2)
     }
 
-    pub(super) fn write_rom(&mut self, addr: u16, value: u8) {
+    pub fn write_rom(&mut self, addr: u16, value: u8) {
         match addr {
             0..=0x1fff => self.gates = (self.gates & !GATE_1) | u8::from(value == 0x0a),
             0x2000..=0x3fff => self.rom_bank = value & 0x7f,
@@ -221,7 +222,8 @@ impl Registers {
         }
     }
 
-    pub(super) fn read(&self, addr: u16) -> u8 {
+    #[must_use]
+    pub fn read(&self, addr: u16) -> u8 {
         if addr >= 0xb000 || !self.enabled() {
             return 0xff;
         }
@@ -234,7 +236,7 @@ impl Registers {
         }
     }
 
-    pub(super) fn write(&mut self, mem: &mut MemBlock, addr: u16, value: u8) -> bool {
+    pub fn write(&mut self, mem: &mut MemBlock, addr: u16, value: u8) -> bool {
         if addr >= 0xb000 || !self.enabled() {
             return false;
         }
@@ -253,7 +255,8 @@ impl Registers {
         false
     }
 
-    pub(super) fn valid(&self, bytes: usize) -> bool {
+    #[must_use]
+    pub fn valid(&self, bytes: usize) -> bool {
         self.rom_bank <= 0x7f
             && self.gates <= (GATE_1 | GATE_2)
             && (!self.latch_ready || self.latched == [CLEARED; 2])
