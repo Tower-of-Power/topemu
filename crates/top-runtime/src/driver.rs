@@ -973,6 +973,8 @@ impl Driver<'_> {
             Some(Cheats::Patches(patches)) if reason != Discontinuity::Rewind => {
                 self.session.set_cheats(patches.clone());
             }
+            // On a rewind step: the set did not change, and sending it again
+            // would end the rewind it is part of on the sessions named above.
             Some(Cheats::Patches(_)) | None => {}
         }
     }
