@@ -20,3 +20,44 @@ jaguar-debugger-requires-exact = Jaguar のプレイではタイミングをま�
 
 # Context: A savestate requires the older Play build that created it. The slot is a number.
 jaguar-state-requires-older-play = スロット { $slot } を開くには、保存時にプレイを使用した以前のバージョンが必要です。
+
+## CD BIOS call trace
+
+# Context: Title and menu item of the debugger panel that lists CD BIOS calls.
+debug-jag-bios = CD BIOS の呼び出し
+# Context: CD BIOS calls panel, explanation above the list. $3000 is a memory address.
+debug-jag-bios-note = $3000 のジャンプテーブルに入る呼び出しです。名前は開発者向け資料に従います。独自のコードをそこに置くプログラムも表示されます。
+# Context: CD BIOS calls panel when nothing was recorded.
+debug-jag-bios-empty = まだ呼び出しの記録がありません。このページを開いたままゲームを実行してください。
+# Context: CD BIOS calls panel: names of the six list columns, in order. Ticks are time units.
+debug-jag-bios-columns = 開始ティック · 戻り先 · 呼び出し · 引数 · 結果 · 所要ティック
+# Context: CD BIOS calls panel, duration column: the call has not returned.
+debug-jag-bios-running = 実行中
+# Context: CD BIOS calls panel, duration column: a console reset ended the call.
+debug-jag-bios-reset = リセット
+# Context: CD BIOS calls panel, duration column: the program left the call without returning from it.
+debug-jag-bios-abandoned = 戻らず終了
+# Context: CD BIOS calls panel: heading above the drive commands and sectors seen during the selected call. $call is a function name.
+debug-jag-bios-traffic = { $call } 中のドライブ通信
+# Context: CD BIOS calls panel, selected call: the raw version value found in memory at $3004. $word is a hexadecimal number.
+debug-jag-bios-version = $3004 のバージョンワード: { $word }
+# Context: CD BIOS calls panel, selected call: the drive did nothing in that time.
+debug-jag-bios-no-traffic = ドライブのコマンド、応答、セクターの記録はありません。
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-single = 等速
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-double = 倍速
+# Context: CD BIOS call argument: the drive reads audio, not data.
+debug-jag-bios-audio = オーディオ
+# Context: CD BIOS call argument: the drive reads data, not audio.
+debug-jag-bios-data = データ
+# Context: CD BIOS call argument: CD data is sent to Jerry, a chip.
+debug-jag-bios-jerry-on = Jerry へ送る
+# Context: CD BIOS call argument: CD data is not sent to Jerry, a chip.
+debug-jag-bios-jerry-off = Jerry へ送らない
+# Context: CD BIOS call argument: the call returns before the drive finishes.
+debug-jag-bios-at-once = すぐに戻る
+# Context: CD BIOS call argument: the call waits for the drive.
+debug-jag-bios-wait = 待つ
+# Context: CD BIOS call argument: move to the position without storing data.
+debug-jag-bios-seek = シークのみ

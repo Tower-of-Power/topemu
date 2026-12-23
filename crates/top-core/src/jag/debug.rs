@@ -3,7 +3,7 @@
 //! observations outside the machine image.
 
 use alloc::vec::Vec;
-use top_bus::{CycleKind, CycleStatus, ProbeEvent};
+use top_bus::{CycleKind, CycleStatus, ProbeEvent, observe::RegisterSample};
 use top_time::Time;
 
 pub use top_bus::{InputKind, av::jag::JagSample};
@@ -21,6 +21,7 @@ use super::{
     Jag, JagMachine,
     board::{DRAM_MASK, risc_local},
     bus::Target,
+    cd_bios::Watch,
 };
 use crate::{System, exec::Execution};
 
@@ -53,6 +54,8 @@ pub enum DebugEvent {
     CdAudio([i16; 2]),
     DsaCommand(u16),
     DsaReply(u16),
+    /// The 68000 starts at a CD BIOS entry or at a call's return address.
+    CdBios(super::cd_bios::Instruction),
     CdSector {
         disc: Option<u16>,
         frame: u32,
@@ -184,6 +187,11 @@ pub trait Debugger {
         false
     }
 
+    /// Trace CD BIOS calls, given the return addresses of the open ones.
+    fn cd_bios_returns(&self) -> Option<Vec<u32>> {
+        None
+    }
+
     fn faults_enabled(&self) -> bool {
         false
     }
@@ -210,6 +218,13 @@ pub(super) trait Capture {
     }
 
     fn bus_waiting(&mut self, _mask: u8) {}
+
+    /// Whether to sample the 68000 registers before the instruction at `pc`.
+    fn wants_registers(&self, _pc: u32) -> bool {
+        false
+    }
+
+    fn registers(&mut self, _sample: RegisterSample) {}
 
     const ENABLED: bool;
     fn push(&mut self, event: DebugEvent);
@@ -244,6 +259,7 @@ struct Phase {
     faults: bool,
     bus_timeline: bool,
     waiting: Option<u8>,
+    cd_bios: Option<Watch>,
 }
 
 impl Capture for Phase {
@@ -259,6 +275,16 @@ impl Capture for Phase {
         if self.waiting != Some(mask) {
             self.waiting = Some(mask);
             self.push(DebugEvent::BusWaiting { mask });
+        }
+    }
+
+    fn wants_registers(&self, pc: u32) -> bool {
+        self.cd_bios.as_ref().is_some_and(|watch| watch.wants(pc))
+    }
+
+    fn registers(&mut self, sample: RegisterSample) {
+        if let Some(watch) = &mut self.cd_bios {
+            watch.sample(sample);
         }
     }
 
@@ -416,6 +442,10 @@ impl JagMachine {
             faults: debugger.faults_enabled(),
             bus_timeline: debugger.bus_timeline_enabled(),
             waiting: None,
+            cd_bios: debugger
+                .cd_bios_returns()
+                .filter(|_| self.board.cd.is_some())
+                .map(Watch::new),
         };
         let mut cut = debugger
             .check(from, &[])
@@ -424,6 +454,13 @@ impl JagMachine {
         while let Some(at) = self.next(cursor, cut + 1) {
             phase.events.clear();
             self.step(at, run, &mut phase);
+            if let Some(event) = phase
+                .cd_bios
+                .as_mut()
+                .and_then(|watch| self.observe_cd_bios(watch))
+            {
+                phase.push(event);
+            }
             if let Some(stop) = debugger.check(at, &phase.events) {
                 cut = cut.min(stop.max(at));
             }
