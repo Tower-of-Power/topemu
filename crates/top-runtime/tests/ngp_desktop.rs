@@ -136,3 +136,17 @@ fn a_hold_waits_for_the_confirmed_images_and_the_game_keeps_running() {
     field(&mut desktop);
     assert_eq!(desktop.console_off(), None);
 }
+
+#[test]
+fn the_desktop_session_applies_ram_cheats() {
+    let dir = tempfile::tempdir().unwrap();
+    let codes = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+        address: 0x4010,
+        value: 0x5a,
+    }]);
+    let mut desktop = NgpDesktop::open(dir.path(), launch(cart(0xa5))).unwrap();
+    assert!(desktop.set_cheats(codes).ram);
+    field(&mut desktop);
+    field(&mut desktop);
+    assert_eq!(desktop.session().view(0).expect("work RAM")[0x10], 0x5a);
+}

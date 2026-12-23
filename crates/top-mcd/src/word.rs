@@ -238,6 +238,13 @@ impl Mode {
         })
     }
 
+    /// Debugger use only: physical offset of a byte the port reaches now. The
+    /// packed-pixel view has none, as each of its bytes is half a stored one.
+    pub fn physical_byte(self, port: Port, address: u32) -> Option<usize> {
+        let (physical, dot) = self.mapping(port, address).ok()?;
+        (!dot).then_some(physical + (address & 1) as usize)
+    }
+
     /// Side-effect-free read of the lower 128 KiB Main-CPU Word RAM window
     /// (`$200000..$21FFFF`) in native guest byte order.
     ///

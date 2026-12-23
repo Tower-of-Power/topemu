@@ -259,9 +259,7 @@ impl Inventory {
                         ),
                         false,
                     ),
-                    Some((path, Err(error))) => {
-                        (format!("{} · {error}", images::label(path)), true)
-                    }
+                    Some((path, Err(error))) => (format!("{} · {error}", path.display()), true),
                     None => (format!("Missing · {}", slot.files()), true),
                 };
                 BiosRow {
@@ -370,6 +368,7 @@ pub(crate) struct PreparedUniverseCardJob {
     save_dir: PathBuf,
 }
 
+#[expect(clippy::result_large_err, reason = "Cold launch-error path.")]
 pub(crate) fn stage_universe_card_prep(
     config: &Config,
     key: &str,

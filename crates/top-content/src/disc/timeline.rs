@@ -490,7 +490,7 @@ pub(crate) fn check_widths(
             }
             Ok(width)
         }
-        FileKind::Mp3 | FileKind::Flac => {
+        FileKind::Mp3 | FileKind::Flac | FileKind::Ogg => {
             if tracks.iter().any(|track| track.kind != TrackKind::Audio) {
                 return Err(DiscError::new(
                     ErrorKind::DeclarationMismatch,

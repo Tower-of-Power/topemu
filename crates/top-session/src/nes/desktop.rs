@@ -32,7 +32,7 @@ use top_host_api::{
     IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory,
     OptionDef, OptionSet, OptionValue, PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio,
     ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
-    StateSource, StateToken, Time, VideoOut,
+    StateSource, StateToken, StopReason, Time, VideoOut,
 };
 
 use super::{NesOutput, NesSession};
@@ -557,6 +557,7 @@ impl NesDesktop {
                     .collect(),
             },
             caps: SessionCaps {
+                probe: true,
                 timestamped_input: true,
                 determinism_claim: true,
                 preserves_state_on_load_failure: true,
@@ -1067,6 +1068,7 @@ impl NesSession {
             gate: crate::IntegrityGate::default(),
             observed_field: false,
             debugger: None,
+            next_debug_id: 1,
             faults: None,
             symbols: None,
             desktop,
@@ -1975,6 +1977,8 @@ impl CoreSession for NesSession {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         let start = self.cut();
+        // A field a debugger stopped in opened before this call.
+        let opening = self.opening;
         let Ok(target) = super::horizon(&self.system) else {
             return RunOutcome::Stopped(stopped(start, start));
         };
@@ -1986,7 +1990,7 @@ impl CoreSession for NesSession {
             .profiling
             .map(|hooks| hooks.scope(Stage::Scheduler));
         let observe_faults = ctl.phase == ExecutionPhase::Retained;
-        let advanced = self.advance_to_with_faults(target, observe_faults);
+        let advanced = self.advance_reporting(target, observe_faults);
         if !observe_faults && self.cut() != start {
             self.invalidate_nes_faults(false);
         }
@@ -1998,7 +2002,7 @@ impl CoreSession for NesSession {
         }
         drop(core_scope);
 
-        let Ok(aligned) = advanced else {
+        let Ok((aligned, stops)) = advanced else {
             let cut = self.cut();
             if cut == start {
                 self.observed_field = observed_field;
@@ -2006,6 +2010,18 @@ impl CoreSession for NesSession {
             return RunOutcome::Stopped(stopped(cut, target));
         };
         let end = self.cut();
+        let reason = (!stops.is_empty()).then(|| StopReason {
+            stops,
+            step_pending: self.step_armed(),
+            field_finalized: aligned,
+            ..stopped(end, target)
+        });
+        if !aligned && let Some(reason) = reason {
+            // The picture and sound of this field are not complete yet.
+            self.desktop.sync_wram_mirror(&self.system);
+            out.video = VideoOut::None;
+            return RunOutcome::Stopped(reason);
+        }
         self.desktop.field_index = self.desktop.field_index.wrapping_add(1);
         self.desktop.sync_wram_mirror(&self.system);
 
@@ -2028,7 +2044,7 @@ impl CoreSession for NesSession {
             });
         }
 
-        self.present_frame(ctl.phase, ctl.video, start, end, aligned);
+        self.present_frame(ctl.phase, ctl.video, opening, end, aligned);
         if ctl.video {
             out.video = self
                 .desktop
@@ -2037,7 +2053,7 @@ impl CoreSession for NesSession {
         } else {
             out.video = VideoOut::None;
         }
-        RunOutcome::FrameDone
+        reason.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(
@@ -2144,7 +2160,7 @@ impl CoreSession for NesSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        self.probe_admitted().then_some(self as &mut dyn Probe)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

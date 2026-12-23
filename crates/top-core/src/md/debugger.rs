@@ -174,7 +174,7 @@ impl MdMachine {
         address: u32,
         at: Time,
         cd: crate::mcd::Boot,
-        adapter: (&crate::x32::map::Map, crate::x32::map::CartridgeSlot),
+        adapter: Option<(&crate::x32::map::Map, crate::x32::map::CartridgeSlot)>,
         expansion: impl FnOnce(crate::x32::decode::MdSelect, u32, &top_bus::CycleReq) -> Option<u8>,
     ) -> Option<u8> {
         use super::scheduler::{Devices, ExpansionRoute};
@@ -195,12 +195,56 @@ impl MdMachine {
             ..Default::default()
         };
         let route = self.island.board.route(&req);
-        match route.expansion_select(&req, Some(cd), Some(adapter)) {
+        match route.expansion_select(&req, Some(cd), adapter) {
             MdSelect::Host | MdSelect::X32(Select::Host) => self
                 .debug_bus_byte(self.chips.route(route, &req), &req, at, true)
                 .ok(),
             select => expansion(select, route.address, &req),
         }
+    }
+
+    /// The RAM byte a CPU address selects with a Mega CD on the expansion port.
+    /// Debugger use only, like the two functions after it.
+    pub(crate) fn debug_expansion_ram(
+        &self,
+        master: crate::MasterSlot,
+        address: u32,
+        cd: crate::mcd::Boot,
+        expansion: impl FnOnce(crate::x32::decode::MdSelect, u32) -> Option<(top_state::MemId, usize)>,
+    ) -> Option<(top_state::MemId, usize)> {
+        use super::decode::Target;
+        use super::scheduler::{Devices, ExpansionRoute};
+        use crate::x32::decode::MdSelect;
+        let req = top_bus::CycleReq {
+            master: master as u8,
+            addr: address,
+            size: top_bus::Size::Byte,
+            kind: top_bus::CycleKind::Read,
+            ..Default::default()
+        };
+        let board = &self.island.board;
+        let route = board.route(&req);
+        match route.expansion_select(&req, Some(cd), None) {
+            MdSelect::Host => {
+                let route = self.chips.route(route, &req);
+                let offset = route.address as usize;
+                match route.target {
+                    Target::WorkRam => Some((board.work.id(), offset & 0xffff)),
+                    Target::SoundRam => Some((board.sound.id(), offset & 0x1fff)),
+                    _ => None,
+                }
+            }
+            select => expansion(select, route.address),
+        }
+    }
+
+    /// Address of the next main 68000 instruction once it is prefetched.
+    pub(crate) fn debug_boundary_pc(&self) -> Option<u32> {
+        self.island.main.debug_boundary_running_pc()
+    }
+
+    pub(crate) fn debug_refill_main(&mut self, ir_ird: u16, irc: u16) {
+        self.island.main.debug_refill_prefetch(ir_ird, irc);
     }
 
     pub(crate) fn debug_md_pc(&self, master: crate::MasterSlot, owed: bool) -> Option<u32> {

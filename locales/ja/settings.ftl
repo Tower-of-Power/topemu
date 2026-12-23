@@ -165,6 +165,18 @@ settings-video-vsync-help = 画面のリフレッシュに映像を合わせて�
 settings-video-vsync-timer = シェーダープリセットか比較が有効な間は、タイマーが映像のタイミングを取ります。
 # Context: Video settings page, note under VSync when the display driver refused it. Room: one line.
 settings-video-vsync-unsupported = このディスプレイドライバーは VSync を受け付けなかったため、タイマーが映像のタイミングを取ります。
+# Context: Video settings page, heading of the custom shader preset section. Room: ~32 characters.
+settings-video-shader-file = カスタムシェーダープリセット
+# Context: Video settings page, shown in place of the path when the custom shader preset has no file. Room: ~32 characters.
+settings-video-shader-file-none = ファイル未選択
+# Context: Video settings page, button that opens the file dialog for the custom shader preset. Room: ~20 characters.
+settings-video-shader-file-choose = ファイルを選択…
+# Context: Video settings page, button that forgets the custom shader preset's file. Room: ~12 characters.
+settings-video-shader-file-clear = クリア
+# Context: Video settings page, help line under the custom shader preset. Room: two lines.
+settings-video-shader-file-help = .slangp ファイルです。使うには、システムのビデオページのシェーダーで「カスタムプリセット」を選びます。ファイルを選び直すと再読み込みします。
+# Context: Notice and status bar text when a game's shader is Custom preset and no file was chosen. Room: two sentences.
+settings-video-shader-file-missing = カスタムシェーダープリセットのファイルがありません。設定のビデオページで選んでください。映像はそのまま描画します。
 
 ## Library page: the living room's preferences (UX-D5, ADR-0024 §10).
 

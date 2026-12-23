@@ -90,6 +90,12 @@ Advance list also has `BIOS`, `Palette RAM`, `VRAM`, `OAM`, `Cartridge ROM` and
 - `value` limits a watchpoint to one transferred value. `condition` takes a
   debugger expression. Neither works on every system. A point that a system
   cannot install is refused, never armed as something weaker.
+- A condition can fail because an operand is not available at that moment. The
+  run then ends when that frame is complete. `breakpoint_hit` has
+  `"hit": false` and an `error` that names the reason. The three `list` tools
+  for points keep that text in `condition_error`, and `armed` is false if the
+  debugger switched the point off. A point that stays on ends a run again each
+  time its condition fails, so delete it to run on.
 - `break_after_hits` passes that many hits before the first stop.
 - `watchpoint.create` stops and logs. `watch.create` only logs. `watch.list`
   returns the newest 2048 logged hits.
@@ -150,10 +156,12 @@ debugger tools depend on the system:
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
+| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
 | 32X cartridge | Both SH-2s, with execution breakpoints and steps only |
 | 32X CD | Breakpoints and steps on the main 68000 and the Z80. No trace or code and data log. |
-| SNES | Registers and memory reads only. The session that plays games has no rules, steps, disassembly, trace, log or memory writes. |
-| NES, Famicom Disk System, 3DO | None |
+| SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
+| NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
+| 3DO | None |
 
 Within a row, each processor decides which watch shapes, conditions and step
 modes it accepts. For example, `line` and `source` steps and `over`, `out` and
