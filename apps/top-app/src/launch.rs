@@ -51,6 +51,7 @@ pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod overlay;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
 pub(crate) mod pceld;

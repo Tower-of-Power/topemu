@@ -603,6 +603,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             event_feed: None,
             refresh: true,
             display_rate: None,
+            input_latency: super::input_latency::Window::default(),
             board: staged.board,
             playback: playback::Buttons::default(),
         }
@@ -1054,6 +1055,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.update_library_systems();
             }
             let closed = if let Some(log) = game.core.diagnostic_log.take() {
+                if let Some(line) = game.input_latency.finish() {
+                    log.detail(format_args!("{line}"));
+                }
                 let (mut status, closed) = game.core.runtime.shutdown_with_status();
                 status.dropped_frames = game.core.frames.dropped();
                 let outcome = if let Err(error) = &closed {

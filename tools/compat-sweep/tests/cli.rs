@@ -102,16 +102,79 @@ fn records(output: &Path) -> Vec<Value> {
         .collect()
 }
 
-#[test]
-fn svp_boot_is_a_default_hypothesis_in_the_strict_replay() {
-    let scratch = Scratch::new();
-    let rom_path = scratch.0.join("svp-game.bin");
+fn svp_cartridge() -> Vec<u8> {
     let mut rom = cartridge(&[0x4e, 0x72, 0x27, 0x00]);
     rom[0x1c8..0x1ca].copy_from_slice(b"SV");
     rom[0x1ca..0x1cc].copy_from_slice(&[0, 1]);
     rom[0x1ce..0x1d0].copy_from_slice(&[0x04, 0]); // DSP entry $0400
     rom[0x800..0x804].copy_from_slice(&[0x4c, 0, 0x04, 0]); // BRA $0400
-    fs::write(&rom_path, rom).unwrap();
+    rom
+}
+
+#[test]
+fn a_supplied_svp_internal_rom_replaces_the_hypothesis_and_is_recorded() {
+    let scratch = Scratch::new();
+    let rom_path = scratch.0.join("svp-game.bin");
+    fs::write(&rom_path, svp_cartridge()).unwrap();
+    // Synthetic: only the reset vector, which enters the cartridge at $0400.
+    let mut irom = vec![0; 2048];
+    irom[0x7f8..0x7fa].copy_from_slice(&[0x04, 0]);
+    let irom_path = scratch.0.join("irom.bin");
+    fs::write(&irom_path, &irom).unwrap();
+    let option = ["--svp-irom", irom_path.to_str().unwrap()];
+
+    let output = scratch.0.join("sweep");
+    run(&output, &rom_path, &[]);
+    // The second run with the ROM resumes the first one.
+    run(&output, &rom_path, &option);
+    run(&output, &rom_path, &option);
+    let rows = records(&output);
+    assert_eq!(rows.len(), 2);
+    let [without, with] = &rows[..] else {
+        unreachable!()
+    };
+    assert_eq!(without["sha1"], with["sha1"]);
+    assert!(without.get("svp_irom_sha256").is_none());
+    assert!(without.get("run_key").is_none());
+    assert_eq!(
+        with["svp_irom_sha256"],
+        format!("{:x}", Sha256::digest(&irom))
+    );
+    assert_eq!(with["normal"]["status"], "completed");
+    assert_eq!(with["strict"]["status"], "completed");
+    assert_eq!(with["strict"]["fields"], 6);
+    assert!(with["strict"].get("hypotheses").is_none());
+    // The journal stays readable by the summary.
+    let results = output.join("results.jsonl");
+    assert!(cli(&["summary"], &[&results]).contains("U-0197"));
+
+    // A cartridge without the chip runs as if the option were absent.
+    let plain_path = scratch.0.join("plain.bin");
+    fs::write(&plain_path, cartridge(&[0x4e, 0x72, 0x27, 0x00])).unwrap();
+    let plain = scratch.0.join("plain");
+    run(&plain, &plain_path, &option);
+    let rows = records(&plain);
+    assert_eq!(rows[0]["normal"]["status"], "completed");
+    assert!(rows[0].get("svp_irom_sha256").is_none());
+
+    fs::write(&irom_path, &irom[..2047]).unwrap();
+    let refused = Command::new(env!("CARGO_BIN_EXE_compat-sweep"))
+        .args(["run", "--output"])
+        .arg(scratch.0.join("refused"))
+        .args(option)
+        .arg("--")
+        .arg(&rom_path)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("2048 bytes"));
+}
+
+#[test]
+fn svp_boot_is_a_default_hypothesis_in_the_strict_replay() {
+    let scratch = Scratch::new();
+    let rom_path = scratch.0.join("svp-game.bin");
+    fs::write(&rom_path, svp_cartridge()).unwrap();
 
     let output = scratch.0.join("sweep");
     run(&output, &rom_path, &[]);

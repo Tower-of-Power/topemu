@@ -5,7 +5,7 @@
 //!
 //! Mega Drive / Genesis cartridge slot (B-series connector), bare and under Mega CD / 32X composition.
 //! Image normalization in `image`, PCB wiring and loader selection in `board`, register decode in `mapper`,
-//! serial EEPROM in `eeprom`, NOR flash in `flash`, exception rows in `profiles`.
+//! serial and parallel EEPROM in `eeprom`, NOR flash in `flash`, exception rows in `profiles`.
 //!
 //! # Overview
 //!
@@ -596,28 +596,7 @@ impl Cartridge {
         let (config, rom) = CartConfig::prepare(board, image)?;
         let psram_bytes = board.psram_bytes.map(|bytes| bytes.get() as usize);
         let id = |key| MemId { path, key };
-        let save = match board.save {
-            Save::None if matches!(board.mapper, Mapper::PierSolar { .. }) => {
-                let mut block = MemBlock::new(id(2), MemClass::Durable, pier_spi::CAPACITY);
-                let _ = block.fill(0, block.len(), 0xff);
-                Some(block)
-            }
-            Save::None | Save::Flash(_) => None,
-            Save::Parallel(p) => {
-                let class = if p.retained {
-                    MemClass::Durable
-                } else {
-                    MemClass::Volatile
-                };
-                Some(MemBlock::new(id(2), class, p.bytes as usize))
-            }
-            Save::Eeprom(e) => {
-                let mut block =
-                    MemBlock::new(id(2), MemClass::Durable, usize::from(e.part.capacity()));
-                let _ = block.fill(0, block.len(), 0xff);
-                Some(block)
-            }
-        };
+        let save = save_memory(board, id(2));
         let (save, xband_sram) = if board.mapper == Mapper::Xband {
             match save.map(xband_asic::Sram::from_block) {
                 Some(Ok(sram)) => (None, Some(sram)),
@@ -1490,10 +1469,27 @@ impl Cartridge {
             .map(u16::to_be_bytes);
         let hi = self.read_byte(addr, replacement.map(|bytes| bytes[0]));
         let lo = self.read_byte(addr + 1, replacement.map(|bytes| bytes[1]));
-        (
-            u16::from_be_bytes([hi.unwrap_or(0), lo.unwrap_or(0)]),
-            u16::from_be_bytes([hi.map_or(0, |_| 0xff), lo.map_or(0, |_| 0xff)]),
-        )
+        let data = u16::from_be_bytes([hi.unwrap_or(0), lo.unwrap_or(0)]);
+        let mask = u16::from_be_bytes([hi.map_or(0, |_| 0xff), lo.map_or(0, |_| 0xff)]);
+        match self.data_poll(addr) {
+            Some((lane, status)) => ((data & !lane) | status, mask & !(lane & 0x7f7f)),
+            None => (data, mask),
+        }
+    }
+
+    /// The byte lane of a parallel EEPROM with a write pending, and the
+    /// polling bit it drives there. The other pins of the lane float.
+    fn data_poll(&self, addr: u32) -> Option<(u16, u16)> {
+        let (save, _) = self
+            .parallel(addr)
+            .filter(|(save, _)| save.kind == ParallelKind::ParallelEeprom)?;
+        let high = self.scalars.serial.data_poll()?;
+        let lane = if save.lane == Lane::Even {
+            0xff00
+        } else {
+            0x00ff
+        };
+        Some((lane, if high { lane & 0x8080 } else { 0 }))
     }
 
     fn serial_drive(&self, addr: u32) -> (u16, u16) {
@@ -1770,9 +1766,38 @@ impl Cartridge {
         if beat.addr >= APERTURE {
             return false;
         }
+        if let Some(loaded) = self.write_parallel_eeprom(beat, edge) {
+            return loaded;
+        }
         let high = beat.high() && self.write_byte(beat.addr, beat.high_byte());
         let low = beat.low() && self.write_byte(beat.addr + 1, beat.low_byte());
         high || low
+    }
+
+    /// `None` when no parallel EEPROM decodes this beat, otherwise whether it
+    /// latched a byte.
+    fn write_parallel_eeprom(&mut self, beat: Beat, edge: u64) -> Option<bool> {
+        let (save, writable) = self
+            .parallel(beat.addr)
+            .filter(|(save, _)| save.kind == ParallelKind::ParallelEeprom)?;
+        let (addr, value, strobed) = if save.lane == Lane::Even {
+            (beat.addr, beat.high_byte(), beat.high())
+        } else {
+            (beat.addr + 1, beat.low_byte(), beat.low())
+        };
+        let offset = save.index(addr)?;
+        let mem = self.save.as_mut()?;
+        let loaded = strobed
+            && writable
+            && self.scalars.serial.load_byte(
+                offset,
+                value,
+                edge,
+                self.config.board.ticks_per_ms,
+                mem,
+            );
+        self.refresh_output_change();
+        Some(loaded)
     }
 
     fn write_serial(&mut self, beat: Beat, edge: u64) -> bool {
@@ -1869,9 +1894,16 @@ impl Cartridge {
                 .advance(config, &self.megasd_tracks, to.edge);
             self.refresh_output_change();
         }
-        if let (Save::Eeprom(e), Some(mem)) = (self.config.board.save, &mut self.save) {
-            self.scalars.serial.advance(e, to.edge, mem);
-            self.refresh_output_change();
+        match (self.config.board.save, &mut self.save) {
+            (Save::Eeprom(e), Some(mem)) => {
+                self.scalars.serial.advance(e, to.edge, mem);
+                self.refresh_output_change();
+            }
+            (Save::Parallel(p), Some(mem)) if p.kind == ParallelKind::ParallelEeprom => {
+                self.scalars.serial.finish_page(to.edge, mem);
+                self.refresh_output_change();
+            }
+            _ => {}
         }
     }
 
@@ -1974,6 +2006,35 @@ fn device_window(board: Board) -> core::ops::Range<u32> {
     }
 }
 
+/// The memory of the board's own save device, erased where the part is an EEPROM.
+fn save_memory(board: Board, id: MemId) -> Option<MemBlock> {
+    match board.save {
+        Save::None if matches!(board.mapper, Mapper::PierSolar { .. }) => {
+            let mut block = MemBlock::new(id, MemClass::Durable, pier_spi::CAPACITY);
+            let _ = block.fill(0, block.len(), 0xff);
+            Some(block)
+        }
+        Save::None | Save::Flash(_) => None,
+        Save::Parallel(p) => {
+            let class = if p.retained {
+                MemClass::Durable
+            } else {
+                MemClass::Volatile
+            };
+            let mut block = MemBlock::new(id, class, p.bytes as usize);
+            if p.kind == ParallelKind::ParallelEeprom {
+                let _ = block.fill(0, block.len(), 0xff);
+            }
+            Some(block)
+        }
+        Save::Eeprom(e) => {
+            let mut block = MemBlock::new(id, MemClass::Durable, usize::from(e.part.capacity()));
+            let _ = block.fill(0, block.len(), 0xff);
+            Some(block)
+        }
+    }
+}
+
 fn valid_board(board: Board) -> bool {
     let valid_mapper = match board.mapper {
         Mapper::Flatmap64 | Mapper::MegaNet | Mapper::LockOnUnit { .. } => {
@@ -2006,7 +2067,10 @@ fn valid_board(board: Board) -> bool {
         && board.ticks_per_ms != 0
         && match board.save {
             Save::None => true,
-            Save::Parallel(p) => p.valid(),
+            Save::Parallel(p) => {
+                p.valid()
+                    && (p.kind != ParallelKind::ParallelEeprom || board.mapper == Mapper::Linear)
+            }
             Save::Eeprom(e) => e.straps <= 7 && e.page_ticks != 0,
             Save::Flash(f) => matches!(board.mapper, Mapper::Linear) && f.valid(),
         }
@@ -2094,6 +2158,9 @@ impl Stateful for Cartridge {
         }
         let serial_valid = match config.save {
             Save::Eeprom(e) => scalars.serial.valid(e.part),
+            Save::Parallel(p) if p.kind == ParallelKind::ParallelEeprom => {
+                scalars.serial.valid_page(config.ticks_per_ms)
+            }
             _ => scalars.serial.deadline.is_none(),
         };
         if !valid_board(*config)

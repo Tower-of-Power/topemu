@@ -57,8 +57,8 @@ use top_host_api::{
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
     GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
     GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
-    NeoFaultsView, NeoSystemDebug, NgpCommand, NgpProbeExt, PokeyView, Probe, SnesCommand,
-    SnesEventsView, SourceId, TraceLogView, TranscriptView, VdpRasterView,
+    NeoFaultsView, NeoSystemDebug, NesCommand, NgpCommand, NgpProbeExt, PokeyView, Probe,
+    SnesCommand, SnesEventsView, SourceId, TraceLogView, TranscriptView, VdpRasterView,
     WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
@@ -935,6 +935,13 @@ impl Request {
                             SnesCommand::ClearFaults,
                         ))),
                     }
+                } else if let Some(nes) = probe.nes_ext() {
+                    Data::OpenFaults {
+                        view: nes.nes_faults_view().ok().map(Box::new),
+                        clear: Box::new(Action::Family(top_host_api::FamilyCommand::Nes(
+                            NesCommand::ClearFaults,
+                        ))),
+                    }
                 } else if let Some(on) = sms_faults(probe) {
                     Data::SmsFaults {
                         on,
@@ -1802,7 +1809,17 @@ fn lspc_page(
 /// The command that starts or stops the detectors of a family that runs them only while
 /// the Guest faults page is open.
 pub(super) fn fault_switch(probe: &dyn Probe) -> Option<fn(bool) -> Action> {
-    probe.snes_ext().map(|_| snes_faults as fn(bool) -> Action)
+    if probe.snes_ext().is_some() {
+        Some(snes_faults)
+    } else if probe.nes_ext().is_some() {
+        Some(nes_faults)
+    } else {
+        None
+    }
+}
+
+const fn nes_faults(on: bool) -> Action {
+    Action::Family(top_host_api::FamilyCommand::Nes(NesCommand::Faults(on)))
 }
 
 const fn snes_faults(on: bool) -> Action {
