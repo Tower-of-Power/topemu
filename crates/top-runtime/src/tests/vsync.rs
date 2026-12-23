@@ -251,7 +251,7 @@ fn synchronized_misses_repeat_video_and_degrade_device_audio() {
 }
 
 #[test]
-fn a_late_present_enters_and_leaves_audio_recovery_at_both_device_rates() {
+fn a_late_present_leaves_the_audio_band_alone_at_both_device_rates() {
     for (hz, device_rate) in [(60, 44_100), (60, 48_000), (120, 44_100), (120, 48_000)] {
         let refresh = ratio(hz, 1);
         let interval = hz / 60;
@@ -272,8 +272,6 @@ fn a_late_present_enters_and_leaves_audio_recovery_at_both_device_rates() {
         rig.runtime.set_vsync(Some(refresh)).unwrap();
         rig.command(Command::Resume);
         begin(&rig, 0);
-        let mut slowed = false;
-        let mut recovered_at_full_speed = false;
         for field in 0..FIELDS {
             let start = rig.clock.now();
             let cost = if field == 75 {
@@ -284,12 +282,7 @@ fn a_late_present_enters_and_leaves_audio_recovery_at_both_device_rates() {
             rig.script.send(cost).unwrap();
             barrier(&rig.runtime);
             let status = rig.runtime.status();
-            if field < 75 {
-                assert_eq!(status.audio.band, AudioBand::Dynamic, "{status:?}");
-            }
-            slowed |= status.audio.band == AudioBand::PitchChanging;
-            recovered_at_full_speed |= status.audio.band == AudioBand::Recovering
-                && (99.5..100.5).contains(&(status.speed * 100.0));
+            assert_eq!(status.audio.band, AudioBand::Dynamic, "{status:?}");
             let (frame, ticket) = rig.frames.take_for_present().unwrap();
             rig.clock
                 .wait_until(display.present(start + cost + COMPOSE, interval, &frame));
@@ -299,11 +292,6 @@ fn a_late_present_enters_and_leaves_audio_recovery_at_both_device_rates() {
             begin(&rig, field + 1);
         }
         let status = rig.runtime.status();
-        assert!(
-            slowed && recovered_at_full_speed,
-            "{hz} Hz / {device_rate} Hz"
-        );
-        assert_eq!(status.audio.band, AudioBand::Dynamic, "{status:?}");
         assert!(status.audio.primed);
         assert_eq!(status.audio.underruns, 0);
     }

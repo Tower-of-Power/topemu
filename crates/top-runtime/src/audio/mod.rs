@@ -1,4 +1,43 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Host audio output: the playback queue and the rate at which it is filled.
+//!
+//! This is host work only. The guest never sees the queue, the ratio or the
+//! band, and nothing here can change what the machine computes.
+//!
+//! # Rate control
+//!
+//! The device drains the queue at its own clock and the core fills it one
+//! field at a time. `fill` below is the average fill across one submitted
+//! field, `target` the requested average and `speed` the emulated seconds per
+//! host second over the trailing host second.
+//!
+//! 1. **Fill control, always on.** The number of output frames is scaled by
+//!    `1 + c`, where `c` follows `FILL_GAIN * (1 - fill / target)`, limited to
+//!    `±MAX_CORRECTION` and smoothed over about `1 / CORRECTION_STEP` fields.
+//!    It is symmetric, and at full speed it is the only control.
+//! 2. **Following a slow game.** When the machine really runs below real
+//!    time, fill control alone cannot keep the queue alive, so the pitch
+//!    follows `speed`. This starts when `speed` is below
+//!    [`AudioConfig::dynamic_threshold`] and either has been for
+//!    `SLOW_WINDOW` with the queue below its target, or the queue is below
+//!    `LOW_FILL` of the target. One late field meets neither condition: the
+//!    pacer recovers it and the queue absorbs it.
+//! 3. **Not overfilling while following.** `speed` looks back one second, so
+//!    it stays low after a stall has ended. The followed pitch returns to
+//!    normal in proportion as the fill goes from the target to
+//!    `1 + OVERFILL` times the target.
+//!    Fill control is also stronger while following: `SLOW_FILL_GAIN`,
+//!    `SLOW_MAX_CORRECTION` and `SLOW_CORRECTION_STEP`. A slow machine is
+//!    seldom evenly slow, so the queue has to be refilled within a few fields,
+//!    and the pitch is already off by more than this correction adds.
+//! 4. **Leaving.** After [`AudioConfig::hold`] at or above the threshold.
+//!    What is left of the stronger correction then glides back at
+//!    `CORRECTION_STEP`, a time constant of about eight fields. Until it has,
+//!    it can exceed `MAX_CORRECTION`.
+//!
+//! Frames that do not fit in the queue are dropped as a last resort, and
+//! counted in [`AudioStatus::dropped`].
+
 pub mod editor;
 pub mod gba_gsf;
 mod mixer;
@@ -361,6 +400,8 @@ pub struct AudioStatus {
     pub primed: bool,
     /// Device pulls that were short while playback was enabled.
     pub underruns: u64,
+    /// Output frames that did not fit in the queue.
+    pub dropped: u64,
     pub requested_target_ms: u32,
     pub effective_target_ms: u32,
     pub fallback: Option<AudioTargetFallback>,
@@ -378,6 +419,7 @@ impl Default for AudioStatus {
             capacity: 0,
             primed: false,
             underruns: 0,
+            dropped: 0,
             requested_target_ms: default_ms,
             effective_target_ms: default_ms,
             fallback: None,
@@ -385,6 +427,45 @@ impl Default for AudioStatus {
         }
     }
 }
+
+/// Correction per unit of relative distance from the target fill.
+const FILL_GAIN: f64 = 0.012;
+/// Largest fill correction. Half a percent is about 9 cents of pitch.
+const MAX_CORRECTION: f64 = 0.005;
+/// Part of the distance to the wanted correction covered in one field.
+const CORRECTION_STEP: f64 = 0.125;
+/// `FILL_GAIN` while following a slow game: a tenth more output at half the
+/// target.
+const SLOW_FILL_GAIN: f64 = 0.2;
+/// `MAX_CORRECTION` while following, reached at half the target and at one
+/// and a half times it. Chosen without a listening test, from replays shaped
+/// like two slow 3DO games. Underruns of game 1 and game 2, for devices that
+/// pull 256, 512 or 1024 frames at a time (the reference Mac pulls 1024 at
+/// 48 kHz, from its session log):
+///
+/// | limit | 256 frames | 512 frames | 1024 frames | highest playback ratio |
+/// |---|---|---|---|---|
+/// | law before this one | 71, 63 | 56, 62 | 49, 71 | 1.005 |
+/// | ±0.5%, at the normal gain | 153, 134 | 116, 123 | 117, 125 | 1.005 |
+/// | ±10% | 52, 56 | 37, 47 | 23, 48 | 1.11 |
+/// | ±20% | 38, 34 | 25, 26 | 16, 30 | 1.14 |
+///
+/// ±20% starves less, but its larger swing within a few fields is likely to
+/// be heard as a warble on a pitch that is already off.
+const SLOW_MAX_CORRECTION: f64 = 0.1;
+/// `CORRECTION_STEP` while following: about four fields, a queue's worth.
+const SLOW_CORRECTION_STEP: f64 = 0.25;
+/// How long the speed must stay low before the pitch follows it, while the
+/// queue is below its target but not in danger.
+const SLOW_WINDOW: Duration = Duration::from_secs(1);
+/// Fraction of the target below which a slow game is followed at once. At
+/// half the target, a single field of 40 ms is enough to get there on a device
+/// that pulls 1024 frames at a time. At a third, no single field does before
+/// it is 50 ms late, where the pacer gives up its deadline.
+const LOW_FILL: f64 = 1.0 / 3.0;
+/// Excess over the target, as a fraction of it, that cancels the followed
+/// slowdown completely.
+const OVERFILL: f64 = 0.5;
 
 const UNDERRUN_WINDOW: Duration = Duration::from_secs(2);
 const CLEAN_STEP_DOWN: Duration = Duration::from_secs(30);
@@ -451,6 +532,8 @@ pub(crate) struct Audio {
     band: AudioBand,
     resume_band: Option<AudioBand>,
     full_speed_since: Option<Duration>,
+    slow_since: Option<Duration>,
+    dropped: u64,
     target: usize,
     priming: usize,
     capacity: usize,
@@ -489,6 +572,8 @@ impl Audio {
             band: AudioBand::Dynamic,
             resume_band: None,
             full_speed_since: None,
+            slow_since: None,
+            dropped: 0,
             target,
             priming: target,
             capacity,
@@ -593,6 +678,7 @@ impl Audio {
             capacity: self.capacity,
             primed: Ring::mode(self.ring.gate()) == PLAYING,
             underruns: self.ring.underruns.load(Relaxed),
+            dropped: self.dropped,
             requested_target_ms: self.requested_target.ms(),
             effective_target_ms: self.effective_target.ms(),
             fallback: self.fallback,
@@ -632,6 +718,7 @@ impl Audio {
     pub(crate) fn discontinuity(&mut self, suspended: bool) {
         self.resume_band = None;
         self.full_speed_since = None;
+        self.slow_since = None;
         self.band = if suspended {
             AudioBand::Muted
         } else {
@@ -644,9 +731,15 @@ impl Audio {
         self.reset_target_recovery();
     }
 
-    pub(crate) fn observe_speed(&mut self, now: Duration, speed: Option<f64>, fast_forward: bool) {
+    pub(crate) fn observe_speed(
+        &mut self,
+        now: Duration,
+        speed: Option<f64>,
+        fast_forward: bool,
+        pcm: &PcmQueue,
+    ) {
         let previous = self.band;
-        self.update_band(now, speed, fast_forward);
+        self.update_band(now, speed, fast_forward, pcm);
         if previous != AudioBand::Dynamic && self.band == AudioBand::Dynamic {
             // Pulls before this transition belonged to the previous band.
             self.last_underruns = self.ring.underruns.load(Relaxed);
@@ -654,20 +747,36 @@ impl Audio {
         self.update_target_recovery(now);
     }
 
-    fn update_band(&mut self, now: Duration, speed: Option<f64>, fast_forward: bool) {
+    fn update_band(
+        &mut self,
+        now: Duration,
+        speed: Option<f64>,
+        fast_forward: bool,
+        pcm: &PcmQueue,
+    ) {
         let Some(speed) = speed.filter(|_| self.band != AudioBand::Muted) else {
             return;
         };
+        let slow = speed < self.config.dynamic_threshold;
+        if !slow {
+            self.slow_since = None;
+        }
         if fast_forward && speed > 1.0 {
             self.band = AudioBand::SpeedingUp;
             self.full_speed_since = None;
-        } else if speed < self.config.dynamic_threshold {
-            // Match the incoming rate before a slowdown depletes the ring.
-            self.band = AudioBand::PitchChanging;
-            self.full_speed_since = None;
+        } else if slow {
+            let since = *self.slow_since.get_or_insert(now);
+            let fill = self.average_fill(pcm, 1.0) / frames_as_f64(self.target);
+            let sustained = now.saturating_sub(since) >= SLOW_WINDOW && fill < 1.0;
+            if self.following() || sustained || fill < LOW_FILL {
+                self.band = AudioBand::PitchChanging;
+                self.full_speed_since = None;
+            } else if self.band == AudioBand::SpeedingUp {
+                self.band = AudioBand::Dynamic;
+            }
         } else if self.band == AudioBand::SpeedingUp {
             self.band = AudioBand::Dynamic;
-        } else if matches!(self.band, AudioBand::PitchChanging | AudioBand::Recovering) {
+        } else if self.following() {
             let since = *self.full_speed_since.get_or_insert(now);
             if now.saturating_sub(since) >= self.config.hold {
                 self.band = AudioBand::Dynamic;
@@ -678,6 +787,20 @@ impl Audio {
         }
     }
 
+    /// Whether the pitch follows a game below real time.
+    const fn following(&self) -> bool {
+        matches!(self.band, AudioBand::PitchChanging | AudioBand::Recovering)
+    }
+
+    /// Average fill across the field about to be submitted, if it were
+    /// resampled at `base`.
+    fn average_fill(&self, pcm: &PcmQueue, base: f64) -> f64 {
+        let before = frames_as_f64(self.ring.fill().min(self.capacity));
+        let after =
+            (before + pcm.expected_output(self.rate, base)).min(frames_as_f64(self.capacity));
+        f64::midpoint(before, after)
+    }
+
     /// Queue host output while centering the nominal average fill across
     /// the submitted field batches on the current ring target.
     pub(crate) fn submit(&mut self, speed: Option<f64>, pcm: &PcmQueue) {
@@ -686,25 +809,32 @@ impl Audio {
         }
         let base = match self.band {
             AudioBand::SpeedingUp => speed.unwrap_or(1.0).max(1.0),
-            AudioBand::PitchChanging | AudioBand::Recovering => speed.unwrap_or(1.0).min(1.0),
+            AudioBand::PitchChanging | AudioBand::Recovering => {
+                let speed = speed.unwrap_or(1.0).min(1.0);
+                let target = frames_as_f64(self.target);
+                let excess = self.average_fill(pcm, speed) / target - 1.0;
+                speed + (1.0 - speed) * (excess / OVERFILL).clamp(0.0, 1.0)
+            }
             _ => 1.0,
         };
         let priming = Ring::mode(self.ring.gate()) == PRIMING;
-        let pre_fill = frames_as_f64(self.ring.fill().min(self.capacity));
-        let expected_out = pcm.expected_output(self.rate, base);
-        let projected_post = (pre_fill + expected_out).min(frames_as_f64(self.capacity));
-        let avg_fill = f64::midpoint(pre_fill, projected_post);
-        let target = frames_as_f64(self.target);
-        let desired = (0.012 * (1.0 - avg_fill / target)).clamp(-0.005, 0.005);
-        self.correction += (desired - self.correction) * 0.125;
+        let fill = self.average_fill(pcm, base) / frames_as_f64(self.target);
+        let (gain, limit, step) = if self.following() {
+            (SLOW_FILL_GAIN, SLOW_MAX_CORRECTION, SLOW_CORRECTION_STEP)
+        } else {
+            (FILL_GAIN, MAX_CORRECTION, CORRECTION_STEP)
+        };
+        let desired = (gain * (1.0 - fill)).clamp(-limit, limit);
+        self.correction += (desired - self.correction) * step;
         // This is the source step per output sample. Increasing the output
         // rate when the ring runs low therefore means a smaller step.
         let adjustment = (base / (1.0 + self.correction)).max(1.0 / f64::from(1 << 24));
         {
             let mut writer = self.ring.writer();
             for (rate, frames) in pcm.batches() {
-                self.resampler
-                    .write(rate, frames, self.rate, adjustment, &mut writer);
+                self.dropped +=
+                    self.resampler
+                        .write(rate, frames, self.rate, adjustment, &mut writer);
             }
         }
         if priming && self.ring.fill() >= self.priming {
@@ -762,7 +892,7 @@ impl PcmQueue {
 
     #[allow(clippy::cast_precision_loss)] // Host estimate only. Resampler phase remains exact.
     fn expected_output(&self, device_rate: NonZeroU32, base: f64) -> f64 {
-        // Excludes the live ±0.5% rate correction intentionally; it is second-order.
+        // Excludes the live rate correction intentionally; it is second-order.
         if base <= 0.0 {
             return 0.0;
         }
