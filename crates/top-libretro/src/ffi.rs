@@ -1564,12 +1564,11 @@ mod tests {
             image.extend(&rom);
             image
         };
-        // A bare `.car` payload fits both families, and the core offers neither.
         for (extension, image, system) in [
             ("a52", rom.clone(), "Atari 5200"),
             ("car", cart(19), "Atari 5200"),
             ("car", cart(1), "Atari 8-bit"),
-            ("car", rom.clone(), "Atari 5200 or Atari 8-bit"),
+            ("car", rom.clone(), "Atari 5200"),
         ] {
             let name = FileName {
                 base: None,

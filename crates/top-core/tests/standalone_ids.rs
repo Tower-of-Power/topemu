@@ -390,7 +390,7 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
 
 #[test]
 fn ngp_board_identity() {
-    use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp};
+    use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp, NgpExt, NgpStateExt};
     use top_state::Stateful;
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 5));
     assert_eq!(

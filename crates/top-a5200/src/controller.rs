@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The devices on a controller jack, their levels and their pot transfer
-//! (notes 6–10 of the `top_core::a5200` header, ADR-0036 §3 and §6).
+//! Controller jacks and the drive they put on the pot lines (notes 6–10 of
+//! the `top_core::a5200` header, ADR-0036 §3 and §6).
+//!
+//! POKEY integrates charge once per input clock, at phi2. A change of
+//! drive between two input clocks splits that step at its timestamp: the
+//! old drive holds up to the change and the new one from there. The board
+//! hands POKEY the mean rate of that single step and restores the plain
+//! rate after the clock.
 
 use top_pokey::PotInput;
 use top_state::Pod;
+
+use crate::{COLOUR_TICKS, SLOT_TICKS, board::Config};
 
 /// What is plugged into one jack, fixed at cold entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,9 +119,107 @@ pub fn cx53_count(motion: i16) -> u32 {
     (114 + i32::from(motion)).clamp(38, 189).unsigned_abs()
 }
 
+impl Config {
+    /// The device on a zero-based jack. Jacks the board lacks are empty.
+    #[must_use]
+    pub fn device(self, port: usize) -> Device {
+        match self.jacks.get(port) {
+            Some(&device) if port < self.model.ports() => device,
+            _ => Device::Disconnected,
+        }
+    }
+
+    /// The identity bytes for the four jacks, two bits each with jack 1
+    /// lowest. The first names the board signals, where an adapter counts as
+    /// a CX52. The second names the adapters and is zero without one.
+    #[must_use]
+    pub fn jack_identity(self) -> [u8; 2] {
+        (0..4).fold([0; 2], |[signals, adapters], port| {
+            let device = self.device(port);
+            let signal = if device.is_stick() {
+                Device::Cx52
+            } else {
+                device
+            };
+            [
+                signals | (signal as u8) << (2 * port),
+                adapters | device.adapter_code() << (2 * port),
+            ]
+        })
+    }
+}
+
+/// The present drive of the eight lines, plus the part of the open input
+/// clock that earlier drives already cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct PotDrive {
+    /// Charge units per input clock on each line.
+    #[id(1)]
+    pub rate: [u32; 8],
+    /// Rate times ticks held in the open input clock before `done`.
+    #[id(2)]
+    pub partial: [u64; 8],
+    /// Ticks of the open input clock that `partial` covers.
+    #[id(3)]
+    pub done: u8,
+}
+
+impl PotDrive {
+    pub const OFF: Self = Self {
+        rate: [0; 8],
+        partial: [0; 8],
+        done: 0,
+    };
+
+    #[must_use]
+    pub const fn has_split(&self) -> bool {
+        self.done != 0
+    }
+
+    #[must_use]
+    pub fn valid(&self, config: Config, pads: &[Pad; 4], consol: Option<u8>) -> bool {
+        u64::from(self.done) < SLOT_TICKS
+            && self.rate == pot_rates(config, pads, consol)
+            && self
+                .partial
+                .iter()
+                // No line charges faster than the whole threshold per clock.
+                .all(|&sum| sum <= (1_u64 << 30) * u64::from(self.done))
+    }
+}
+
+/// Ticks from the latest POKEY input clock to `at`. Input clocks fall one
+/// colour clock into each slot.
+#[must_use]
+pub const fn since_input_clock(at: u64) -> u8 {
+    let [ticks, ..] = ((at % SLOT_TICKS + COLOUR_TICKS) % SLOT_TICKS).to_le_bytes();
+    ticks
+}
+
+/// The charge rate of every line for these pins. `CONSOL[2]` feeds the
+/// stick pots. The Trak-Ball always ramps and the same bit passes its
+/// motion through; low leaves the calibration reference.
+#[must_use]
+pub fn pot_rates(config: Config, pads: &[Pad; 4], consol: Option<u8>) -> [u32; 8] {
+    let supply = consol.unwrap_or(0) & 4 != 0;
+    core::array::from_fn(|line| {
+        let (port, axis) = (line / 2, line % 2);
+        let pad = &pads[port];
+        match config.device(port) {
+            Device::Trackball => {
+                let motion = if supply { pad.motion[axis] } else { 0 };
+                charge_rate(cx53_count(motion))
+            }
+            device if device.is_stick() && supply => charge_rate(cx52_count(pad.axes[axis])),
+            _ => 0,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::Model;
 
     #[test]
     fn a_digital_stick_has_three_positions_per_axis() {
@@ -128,5 +234,31 @@ mod tests {
     fn device_positions_map_to_their_counts() {
         assert_eq!([0, 128, 255].map(cx52_count), [1, 114, 227]);
         assert_eq!([-200, 0, 200].map(cx53_count), [38, 114, 189]);
+    }
+
+    #[test]
+    fn a_two_port_board_has_no_device_on_jacks_three_and_four() {
+        let config = Config {
+            model: Model::UniversalTwoPort,
+            jacks: [Device::Trackball; 4],
+            ..Config::default()
+        };
+        assert_eq!(config.device(1), Device::Trackball);
+        assert_eq!(config.device(2), Device::Disconnected);
+        assert_eq!(config.jack_identity(), [0b1010, 0]);
+    }
+
+    #[test]
+    fn adapters_identify_as_a_cx52_plus_their_own_code() {
+        let config = Config {
+            jacks: [
+                Device::Cx52,
+                Device::Wico,
+                Device::Masterplay,
+                Device::Disconnected,
+            ],
+            ..Config::default()
+        };
+        assert_eq!(config.jack_identity(), [0b01_01_01, 0b10_01_00]);
     }
 }

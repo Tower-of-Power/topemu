@@ -454,7 +454,9 @@ impl Slot {
         }
     }
 
-    const fn is_a8(self) -> bool {
+    /// A role of the Atari 8-bit family, which has no machine to launch yet.
+    #[must_use]
+    pub const fn is_a8(self) -> bool {
         matches!(
             self,
             Self::A8EarlyOs

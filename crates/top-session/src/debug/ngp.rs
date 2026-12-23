@@ -164,8 +164,8 @@ use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, RunOutcome, Slot,
     StopRequest, StopSite, System, TableKind, Time,
     ngp::{
-        InstructionByte, InstructionIteration, Machine, Ngp, Registers, SoundEvent, TraceObserver,
-        disassemble,
+        InstructionByte, InstructionIteration, Machine, Ngp, NgpDebugExt, NgpExt, NgpViewExt,
+        Registers, SoundEvent, TraceObserver, disassemble,
     },
 };
 use top_host_api::observe::{StackBoundary, StackFlow, StackLevel};

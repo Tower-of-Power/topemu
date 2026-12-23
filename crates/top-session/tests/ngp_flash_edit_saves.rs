@@ -7,7 +7,7 @@ use top_core::{
     Play, RunOutcome, System, Time,
     cartridge::ngp::{Evidence, Timing},
     ngp::{
-        BIOS_LEN, Cartridge, Model, Ngp, NgpFlashWrite,
+        BIOS_LEN, Cartridge, Model, Ngp, NgpEditExt, NgpExt, NgpFlashWrite,
         persist::{MemFiles, Pumped, Store},
     },
 };

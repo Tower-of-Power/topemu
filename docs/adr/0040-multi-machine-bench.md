@@ -443,7 +443,9 @@ the timeline, the log, rewind or replay.
   and pausing the host does the same.
 - H3. A held seat accepts no host event. An event for it is dropped and not
   logged. The bench reports which seats are held. The seat's picture stays
-  and its sound is silent.
+  and its sound is silent. Bench events still reach a held machine: a reset,
+  a state loaded into it (H6), and the release of controls it loses to a
+  change of route, which would stay pressed otherwise.
 - H4. **"Now" is the least instant among the running components.** On release
   the component's `k` becomes the first tick of its own grid at or after now
   (T2), and never less than it was. A cabled component moves all its seats by
@@ -456,10 +458,14 @@ the timeline, the log, rewind or replay.
   - A hold with no turn inside changes nothing, and the raggedness between
     running seats survives. Making all instants equal at a release was
     rejected for this reason: each release would give the seats that are
-    ahead up to one field on the others.
+    ahead up to one field on the others. The held component may be the one
+    that was due, standing behind everyone who runs; it stays there too. The
+    bench therefore keeps the turn counter of each hold as state, beside the
+    anchor, and the rule above applies only once a turn has completed.
   - The next turn goes to the seat that was due. If the released seat stands
     at exactly the same instant, S1 breaks the tie.
-- H5. The anchor is state. It is in the bench file and a load restores it.
+- H5. The anchor and the turn counter of a hold are state. They are in the
+  bench file and a load restores them.
 - H6. Everything else is made of these rules.
   - *Swap the side that runs*: release the other, then hold this one, at the
     same cut. One user action, two events.
