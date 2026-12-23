@@ -1694,6 +1694,10 @@ impl NesBoardTrait for Mmc5Board {
         }
     }
 
+    fn peek_sprite_pattern(&self, addr14: u16, _ciram: &[u8; 2048]) -> u8 {
+        self.read_chr_1k_slot(addr14, false)
+    }
+
     fn nvram_dirty(&self) -> bool {
         self.confirmed_prg_ram
             .as_deref()
