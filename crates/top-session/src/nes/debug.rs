@@ -146,6 +146,9 @@ impl Debugger {
         if let Some(log) = obs.access_log.as_mut() {
             log.table.set_epoch(epoch);
         }
+        if let Some(log) = obs.writers.as_mut() {
+            log.discontinuity();
+        }
     }
 
     fn has_active_state(&self) -> bool {
@@ -683,6 +686,11 @@ impl NesSession {
             debug.inspect.invalidate_history();
             debug.inspect.obs.step = None;
             debug.inspect.obs.reset_profile_span();
+            if let Some(log) = debug.inspect.obs.writers.as_mut() {
+                for change in &changes {
+                    log.record_edit(change.space, change.offset, change.after, cut);
+                }
+            }
             if debug.edits.len() == MAX_EDIT_HISTORY {
                 debug.edits.pop_front();
             }
