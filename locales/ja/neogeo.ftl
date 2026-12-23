@@ -43,3 +43,7 @@ debug-neo-fault-command-text = Z80 の NMI が無効の間に、68000 がサウ�
 debug-neo-fault-low-byte = LSPC レジスターの半分へのバイト書き込み
 # Context: Neo Geo Guest faults panel, description (also in the copied prompt): $address is the hex address of the ignored write. Room: a paragraph.
 debug-neo-fault-low-byte-text = 68000 が LSPC レジスターの下位側 { $address } に1バイトを書きました。チップはこの書き込みを無視します。レジスター全体を16ビットで書いてください。
+# Context: Neo Geo Guest faults panel, title: the game changed or read colours while the picture was drawn. Room: ~48 characters.
+debug-neo-fault-palette = 画面の描画中にパレットへアクセス
+# Context: Neo Geo Guest faults panel, description (also in the copied prompt): $address is a hex address, $line the picture line. Room: a paragraph.
+debug-neo-fault-palette-text = 画面の { $line } ライン目で、68000 がパレット RAM の { $address } にアクセスしました。実機では、その色が一瞬画面に出ることがあります。パレットは垂直ブランキング中に更新してください。
