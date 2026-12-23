@@ -480,7 +480,7 @@ fn rewind_keeps_a_field_without_a_qualified_source_and_its_picture() {
     session.rewind(1).unwrap();
     assert_eq!(session.state_hash().unwrap(), state);
     assert_eq!(session.picture().unwrap().field, Some(&info));
-    assert!(*session.native_composite().unwrap().pixels == *shown);
+    assert_eq!(*session.native_composite().unwrap().pixels, *shown);
     assert!(session.slot_ready());
 }
 
