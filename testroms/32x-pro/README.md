@@ -15,6 +15,6 @@ rm -r "$out"
 ```
 
 The test mounts synthetic numbered PCM tracks and uses the emulator-only
-contract in [RAM carts §§4–5](../../crates/top-core/src/x32/pro.rs and ../../crates/top-core/src/x32/pro/music.rs).
+contract in [RAM carts §§4–5](../../crates/top-core/src/x32/pro.rs and ../../crates/top-cart/src/x32/music.rs).
 Confidence is single-source for that model. The cartridge has no hardware
 run or commercial game data.
