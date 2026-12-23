@@ -86,7 +86,10 @@ def workloads(media, listing):
             continue
         work = json.loads(line)
         exact = media / work["path"]
-        found = [exact] if exact.exists() else sorted(media.glob(work["path"]))
+        if exact.exists() or Path(work["path"]).is_absolute():
+            found = [exact] if exact.exists() else []
+        else:
+            found = sorted(media.glob(work["path"]))
         yield work, found[0] if len(found) == 1 else None
 
 
