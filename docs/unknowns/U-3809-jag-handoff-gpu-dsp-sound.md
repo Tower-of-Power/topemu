@@ -26,7 +26,7 @@ The retail check runs on the GPU and the retail ROM plays a startup sound. A car
 
 The [hand-over specification](../specs/jag/cartridge-handoff.md) records it, observed on both retail ROMs in an emulator. Both processors are stopped with their flags clear and big-endian mode set. `SCLK` is `$13`, `SMODE` is `$15`, Jerry's timers are 0, and `JOYSTICK` has outputs and audio on. DSP RAM still holds the startup sound program.
 
-Virtual Jaguar's source reports cartridges with faulty sound only when the stock ROM did not run, and says that copying the sound program alone did not repair them (`src/core/jaguar.c`, comments after the timer setup in the start without a console ROM; single-source).
+Virtual Jaguar's source reports cartridges with faulty sound only when the stock ROM did not run, and says that copying the sound program alone did not repair them (`src/core/jaguar.c:1766-1788`, single-source).
 
 ## How it could be settled
 

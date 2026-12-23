@@ -26,7 +26,7 @@ Registers that a cartridge does not write keep the firmware's values. The Object
 
 The [hand-over specification](../specs/jag/cartridge-handoff.md) lists every register for both ROMs and both regions, observed in an emulator; a second emulator gives the same values for Series K in NTSC. `VMODE` is `$06C1`, the object list holds only a STOP object, and all `INT1` enables are off. Atari's Technical Reference Manual V10, p. 4, promises the running display and the STOP list (official).
 
-`VI` matters: a cartridge that enables the video interrupt without writing `VI` needs a line that occurs (single-source, Virtual Jaguar `src/core/jaguar.c`, the `VI` comment in the start without a console ROM).
+`VI` matters: a cartridge that enables the video interrupt without writing `VI` needs a line that occurs (single-source, Virtual Jaguar `src/core/jaguar.c:1748-1755`).
 
 ## How it could be settled
 

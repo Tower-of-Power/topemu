@@ -26,7 +26,8 @@ A wrong ROM width makes the cartridge unreadable. A wrong speed changes timing, 
 
 The [hand-over specification](../specs/jag/cartridge-handoff.md) has the answer. Bits 4:1 of the byte at `$800400` become `ROMWIDTH` and `ROMSPEED`, over a base of `$1861`, and `MEMCON2` is `$35CC`. The writes were observed on both retail ROMs in an emulator, with six different bytes on Series K. The field meanings are official (Software Reference Manual V10, p. 12). `$04` gives 32 bits at the slowest speed, as the earlier inference said.
 
-The retail Jaguar CD expansion ROM carries `$00`, which is 8 bits at the slowest speed.
+The retail Jaguar CD expansion ROM (SHA-1 `73883e7a6e9b132452436f7ab1aeaeb0776428e5`) holds the long `$00000000`
+at offset `$400`, which is 8 bits at the slowest speed (observed in the image).
 
 ## How it could be settled
 

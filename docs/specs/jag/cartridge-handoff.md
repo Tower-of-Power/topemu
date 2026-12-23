@@ -45,7 +45,7 @@ The cartridge appears at `$800000`. Offsets below are from there.
 
 | Offset | Size | Meaning | Confidence |
 |---|---|---|---|
-| `$000–$3FF` | — | Encrypted startup block, processed by the GPU | official for "security area", observed for the extent |
+| `$000–$3FF` | — | Encrypted startup block, processed by the GPU | reserved for security code: official, \[3\] pp. 8 and 15; extent observed |
 | `$400` | long | ROM width and speed, one byte repeated four times | observed; field meaning official \[1\] p. 12 |
 | `$404` | long | 68000 entry address, normally `$00802000` | observed |
 | `$408` | long | Flags. Bit 0 = skip the startup animation and sound | observed, and read in \[7\] |
@@ -64,11 +64,12 @@ in the same positions of `MEMCON1`; every other bit of the byte is ignored:
 | `$00` | `$1861` | 0: 8 bits | 0: 10 cycles |
 | `$02` | `$1863` | 1: 16 bits | 0: 10 cycles |
 | `$04` | `$1865` | 2: 32 bits | 0: 10 cycles |
-| `$0C` | `$186D` | 2: 32 bits | 1: 8 cycles |
+| `$0C` (other three bytes `$04`) | `$186D` | 2: 32 bits | 1: 8 cycles |
 | `$1E` | `$187F` | 3: 64 bits | 3: 5 cycles |
 | `$FF` | `$187F` | 3 | 3 |
 
-The writes are observed, with the byte alone changed. The width and speed meanings are official
+The writes are observed. In the `$0C` test only the byte at `$800400` differed from the `$04` image, which shows
+that the 68000 uses that byte and not its three copies. The width and speed meanings are official
 (\[1\] p. 12) and are in the [bus specification](../../../crates/top-core/src/jag/bus.rs).
 
 - The byte is read while `MEMCON1` is `$1861`, an 8-bit ROM at the slowest speed (observed). A narrow
@@ -88,20 +89,21 @@ encrypted and unencrypted cartridges (official, \[2\] p. 32). No other value was
 
 ### `$408`: flags
 
-- Bit 0 set: no animation and no startup sound. Series K entered the test cartridge after about 129
-  fields instead of 492, and Model M after about 134 instead of 496 (observed, NTSC; approximate).
+- Bit 0 set: no animation and no startup sound. Series K entered the test cartridge after 129
+  emulated video frames instead of 492, and Model M after 134 instead of 496 (observed, NTSC).
 - `$FFFFFFFE` behaved like `$00000000`, so no other bit had a visible effect (observed). Other bits are
   not proved unused.
 - The two paths leave different machine states. Both are given below.
 
 ### Startup block
 
-- Atari reserves `$800000–$801FFF` for security data and asks for `$FF` throughout in an unencrypted
-  test cartridge (official, \[2\] p. 32). A cartridge accepted by a stock ROM has header fields at
+- Atari reserves `$800000–$801FFF` for the cartridge's security code (official, \[3\] pp. 8 and 15) and asks
+  for `$FF` throughout in an unencrypted test cartridge (official, \[2\] p. 32). A cartridge accepted by a stock ROM has header fields at
   `$400–$40B`, inside that area.
-- The first byte of the block holds a negated count *n*, from 1 to 10, and *n* records of 65 bytes
-  follow (single-source, \[5\] `src/core/file.c:891`, consistent with the size of the block in the two test images). With ten
-  records the block ends at offset `$28A`.
+- The first byte of the block holds a negated count of the 65-byte records that follow. `$F6`, ten records,
+  is the standard block; `$F7` to `$FE` are the short blocks described below; `$FF` is blank padding and not
+  a block of one record (single-source, \[5\] `src/core/file.c:891-899`). Ten records end at offset `$28A`,
+  which fits the size of the block in the two test images (observed).
 - The GPU also reads large parts of the rest of the cartridge during the check (observed), so a changed
   cartridge can fail with an intact block.
 - How the block is computed is deliberately not described. **An open ROM does not run it**, and must not
@@ -165,12 +167,12 @@ only one the cartridge will ever have, so an open ROM must get them right.
 | `$F00026` | `OBF` | not written | not written | |
 
 - The region comes from the console, not from the cartridge: bit 4 of the word at `$F14002` is 1 on NTSC
-  and 0 on PAL (official (vendor source), \[4\] `startup.s:192-194`, `jaguar.inc:153` and `448`).
+  and 0 on PAL (`official (vendor source)`, \[4\] `startup.s:192-194`, `jaguar.inc:153` and `448`).
 - `VMODE` is **on**. Atari promises a running Object Processor with a list that holds only a STOP object,
   and tells programs never to switch video off; the video clock loop needs about a second to settle
   (official, \[2\] p. 4). The value and the list are observed: `OLP` points to `$001000`, where the two
-  longs are `$00000000` and `$00000004`. `OLP` takes the low half of the address first: the words written
-  at `$F00020` and `$F00022` are `$1000` and `$0000`.
+  longs are `$00000000` and `$00000004`. The two halves of `OLP` are swapped: for that address
+  the ROM writes one long, `$10000000`, to `$F00020` (observed).
 - `VI` is a line in the vertical blank. It is set although the video interrupt is off. See
   "What cartridges have been seen to need".
 
@@ -193,7 +195,7 @@ only one the cartridge will ever have, so an open ROM must get them right.
 | DSP | stopped; `D_FLAGS` 0 in K, last write `$3E00` in M (pending-request clears only); `D_END` `$00070007`; `D_PC` is residue |
 | GPU RAM | residue of the check and the animation |
 | DSP RAM | the startup sound program and its data are still there |
-| Blitter | idle; its registers are residue |
+| Blitter | no command pending: inferred, the last blitter writes belong to the finished animation. Its registers are residue |
 
 ### Jerry, sound and controllers
 
@@ -205,8 +207,9 @@ only one the cartridge will ever have, so an open ROM must get them right.
 | `$F10000`, `$F10002` | first timer pair | 0, stopped |
 | `$F14000` | `JOYSTICK` | K `$8107`, M `$8177` |
 
-In `JOYSTICK`, bit 15 enables the output drivers and bit 8 turns audio on. Audio is mute after power-on
-until bit 8 is set (official, \[2\] p. 4). The low byte is the last controller row selected.
+In `JOYSTICK`, bit 15 enables the outputs and the low byte is the output latch that selects controller lines
+(official, \[1\] p. 82). Bit 8 turns audio on, which is mute after power-on until then (official, \[2\] p. 4).
+The low byte is what the ROM's last controller read left there (inference).
 
 ### DRAM
 
@@ -222,10 +225,12 @@ until bit 8 is set (official, \[2\] p. 4). The low byte is the last controller r
 | `$004800` or `$005000` up | firmware workspace, `$5000–$18DFF` and smaller pieces |
 | above `$0FE000` | picture data left by the animation, not contiguous |
 
-All observed. The emulator clears DRAM and presets the vectors, so "reads 0" does not prove that a stock
+All observed. The emulator clears DRAM and presets the vectors (\[5\]
+`src/core/jaguar.c:1577-1584` and `1612`), so "reads 0" does not prove that a stock
 ROM clears the area, and memory that nobody wrote holds whatever the chips powered up with on a console.
-In Series K NTSC only, `$0000FC` held an unrelated value. Atari reserves all DRAM below `$4000`
-(official, \[3\] p. 6): a cartridge must not count on it, and firmware may use it.
+In Series K NTSC only, `$0000FC` held an unrelated value. Atari tells programs to use
+no DRAM below `$4000`, because the development system's debugger uses it (official, \[3\] pp. 6 and 8). That a
+program therefore cannot count on what a retail ROM leaves there is an inference.
 
 ## Hand-over state, short path (flags bit 0 set)
 
@@ -274,15 +279,16 @@ End states only. The order is the implementer's, except where a line says otherw
    console's region. For PAL `HEQ` either value is stock; use `$0313`, which Model M leaves in both paths.
 2. `MEMCON1` is `$1861 | (byte at $800400 & $1E)`. The write and everything after it run from DRAM.
 3. Video is on, `VMODE` `$06C1`, border and background black, and `OLP` points to a list whose only object
-   is a STOP object. It has been on for about a second before entry.
+   is a STOP object. It has been on for about a second before entry, the time the video clock needs to
+   settle (\[2\] p. 4).
 4. `HDB1`, `HDB2`, `HDE` and `VDB` hold the normal-path values. `VDE` is `$FFFF` or `$0206`; both are stock.
 5. `VI` is `$0207` or the Model M value for the region. It is never 0 and never beyond `VP`.
-6. `INT1` enables are all off with nothing pending, and `JINTCTRL` enables are off.
+6. `INT1` enables are all off with nothing pending, and `JINTCTRL` enables are off, as in "Interrupts" above.
 7. `$000100` points to a handler **in DRAM** that clears the pending `INT1` bits, writes `INT2` and
-   returns. The other exception vectors point to code in DRAM too, below `$4000`.
+   returns (interrupt route: system specification, note 7). The other exception vectors point to code in DRAM too, below `$4000`.
 8. GPU and DSP are stopped, `G_FLAGS` and `D_FLAGS` are 0, `G_END` and `D_END` are `$00070007`.
 9. `SCLK` is `$13` and `SMODE` is `$15`, by long writes. The sample pair is 0 and Jerry's timers are 0.
-10. `JOYSTICK` is `$8107`: outputs on, audio on.
+10. `JOYSTICK` is `$8107` (Series K) or `$8177` (Model M): outputs on, audio on. Both are stock.
 11. SSP is `$4000`, A0 holds the entry address, and SR is `$2000`. Mask 0 is the stock normal path; a
     cartridge that enables a source without lowering the mask works only with it.
 12. The 68000 jumps to the long at `$800404`.
@@ -309,7 +315,7 @@ path apart from the interrupt mask, and every enable is off.
 | 8 | Register values, other ROM and region pairs | observed in \[5\] | single-source (stock ROM in Virtual Jaguar) |
 | 9 | SR, SSP, registers and DRAM at entry | observed in \[5\] | single-source (stock ROM in Virtual Jaguar) |
 | 10 | Video on with a STOP-only list; audio mute until `JOYSTICK` bit 8 | \[2\] p. 4; observed | official |
-| 11 | DRAM below `$4000` is reserved | \[3\] p. 6 | official |
+| 11 | Programs use no DRAM below `$4000`; written about the development system | \[3\] pp. 6 and 8 | official |
 | 12 | `G_END`, `D_END`, `VI`, stack, display window, `OLP`, `INT1` and `VMODE` are set again by Atari's own startup code | \[4\] `startup.s:101-124,166-244` | official (vendor source) |
 
 Claim 12 explains why most cartridges are insensitive to the free values: programs built on that code set
@@ -358,7 +364,7 @@ Checks for the open ROM. Each reads the machine at the first instruction fetched
   `jaguar/include/jaguar.inc`. Vendor source.
 - \[5\] Virtual Jaguar libretro @`128e158ea460cdf0ff76b1341b7ff12f1bc6c78e`, `src/core/jaguar.c`:
   `168-184` (`$0804`), "MEMCON1 auto-detect from cart header" and "Vertical interrupt line" in the start
-  without a console ROM (`1715` and `1748`), and `src/core/file.c:891`. Local copy with a write log for the observations.
+  without a console ROM (`1715` and `1748`), and `src/core/file.c:886-899`. Local copy with a write log for the observations.
 - \[6\] MAME 0.289, `jaguar` driver, run with a write log; no source of it is cited here.
 - \[7\] Replacement console ROM carried by \[5\], `src/bios/budboot/`. Used only as a witness of what
   software tolerates.
