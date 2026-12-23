@@ -4,7 +4,8 @@
 use alloc::sync::Arc;
 use sha2::{Digest, Sha256};
 
-use crate::{CdMedia, FrameSource, VbiTable};
+use crate::VbiTable;
+use top_disc::{CdMedia, FrameSource};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LdFormat {
@@ -44,7 +45,7 @@ pub struct LdSide {
 }
 
 impl LdSide {
-    pub(crate) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.digital.fingerprint().is_some()
             && !self.digital.tracks().is_empty()
             && self.regions.active != 0
@@ -55,7 +56,7 @@ impl LdSide {
     }
 }
 
-pub(crate) fn manifest_digest(sides: &[LdSide]) -> [u8; 32] {
+pub fn manifest_digest(sides: &[LdSide]) -> [u8; 32] {
     let mut hash = Sha256::new();
     let mut field = |bytes: &[u8]| {
         hash.update((bytes.len() as u64).to_le_bytes());

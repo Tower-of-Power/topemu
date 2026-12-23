@@ -4,14 +4,14 @@ component: "Seek dwell and search"
 question: "What are the busy, first-sector, first-field and sound delays, and the true skip and scan rates?"
 impact: high
 impact_note: late pictures can miss branch deadlines
-filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+filed_from: "[Mega LD](../../crates/top-mld/src/bridge.rs) (reference 791, 2026-12-12)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0864 — Mega LD Seek dwell and search
 
 - System — `mld`
 - Impact — high
-- Source keys and contract — [ld-drive](../../crates/top-core/src/mld/transport.rs) and P0
+- Source keys and contract — [ld-drive](../../crates/top-laseractive/src/transport.rs) and P0
 
 ## Question
 

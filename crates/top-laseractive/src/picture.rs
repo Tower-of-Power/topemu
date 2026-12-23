@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Identity of one stored disc picture, as the player hands it to a PAC.
-use super::{LdSide, transport::Picture};
+use crate::{LdSide, transport::Picture};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -18,7 +18,7 @@ pub struct PictureKey {
 }
 
 impl Picture {
-    pub(super) fn key(self, sides: &[LdSide]) -> PictureKey {
+    pub fn key(self, sides: &[LdSide]) -> PictureKey {
         let side = &sides[self.side as usize];
         let first = side.regions.lead_in;
         let end = first + side.regions.active;

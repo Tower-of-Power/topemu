@@ -5,7 +5,7 @@
 //!
 //! Mega LD (`LaserActive` with the Sega PAC). Registers follow
 //! [`super::bridge`]; display-mode eligibility is in [`super::video`] §1;
-//! the transport cursor is in [`super::transport`]. Keep the two signed
+//! the transport cursor is in [`top_laseractive::transport`]. Keep the two signed
 //! areas (digital and analog) separate until both have closed the same
 //! power-on grid interval. Inclusive ranges assign single-source (ares)
 //! \[1] unless marked otherwise.
@@ -103,7 +103,7 @@
 //!    half-second first analog fade with a possibly immediate second mute;
 //!    neither is in the executable mix. \[1] `megald.cpp:2679–2716` reports
 //!    paused seek latching beyond what the advancing cursor alone
-//!    demonstrates (see [`super::transport`] divergences).
+//!    demonstrates (see [`top_laseractive::transport`] divergences).
 //!
 //! # Known unknowns
 //!
@@ -130,10 +130,10 @@ use super::Bridge;
 use top_audio::PcmInput;
 use top_state::pod_struct;
 
-pub(crate) type Levels = [[i16; 2]; 2];
+pub type Levels = [[i16; 2]; 2];
 
 #[derive(Clone, Copy)]
-pub(crate) struct Sound {
+pub struct Sound {
     attenuation: [u8; 2],
     mute: [bool; 2],
     pub inputs: [PcmInput; 2],
@@ -141,13 +141,13 @@ pub(crate) struct Sound {
 pod_struct!(Sound {1=>attenuation:[u8;2],2=>mute:[bool;2],3=>inputs:[PcmInput;2]});
 
 impl Sound {
-    pub(super) const COLD: Self = Self {
+    pub(crate) const COLD: Self = Self {
         attenuation: [0; 2],
         mute: [false; 2],
         inputs: [PcmInput::SILENT; 2],
     };
 
-    pub(super) fn write(&mut self, control: u8, index: usize, byte: u8) {
+    pub(crate) fn write(&mut self, control: u8, index: usize, byte: u8) {
         if control & 2 == 0 {
             return;
         }
@@ -175,7 +175,7 @@ fn select(raw: [i16; 2], route: u8, i: usize) -> i32 {
 }
 
 impl Bridge {
-    pub(crate) fn levels(&self) -> Levels {
+    pub fn levels(&self) -> Levels {
         let p = &self.transport;
         let mut out = [[0; 2]; 2];
         if !self.loaded() || p.mode >> 4 == 2 {

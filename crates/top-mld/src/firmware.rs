@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::CdRegion;
+use top_mcd::bios::CdRegion;
 
 /// Verified 128 KiB Sega PAC boot ROMs (Mega LD research §6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
