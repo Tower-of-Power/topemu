@@ -71,12 +71,17 @@ impl Prefetch {
         };
     }
 
-    pub fn stop(&mut self, in_rom: bool, thumb: bool) -> u8 {
-        let extra = u8::from(
+    /// Extra clocks of the access that stops the stream now.
+    pub fn turnaround(&self, in_rom: bool, thumb: bool) -> u8 {
+        u8::from(
             in_rom
                 && self.width != 0
                 && (self.remaining == 1 || !thumb && self.remaining == self.duty / 2 + 1),
-        );
+        )
+    }
+
+    pub fn stop(&mut self, in_rom: bool, thumb: bool) -> u8 {
+        let extra = self.turnaround(in_rom, thumb);
         *self = Self {
             force_n: self.force_n,
             ..Self::COLD

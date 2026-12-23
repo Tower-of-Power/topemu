@@ -12,7 +12,7 @@ use top_bus::{
 };
 
 use super::{cut, rom_cpu, setup};
-use crate::gba::{Gba, GbaCut, GbaExt, GbaFieldExt, GbaStateExt, OWNER, System};
+use crate::gba::{Gba, GbaCut, GbaExt, GbaFieldExt, GbaStateExt, OWNER, System, board::Machine};
 
 #[derive(Default, PartialEq, Eq)]
 struct Output {
@@ -139,10 +139,7 @@ pub(in crate::gba) fn program(seed: u32, io: &[u32]) -> Vec<u16> {
     let back = u32::try_from(top).unwrap();
     let here = u32::try_from(words.len()).unwrap();
     words.push(0xea00_0000 | back.wrapping_sub(here + 2) & 0x00ff_ffff);
-    words
-        .iter()
-        .flat_map(|word| [(word & 0xffff) as u16, (word >> 16) as u16])
-        .collect()
+    halves(&words)
 }
 
 fn state(system: &mut System<Gba>) -> Vec<u8> {
@@ -364,6 +361,39 @@ fn suspicious(random: &mut Random) -> Vec<u16> {
             0xe892_0018,
         ]));
     }
+    halves(&words)
+}
+
+/// An endless ARM loop over random picks from `body`, with R8 at the image,
+/// R9 at IWRAM, R10 at the I/O registers and R12 at the BIOS. R7 folds in
+/// what lands in R3. The image ends at the closing branch.
+fn picked_program(seed: u32, body: &[u32]) -> Vec<u16> {
+    let mut random = Random(seed);
+    let mut words = Vec::new();
+    for (register, value) in [
+        (8, 0x0800_0000),
+        (9, 0x0300_0100),
+        (10, 0x0400_0000),
+        (12, 0),
+    ] {
+        load(&mut words, register, value);
+    }
+    let top = words.len();
+    while words.len() < top + 100 {
+        words.push(random.pick(body));
+        // ADD r7, r3, r7, ROR #3
+        words.push(0xe083_71e7);
+    }
+    words.push(branch(words.len(), top));
+    halves(&words)
+}
+
+fn branch(from: usize, to: usize) -> u32 {
+    let (from, to) = (u32::try_from(from).unwrap(), u32::try_from(to).unwrap());
+    0xea00_0000 | to.wrapping_sub(from + 2) & 0x00ff_ffff
+}
+
+fn halves(words: &[u32]) -> Vec<u16> {
     words
         .iter()
         .flat_map(|word| [(word & 0xffff) as u16, (word >> 16) as u16])
@@ -405,5 +435,43 @@ fn batched_accesses_report_the_same_guest_facts() {
         Kind::GbaProtectedBiosRead,
     ] {
         assert!(kinds.contains(&kind), "{kind:?}");
+    }
+}
+
+/// Compare both forms of one program with prefetch on and off, at short and
+/// at long distances between cuts.
+fn compare_program(code: &[u16], seed: u32, prepare: impl Fn(&mut Machine)) {
+    for (waitcnt, until, gap) in [(0x4317, 8_000, 40), (0, 8_000, 90), (0x4014, 24_000, 3000)] {
+        let mounted = || {
+            let mut system = rom_cpu(code, false, true);
+            setup(&mut system, |m| {
+                m.board.waitcnt = waitcnt;
+                prepare(m);
+            });
+            system
+        };
+        compare(&mut mounted(), &mut mounted(), seed, until, gap);
+    }
+}
+
+/// Reads of the image by the program counter and by a base, sequential,
+/// unaligned and in parts, among accesses that leave prefetch running.
+const ROM_READS: &[u32] = &[
+    0xe59f_3010, // LDR r3, [PC, #16]
+    0xe598_3040, // LDR r3, [r8, #0x40]
+    0xe598_3041, // LDR r3, [r8, #0x41]
+    0xe5d8_3043, // LDRB r3, [r8, #0x43]
+    0xe1d8_34b6, // LDRH r3, [r8, #0x46]
+    0xe898_0078, // LDMIA r8, {r3-r6}
+    0xe108_3098, // SWP r3, r8, [r8]
+    0xe599_3000, // LDR r3, [r9]
+    0xe589_7004, // STR r7, [r9, #4]
+    0xe003_0793, // MUL r3, r3, r7
+];
+
+#[test]
+fn rom_reads_match_single_steps() {
+    for seed in [0x1905, 0x2718] {
+        compare_program(&picked_program(seed, ROM_READS), seed, |_| {});
     }
 }

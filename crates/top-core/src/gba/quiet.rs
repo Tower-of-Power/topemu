@@ -307,7 +307,10 @@ impl Machine {
             },
         };
         let held = self.board.held.take();
+        let context = self.cpu.bus_context();
         let mut port = MemoryPort {
+            pc: context.pc,
+            thumb: context.thumb,
             end,
             direct: false,
             result: None,
@@ -410,6 +413,10 @@ struct MemoryPort<'a> {
     /// Only [`Self::shortcut`] may answer. Cleared when it cannot, and the
     /// CPU then asks again with the bus context of that access.
     direct: bool,
+    /// The CPU's program counter, which gates the BIOS and the Game Pak
+    /// turnaround, and its state.
+    pc: u32,
+    thumb: bool,
     /// The transfer that was held when the CPU's turn began.
     result: Option<(u32, Cycle)>,
     /// Collects overwritten RAM for a seat that may have to fall back.
@@ -552,11 +559,7 @@ impl MemoryPort<'_> {
         } else {
             board.pak_latch
         };
-        let mut data = u32::from(self.cart.plain_read(first)?);
-        if count == 2 {
-            let second = self.cart.plain_read((first + 1) & 0x00ff_ffff)?;
-            data |= u32::from(second) << 16;
-        }
+        let data = pak_data(self.cart, first, count)?;
         board.pak_latch = (first + u32::from(count)) & 0x00ff_ffff;
         if board.waitcnt & WAIT_PREFETCH != 0 {
             board.prefetch.arm(
@@ -571,8 +574,41 @@ impl MemoryPort<'_> {
         Some((clocks, data))
     }
 
-    /// Answer the common accesses without a [`Transfer`]: opcodes from the
-    /// Game Pak and the CPU's RAM.
+    /// A data read from the Game Pak, which takes its bus from the prefetch
+    /// unit, as in [`Board::begin`] and [`Self::complete`].
+    fn read_rom(&mut self, req: &CycleReq, window: PakWindow, at: u64) -> Option<(u8, u32)> {
+        self.prefetch_to(at);
+        let board = &mut *self.board;
+        let addr = aligned(req.addr, req.size);
+        let n = req.fc & 1 == 0 || addr & 0x1fffe == 0 || board.last_dma;
+        let in_rom = matches!(Region::at(self.pc, board.wram), Region::Rom(_));
+        let count = if req.size == Size::Long { 2 } else { 1 };
+        let mut clocks = pak_wait(board.waitcnt, window, !n);
+        if count == 2 {
+            clocks += pak_wait(board.waitcnt, window, true);
+        }
+        clocks += board.prefetch.turnaround(in_rom, self.thumb);
+        let end = at + u64::from(clocks);
+        if end >= self.end {
+            return None;
+        }
+        let first = if n {
+            (addr >> 1) & 0x00ff_ffff
+        } else {
+            board.pak_latch
+        };
+        let mut data = pak_data(self.cart, first, count)?;
+        if req.size == Size::Byte {
+            data = (data >> (8 * (addr & 1))) & 0xff;
+        }
+        board.pak_latch = (first + u32::from(count)) & 0x00ff_ffff;
+        board.prefetch.stop(false, false);
+        self.prefetched = end;
+        Some((clocks, data))
+    }
+
+    /// Answer the common accesses without a [`Transfer`]: the Game Pak's ROM
+    /// and the CPU's RAM.
     fn shortcut(&mut self, req: &CycleReq, at: u64) -> Option<Cycle> {
         let (size, addr) = (req.size, aligned(req.addr, req.size));
         let (clocks, data) = match Region::at(req.addr, self.board.wram) {
@@ -592,6 +628,12 @@ impl MemoryPort<'_> {
                     self.board.prefetch.take(addr).unwrap_or_default()
                 };
                 (clocks, data)
+            }
+            // The rare unaligned word goes the way that reports it.
+            Region::Rom(window)
+                if req.kind == CycleKind::Read && (size != Size::Long || addr == req.addr) =>
+            {
+                self.read_rom(req, window, at)?
             }
             Region::Iwram
                 if at + 1 < self.end
@@ -684,11 +726,8 @@ impl MemoryPort<'_> {
                 } else {
                     self.board.pak_latch
                 };
-                let mut data = u32::from(self.cart.plain_read(first)?);
-                if tx.count == 2 {
-                    let second = self.cart.plain_read((first + 1) & 0x00ff_ffff)?;
-                    data |= u32::from(second) << 16;
-                } else if size == Size::Byte {
+                let mut data = pak_data(self.cart, first, tx.count)?;
+                if size == Size::Byte {
                     data = (data >> (8 * (addr & 1))) & 0xff;
                 }
                 self.board.pak_latch = (first + u32::from(tx.count)) & 0x00ff_ffff;
@@ -708,9 +747,26 @@ impl MemoryPort<'_> {
     }
 }
 
+/// `count` halfwords of plain ROM from a latched address.
+fn pak_data(cart: &Slot, first: u32, count: u8) -> Option<u32> {
+    let low = u32::from(cart.plain_read(first)?);
+    if count != 2 {
+        return Some(low);
+    }
+    let high = cart.plain_read((first + 1) & 0x00ff_ffff)?;
+    Some(low | u32::from(high) << 16)
+}
+
 impl Bus for MemoryPort<'_> {
+    fn arm_execute(&mut self, _: MasterId, _: u64, _: u32, pc: u32) {
+        self.pc = pc;
+    }
+
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let at = req.request.edge;
+        if req.kind == CycleKind::Fetch {
+            self.thumb = req.size == Size::Word;
+        }
         if self.direct {
             if let Some(cycle) = self.shortcut(req, at) {
                 return Access::Done(cycle);
