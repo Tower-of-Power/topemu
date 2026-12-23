@@ -24,7 +24,7 @@ If discs depend on ROM modules, an open firmware must supply compatible versions
 
 The system side is answered by §6 of the [boot specification](../specs/3do-open-firmware-boot.md) (`official (vendor source)`):
 
-- The kernel calls a resident service table at `0x200` during the whole session. It includes the signature check, so the key is in the ROM's resident part and not in the kernel.
+- The kernel calls a resident service table at `0x200` during the whole session. It includes the signature check, so the key must be in the ROM's resident part (inferred).
 - In disc mode, folios, drivers and tasks come from the boot volume, not from ROM.
 - Every disc accepted by stock carries a full kernel, operator and filesystem.
 

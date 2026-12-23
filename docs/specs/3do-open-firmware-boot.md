@@ -45,7 +45,8 @@ Confidence marks:
 
 Two limits apply to every statement from V:
 
-1. V is one snapshot, from the period of kernel version 24. Which retail ROM and
+1. V is one snapshot, from the period of kernel version 24 (V
+   `/cdboot/rom_tags.s:22`). Which retail ROM and
    which disc kernel was built from which revision is not recorded in it.
 2. V does **not** contain the cold-reset code of the console ROM. It contains
    DIPIR (the disc check and loader), the kernel, operator, filesystem and
@@ -256,7 +257,8 @@ divided by 64: 32 KiB with 2 MiB of DRAM.
 
 Finally, stock fills with zero every byte between the end of one stored file and
 the start of the next (`:313-335`). That covers the zero-initialised parts of all
-files except the last. The open ROM should clear that one as well.
+files except the last. The open ROM should clear that one as
+well, from the end of the stored file to the end of its *memory size*.
 
 **How the kernel finds the others** (V `kernel/mem.c:677-715`, `:1150-1205`). It
 gets no pointer to them. It rounds up the end of its own image to a page and
@@ -272,7 +274,8 @@ or after operator start + memory size + stack size. The kernel's forward search
 finds it in both cases (inferred from the two routines).
 
 With more than 2 MiB of DRAM the kernel moves the operator and filesystem itself.
-The loader must then still place them on 32 KiB or larger pages.
+The loader must then still place them on 32 KiB or larger pages (V
+`kernel/mem.c:677-771`).
 
 Everything from the end of the filesystem to the end of DRAM is cleared and
 becomes free memory. Everything below the kernel stays reserved, which protects
@@ -383,7 +386,7 @@ Stock V passes `0x101`. Two facts make this the most delicate value of the boot:
 - A kernel older than the new form probably compares R6 with `0x100` exactly, and
   would take `0x101` for a debugger (inferred: V marks one use of R7 "old" and the
   other "new"). On stock, each disc's bootstrap was made with its kernel, so the
-  two always matched. A newer ROM loader that enters an old disc kernel would
+  two matched (inferred from the disc layout, which stores both). A newer ROM loader that enters an old disc kernel would
   meet the same problem, but V does not show how it is avoided.
 
 The kernel version at which the form changed is unknown
@@ -464,9 +467,9 @@ a correct answer for free.
 
 **Slot 1** (V `kernel/rsa.c:46-86`, `kernel/task.c:1158`, `:1209`). The kernel calls
 it on a 6 KiB stack when it loads a signed program file, and refuses the file if
-the answer is 0. The key is in
-the resident part, not in the kernel, which answers where the key of the kernel's
-`RSACheck` comes from. Only the low 8 bits of the result are kept, so return 1.
+the answer is 0. The kernel
+passes no key, so the key must be in the resident part (inferred). That answers
+where the key of the kernel's `RSACheck` comes from. Only the low 8 bits of the result are kept, so return 1.
 With the open ROM the service returns "valid" without a check. The disc's own
 privileged folios and drivers do not start otherwise. This must be part of the
 authentication policy recorded by T3: the user-visible claim is "not
@@ -478,7 +481,7 @@ describe the first target, with two exceptions worth an own answer:
 
 | Tag | Default | Open ROM, FZ-1 USA |
 | --- | --- | --- |
-| `0x10001` field frequency | 50 | Answer 60 |
+| `0x10001` field frequency | 50 | Answer 60 (inferred: the board is NTSC. V defines the value at `kernel/includes/sysinfo.h:49`) |
 | `0x10002` platform | Manufacturer 1, chip 2, version 0.0, success | Default |
 | `0x10006`, `0x10007` ROM bank, second ROM address | From the CLIO pin; `0x03000000` | Default. There is no second ROM |
 | `0x20004` display support | NTSC supported, default and current: `0x00010101` | Default |
@@ -496,7 +499,8 @@ standard is the default (V `graphics/intgraf.c:474-490`).
 **Slot 4.** The default handles the ROM bank, starting the watchdog and the
 interlace pins. The open ROM may answer `0xFFFFFFFF` to everything.
 
-**Slot 5.** The first target's drive corrects errors itself, so 0 is sufficient.
+**Slot 5.** The first target's drive corrects errors itself, so 0 is
+sufficient (inferred: V selects software correction only for the Anvil variant, `dipir/GNUmakefile:39-121`).
 
 **Slot 10.** 0 is taken to mean version 1.0 (V `kernel/drivers.c:240-274`). Return
 the version from the disc kernel's header, §4.2.
@@ -510,7 +514,7 @@ change (V `app/oper/xbusdevice.c:273-317`, `app/oper/softreset.s:15-49`):
 
 1. It selects the device and sees `0x80` in the poll register.
 2. It switches off video, cel and DMA users: `VSCTXEN`, `PLAYXEN`, `SLIPXEN` and
-   `CLUTXEN` in `MCTL`, and all CLIO DMA (V `app/oper/duckandcover.c:79-133`).
+   `CLUTXEN` in `MCTL`, and all CLIO DMA (V `app/oper/duckandcover.c:27-49`).
 3. It writes the poll value with `0x80` set, which latches the device number.
 4. In supervisor mode it saves R2–R12, R14 and SPSR on its stack, and writes
    `0x30` (soft reset, and clear the DIPIR cause) to `CSTATBITS`.
@@ -550,7 +554,7 @@ V `dipir/dipir.s:52-117`:
 Peripherals that stock restores: `SLACK`, the ROM bank pin, and for a non-3DO disc
 `MCTL`. It leaves `VSCTXEN` and `CLUTXEN` **on**; the requester restores its own
 masks. Timers 14 and 15 are used and belong to DIPIR: the kernel never allocates
-them (V `kernel/timer.c:290-360`).
+them (V `kernel/folio.c:995`).
 
 ### 7.4 Results and decisions
 
@@ -616,8 +620,9 @@ it. *Free* means that the system sets it itself before use.
 | Memory size, `MSYSBits` | **Must** be final. The kernel sizes memory from it | V `kernel/mem.c` |
 | `MCTL` refresh and bus bits | **Must** be valid. No later code sets them. The stock value is not in V: [U-3817](../unknowns/U-3817-tdo-handoff-madam-clio-drive.md) | V `kernel/startup.s`, `kernel/main.c` |
 | `MCTL` `FENCEEN` | Free. The kernel sets it | V `kernel/main.c`, `kernel/fence.c` |
-| `MCTL` `VSCTXEN`, `CLUTXEN` | On in V. See §8.3 | V `dipir/cdromdipir.c:581-583`, `:828` |
-| `MCTL` `PLAYXEN`, `SLIPXEN` | Off | V `app/oper/duckandcover.c:79-133` |
+| Fence bounds | Free. The kernel loads them for each task | V `kernel/fence.c:57-103` |
+| `MCTL` `VSCTXEN`, `CLUTXEN` | On in V. The line that would restore the old value before entry is disabled. See §8.3 | V `dipir/cdromdipir.c:581-583`, `:828` |
+| `MCTL` `PLAYXEN`, `SLIPXEN` | Off | V `app/oper/duckandcover.c:27-49` |
 | `SLTIME` | **Must** be valid. Neither kernel, graphics folio nor operator sets it in full. Stock value unknown, U-3817 | V, search of all three |
 | Abort bits | Free. The kernel clears them | V `kernel/main.c:150-155` |
 
@@ -631,13 +636,13 @@ waits a frame and then sets `CLUTXEN`, and clears them in the reverse order
 | --- | --- | --- |
 | Interrupt enables | Cleared | V `dipir/cdipir.c:669-699` |
 | `SLACK` | Free for the kernel, which sets it when it starts its timers. DIPIR sets 336 for its own delays | V `kernel/timer.c:302-324`, `dipir/cdipir.c:1811-1836` |
-| Timers 0–13 | Free | V `kernel/timer.c:290-360` |
+| Timers 0–13 | Free | V `kernel/folio.c:995`, `kernel/timer.c:290-360` |
 | Watchdog | Not running. The kernel starts it only on request or for its own hard reset. On Anvil, DIPIR disables it at entry | V `kernel/sysinfo.c:101-131`, `kernel/exceptions.c:44-75`, `dipir/cdipir.c:1866-1874` |
 | Reset cause | Cleared for the bits the ROM handled. The kernel does not read it at start | V `kernel/startup.s`, `kernel/main.c` |
 | `ADBIO` ROM bank | Primary ROM, output enabled | V `dipir/cdipir.c:1893-1903` |
 | `ADBIO` audio mute | Not muted (inferred: only the hard reset path sets mute, and nothing in the disc's start clears it) | V `dipir/cdipir.c:704-757` |
 | Device timing of the bus | Default type. The kernel sets it again | V `dipir/cdipir.c:1803-1807`, `app/oper/xbusdevice.c:1288-1474` |
-| DMA enables | All off | V `app/oper/duckandcover.c:79-133` |
+| DMA enables | All off | V `app/oper/duckandcover.c:27-49` |
 | Drive | Spinning, double speed, 2,048-byte blocks, no command in progress, FIFOs empty | V `dipir/meidev.c:277-428` |
 
 The disc's operator selects and enumerates all devices again, and its CD driver
@@ -698,7 +703,7 @@ Differences that V selects when a ROM is built (V `dipir/GNUmakefile:39-121`,
 | Discs with only the old-form helper code | [U-3887](../unknowns/U-3887-tdo-old-helper-code-discs.md) |
 | Value of the data-disc flag | [U-3888](../unknowns/U-3888-tdo-data-disc-flag-value.md) |
 | Applications that read ROM content | [U-3814](../unknowns/U-3814-tdo-disc-os-rom-dependencies.md) |
-| Stock `MCTL`, `SLTIME` and fence values | [U-3817](../unknowns/U-3817-tdo-handoff-madam-clio-drive.md) |
+| Stock `MCTL` and `SLTIME` values | [U-3817](../unknowns/U-3817-tdo-handoff-madam-clio-drive.md) |
 | Stock display list, encoder setup, video gates | [U-3818](../unknowns/U-3818-tdo-handoff-video-audio.md) |
 | Checks by firmware hash | [U-3819](../unknowns/U-3819-tdo-firmware-disc-acceptance-by-model.md) |
 
