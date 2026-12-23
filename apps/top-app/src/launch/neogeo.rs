@@ -476,7 +476,7 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 4] {
                 ),
                 true,
             ),
-            Some((path, Err(error))) => (format!("{} · {error}", filename(path)), true),
+            Some((path, Err(error))) => (format!("{} · {error}", path.display()), true),
             None => (format!("Missing · {}", role_files(role)), true),
         };
         BiosRow {

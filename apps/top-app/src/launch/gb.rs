@@ -158,7 +158,7 @@ fn explicit_bios_status(
             true,
             false,
         ),
-        Err(error) => (format!("{} · {error}", file_name(path)), true, false),
+        Err(error) => (format!("{} · {error}", path.display()), true, false),
     }
 }
 

@@ -635,7 +635,7 @@ impl PacSlot {
             match top_runtime::firmware::sega_pac_bios(path, self.0) {
                 Ok((_, dump)) => row.status = report(&dump),
                 Err(error) => {
-                    row.status = format!("Unavailable · {} · {error}", name(path));
+                    row.status = format!("Unavailable · {} · {error}", path.display());
                     row.warning = true;
                 }
             }
@@ -924,7 +924,8 @@ fn page_with_sms_rows(
             let dump = match &inspected {
                 Some(Ok(dump)) => Some(dump),
                 Some(Err(error)) => {
-                    let file = picked.map_or_else(String::new, name);
+                    // The file can be anywhere, so its name alone does not find it.
+                    let file = picked.unwrap_or(Path::new("")).display();
                     row.status = format!("Unavailable · {file} · {error}");
                     row.warning = true;
                     None
@@ -1140,11 +1141,11 @@ md_tmss = 'on'
                 .contains("custom.bin · 2048 bytes · Unknown dump")
         );
         assert!(launch::stage(&config, &scratch.0, &cart).is_ok());
-        fs::remove_file(tmss).unwrap();
+        fs::remove_file(&tmss).unwrap();
         assert!(
             page(&config, &scratch.0.join("BIOS")).rows[0]
                 .status
-                .starts_with("Unavailable")
+                .starts_with(&format!("Unavailable · {} · ", tmss.display()))
         );
         assert!(launch::stage(&config, &scratch.0, &cart).is_err());
         let mut file = ConfigFile::open(scratch.0.join("config.toml")).unwrap();
