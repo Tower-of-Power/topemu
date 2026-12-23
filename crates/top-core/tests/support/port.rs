@@ -489,7 +489,7 @@ fn certified_rom_has_linear_backing_on_every_board() {
                     if decode.route(&req, false).is_some() {
                         certified += 1;
                         assert!(
-                            chips.cart.native().unwrap().linear_rom(addr).is_some(),
+                            chips.slot.cart.native().unwrap().linear_rom(addr).is_some(),
                             "{mapper:?} {save:?} J-Cart {jcart} at {addr:#x}"
                         );
                     }

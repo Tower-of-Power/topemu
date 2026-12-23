@@ -407,8 +407,6 @@ DYN_SITES: dict[str, dict[str, str]] = {
         "Fn": "board factory, once per cartridge mount",
         "M92Host": "M92 board behind a cartridge window",
     },
-    "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
-    "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
     "crates/top-x32/src/m92.rs": {"Host": "M92 board behind a cartridge window"},
 }

@@ -2464,18 +2464,21 @@ mod tests {
             &req(SOUND, CycleKind::Write, 0x8000, top_bus::Size::Byte, 315)
         ));
         let mut write = req(MAIN, CycleKind::Write, 0xc0_0004, top_bus::Size::Word, 315);
-        chips.vdp.write_control(0x8114); // Enable the existing DMA decoder.
-        chips.vdp.write_control(0x9780); // Fill mode.
-        chips.vdp.write_control(0x4000);
+        chips.console.vdp.write_control(0x8114); // Enable the existing DMA decoder.
+        chips.console.vdp.write_control(0x9780); // Fill mode.
+        chips.console.vdp.write_control(0x4000);
         write.data = 0x80;
         assert!(!chips.play_closed_cycle(route(Target::VdpStatus), &write));
-        chips.vdp.write_control(0x80);
-        assert_eq!(chips.vdp.dma_phase(), top_vdp::DmaPhase::AwaitFillWord);
+        chips.console.vdp.write_control(0x80);
+        assert_eq!(
+            chips.console.vdp.dma_phase(),
+            top_vdp::DmaPhase::AwaitFillWord
+        );
         assert!(!chips.play_closed_cycle(route(Target::VdpData), &write));
         let mut machine = support::machine(Board::EARLY_NTSC, &rom, 2);
         let chips = &mut machine.machine.sys.chips;
         for _ in 0..4 {
-            assert!(chips.vdp.write_data(0));
+            assert!(chips.console.vdp.write_data(0));
         }
         assert!(!chips.play_closed_cycle(route(Target::VdpData), &write));
     }

@@ -23,3 +23,44 @@ jaguar-debugger-requires-exact = Jaguar Play uses batched timing. Select Exact a
 
 # Context: A savestate requires the older Play build that created it. The slot is a number.
 jaguar-state-requires-older-play = Slot { $slot } requires the earlier Jaguar Play build that saved it.
+
+## CD BIOS call trace
+
+# Context: Title and menu item of the debugger panel that lists CD BIOS calls.
+debug-jag-bios = CD BIOS calls
+# Context: CD BIOS calls panel, explanation above the list. $3000 is a memory address.
+debug-jag-bios-note = Calls that enter the jump table at $3000. Names follow the developer documentation; a program that puts its own code there also appears.
+# Context: CD BIOS calls panel when nothing was recorded.
+debug-jag-bios-empty = No call recorded yet. Run the game with this page open.
+# Context: CD BIOS calls panel: names of the six list columns, in order. Ticks are time units.
+debug-jag-bios-columns = Start tick · Returns to · Call · Arguments · Result · Duration in ticks
+# Context: CD BIOS calls panel, duration column: the call has not returned.
+debug-jag-bios-running = running
+# Context: CD BIOS calls panel, duration column: a console reset ended the call.
+debug-jag-bios-reset = reset
+# Context: CD BIOS calls panel, duration column: the program left the call without returning from it.
+debug-jag-bios-abandoned = never returned
+# Context: CD BIOS calls panel: heading above the drive commands and sectors seen during the selected call. $call is a function name.
+debug-jag-bios-traffic = Drive traffic during { $call }
+# Context: CD BIOS calls panel, selected call: the raw version value found in memory at $3004. $word is a hexadecimal number.
+debug-jag-bios-version = Version word at $3004: { $word }
+# Context: CD BIOS calls panel, selected call: the drive did nothing in that time.
+debug-jag-bios-no-traffic = No drive command, response or sector was recorded.
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-single = single speed
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-double = double speed
+# Context: CD BIOS call argument: the drive reads audio, not data.
+debug-jag-bios-audio = audio
+# Context: CD BIOS call argument: the drive reads data, not audio.
+debug-jag-bios-data = data
+# Context: CD BIOS call argument: CD data is sent to Jerry, a chip.
+debug-jag-bios-jerry-on = to Jerry
+# Context: CD BIOS call argument: CD data is not sent to Jerry, a chip.
+debug-jag-bios-jerry-off = not to Jerry
+# Context: CD BIOS call argument: the call returns before the drive finishes.
+debug-jag-bios-at-once = return at once
+# Context: CD BIOS call argument: the call waits for the drive.
+debug-jag-bios-wait = wait
+# Context: CD BIOS call argument: move to the position without storing data.
+debug-jag-bios-seek = seek only
