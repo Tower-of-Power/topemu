@@ -21,7 +21,7 @@ Deterministic startup and save handling need clear boundaries between seeded pow
 
 ## What the references say
 
-[R-SYS board](../../crates/top-core/src/gb/board.rs) note 6 cites SameBoy’s per-model reset RAM patterns (single-source (SameBoy)) and Pan Docs’ account of changing conditions and rapid power-cycle retention (single-source). SameBoy uses $FF for fresh cart RAM. Gambatte uses a fixed CGB WRAM initialization patterned from a snapshot, which cannot establish variability.
+[R-SYS board](../../crates/top-gb/src/board.rs) note 6 cites SameBoy’s per-model reset RAM patterns (single-source (SameBoy)) and Pan Docs’ account of changing conditions and rapid power-cycle retention (single-source). SameBoy uses $FF for fresh cart RAM. Gambatte uses a fixed CGB WRAM initialization patterned from a snapshot, which cannot establish variability.
 
 ## How it could be settled
 

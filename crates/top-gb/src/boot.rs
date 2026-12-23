@@ -135,7 +135,7 @@ use sha2::Sha256;
 use top_sm83::Registers;
 use top_state::Pod;
 
-use crate::gb::board::GbProfile;
+use crate::board::GbProfile;
 
 /// Stored byte length of a monochrome boot ROM (`$0000–$00FF`).
 pub const MONO_BOOT_LEN: usize = 256;

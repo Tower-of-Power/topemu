@@ -64,6 +64,7 @@ top-bus = { path = "../top-bus" }
 top-apu = { path = "../top-apu" }
 top-audio = { path = "../top-audio" }
 top-ay = { path = "../top-ay" }
+top-gb = { path = "../top-gb" }
 top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
 top-butch = { path = "../top-butch" }
