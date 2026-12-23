@@ -139,8 +139,11 @@ impl SmsSession {
         self.staging.eyes.clear();
         self.sms_restored();
         self.staging.saves.confirm(self.system.sms_save_bytes());
-        if let Some(stored) = picture {
-            self.staging.rewound = Some(stored.pixels()?);
+        // A damaged picture loses only itself: the machine state is intact.
+        if let Some(stored) = picture
+            && let Ok(pixels) = stored.pixels()
+        {
+            self.staging.rewound = Some(pixels);
             self.field_info = Some(stored.about);
         }
         Ok(())
