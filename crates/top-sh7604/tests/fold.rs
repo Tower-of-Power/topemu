@@ -207,7 +207,7 @@ fn spec_derived_every_cut_resumes_same_stream_and_cache() {
         assert_eq!(cpu.cache_data(), saved.cache_data());
     }
     assert!(cpu.state().regs.r[1] > 256);
-    assert!(cpu.state().retired > 12);
+    assert!(cpu.retired() > 12);
 }
 #[test]
 fn manual_illegal_slot_stacks_latched_target_and_old_sr() {
@@ -638,7 +638,7 @@ fn fast_paths_match_on_legal_programs() {
                 until: u64::MAX,
                 steps: 1 + x.rotate_right(cut) % if long { 400 } else { 32 },
             };
-            let before = cpu.state().retired;
+            let before = cpu.retired();
             let stop = cpu.run(&mut bus, &inputs, limit);
             assert_eq!(
                 stop,
@@ -649,7 +649,7 @@ fn fast_paths_match_on_legal_programs() {
             assert_eq!(cpu.cache_data(), copy.cache_data(), "seed {seed} cut {cut}");
             assert_eq!(bus.bytes, peer.bytes, "seed {seed} cut {cut}");
             assert_eq!(bus.pending, peer.pending, "seed {seed} cut {cut}");
-            drained += cpu.state().retired - before;
+            drained += cpu.retired() - before;
             #[cfg(feature = "fold-coverage")]
             collect_coverage(&mut coverage, &mut cpu);
         }
@@ -829,7 +829,7 @@ fn branches_match_at_time_and_step_cuts() {
                         assert_eq!(cpu.cache_data(), reference.cache_data(), "{context:?}");
                         assert_eq!(bus.cycles, peer.cycles, "{context:?}");
                         assert_eq!(bus.pending, peer.pending, "{context:?}");
-                        interrupted += u32::from(irq && cpu.state().last_interrupt.is_some());
+                        interrupted += u32::from(irq && cpu.last_interrupt().is_some());
                         #[cfg(feature = "fold-coverage")]
                         collect_coverage(&mut coverage, &mut cpu);
 
@@ -912,7 +912,7 @@ fn bench_workload() {
         if io::stdin().read_line(&mut line).unwrap() == 0 {
             break;
         }
-        let before = cpu.state().retired;
+        let before = cpu.retired();
         let cycles = bus.cycles;
         let start = std::time::Instant::now();
         for _ in 0..SAMPLE_STEPS / run_steps {
@@ -924,7 +924,7 @@ fn bench_workload() {
         } else {
             assert!(bus.cycles > cycles);
         }
-        println!("SAMPLE {} {elapsed}", cpu.state().retired - before);
+        println!("SAMPLE {} {elapsed}", cpu.retired() - before);
         io::stdout().flush().unwrap();
     }
 }
@@ -997,7 +997,7 @@ fn manual_interrupt_deferred_after_ldc_and_across_delayed_pair() {
     let mut bus = Ram::program(&[0x410e, 0x7001, 0xa001, 0x7002, 0x7004, 0x001b], true);
     bus.bytes[268..272].copy_from_slice(&320_u32.to_be_bytes());
     bus.bytes[320..322].copy_from_slice(&0x001b_u16.to_be_bytes());
-    while cpu.state().retired < 3 {
+    while cpu.retired() < 3 {
         step(&mut cpu, &mut bus, 1);
     }
     cpu.run(
@@ -1086,7 +1086,7 @@ fn reset_inside_a_run_observes_the_held_irl_level() {
     for _ in 0..64 {
         split.run(&mut split_bus, &pins, limit(1));
     }
-    assert!(long.state().retired > 8);
+    assert!(long.retired() > 8);
     assert_eq!(hash(&long), hash(&split));
     assert_eq!(long_bus.bytes, split_bus.bytes);
 }
@@ -1102,7 +1102,7 @@ fn spec_derived_redirect_refreshes_cached_instruction() {
     s.regs.r[2] = 0x001b;
     cpu.load_scalars(&s);
     step(&mut cpu, &mut bus, 200);
-    assert_eq!(cpu.state().retired, 5);
+    assert_eq!(cpu.retired(), 5);
     assert_eq!(cpu.state().regs.pc, 0x82);
 }
 #[test]
@@ -1142,7 +1142,7 @@ fn manual_peer_write_stays_stale_until_local_purge() {
     s.regs.r[2] = 0x4000_0200;
     s.regs.r[3] = 512;
     cpu.load_scalars(&s);
-    while cpu.state().retired == 0 {
+    while cpu.retired() == 0 {
         step(&mut cpu, &mut bus, 1);
     }
     // A second SH-2 writes the shared line through its store drain.
@@ -1240,7 +1240,7 @@ fn assert_horizon_reset(event: impl FnOnce(&mut Sh7604, &mut Ram)) {
     let mut bus = Ram::program(&[0x0009, 0x0009, 0xaffc, 0x0009], false);
     let mut cpu = chip(true);
     step(&mut cpu, &mut bus, 128);
-    assert!(cpu.state().retired > 16);
+    assert!(cpu.retired() > 16);
 
     cpu.take_fold_coverage();
     step(&mut cpu, &mut bus, 2);
@@ -1306,8 +1306,8 @@ fn frt_capture_invalidates_the_horizon_between_runs() {
     s.regs.r[1..5].copy_from_slice(&[0xffff_fe10, 0x80, 0x0100, 0xffff_fe60]);
     cpu.load_scalars(&s);
     step(&mut cpu, &mut bus, 128);
-    assert!(cpu.state().retired > 16);
-    assert_eq!(cpu.state().last_interrupt, None);
+    assert!(cpu.retired() > 16);
+    assert_eq!(cpu.last_interrupt(), None);
 
     let mut reference = copy_chip(&cpu);
     let mut peer = bus.clone();
@@ -1316,7 +1316,7 @@ fn frt_capture_invalidates_the_horizon_between_runs() {
     reference.frt_capture(false, reference.now());
     step(&mut cpu, &mut bus, 128);
     step(&mut reference, &mut peer, 128);
-    assert!(cpu.state().last_interrupt.is_some());
+    assert!(cpu.last_interrupt().is_some());
     assert_eq!(hash(&cpu), hash(&reference));
     assert_eq!(bus.bytes, peer.bytes);
 }
@@ -1331,7 +1331,7 @@ fn sleep_materializes_timer_on_each_side_of_a_clock_edge() {
     s.regs.r[2] = 8;
     cpu.load_scalars(&s);
     step(&mut cpu, &mut bus, 64);
-    assert_eq!(cpu.state().retired, 2);
+    assert_eq!(cpu.retired(), 2);
     let start = cpu.now();
     for target in [start + 559, start + 560, start + 561] {
         let mut single = copy_chip(&cpu);
@@ -1761,7 +1761,7 @@ fn watchdog_reset_inside_a_run_observes_held_irl() {
         reference.run(&mut peer, &pins, limit(1));
     }
     assert!(cpu.now() >= 512 * 7);
-    assert!(cpu.state().last_interrupt.is_some());
+    assert!(cpu.last_interrupt().is_some());
     assert_eq!(cpu.state().regs.pc, 0x182);
     assert_eq!(hash(&cpu), hash(&reference));
     assert_eq!(bus.bytes, peer.bytes);
@@ -2114,7 +2114,7 @@ fn warmed_run_advances_a_clocked_watchdog() {
     for cut in 0..8 {
         compare_store_cut(&mut cpu, &mut reference, &mut bus, &mut peer, limit, cut);
     }
-    assert!(cpu.state().retired > 16);
+    assert!(cpu.retired() > 16);
     #[cfg(feature = "fold-coverage")]
     {
         let hits = cpu.take_fold_coverage();
@@ -2187,7 +2187,7 @@ fn check_warm_entry_hooks<const OBSERVED: bool, const COUNT_STEPS: bool>(cache: 
         assert_eq!(cpu.run(&mut bus, &INPUTS, limit), top_bus::Stop::Bound);
     }
     if OBSERVED {
-        let retired = cpu.state().retired;
+        let retired = cpu.retired();
         assert!(retired > 16);
         assert!((retired..=retired + 1).contains(&bus.insns));
     }
@@ -2232,7 +2232,7 @@ fn uncached_fetches_with_a_pending_reset_use_the_phase_loop() {
     let mut bus = Ram::program(&words, false);
     let mut cpu = chip(false);
     step(&mut cpu, &mut bus, 128);
-    let before = cpu.state().retired;
+    let before = cpu.retired();
     cpu.take_fold_coverage();
     let pins = Inputs {
         reset: AsyncIn {
@@ -2251,7 +2251,7 @@ fn uncached_fetches_with_a_pending_reset_use_the_phase_loop() {
         assert_eq!(cpu.run(&mut bus, &pins, limit), top_bus::Stop::Bound);
     }
     assert!(cpu.now() < pins.reset.since);
-    assert!(cpu.state().retired > before + 16);
+    assert!(cpu.retired() > before + 16);
     assert_eq!(cpu.take_fold_coverage().uncached_fetch_ce_off, 0);
 }
 
@@ -2265,7 +2265,7 @@ fn data_array_fetches_remain_internal_with_ce_clear() {
     step(&mut cpu, &mut bus, 2);
     let cycles = bus.cycles;
     step(&mut cpu, &mut bus, 128);
-    assert!(cpu.state().retired > 16);
+    assert!(cpu.retired() > 16);
     assert_eq!(bus.cycles, cycles);
 }
 
@@ -2304,6 +2304,8 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                 state.regs.r[4] = 0x340;
                 core.load_scalars(&state);
             }
+            // A reload starts a new count.
+            let mut retired = 0;
             for cut in 0..192 {
                 if cut % 13 == 12 {
                     #[cfg(feature = "fold-coverage")]
@@ -2311,6 +2313,7 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                         collect_coverage(&mut coverage, &mut cpu);
                         collect_coverage(&mut reference_coverage, &mut reference);
                     }
+                    retired += cpu.retired();
                     cpu = copy_chip(&cpu);
                     reference = copy_chip(&reference);
                     reference.set_fast_paths(false);
@@ -2331,7 +2334,8 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                     (prefix, delivery, cut),
                 );
             }
-            assert!(cpu.state().retired > 16, "{prefix:08x} {delivery:?}");
+            retired += cpu.retired();
+            assert!(retired > 16, "{prefix:08x} {delivery:?}");
             #[cfg(feature = "fold-coverage")]
             {
                 collect_coverage(&mut coverage, &mut cpu);
