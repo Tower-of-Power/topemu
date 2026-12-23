@@ -105,8 +105,10 @@ The V810 trace uses the words that retired, including cache hits. Code / data
 shows physical DRAM, BIOS and fitted backup storage. The profiler measures
 reference ticks from instruction issue to retirement, including the board
 waits in that interval, and follows observed calls and exception entries.
-The optional guest detector reports a fatal synchronous exception with
-PSW.NP set, as documented in the V810 specification.
+The optional guest detectors report a fatal synchronous exception with
+PSW.NP set, as documented in the V810 specification, and a data access that
+no device of the console answers. The areas of optional hardware (FX-BMP,
+FXGA and the SCSI adapter) are left out, because programs probe them.
 
 ### Neo Geo guest-fault detectors
 
