@@ -493,7 +493,7 @@ mod tests {
     fn advance_matches_steps_across_a_session() {
         let mut seed = 0xfeed_1905;
         let rom = image(&mut seed);
-        let (mut jump, mut steps) = (Prefetch::default(), Prefetch::default());
+        let (mut jump, mut steps) = (Prefetch::COLD, Prefetch::COLD);
         let (mut latch, mut step_latch) = (0, 0);
         let mut enabled = true;
         for _ in 0..60_000 {
@@ -540,7 +540,7 @@ mod tests {
     fn advance_keeps_a_latched_half_and_refuses_whole() {
         let old = vec![0x11; 0x40];
         let new = vec![0x22; 0x40];
-        let mut stream = Prefetch::default();
+        let mut stream = Prefetch::COLD;
         let mut latch = 0;
         stream.arm(BASE, Size::Long, 6);
         assert!(stream.advance(3, true, &mut latch, |addr, len| slice(&old, addr, len)));
