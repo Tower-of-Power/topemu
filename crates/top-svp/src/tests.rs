@@ -1411,6 +1411,7 @@ fn accelerated_clock_phase_survives_split_restore_reset_and_denial() {
 /// `run` must equal one `clock` per edge at every cut, with the same requests
 /// in the same order, over random programs, bounds, denials and host beats.
 #[test]
+#[allow(clippy::too_many_lines)] // One differential driver for both paths.
 fn run_equals_single_edges_at_every_bound() {
     use crate::ClockMultiplier::{Double, Hardware, OneAndHalf};
     let mut seed = 0x51f0_a3c7;
@@ -1426,7 +1427,7 @@ fn run_equals_single_edges_at_every_bound() {
     let entries = [
         0x0000, 0x0010, 0x03f0, 0x0400, 0x7000, 0xfbf0, 0xfc00, 0xfff0,
     ];
-    let mut seen = [false; 6];
+    let mut reached = [false; 6];
     for round in 0..384_usize {
         let config = Config {
             clock_multiplier: [Hardware, Hardware, OneAndHalf, Double][round % 4],
@@ -1460,7 +1461,7 @@ fn run_equals_single_edges_at_every_bound() {
                         assert!(s.iram.set16w(i, *value));
                     }
                 }
-                if random & 7 == 0 {
+                if random % 8 == 0 {
                     write(s, 0x30_0000 + (random >> 8 & 0x1_fffe), 0x0100);
                     write(s, 0xa1_5002, 0x55aa);
                     s.interrupt(random.to_le_bytes()[3]);
@@ -1486,10 +1487,10 @@ fn run_equals_single_edges_at_every_bound() {
                     allow(&r)
                 });
                 expected.edges += 1;
-                seen[0] |= halted;
-                seen[1] |= matches!(event, Event::Waiting(_));
-                seen[2] |= matches!(event, Event::Interrupt(_));
-                seen[3] |= matches!(event, Event::Unresolved(_));
+                reached[0] |= halted;
+                reached[1] |= matches!(event, Event::Waiting(_));
+                reached[2] |= matches!(event, Event::Interrupt(_));
+                reached[3] |= matches!(event, Event::Unresolved(_));
                 match event {
                     Event::Reset => expected.reset = true,
                     Event::MissingIrom { .. } => {
@@ -1499,8 +1500,8 @@ fn run_equals_single_edges_at_every_bound() {
                     _ => {}
                 }
             }
-            seen[4] |= expected.reset;
-            seen[5] |= expected.missing_irom;
+            reached[4] |= expected.reset;
+            reached[5] |= expected.missing_irom;
             let mut requests = Vec::new();
             let batch = many.run(before, overlay, |r| {
                 requests.push(r);
@@ -1526,5 +1527,5 @@ fn run_equals_single_edges_at_every_bound() {
             }
         }
     }
-    assert_eq!(seen, [true; 6], "cases reached");
+    assert_eq!(reached, [true; 6], "cases reached");
 }
