@@ -287,7 +287,10 @@ impl RuntimeSession for TdoRuntimeSession {
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
-        (self.session.integrity_mode(), false)
+        (
+            self.session.integrity_mode(),
+            self.session.outside_writes() != 0,
+        )
     }
 
     fn poll_durable(&mut self) {

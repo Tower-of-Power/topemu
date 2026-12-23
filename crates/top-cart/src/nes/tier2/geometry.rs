@@ -71,6 +71,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         33 => (1, (32, 8, 512), (1, 512, true)),
         48 => (3, (32, 8, 512), (1, 512, true)),
         64 => (1, (32, 8, 2048), (1, 256, true)),
+        105 => (1, (256, 256, 256), (8, 0, false)),
         65 | 80 | 207 => (1, (32, 8, 512), (1, 256, true)),
         68 => (3, (32, 16, 256), (2, 512, false)),
         67 => (1, (32, 16, 256), (2, 128, true)),
@@ -138,6 +139,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
                 | 33
                 | 48
                 | 64
+                | 105
                 | 65
                 | 68
                 | 67
@@ -175,6 +177,7 @@ pub(in crate::nes) const fn memory_aperture(
         (210, 1) => 2 * KIB,
         (73, _) => 8 * KIB,
         (18 | 32 | 68 | 118 | 153, _) => 8 * KIB,
+        (105, _) => 8 * KIB,
         _ => return None,
     };
     Some((0x6000, 0x2000, capacity))

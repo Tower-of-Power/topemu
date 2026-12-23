@@ -148,6 +148,7 @@ impl Tier2Board {
             ),
             28 => (self.action53_bank(upper), prg16),
             68 => (self.sunsoft_prg_bank(upper)?, prg16),
+            105 => (self.event_prg_bank(upper), prg16),
             67 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             73 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             180 => (if upper { bank } else { 0 }, prg16),

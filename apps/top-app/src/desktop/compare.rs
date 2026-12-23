@@ -574,7 +574,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 (compare.active, compare.controllers)
             });
         if let Some(previous) = self.compare.take() {
-            self.presenter.compare = None;
+            self.presenter.compare.set(None);
             if let Err(error) = previous.running.core.runtime.shutdown() {
                 self.report(format!("Screen 2 stopped with an error: {error}"));
             }
@@ -663,7 +663,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// ends screen 1's game as well: `close_screen_two` lets it play on.
     pub(super) fn leave_compare(&mut self) -> io::Result<()> {
         self.compare_picker = None;
-        self.presenter.compare = None;
+        self.presenter.compare.set(None);
         self.presenter.compare_rect = None;
         let Some(compare) = self.compare.take() else {
             return Ok(());
