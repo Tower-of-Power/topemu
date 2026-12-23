@@ -3365,7 +3365,9 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             if let Some(req) = sh_irq_write {
                 let addr = req.addr & !0x2000_0000;
                 let tied = match addr {
-                    0x401a => changes.command_written == Some(from),
+                    0x401a => {
+                        changes.command_written == Some(from) || changes.command_read == Some(from)
+                    }
                     0x4014 => window.map.vres_at == Some(from),
                     0x401c => pwm_irq || external_irq,
                     0x4016 => raster_irq == Some(8) || external_irq,
