@@ -15,8 +15,8 @@ use top_host_api::{
     RegisterPoke, Rule, RuleAction, RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
     observe::StackFlow,
     snes::{
-        ARAM, CPU, CPU_MASK, DSP, GSU, GSU_CACHE, GSU_LOGICAL, GSU_RAM, LOGICAL, ROM, SMP,
-        SMP_LOGICAL, SMP_MASK, SRAM, WRAM,
+        ARAM, CGRAM, CPU, CPU_MASK, DSP, GSU, GSU_CACHE, GSU_LOGICAL, GSU_RAM, LOGICAL, OAM, ROM,
+        SMP, SMP_LOGICAL, SMP_MASK, SRAM, VRAM, WRAM,
     },
 };
 use top_session::{SnesCallKind, SnesDebugSession, SnesWidthHint};
@@ -820,7 +820,10 @@ fn spc700_cdl_and_full_listing_parity() {
 #[test]
 fn mutation_contract_memory_edits_refusals_and_undo_redo() {
     let mut session = boot_rom(lorom_with_program(&[0xad, 0x10, 0x00, 0xdb]), 0x2000);
-    assert_eq!(session.editable_spaces(), [WRAM, SRAM, ARAM]);
+    assert_eq!(
+        session.editable_spaces(),
+        [WRAM, SRAM, ARAM, VRAM, CGRAM, OAM]
+    );
 
     let _ = session
         .step(StepUnit::RunTo {
