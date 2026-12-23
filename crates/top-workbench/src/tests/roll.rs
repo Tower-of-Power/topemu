@@ -146,6 +146,38 @@ fn an_edit_stays_in_its_row() {
 }
 
 #[test]
+fn rows_are_copied_filled_and_pasted_as_one_edit() {
+    let mut roll = roll();
+    let clip = roll.copy(0..2);
+    assert_eq!(
+        (clip.len(), clip.is_empty(), clip.columns()),
+        (2, false, &[P0][..])
+    );
+    assert!(roll.copy(6..9).is_empty());
+
+    assert_eq!(roll.paste(3, &clip), Ok(2));
+    assert_eq!(shown(&roll, P0), [1, 3, 3, 1, 3, 4]);
+    // Only the first row of the clip has a place.
+    assert_eq!(roll.paste(5, &clip), Ok(1));
+    assert_eq!(shown(&roll, P0), [1, 3, 3, 1, 3, 1]);
+    assert_eq!(roll.paste(6, &clip), Ok(0));
+    assert_eq!(roll.paste(7, &clip), Err(RollError::Turn));
+
+    // Rows 1 and 2 show the value already, with and without a sample.
+    assert_eq!(roll.fill(1..4, P0, 3), Ok(true));
+    assert_eq!(shown(&roll, P0), [1, 3, 3, 3, 3, 1]);
+    assert_eq!(roll.fill(1..4, P0, 3), Ok(false));
+    assert_eq!(roll.set_pad(2, P0, 3), Ok(false));
+    assert_eq!(roll.fill(4..7, P0, 0), Err(RollError::Turn));
+
+    assert_eq!(roll.take_stale(), Some(3));
+    assert_eq!(roll.page(3..4)[0].others, 1);
+    let movie = roll.into_movie();
+    assert_eq!(movie.check(), Ok(()));
+    assert_eq!(movie.counters.unwrap().rerecords, 3);
+}
+
+#[test]
 fn an_edit_replaces_the_samples_inside_a_field() {
     let inside = Record::Input {
         turn: 1,

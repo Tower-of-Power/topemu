@@ -11,7 +11,7 @@ impact_note: "post-demo scope (#903); absent-slot probe behavior matters at boot
 - System — `tdo`
 - Component — FMV Cartridge (Woody / MPEG-1 expansion, post-demo #903)
 - Impact — **low** (post-demo scope #903; absent-slot probe behavior matters at boot)
-- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-core/src/tdo/pbus.rs`), S-3DO-IO #448, X-3DO-FMV #903, M-3DO epic #422
+- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-machine-tdo/src/pbus.rs`), S-3DO-IO #448, X-3DO-FMV #903, M-3DO epic #422
 
 ## Question
 

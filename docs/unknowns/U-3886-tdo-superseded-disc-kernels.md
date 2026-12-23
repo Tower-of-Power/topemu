@@ -25,7 +25,7 @@ An open firmware without a kernel always runs the one on the disc. If that fails
 
 `trapexit/portfolio_os@bee7b0c8e4287083c73cb5497b658880c9e7af8e`, `src/dipir/cdromdipir.c:619-640` and `:744-874` (`official (vendor source)`): stock runs the newest of the running, disc and ROM kernels, but always requires a complete system on the disc.
 
-The [disc survey](../research/tdo-boot-survey.md) found a replacement kernel, version 22.10, only in the FZ-10E Anvil image. It replaces the kernel of the 227 surveyed discs whose record says 0.16. No such record was found in the FZ-1 images, so those discs probably run on their own kernel there (inference).
+The [disc survey](../research/tdo-boot-survey.md) found a replacement kernel, version 22.10, only in the FZ-10E Anvil image. It replaces the kernel of the 316 surveyed discs whose record says 0.16. No such record was found in the FZ-1 images, so those discs probably run on their own kernel there (inference).
 
 ## How it could be settled
 

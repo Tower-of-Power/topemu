@@ -499,7 +499,8 @@ fn straight_file_netplay_rewind_and_corrected_replay_agree() {
     let mut restored = boot([3, 5], true, 3);
     let mut rewound = boot([3, 5], true, 4);
     assert!(!rewound.enable_rewind(rewound.positional_len() / 2));
-    assert!(rewound.enable_rewind(4 * rewound.positional_len()));
+    // Room for the pictures too.
+    assert!(rewound.enable_rewind(4 * rewound.positional_len() + (1 << 20)));
     let rewind_job = rewound.capture_rewind().unwrap().unwrap();
     assert_eq!(rewind_job.bytes().len(), rewound.positional_len());
     if let Some(packed) = rewind_job.compress() {
@@ -524,6 +525,8 @@ fn straight_file_netplay_rewind_and_corrected_replay_agree() {
     }
 
     let rewind_delta = rewound.capture_rewind().unwrap().unwrap();
+    let shown = rewound.retained_picture().unwrap().pixels.to_vec();
+    assert_eq!(rewound.rewind_available(), 1);
     assert_ne!(rewind_delta.bytes().len(), rewound.positional_len());
     if let Some(packed) = rewind_delta.compress() {
         assert!(rewound.accept_rewind(packed));
@@ -568,6 +571,9 @@ fn straight_file_netplay_rewind_and_corrected_replay_agree() {
     assert_ne!(newest.bytes().len(), rewound.positional_len());
     rewound.rewind(1).unwrap();
     assert_eq!(rewound.state_hash().unwrap(), checkpoint_hash);
+    assert!(rewound.retained_picture().unwrap().pixels == shown.as_slice());
+    assert!(rewound.slot_ready());
+    assert_eq!(rewound.rewind_storage().0, 2);
 
     let expected = replay(&mut straight, &events, ExecutionPhase::Retained);
     assert_ne!(expected.hash, discarded.hash);

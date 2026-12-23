@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-f8"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Fairchild F8 processor family (3850 CPU and the ROMC bus) for TopEmu"
+
+[dependencies]
+top-state = { path = "../top-state" }
+
+[lints]
+workspace = true
+
+[package.metadata.top-arch]
+layer = "chip"

@@ -4,7 +4,7 @@ component: "GameDrive EEPROM"
 question: "How does the GameDrive serve cartridge EEPROM accesses, with which busy times, and what happens when no save file is selected?"
 impact: low
 impact_note: "saves of programs that run from a GameDrive"
-filed_from: "[GameDrive](../specs/jag/gamedrive.md) (issue #797)"
+filed_from: "[GameDrive](../../crates/top-cart/src/gamedrive.rs) (issue #797)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3777 — GameDrive EEPROM emulation
