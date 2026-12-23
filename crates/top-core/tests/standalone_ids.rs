@@ -259,17 +259,17 @@ fn md_tables_files_and_probes() {
             (
                 0x0d9f_3183_c3f4_ab3f,
                 0x0afa_db5b_d777_3c31,
-                0xbf13_d2bf_bb5f_6bde
+                0xf392_b04e_917d_1f30
             ),
             (
                 0x7eb0_aa0c_b9b6_23fa,
                 0x0afa_db5b_d777_3c31,
-                0xbf13_d2bf_bb5f_6bde
+                0xf392_b04e_917d_1f30
             ),
             (
                 0xb3b3_52d1_33fb_4256,
                 0xb0ae_4c9c_8af0_5081,
-                0xbf13_d2bf_bb5f_6bde
+                0xf392_b04e_917d_1f30
             ),
         ]
     );
@@ -344,34 +344,34 @@ fn mega_cd_tables_files_and_probes() {
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0x9fa4_9f06_189e_0f21,
-                    0xcbee_7ecc_f3dc_ecdc
+                    0x9113_5875_bef4_6dc1
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0x9fa4_9f06_189e_0f21,
-                    0xcbee_7ecc_f3dc_ecdc
+                    0x9113_5875_bef4_6dc1
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0xe770_04c8_cfc1_da1f,
-                    0xcbee_7ecc_f3dc_ecdc
+                    0x9113_5875_bef4_6dc1
                 ),
             ],
             [
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0x61ba_c23b_e3b3_1a4c,
-                    0x57e0_369f_fbc9_7c08
+                    0x9fda_56da_f860_eed6
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0x61ba_c23b_e3b3_1a4c,
-                    0x57e0_369f_fbc9_7c08
+                    0x9fda_56da_f860_eed6
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0x80cc_66b7_7184_875a,
-                    0x57e0_369f_fbc9_7c08
+                    0x9fda_56da_f860_eed6
                 ),
             ],
         ]
@@ -617,9 +617,9 @@ fn mld_authored_tables_files_and_probes() {
     assert_rows(
         &pac_rows(make, 0b1001),
         &[
-            "Fast table=0cb0cf9edb6a1c68 identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=1209c02eb9268f2e",
-            "Exact table=84cb618c5e940aab identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=1209c02eb9268f2e",
-            "Audit table=f2febc0192369782 identity=75cf6630873740a3d27e5b052da4c5d7 trace=80cc66b77184875a file=1209c02eb9268f2e",
+            "Fast table=0cb0cf9edb6a1c68 identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=623dacc78cb5cce9",
+            "Exact table=84cb618c5e940aab identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=623dacc78cb5cce9",
+            "Audit table=f2febc0192369782 identity=75cf6630873740a3d27e5b052da4c5d7 trace=80cc66b77184875a file=623dacc78cb5cce9",
         ],
     );
 }
@@ -639,9 +639,9 @@ fn mld_tables_files_and_probes() {
     assert_rows(
         &rows,
         &[
-            "Fast table=0cb0cf9edb6a1c68 identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=4402137b92ddbae0",
-            "Exact table=84cb618c5e940aab identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=4402137b92ddbae0",
-            "Audit table=f2febc0192369782 identity=c74488059843d0886d8b06e28497caae trace=4876110ca01c5246 file=4402137b92ddbae0",
+            "Fast table=0cb0cf9edb6a1c68 identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=de001aa46ffb0371",
+            "Exact table=84cb618c5e940aab identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=de001aa46ffb0371",
+            "Audit table=f2febc0192369782 identity=c74488059843d0886d8b06e28497caae trace=4876110ca01c5246 file=de001aa46ffb0371",
             "epoch 29",
             r"\x00\x00\x00\x00 IDEN v1 8ae3df273dc6da27",
             r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
