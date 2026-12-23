@@ -11,8 +11,8 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,
-    RunOutcome, StateContext, Time, VideoOut, WriteAck,
+    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
+    HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, Time, VideoOut, WriteAck,
 };
 use top_session::gb_pair::{
     GbPairInput, GbPairSession, ServiceAnswer, ServiceEvent, mobile_save_filename,
@@ -84,7 +84,8 @@ fn console(script: &[u8]) -> System<Gb> {
     boot(&code, script)
 }
 
-/// Like [`console`], for a long script. It stores no idle byte (`$D2`).
+/// Like [`console`], for a long script. It stores no idle byte (`$D2`) while
+/// it sends, and one at the end.
 fn long_console(script: &[u8]) -> System<Gb> {
     let [low, high] = u16::try_from(script.len()).unwrap().to_le_bytes();
     let code = [
@@ -98,6 +99,7 @@ fn long_console(script: &[u8]) -> System<Gb> {
         0x28, 0x01, 0x22, // JR Z past LD (HL+),A
         0x0b, 0x78, 0xb1, // DEC BC / LD A,B / OR C
         0x20, 0xe6, // JR NZ to LD A,(DE)
+        0x36, 0xd2, // LD (HL),$D2
         0x18, 0xfe,
     ];
     boot(&code, script)
@@ -471,15 +473,21 @@ fn a_console_uses_the_internet_through_a_scripted_service() {
     let mut session = online_session();
     let mut service = Service::new();
     session.begin_movie().unwrap();
-    for _ in 0..CUTS {
+    for buttons in 0..CUTS {
         run_retained(&mut session);
         service.poll(&mut session);
+        // The movie keeps the order of both kinds of input at one cut.
+        let kind = HostEventKind::Pad {
+            port: 0,
+            buttons: u16::try_from(buttons).unwrap(),
+        };
+        session.push_event(HostEvent { at: None, kind }).unwrap();
     }
     assert!(service.table.next().is_none());
     let expected = transcript();
     let seen = received(session.system(), GbSeat::A, expected.len() + 1);
     assert_eq!(seen[..expected.len()], expected);
-    assert_eq!(seen[expected.len()], 0);
+    assert_eq!(seen[expected.len()], 0xd2);
 
     // The movie holds the answers, so the replay runs without the service.
     let end = session.cut();
@@ -528,12 +536,14 @@ fn a_pair_refuses_service_events_that_it_does_not_wait_for() {
     };
     let mut session = online_session();
     let before = session.save_bytes().unwrap();
+    session.begin_movie().unwrap();
     for event in [answer(0), answer(1), ServiceEvent::LineLost] {
         assert!(session.push_service_event(event).is_err());
     }
     // The console has not opened a session, so no call can ring.
     assert!(session.push_service_event(ServiceEvent::Ringing).is_err());
     assert_eq!(session.save_bytes().unwrap(), before);
+    assert!(session.finish_movie().unwrap().entries().is_empty());
     let bare = pair(&[0], SerialTopology::PeerConsole, ONLINE);
     let mut bare = GbPairSession::from_gb_pair_system(bare);
     assert!(bare.push_service_event(answer(0)).is_err());

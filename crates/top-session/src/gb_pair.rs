@@ -494,7 +494,8 @@ impl GbPairSession {
     /// the current cut. A movie records it, so a replay needs no service.
     ///
     /// # Errors
-    /// Refuses an event that the adapter does not wait for.
+    /// Refuses an event that the adapter does not wait for, and any event
+    /// without an adapter or away from a delivery cut.
     pub fn push_service_event(&mut self, event: ServiceEvent) -> Result<(), EventError> {
         self.deliver(&event)?;
         let at = self.cut();
