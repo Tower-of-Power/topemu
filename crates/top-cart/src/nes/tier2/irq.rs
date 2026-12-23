@@ -106,7 +106,7 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             latch: 0,
             ..Limits::M2
         },
-        83 => Limits {
+        83 | 264 => Limits {
             flags: ENABLED | PENDING | A12_HIGH,
             width: YOKO_A12,
             latch: 0,

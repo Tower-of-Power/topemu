@@ -287,6 +287,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (132, _) => "TXC 01-22003-400",
         (136, _) => "Sachen 3011",
         (83, _) => "Cony / Yoko",
+        (264, _) => "Yoko NC-14",
         (147, _) => "Sachen 3018",
         (172, _) => "Super Mega P-4070",
         (173, _) => "Idea-Tek (TXC 05-00002-010)",
