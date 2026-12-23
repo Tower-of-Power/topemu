@@ -56,8 +56,7 @@
 //!
 //! Every 32X CD disc is a Sega CD disc first: `SEGADISCSYSTEM` at `$000`.
 //! Two rules on the ID block of that sector tell which console it wants.
-//! They supersede the "no product list" policy of the 32X CD composition
-//! spec, note 14, written when a single disc had been read.
+//! The 32X CD composition spec, note 14, covers what happens after that.
 //!
 //! 1. **Designation.** A disc announces itself as 32X CD with `SEGA 32X`,
 //!    space padded to 16 bytes, at `$100`. This is what homebrew should
@@ -118,8 +117,8 @@
 //! which no Mega-CD edition uses. Sega reused the Mega-CD code, so
 //! Surgical Strike needs its volume name and Fahrenheit its date and
 //! designation. The set of six titles agrees with a public list \[5]
-//! (**single-source**). The codes themselves come from the discs. U-0807
-//! keeps what is still open.
+//! (**single-source**). The codes were read from the discs and not
+//! cross-checked against a catalogue. U-0807 keeps what is still open.
 //!
 //! ### PC Engine CD probe (S-PCE-CD, #493)
 //!
