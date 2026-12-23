@@ -56,7 +56,7 @@ use core::num::NonZeroU32;
 use top_core::{
     CycleBacking, CycleFact, CycleKind, CycleRole, Flow, Inspect, Observer, ProbeEvent, Rewind,
     RuleMatch, StopRequest, StopSite, System, TableKind,
-    a2600::{self as board, A2600, BACKING_ROM, COLOUR_TICKS, LINE_CLOCKS},
+    a2600::{self as board, A2600, A2600Ext, BACKING_ROM, COLOUR_TICKS, LINE_CLOCKS},
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamTarget, CpuAccess, CpuActivity,

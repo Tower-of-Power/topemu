@@ -40,7 +40,9 @@ fn the_board_ors_the_drive_into_every_cycle_the_cartridge_does_not_answer() {
         }
     }
     let mut machine = boot(Config::default(), &super::tests::program(&[0x02]));
-    let m = &mut machine.machine.sys;
+    let mut access = machine.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let m = pass.machine_mut();
     let mut cart = Driver::default();
     // (drive, address, direction, byte the CPU or the bus ends with)
     let steps = [
@@ -92,7 +94,7 @@ fn a_kernel_of_stuffed_instructions_writes_and_reads_the_console() {
     let mut machine = boot(config(), KERNEL);
     // The console-side start-up (about 100 lines), then the program.
     play(&mut machine, 3_000_000);
-    let ram = machine.machine.sys.riot.ram.bytes();
+    let ram = machine.machine().riot.ram.bytes();
     assert_eq!(ram[0], 0x5a, "vcsWrite5 to $80");
     assert_eq!(
         ram[1], 0x5a,
@@ -190,7 +192,7 @@ fn each_elf_profile_reaches_the_kernel_and_reports_its_clock() {
         assert_eq!(options.fast, fast);
         assert!(options.tier1);
         assert_eq!(cart.elf_debug().unwrap().fault, None);
-        assert_eq!(machine.machine.sys.riot.ram.bytes()[0], 0x5a);
+        assert_eq!(machine.machine().riot.ram.bytes()[0], 0x5a);
         (clock_word(&machine), options)
     };
     let (hardware, _) = run(false);

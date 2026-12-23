@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Rewind checkpoints at field cuts. Every cut a retained field ends at is a
 //! canonical Positional image, so the ring needs no field-length assumption.
+use top_core::a2600::{A2600Ext, A2600StateExt};
 use top_host_api::StateError;
 
 use super::A2600Session;
