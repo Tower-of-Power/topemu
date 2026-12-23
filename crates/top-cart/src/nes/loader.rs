@@ -1585,7 +1585,7 @@ const fn infer_submapper(mapper: u16, submapper: u8, chr_len: usize) -> u8 {
 }
 
 fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool> {
-    if matches!(mapper, 70 | 78 | 93 | 152) {
+    if matches!(mapper, 70 | 78 | 93 | 148 | 152) {
         return Resolved::new(true, Provenance::Default);
     }
     if !matches!(mapper, 2 | 3 | 7 | 11 | 34 | 66 | 94 | 180)
