@@ -76,7 +76,7 @@ pub(crate) fn open(path: &Path) -> io::Result<Pack> {
 }
 
 /// The value of `disc` in a `[[game]]` table.
-fn identity(disc: &ResidentDisc) -> String {
+pub(crate) fn identity(disc: &ResidentDisc) -> String {
     let hash = sha2::digest::Output::<sha2::Sha256>::from(disc.fingerprint());
     format!("{hash:x}")
 }
