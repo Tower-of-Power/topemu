@@ -923,6 +923,34 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
     }
 }
 
+/// #284. A paired cartridge starts as 32X CD, so its settings offer the
+/// execution profile before it has ever run.
+#[test]
+fn paired_32x_cartridge_offers_the_execution_profile_before_its_first_start() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-paired-profile");
+    let mut app = desktop(&scratch.0.join("config"));
+    let id = app.library.insert(listed_row(System::S32x).unwrap());
+    let source = app.library.source_of(id).unwrap().clone();
+    let key = "5".repeat(64);
+    open_listed_settings(&mut app, id, &key);
+    let offered = |app: &mut Desktop| {
+        pass(app, Vec::new());
+        app.options
+            .for_system(System::S32x)
+            .schema()
+            .iter()
+            .any(|row| row.key == top_session::X32CD_PROFILE_KEY)
+    };
+    assert!(!offered(&mut app));
+    let pair = crate::pairing::Mode1::new(&source, Vec::new()).unwrap();
+    crate::pairing::Mode1::write(&mut app.config.settings, &key, Some(&pair)).unwrap();
+    assert!(offered(&mut app));
+    crate::pairing::Mode1::write(&mut app.config.settings, &key, None).unwrap();
+    assert!(!offered(&mut app));
+}
+
 /// A file no system claims stays out of the library. One that fits two
 /// systems is listed, and moves to the system it runs as.
 #[test]

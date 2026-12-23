@@ -45,6 +45,12 @@ pub(crate) struct Breakpoints {
 impl Observer for Breakpoints {
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = top_core::bus_probes::NONE;
+    /// The rules here match instruction, instruction-end and handler-entry
+    /// probes only. `RULE_EVENTS` is for observers that also fold announced
+    /// handlers and batched MD events (`md_announced_handler`, `md_finish`),
+    /// and it adds register samples to the MD loops. This observer implements
+    /// none of those, on the 32X and on 32X CD alike.
+    const RULE_EVENTS: bool = false;
     type Reason = Vec<RuleMatch<StopDetail>>;
     fn event(&mut self, _: u8, _: &top_core::Event) {}
     fn apply(&mut self, storage: u16, effect: &top_core::Apply) {

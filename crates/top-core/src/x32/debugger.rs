@@ -50,6 +50,8 @@ pub struct S32xDebugView {
     /// Exclusive private cursors of the cooperative SH profile, in MD reference ticks.
     pub sh_private_clocks: Option<[u64; 2]>,
     pub sh: [top_sh7604::Scalars; 2],
+    /// Instructions each SH-2 has retired since power-on; a load keeps them.
+    pub sh_retired: [u64; 2],
     pub adapter: AdapterView,
     pub encoder: EncoderView,
     pub vdp: VdpView,
@@ -106,6 +108,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             main: m.m.board.main_registers(),
             sound: m.m.board.sound_registers(),
             sh: m.x.pair.inspect(),
+            sh_retired: m.x.pair.retired(),
             sh_private_clocks: PEER.then_some(m.x.pair.turns.clocks),
             adapter: m.map.inspect(),
             encoder: m.map.irq.inspect(),

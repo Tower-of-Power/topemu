@@ -154,7 +154,7 @@ fn explicit_bios_status(
             true,
             false,
         ),
-        Err(error) => (format!("{} · {error}", images::label(path)), true, false),
+        Err(error) => (format!("{} · {error}", path.display()), true, false),
     }
 }
 
