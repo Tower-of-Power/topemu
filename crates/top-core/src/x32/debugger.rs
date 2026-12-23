@@ -689,7 +689,9 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         }
         let mut activity = DebuggerEdge::<7>::default();
         self.machine.begin_provisional();
-        Profile::<LINK, GRID, PEER>::run(
+        // Fast cartridge ROM refuses an Exact run, but this pass only reads
+        // one edge and the saved cut replaces its state below.
+        Profile::<LINK, GRID, PEER>::run_admitted(
             &mut self.machine.sys,
             &mut Execution::new(
                 &mut activity,

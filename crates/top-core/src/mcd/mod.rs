@@ -837,6 +837,20 @@ impl CdIsland {
         self.c.gate.word.peek_main_window(offset, &self.c.word)
     }
 
+    /// The Word RAM view of the Sub CPU. An access in flight keeps the view it
+    /// was granted. The next one takes the gate's mode, so a latch left by an
+    /// earlier cycle does not count while the Sub is held or stopped.
+    fn sub_word_view(&self) -> word::Mode {
+        let cycle = &self.c.cycle;
+        let in_flight = cycle.phase() == top_bus::RecordPhase::Granted
+            && matches!(sub_address::<false>(cycle.req().addr), 0x80000..=0xdffff);
+        if in_flight {
+            self.c.lines.word_mode
+        } else {
+            self.c.gate.word
+        }
+    }
+
     pub(crate) fn debug_sub_byte(&self, address: u32) -> Option<u8> {
         if address > 0xff_ffff {
             return None;
@@ -844,7 +858,7 @@ impl CdIsland {
         let address = sub_address::<false>(address);
         match address {
             0..=0x7ffff => self.c.ram.bytes().get(address as usize).copied(),
-            0x80000..=0xdffff => self.c.gate.word.peek(Port::Sub, address, &self.c.word),
+            0x80000..=0xdffff => self.sub_word_view().peek(Port::Sub, address, &self.c.word),
             0xe0000..=0xeffff if address & 1 != 0 => self
                 .export_bram()
                 .get((address as usize & 0x3fff) / 2)

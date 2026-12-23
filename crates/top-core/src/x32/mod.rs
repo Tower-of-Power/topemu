@@ -609,6 +609,19 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
             );
             return;
         }
+        Self::run_admitted(machine, exec, from);
+    }
+}
+
+impl<const LINK: bool, const GRID: bool, const PEER: bool> S32xProfile<LINK, GRID, PEER> {
+    /// [`Composition::run`] without the HACK-0027 refusal of a global Exact
+    /// table. Only the debugger calls it directly, to replay one edge on
+    /// disposable state and see what each CPU did there.
+    fn run_admitted<X: Exec>(
+        machine: &mut S32xMachine<LINK, GRID, PEER>,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+    ) {
         machine.m.board.settle_guest_diagnostics(from);
         System::<Self>::run_serial(machine, exec, from);
     }
