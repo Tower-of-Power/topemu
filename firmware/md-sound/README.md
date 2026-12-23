@@ -22,8 +22,10 @@ Both paths verify [runtime.sha256](runtime.sha256). The built CLI can
 export with no assembler, firmware files or network access.
 
 A macOS source build works the same way: run the first command below once,
-or point `TOP_MD_SOUND_RUNTIME` at fragments assembled elsewhere, then run
-`cargo build --locked --release -p top-app`.
+then `cargo build --locked --release -p top-app`. To build without the
+cross-assemblers, set `TOP_MD_SOUND_RUNTIME` to fragments assembled
+elsewhere, and set `TOP_OPEN_TMSS_BUILD` to the open TMSS image described
+in [its README](../md-tmss/README.md).
 
 ```sh
 tools/build-x32-binutils.sh --z80

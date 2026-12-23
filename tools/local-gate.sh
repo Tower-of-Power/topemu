@@ -133,7 +133,7 @@ select_changed() {
             tools/arch_lint.py|tools/unknowns_index.py) mark "$path" arch tools_tests ;;
             tools/tests/*) mark "$path" tools_tests ;;
             tools/check-targets.txt) mark "$path" dependencies ;;
-            # A manifest reaches this row only at the root. Another crate's
+            # A manifest matches this row only at the root. Another crate's
             # manifest falls through to the full gate, as its sources do.
             Cargo.toml|Cargo.lock|NOTICE|LICENSE|*/options.rs|*/hack_registry.rs) ;;
             *)
