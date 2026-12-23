@@ -912,8 +912,15 @@ impl NeoFaults {
             );
             return;
         }
+        if size == 2 {
+            self.spacing(addr, data, write, at, pc);
+        }
+    }
+
+    /// The minimum time between two word accesses of the 68000 to the VRAM ports.
+    fn spacing(&mut self, addr: u32, data: u32, write: bool, at: u64, pc: Option<u32>) {
         let cycle = self.profile.cpu_cycle_ticks;
-        if size != 2 || cycle == 0 {
+        if cycle == 0 {
             return;
         }
         let port = (addr >> 1) & 7;
