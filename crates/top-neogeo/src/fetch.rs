@@ -88,7 +88,7 @@ impl CartridgeFetch<'_> {
 }
 
 /// The bank a per-line recipe gives a map row.
-fn per_line_bank(vram: &dyn Fn(usize) -> u16, row: usize) -> u8 {
+fn per_line_bank(vram: &impl Fn(usize) -> u16, row: usize) -> u8 {
     let target = row.saturating_sub(2).min(31);
     let mut bank = 3;
     let mut covered = 0;
@@ -108,7 +108,7 @@ fn per_line_bank(vram: &dyn Fn(usize) -> u16, row: usize) -> u8 {
 }
 
 /// The bank a per-tile recipe gives one map cell.
-fn per_tile_bank(vram: &dyn Fn(usize) -> u16, column: usize, row: usize) -> u8 {
+fn per_tile_bank(vram: &impl Fn(usize) -> u16, column: usize, row: usize) -> u8 {
     let word = vram(BANK_WORDS + row.saturating_sub(1) + 32 * (column / 6));
     ((word >> ((5 - column % 6) * 2)) & 3) as u8 ^ 3
 }
@@ -131,7 +131,7 @@ impl Fetch for CartridgeFetch<'_> {
         plane(0) | (plane(2) << 1) | (plane(1) << 2) | (plane(3) << 3)
     }
 
-    fn fix_bank(&self, vram: &dyn Fn(usize) -> u16, column: usize, row: usize) -> u8 {
+    fn fix_bank<V: Fn(usize) -> u16>(&self, vram: &V, column: usize, row: usize) -> u8 {
         if !self.banked() {
             return 0;
         }
