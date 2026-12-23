@@ -565,17 +565,11 @@ fn firmware_problem(diagnostic: &Diagnostic, path: Option<&Path>) -> Problem {
     problem
 }
 
-/// Convert the resolved set for `board`, with the refusal to show when it does not fit.
-fn to_core_firmware(
-    board: NeoGeoBoard,
-    resolved: &fw::Firmware,
-) -> Result<NeoGeoFirmware, Problem> {
-    resolved.to_core(board).map_err(|error| {
-        Problem::new(
-            format!("Invalid Neo Geo firmware set: {error}."),
-            "firmware conversion",
-        )
-    })
+/// Convert the resolved set for `board`.
+fn to_core_firmware(board: NeoGeoBoard, resolved: &fw::Firmware) -> io::Result<NeoGeoFirmware> {
+    resolved
+        .to_core(board)
+        .map_err(|error| io::Error::other(format!("Invalid Neo Geo firmware set: {error}.")))
 }
 
 fn firmware_class(entry: Entry) -> NeoGeoFirmwareClass {
@@ -1235,7 +1229,8 @@ pub(super) fn stage(
         };
         refuse(firmware_problem(&diag, failing_path))
     })?;
-    let core_fw = to_core_firmware(board, &resolved_fw.firmware).map_err(refuse)?;
+    let core_fw = to_core_firmware(board, &resolved_fw.firmware)
+        .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
     let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
     let dips = dip_byte_for_controller(config, &key, controller);
     let fixed_clock = option(config, &key, NEOGEO_RTC_KEY) == Some("fixed");
@@ -1460,7 +1455,8 @@ pub(crate) fn stage_cabinet(
         };
         refuse(firmware_problem(&diag, failing_path))
     })?;
-    let core_fw = to_core_firmware(NeoGeoBoard::Mvs, &resolved_fw.firmware).map_err(refuse)?;
+    let core_fw = to_core_firmware(NeoGeoBoard::Mvs, &resolved_fw.firmware)
+        .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
     let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
     let dips = dip_byte(config, &key);
     let fixed_clock = option(config, &key, NEOGEO_RTC_KEY) == Some("fixed");
@@ -1678,6 +1674,29 @@ mod tests {
         assert!(resolve_variant_for_controller(&config, "g", false, mj).is_err());
     }
 
+    /// Draw the presenter's picture into a 640 x 448 screenshot.
+    fn draw_picture(presenter: &mut crate::presenter::Presenter<top_gfx::reference::Reference>) {
+        let ui = top_ui::UiBridge::default().run(
+            top_ui::UiInput {
+                size: [640, 448],
+                scale: 1.,
+                time: 0.,
+                focused: true,
+            },
+            [],
+            |_| {},
+        );
+        let rect = Some(top_gfx::Rect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 448,
+        });
+        presenter
+            .draw([640, 448], rect, ui, top_gfx::Vsync::Off, None, None)
+            .unwrap();
+    }
+
     /// The desktop launch path with real media: stage, spawn and run fields on an
     /// MVS and on an AES, without a window or a playback device.
     ///
@@ -1762,25 +1781,7 @@ mod tests {
                         pictures.len()
                     );
                     if let Some(dump) = &dump {
-                        let ui = top_ui::UiBridge::default().run(
-                            top_ui::UiInput {
-                                size: [640, 448],
-                                scale: 1.,
-                                time: 0.,
-                                focused: true,
-                            },
-                            [],
-                            |_| {},
-                        );
-                        let rect = Some(top_gfx::Rect {
-                            x: 0,
-                            y: 0,
-                            width: 640,
-                            height: 448,
-                        });
-                        presenter
-                            .draw([640, 448], rect, ui, top_gfx::Vsync::Off, None, None)
-                            .unwrap();
+                        draw_picture(&mut presenter);
                         fs::write(
                             dump.join(format!("{choice}-{field:05}.png")),
                             presenter.screenshot_png().unwrap(),
