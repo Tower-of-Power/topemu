@@ -166,13 +166,13 @@
     "note": "tools/md-bench-baseline.json is not refreshed here. Its other rows are 16 to 30% above this commit, so a PASS against it does not show that a step is neutral."
   },
   "x32_bench": {
-    "command": "python3 -c \"import importlib.util as u;s=u.spec_from_file_location('m','tools/md-profile.py');m=u.module_from_spec(s);s.loader.exec_module(m);m.WORKLOADS+=('ROW',);print(m.gate_count('target/release/x32-bench','ROW',seconds=FIELDS,runs=3,cpu=CPU))\"",
+    "command": "TOP_X32_REPORT=OUT.json TOP_MCD_FIXTURE_DIR=DIR TOP_X32_CORPUS=DIR python3 -c \"import importlib.util as u;s=u.spec_from_file_location('m','tools/md-profile.py');m=u.module_from_spec(s);s.loader.exec_module(m);m.WORKLOADS+=('ROW',);print(m.gate_count('target/release/x32-bench','ROW',seconds=FIELDS,runs=3,cpu=CPU))\"",
     "environment": {
       "TOP_X32_REPORT": "output file for the report that holds final_hash",
       "TOP_MCD_FIXTURE_DIR": "output of testroms/mcd/build.sh (mode1 rows)",
       "TOP_X32_CORPUS": "private folder of files named by SHA-1 (sonic2, after-burner, virtua-racing); the program and boot ROM hashes are in tools/top-bench/src/x32.rs"
     },
-    "protocol": "median of 3 runs, user-mode instructions; ROW, FIELDS and the hashes are below",
+    "protocol": "median of 3 runs, user-mode instructions; ROW, FIELDS and the hashes are below; program_sha1 is payload_sha1 or identities_sha1.cart in the report",
     "rows": {
       "synthetic": {
         "fields": 300,
