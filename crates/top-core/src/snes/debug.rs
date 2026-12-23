@@ -1461,8 +1461,8 @@ impl SnesDebugExt for System<Snes> {
                     after: write.bytes.clone(),
                 });
             }
-            let changed = !changes.is_empty();
-            Ok((changes, changed))
+            let wrote_any = !changes.is_empty();
+            Ok((changes, wrote_any))
         })
     }
 

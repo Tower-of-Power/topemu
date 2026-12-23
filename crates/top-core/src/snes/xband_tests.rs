@@ -244,7 +244,7 @@ fn xband_passthrough_switch_direct_exchange_and_japan_2mib_aperture() {
             XBAND_TRANSITION_FORCE | XBAND_TRANSITION_HIDE_GAME,
             0,
             false,
-        )
+        );
     });
     assert_eq!(
         sys.snes_xband_scalars().unwrap().asic.slot(),
@@ -321,7 +321,7 @@ fn xband_patch_comparator_exception_vector_and_transition_restore() {
             XBAND_PATCH_ENABLE_TRANSITION.to_le_bytes()[1],
             0,
             false,
-        )
+        );
     });
 
     // Enable SNES exception decode (D5) alongside fixed + internal registers, then switch to Game.

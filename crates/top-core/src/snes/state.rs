@@ -1553,7 +1553,7 @@ impl SnesStateExt for System<Snes> {
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<usize, Error> {
-        let config = FileConfig::new(&self.machine());
+        let config = FileConfig::new(self.machine());
         config.with_identity(|identity| file::encode(self.state(), identity, out, scratch))
     }
 
@@ -1563,7 +1563,7 @@ impl SnesStateExt for System<Snes> {
         scratch: &mut Scratch<Machine>,
         session: &[file::SessionChunk<'_>],
     ) -> Result<usize, Error> {
-        let config = FileConfig::new(&self.machine());
+        let config = FileConfig::new(self.machine());
         config.with_identity(|identity| {
             file::encode_with_session(self.state(), identity, out, scratch, session)
         })
@@ -1594,7 +1594,7 @@ impl SnesStateExt for System<Snes> {
         &self,
         scratch: &mut Scratch<Machine>,
     ) -> Result<(usize, usize), Error> {
-        let config = FileConfig::new(&self.machine());
+        let config = FileConfig::new(self.machine());
         config.with_identity(|identity| file::buffer_requirements(self.state(), identity, scratch))
     }
 }
