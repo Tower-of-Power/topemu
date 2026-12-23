@@ -54,6 +54,19 @@ A Mega Drive, 32X or Mega CD game starts on the console region it declares.
 **Region**, in the Mega Drive settings, selects Japan, USA or Europe instead.
 See [Mega Drive region](docs/mega-drive-region.md) for the rules.
 
+## What the library lists
+
+The library lists a file when it can tell which system it is for. A file whose
+header, signature or known hash fits several systems is listed under one of
+them, then under the one you start it on. A cartridge takes the first of its
+systems in the sidebar's order, with Master System ahead of Game Gear. A disc
+takes the first system that the dialog offers.
+
+Other files are left out, such as chip dumps from an arcade set that only have
+the size of a cartridge. To play one anyway, open it with **File → Open game…**
+and choose its system. If its folder is in the library, it is then listed under
+the system it ran on.
+
 ## Mega CD and 32X CD discs
 
 TopEmu starts a Sega disc on a 32X CD when the disc asks for one, and on a

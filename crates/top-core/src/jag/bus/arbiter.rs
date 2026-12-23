@@ -12,6 +12,8 @@ use super::super::board::{Board, DRAM_MASK, undriven};
 use super::super::debug::{Capture, DebugAccess, DebugEvent};
 use super::super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 
+mod play_dram;
+
 pub(in crate::jag) fn deadline(at: u64, ticks: u64, period: u64) -> u64 {
     ticks
         .checked_mul(period)
@@ -64,7 +66,7 @@ pub(in crate::jag) struct Request {
 }
 
 impl Request {
-    fn cpu(req: CycleReq) -> Self {
+    pub(in crate::jag) fn cpu(req: CycleReq) -> Self {
         Self {
             owner: CPU,
             seq: req.seq,
@@ -295,6 +297,13 @@ impl Arbiter {
         }
     }
 
+    #[cfg(feature = "jag-play-stats")]
+    pub fn dma_service_ticks(&self, owner: u8, seq: u32) -> Option<u64> {
+        self.state.receipts[usize::from(owner)]
+            .filter(|r| r.req.seq == seq)
+            .map(|r| (r.end - r.grant) / self.period)
+    }
+
     pub fn drop_pending_op(&mut self) -> bool {
         self.state.pending[usize::from(OP)].take().is_some()
     }
@@ -318,6 +327,48 @@ impl Arbiter {
             return limit.min(at.max(self.state.release));
         }
         limit
+    }
+
+    pub fn play_release_edge(&self, at: u64) -> u64 {
+        if self.state.active.is_none()
+            && (self.state.refresh_batch != 0 || self.state.pending.iter().any(Option::is_some))
+        {
+            self.state.release.max(at)
+        } else {
+            u64::MAX
+        }
+    }
+
+    /// Inline an OP prefix only on an unreserved bus with no pending grant.
+    pub fn can_inline_op(&self, at: u64) -> bool {
+        self.state.active.is_none()
+            && self.state.release <= at
+            && !self.state.tas
+            && self.state.refresh_at != Some(at)
+            && !self.can_grant(at)
+    }
+
+    pub fn charge_play(&mut self, at: u64, clocks: u64) {
+        if clocks != 0 {
+            debug_assert!(self.state.active.is_none() && self.state.release <= at);
+            self.state.release = deadline(at, clocks, self.period);
+        }
+    }
+
+    pub fn repeat_rows(&self, at: u64) -> Option<[Option<u32>; 2]> {
+        (self.state.release <= at).then_some(self.state.rows)
+    }
+
+    pub fn play_wait(&self, at: u64, rank: u8) -> u64 {
+        if rank > 6 {
+            self.state
+                .release
+                .saturating_sub(at)
+                .div_ceil(self.period)
+                .min(64)
+        } else {
+            0
+        }
     }
 
     pub fn winner(
@@ -484,6 +535,76 @@ impl Arbiter {
             },
             deadline(at, extra + cost, self.period),
         )
+    }
+
+    pub fn cpu_in_flight(&self) -> bool {
+        self.state
+            .active
+            .is_some_and(|grant| grant.req.owner == CPU)
+            || self.state.pending[usize::from(CPU)].is_some()
+            || self.state.receipts[usize::from(CPU)].is_some()
+    }
+
+    /// Complete a bounded, aligned OP phrase. Near the end of the line,
+    /// price its beats against temporary row history before committing it.
+    pub fn play_op_transfer(
+        &mut self,
+        req: Request,
+        board: &mut Board,
+        at: u64,
+        limit: u64,
+    ) -> Option<(u64, u64)> {
+        debug_assert_eq!((req.owner, req.width, req.addr & 7), (OP, 8, 0));
+        // A phrase has at most eight beats. The slowest inline target is
+        // the one-byte console ROM at ten system clocks per beat.
+        if limit < 80 {
+            let rows = self.state.rows;
+            let (mut offset, mut clocks) = (0, 0);
+            while offset < req.width && clocks <= limit {
+                let (beat, end) = self.beat(req, offset, 0, 0, board, &mut ());
+                offset += beat.len;
+                clocks += end / self.period;
+            }
+            self.state.rows = rows;
+            if clocks > limit {
+                return None;
+            }
+        }
+        let (data, _, clocks) = self.play_transfer(req, board, at, None);
+        Some((data, clocks))
+    }
+
+    /// Perform the same physical beats inline and return their occupancy in
+    /// system clocks. Only the exact schedule creates grants and receipts.
+    pub fn play_transfer(
+        &mut self,
+        req: Request,
+        board: &mut Board,
+        at: u64,
+        mut source: Option<&mut top_jrisc::Cpu>,
+    ) -> (u64, CycleStatus, u64) {
+        let (mut offset, mut data, mut clocks) = (0, 0, 0);
+        let mut status = CycleStatus::Ok;
+        while offset < req.width {
+            let pause = u64::from(offset != 0 && req.owner == DSP);
+            let (beat, end) = self.beat(req, offset, 0, pause, board, &mut ());
+            clocks += end / self.period;
+            let (part, outcome) =
+                board.effect_from(beat, req.owner, req.kind, at, self, source.as_deref_mut());
+            data = if beat.len == 8 {
+                part
+            } else {
+                data << (8 * beat.len) | part
+            };
+            if outcome != CycleStatus::Ok {
+                status = outcome;
+                if outcome == CycleStatus::BusError {
+                    break;
+                }
+            }
+            offset += beat.len;
+        }
+        (data, status, clocks)
     }
 
     #[cfg(test)]
@@ -942,31 +1063,45 @@ pub(in crate::jag) struct RiscPort<'a, F> {
     pub device: F,
 }
 
+pub(in crate::jag) fn local_beats(
+    address: u32,
+    width: u8,
+    write: bool,
+    value: u64,
+    mut device: impl FnMut(Beat, bool) -> Option<u64>,
+) -> u64 {
+    let bytes = value.to_be_bytes();
+    let (mut offset, mut value) = (0, 0);
+    while offset < width {
+        let addr = address + u32::from(offset);
+        let len = (width - offset).min(if addr & 1 == 0 { 2 } else { 1 });
+        let mut data = [0; 8];
+        let from = usize::from(8 - width + offset);
+        data[..usize::from(len)].copy_from_slice(&bytes[from..from + usize::from(len)]);
+        let beat = Beat {
+            target: Target::Asic,
+            addr,
+            len,
+            data,
+            byte_enable: u8::MAX,
+            ..Beat::default()
+        };
+        let part = device(beat, write).unwrap_or_else(|| undriven(len));
+        value = value << (8 * len) | part;
+        offset += len;
+    }
+    value
+}
+
 impl<F: FnMut(Beat, bool) -> Option<u64>> top_jrisc::Bus for RiscPort<'_, F> {
     fn local(&mut self, _: u64, r: top_jrisc::Request) -> u64 {
-        let width = r.width as u8;
-        let bytes = r.data.to_be_bytes();
-        let (mut offset, mut value) = (0, 0);
-        while offset < width {
-            let addr = r.address + u32::from(offset);
-            let len = (width - offset).min(if addr & 1 == 0 { 2 } else { 1 });
-            let mut data = [0; 8];
-            let from = usize::from(8 - width + offset);
-            data[..usize::from(len)].copy_from_slice(&bytes[from..from + usize::from(len)]);
-            let beat = Beat {
-                target: Target::Asic,
-                addr,
-                len,
-                data,
-                byte_enable: u8::MAX,
-                ..Beat::default()
-            };
-            let part = (self.device)(beat, r.kind == top_jrisc::Kind::Write)
-                .unwrap_or_else(|| undriven(len));
-            value = value << (8 * len) | part;
-            offset += len;
-        }
-        value
+        local_beats(
+            r.address,
+            r.width as u8,
+            r.kind == top_jrisc::Kind::Write,
+            r.data,
+            &mut self.device,
+        )
     }
 
     fn access(&mut self, _: u64, r: top_jrisc::Request) -> Option<u64> {

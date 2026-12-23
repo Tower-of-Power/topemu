@@ -2,6 +2,7 @@
 //! The thread around the law: what the host's timing may not change, and what
 //! the commands of the two handles do.
 use top_host_api::{HostEvent, HostEventKind, Rule, RuleSelector, Time};
+use top_session::{DebugSession, GuardError};
 use top_test_pattern::{SOURCE, TestPatternSession};
 
 use super::*;
@@ -323,6 +324,80 @@ fn a_seat_loads_its_own_state_and_keeps_its_place() {
     // Frame advance of a debugger keeps the machines side by side.
     rig.players[1].command(Command::RunField).unwrap();
     assert_eq!(rig.fields(), [4, 11]);
+}
+
+/// A Mega Drive that counts in a loop.
+fn mega_drive() -> DebugSession {
+    use top_core::{Board, MdOptions, System, cartridge::Format};
+    let mut rom = vec![0; 0x400];
+    rom[..4].copy_from_slice(&0x00ff_fff0_u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+    // addq.l #1,d0; bra.s back
+    rom[0x200..0x204].copy_from_slice(&[0x52, 0x80, 0x60, 0xfc]);
+    let system = System::load_image(
+        Board::EARLY_NTSC,
+        &rom,
+        Format::Raw,
+        Box::new([]),
+        &[],
+        MdOptions::default(),
+        std::num::NonZeroU64::MIN,
+    );
+    DebugSession::new(system.unwrap())
+}
+
+/// A native session writes no user save before its first picture. The bench
+/// still needs its state there: to save, and to undo a load that fails.
+#[test]
+fn a_native_machine_loads_and_refuses_states_before_its_first_field() {
+    let clock = VirtualClock::default();
+    let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
+    let options = RuntimeOptions {
+        bench: bench.place("md".into(), [1; 32], [2; 32]),
+        ..RuntimeOptions::default()
+    };
+    let (runtime, frames) =
+        Runtime::spawn_with(clock, None, options, |_| Ok(mega_drive())).unwrap();
+    bench.power_on(Vec::new(), InputRouter::default()).unwrap();
+    let player = Player {
+        runtime,
+        _frames: frames,
+        pads: mpsc::channel().1,
+        digests: Arc::default(),
+    };
+    let rig = Rig {
+        players: vec![player],
+        bench,
+    };
+    let player = &rig.players[0];
+    let edge = || player.runtime.status().cut.edge;
+    let fresh = rig.save();
+    let start = edge();
+    let refuse = || {
+        assert!(matches!(
+            player.command(Command::Load(vec![0; 40])),
+            Err(CommandError::Load(GuardError::Load(_)))
+        ));
+        assert_eq!(rig.bench.state().status, top_workbench::BenchStatus::Ready);
+        assert_eq!(rig.save(), fresh);
+    };
+    refuse();
+
+    for _ in 0..3 {
+        rig.run(BenchCommand::Step);
+    }
+    let later = edge();
+    assert_ne!(later, start);
+    let label = String::new();
+    let Ok(Reply::State(image)) = player.command(Command::Save { label }) else {
+        panic!("no user save after a field")
+    };
+    rig.run(BenchCommand::Load(fresh.clone()));
+    assert_eq!(edge(), start);
+    refuse();
+    player.command(Command::Load(image)).unwrap();
+    assert_eq!(edge(), later);
 }
 
 #[test]

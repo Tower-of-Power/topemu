@@ -12,11 +12,11 @@ use std::{
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use top_content::{Family, MemberId, Source};
-use top_ui::game_list::{CartridgeDetails, DiscBadge};
+use top_ui::game_list::{CartridgeDetails, DiscBadge, System};
 
 use super::Listed;
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 // Published builds already carry their Git commit. A classifier change in any
 // workspace crate invalidates reuse without requiring a second version bump.
 pub(super) const CLASSIFIER: &str = concat!(env!("CARGO_PKG_VERSION"), "@", env!("TOP_GIT_COMMIT"));
@@ -86,6 +86,13 @@ pub(super) struct FileEntry {
     pub dependencies: Vec<Dependency>,
     pub automatic_companion: bool,
     pub games: Vec<Listed>,
+}
+
+impl FileEntry {
+    /// How many of the file's games the library lists.
+    pub(super) fn listed(&self) -> usize {
+        self.games.iter().filter(|game| game.is_listed()).count()
+    }
 }
 
 #[derive(Deserialize)]
@@ -187,6 +194,23 @@ mod member {
     ) -> Result<Option<MemberId>, D::Error> {
         let member = Option::<(usize, String, bool)>::deserialize(deserializer)?;
         Ok(member.map(|(index, name, multiple)| MemberId::listed(index, name, multiple)))
+    }
+}
+
+pub(super) mod system {
+    use super::{Deserialize, Deserializer, Serialize, Serializer, System};
+    #[allow(clippy::ref_option, clippy::trivially_copy_pass_by_ref)] // Serde passes a reference to the field.
+    pub(in crate::library) fn serialize<S: Serializer>(
+        system: &Option<System>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        system.map(|system| system.info().key).serialize(serializer)
+    }
+    pub(in crate::library) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<System>, D::Error> {
+        let key = Option::<String>::deserialize(deserializer)?;
+        Ok(key.as_deref().and_then(System::from_key))
     }
 }
 

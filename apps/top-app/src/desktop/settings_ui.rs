@@ -1344,6 +1344,21 @@ pub(super) fn running_system(game: &Running) -> System {
     }
 }
 
+/// The system the library lists this file under because it ran there.
+/// `None` when no file started or a hosted core, which names no system, ran it.
+pub(super) fn listed_system(game: &Running) -> Option<System> {
+    if game.hosted.is_some() || game.no_disc {
+        None
+    } else if crate::library::disc_scan_path(&game.source.path) {
+        Some(running_system(game))
+    } else if game.is_pbc() {
+        Some(System::MasterSystem)
+    } else {
+        // A cartridge paired with a disc is still that cartridge.
+        Some(shading::system_for_family(game.family))
+    }
+}
+
 pub(super) fn open_settings(
     settings: &mut SettingsWindow,
     output: &top_ui::shell::ShellOutput,
@@ -1364,11 +1379,11 @@ pub(super) fn open_settings(
         return;
     }
     if output.commands.contains(&ShellCommand::OpenControls) {
-        // All Games and Unidentified have no Controls tab of their own: open
-        // Mega Drive's, as the BIOS shortcut below does (UX-A7 #1222 nit 3).
+        // All Games has no Controls tab of its own: open Mega Drive's, as
+        // the BIOS shortcut below does (UX-A7 #1222 nit 3).
         let system = game.map_or_else(
             || {
-                if matches!(library_system, System::All | System::Unidentified) {
+                if library_system == System::All {
                     System::MegaDrive
                 } else {
                     library_system
@@ -1380,7 +1395,7 @@ pub(super) fn open_settings(
     } else if output.commands.contains(&ShellCommand::OpenBios) {
         let system = game.map_or_else(
             || {
-                if matches!(library_system, System::All | System::Unidentified) {
+                if library_system == System::All {
                     System::MegaDrive
                 } else {
                     library_system
