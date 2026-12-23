@@ -54,6 +54,15 @@ A Mega Drive, 32X or Mega CD game starts on the console region it declares.
 **Region**, in the Mega Drive settings, selects Japan, USA or Europe instead.
 See [Mega Drive region](docs/mega-drive-region.md) for the rules.
 
+## Mega CD and 32X CD discs
+
+TopEmu starts a Sega disc on a 32X CD when the disc asks for one, and on a
+Mega CD otherwise. A disc announces itself as 32X CD with `SEGA 32X`, space
+padded to 16 bytes, at offset `$100` of its first sector. TopEmu also knows
+the retail 32X CD releases that leave this out. Homebrew often has no mark.
+For those discs, select the game in the library and set **Disc system** under
+**Details**. Your choice always wins over detection.
+
 ## Listen to a game soundtrack
 
 Select a game in the library and open **Music** between **Details** and

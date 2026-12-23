@@ -93,6 +93,37 @@
 //! remain open under U-0019.
 //! See the retail boot follow-up.
 //!
+//! ### Pause, resume and scan
+//!
+//! A closed drive with a disc accepts TC0 = 6 and 7 in every state. None of
+//! G, A and B refuses them after a stop, so the rule below is `consensus`
+//! for acceptance. The rows give the resulting RS0 in hexadecimal. A resume
+//! with the head at or past the lead-out gives C in every row.
+//!
+//! ```text
+//! | State before | Pause (6) | Resume (7) | Evidence |
+//! | 0, 9 after a stop | 4 at once, head at 00:02:00 | 1 at once, first sector on the next frame from 00:02:00 | Acceptance: G, A, B `consensus`. At once, and the head at logical block 0: G, `single-source`; B seeks to the start of track 1 first. K `test_cdd2.c:243-253` pauses after a stopped report and waits for RS0 = 4 (disabled test, no recorded result). |
+//! | 1, 4 | 4, head kept | 1, head kept | G, A `consensus` |
+//! | 2 seeking | 2 until arrival, then 4 | 2 until arrival, then 1 | End state: G, A, B `consensus`. Report during travel: A, B; G shows the new state at once. |
+//! | 3 scanning | 4 in place | 1 in place | G, `single-source` |
+//! | C lead-out | 4, head kept | C at once | G, A for pause. For resume G reports playing once and then C; this model leaves out that one report. |
+//! | 6, 7, 8 error | 4 | 1 | A leaves the error on both commands; B acts on the state under the error. |
+//! | 5 tray open | 5 | 5 | Project rule: an open tray ignores transport commands. |
+//! | B no disc | B, payload kept | B, payload kept | Project rule: the no-disc reply of §7.1. G accepts both without checking for a disc, B reports a command error once. Physical reply `unknown`. |
+//! ```
+//!
+//! A scan (8, 9) starts from the same head position in states 0 and 9 (G,
+//! `single-source`) and gives the no-disc reply without a disc. No source
+//! answers any of these commands with RS0 = 8, and this model no longer
+//! produces it. The Mega-CD BIOS Manual v2.00, pp. 16 and 22, `official`,
+//! describes the software side: a long pause makes the BIOS put the drive in
+//! standby, and leaving the pause is legal from there. Double Switch (USA)
+//! depends on it: it pauses a drive that the standby rule had stopped, and
+//! shows its own drive error screen when the reply is an error. Spin-up time
+//! after a stop is not modelled (U-0019). The head position after a stop is
+//! observable in the pause report, in the first sector of a resume or scan
+//! and in the latency of the next seek, and stays open in U-0555.
+//!
 //! K `test_cdc.c:262–281` expects enabling the gate mask after a falling CDC line to leave IRQ5 quiet; a subsequent falling edge can trigger. K `test_cdd.c:107–182` supplies a preroll discriminator: seek 00:01:70, play 00:01:73, wait for valid playing status, sample PT via DMA at successive reports. For sample indices 2..7 it compares Mode 1 headers at 00:01:72, :73, :74, 00:02:00, :01 and :02. It leaves the first two samples unchecked. These are **single-source** software expectations.
 //!
 //! ### Report formats
@@ -187,8 +218,8 @@
 //! (CD "Command and status space"; G `cdd.c:224`, A `cdd.cpp:540`, B
 //! `cdd_mcu.c:236`, `consensus`). With no disc:
 //!
-//! - Commands that need media (3, 4, 7, 8, 9) leave the no-disc state and
-//!   report it. This matches the existing CD table and G's rule that stop and
+//! - Commands that need media (3, 4, 6, 7, 8, 9, A) keep the no-disc state
+//!   and report it. This matches the existing CD table and G's rule that stop and
 //!   close-tray return to "no disc" (`cdd.c:2102–2118,2310–2332`).
 //! - Close tray (C) reports Stopped once, then no disc (G `single-source`,
 //!   CD row C).
@@ -220,7 +251,7 @@
 //!
 //! ```text
 //! | Rule | Contract | Evidence |
-//! | Stop (TC0 = 1) with a disc | Return one stopped packet with RS0–RS8 = 0 and RS9 = `$F`. Mute playback and return the drive to reading TOC (state 9). A subsequent idle reply reports state 9. | G `cdd_process`, STOP <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e/core/cd_hw/cdd.c#L2102-L2118>, as described in the admission finding, `single-source`. |
+//! | Stop (TC0 = 1) with a disc | Return one stopped packet with RS0–RS8 = 0 and RS9 = `$F`. Mute playback and return the drive to reading TOC (state 9) with the head at 00:02:00 (U-0555). A subsequent idle reply reports state 9. | G `cdd_process`, STOP <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e/core/cd_hw/cdd.c#L2102-L2118>, as described in the admission finding, `single-source`. |
 //! | Poll (TC0 = 0) in reading TOC | RS0 = 9. Retain the previous RS1–RS8 payload and recompute RS9. | G and A idle payload rules above. Retaining the payload is `consensus`. |
 //! | Report request (TC0 = 2) in reading TOC | RS0 = 9. RS1 echoes format 3 for lead-out, 4 for first and last track, or 5 for a valid requested track start. Other supported selectors and out-of-range track starts report RS1 = `$F`. | Format fields and invalid track handling follow the CDD report table (`crates/top-mcd/src/cdd.rs`), `consensus` for the common fields and `single-source` G for out-of-range track. Answering formats 3–5 in state 9 is a compatibility rule based on USA, Europe and Japan BIOS observations in Tower. In the stalled trace the BIOSes read 4 and 3 with RS0 = 0 and kept polling. The corrected USA trace proceeded through 5 with RS0 = 9. Physical confirmation is `unknown` (U-0019). |
 //! | Power-on or close the tray with a disc, including after a swap | The drive stays in state 9 until a command changes it. The normalized TOC is immediately available. There is no sector deadline for TOC acquisition. Keep the pre-command packet at power-on and return RS0 = 0 once on a guest close (TC0 = C). | G power/reset <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e/core/cd_hw/cdd.c#L210-L232> and guest close <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e/core/cd_hw/cdd.c#L2310-L2332>, and the host close/swap contract (`crates/top-content/src/disc/stream.rs`), `single-source`. Immediate availability and the absent acquisition deadline describe the instant baseline. Physical timing is `unknown` (U-0570). |
@@ -249,7 +280,7 @@
 //! | Function the player uses | Today | M2 action |
 //! | TOC: first/last track (fmt 4), lead-out (fmt 3), track start (fmt 5) | Implemented | Check against the CHD timeline incl. virtual pregaps (§6) |
 //! | Play from MSF (cmd 3), seek-and-pause (cmd 4) | Implemented, fixed **11-sector** seek (U-0020 profile) | Adopt G's seek latency (§4.1) |
-//! | Pause / resume (6 / 7) | Implemented | none |
+//! | Pause / resume (6 / 7) | Implemented in every closed-tray state | none |
 //! | Scan forward / back (8 / 9) | Implemented, 30 frames per report (G) | none |
 //! | Track skip | The BIOS seeks to the next track's INDEX 01 with cmd 3/4. Cmd **0xA** (track jump) still stops `Unknown::Cdd` | Adopt CB §6 row "0xA": report paused, head unchanged, mute (G/A `consensus`) |
 //! | Stop (1), tray C/D | Implemented. No-disc reply rules from CB §7.1 | Tray contract §3 |
@@ -339,6 +370,7 @@
 //! - U-0212 — CD-DA control path per board: EFDT duration, de-emphasis response, automatic control, gain above unity, analog level relative to PCM.
 //! - U-0213 — subcode publication timing: sync-slot contents, incremental vs atomic publication, STA/SAOR, IRQ6 phase.
 //! - U-0552 — drive response to CDD commands 5, B, E and F (`unknown` functions; adopted non-strict rule is state-unchanged).
+//! - U-0555 — head position after a stop (adopted: 00:02:00, single-source G).
 //! - U-0570 — tray travel and TOC read time after close (baseline is instant).
 //! - U-0025 — CD-DA clock domain phase; U-0121 — oscillator/sub-CPU divider phase.
 //!
@@ -568,6 +600,7 @@ impl Cdd {
                 // `crates/top-mcd/src/cdd.rs` §7.1, disc-present replies (single-source G).
                 // Stop replies once with RS0=0, then parks a loaded drive in TOC.
                 self.state = if toc.tracks().is_empty() { 11 } else { 9 };
+                self.pos = 150;
                 self.seek_left = 0;
             }
             2 => {
@@ -586,22 +619,18 @@ impl Cdd {
                     self.state = 7;
                 }
             }
-            // CD-drive spec, "Command and status space": pause can
-            // reaffirm an in-flight seek whose destination is already paused.
-            6 if self.state == 2 && self.after_seek == 4 => {}
-            6 | 7 if self.state == 1 || self.state == 4 => {
-                self.state = if c[0] == 6 { 4 } else { 1 }
-            }
-            8 | 9 if !toc.tracks().is_empty() && self.state != 5 => {
+            // "Pause, resume and scan" above. The open tray left earlier.
+            6..=0xa if toc.tracks().is_empty() => self.state = 11,
+            6 | 7 if self.state == 2 => self.after_seek = if c[0] == 6 { 4 } else { 1 },
+            6 => self.state = 4,
+            7 => self.state = if self.pos < toc.lead_out() { 1 } else { 12 },
+            8 | 9 => {
                 self.state = 3;
                 self.after_seek = c[0];
             }
-            6..=9 => self.state = 8,
             0xa => {
-                if self.state != 5 {
-                    self.state = if toc.tracks().is_empty() { 11 } else { 4 };
-                    self.seek_left = 0;
-                }
+                self.state = 4;
+                self.seek_left = 0;
             }
             0xc => {
                 self.state = if toc.tracks().is_empty() { 11 } else { 9 };
@@ -831,7 +860,7 @@ impl Cdd {
                     self.audio = false;
                 } else if valid
                     && toc.tracks().is_empty()
-                    && (matches!(op, 0..=2) || op == 0xa && self.state != 5)
+                    && (matches!(op, 0..=2) || matches!(op, 6..=0xa) && self.state != 5)
                 {
                     if self.state != 5 {
                         self.state = 11;
@@ -1425,8 +1454,6 @@ mod tests {
         // The usual play/pause commands still apply in settled states.
         assert_eq!(state(&toc, 1, 160, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 4);
         assert_eq!(state(&toc, 4, 160, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 1);
-        assert_eq!(state(&toc, 0, 160, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 8);
-        assert_eq!(state(&toc, 0, 160, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 8);
         let scan = exec(&toc, 0, 160, [9, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!((scan.state, scan.after_seek), (3, 9));
         assert_eq!(state(&toc, 5, 160, [8, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 5);
@@ -1708,6 +1735,109 @@ mod tests {
                 d.report(&toc).unwrap();
                 assert_eq!(d.packet[2..8], expected);
             }
+        }
+    }
+
+    /// Sends `command` to an idle mailbox and returns the ten reply nibbles.
+    fn transact(drive: &mut Cdd, toc: &CdToc, command: [u8; 10]) -> [u8; 10] {
+        send(drive, command, false).unwrap();
+        loop {
+            drive.tick(toc).unwrap();
+            if drive.nibble == 0 && !drive.sending && !drive.receiving {
+                return drive.rx;
+            }
+        }
+    }
+
+    /// Double Switch: the BIOS standby rule stops a paused drive, and the
+    /// game later pauses the stopped drive before it reads again.
+    #[test]
+    fn a_stopped_drive_accepts_pause_resume_seek_scan_and_reports() {
+        let toc = fixture_toc();
+        let op = |n| [n, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let stopped = || {
+            let mut drive = Cdd::power(&toc);
+            drive.register(0x36, &write(4), 0, false).unwrap();
+            (drive.state, drive.pos) = (4, 165);
+            assert_eq!(transact(&mut drive, &toc, op(1))[0], 0);
+            assert_eq!(transact(&mut drive, &toc, op(0))[0], 9);
+            assert_eq!(drive.sector, None);
+            drive
+        };
+        let mut pause = stopped();
+        let paused = [4, 0, 0, 0, 0, 2, 0, 0, 4, 5];
+        assert_eq!(transact(&mut pause, &toc, op(6)), paused);
+        assert_eq!(transact(&mut pause, &toc, op(0)), paused);
+        assert_eq!((pause.sector, pause.audio), (None, false));
+        // The game reads again from there.
+        let seek = transact(&mut pause, &toc, packet(3, 160));
+        assert_eq!((seek[0], pause.after_seek), (2, 1));
+
+        // Resume delivers the first program sector after the head position.
+        let mut resume = stopped();
+        assert_eq!(transact(&mut resume, &toc, op(7))[0], 1);
+        assert!(resume.sector.is_some());
+        while resume.sector != resume.deadline() {
+            resume.tick(&toc).unwrap();
+        }
+        assert_eq!(resume.delivery(&toc), Some(151));
+
+        for command in [3, 4] {
+            let mut drive = stopped();
+            assert_eq!(transact(&mut drive, &toc, packet(command, 160))[0], 2);
+        }
+        for command in [8, 9] {
+            assert_eq!(transact(&mut stopped(), &toc, op(command))[0], 3);
+        }
+        assert_eq!(transact(&mut stopped(), &toc, op(0xa))[0], 4);
+        for format in 3..=5 {
+            let report = [2, 0, 0, format, 0, 1, 0, 0, 0, 0];
+            let reply = transact(&mut stopped(), &toc, report);
+            assert_eq!(reply[..2], [9, format]);
+        }
+    }
+
+    /// The "Pause, resume and scan" table.
+    #[test]
+    fn pause_and_resume_follow_the_state_table() {
+        let toc = fixture_toc();
+        let empty = CdToc::default();
+        let after = |toc: &CdToc, state, pos, op| {
+            let drive = exec(toc, state, pos, [op, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(drive.pos, pos);
+            (drive.state, drive.after_seek)
+        };
+        for (state, pause, resume) in [
+            (0, 4, 1),
+            (1, 4, 1),
+            (3, 4, 1),
+            (4, 4, 1),
+            (5, 5, 5),
+            (6, 4, 1),
+            (7, 4, 1),
+            (8, 4, 1),
+            (9, 4, 1),
+        ] {
+            assert_eq!(after(&toc, state, 160, 6).0, pause, "pause in {state}");
+            assert_eq!(after(&toc, state, 160, 7).0, resume, "resume in {state}");
+        }
+        assert_eq!(after(&toc, 2, 160, 6), (2, 4));
+        assert_eq!(after(&toc, 2, 160, 7), (2, 1));
+        assert_eq!(after(&toc, 12, toc.lead_out(), 6).0, 4);
+        // Paused or not, there is nothing to play past the lead-out.
+        for state in [4, 12] {
+            assert_eq!(after(&toc, state, toc.lead_out(), 7).0, 12);
+        }
+        for op in 6..=10 {
+            assert_eq!(after(&empty, 11, 150, op).0, 11);
+            assert_eq!(after(&empty, 5, 150, op).0, 5);
+        }
+        let mut drive = Cdd::power(&empty);
+        drive.register(0x36, &write(4), 0, false).unwrap();
+        for op in 6..=10 {
+            let reply = transact(&mut drive, &empty, [op, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(reply, [11, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
+            assert!(drive.valid_without_disc());
         }
     }
 }

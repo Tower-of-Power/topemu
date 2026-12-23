@@ -373,6 +373,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 details.disc = badge
                     .or_else(|| self.disc_reports.get(&game.source).cloned())
                     .or(details.disc);
+                details.disc_target = (game.disc == Some(ListedDisc::MegaCd))
+                    .then(|| crate::disc_target::choice(&game.disc_members, &self.config.settings));
                 Game {
                     id,
                     title: game.title(),

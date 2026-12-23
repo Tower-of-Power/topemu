@@ -5096,7 +5096,7 @@ pub(crate) mod no_disc_tests {
             assert!(
                 media
                     .launch_line()
-                    .contains("Unknown, Candidate) profile=mcd-cd-boot-nonstrict-v14")
+                    .contains("Unknown, Candidate) profile=mcd-cd-boot-nonstrict-v15")
             );
             assert!(!staged.files.save.exists());
         }
