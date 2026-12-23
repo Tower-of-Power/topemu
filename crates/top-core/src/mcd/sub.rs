@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::gate::{self, Gate, Port, Unknown};
+use crate::md::MdPass;
 use crate::{Exec, Execution, Observer};
 use core::num::NonZeroU64;
 use top_bus::{

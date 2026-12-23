@@ -469,7 +469,7 @@ fn timer_and_irqen_order_at_cpu_sample_even_with_a_disconnected_pin() {
             inject(&mut system, t - 77, prefix, 0);
             advance(&mut system, t - 1);
             let m = &mut system.machine.sys;
-            m.bus.test_pokey = Some((pokey_before_timer(), connected));
+            m.test_pokey = Some((pokey_before_timer(), connected));
             if write < t {
                 let d = Decode::new(m.bus.control, 0x044e, BusMaster::Sally, false);
                 m.transfer(d, 0x044e, Direction::Write(0), write);
@@ -483,12 +483,12 @@ fn timer_and_irqen_order_at_cpu_sample_even_with_a_disconnected_pin() {
                 if *at == t && lines.irq_low == (write > t && connected)))
             );
             let m = &mut system.machine.sys;
-            let (chip, _) = m.bus.test_pokey.as_ref().unwrap();
+            let (chip, _) = m.test_pokey.as_ref().unwrap();
             assert_eq!(chip.read(14) & 1 == 0, write > t);
             if write > t {
                 let d = Decode::new(m.bus.control, 0x044e, BusMaster::Sally, false);
                 m.transfer(d, 0x044e, Direction::Write(0), write);
-                assert!(!m.bus.connector_irq());
+                assert!(!m.connector_irq());
             }
         }
     }

@@ -5,7 +5,8 @@ use super::pbc::{self, Media};
 use alloc::{boxed::Box, sync::Arc};
 use core::num::NonZeroU64;
 pub use file::MdFileTools;
-pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHacks};
+pub use top_md::board::cartridge_ticks_per_ms;
+pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHackDefaults, VideoHacks};
 
 use top_bus::Observer;
 use top_bus::av::Level;
@@ -22,7 +23,7 @@ use top_time::Time;
 use top_vdp::VideoCursor;
 
 use super::{
-    Board, MAIN_CONFIG, Md, MdIsland, SOUND_CONFIG, board,
+    Board, MAIN_CONFIG, Md, MdIsland, SOUND_CONFIG, VDP_FAULT_SOURCE, board,
     chips::{self, Chips, TimingState},
     continuation_identity, initial_main,
 };
@@ -117,14 +118,6 @@ impl MdOptions {
         (!self.strict_video && video != VideoHacks::DEFAULT)
             .then(|| video.with(HackId::OddSatWrite, true))
     }
-}
-
-/// The MD reference ticks per millisecond a cartridge board is built with
-/// (`top_cart::Board::ticks_per_ms`), for a host that builds an explicit
-/// board for [`MdOptions::cartridge_board`].
-#[must_use]
-pub fn cartridge_ticks_per_ms(pal: bool) -> u32 {
-    u32::try_from(chips::ticks_per_second(pal) / 1000).unwrap_or(0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1669,7 +1662,7 @@ impl MdMachine {
         }
         self.island.defer_empty_adapter(to);
         if let Some((at, error)) = self.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
     }
 
@@ -1720,7 +1713,7 @@ impl MdMachine {
             }
         }
         if let Some((at, error)) = self.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
         reached
     }
@@ -1730,7 +1723,7 @@ impl MdMachine {
         super::scheduler::Runtime::new(&mut self.island, &mut self.chips, exec, from)
             .run_with_policy::<false>();
         if let Some((at, error)) = self.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
     }
 
