@@ -864,8 +864,9 @@ result image:
 - `form = "bytes"`: byte ranges written by hand, each an offset and a file.
   It is to a binary patch what `files` is to a sector layer: the readable
   source. Ranges are applied in manifest order. Writing past the end needs
-  `grow = true` and zero-fills any gap, as the IPS policy already does
-  (`crates/top-content/src/patch.rs:46`).
+  `grow = true` in `[overlay]` and zero-fills any gap, as the IPS policy
+  already does (`crates/top-content/src/patch.rs:46`); without it, a range
+  that ends past the end of the image is an error.
 - `form = "patch"`: an existing IPS, BPS or UPS file, given a name, a target
   and a place in the Packs folder by the envelope. Nothing about the patch
   format changes.
@@ -889,7 +890,8 @@ Consequences worth stating:
   checksum after the ranges are applied, the calculation of
   `testroms/fix_checksum.py`. A hand-edited ROM otherwise fails the check
   many games make at boot, and the author should not need a second tool.
-  It is allowed for `system = "md"` only and is part of the result's bytes.
+  It is a key of the `bytes` form, it is part of the result's bytes, and it
+  is refused when the base is not launched as a Mega Drive cartridge.
 - A ROM overlay and library hacks may be chained; the order is the entry's
   chain order, and each link checks the identity beneath it.
 
