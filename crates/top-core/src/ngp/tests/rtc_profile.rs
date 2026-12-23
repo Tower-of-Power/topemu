@@ -247,7 +247,7 @@ fn configured() -> (System<Ngp>, ConsoleProfile) {
 /// (`$6C7A`) starts in system call 0, at launch and after a host reset (#2175).
 #[test]
 fn retained_ram_starts_in_system_call_0_and_virgin_ram_at_reset() {
-    let (mut bios, cart) = media();
+    let mut bios = media().0;
     bios[0xfe00..0xfe04].copy_from_slice(&0x00ff_0200_u32.to_le_bytes());
     let program = store(0x4020, 0x5a);
     bios[0x200..0x205].copy_from_slice(&program);
@@ -256,7 +256,7 @@ fn retained_ram_starts_in_system_call_0_and_virgin_ram_at_reset() {
         System::ngp_boot(
             Model::Ngpc,
             bios.clone(),
-            Some(cart.clone()),
+            Some(media().1),
             &Start {
                 rtc: Inputs::FIXED,
                 profile,
@@ -277,6 +277,8 @@ fn retained_ram_starts_in_system_call_0_and_virgin_ram_at_reset() {
     poke(&mut virgin, 0x6c7a, 0xa5);
     let mut retained = boot(Some(virgin.ngp_console_profile()));
     assert_eq!(retained.machine().cpu.registers().index[3], 0x6c00);
+    assert_eq!(retained.ngp_peek(0x6e), 0xf0);
+    assert_eq!(boot(None).ngp_peek(0x6e), 0x80);
     run(&mut retained, 16_384);
     assert_eq!(marks(&retained), (0xa5, 0x5a));
 

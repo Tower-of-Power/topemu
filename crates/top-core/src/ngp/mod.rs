@@ -930,15 +930,23 @@ impl Config {
 /// to a fixed date there and asks for the setup again. A console that was
 /// only switched off never takes it. When `$6C7A` says the BIOS has run on
 /// this RAM, start in system call 0, which ends in the switched-off wait.
-fn start_cpu(config: &Config, memory: &Memory, release: u64) -> Cpu {
+///
+/// The firmware of such a console was already running, so WDMOD keeps the value
+/// it left. It is the only MCU register the routine needs and does not write
+/// first (U-1332).
+fn start_cpu(config: &Config, memory: &Memory, mcu: &mut Mcu, release: u64) -> Cpu {
     const BIOS: u32 = 0xff_0000;
     const SHUTDOWN_VECTOR: usize = 0xfe00;
     const RAN: usize = 0x6c7a - 0x4000;
+    /// Enabled with the longest period. All four stock images write it before
+    /// they start a cartridge.
+    const RUNNING_WDMOD: u8 = 0xf0;
     let ran = memory.work.bytes()[RAN..RAN + 2] != [0, 0];
     let mut vector = [0; 4];
     vector.copy_from_slice(&config.bios[SHUTDOWN_VECTOR..SHUTDOWN_VECTOR + 4]);
     let entry = u32::from_le_bytes(vector);
     if ran && !config.hle && (BIOS..BIOS + 0xfe00).contains(&entry) {
+        mcu.write(0x6e, RUNNING_WDMOD);
         Cpu::power_on_at(release, 4, entry, 0x6c00)
     } else {
         Cpu::power_on(release, 4)
@@ -1107,9 +1115,9 @@ impl Ngp {
                 }
             }
         }
-        let cpu = start_cpu(&config, &memory, RESET_HOLD);
-        // A latched alarm of the retained profile holds INT0 high at power-on.
         let mut mcu = Mcu::default();
+        let cpu = start_cpu(&config, &memory, &mut mcu, RESET_HOLD);
+        // A latched alarm of the retained profile holds INT0 high at power-on.
         mcu.pin(Source::Int0, started.rtc.line());
         let machine = Machine {
             board: Board::new(),
@@ -1909,12 +1917,12 @@ impl Machine {
             beat.end
         });
         let release = end.max(at.saturating_add(RESET_HOLD));
+        self.mcu = Mcu::reset_at(at);
         self.cpu = if host {
-            start_cpu(&self.config, &self.memory, release)
+            start_cpu(&self.config, &self.memory, &mut self.mcu, release)
         } else {
             Cpu::power_on(release, 4)
         };
-        self.mcu = Mcu::reset_at(at);
         self.mcu.power_pin(b.power, false);
         // The battery domain keeps its alarm, so a held line stays high across reset.
         self.mcu.pin(Source::Int0, self.rtc.line());
