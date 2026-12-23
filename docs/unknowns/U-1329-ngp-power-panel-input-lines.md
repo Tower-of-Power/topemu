@@ -42,4 +42,12 @@ monochrome World image `470781ddb614d4eca11e5a3d8a97be0e04314af6` agree. The
 session holds Power for 30 fields (`top_ngp::persist::RELEASE_TICKS`). The
 hardware threshold is still unmeasured.
 
+Switching off needs a longer hold. In both images the Power NMI clears a
+counter at `$6C1C`. The BIOS VBlank handler then adds one for each VBlank
+that finds the button down, and a release ends the count. At `$1F` (31) it
+sets bit 7 of `$6F85`, and the next VBlank calls the shutdown vector. This is
+our reading of the images. A close that held Power for 30 fields left both
+running until its deadline. The session now holds it for 40 fields
+(`top_ngp::persist::CLOSE_HOLD_TICKS`).
+
 See also [U-1320](U-1320-ngp-inputs.md).

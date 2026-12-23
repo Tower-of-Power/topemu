@@ -2,9 +2,10 @@
 use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, MdProbeExt,
-    NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe, Register, RegisterFlag,
-    Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
+    AddressSpace, DebugCpu, DebugError, FieldInfo, GuestFaultsView, LastWriter, ListingLine,
+    Location, MdProbeExt, NgpBiosLogView, NgpHardwareView, NgpProbeExt, NgpProfilerView, Probe,
+    Register, RegisterFlag, Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time,
+    TraceCpuMask, WriterOrigin,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -20,6 +21,8 @@ pub struct ViewRequest {
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
     pub(super) console: bool,
+    /// The storage, address and length of each RAM watch on screen.
+    pub(super) watches: Vec<(AddressSpace, u64, usize)>,
 }
 
 impl ViewRequest {
@@ -131,6 +134,7 @@ impl ViewRequest {
             vdp: Some(capture),
             windows: Vec::new(),
             console: false,
+            watches: Vec::new(),
         }
     }
     #[must_use]
@@ -165,6 +169,12 @@ impl ViewRequest {
             .filter_map(|cpu| Some((cpu.source, probe.io_space(cpu.source)?)))
             .collect();
         let mut memory = memory::Bytes::new();
+        for (space, start, len) in self.watches {
+            let mut bytes = vec![0; len];
+            if probe.peek(space, start, &mut bytes).is_ok() {
+                memory.extend((start..).zip(bytes).map(|(at, byte)| ((space, at), byte)));
+            }
+        }
         let mut addresses = HashMap::new();
         let writer_tracking = probe.last_writer_tracking();
         let mut writers = HashMap::new();
@@ -220,6 +230,7 @@ impl ViewRequest {
             a5200_video_tracking: probe.a5200_video_tracking(),
             fault_switch: super::tools::fault_switch(probe),
             editable: probe.editable_spaces(),
+            searchable: probe.searchable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
             pce_print_address,
@@ -299,6 +310,7 @@ struct CpuView {
     source: Option<SourceView>,
     branch_step: bool,
     ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
+    read_watch_note: Option<&'static str>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
     registers: Result<Vec<Register>, DebugError>,
@@ -342,6 +354,7 @@ impl CpuView {
             source: probe.source_view(master, current_pc, interleaved),
             branch_step: probe.steps_branch_delay_slot(master),
             ram_watch: probe.ram_write_watch(master),
+            read_watch_note: probe.md_ext().and_then(|md| md.md_read_watch_note(master)),
             location,
             listing,
             registers,
@@ -359,8 +372,10 @@ pub struct View {
     a5200_video_tracking: Option<bool>,
     /// See [`Self::fault_switch`].
     fault_switch: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
-    /// The physical views that accept edits, freezes and a search.
+    /// The physical views that accept edits and freezes.
     editable: Vec<AddressSpace>,
+    /// The physical views that the memory search and the watch list read.
+    searchable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
     pub(super) pce_print_address: Option<top_host_api::PceCodeAddress>,
     cpus: Vec<DebugCpu>,
@@ -461,7 +476,12 @@ impl View {
 
 impl Probe for View {
     fn md_ext(&self) -> Option<&dyn MdProbeExt> {
-        self.md_raster_line.map(|_| self as &dyn MdProbeExt)
+        let answers = self.md_raster_line.is_some()
+            || self
+                .cpus()
+                .iter()
+                .any(|cpu| self.md_read_watch_note(cpu.source).is_some());
+        answers.then_some(self as &dyn MdProbeExt)
     }
 
     fn ngp_ext(&self) -> Option<&dyn NgpProbeExt> {
@@ -501,6 +521,9 @@ impl Probe for View {
     }
     fn editable_spaces(&self) -> Vec<AddressSpace> {
         self.editable.clone()
+    }
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        self.searchable.clone()
     }
     fn ram_write_watch(&self, source: SourceId) -> Option<(std::ops::RangeInclusive<u64>, u8)> {
         self.cpu(source).ok()?.ram_watch.clone()
@@ -643,6 +666,10 @@ impl MdProbeExt for View {
     fn md_raster_line(&self) -> Option<u16> {
         self.md_raster_line
     }
+
+    fn md_read_watch_note(&self, source: SourceId) -> Option<&'static str> {
+        self.cpu(source).ok()?.read_watch_note
+    }
 }
 
 /// The controls read the block-repeat switch from a view. The tool panels carry the rest in
@@ -682,6 +709,18 @@ impl NgpProbeExt for View {
         Err(DebugError::Unsupported)
     }
     fn clear_ngp_bios_log(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+    fn set_ngp_faults(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn ngp_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn clear_ngp_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 }

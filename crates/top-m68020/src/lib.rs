@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Motorola MC68EC020: 32-bit microprocessor with a 24-bit address bus.
+//!
+//! # Used in
+//!
+//! Commodore Amiga CD32, clocked at half the master crystal (14.187580
+//! MHz on PAL, 14.318182 MHz on NTSC). (Consensus \[3].)
+//!
+//! # Overview
+//!
+//! The EC020 is the MC68020 without the upper eight address lines: it
+//! drives `A23..A0`, a 32-bit data bus with dynamic bus sizing (the
+//! addressed port answers as 8, 16 or 32 bits wide through `DSACK1` and
+//! `DSACK0`), three function-code lines and a three-bit interrupt level.
+//! It has a three-word instruction pipeline, a 256-byte instruction
+//! cache and the coprocessor interface; the console carries no
+//! coprocessor. (Official \[1] sections 1 and 5.)
+//!
+//! It is a separate crate from the MC68000 (plan decision D2): the bus,
+//! the pipeline, the stack frames and the published timing model all
+//! differ, and the 68000 crate is a generated micro-program pinned by
+//! another family's savestate identity.
+//!
+//! This crate is a skeleton: the programming model and cache
+//! ([`state`]), the first decode stage ([`decode`]), the indexed
+//! addressing extension words ([`ext`]) and the exception vectors and
+//! frames ([`exception`]). Execution, the bus contract and timing are
+//! tickets C-2 to C-21 of the plan; no bus trait is named yet because
+//! the 32-bit contract is an open foundation (KERNEL-GAP 2).
+//!
+//! # Register model
+//!
+//! ```text
+//! D0-D7, A0-A6   32 bits
+//! A7             USP (user), ISP (supervisor, M = 0), MSP (supervisor, M = 1)
+//! PC             32 bits kept, 24 driven
+//! SR             T1 T0 S M 0 I2 I1 I0 | 0 0 0 X N Z V C     mask $F71F
+//! VBR            vector base                 MOVEC $801
+//! SFC, DFC       function codes for MOVES    MOVEC $000, $001
+//! CACR           0 0 0 0 C CE F E            MOVEC $002
+//! CAAR           cache address               MOVEC $802
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. Bits the 68000 ignores are decoded here: the scale and format bits
+//!    of an index extension word, and many operation words that were
+//!    illegal are instructions. (Official \[2].)
+//! 2. `MOVE` from `SR` is privileged, as on the 68010; `MOVE` from `CCR`
+//!    is the user-state replacement. (Official \[2].)
+//! 3. Every exception frame carries a format word, and `RTE` takes the
+//!    format error exception on an unknown format. Interrupts taken with
+//!    `M` set create two frames. (Official \[1] section 6.)
+//! 4. The instruction cache is not updated by data writes: code that
+//!    modifies an instruction already cached runs the old instruction
+//!    until the entry is replaced or the cache is cleared. Software for
+//!    the 68000 that modifies itself depends on the operating system
+//!    having disabled or flushed the cache. (Official \[1] section 4.)
+//! 5. `CACR` bits `C` and `CE` act when written and read as zero.
+//!    (Official \[1] section 4.)
+//! 6. The manual gives instruction times as best case, cache case and
+//!    worst case clock counts that depend on pipeline alignment; there
+//!    is no published per-cycle sequence. How those counts combine with a
+//!    bus that can deny a cycle slot by slot is `U-4908`.
+//!
+//! # Known unknowns
+//!
+//! - `U-4908`: instruction timing against Chip RAM slot arbitration.
+//!
+//! # References
+//!
+//! - \[1] Motorola, *MC68020 / MC68EC020 Microprocessors User's Manual*
+//!   (M68020UM/AD Rev. 2).
+//! - \[2] Motorola, *M68000 Family Programmer's Reference Manual*
+//!   (M68000PM/AD Rev. 1).
+//! - \[3] Wikipedia, "Amiga CD32".
+//!
+//! Research provenance: manufacturer manuals only; no emulator source
+//! was consulted for this crate.
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+pub mod decode;
+pub mod exception;
+pub mod ext;
+pub mod state;

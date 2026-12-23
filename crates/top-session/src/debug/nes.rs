@@ -15,8 +15,8 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AddressSpace, CdlConfig, CdlFlags, DebugError, RuleId, SourceId, TraceConfig, TraceEntry,
-    TraceRegisters,
+    AddressSpace, AppliedWrite, CdlConfig, CdlFlags, DebugError, LastWriter, RuleId, SourceId,
+    TraceConfig, TraceEntry, TraceRegisters, WriterOrigin,
 };
 use top_probe::{
     NesExpression, NesExpressionContext,
@@ -31,6 +31,7 @@ use super::{
     nes_cpu::instruction_bytes,
     nes_events::{NesEventsLog, NesEventsView, PendingNesEvent, classify_event},
     trace::TraceBuffer,
+    writers::PhysicalWriters,
 };
 
 const TRACE_LIMIT: usize = 16_384;
@@ -189,7 +190,7 @@ impl NesCdl {
                     *byte |= flags;
                 }
             }
-            Fact::Instruction { .. } | Fact::Access { .. } => {}
+            Fact::Instruction { .. } | Fact::Access { .. } | Fact::Write { .. } => {}
         }
     }
 }
@@ -303,6 +304,156 @@ impl AccessLog {
     }
 }
 
+/// The memories the last-writer log covers: RAM that a program writes,
+/// directly or through a PPU port.
+const WRITER_MEMORIES: [NesMemory; 7] = [
+    NesMemory::Wram,
+    NesMemory::PrgRam,
+    NesMemory::ChrRam,
+    NesMemory::Ciram,
+    NesMemory::Palette,
+    NesMemory::Oam,
+    NesMemory::BoardRam,
+];
+
+/// Whether the last-writer log covers this memory.
+pub(crate) fn writer_memory(space: NesMemory) -> bool {
+    WRITER_MEMORIES.contains(&space)
+}
+
+/// Who last wrote each byte of RAM, for the generic last-writer query.
+///
+/// 1. A write is charged to the instruction that was running. A byte the
+///    PPU or a DMA stores while that instruction waits is charged to it too.
+/// 2. A write made before the first instruction started under the log has
+///    an unknown writer.
+/// 3. Secondary OAM is not covered: only the PPU writes it.
+pub(crate) struct WriterLog {
+    table: PhysicalWriters,
+    ram: Option<RamWindow>,
+    /// The instruction that is running, once one started under the log.
+    pc: Option<u16>,
+    /// The timeline changed, so the next run starts a new coverage window.
+    stale: bool,
+}
+
+impl WriterLog {
+    pub(crate) fn new(view: NesDebugView<'_>, ram: Option<RamWindow>, cut: Time) -> Self {
+        let spaces: Vec<_> = WRITER_MEMORIES
+            .iter()
+            .map(|&memory| (space_id(memory), view.memory_len(memory)))
+            .collect();
+        Self {
+            table: PhysicalWriters::new(cut, &spaces),
+            ram,
+            pc: None,
+            stale: false,
+        }
+    }
+
+    fn fact(&self, view: NesDebugView<'_>, event: NesDebugEvent) -> Option<Fact> {
+        let (space, offset, value) = match event {
+            NesDebugEvent::Cpu {
+                address,
+                value,
+                write: true,
+                ..
+            } => {
+                let (space, offset) = view.cpu_storage(address, true).or_else(|| {
+                    let (start, len) = self.ram?;
+                    let offset = usize::from(address.checked_sub(start)?);
+                    (offset < len).then_some((NesMemory::PrgRam, offset))
+                })?;
+                (space, offset, value)
+            }
+            NesDebugEvent::Storage {
+                space,
+                offset,
+                value,
+                write: true,
+            } => (space, offset, value),
+            _ => return None,
+        };
+        writer_memory(space).then_some(Fact::Write {
+            space,
+            offset,
+            value,
+        })
+    }
+
+    /// Forget what ran on a timeline that is gone.
+    fn restart(&mut self, cut: Time) {
+        if self.stale {
+            self.table.reset(cut);
+            self.pc = None;
+            self.stale = false;
+        }
+    }
+
+    fn record(&mut self, space: NesMemory, offset: usize, value: u8, at: Time) {
+        let origin = self
+            .pc
+            .map_or(WriterOrigin::Unknown, |pc| WriterOrigin::Instruction {
+                pc: pc.into(),
+            });
+        self.store(space, offset, value, origin, at);
+    }
+
+    fn store(
+        &mut self,
+        space: NesMemory,
+        offset: usize,
+        value: u8,
+        origin: WriterOrigin,
+        at: Time,
+    ) {
+        self.table.record_byte(
+            space_id(space),
+            offset as u64,
+            AppliedWrite {
+                origin,
+                source: CPU,
+                lanes: 1,
+                value: value.into(),
+                at,
+            },
+        );
+    }
+
+    /// Record a byte the debugger changed at `cut`.
+    pub(crate) fn record_edit(&mut self, space: NesMemory, offset: usize, value: u8, cut: Time) {
+        self.restart(cut);
+        self.store(space, offset, value, WriterOrigin::DebugMutation, cut);
+        self.table.retain(cut);
+    }
+
+    /// The timeline changed under the log.
+    pub(crate) const fn discontinuity(&mut self) {
+        self.stale = true;
+        self.pc = None;
+    }
+
+    /// # Errors
+    /// Refuses a memory the log does not cover and an offset outside it.
+    pub(crate) fn last_writer(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+    ) -> Result<LastWriter, DebugError> {
+        let known = self.table.last_writer(space, offset)?;
+        if !self.stale {
+            return Ok(known);
+        }
+        // Nothing has run on the new timeline yet.
+        let (LastWriter::Covered { through, .. }
+        | LastWriter::UnknownBeforeCoverage { through, .. }) = known;
+        Ok(LastWriter::UnknownBeforeCoverage {
+            from: through,
+            through,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Fact {
     Instruction {
@@ -324,6 +475,11 @@ enum Fact {
         flags: CdlFlags,
         write: bool,
     },
+    Write {
+        space: NesMemory,
+        offset: usize,
+        value: u8,
+    },
 }
 
 pub(crate) struct NesSharedObserver {
@@ -335,6 +491,7 @@ pub(crate) struct NesSharedObserver {
     pub(crate) last_pc: Option<u16>,
     pub(crate) trace_log: Option<TraceBuffer>,
     pub(crate) access_log: Option<AccessLog>,
+    pub(crate) writers: Option<WriterLog>,
     pub(crate) trace: VecDeque<NesTraceEntry>,
     pub(crate) tracing: bool,
     pub(crate) cdl: Option<NesCdl>,
@@ -368,6 +525,7 @@ impl NesSharedObserver {
             last_pc: None,
             trace_log: None,
             access_log: None,
+            writers: None,
             trace: VecDeque::new(),
             tracing: false,
             cdl: None,
@@ -418,6 +576,7 @@ impl NesSharedObserver {
             || self.tracing
             || self.trace_log.is_some()
             || self.access_log.is_some()
+            || self.writers.is_some()
             || self.cdl.is_some()
             || self.profiling
             || self.events.is_some()
@@ -580,12 +739,20 @@ impl NesSharedObserver {
         aligned_resampler: Resampler,
     ) {
         let mut pending = core::mem::take(&mut self.pending);
-        for &(_, fact) in pending.iter().take_while(|(edge, _)| *edge < cut.edge) {
+        if let Some(log) = self.writers.as_mut() {
+            log.restart(from);
+        }
+        for &(edge, fact) in pending.iter().take_while(|(edge, _)| *edge < cut.edge) {
             if let Some(cdl) = self.cdl.as_mut() {
                 cdl.record(fact);
             }
             match fact {
-                Fact::Instruction { entry, cycle } => self.commit_instruction(entry, cycle),
+                Fact::Instruction { entry, cycle } => {
+                    if let Some(log) = self.writers.as_mut() {
+                        log.pc = Some(entry.pc);
+                    }
+                    self.commit_instruction(entry, cycle);
+                }
                 Fact::Access {
                     space,
                     offset,
@@ -596,8 +763,20 @@ impl NesSharedObserver {
                         log.table.mark(space_id(space), offset as u64, flags, write);
                     }
                 }
+                Fact::Write {
+                    space,
+                    offset,
+                    value,
+                } => {
+                    if let Some(log) = self.writers.as_mut() {
+                        log.record(space, offset, value, Time::nes(edge));
+                    }
+                }
                 Fact::Prg { .. } | Fact::Chr { .. } => {}
             }
+        }
+        if let Some(log) = self.writers.as_mut() {
+            log.table.retain(cut);
         }
         pending.clear();
         self.pending = pending;
@@ -766,6 +945,9 @@ impl NesSharedObserver {
             .as_ref()
             .and_then(|log| log.fact(view, event))
         {
+            self.pending.push((at, fact));
+        }
+        if let Some(fact) = self.writers.as_ref().and_then(|log| log.fact(view, event)) {
             self.pending.push((at, fact));
         }
     }

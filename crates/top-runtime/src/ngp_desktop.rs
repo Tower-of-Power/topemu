@@ -149,7 +149,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(20);
 /// One field of the default raster, in scheduler ticks.
 const FIELD: u64 = 204_970;
 /// Fields a close may run: the close budget, the Power release and a margin.
-const CLOSE_FIELDS: u64 = (persist::FENCE_TICKS + persist::RELEASE_TICKS) / FIELD + 8;
+const CLOSE_FIELDS: u64 = (persist::FENCE_TICKS + persist::CLOSE_HOLD_TICKS) / FIELD + 8;
 
 /// A Pocket session with its store.
 pub struct NgpDesktop {
@@ -438,6 +438,10 @@ impl RuntimeSession for NgpDesktop {
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.session.digests()
+    }
+
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.session.cheats())
     }
 
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {

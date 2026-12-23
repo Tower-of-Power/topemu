@@ -148,3 +148,184 @@ fn library_hack_opens_at_the_chosen_entry_after_browser_sorting() {
     // The browser puts the exact dump first, then the alternate dump.
     assert_eq!(app.hack_browser.as_ref().unwrap().view.selected, 1);
 }
+
+#[test]
+fn a_local_patch_file_starts_the_game_under_its_own_identity() {
+    let scratch = Scratch::new("patch-file");
+    let mut app = desktop(&scratch.0.join("config"));
+    let base = synthetic_cartridge();
+    let source = write(&scratch.0, "Color Quest.md", &base);
+    let ips = write(&scratch.0, "Red quest.ips", b"PATCH\x00\x01\x70\x00\x01ZEOF");
+    let mut result = base.clone();
+    result[0x170] = b'Z';
+
+    app.open(&source).unwrap();
+    let original = game(&mut app).files.clone();
+    app.apply_patch_file(None, &ips);
+    barrier(&mut app);
+    let running = game(&mut app);
+    assert_eq!(running.title, "Red quest");
+    assert_eq!(running.key, game_key(&result));
+    assert_eq!(running.patched.as_deref(), Some(&result));
+    assert_ne!(running.files.save, original.save);
+    assert_ne!(running.files.slots, original.slots);
+    let notice = &app.notice.as_ref().unwrap().0;
+    assert_eq!(notice, &top_i18n::t!("shell-notice-patch-unchecked"));
+
+    // The patch would leave the running image as it is, and the other file is
+    // no patch. Neither stops the game.
+    let text = write(&scratch.0, "readme.ips", b"not a patch");
+    for refused in [&ips, &text] {
+        let before = game(&mut app).id;
+        app.apply_patch_file(None, refused);
+        assert_eq!(game(&mut app).id, before);
+        assert_eq!(game(&mut app).key, game_key(&result));
+    }
+    assert_eq!(fs::read(&source).unwrap(), base);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 4);
+    app.close().unwrap();
+}
+
+fn rom_overlay(folder: &Path, name: &str, base: &[u8], at: usize, byte: u8) {
+    let path = folder.join(name);
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("data.bin"), [byte]).unwrap();
+    let sha1 = crate::games_index::rom_sha1(base);
+    fs::write(
+        path.join("pack.toml"),
+        format!(
+            "format = 1\nkind = \"overlay\"\n[pack]\nid = \"{name}\"\nname = \"{name}\"\n\
+             version = \"1\"\n[[game]]\nrom-sha1 = \"{sha1}\"\n[overlay]\nform = \"bytes\"\n\
+             [[bytes]]\nat = {at}\nfile = \"data.bin\"\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_library_lists_and_starts_the_variants_that_packs_make() {
+    use top_ui::{
+        UiEvent,
+        accesskit::{Action, ActionRequest, Role, TreeId},
+        game_list::SidebarData,
+    };
+
+    let scratch = Scratch::new("pack-variants");
+    let mut app = desktop(&scratch.0.join("config"));
+    let base = synthetic_cartridge();
+    let mut middle = base.clone();
+    middle[0x170] = b'X';
+    let mut result = middle.clone();
+    result[0x171] = b'Y';
+    let packs = app.folders.path(DataFolder::Packs, &app.config.settings);
+    rom_overlay(&packs, "first", &base, 0x170, b'X');
+    rom_overlay(&packs, "second", &middle, 0x171, b'Y');
+    // Leads back to the base, so it makes no variant.
+    rom_overlay(&packs, "undo", &middle, 0x170, base[0x170]);
+    // Past the end of the ROM.
+    rom_overlay(&packs, "wrong", &base, base.len(), b'Z');
+    fs::create_dir(packs.join("broken")).unwrap();
+    fs::write(packs.join("broken/pack.toml"), "format = 1\n").unwrap();
+    let roms = scratch.0.join("roms");
+    fs::create_dir(&roms).unwrap();
+    let rom = write(&roms, "Color Quest.md", &base);
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    let id = app.library.listed()[0].0;
+
+    let source = app.library.source_of(id).unwrap().clone();
+    let facts = super::variants::read(&app.config.settings, &source, &packs, Vec::new());
+    let listed: Vec<Vec<_>> = facts
+        .variants
+        .iter()
+        .map(|variant| variant.links.iter().map(|link| link.name.as_str()).collect())
+        .collect();
+    assert_eq!(listed, [vec!["first"], vec!["first", "second"], vec!["wrong"]]);
+    let chain = &facts.variants[1];
+    assert_eq!(chain.base, crate::games_index::rom_sha1(&base));
+    assert_eq!(chain.result, Ok(crate::games_index::rom_sha1(&result)));
+    assert!(chain.links.iter().all(|link| link.digest.is_some()));
+    assert!(facts.variants[2].result.is_err());
+    assert_eq!(facts.refused_packs.len(), 1);
+    assert_eq!(facts.refused_packs[0].name, "broken");
+
+    let click = |app: &mut Desktop, role: Role, label: &str| {
+        let nodes = pass(app, Vec::new()).0.accessibility.unwrap().nodes;
+        let target_node = nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(label))?
+            .0;
+        let click = UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node,
+            target_tree: TreeId::ROOT,
+            data: None,
+        });
+        Some(pass(app, vec![click]).1)
+    };
+    let tab = top_i18n::t!("library-rom-hacks-title");
+    click(&mut app, Role::Tab, &tab).expect("the ROM hacks tab");
+    let request = Some((id, SidebarData::Variants));
+    assert_eq!(app.shell.library.details_request(), request);
+    let mut commands = Vec::new();
+    wait_for("the variants in the sidebar", || {
+        app.poll_choices();
+        click(&mut app, Role::Button, "first + second")
+            .map(|sent| commands = sent)
+            .is_some()
+    });
+    assert_eq!(commands, [ShellCommand::PlayVariant(id, 1)]);
+
+    app.play_variant(id, 1).unwrap();
+    wait_for("the variant", || {
+        app.poll_patch_file();
+        app.game.is_some()
+    });
+    barrier(&mut app);
+    let running = game(&mut app);
+    assert_eq!(running.title, "first + second");
+    assert_eq!(running.key, game_key(&result));
+    assert_eq!(running.patched.as_deref(), Some(&result));
+
+    // A refused variant leaves the running game alone.
+    app.play_variant(id, 2).unwrap();
+    wait_for("the refusal", || app.poll_patch_file());
+    assert_eq!(game(&mut app).key, game_key(&result));
+    assert_eq!(fs::read(rom).unwrap(), base);
+    app.close().unwrap();
+}
+
+#[test]
+fn a_pack_from_elsewhere_is_remembered_for_its_game() {
+    let scratch = Scratch::new("added-pack");
+    let mut app = desktop(&scratch.0.join("config"));
+    let base = synthetic_cartridge();
+    let roms = scratch.0.join("roms");
+    fs::create_dir(&roms).unwrap();
+    write(&roms, "Color Quest.md", &base);
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    let id = app.library.listed()[0].0;
+    let source = app.library.source_of(id).unwrap().clone();
+    let root = app.folders.path(DataFolder::Packs, &app.config.settings);
+    let elsewhere = scratch.0.join("elsewhere");
+    rom_overlay(&elsewhere, "mine", &base, 0x170, b'X');
+    rom_overlay(&elsewhere, "other", b"another ROM", 0, b'X');
+
+    let key = game_key(&base);
+    // The dialog gives the manifest of a folder; adding it twice keeps one.
+    for file in ["mine/pack.toml", "other/pack.toml", "mine/pack.toml"] {
+        app.add_pack(&key, elsewhere.join(file)).unwrap();
+    }
+    app.add_pack(&key, elsewhere.join("gone.zip")).unwrap();
+    let added = super::variants::added(&app.config.settings, &key);
+    let expected = ["mine", "other", "gone.zip"].map(|name| elsewhere.join(name));
+    assert_eq!(added, expected);
+
+    let facts = super::variants::read(&app.config.settings, &source, &root, added);
+    assert!(facts.accepts_packs && facts.refused_packs.is_empty());
+    assert_eq!(facts.variants.len(), 1);
+    assert_eq!(facts.variants[0].links[0].path, expected[0]);
+    let faults: Vec<_> = facts.added_packs.iter().map(|pack| pack.fault.is_some()).collect();
+    assert_eq!(faults, [false, true, true]);
+}

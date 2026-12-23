@@ -568,7 +568,7 @@ fn stream_key(cue: &[u8], prepared: &[Prepared]) -> Result<StreamKey, DiscError>
     })
 }
 
-pub(super) struct CachedIdentity {
+pub(in crate::disc) struct CachedIdentity {
     pub fingerprint: [u8; 32],
     pub digest: [u8; 32],
     pub evidence_digest: [u8; 32],
@@ -610,7 +610,7 @@ fn write_optional_hash<const N: usize>(
     Ok(())
 }
 
-fn read_identity_cache(
+pub(in crate::disc) fn read_identity_cache(
     options: &StreamOptions,
     key: &[u8; 32],
     files: usize,
@@ -680,7 +680,11 @@ fn read_identity_cache(
         anomalies,
     })
 }
-fn write_identity_cache(options: &StreamOptions, key: &[u8; 32], entry: &CachedIdentity) {
+pub(in crate::disc) fn write_identity_cache(
+    options: &StreamOptions,
+    key: &[u8; 32],
+    entry: &CachedIdentity,
+) {
     use sha2::{Digest, Sha256};
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};

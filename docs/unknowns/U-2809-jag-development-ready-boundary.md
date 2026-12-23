@@ -14,7 +14,7 @@ impact_note: development uploads only
 
 ## Question
 
-At which 68000 PC has each development boot ROM (Stubulator '93 and '94, a user-supplied open ROM) finished its setup, so that an upload can replace its execution?
+At which 68000 PC has a development boot ROM other than the two Stubulator ROMs (a user-supplied open ROM, for example) finished its setup, so that an upload can replace its execution? Are the two Stubulator PCs right on hardware?
 
 ## Why it matters
 
@@ -22,12 +22,12 @@ Entering too early skips video, GPU or interrupt setup the program relies on, an
 
 ## What the references say
 
-ADR-0035 requires a PC qualified against the exact ROM hash. No document in the repository gives one.
+ADR-0035 requires a PC qualified against the exact ROM hash. No document gives one. The PCs of Stubulator '93 and '94 were read from a disassembly of each dump and confirmed by running it in this emulator; the sideload module lists them by SHA-1.
 
 ## How it could be settled
 
-Trace each stock ROM from reset to its idle wait for the host, and record the PC with the ROM hash.
+Trace the ROM from reset to its idle wait for the host, and record the PC with the ROM hash. For the Stubulator ROMs, compare the machine state at that PC with a console waiting for its host.
 
 ## Current implementation choice
 
-No ROM has a built-in row. The launch declares the PC (`--sideload-ready`) on a development row, and it is part of the machine identity. Retail ROMs are refused.
+The two Stubulator ROMs have a built-in row, which a library launch uses. For any other development ROM the launch declares the PC (`--sideload-ready`). The PC is part of the machine identity. Retail ROMs are refused.

@@ -680,7 +680,7 @@ pub fn pcfx_fxbmp_option() -> OptionDef {
             .collect(),
         default: "off".into(),
         takes_effect_on_load: true,
-        enhancement: None,
+        enhancement: Some(EnhancementClass::Configuration),
     }
 }
 
@@ -899,20 +899,18 @@ impl CoreSession for PcfxSession {
             report
                 .options
                 .push(("pcfx_run_ahead".into(), "enabled".into()));
-            report.enhancements.push(EnhancementClass::MachineAltering);
-        }
-        if (self.gate.outside_writes != 0 || self.debugger_has_freezes())
-            && !report
+            report
                 .enhancements
-                .contains(&EnhancementClass::MachineAltering)
-        {
+                .push(EnhancementClass::InformedPresentation);
+        }
+        if self.gate.outside_writes != 0 || self.debugger_has_freezes() {
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
         report
     }
 
     fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
-        self.debugger_take_fault().into_iter().collect()
+        core::iter::from_fn(|| self.debugger_take_fault()).collect()
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

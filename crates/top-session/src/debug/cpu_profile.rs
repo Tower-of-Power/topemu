@@ -4,9 +4,22 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::cmp::Reverse;
 use top_host_api::{
-    MAX_PROFILE_FUNCTIONS, MAX_PROFILE_PCS, ProfileAddress, ProfileCost, ProfileCpu,
-    ProfileFunction, ProfileLoss, ProfilePc,
+    MAX_PROFILE_CALL_NODES, MAX_PROFILE_FUNCTIONS, MAX_PROFILE_PCS, ProfileAddress,
+    ProfileCallNode, ProfileCallTree, ProfileCost, ProfileCpu, ProfileFunction, ProfileLoss,
+    ProfilePc,
 };
+
+/// The parent of a call path that starts a tree.
+const PATH_START: usize = usize::MAX;
+
+/// One node of the call tree: a function reached through one chain of callers.
+#[derive(Clone, Copy)]
+struct CallPath {
+    /// The caller's node, or [`PATH_START`].
+    parent: usize,
+    entry: ProfileAddress,
+    own: ProfileCost,
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct CpuProfile {
@@ -14,6 +27,12 @@ pub(crate) struct CpuProfile {
     total: ProfileCost,
     pcs: BTreeMap<ProfileAddress, ProfileCost>,
     functions: BTreeMap<ProfileAddress, ProfileFunction>,
+    /// The call tree, in first-seen order: a parent precedes its children.
+    paths: Vec<CallPath>,
+    /// Finds a node from its parent and entry.
+    path_index: BTreeMap<(usize, ProfileAddress), usize>,
+    /// Cost of the paths the full tree left out.
+    omitted_paths: ProfileCost,
     loss: ProfileLoss,
     resets: u64,
 }
@@ -41,6 +60,26 @@ impl CpuProfile {
             approximate_self: ProfileCost::default(),
             approximate_inclusive: ProfileCost::default(),
         }))
+    }
+
+    /// The call path of `entry` under `parent`, added when the tree has room.
+    /// A parent the tree left out leaves its callees out too.
+    fn path(&mut self, parent: Option<usize>, entry: ProfileAddress) -> Option<usize> {
+        let parent = parent?;
+        if let Some(&path) = self.path_index.get(&(parent, entry)) {
+            return Some(path);
+        }
+        if self.paths.len() >= MAX_PROFILE_CALL_NODES {
+            return None;
+        }
+        let path = self.paths.len();
+        self.paths.push(CallPath {
+            parent,
+            entry,
+            own: ProfileCost::default(),
+        });
+        self.path_index.insert((parent, entry), path);
+        Some(path)
     }
 
     pub(crate) fn entered(&mut self, pc: u32) {
@@ -104,12 +143,23 @@ impl CpuProfile {
         }
         let mut frames = frames.into_iter().peekable();
         let at_root = frames.peek().is_none();
+        // The chain of this instruction, walked from its start to the function that ran it.
+        let mut path = Some(PATH_START);
         if at_root || self.root.is_some() {
             let root = *self.root.get_or_insert(pc);
             self.charge(root, ticks, at_root, true);
+            path = self.path(path, root);
         }
         while let Some(entry) = frames.next() {
             self.charge(entry, ticks, frames.peek().is_none(), false);
+            path = self.path(path, entry);
+        }
+        if let Some(path) = path
+            && let Some(node) = self.paths.get_mut(path)
+        {
+            add(&mut node.own, ticks);
+        } else {
+            add(&mut self.omitted_paths, ticks);
         }
     }
 
@@ -153,12 +203,87 @@ impl CpuProfile {
                 row.entry,
             )
         });
+        // Calls are not counted per path here: the callers report an entry by
+        // its address alone, so `entries` stays zero.
+        let calls = ProfileCallTree {
+            nodes: self
+                .paths
+                .iter()
+                .map(|path| ProfileCallNode {
+                    parent: (path.parent != PATH_START).then_some(path.parent),
+                    entry: path.entry,
+                    symbol: None,
+                    entries: 0,
+                    self_cost: path.own,
+                })
+                .collect(),
+            omitted: self.omitted_paths,
+        };
         ProfileCpu {
             total: self.total,
             pcs,
             functions,
+            calls,
             resets: self.resets,
             loss: self.loss.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_tree_follows_the_reported_chain_and_keeps_the_total() {
+        let mut profile = CpuProfile::default();
+        // The root alone, then two different chains that end in the same function.
+        profile.retire(Some((0x100, 4)), []);
+        profile.retire(Some((0x300, 5)), [0x200, 0x300]);
+        profile.retire(Some((0x304, 6)), [0x400, 0x300]);
+        profile.retire(Some((0x302, 7)), [0x200, 0x300]);
+        let view = profile.view();
+        let calls = &view.calls;
+        let shape: Vec<(Option<usize>, u32, u64)> = calls
+            .nodes
+            .iter()
+            .map(|node| (node.parent, node.entry.pc, node.self_cost.ticks))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (None, 0x100, 4),
+                (Some(0), 0x200, 0),
+                (Some(1), 0x300, 12),
+                (Some(0), 0x400, 0),
+                (Some(3), 0x300, 6),
+            ]
+        );
+        assert_eq!(calls.omitted, ProfileCost::default());
+        assert_eq!(view.total.ticks, 22);
+        assert_eq!(
+            calls.folded(4),
+            "$0100 4\n$0100;$0200;$0300 12\n$0100;$0400;$0300 6\n"
+        );
+    }
+
+    #[test]
+    fn call_tree_is_bounded() {
+        let mut profile = CpuProfile::default();
+        for index in 0..MAX_PROFILE_CALL_NODES + 2 {
+            let entry = 0x1000 + u32::try_from(index).unwrap();
+            profile.retire(Some((entry, 3)), [entry]);
+        }
+        let view = profile.view();
+        // No instruction ran outside a frame, so each chain is one node of its own.
+        assert_eq!(view.calls.nodes.len(), MAX_PROFILE_CALL_NODES);
+        assert_eq!(view.calls.omitted.ticks, 6);
+        let kept: u64 = view
+            .calls
+            .nodes
+            .iter()
+            .map(|node| node.self_cost.ticks)
+            .sum();
+        assert_eq!(kept + view.calls.omitted.ticks, view.total.ticks);
     }
 }

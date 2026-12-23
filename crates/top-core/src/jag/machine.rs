@@ -27,20 +27,22 @@ use top_time::{ClockDef, DomainId, Ratio, Time};
 use super::{
     CdSpeed, ExecutionProfile, JagOptions, JagTimebase, Profile,
     av::AvCapture,
-    board::Board,
+    board::{Board, DRAM_LEN},
     bus::{Arbiter, Beat, Port, ReadyPort, RiscPort, deadline},
-    cart::{Cartridge, CartridgeFormat},
+    cart::{Cartridge, CartridgeBoard, CartridgeFormat},
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
     firmware::Firmware,
     play,
     ports::{Controller, Pad},
     sideload::{Sideload, SideloadError, development},
+    stages::{enter, enter_risc},
     state::{JagScalars, Parameters},
 };
 use crate::{
     CdMedia, System,
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
+    profile::{Hooks, Stage},
 };
 
 pub(super) const POLICY: &[u8] = b"jag/epoch-18/tie-1";
@@ -193,11 +195,25 @@ impl Board {
         debug: &mut D,
     ) {
         if !D::ENABLED {
-            self.blitter.effects(at, signals);
+            let hooks = run.exec.hooks();
+            {
+                let _blitter = enter(hooks, Stage::JagBlitter, || {
+                    self.blitter.deadline() == Some(at)
+                });
+                self.blitter.effects(at, signals);
+            }
             if X::OBSERVED || bus.effect_deadline() == Some(at) {
                 bus.effect_observed(at, self, run, debug);
             }
+            let _blitter = enter(hooks, Stage::JagBlitter, || {
+                self.blitter.waits_for_bus() && bus.dma_result_ready(BLITTER)
+            });
+            let was = self.blitter.sequence();
             self.blitter.finish_bus(bus, signals);
+            if !hooks.is_noop() {
+                let transfers = self.blitter.sequence().wrapping_sub(was);
+                hooks.work(Stage::JagBlitter, u64::from(transfers));
+            }
             return;
         }
         let was = self.blitter.active();
@@ -371,6 +387,7 @@ impl JagMachine {
                 next_cpu,
             );
         }
+        let hooks = run.exec.hooks();
         let board = &mut self.board;
         if peripherals_due {
             if let Some(cd) = &mut board.cd {
@@ -392,7 +409,10 @@ impl JagMachine {
                 .op
                 .sample_video(at, &board.tom.raster, &mut self.bus, debug);
             if PLAY {
-                play::video::handoff(board, &mut self.bus, at, &mut signals);
+                let _objects = enter(hooks, Stage::JagObjects, || {
+                    board.op.can_draw_inline(at) && self.bus.can_inline_op(at)
+                });
+                play::video::handoff(board, &mut self.bus, at, &mut signals, hooks);
             }
         }
         if peripherals_due {
@@ -418,11 +438,21 @@ impl JagMachine {
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug);
         board.tom.effects(at, &mut signals);
         if video_edge && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
+            let _objects = enter(hooks, Stage::JagObjects, || true);
             board.tick_pixels(at, debug);
         }
-        board
-            .op
-            .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
+        {
+            let ready = || board.op.waits_for_bus() && self.bus.dma_result_ready(OP);
+            let _objects = enter(hooks, Stage::JagObjects, ready);
+            let was = board.op.sequence();
+            board
+                .op
+                .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
+            if !hooks.is_noop() {
+                let phrases = board.op.sequence().wrapping_sub(was);
+                hooks.work(Stage::JagObjects, u64::from(phrases));
+            }
+        }
         board.ports.effects(at, &mut signals);
         board.cart.effects(at, &mut signals);
         if let Some(cd) = &mut board.cd {
@@ -442,9 +472,16 @@ impl JagMachine {
                     at,
                     &mut signals,
                     &mut self.av.video,
+                    hooks,
                 )
             } else {
-                board.tick_gpu::<D, false>(at, &mut self.bus, &mut signals, debug);
+                {
+                    let gpu = enter_risc(hooks, &board.gpu);
+                    hooks.work(Stage::JagGpu, u64::from(gpu.is_some()));
+                    board.tick_gpu::<D, false>(at, &mut self.bus, &mut signals, debug);
+                }
+                let dsp = enter_risc(hooks, &board.jerry.dsp);
+                hooks.work(Stage::JagDsp, u64::from(dsp.is_some()));
                 board
                     .jerry
                     .tick::<D, false>(at, &mut self.bus, &board.wave, debug)
@@ -460,7 +497,7 @@ impl JagMachine {
         let (wait, main_io) = if cpu_wait == CpuWait::Bus && same_ipl {
             (CpuWait::Bus, false)
         } else if PLAY && !self.bus.cpu_in_flight() && self.pending_ready_pc().is_none() {
-            play::main_edge(self, at, cpu_wait, same_ipl)
+            play::main_edge(self, at, cpu_wait, same_ipl, hooks)
         } else {
             #[cfg(feature = "jag-play-stats")]
             if PLAY && self.cpu.now() <= at {
@@ -474,6 +511,7 @@ impl JagMachine {
                     *count = count.saturating_add(1);
                 }
             }
+            let _main = enter(hooks, Stage::M68000, || self.cpu.now() <= at);
             (self.tick_cpu(at, &inputs, run, debug), false)
         };
         let wait = if self.post_and_grant::<X, D, PLAY>(at, run, debug) || !same_ipl {
@@ -515,6 +553,7 @@ impl JagMachine {
             }
             return CpuWait::Clock;
         }
+        let hooks = run.exec.hooks();
         let limit = Limit {
             until: at.saturating_add(1),
             steps: u32::MAX,
@@ -530,6 +569,7 @@ impl JagMachine {
                     } else {
                         None
                     },
+                    hooks,
                 },
                 ready_pc,
             );
@@ -548,6 +588,7 @@ impl JagMachine {
             } else {
                 None
             },
+            hooks,
         };
         let stop = self.cpu.run(&mut port, inputs, limit);
         self.cpu_wait(at, stop)
@@ -580,33 +621,45 @@ impl JagMachine {
             .map(|sideload| sideload.ready_pc)
     }
 
-    /// Copy the image and BSS and enter it, between two instructions.
+    /// Enter the upload between two instructions, after copying the image and
+    /// clearing the BSS of one that runs from DRAM. An upload in the cartridge
+    /// window has been fitted since power-on.
     fn apply_sideload(&mut self) {
         let Some(sideload) = &self.sideload else {
             return;
         };
         let executable = sideload.executable();
         let load = executable.load_address() as usize;
-        let written = self.board.dram.write(load, executable.image());
-        debug_assert!(written);
-        let zeros = [0; 256];
-        let mut at = load + executable.image().len();
-        let mut left = executable.bss_len() as usize;
-        while left != 0 {
-            let len = left.min(zeros.len());
-            let written = self.board.dram.write(at, &zeros[..len]);
-            debug_assert!(written);
-            at += len;
-            left -= len;
-        }
         let entry = executable.entry();
-        let dram = self.board.dram.bytes();
+        let fitted = load >= DRAM_LEN;
+        if !fitted {
+            let written = self.board.dram.write(load, executable.image());
+            debug_assert!(written);
+            let zeros = [0; 256];
+            let mut at = load + executable.image().len();
+            let mut left = executable.bss_len() as usize;
+            while left != 0 {
+                let len = left.min(zeros.len());
+                let written = self.board.dram.write(at, &zeros[..len]);
+                debug_assert!(written);
+                at += len;
+                left -= len;
+            }
+        }
+        let (memory, base) = if fitted {
+            (executable.image(), load)
+        } else {
+            (self.board.dram.bytes(), 0)
+        };
         let fetch = |address: u32| {
-            let index = address as usize;
-            u16::from_be_bytes([
-                dram.get(index).copied().unwrap_or(0),
-                dram.get(index + 1).copied().unwrap_or(0),
-            ])
+            let index = address as usize - base;
+            let byte = |at: usize| {
+                memory
+                    .get(at)
+                    .copied()
+                    .unwrap_or(if fitted { 0xff } else { 0 })
+            };
+            u16::from_be_bytes([byte(index), byte(index + 1)])
         };
         self.cpu.debug_apply_registers(
             &[
@@ -625,17 +678,22 @@ impl JagMachine {
         run: &mut Execution<'_, X>,
         debug: &mut D,
     ) -> bool {
+        let hooks = run.exec.hooks();
         let board = &mut self.board;
         if PLAY {
-            play::blit::launch(board, &mut self.bus, at);
+            let _blitter = enter(hooks, Stage::JagBlitter, || board.blitter.can_burst());
+            play::blit::launch(board, &mut self.bus, at, hooks);
         }
         for channel in CHANNELS {
             match channel.key {
                 Dma::Refresh => self.bus.refresh(at, board.op.idle()),
                 Dma::Blitter if D::ENABLED || X::OBSERVED || board.blitter.active() => {
+                    let _blitter =
+                        enter(hooks, Stage::JagBlitter, || !board.blitter.waits_for_bus());
                     board.blitter.post(at, &mut self.bus);
                 }
                 Dma::Op if D::ENABLED || X::OBSERVED || !board.op.idle() => {
+                    let _objects = enter(hooks, Stage::JagObjects, || !board.op.waits_for_bus());
                     board.op.post(at, &mut self.bus);
                 }
                 _ => {}
@@ -841,10 +899,12 @@ impl System<Jag> {
         Self::jag_power_on_with_discs(firmware, cartridge, Arc::from([]), seed, instance)
     }
 
-    /// Start a development ROM that will receive an executable upload.
+    /// Start a development ROM that will receive an executable upload. One in
+    /// the cartridge window is fitted as the cartridge, with its EEPROM.
     ///
     /// # Errors
-    /// The firmware is a retail row or internal state allocation failed.
+    /// The firmware is a retail row, a CD unit competes for the cartridge
+    /// window, or internal state allocation failed.
     pub fn jag_power_on_sideload(
         firmware: Firmware,
         sideload: Sideload,
@@ -862,9 +922,14 @@ impl System<Jag> {
         if firmware.memory_track.is_some() {
             return Err(JagBootError::MemoryTrack);
         }
+        let cartridge = sideload.executable().cartridge();
+        // The CD unit's BIOS covers the start of the window.
+        if cartridge.is_some() && firmware.expansion.is_some() {
+            return Err(JagBootError::Sideload(SideloadError::Range));
+        }
         Self::jag_assemble(
             firmware,
-            None,
+            cartridge,
             Arc::from([]),
             Some(sideload),
             seed,
@@ -912,7 +977,11 @@ impl System<Jag> {
         if options.cd_speed != CdSpeed::Native && !JagOptions::cd_override_available(&firmware) {
             return Err(JagBootError::CdSpeedUnavailable);
         }
-        if firmware.memory_track.is_some() && (firmware.expansion.is_none() || cartridge.is_none())
+        if firmware.memory_track.is_some()
+            && (firmware.expansion.is_none()
+                || cartridge
+                    .as_ref()
+                    .is_none_or(|cart| cart.board() != CartridgeBoard::Standard))
         {
             return Err(JagBootError::MemoryTrack);
         }
@@ -1000,6 +1069,7 @@ impl System<Jag> {
             blitter: board.blitter.stats.as_ref()?.totals,
             object_processor: counters.object_processor,
             cpu: counters.cpu,
+            edges: counters.edges,
         })
     }
 
@@ -1020,6 +1090,12 @@ impl System<Jag> {
     #[must_use]
     pub fn jag_is_sideload(&self) -> bool {
         self.machine.sys.sideload.is_some()
+    }
+
+    /// The board of the fitted cartridge.
+    #[must_use]
+    pub fn jag_cartridge_board(&self) -> super::CartridgeBoard {
+        self.machine.sys.params.cart_board
     }
 
     /// Whether the upload has replaced the console ROM's execution.

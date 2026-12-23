@@ -2,6 +2,12 @@
 
 # Context: Launch-failure reason: a .jag, .abs or .cof file whose contents are not a Jaguar program. ABS, COFF and JagServer are file formats. Room: a paragraph.
 error-not-jaguar = このファイルは Jaguar 用ではありません。{ -product-name } が開けるのは、カートリッジイメージ（.j64、.jag、.rom）か、ABS、COFF、JagServer 形式の実行ファイルです。Jaguar のカートリッジだとわかっている場合は、カートリッジのシステムを選んでもう一度開いてください。
+# Context: Game details and settings, cartridge line, for an image without its first 8 KiB; $size is in megabytes. Room: ~40 characters.
+jaguar-headerless-size = { $size } MB カートリッジ（ヘッダーなし）
+# Context: Game details and settings, cartridge line, for a program file; $format is ABS, COFF or JagServer. Room: ~32 characters.
+jaguar-executable = { $format } 実行ファイル
+# Context: Launch-failure reason: an executable or headerless image without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
+jaguar-need-development-boot = このファイルは Jaguar の開発用ブートROMでしか起動できませんが、見つかりませんでした。{ $newer } または { $older } を BIOS フォルダー（{ $folder }）に入れてください。通常の本体のブートROMでは起動できません。
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = 実行プロファイル
@@ -23,3 +29,62 @@ jaguar-debugger-requires-exact = Jaguar のプレイではタイミングをま�
 
 # Context: A savestate requires the older Play build that created it. The slot is a number.
 jaguar-state-requires-older-play = スロット { $slot } を開くには、保存時にプレイを使用した以前のバージョンが必要です。
+
+## CD BIOS call trace
+
+# Context: Title and menu item of the debugger panel that lists CD BIOS calls.
+debug-jag-bios = CD BIOS の呼び出し
+# Context: CD BIOS calls panel, explanation above the list. $3000 is a memory address.
+debug-jag-bios-note = $3000 のジャンプテーブルに入る呼び出しです。名前は開発者向け資料に従います。独自のコードをそこに置くプログラムも表示されます。
+# Context: CD BIOS calls panel when nothing was recorded.
+debug-jag-bios-empty = まだ呼び出しの記録がありません。このページを開いたままゲームを実行してください。
+# Context: CD BIOS calls panel: names of the six list columns, in order. Ticks are time units.
+debug-jag-bios-columns = 開始ティック · 戻り先 · 呼び出し · 引数 · 結果 · 所要ティック
+# Context: CD BIOS calls panel, duration column: the call has not returned.
+debug-jag-bios-running = 実行中
+# Context: CD BIOS calls panel, duration column: a console reset ended the call.
+debug-jag-bios-reset = リセット
+# Context: CD BIOS calls panel, duration column: the program left the call without returning from it.
+debug-jag-bios-abandoned = 戻らず終了
+# Context: CD BIOS calls panel: heading above the drive commands and sectors seen during the selected call. $call is a function name.
+debug-jag-bios-traffic = { $call } 中のドライブ通信
+# Context: CD BIOS calls panel, selected call: the raw version value found in memory at $3004. $word is a hexadecimal number.
+debug-jag-bios-version = $3004 のバージョンワード: { $word }
+# Context: CD BIOS calls panel, selected call: the drive did nothing in that time.
+debug-jag-bios-no-traffic = ドライブのコマンド、応答、セクターの記録はありません。
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-single = 等速
+# Context: CD BIOS call argument: the drive speed.
+debug-jag-bios-double = 倍速
+# Context: CD BIOS call argument: the drive reads audio, not data.
+debug-jag-bios-audio = オーディオ
+# Context: CD BIOS call argument: the drive reads data, not audio.
+debug-jag-bios-data = データ
+# Context: CD BIOS call argument: CD data is sent to Jerry, a chip.
+debug-jag-bios-jerry-on = Jerry へ送る
+# Context: CD BIOS call argument: CD data is not sent to Jerry, a chip.
+debug-jag-bios-jerry-off = Jerry へ送らない
+# Context: CD BIOS call argument: the call returns before the drive finishes.
+debug-jag-bios-at-once = すぐに戻る
+# Context: CD BIOS call argument: the call waits for the drive.
+debug-jag-bios-wait = 待つ
+# Context: CD BIOS call argument: move to the position without storing data.
+debug-jag-bios-seek = シークのみ
+
+# Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
+option-jag-cartridge-board = カートリッジ基板
+    .help = Skunkboard と GameDrive は自作ソフト向けです。Skunkboard には「設定 → BIOS」でファームウェアが必要です。緑の画面で上を押すとゲームが始まります。4 MB を超える場合は A と上を押します。GameDrive は最大 16 MB のイメージに対応し、メモリーカードはありません。Hardcore モードでは使えません。
+# Context: Cartridge board choice: the board games were sold on.
+option-jag-cartridge-board-standard = 標準
+# Context: Cartridge board choice: Skunkboard is a product name.
+option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: GameDrive is a product name.
+option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
+jaguar-board-hardcore = { $board } カートリッジは RetroAchievements の Hardcore モードでは実行できません。Hardcore をオフにするか、カートリッジ基板で「標準」を選んでください。
+# Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.
+settings-bios-slot-jag-skunkboard = Skunkboard ファームウェア
+# Context: BIOS settings row, description of the Skunkboard firmware. Room: one line.
+jaguar-bios-skunkboard-detail = Skunkboard のフラッシュにあるプログラム。任意で、この基板に設定したゲームが使います。
+# Context: Launch-failure reason: the Skunkboard is chosen without its firmware. $folder is a path. Room: a paragraph.
+jaguar-need-skunkboard = このゲームは Skunkboard に設定されていますが、Skunkboard のファームウェアが見つかりません。「設定 → BIOS」で選ぶか、BIOS フォルダー（{ $folder }）に入れてください。カートリッジ基板で「標準」を選ぶこともできます。

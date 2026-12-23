@@ -43,9 +43,11 @@ pub mod neogeo;
 pub mod nes;
 pub mod pack;
 pub mod patch;
+pub mod patch_file;
 pub mod pce;
 pub mod pcfx;
 mod region;
+pub mod rom_overlay;
 pub mod snes;
 mod snes_msu1;
 
@@ -58,17 +60,19 @@ pub use disc::operafs;
 pub use disc::{
     AudioCounts, CANON_SCHEMA, DECODER, DECODER_FEATURES, DECODER_OPTIONS, DiscCandidates,
     DiscError, DiscEvidence, DiscFamily, DiscFileProbe, DiscIdentification, DiscManifest,
-    ErrorKind, FILE_META_BOUND, FRAME_CACHE_BYTES, FileRecord, GamesExpressEvidence,
+    ErrorKind, FILE_META_BOUND, FRAME_CACHE_BYTES, FileRecord, FilesReport, GamesExpressEvidence,
     INDEX_META_BOUND, ImportOptions, IndexPoint, IsoDiagnostic, METADATA_CAP, ManifestTrack,
     MdPlusLoop, MdPlusPack, MdPlusTrack, NORMALIZER_MATH, OperaAvatar, OperaDiagnostic,
     OperaDirectoryEntry, OperaIndex, OperaLabelProvenance, OperaProbe, OperaSectorMatch,
-    OperaSectorRole, OperaVolumeLabel, OperaVolumeSummary, PCM_POLICY, PairedDisc, PceCdEvidence,
-    PcfxBoard, PcfxBootRecord, PcfxBootVerdict, PcfxDisc, PcfxRecordFault, Provenance,
-    RESIDENT_CAP, ResidentDisc, SCRATCH_CAP, SECTOR_BYTES, SESSION_SCHEMA, SUBCODE_POLICY,
-    SegaDiscTargetHint, SessionCatalogue, SessionDiagnostic, StreamOptions, TRACK_META_BOUND,
-    TRIM_POLICY, TextRecord, TrimRecord, VORBIS_TRIM_POLICY, cue_bin_members, cue_watch_paths,
-    disc_read_time, identify_disc, import_cooked_iso, import_cue, import_mdplus_cue,
-    import_pro_cue, open_paired_disc, probe_disc, probe_disc_file, read_disc_playlist, stream_disc,
+    OperaSectorRole, OperaVolumeLabel, OperaVolumeSummary, OverlayError, OverlayProblem,
+    PCM_POLICY, PairedDisc, PceCdEvidence, PcfxBoard, PcfxBootRecord, PcfxBootVerdict, PcfxDisc,
+    PcfxRecordFault, PlacedFile, Placement, Provenance, RESIDENT_CAP, ResidentDisc, SCRATCH_CAP,
+    SECTOR_BYTES, SESSION_SCHEMA, SUBCODE_POLICY, SegaDiscTargetHint, SessionCatalogue,
+    SessionDiagnostic, StreamOptions, TRACK_META_BOUND, TRIM_POLICY, TextRecord, TrimRecord,
+    VORBIS_TRIM_POLICY, cue_bin_members, cue_watch_paths, disc_read_time, identify_disc,
+    import_cooked_iso, import_cue, import_mdplus_cue, import_pro_cue, open_paired_disc,
+    overlay_disc, overlay_disc_with_report, probe_disc, probe_disc_file, read_disc_playlist,
+    stream_disc,
 };
 pub use identify::{
     AtariChoice, AtariResolution, AtariResolveError, CartridgeLaunch, DeclaredSystem, Family,

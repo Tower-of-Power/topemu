@@ -97,6 +97,8 @@ impl Tab {
 pub enum SidebarData {
     Board,
     Saves,
+    /// What the Packs folder makes of the game (ADR-0043 §8.3).
+    Variants,
 }
 
 impl Tab {
@@ -104,17 +106,58 @@ impl Tab {
         match self {
             Self::Details => Some(SidebarData::Board),
             Self::Saves => Some(SidebarData::Saves),
-            Self::Soundtrack | Self::Hacks | Self::Cheats => None,
+            Self::Hacks => Some(SidebarData::Variants),
+            Self::Soundtrack | Self::Cheats => None,
         }
     }
 }
 
-/// Read-only metadata about the selected game's local save files.
+/// Read-only metadata about the selected game's local files.
 #[derive(Default)]
 pub struct SidebarFacts {
     pub board: Option<String>,
     pub save_ram: Option<String>,
     pub slots: [Option<SidebarSlot>; 10],
+    pub variants: Vec<SidebarVariant>,
+    pub refused_packs: Vec<RefusedPack>,
+    /// The game is one that packs can be added to.
+    pub accepts_packs: bool,
+    pub added_packs: Vec<AddedPack>,
+}
+
+/// A game that overlay packs make of the selected one.
+pub struct SidebarVariant {
+    /// SHA-1 of the image the first link stands on.
+    pub base: String,
+    /// The packs, in the order they apply.
+    pub links: Vec<VariantLink>,
+    /// SHA-1 of the resulting image, or why the last link does not apply.
+    pub result: Result<String, String>,
+}
+
+#[derive(Clone)]
+pub struct VariantLink {
+    /// Where the host finds the pack.
+    pub path: std::path::PathBuf,
+    pub name: String,
+    pub version: String,
+    /// `pack-digest-v1`, when the pack could be read.
+    pub digest: Option<String>,
+}
+
+/// A pack the player added to this game from outside the Packs folder.
+pub struct AddedPack {
+    /// Where the host finds the pack.
+    pub path: std::path::PathBuf,
+    pub name: String,
+    /// Why it makes no variant of the game.
+    pub fault: Option<String>,
+}
+
+/// A pack of the Packs folder that cannot be used.
+pub struct RefusedPack {
+    pub name: String,
+    pub errors: Vec<String>,
 }
 
 pub struct SidebarSlot {

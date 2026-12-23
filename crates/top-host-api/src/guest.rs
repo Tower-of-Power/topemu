@@ -8,14 +8,15 @@ mod a7800;
 mod gba;
 mod jag;
 mod nes;
+mod ngp;
 
 use alloc::{format, string::String};
 use core::fmt::Write;
 
 pub use top_bus::guest::{
-    A7800Evidence, GbaGuestFact, GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic,
-    GuestDiagnosticKind, GuestLatch, LynxEepromViolation, LynxEvidence, LynxRamReader,
-    SnesFaultSource,
+    A7800Evidence, GbaGuestFact, GbaMemoryWatch, GuestAccess, GuestCause, GuestCpu, GuestDetail,
+    GuestDiagnostic, GuestDiagnosticKind, GuestLatch, LynxEepromViolation, LynxEvidence,
+    LynxRamReader, SnesFaultSource,
 };
 
 /// The first message, for every player: no jargon.
@@ -65,7 +66,8 @@ impl PromptContext<'_> {
             | GuestCpu::JagGpu
             | GuestCpu::JagDsp
             | GuestCpu::JagOp
-            | GuestCpu::JagBlitter => 6,
+            | GuestCpu::JagBlitter
+            | GuestCpu::Tlcs900h => 6,
         };
         (self.symbol)(cpu, address).map_or_else(
             || format!("${address:0width$X}"),
@@ -110,7 +112,7 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
     if d.kind.is_a7800() {
         return a7800::notice(d);
     }
-    if d.kind == Kind::PcfxFatalException {
+    if d.kind.is_pcfx() {
         return pcfx_notice(d);
     }
     if d.kind.is_a5200() {
@@ -194,6 +196,7 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         kind if kind.is_jag() => return jag::notice(d),
         kind if kind.is_snes() => return snes_notice(d),
         kind if kind.is_nes() => return nes::notice(d),
+        kind if kind.is_ngp() => return ngp::notice(d),
         kind if kind.is_lynx() => return lynx_notice(d),
         kind if kind.is_gb() => return gb_notice(d, &|address| format!("${address:04X}")),
         _ => return a2600_notice(d, &|address| format!("${address:04X}")),
@@ -222,6 +225,30 @@ fn a5200_facts(d: &GuestDiagnostic) -> String {
 }
 
 fn pcfx_notice(d: &GuestDiagnostic) -> GuestNotice {
+    if let GuestDetail::PcfxUnanswered { pc, io } = d.detail {
+        let verb = if d.access == GuestAccess::Write {
+            "wrote to"
+        } else {
+            "read"
+        };
+        let place = if io { "I/O port" } else { "address" };
+        let mut body = pc.map_or_else(
+            || String::from("The V810"),
+            |pc| format!("The V810 instruction at ${pc:08X}"),
+        );
+        let _ = write!(
+            body,
+            " {verb} {place} ${:08X}, where no device of the PC-FX answers. An emulator \
+             returns a fixed value for such a read and ignores such a write, and a real \
+             console can behave differently. Fix: check the pointer or the port number, and \
+             the access width.",
+            d.address,
+        );
+        return GuestNotice {
+            title: "Access that no device answers",
+            body,
+        };
+    }
     let code = match d.detail {
         GuestDetail::PcfxFatal { code } => code,
         _ => 0,
@@ -425,6 +452,52 @@ fn snes_notice(d: &GuestDiagnostic) -> GuestNotice {
                     "S-CPU Rev 1 DMA collision",
                     format!(
                         "On {board}, the final byte of {source} coincided with the HDMA request and the DMA sequencer latched a CPU halt. Schedule general-purpose DMA away from HDMA request boundaries."
+                    ),
+                )
+            }
+        }
+        (
+            Kind::SnesDmaForbidden,
+            GuestDetail::SnesDma {
+                source, reverse, ..
+            },
+        ) => {
+            let outcome = if reverse {
+                "The write was dropped."
+            } else {
+                "The read did not happen and the last value on the bus was used."
+            };
+            (
+                "SNES DMA address out of reach",
+                format!(
+                    "{source} used ${port:06X} on the A bus, where the DMA cannot reach the PPU and APU ports or its own registers. {outcome} Put ROM, WRAM or cartridge RAM on the A bus, and the port in BBAD."
+                ),
+            )
+        }
+        (
+            Kind::SnesMathBusy,
+            GuestDetail::SnesMath {
+                dividing,
+                remaining,
+            },
+        ) => {
+            let (name, cycles) = if dividing {
+                ("divide", 16)
+            } else {
+                ("multiply", 8)
+            };
+            if d.access == GuestAccess::Write {
+                (
+                    "SNES arithmetic started too early",
+                    format!(
+                        "${port:04X} was written before the {name} already running had finished. The new operation did not start, and RDMPY ($4216) was overwritten. Wait {cycles} CPU cycles after starting a {name}."
+                    ),
+                )
+            } else {
+                (
+                    "SNES arithmetic result read too early",
+                    format!(
+                        "${port:04X} was read with {remaining} CPU cycles of the {name} left, so it returned a partial result. Wait {cycles} CPU cycles after starting a {name}."
                     ),
                 )
             }
@@ -919,6 +992,24 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
         }
         return text;
     }
+    if let GuestDetail::PcfxUnanswered { pc, .. } = d.detail {
+        let notice = pcfx_notice(d);
+        let mut text = format!(
+            "I am developing a PC-FX game. TopEmu reported: {}.\nRule: {}\nReference tick: {}\n",
+            notice.title,
+            d.kind.id(),
+            d.at,
+        );
+        if let Some(pc) = pc {
+            let _ = writeln!(text, "V810 instruction: {}", context.at(d.cpu, pc));
+        }
+        let _ = write!(
+            text,
+            "\n{}\n\nPlease help me find where this address comes from and fix it.",
+            notice.body
+        );
+        return text;
+    }
     if d.kind == GuestDiagnosticKind::PcfxFatalException {
         let notice = pcfx_notice(d);
         return format!(
@@ -931,6 +1022,9 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
     }
     if d.kind.is_nes() {
         return nes::prompt(d, context);
+    }
+    if d.kind.is_ngp() {
+        return ngp::prompt(d, context);
     }
     if d.kind.is_a7800() {
         return a7800::prompt(d, context);

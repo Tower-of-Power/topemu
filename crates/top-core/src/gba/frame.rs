@@ -29,37 +29,84 @@ const FIRST_PAIR: u64 = reference(53);
 const STARTUP_LINE_ZERO: u64 = reference(2690);
 const LCD_PAIRS: usize = GBA_LCD_WIDTH * GBA_LCD_HEIGHT / 2;
 
+/// Gathers the pixel pairs of one PPU advance and sends them when it is
+/// dropped, before any other output of the board.
 pub(super) struct PixelOutput<'a> {
     out: &'a mut dyn FrameSink,
+    wanted: bool,
     even: PixelCode,
     power: Power,
+    /// Column and span of the first pair in `codes`.
+    x: u16,
+    first: Span,
+    codes: [PixelCode; GBA_LCD_WIDTH],
+    len: usize,
 }
 
 impl<'a> PixelOutput<'a> {
     pub(super) fn new(out: &'a mut dyn FrameSink, power: Power) -> Self {
         Self {
+            wanted: out.wants_pixels(),
             out,
             even: PixelCode(0),
             power,
+            x: 0,
+            first: Span {
+                raster: 0,
+                start: 0,
+                period: 0,
+            },
+            codes: [PixelCode(0); GBA_LCD_WIDTH],
+            len: 0,
         }
+    }
+
+    fn pair(&mut self, x: u16, y: u16, start: u64, pair: [PixelCode; 2]) {
+        // Pairs are eight oscillator cycles apart unless the line changes.
+        let follows = self.len != 0
+            && self.len < GBA_LCD_WIDTH
+            && self.first.raster == y
+            && usize::from(x) == usize::from(self.x) + self.len
+            && start == self.first.start + PAIR_TICKS * (self.len / 2) as u64;
+        if !follows {
+            self.flush();
+            self.x = x;
+            self.first = Span {
+                raster: y,
+                start,
+                period: 0,
+            };
+        }
+        self.codes[self.len..self.len + 2].copy_from_slice(&pair);
+        self.len += 2;
+    }
+
+    fn flush(&mut self) {
+        if self.len != 0 {
+            let codes = &self.codes[..self.len];
+            self.out
+                .positioned_groups(self.x, self.first, PAIR_TICKS, 2, codes);
+            self.len = 0;
+        }
+    }
+}
+
+impl Drop for PixelOutput<'_> {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
 impl AgbPixelSink for PixelOutput<'_> {
     fn pixel(&mut self, at: MasterCycle, x: u16, y: u16, bgr555: u16) {
-        if self.out.wants_pixels() {
+        if self.wanted {
             let code = PixelCode(GBA_VIDEO_SOURCE.pixel_tag() | u32::from(bgr555));
             if x & 1 == 0 {
                 self.even = code;
             } else {
                 // Both pixels become visible at this edge. The next pair
                 // starts a distinct span eight oscillator cycles later.
-                let span = Span {
-                    raster: y,
-                    start: self.power.edge(at.0),
-                    period: 0,
-                };
-                self.out.positioned_span(x - 1, span, &[self.even, code]);
+                self.pair(x - 1, y, self.power.edge(at.0), [self.even, code]);
             }
         }
     }

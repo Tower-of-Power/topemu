@@ -473,6 +473,28 @@ library-hacks-none = No ROM hacks listed.
 library-hack-matches = Made for your ROM
 # Context: Game details, ROM hacks tab, under a hack: it needs a different dump of the game. Room: ~24 characters.
 library-hack-other-dump = Needs another dump
+# Context: Game details, ROM hacks tab, under a button that starts the game with overlay packs from the Packs folder. Room: ~40 characters.
+library-variant-pack = From your Packs folder
+# Context: Game details, ROM hacks tab, under the name of an overlay pack that cannot be applied; $error is one technical sentence in English. Room: two or three lines.
+library-variant-refused = Cannot be used. { $error }
+# Context: Game details, ROM hacks tab: a fold with the checksums of the original ROM, each pack and the result. Room: ~24 characters.
+library-variant-identity = Checksums
+# Context: Game details, ROM hacks tab, checksum list: the ROM before any pack. Room: ~14 characters.
+library-variant-base = Original
+# Context: Game details, ROM hacks tab, checksum list: pack number $number, in the order they apply. Room: ~14 characters.
+library-variant-link = Pack { $number }
+# Context: Game details, ROM hacks tab, checksum list: the ROM after every pack. Room: ~14 characters.
+library-variant-result = Result
+# Context: Game details, ROM hacks tab: a fold listing packs of the Packs folder that have errors, for any game. Room: ~36 characters.
+library-packs-refused = Packs with errors
+# Context: Game details, ROM hacks tab: a button that opens a file dialog to choose an overlay pack for this game. Room: ~24 characters.
+library-pack-add = Add a pack…
+# Context: Game details, ROM hacks tab: a button that forgets a pack the player added; the pack's files stay. $name is its name. Room: ~30 characters.
+library-pack-remove = Remove { $name }
+# Context: Game details, ROM hacks tab, under a pack the player added that lists another game or dump, or is another kind of pack. Room: two lines.
+library-pack-unused = This pack does not change this version of the game.
+# Context: Notice when a pack was chosen whose path has characters the settings file cannot hold. Room: one or two lines.
+library-pack-bad-path = This pack cannot be remembered. Rename its folder or file and add it again.
 # Context: Game details, Saves tab, before the host reports the game's saves. Room: one line.
 library-saves-checking = Checking save files…
 # Context: Game details, Saves tab: the game's battery save. $value is a size or a dash. The three spaces align the value. Room: ~24 characters.

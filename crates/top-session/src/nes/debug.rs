@@ -146,6 +146,9 @@ impl Debugger {
         if let Some(log) = obs.access_log.as_mut() {
             log.table.set_epoch(epoch);
         }
+        if let Some(log) = obs.writers.as_mut() {
+            log.discontinuity();
+        }
     }
 
     fn has_active_state(&self) -> bool {
@@ -173,6 +176,10 @@ impl Debugger {
         for edit in &mut self.edits {
             edit.historical = true;
         }
+    }
+
+    pub(super) fn clear_search(&mut self) {
+        self.search = None;
     }
 
     pub(super) fn admitted_event(&mut self) {
@@ -679,10 +686,19 @@ impl NesSession {
         let cut = self.cut();
         if let Some(debug) = self.debugger.as_mut() {
             debug.admitted_event();
-            debug.search = None;
+            // A freeze repeats at every field. Dropping the search there would
+            // end it right after its first result is frozen.
+            if !freeze {
+                debug.search = None;
+            }
             debug.inspect.invalidate_history();
             debug.inspect.obs.step = None;
             debug.inspect.obs.reset_profile_span();
+            if let Some(log) = debug.inspect.obs.writers.as_mut() {
+                for change in &changes {
+                    log.record_edit(change.space, change.offset, change.after, cut);
+                }
+            }
             if debug.edits.len() == MAX_EDIT_HISTORY {
                 debug.edits.pop_front();
             }

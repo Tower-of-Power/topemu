@@ -9,7 +9,7 @@ use top_core::{
 use top_host_api::{StateContext, StateError};
 use top_state::{HashCache, Scratch, StateHash};
 
-use super::{Capture, FrameDigests, Grid, PceSaveStore, PceSession, Picture};
+use super::{Capture, FrameDigests, Grid, PceSaveStore, PceSession, Picture, video::StoredPicture};
 use crate::{
     RewindCapture, RewindResult,
     rewind::Ring,
@@ -21,7 +21,7 @@ pub(super) struct States {
     hash: Option<HashCache>,
     file: Option<PceFileTools>,
     bytes: Vec<u8>,
-    rewind: Option<Ring<Picture>>,
+    rewind: Option<Ring<StoredPicture>>,
     pub predicted_picture: Option<Picture>,
 }
 
@@ -264,7 +264,9 @@ impl PceSession {
             &mut self.system,
             &mut self.states.scratch,
             (cut.edge, len),
-            self.picture.clone(),
+            self.picture
+                .as_deref()
+                .map(|picture| Arc::new(picture.store())),
         )
     }
 
@@ -287,7 +289,10 @@ impl PceSession {
                 .map_err(positional_error)
         })?;
         self.restored();
-        self.picture = picture;
+        // A damaged picture loses only itself: the machine state is intact.
+        self.picture = picture
+            .and_then(|stored| Picture::restore(&stored).ok())
+            .map(Arc::new);
         Ok(())
     }
 }

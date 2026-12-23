@@ -130,9 +130,9 @@ fn fixture(stop: bool) -> System<MdCd> {
         .map(|side| Arc::clone(&side.digital))
         .collect();
     m.config.disc_set_digest = mld::manifest_digest(&m.config.sides);
-    m.c.inserted = Some(0);
-    m.c.pac = Some(Bridge::default());
-    m.c.cdd = cdd::Cdd::power_pac(0);
+    m.expansion.island.c.inserted = Some(0);
+    m.expansion.island.c.pac = Some(Bridge::default());
+    m.expansion.island.c.cdd = cdd::Cdd::power_pac(0);
     System::bind_attachment(s.machine.sys, [0; 16], NonZeroU64::MIN).unwrap()
 }
 
@@ -167,13 +167,13 @@ fn output(s: &mut System<MdCd>, index: u8) -> u8 {
 fn port(s: &mut System<MdCd>, req: CycleReq, edge: u64) -> u16 {
     let m = &mut s.machine.sys;
     play::pac_access(
-        m.c.pac.as_mut().unwrap(),
-        &mut m.c.pac_cache,
-        &mut m.c.stream,
+        m.expansion.island.c.pac.as_mut().unwrap(),
+        &mut m.expansion.island.c.pac_cache,
+        &mut m.expansion.island.c.stream,
         &req,
         0,
         mld::Access {
-            side: m.config.side(m.c.inserted),
+            side: m.config.side(m.expansion.island.c.inserted),
             edge,
             when: Time::drive(edge),
         },
@@ -181,7 +181,7 @@ fn port(s: &mut System<MdCd>, req: CycleReq, edge: u64) -> u16 {
 }
 
 fn transport(s: &System<MdCd>) -> mld::Transport {
-    s.machine.sys.c.pac.unwrap().transport
+    s.machine.sys.expansion.island.c.pac.unwrap().transport
 }
 
 fn drive(s: &mut System<MdCd>, cut: u64) {
@@ -261,7 +261,7 @@ fn request_status(cdd: &mut cdd::Cdd, edge: u64) {
 #[test]
 fn t2a_pair_clock_is_independent_of_cdc_and_service_even_at_a_tie() {
     let mut s = fixture(false);
-    let c = &mut s.machine.sys.c;
+    let c = &mut s.machine.sys.expansion.island.c;
     c.gate
         .register(Port::Sub, 0x32, &write(0xf8033, 0x70), 0)
         .unwrap();
@@ -275,21 +275,24 @@ fn t2a_pair_clock_is_independent_of_cdc_and_service_even_at_a_tie() {
     }
     input(&mut s, 2, 5, 0);
     let start = settle_seek(&mut s);
-    let c = &mut s.machine.sys.c;
+    let c = &mut s.machine.sys.expansion.island.c;
     request_status(&mut c.cdd, start);
     c.pac.as_mut().unwrap().transport.service = Some(start + 1);
     drive(&mut s, start + 1);
-    assert_eq!(s.machine.sys.c.gate.drive_irq, 0x40);
+    assert_eq!(s.machine.sys.expansion.island.c.gate.drive_irq, 0x40);
     drive(&mut s, start + 2);
-    assert_eq!(s.machine.sys.c.gate.drive_irq, 0x50);
+    assert_eq!(s.machine.sys.expansion.island.c.gate.drive_irq, 0x50);
 
     drive(&mut s, start + 587 * PAIR + 1);
     assert_eq!((transport(&s).aba, transport(&s).pair), (150, 587));
     drive(&mut s, start + SECTOR - PAIR / 4 + 1);
-    assert!(s.machine.sys.c.cdc.irq());
-    assert_eq!(s.machine.sys.c.gate.drive_irq, 0x70);
-    assert_eq!(&s.machine.sys.c.buffer.bytes()[16..2064], &[150; 2048]);
-    let c = &mut s.machine.sys.c;
+    assert!(s.machine.sys.expansion.island.c.cdc.irq());
+    assert_eq!(s.machine.sys.expansion.island.c.gate.drive_irq, 0x70);
+    assert_eq!(
+        &s.machine.sys.expansion.island.c.buffer.bytes()[16..2064],
+        &[150; 2048]
+    );
+    let c = &mut s.machine.sys.expansion.island.c;
     c.gate.drive_irq = 0;
     c.pac.as_mut().unwrap().transport.service = Some(start + SECTOR);
     request_status(&mut c.cdd, start + 587 * PAIR);
@@ -297,8 +300,8 @@ fn t2a_pair_clock_is_independent_of_cdc_and_service_even_at_a_tie() {
     assert_eq!(transport(&s).aba, 150);
     drive(&mut s, start + SECTOR + 1);
     assert_eq!(transport(&s).aba, 151);
-    assert_eq!(s.machine.sys.c.cdd.pos, 150);
-    assert_eq!(s.machine.sys.c.gate.drive_irq, 0x50);
+    assert_eq!(s.machine.sys.expansion.island.c.cdd.pos, 150);
+    assert_eq!(s.machine.sys.expansion.island.c.gate.drive_irq, 0x50);
     drive(&mut s, start + 2 * SECTOR + 1);
     assert_eq!(transport(&s).aba, 152);
 
@@ -396,7 +399,11 @@ fn t2a_mid_seek_round_trips_and_ordered_tray_events() {
     let used = s.save_cd_file(&mut file, &mut file_tools).unwrap();
     let end = Time::drive(5_020_000);
     run(&mut s, end);
-    let digest = top_state::scalar_hash(*b"MLD ", *b"MLD ", &s.machine.sys.c.pac.unwrap());
+    let digest = top_state::scalar_hash(
+        *b"MLD ",
+        *b"MLD ",
+        &s.machine.sys.expansion.island.c.pac.unwrap(),
+    );
     for form in 0..3 {
         match form {
             0 => s.load(&mut slot).unwrap(),
@@ -408,7 +415,11 @@ fn t2a_mid_seek_round_trips_and_ordered_tray_events() {
         run(&mut s, end);
         assert_eq!(
             digest,
-            top_state::scalar_hash(*b"MLD ", *b"MLD ", &s.machine.sys.c.pac.unwrap())
+            top_state::scalar_hash(
+                *b"MLD ",
+                *b"MLD ",
+                &s.machine.sys.expansion.island.c.pac.unwrap()
+            )
         );
     }
 
@@ -481,9 +492,9 @@ fn t2a_last_bcd_track_and_pending_irqs_survive_open() {
         [0x11, 0x12, 0x13, 0x14].map(|i| output(&mut s, i)),
         [1, 0, 3, 0x23]
     );
-    s.machine.sys.c.gate.drive_irq = 0x60;
+    s.machine.sys.expansion.island.c.gate.drive_irq = 0x60;
     s.set_cd_tray(s.cut(), true).unwrap();
-    assert_eq!(s.machine.sys.c.gate.drive_irq, 0x60);
+    assert_eq!(s.machine.sys.expansion.island.c.gate.drive_irq, 0x60);
 }
 
 // T2b, crates/top-core/src/mld/video.rs §§2-4 (notes 1-6) (single-source, ares). The video table and
@@ -495,7 +506,16 @@ fn t2b_line_zero_joins_foreign_edges_and_holds_the_accepted_field() {
     for (i, v) in [(1, 0x80), (0xc, 0x23), (2, 5)] {
         input(&mut s, i, v, 0);
     }
-    let p = &mut s.machine.sys.c.pac.as_mut().unwrap().transport;
+    let p = &mut s
+        .machine
+        .sys
+        .expansion
+        .island
+        .c
+        .pac
+        .as_mut()
+        .unwrap()
+        .transport;
     p.seek_left = 0;
     p.next_pair = Some(PAIR);
     let mut slot = s.slot();
@@ -569,7 +589,7 @@ fn audio_fixture() -> System<MdCd> {
         input(&mut s, i, v, 0);
     }
     let m = &mut s.machine.sys;
-    let p = &mut m.c.pac.as_mut().unwrap().transport;
+    let p = &mut m.expansion.island.c.pac.as_mut().unwrap().transport;
     p.seek_left = 0;
     p.next_pair = Some(PAIR);
     p.aba = i32::try_from(m.config.sides[0].digital.tracks()[1].index_one).unwrap();
@@ -578,7 +598,7 @@ fn audio_fixture() -> System<MdCd> {
 }
 
 fn levels(s: &System<MdCd>) -> mld::Levels {
-    s.machine.sys.c.pac.unwrap().levels()
+    s.machine.sys.expansion.island.c.pac.unwrap().levels()
 }
 
 #[test]
@@ -599,7 +619,16 @@ fn t2b_old_digital_updated_analog_routing_and_stationary_pair() {
     assert_eq!(levels(&s)[1], [analog.1 / 2, 0]);
     input(&mut s, 0x1e, 2, edge);
     input(&mut s, 0x1f, 255, edge);
-    s.machine.sys.c.pac.as_mut().unwrap().transport.analog_pair = [1, -257];
+    s.machine
+        .sys
+        .expansion
+        .island
+        .c
+        .pac
+        .as_mut()
+        .unwrap()
+        .transport
+        .analog_pair = [1, -257];
     assert_eq!(levels(&s)[1], [-1; 2]);
     input(&mut s, 0xd, 3, edge);
     input(&mut s, 0xf, 128, edge);
@@ -713,7 +742,16 @@ fn t2b_field_selection_is_accepted_before_hold_and_not_retargeted_by_disc_swap()
         for (i, v) in [(1, 0x80), (0xc, 0x22 | selector), (2, 5)] {
             input(&mut s, i, v, 0);
         }
-        let p = &mut s.machine.sys.c.pac.as_mut().unwrap().transport;
+        let p = &mut s
+            .machine
+            .sys
+            .expansion
+            .island
+            .c
+            .pac
+            .as_mut()
+            .unwrap()
+            .transport;
         p.seek_left = 0;
         p.next_pair = Some(PAIR);
         run(&mut s, Time::drive(PAIR + 1));
@@ -726,7 +764,7 @@ fn t2b_field_selection_is_accepted_before_hold_and_not_retargeted_by_disc_swap()
         for _ in 0..2 {
             run(&mut s, Time::md(2_700_000));
             let m = &s.machine.sys;
-            let pac = m.c.pac.as_ref().unwrap();
+            let pac = m.expansion.island.c.pac.as_ref().unwrap();
             let mix = pac.mix(pac.video(), &m.config.sides);
             assert!(mix.hold && !mix.blank);
             assert_eq!(mix.second, selector == 1);

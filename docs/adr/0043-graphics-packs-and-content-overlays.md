@@ -33,6 +33,8 @@
   that said "if accepted" now rely on it (§6.1, §10); `top-content` is
   stated as a correction of the crate name ADR-0005 used (§1.2); §12 records
   the answers
+- Amended on 2026-12-23: what the envelope cut had to decide where this text
+  was silent ([amendment](#amendment-2026-12-23--what-the-envelope-decided))
 
 Every statement about today's code was read at commit `26162cf19` and carries
 a path and line. Nothing here was compiled or run. Every key name, layout and
@@ -712,6 +714,18 @@ move. A layer that lengthens a disc is a different disc layout and needs its
 own rules for indices, pregaps and subcode. §4.6 lists it as refused, with
 the message the author gets.
 
+**Amendment (2026-12-23, step O1, issue #2294).**
+
+- A sector written with `mode = "mode1"` always carries correct sync, header,
+  EDC and ECC for its position. The codes of the sector it replaces are
+  neither examined nor copied (U-3802).
+- The `sectors` form holds its replaced sectors in memory, at most 256 MiB for
+  one chain, counting 2,352 bytes per sector. This is a limit of this form.
+  Large replacements, such as a movie, are what the `files` form is for.
+- The cache key of §4.2 also holds the evidence digest of the base. A cooked
+  and a raw image of one disc share a fingerprint but not their sector
+  evidence, which the same cache entry stores.
+
 ### 4.2 The chain and the identity of the result
 
 - A game entry is a base and an **ordered chain** of overlays. Each layer
@@ -838,6 +852,32 @@ because of case (g):
 
 That behaviour belongs to each game and cannot be known from the disc, so
 the format gives the author the choice and the report gives the reason.
+
+**Amendment (2026-12-23, step O2).** Implementing the rule met cases the text
+above does not settle. They were decided before any build that places files
+was released, so they are part of `iso-place-v1`:
+
+- *An empty file* covers no block. It overlaps nothing, and other empty files
+  that record the same block are not other names of it (steps 3 and 5).
+- *An extent with an extended attribute record, or interleaved*, covers every
+  block from its first to its last, gaps included, when free blocks are looked
+  for (step 5).
+- *An extent that shares blocks with the descriptors, a path table or the root
+  directory*, or that does not lie in the first track, is refused.
+- *A path that names several files*, for instance two versions of one, is
+  refused until the manifest gives the version. An exact name wins over one
+  without its version.
+- *The same file named by two `[[file]]` tables*, also through another name,
+  is refused.
+- *A directory below the eighth level*, the root being the first, makes the
+  volume malformed.
+- *A sector about to be rewritten in place*, of a file or of a directory, must
+  be a clean Mode 1 sector: sync, address, EDC and ECC. Otherwise the file is
+  refused (U-3802). The free blocks a file moves to are not checked.
+- *Memory.* A `files` overlay is held in memory while the limit of §4.1 allows
+  it. A larger one goes to an unnamed temporary file in the identity cache's
+  folder, which the system removes with the disc. A caller that gives no such
+  folder, as the command line does today, refuses it with the message of §4.6.
 
 **Adding, removing or renaming a file is not in format 1.** All three change
 the size of a directory and need rules for moving directories and updating
@@ -1028,6 +1068,34 @@ track, the `sectors` form still addresses every sector by this one number.
 | A file whose extent overlaps another file's | "`DATA/A.BIN` shares part of its space with `DATA/B.BIN`. This version cannot replace it; use the `sectors` form." |
 | A file must move and the volume has a second directory tree | "`TEXT/STORY.BIN` no longer fits, and this disc has a second file table that would still point at the old place. Make the file no longer than the original." |
 | `result` is given and differs | "The result is not the one this overlay expects. The disc or the pack's files have changed." |
+
+**Amendment (2026-12-23, step O1, issue #2294).** The `sectors` form also
+refuses the following. Each refusal can be relaxed later without changing what
+an accepted pack means.
+
+| Situation | Message to the author or player |
+|---|---|
+| Two `[[sectors]]` tables of one pack replace the same sector (between packs, the later one wins) | "Sector 4211 is replaced twice in this pack." |
+| A named file is empty | "`blocks/menu.bin` is empty." |
+| A sector between two sessions of the disc | "Sector 5000 is between two sessions of this disc and belongs to no track." |
+| `mode1` on a Mode 2 sector, which §4.1 gives to `raw` | "Sector 4210 is a Mode 2 sector, which `mode1` cannot build. Use `mode = \"raw\"` with all 2352 bytes instead of 2048." |
+| A chain that replaces more than 256 MiB (§4.1) | "The overlays of this disc replace more than 256 MiB, the most this version holds." |
+
+**Amendment (2026-12-23, step O2).** The message for a file without room now
+gives the longest run of free blocks, because a file moves as a whole and
+cannot use free blocks to extend its old place. The `files` form also refuses:
+
+| Situation | Message to the author or player |
+|---|---|
+| No room | "`TEXT/STORY.BIN` needs 5 more blocks than the original, and the longest run of free blocks on the disc is 6. Shorten the file by 2048 bytes." |
+| No room with `in-place` | "`TEXT/STORY.BIN` needs 1 more block than the original, and `place = \"in-place\"` keeps it where it is. Shorten the file by 904 bytes." |
+| No ISO 9660 volume, or one whose tables contradict themselves | "This disc has no ISO 9660 file system in its first track. Use the `sectors` form." / "The file tables of this disc contradict themselves. Use the `sectors` form." |
+| A path that names a folder | "`TEXT` is a folder, not a file." |
+| A path that names several files | "This disc has several files named `TWO.BIN`. Add the version, as in `TWO.BIN;1`." |
+| An associated file or one with an extended attribute record, with the multi-extent and interleaved ones | "`MOVIE/BIG.STR` is stored in several pieces or with extra attributes. This version cannot replace it; use the `sectors` form." |
+| An extent outside the first track | "`OUT.DA` is not stored in the first track of this disc. Use the `sectors` form." |
+| One file replaced by two tables | "`ALIAS.BIN` is replaced twice in this pack, perhaps under another name of the same file." |
+| A sector to rewrite is not clean Mode 1 | "`TEXT/STORY.BIN` cannot be replaced: sector 25 would be rewritten, and its error codes or address are not those of a clean Mode 1 sector, perhaps on purpose. Use the `sectors` form with `mode = \"raw\"`." |
 
 A refused overlay stops the launch of that entry. TopEmu never starts the
 base game in its place: the player asked for a different game, and saves and
@@ -1279,6 +1347,22 @@ two conditions.
 - **Export** writes the resulting ROM, as pull request #2201 does for a hack.
   Exporting a resulting disc image is not in the first cut.
 
+**Amendment (2026-12-23, step O4, cartridges).** The library lists the
+variants of a cartridge in its ROM hacks tab.
+
+- **The chains are found, not composed.** Each ROM overlay lists the image
+  beneath it, so the hashes give the order: a pack that lists the game's image
+  begins a chain, and a pack that lists a result continues it. Every chain is
+  shown, each after the one it continues. A result that is already an image of
+  its own chain makes no variant.
+- **Limits.** A chain has at most 8 links and a game shows at most 32
+  variants. The command line has neither limit.
+- **Add a pack…** (§8.1) is a button of that tab for a cartridge, since the
+  result appears there. The paths are kept in the per-game option `packs`, one
+  on each line, for overlays and graphics packs alike.
+- An overlay that does not apply is shown with its reason and cannot be
+  started. Packs with errors are listed in a fold of the same tab.
+
 ### 8.4 Errors a player can act on
 
 Every message names the pack and says what to do. A graphics pack with an
@@ -1519,3 +1603,29 @@ core's way of receiving a pack.
 None. This ADR fills "the pack format", which ADR-0005 §13 left open, and
 gives the content chain of ADR-0005 §8.2 its disc and ROM overlay forms. It
 corrects one crate name of ADR-0005 §8.2 (§1.2) without editing that text.
+
+## Amendment (2026-12-23) — what the envelope decided
+
+Decided by the architecture guardian for
+[#2295](https://github.com/Tower-of-Power/topemu/issues/2295). Cut G1 (pull
+request #2298) met cases that this text does not settle. These are its answers.
+None of them changes the key set of format 1 or `pack-digest-v1`.
+
+1. **The digest vector of §9.** The three-file pack is `pack.toml`, the
+   constant `DIGEST` of `crates/top-content/src/pack/tests.rs`, with the files
+   it names: `z/é.bin` (the 256 byte values in order) and `a.bin` (the five
+   bytes `first`). Its `pack-digest-v1` is
+   `73d05749eb7aa677c475bfeda384878bb67beaefe34e3700d7e2ac7e40f5d9dc`.
+2. **Two spellings of one file.** A manifest that names one file by two strings
+   which only Unicode normalisation (NFC) makes equal is refused. The digest
+   hashes the string as written, so it would count that file twice.
+3. **Required keys.** `volume` in an overlay of form `files`, and `colours` in
+   `[graphics]`, have no default.
+4. **Games and forms.** The disc forms (`files`, `sectors`) list games by
+   `disc`. The ROM forms (`bytes`, `patch`) list them by `rom-sha1`. The other
+   key is an error, because it could never match.
+5. **Ignored names.** A manifest cannot name a file that §2.1 ignores.
+6. **An overlay with no entries is refused.** An overlay without one
+   `[[file]]`, `[[sectors]]` or `[[bytes]]` table of its form changes nothing,
+   and is an error of the pack in `topemu pack check` and at launch alike. The
+   form `patch` always has its entry, because `patch` is a required key.

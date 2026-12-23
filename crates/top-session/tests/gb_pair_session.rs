@@ -15,7 +15,8 @@ use top_core::{
 };
 use top_host_api::{
     AudioSink, CoreSession, Effect, EffectKind, EffectSink, ExecutionPhase, FrameOutputs,
-    HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, Time, VideoOut,
+    HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, StateError, Time,
+    VideoOut,
 };
 use top_session::{
     WriteAck,
@@ -194,7 +195,7 @@ fn optical_routing_works_without_a_cable() {
             GbPairOptions {
                 serial: SerialTopology::Disconnected,
                 infrared: route,
-                ambient_light: false,
+                ..GbPairOptions::default()
             },
         )
     };
@@ -392,4 +393,88 @@ fn identical_carts_own_independent_battery_slots() {
     invalid[24] ^= 0x80;
     assert!(session.load_bytes(StateContext::File, &invalid).is_err());
     assert_eq!(session.save_bytes().unwrap(), retained);
+}
+
+#[test]
+fn a_pair_rewind_goes_back_on_both_seats_and_repeats_the_same_play() {
+    // Store the readback of the P1 directions in battery RAM, in a loop.
+    let code = [
+        0x3e, 0x0a, 0xea, 0, 0, 0x3e, 0x20, 0xe0, 0, 0xf0, 0, 0xea, 0, 0xa0, 0x18, 0xf9,
+    ];
+    let mut session = GbPairSession::from_gb_pair_system(paired(
+        [seat(&code, false, 3, 2), seat(&code, true, 3, 2)],
+        GbPairOptions::default(),
+    ));
+    let play = |session: &mut GbPairSession, field: usize| {
+        // Up, down, left and right. The seats never hold the same one.
+        for (port, turn) in [(0, field), (1, field + 1)] {
+            let kind = HostEventKind::Pad {
+                port,
+                buttons: 1 << (4 + turn % 4),
+            };
+            session.push_event(HostEvent { at: None, kind }).unwrap();
+        }
+        run_retained(session, &mut Effects::default());
+    };
+    let saves = |session: &mut GbPairSession| {
+        GbSeat::ALL.map(|seat| {
+            let write = session.take_save_write(seat).unwrap();
+            session.acknowledge_save(seat, write.id, WriteAck::Complete);
+            write.bytes
+        })
+    };
+
+    assert_eq!(session.rewind(1), Err(StateError::Unsupported));
+    assert!(!session.configure_rewind(64, 8));
+    assert!(!session.configure_rewind(16 << 20, 0));
+    assert!(session.configure_rewind(16 << 20, 8));
+    let mut cuts = vec![(session.cut(), session.save_bytes().unwrap(), None)];
+    session.capture_rewind().unwrap().unwrap();
+    for field in 0..5 {
+        play(&mut session, field);
+        let job = session.capture_rewind().unwrap().unwrap();
+        // Half of the history stays raw, as with a busy worker.
+        if field % 2 == 0
+            && let Some(packed) = job.compress()
+        {
+            assert!(session.accept_rewind(packed));
+        }
+        let images = saves(&mut session);
+        assert_ne!(images[0], images[1]);
+        let shown = (session.digests().unwrap(), images);
+        cuts.push((session.cut(), session.save_bytes().unwrap(), Some(shown)));
+    }
+    assert!(session.capture_rewind().unwrap().is_none());
+    assert_eq!(session.rewind_storage().0, 6);
+    assert_eq!(session.rewind_available(), 5);
+    assert_eq!(session.rewind(6), Err(StateError::Invalid));
+
+    // One cut back, then two more.
+    for (fields, index) in [(1, 4), (2, 2)] {
+        session.begin_movie().unwrap();
+        session.rewind(fields).unwrap();
+        assert!(session.finish_movie().is_none());
+        let (cut, state, shown) = &cuts[index];
+        assert_eq!(session.cut(), *cut);
+        assert_eq!(session.save_bytes().unwrap(), *state);
+        assert_eq!(session.rewind_available(), index);
+        // The files on disk hold a newer cut, so both seats save again.
+        assert_eq!(saves(&mut session), shown.as_ref().unwrap().1);
+    }
+    for (field, (cut, state, shown)) in (2..).zip(&cuts[3..]) {
+        play(&mut session, field);
+        let (digests, images) = shown.as_ref().unwrap();
+        assert_eq!(session.cut(), *cut);
+        assert_eq!(session.save_bytes().unwrap(), *state);
+        assert_eq!(session.digests().unwrap(), *digests);
+        assert_eq!(saves(&mut session), *images);
+    }
+
+    // A loaded state starts a new history.
+    session
+        .load_bytes(StateContext::SameInstance, &cuts[1].1)
+        .unwrap();
+    assert_eq!(session.rewind_available(), 0);
+    session.disable_rewind();
+    assert!(session.capture_rewind().unwrap().is_none());
 }

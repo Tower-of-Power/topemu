@@ -260,7 +260,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .get(key)
             .ok_or_else(|| io::Error::other(t!("jag-saves-choose-game")))?;
         let (bytes, source) = crate::launch::read(source)?;
-        let Some(length) = jag::eeprom_len(&bytes, &source) else {
+        let Some(length) = jag::eeprom_len(&self.config.settings, key, &bytes, &source) else {
             return Ok(None);
         };
         let files = self

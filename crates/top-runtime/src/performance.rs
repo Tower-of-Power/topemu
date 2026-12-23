@@ -7,6 +7,7 @@ use std::{
 };
 pub use top_session::profile::{Callbacks, Hooks, Stage};
 
+pub mod latency;
 pub mod recording;
 
 pub const STAGES: usize = Stage::ALL.len();
@@ -137,6 +138,12 @@ pub struct Measurement {
     pub wall: [Duration; STAGES],
     pub work: [u64; STAGES],
     pub instructions: Option<[u64; STAGES]>,
+    /// Cost of one clock read, as calibrated for a sampled capture. It is
+    /// already subtracted from each timed segment. Zero for other captures.
+    pub clock_read: Duration,
+    /// Estimated clock reads inside a sampled capture. They belong to no
+    /// stage: `wall` and this add up to the measured interval.
+    pub unattributed: Duration,
 }
 
 impl Default for Measurement {
@@ -145,6 +152,8 @@ impl Default for Measurement {
             wall: [Duration::ZERO; STAGES],
             work: [0; STAGES],
             instructions: None,
+            clock_read: Duration::ZERO,
+            unattributed: Duration::ZERO,
         }
     }
 }
@@ -219,6 +228,9 @@ impl Meter {
             let disc = top_content::disc_read_time().saturating_sub(self.disc);
             let core = std::mem::take(&mut self.totals.wall[Stage::Scheduler as usize])
                 .saturating_sub(disc);
+            self.totals.clock_read = sampling.clock_read;
+            self.totals.unattributed = sampling.reads_cost().min(core);
+            let core = core - self.totals.unattributed;
             for (total, sampled) in self.totals.wall.iter_mut().zip(sampling.partition(core)) {
                 *total += sampled;
             }
@@ -268,15 +280,19 @@ impl Meter {
 // every segment and work unit directly, without invoking a callback each time.
 struct Sampling {
     pending: Option<Instant>,
+    clock_read: Duration,
     segments: [u64; STAGES],
     samples: [u64; STAGES],
     wall: [Duration; STAGES],
 }
 
 impl Sampling {
-    fn new() -> Self {
+    /// `clock_read` is the part of every timed segment that is the timer's own.
+    /// Left in, it makes a stage of many tiny segments look expensive.
+    fn new(clock_read: Duration) -> Self {
         Self {
             pending: None,
+            clock_read,
             segments: [0; STAGES],
             samples: [0; STAGES],
             wall: [Duration::ZERO; STAGES],
@@ -285,12 +301,18 @@ impl Sampling {
 
     fn boundary(&mut self, previous: Stage, sample_next: bool) {
         if let Some(start) = self.pending.take() {
-            self.wall[previous as usize] += start.elapsed();
+            self.wall[previous as usize] += start.elapsed().saturating_sub(self.clock_read);
             self.samples[previous as usize] += 1;
         }
         if sample_next {
             self.pending = Some(Instant::now());
         }
+    }
+
+    /// Each timed segment reads the clock when it starts and when it ends.
+    fn reads_cost(&self) -> Duration {
+        let nanos = u128::from(2 * self.samples.iter().sum::<u64>()) * self.clock_read.as_nanos();
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -313,6 +335,21 @@ impl Sampling {
             }
         })
     }
+}
+
+/// Median time between two clock reads with nothing between them. The median
+/// ignores a pair that an interrupt or a context switch splits.
+fn clock_read_cost() -> Duration {
+    const READS: usize = 255;
+    let mut costs = [Duration::ZERO; READS];
+    let mut last = Instant::now();
+    for cost in &mut costs {
+        let now = Instant::now();
+        *cost = now - last;
+        last = now;
+    }
+    costs.sort_unstable();
+    costs[READS / 2]
 }
 
 thread_local! {
@@ -387,8 +424,10 @@ fn capture<T>(
     }
     METER.with_borrow_mut(|m| {
         assert!(m.is_none(), "nested capture");
+        // Calibrated before the meter starts, so its cost is not in the interval.
+        let sampling = sampled.then(|| Sampling::new(clock_read_cost()));
         let mut meter = Meter::new(instructions);
-        meter.sampling = sampled.then(Sampling::new);
+        meter.sampling = sampling;
         *m = Some(meter);
     });
     let _reset = Reset;
@@ -446,7 +485,7 @@ mod tests {
 
     #[test]
     fn sampled_weights_partition_the_whole_interval() {
-        let mut sampler = Sampling::new();
+        let mut sampler = Sampling::new(Duration::ZERO);
         sampler.segments[Stage::M68000 as usize] = 100;
         sampler.samples[Stage::M68000 as usize] = 10;
         sampler.wall[Stage::M68000 as usize] = Duration::from_micros(20);
@@ -469,6 +508,7 @@ mod tests {
         assert!(wall > Duration::ZERO);
         assert!(wall <= start.elapsed());
         assert_eq!(wall, data.wall[Stage::Ui as usize]);
+        assert_eq!(data.unattributed, Duration::ZERO);
         assert!(data.instructions.is_none());
     }
 
@@ -476,7 +516,7 @@ mod tests {
     fn sampled_stages_after_the_scheduler_keep_their_wall_time() {
         let render = Stage::LspcRender as usize;
         let output = Stage::NgcdOutput as usize;
-        let mut sampler = Sampling::new();
+        let mut sampler = Sampling::new(Duration::ZERO);
         sampler.segments[render] = 128;
         sampler.samples[render] = 1;
         sampler.wall[render] = Duration::from_micros(20);
@@ -487,6 +527,33 @@ mod tests {
         let data = meter.finish();
         assert_eq!(data.wall[render], Duration::from_millis(3));
         assert_eq!(data.wall[output], Duration::from_millis(1));
+    }
+
+    #[test]
+    fn clock_reads_leave_the_stages_and_keep_the_total() {
+        let clock_read = Duration::from_nanos(50);
+        let tiny = Stage::JagBlitter as usize;
+        let scheduler = Stage::Scheduler as usize;
+        let mut sampler = Sampling::new(clock_read);
+        // A segment shorter than a clock read counts as zero, not as negative.
+        sampler.pending = Some(Instant::now() + Duration::from_secs(1));
+        sampler.boundary(Stage::JagBlitter, false);
+        assert_eq!(sampler.samples[tiny], 1);
+        assert_eq!(sampler.wall[tiny], Duration::ZERO);
+        sampler.segments[tiny] = 1000;
+        sampler.segments[scheduler] = 1000;
+        sampler.samples[scheduler] = 9;
+        sampler.wall[scheduler] = Duration::from_micros(9);
+
+        let mut meter = Meter::new(false);
+        meter.sampling = Some(sampler);
+        meter.totals.wall[scheduler] = Duration::from_millis(3);
+        let data = meter.finish();
+        assert_eq!(data.clock_read, clock_read);
+        assert_eq!(data.unattributed, 20 * clock_read);
+        assert_eq!(data.wall[tiny], Duration::ZERO);
+        let wall: Duration = data.wall.iter().sum();
+        assert_eq!(wall + data.unattributed, Duration::from_millis(3));
     }
 
     #[test]

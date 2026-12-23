@@ -86,13 +86,23 @@ fn sdram_snapshot_survives_every_cut_in_the_twelve_clock_tail() {
             backing: 0xe02a_0009,
             ..Memory::default()
         }; // MOV #42,R0
-        assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, cut, true), cut);
+        assert_eq!(
+            cpu.play_turn(&mut p, &mut bus, &mut FetchLine::default(), 0, cut, true),
+            cut
+        );
         assert!(p.matches_cpu(&cpu.s, cut));
         assert_eq!((p.peer, p.owed, cpu.retired), (3, 12, 0));
         bus.backing = 0xe011_0009;
         let mut at = cut;
         while at < 14 * TICK {
-            at = cpu.play_turn(&mut p, &mut bus, at, 14 * TICK, true);
+            at = cpu.play_turn(
+                &mut p,
+                &mut bus,
+                &mut FetchLine::default(),
+                at,
+                14 * TICK,
+                true,
+            );
         }
         assert_eq!(bus.captures.get(), 1);
         assert_eq!(
@@ -110,7 +120,14 @@ fn cart_fill_reads_eight_ascending_words_then_charges_one_tail() {
         ..Memory::default()
     };
     for cut in 1..=61 * TICK {
-        cpu.play_turn(&mut p, &mut bus, cut - 1, cut, true);
+        cpu.play_turn(
+            &mut p,
+            &mut bus,
+            &mut FetchLine::default(),
+            cut - 1,
+            cut,
+            true,
+        );
         assert!(p.matches_cpu(&cpu.s, cut));
         assert_eq!(cpu.retired, 0);
     }
@@ -118,7 +135,14 @@ fn cart_fill_reads_eight_ascending_words_then_charges_one_tail() {
     for (i, &word) in (0u32..).zip(&bus.words) {
         assert_eq!(word, (0x0200_0000 + i * 2, (7 + 6 * u64::from(i)) * TICK));
     }
-    cpu.play_turn(&mut p, &mut bus, 61 * TICK, 62 * TICK, true);
+    cpu.play_turn(
+        &mut p,
+        &mut bus,
+        &mut FetchLine::default(),
+        61 * TICK,
+        62 * TICK,
+        true,
+    );
     assert_eq!(cpu.retired, 1);
 }
 
@@ -146,7 +170,10 @@ fn pro_rv_invalid_word_and_bytes_survive_a_cut_during_the_two_clocks() {
             rv: true,
             ..TestMemory::default()
         };
-        assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, TICK, true), TICK);
+        assert_eq!(
+            cpu.play_turn(&mut p, &mut bus, &mut FetchLine::default(), 0, TICK, true),
+            TICK
+        );
         assert_eq!((cpu.s.now, p.owed, cpu.s.operand), (2 * TICK, 2, 0));
         assert!(p.matches_cpu(&cpu.s, TICK));
         assert!(bus.words.is_empty());
@@ -159,7 +186,14 @@ fn pro_rv_invalid_word_and_bytes_survive_a_cut_during_the_two_clocks() {
         restored.load_scalars(&scalars);
         continuation.get(&mut bytes.0.as_slice()).unwrap();
         bus.rv = false;
-        restored.play_turn(&mut continuation, &mut bus, TICK, 2 * TICK + 1, true);
+        restored.play_turn(
+            &mut continuation,
+            &mut bus,
+            &mut FetchLine::default(),
+            TICK,
+            2 * TICK + 1,
+            true,
+        );
         assert_eq!(restored.s.values[0], expected);
         assert!(
             bus.words.is_empty(),
@@ -180,7 +214,17 @@ fn tas_bypasses_a_stale_hit_and_finishes_before_the_next_offer() {
         backing: 4,
         ..Memory::default()
     };
-    assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, 12 * TICK, true), TICK);
+    assert_eq!(
+        cpu.play_turn(
+            &mut p,
+            &mut bus,
+            &mut FetchLine::default(),
+            0,
+            12 * TICK,
+            true
+        ),
+        TICK
+    );
     assert_eq!((cpu.s.regs.sr & 1, bus.backing), (0, 0x84));
     assert_eq!(
         cache::get(&cpu.data, cache::index(3, cpu.s.regs.r[1]), Size::Byte),
@@ -270,7 +314,10 @@ fn immediate_sdram_keeps_the_completion_latches_at_the_next_cut() {
                 backing: 0x8877_6655,
                 ..Memory::default()
             };
-            assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, TICK, true), TICK);
+            assert_eq!(
+                cpu.play_turn(&mut p, &mut bus, &mut FetchLine::default(), 0, TICK, true),
+                TICK
+            );
             assert!(p.matches_cpu(&cpu.s, TICK));
             assert!(p.resume == Phase::Execute && p.phase == Phase::Fetch);
             (
@@ -297,7 +344,10 @@ fn sleep_repeats_until_sampled_irq_without_skipping_the_issue_clock() {
         p.phase = Phase::Execute;
         p.irq = irq;
         let mut bus = Memory::default();
-        assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, TICK, true), TICK);
+        assert_eq!(
+            cpu.play_turn(&mut p, &mut bus, &mut FetchLine::default(), 0, TICK, true),
+            TICK
+        );
         assert_eq!(cpu.s.regs.pc, pc + if irq { 2 } else { 0 });
         assert_eq!((cpu.retired, p.owed, p.peer), (1, 1, 4));
         assert!(p.matches_cpu(&cpu.s, TICK));
@@ -317,7 +367,7 @@ fn a_free_line_leaves_the_state_of_its_eight_free_words() {
             };
             let mut at = 0;
             while at < cut {
-                at = cpu.play_turn(&mut p, &mut bus, at, cut, true);
+                at = cpu.play_turn(&mut p, &mut bus, &mut FetchLine::default(), at, cut, true);
             }
             (
                 bus.words.len(),
@@ -346,5 +396,388 @@ fn a_free_line_leaves_the_state_of_its_eight_free_words() {
             (lines.1, lines.2, lines.3, lines.4, lines.5, lines.6)
         );
         assert_eq!((words.7, words.8, words.9), (lines.7, lines.8, lines.9));
+    }
+}
+
+/// SDRAM with contents, so that a refill can deliver other code.
+struct Ram(alloc::vec::Vec<u8>);
+
+impl Ram {
+    fn words(at: usize, words: &[u16]) -> Self {
+        let mut ram = Self(alloc::vec![0; 0x4_0000]);
+        for (i, word) in words.iter().enumerate() {
+            ram.0[at + 2 * i..][..2].copy_from_slice(&word.to_be_bytes());
+        }
+        ram
+    }
+}
+
+impl PlayPort for Ram {
+    const OBSERVED: bool = false;
+    fn instruction(&mut self, _: u32, _: u64) {}
+    fn retired(&mut self, _: u64) {}
+    fn interrupt(&mut self, _: u64) -> u8 {
+        0
+    }
+    fn acknowledge_reset(&mut self) {}
+    fn requests(&self) -> [bool; 2] {
+        [false; 2]
+    }
+    fn release_pwm(&mut self) {}
+    fn admit(&mut self, _: Operand, _: u64, _: bool, _: bool, _: bool) -> Admission {
+        Admission::Denied
+    }
+    fn effect(&mut self, _: Operand, _: u64, _: bool) -> u32 {
+        0
+    }
+    fn sdram(&mut self, op: Operand, _: u64, _: bool) -> u32 {
+        let at = (op.address & 0x3_ffff) as usize;
+        let lane = &mut self.0[at..at + op.size as usize];
+        if op.kind.is_write() {
+            lane.copy_from_slice(&op.data.to_be_bytes()[4 - op.size as usize..]);
+        }
+        lane.iter().fold(0, |v, &b| (v << 8) | u32::from(b))
+    }
+    fn capture(&self, base: u32) -> [u32; 4] {
+        let at = (base & 0x3_ffff) as usize;
+        core::array::from_fn(|i| u32::from_be_bytes(self.0[at + 4 * i..][..4].try_into().unwrap()))
+    }
+}
+
+/// An observed port over plain RAM. `Some(pc)` is an instruction start and
+/// `None` an instruction boundary.
+struct Watched {
+    ram: Ram,
+    level: u8,
+    log: alloc::vec::Vec<Option<u32>>,
+}
+
+impl PlayPort for Watched {
+    const OBSERVED: bool = true;
+    fn instruction(&mut self, pc: u32, _: u64) {
+        self.log.push(Some(pc));
+    }
+    fn retired(&mut self, _: u64) {
+        self.log.push(None);
+    }
+    fn interrupt(&mut self, _: u64) -> u8 {
+        self.level
+    }
+    fn acknowledge_reset(&mut self) {}
+    fn requests(&self) -> [bool; 2] {
+        [false; 2]
+    }
+    fn release_pwm(&mut self) {}
+    fn admit(&mut self, _: Operand, _: u64, _: bool, _: bool, _: bool) -> Admission {
+        Admission::Denied
+    }
+    fn effect(&mut self, _: Operand, _: u64, _: bool) -> u32 {
+        0
+    }
+    fn sdram(&mut self, op: Operand, at: u64, dma: bool) -> u32 {
+        self.ram.sdram(op, at, dma)
+    }
+    fn capture(&self, base: u32) -> [u32; 4] {
+        self.ram.capture(base)
+    }
+}
+
+fn watched(words: &[u16]) -> (Sh7604, PlayState, Watched) {
+    let (mut cpu, p) = machine(0x0600_0000);
+    cpu.s.regs.vbr = 0x2600_1000;
+    cpu.s.regs.r[15] = 0x2600_2000;
+    let bus = Watched {
+        ram: Ram::words(0, words),
+        level: 0,
+        log: alloc::vec::Vec::new(),
+    };
+    (cpu, p, bus)
+}
+
+// ADR-0013: the boundary after a synchronous exception is the end of its
+// entry sequence, so a step over TRAPA stops before the handler starts.
+#[test]
+fn an_observed_trap_ends_at_the_handler_boundary() {
+    let (mut cpu, mut p, mut bus) = watched(&[0xc320, 0x0009]); // TRAPA #32
+    bus.ram.0[0x100..0x104].copy_from_slice(&[0x70, 0x01, 0x70, 0x01]); // ADD #1,R0
+    bus.ram.0[0x1080..0x1084].copy_from_slice(&0x0600_0100_u32.to_be_bytes());
+    let mut line = FetchLine::default();
+    let mut at = 0;
+    while bus.log.len() < 4 && at < 400 * TICK {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+    }
+    assert_eq!(
+        bus.log[..4],
+        [Some(0x0600_0000), None, Some(0x0600_0100), None]
+    );
+}
+
+// ADR-0013: a pass that stays asleep is not an instruction boundary, so a
+// step on a sleeping CPU stays pending until an interrupt is sampled.
+#[test]
+fn an_observed_sleep_has_no_boundary_until_it_wakes() {
+    let (mut cpu, mut p, mut bus) = watched(&[0x001b, 0x0009]); // SLEEP
+    let mut line = FetchLine::default();
+    let mut at = 0;
+    while at < 40 * TICK {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+    }
+    assert!(bus.log.len() > 1);
+    assert!(bus.log.iter().all(|e| *e == Some(0x0600_0000)));
+    bus.level = 1;
+    while !bus.log.contains(&None) && at < 400 * TICK {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+    }
+    assert!(bus.log.contains(&None));
+}
+
+/// One loop in one cache line. Its first word touches the cache, its second
+/// changes the code behind the line, and `ADD #1,R0` fills the rest.
+#[test]
+fn a_repeated_line_fetch_equals_the_way_search_around_every_cache_change() {
+    const WAY: u32 = 3; // The first victim after power on.
+    let store = 0x2122; // MOV.L R2,@R1
+    let load = 0x6312; // MOV.L @R1,R3
+    let nop = 0x0009;
+    let add_two = 0x7002_7002;
+    for (name, first, r1, r2, refills) in [
+        ("no access", nop, 0, 0, false),
+        ("associative purge", store, 0x4600_0000, 0, true),
+        ("address array", store, 0x6000_0000, 0, true),
+        ("data array", store, 0xc000_0008 | WAY << 10, add_two, false),
+        ("cache control purge", 0x2120, 0xffff_fe92, 0xd1, true), // MOV.B R2,@R1
+        ("hit in the same line", load, 0x0600_0008, 0, false),
+        ("other line of the set", load, 0x0600_0400, 0, false),
+        ("line of another set", load, 0x0600_0410, 0, false),
+    ] {
+        let run = |cut: u64, keep: bool| {
+            let (mut cpu, mut p) = machine(0x0600_0000);
+            cpu.s.cache.play_configure(0xc1);
+            cpu.s.regs.r[1] = r1;
+            cpu.s.regs.r[2] = r2;
+            cpu.s.regs.r[4] = 0x2600_000a;
+            cpu.s.regs.r[5] = 0x7003; // ADD #3,R0
+            let mut bus = Ram::words(
+                0,
+                &[
+                    first, 0x2451, // MOV.W R5,@R4
+                    0x7001, 0x7001, 0x7001, 0x7001, 0xaff8, // BRA to the first word
+                    0x7001,
+                ],
+            );
+            let mut at = 0;
+            let mut line = FetchLine::default();
+            while at < 600 * TICK {
+                let until = (at + cut).min(600 * TICK);
+                if !keep {
+                    line = FetchLine::default();
+                }
+                at = cpu.play_turn(&mut p, &mut bus, &mut line, at, until, true);
+            }
+            (
+                (cpu.s.now, cpu.retired, cpu.s.regs.r, cpu.s.regs.pc),
+                (cpu.s.cache.tags, cpu.s.cache.lru, cpu.s.cache.ccr),
+                cpu.data.bytes().to_vec(),
+                (p.phase as u8, p.beat as u8, p.owed, p.peer, p.md),
+            )
+        };
+        // A cut at every clock without a kept line always searches the ways.
+        let search = run(TICK, false);
+        let whole = run(600 * TICK, true);
+        for (kind, hinted) in [("one turn", &whole), ("kept", &run(TICK, true))] {
+            assert_eq!(hinted.0, search.0, "{name}, {kind}: CPU");
+            assert_eq!(hinted.1, search.1, "{name}, {kind}: tags and LRU");
+            assert_eq!(hinted.2, search.2, "{name}, {kind}: data array");
+            assert_eq!(hinted.3, search.3, "{name}, {kind}: continuation");
+        }
+        assert!(whole.0.1 > 100, "{name}: the loop must run");
+        // The changed word arrives only where the access drops the line.
+        let base = (WAY as usize) << 10 | 0xa;
+        let expected: &[u8] = match name {
+            "data array" => &[0x70, 0x02],
+            _ if refills => &[0x70, 0x03],
+            _ => &[0x70, 0x01],
+        };
+        let anywhere = (0..4).any(|way| &whole.2[(way << 10 | 0xa)..][..2] == expected);
+        assert!(anywhere, "{name}: {:02x?}", &whole.2[base..][..2]);
+    }
+}
+
+/// A device whose interrupt level rises after `edge`. With `TURN`, the CPU is
+/// observed, so the turn loop executes everything and no run starts.
+struct Device<const TURN: bool> {
+    ram: Ram,
+    edge: u64,
+    level: u8,
+    sampled: u64,
+}
+
+impl<const TURN: bool> PlayPort for Device<TURN> {
+    const OBSERVED: bool = TURN;
+    fn instruction(&mut self, _: u32, _: u64) {}
+    fn retired(&mut self, _: u64) {}
+    fn interrupt(&mut self, at: u64) -> u8 {
+        self.sampled = at;
+        if self.edge < at { self.level } else { 0 }
+    }
+    fn quiet_until(&self) -> u64 {
+        if self.edge < self.sampled {
+            u64::MAX
+        } else {
+            self.edge
+        }
+    }
+    fn acknowledge_reset(&mut self) {}
+    fn requests(&self) -> [bool; 2] {
+        [false; 2]
+    }
+    fn release_pwm(&mut self) {}
+    fn admit(&mut self, _: Operand, _: u64, _: bool, _: bool, _: bool) -> Admission {
+        Admission::Denied
+    }
+    fn effect(&mut self, _: Operand, _: u64, _: bool) -> u32 {
+        0
+    }
+    fn sdram(&mut self, op: Operand, at: u64, dma: bool) -> u32 {
+        self.ram.sdram(op, at, dma)
+    }
+    fn capture(&self, base: u32) -> [u32; 4] {
+        self.ram.capture(base)
+    }
+}
+
+const QUIET_LOOP: [u16; 16] = [
+    0x7001, // loop: ADD #1,R0
+    0x6312, //       MOV.L @R1,R3
+    0x6415, //       MOV.W @R1+,R4
+    0x71fe, //       ADD #-2,R1
+    0x4210, //       DT R2
+    0x8f01, //       BF/S over
+    0x330c, //       ADD R0,R3 (slot)
+    0x2132, //       MOV.L R3,@R1 (leaves the run)
+    0x5511, // over: MOV.L @(4,R1),R5
+    0x0009, //       NOP
+    0xe707, //       MOV #7,R7
+    0x4710, //       DT R7
+    0x8bfd, //       BF to the DT
+    0xaff1, //       BRA loop
+    0x3530, //       CMP/EQ R3,R5 (slot)
+    0x0009,
+];
+
+/// One run of the quiet loop in turns of at most `cut`, optionally through a
+/// saved state at every turn. Returns everything a guest or a state can see.
+fn quiet_machine<const TURN: bool>(
+    cut: u64,
+    reload: bool,
+    edge: u64,
+    timer: (u8, u16, u8),
+) -> [alloc::vec::Vec<u8>; 3] {
+    use top_state::{Pod, Put, Stateful};
+    #[derive(Default)]
+    struct Bytes(alloc::vec::Vec<u8>);
+    impl Put for Bytes {
+        fn put(&mut self, data: &[u8]) {
+            self.0.extend_from_slice(data);
+        }
+    }
+    let state = |cpu: &Sh7604, p: &PlayState| {
+        let (mut scalars, mut turn) = (Bytes::default(), Bytes::default());
+        let mut saved = cpu.s;
+        cpu.save_scalars(&mut saved);
+        saved.put(&mut scalars);
+        p.put(&mut turn);
+        (scalars.0, turn.0)
+    };
+
+    let (mut cpu, mut p) = machine(0x0600_0000);
+    cpu.s.regs.r[1] = 0x0600_0400;
+    cpu.s.regs.r[2] = 5;
+    cpu.s.regs.r[15] = 0x0600_3000;
+    cpu.s.regs.vbr = 0x0600_1000;
+    cpu.s.regs.sr = 0;
+    let (control, compare, status) = timer;
+    for (address, value) in [
+        (0xffff_fe16, u32::from(control)),
+        (0xffff_fe14, u32::from(compare >> 8)),
+        (0xffff_fe15, u32::from(compare & 255)),
+        (0xffff_fe11, u32::from(status)),
+    ] {
+        cpu.s.peripherals.play_access(address, true, value);
+    }
+    let mut ram = Ram::words(0, &QUIET_LOOP);
+    // Level 8 takes autovector 68: the handler is the same loop elsewhere.
+    ram.0[0x1000 + 4 * 68..][..4].copy_from_slice(&0x0600_2000_u32.to_be_bytes());
+    for (i, word) in QUIET_LOOP.iter().enumerate() {
+        ram.0[0x2000 + 2 * i..][..2].copy_from_slice(&word.to_be_bytes());
+    }
+    let mut bus = Device::<TURN> {
+        ram,
+        edge,
+        level: 8,
+        sampled: 0,
+    };
+    let end = 1500 * TICK;
+    let mut at = 0;
+    let mut retired = 0;
+    let mut line = FetchLine::default();
+    while at < end {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, (at + cut).min(end), true);
+        if reload {
+            retired += cpu.retired;
+            let mut saved = cpu.s;
+            cpu.save_scalars(&mut saved);
+            let data = cpu.data.bytes().to_vec();
+            let mut turn = Bytes::default();
+            p.put(&mut turn);
+            (cpu, p) = machine(0);
+            cpu.load_scalars(&saved);
+            assert!(cpu.data.write(0, &data));
+            p.get(&mut turn.0.as_slice()).unwrap();
+            line = FetchLine::default();
+        }
+    }
+
+    let (scalars, turn) = state(&cpu, &p);
+    let mut memory = cpu.data.bytes().to_vec();
+    memory.extend_from_slice(&bus.ram.0[..0x4000]);
+    memory.extend_from_slice(&(retired + cpu.retired).to_be_bytes());
+    [scalars, turn, memory]
+}
+
+#[test]
+fn a_quiet_run_equals_the_turn_loop_around_a_device_interrupt() {
+    // Every edge across more than one pass, on and between clocks.
+    for edge in (0..260 * TICK).step_by(TICK as usize / 2 + 1) {
+        let turn = quiet_machine::<true>(u64::MAX / 2, false, edge, (0, 0xffff, 0));
+        let run = quiet_machine::<false>(u64::MAX / 2, false, edge, (0, 0xffff, 0));
+        assert!(turn == run, "edge {edge}");
+    }
+}
+
+#[test]
+fn a_quiet_run_equals_the_turn_loop_at_every_cut_and_reload() {
+    // The turn limit moves the cut through every position of a run.
+    let turn = quiet_machine::<true>(u64::MAX / 2, false, 700 * TICK, (0, 0xffff, 0));
+    for cut in 1..=25 {
+        for reload in [false, true] {
+            let run = quiet_machine::<false>(cut * TICK, reload, 700 * TICK, (0, 0xffff, 0));
+            assert!(turn == run, "cut {cut} reload {reload}");
+        }
+    }
+}
+
+#[test]
+fn a_quiet_run_steps_the_free_running_timer_like_the_turn_loop() {
+    // Compare A clears the counter: two ticks in one step would lose one.
+    for control in 0..=3 {
+        for compare in [0, 1, 2, 7, 0xffff] {
+            for status in [0, 1] {
+                let timer = (control, compare, status);
+                let turn = quiet_machine::<true>(u64::MAX / 2, false, u64::MAX, timer);
+                let run = quiet_machine::<false>(u64::MAX / 2, false, u64::MAX, timer);
+                assert!(turn == run, "{timer:?}");
+            }
+        }
     }
 }

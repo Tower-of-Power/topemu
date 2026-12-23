@@ -170,7 +170,7 @@ fn check_irq(
         }
     });
     assert_eq!(
-        system.machine.sys.map.irq.levels(),
+        system.machine.sys.slot.link.map.irq.levels(),
         levels,
         "encoder at {cut}"
     );
@@ -189,7 +189,7 @@ fn check_irq(
             }
         });
         assert_eq!(
-            system.machine.sys.x.pair.irq_levels(),
+            system.machine.sys.slot.island.pair.irq_levels(),
             receiver,
             "IRL at {cut}"
         );
@@ -333,7 +333,7 @@ fn synthetic_sh2_midpoint_underrun_is_silent_after_dc_settles() {
         at = (at + 2_000_003).min(end);
         capture(&mut sys, &mut Play, at, &mut out);
     }
-    assert_eq!(sys.machine.sys.x.pwm.occupancy(), [0; 2]);
+    assert_eq!(sys.machine.sys.slot.island.pwm.occupancy(), [0; 2]);
     assert_eq!(sys.inspect_32x().pwm.held, [524; 2]);
     assert!(out.0.iter().take(1000).any(|s| s[0] != 0));
     assert!(out.0.iter().rev().take(100).all(|s| *s == [0; 2]));

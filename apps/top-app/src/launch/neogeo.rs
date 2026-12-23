@@ -1302,6 +1302,7 @@ pub(super) fn stage(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
+        content: Vec::new(),
         source,
         key,
         files,
@@ -1521,6 +1522,7 @@ pub(crate) fn stage_cabinet(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
+        content: Vec::new(),
         source,
         key,
         files,
@@ -1765,7 +1767,7 @@ mod tests {
                 }
                 assert!(game.runtime.status().cut.edge > before, "{choice} {field}");
                 presenter.take(&mut game.frames);
-                let Some(picture) = &presenter.picture else {
+                let Some(picture) = presenter.picture.as_ref() else {
                     continue;
                 };
                 let frame = picture.as_frame();

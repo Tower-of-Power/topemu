@@ -25,10 +25,10 @@ pub use top_core::nes::{ExpansionAudioRouting, FdsLoadError, NromPrgRamPolicy};
 use top_core::nes::{FdsBoard, NesBoard, NesBootMedia, NesConfig, NesConsoleProfile, NesTapeImage};
 use top_host_api::DebugError;
 use top_session::{
-    IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_OVERCLOCK_KEY,
-    NES_SPRITE_LIMIT_KEY, Nes3dView, NesAspectMode, NesBootError, NesBootOptions, NesConsoleChoice,
-    NesCropPreset, NesCustomPalette, NesPalError, NesPaletteMode, NesPowerOnRamChoice,
-    NesRegionChoice, NesSession, NtscFilter, PAL_EXPANDED_BYTES,
+    IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_SPRITE_LIMIT_KEY, Nes3dView,
+    NesAspectMode, NesBootError, NesBootOptions, NesConsoleChoice, NesCropPreset, NesCustomPalette,
+    NesPalError, NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, NesSession, NtscFilter,
+    PAL_EXPANDED_BYTES,
 };
 
 /// Explicit NES cartridge board/submapper override stored in `config.game_boards`.
@@ -377,6 +377,7 @@ pub fn fds_side_labels(side_count: usize) -> Vec<String> {
 
 /// Short human-readable mapper label for status bar and library details.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one table names every board")]
 pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
     match (mapper, submapper) {
         (0, _) => "NROM",
@@ -417,6 +418,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (33, _) => "Taito TC0190",
         (48, _) => "Taito TC0690",
         (64, _) => "Tengen RAMBO-1",
+        (105, _) => "NES-EVENT",
         (65, _) => "Irem H3001",
         (68, _) => "Sunsoft-4",
         (67, _) => "Sunsoft-3",
@@ -427,11 +429,13 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (78, _) => "Jaleco JF-16",
         (79, _) => "AVE NINA-03/06",
         (80, _) => "Taito X1-005",
+        (552, _) => "Taito X1-017",
         (87, _) => "Jaleco JF-05/10",
         (88, _) => "Namco 3433/3443",
         (93, _) => "Sunsoft-2",
         (94, _) => "HVC-UN1ROM",
         (113, _) => "HES multicart",
+        (77, _) => "74x161/161/21/138",
         (118, _) => "TxSROM",
         (119, _) => "TQROM",
         (140, _) => "Jaleco JF-11/14",
@@ -439,11 +443,51 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (86, _) => "Jaleco JF-13",
         (92, _) => "Jaleco JF-17 variant",
         (148, _) => "Tengen 800008 / Sachen SA-008-A",
+        (36, _) => "TXC 01-22000-400",
+        (132, _) => "TXC 01-22003-400",
+        (136, _) => "Sachen 3011",
+        (83, _) => "Cony / Yoko",
+        (147, _) => "Sachen 3018",
+        (172, _) => "Super Mega P-4070",
+        (173, _) => "Idea-Tek (TXC 05-00002-010)",
         (13, _) => "CPROM",
+        (45, _) => "GA23C multicart",
+        (74, _) => "Waixing 43-393",
+        (112, _) => "Mapper 112",
+        (215, 1) => "UNL-8237A",
+        (215, _) => "UNL-8237",
+        (114, _) => "MMC3 clone (114)",
+        (115, _) => "Kasheng SFC-02B",
+        (189, _) => "TXC 01-22017-000",
+        (192, _) => "Waixing FS308",
+        (121, _) => "Kasheng A9711 / A9713",
+        (195, _) => "Waixing FS303",
+        (199, _) => "Waixing FS309",
+        (224, _) => "Jncota KT-008",
+        (268, _) => "AA6023",
+        (137, _) => "Sachen 8259D",
+        (138, _) => "Sachen 8259B",
+        (139, _) => "Sachen 8259C",
+        (141, _) => "Sachen 8259A",
+        (150, _) => "Sachen SA-015 / SA-630",
+        (243, _) => "Sachen SA-020A",
         (89, _) => "Sunsoft-2 (Sunsoft-3 board)",
         (97, _) => "Irem TAM-S1",
         (185, _) => "CNROM (CHR-ROM disable)",
         (154, _) => "Namco 3453",
+        (37, _) => "Nintendo MMC3 multicart (37)",
+        (47, _) => "Nintendo NES-QJ",
+        (76, _) => "Namcot 3446",
+        (95, _) => "Namcot 3425",
+        (162, _) => "Waixing FS304",
+        (163, _) => "Nanjing FC-001",
+        (178, _) => "Waixing FS305 / NJ0430",
+        (551, _) => "Jncota FS305 variant (551)",
+        (177, _) => "Hengge BNROM with WRAM banks",
+        (227, _) => "Address-latch multicart (227)",
+        (240, _) => "GNROM with WRAM (240)",
+        (241, _) => "BNROM with WRAM (241)",
+        (242, _) => "Address-latch multicart (242)",
         (180, _) => "HVC-UNROMA",
         (184, _) => "Sunsoft-1",
         (207, _) => "Taito X1-005A",
@@ -707,10 +751,8 @@ pub fn collect_non_stock_options<'a>(
         _ => None,
     };
     let mut machine_altering = Vec::new();
-    for key in [NES_SPRITE_LIMIT_KEY, NES_OVERCLOCK_KEY] {
-        if get(key) == Some("on") {
-            machine_altering.push(key.to_owned());
-        }
+    if get(NES_SPRITE_LIMIT_KEY) == Some("on") {
+        machine_altering.push(NES_SPRITE_LIMIT_KEY.to_owned());
     }
     (expansion_routing, machine_altering)
 }
@@ -1023,7 +1065,7 @@ mod tests {
             ));
 
             let hack_launch = NesLaunch {
-                machine_altering_options: vec![NES_OVERCLOCK_KEY.into()],
+                machine_altering_options: vec![NES_SPRITE_LIMIT_KEY.into()],
                 claim: Some(claim),
                 ..NesLaunch::default()
             };
@@ -1080,7 +1122,6 @@ mod tests {
         for (tag, key, value) in [
             (2, NES_EXPANSION_AUDIO_MOD_KEY, "nes001-mod"),
             (3, NES_SPRITE_LIMIT_KEY, "on"),
-            (4, NES_OVERCLOCK_KEY, "on"),
             (5, NES_RUN_AHEAD_KEY, "1"),
         ] {
             let ev = HostEvent {

@@ -19,8 +19,8 @@ fn idle_profile<const GRID: bool>(id: u64) -> System<S32xProfile<false, GRID>> {
             kind: CycleKind::Write,
             ..CycleReq::default()
         };
-        sys.machine.sys.map.irq.access(&req, true);
-        for view in &mut sys.machine.sys.x.receiver.views {
+        sys.machine.sys.slot.link.map.irq.access(&req, true);
+        for view in &mut sys.machine.sys.slot.island.receiver.views {
             view.irq.access(&req, true);
         }
     }
@@ -28,10 +28,11 @@ fn idle_profile<const GRID: bool>(id: u64) -> System<S32xProfile<false, GRID>> {
 }
 
 fn command(sys: &mut System<S32x>, at: u64, value: u8) {
-    sys.machine.sys.map.irq.set_command(value);
+    sys.machine.sys.slot.link.map.irq.set_command(value);
     sys.machine
         .sys
-        .x
+        .slot
+        .island
         .receiver
         .push(Change::new(at, input::COMMAND, value));
 }
@@ -56,7 +57,7 @@ fn absolute_grid_sweep_cuts_file_restore_and_exact() {
                 1050
             };
             assert_eq!(
-                play.machine.sys.map.irq.command(),
+                play.machine.sys.slot.link.map.irq.command(),
                 3,
                 "register is immediate"
             );
@@ -71,7 +72,7 @@ fn absolute_grid_sweep_cuts_file_restore_and_exact() {
                     "write {write}, cut {cut}"
                 );
                 assert_eq!(
-                    play.machine.sys.x.pair.irq_levels(),
+                    play.machine.sys.slot.island.pair.irq_levels(),
                     if cut <= due { [0, 0] } else { [8, 8] }
                 );
                 if cut == due {
@@ -80,7 +81,7 @@ fn absolute_grid_sweep_cuts_file_restore_and_exact() {
                     let n = play.save_file(&mut bytes, &mut tools).unwrap();
                     play.load_file(&bytes[..n], &mut tools).unwrap();
                     assert_eq!(
-                        play.machine.sys.x.receiver.deadline(),
+                        play.machine.sys.slot.island.receiver.deadline(),
                         due,
                         "exclusive cut retains delivery"
                     );
@@ -97,12 +98,14 @@ fn ordered_changes_keep_reset_pulse_and_sticky_source() {
     command(&mut sys, 99, 3);
     sys.machine
         .sys
-        .x
+        .slot
+        .island
         .receiver
         .push(Change::new(99, input::RESET, 0));
     sys.machine
         .sys
-        .x
+        .slot
+        .island
         .receiver
         .push(Change::new(99, input::RESET, 1));
     run(&mut sys, &mut Play, 200);
@@ -110,16 +113,19 @@ fn ordered_changes_keep_reset_pulse_and_sticky_source() {
     sys.submit_irq(S32xIrq::Vertical, Time::md(210)).unwrap();
     run(&mut sys, &mut Play, 225);
     assert_eq!(
-        sys.machine.sys.x.pair.irq_levels(),
+        sys.machine.sys.slot.island.pair.irq_levels(),
         [12, 12],
         "autonomous IRQ is exact inside the interval"
     );
     run(&mut sys, &mut Play, 350);
-    let before = sys.machine.sys.x.pair.reset_edges();
+    let before = sys.machine.sys.slot.island.pair.reset_edges();
     run(&mut sys, &mut Play, 351);
-    let after = sys.machine.sys.x.pair.reset_edges();
+    let after = sys.machine.sys.slot.island.pair.reset_edges();
     assert_ne!(before, after, "assert/release retains reset edge identity");
-    assert_eq!(sys.machine.sys.x.receiver.views[0].irq.command(), 0);
+    assert_eq!(
+        sys.machine.sys.slot.island.receiver.views[0].irq.command(),
+        0
+    );
 }
 
 #[test]
@@ -130,14 +136,21 @@ fn b_exact_and_legacy_first_differ_at_the_legacy_receiver_edge() {
     run(&mut grid, &mut one, 351);
     run(&mut legacy, &mut one, 351);
     command(&mut grid, 350, 3);
-    legacy.machine.sys.map.irq.set_command(3);
-    legacy.machine.sys.x.pair.drive_irq([8, 8], 350).unwrap();
+    legacy.machine.sys.slot.link.map.irq.set_command(3);
+    legacy
+        .machine
+        .sys
+        .slot
+        .island
+        .pair
+        .drive_irq([8, 8], 350)
+        .unwrap();
     for cut in 352..=358 {
         run(&mut grid, &mut one, cut);
         run(&mut legacy, &mut one, cut);
-        assert_eq!(grid.machine.sys.x.pair.irq_levels(), [0, 0]);
+        assert_eq!(grid.machine.sys.slot.island.pair.irq_levels(), [0, 0]);
         assert_eq!(
-            legacy.machine.sys.x.pair.irq_levels(),
+            legacy.machine.sys.slot.island.pair.irq_levels(),
             if cut <= 357 { [0, 0] } else { [8, 8] }
         );
         assert_eq!(
@@ -168,11 +181,11 @@ fn pwm_reprogramming_keeps_the_old_phase_until_delivery() {
             kind: CycleKind::Write,
             ..CycleReq::default()
         };
-        sys.machine.sys.x.pwm.access(&req, 0, None);
+        sys.machine.sys.slot.island.pwm.access(&req, 0, None);
     }
-    sys.machine.sys.x.receiver.views[0]
+    sys.machine.sys.slot.island.receiver.views[0]
         .pwm
-        .adopt(sys.machine.sys.x.pwm.programming(), 0);
+        .adopt(sys.machine.sys.slot.island.pwm.programming(), 0);
     run(&mut sys, &mut Play, 350);
     let req = CycleReq {
         master: 3,
@@ -182,20 +195,24 @@ fn pwm_reprogramming_keeps_the_old_phase_until_delivery() {
         kind: CycleKind::Write,
         ..CycleReq::default()
     };
-    sys.machine.sys.x.pwm.access(&req, 349, None);
+    sys.machine.sys.slot.island.pwm.access(&req, 349, None);
     let mut c = Change::new(349, input::PWM, 0);
-    c.pwm = Some(sys.machine.sys.x.pwm.programming());
-    sys.machine.sys.x.receiver.push(c);
+    c.pwm = Some(sys.machine.sys.slot.island.pwm.programming());
+    sys.machine.sys.slot.island.receiver.push(c);
     assert_eq!(
-        sys.machine.sys.x.receiver.views[0].pwm.audio_next(),
+        sys.machine.sys.slot.island.receiver.views[0]
+            .pwm
+            .audio_next(),
         Some(350)
     );
     run(&mut sys, &mut Play, 351);
     assert_eq!(
-        sys.machine.sys.x.receiver.views[0].pwm.audio_next(),
+        sys.machine.sys.slot.island.receiver.views[0]
+            .pwm
+            .audio_next(),
         Some(392)
     );
-    assert_eq!(sys.machine.sys.x.pwm.audio_next(), Some(392));
+    assert_eq!(sys.machine.sys.slot.island.pwm.audio_next(), Some(392));
 }
 
 #[test]
@@ -278,7 +295,7 @@ fn cached_device_continuations_clip_new_milestones_and_match_exact() {
 #[test]
 fn extracted_receiver_kernel_returns_ordered_absolute_effects_once() {
     let mut system = idle(1);
-    let x = &mut system.machine.sys.x;
+    let x = &mut system.machine.sys.slot.island;
     for (kind, level) in [(input::RESET, 0), (input::RESET, 1), (input::DREQ, 1)] {
         x.receiver.push(Change::new(349, kind, level));
     }
@@ -299,8 +316,8 @@ fn extracted_receiver_kernel_returns_ordered_absolute_effects_once() {
 #[test]
 fn md_fifo_publish_then_local_pop_does_not_restore_stale_dreq() {
     let mut system = idle(1);
-    let x = &mut system.machine.sys.x;
-    let mut map = system.machine.sys.map;
+    let x = &mut system.machine.sys.slot.island;
+    let mut map = system.machine.sys.slot.link.map;
     let mut effect = |master, addr, data, at, kind| {
         crate::x32::devices::access::<true>(
             &mut crate::x32::devices::State {
@@ -364,8 +381,8 @@ fn md_fifo_publish_then_local_pop_does_not_restore_stale_dreq() {
 #[test]
 fn queued_programming_cannot_undo_newer_local_programming() {
     let mut system = idle(1);
-    let x = &mut system.machine.sys.x;
-    let mut map = system.machine.sys.map;
+    let x = &mut system.machine.sys.slot.island;
+    let mut map = system.machine.sys.slot.link.map;
     map.irq.fm = true;
     x.receiver.ownership_write(0, true, 0);
     input::deliver(&mut x.receiver, &mut x.fifo, 350, 0);
@@ -468,11 +485,11 @@ fn local_handler_clear_and_short_rte_do_not_reenter() {
 fn input_queue_overflow_is_a_device_stop() {
     let mut system = idle(1);
     run(&mut system, &mut Play, 6);
-    let x = &mut system.machine.sys.x;
+    let x = &mut system.machine.sys.slot.island;
     for _ in 0..64 {
         x.receiver.command(0, 3);
     }
-    let mut map = system.machine.sys.map;
+    let mut map = system.machine.sys.slot.link.map;
     for (addr, data, at) in [
         (0x00a1_5110, 8, 0),
         (0x00a1_5106, 4, 1),
@@ -517,7 +534,7 @@ fn input_queue_overflow_is_a_device_stop() {
 #[test]
 fn receiver_sources_follow_queued_changes_on_the_same_tick() {
     let mut system = idle(1);
-    let receiver = &mut system.machine.sys.x.receiver;
+    let receiver = &mut system.machine.sys.slot.island.receiver;
     let mut clear = Change::new(349, input::ENCODER, 0);
     clear.req = Some(CycleReq {
         master: 3,
@@ -527,7 +544,8 @@ fn receiver_sources_follow_queued_changes_on_the_same_tick() {
         ..CycleReq::default()
     });
     receiver.push(clear);
-    let delivery = input::deliver(receiver, &mut system.machine.sys.x.fifo, 350, 1).unwrap();
+    let delivery =
+        input::deliver(receiver, &mut system.machine.sys.slot.island.fifo, 350, 1).unwrap();
     assert_eq!(delivery.levels, [6, 6]);
 }
 
@@ -667,13 +685,13 @@ fn b3_live_md_handovers_and_raster_changes_match_exact_at_ties_cuts_and_reload()
             && cut == due + 1
         {
             assert!(
-                sys.machine.sys.x.video.raster_phase() == phase,
+                sys.machine.sys.slot.island.video.raster_phase() == phase,
                 "device phase not adopted exactly at the boundary"
             );
         }
         if cut % input::QUANTUM == 0 {
-            let phase = sys.machine.sys.x.receiver.phase();
-            if phase != sys.machine.sys.x.video.raster_phase() {
+            let phase = sys.machine.sys.slot.island.receiver.phase();
+            if phase != sys.machine.sys.slot.island.video.raster_phase() {
                 saw_phase = true;
                 adoption = Some((cut, phase));
             }
@@ -707,8 +725,8 @@ fn b3_exact_hint_pin_probe_records_the_first_contract_difference() {
             kind: CycleKind::Write,
             ..CycleReq::default()
         };
-        sys.machine.sys.map.irq.access(&r, true);
-        for view in &mut sys.machine.sys.x.receiver.views {
+        sys.machine.sys.slot.link.map.irq.access(&r, true);
+        for view in &mut sys.machine.sys.slot.island.receiver.views {
             view.irq.access(&r, true);
         }
     }
@@ -731,13 +749,19 @@ fn b3_exact_hint_pin_probe_records_the_first_contract_difference() {
             kind: CycleKind::Write,
             ..CycleReq::default()
         };
-        sys.machine.sys.map.irq.access(&r, true);
-        sys.machine.sys.x.receiver.encoder_write(&r, true, clear);
+        sys.machine.sys.slot.link.map.irq.access(&r, true);
         sys.machine
             .sys
-            .x
+            .slot
+            .island
+            .receiver
+            .encoder_write(&r, true, clear);
+        sys.machine
+            .sys
+            .slot
+            .island
             .pair
-            .deliver_irq(sys.machine.sys.x.receiver.levels(), clear);
+            .deliver_irq(sys.machine.sys.slot.island.receiver.levels(), clear);
     }
     run(&mut sys, &mut exact, write + 1);
     let r = CycleReq {
@@ -748,16 +772,21 @@ fn b3_exact_hint_pin_probe_records_the_first_contract_difference() {
         kind: CycleKind::Write,
         ..CycleReq::default()
     };
-    sys.machine.sys.map.irq.access(&r, true);
-    sys.machine.sys.x.receiver.encoder_write(&r, true, write);
+    sys.machine.sys.slot.link.map.irq.access(&r, true);
+    sys.machine
+        .sys
+        .slot
+        .island
+        .receiver
+        .encoder_write(&r, true, write);
     let source = reload + 7680;
     let sample = (source / 7 + 1) * 7;
     let mut cuts = vec![reload + 1, due, due + 1];
     cuts.extend(source - 6..=sample + 4);
     for cut in cuts {
         run(&mut sys, &mut exact, cut);
-        let levels = sys.machine.sys.x.pair.irq_levels();
-        let retired = sys.machine.sys.x.pair.benchmark_retirements();
+        let levels = sys.machine.sys.slot.island.pair.irq_levels();
+        let retired = sys.machine.sys.slot.island.pair.benchmark_retirements();
         let read = CycleReq {
             master: 3,
             addr: 0x4004,
@@ -765,7 +794,7 @@ fn b3_exact_hint_pin_probe_records_the_first_contract_difference() {
             kind: CycleKind::Read,
             ..CycleReq::default()
         };
-        let data = sys.machine.sys.map.irq.access(&read, true).0;
+        let data = sys.machine.sys.slot.link.map.irq.access(&read, true).0;
         std::println!(
             "PIN {cut} {} {} {} {} {data}",
             levels[0],
@@ -844,5 +873,5 @@ fn play_lead_long_vdp_retires_each_half_before_the_next_grant() {
         hash(&mut exact),
         "long VDP uninterrupted"
     );
-    assert!(continuous.machine.sys.x.video.regs.half.is_none());
+    assert!(continuous.machine.sys.slot.island.video.regs.half.is_none());
 }

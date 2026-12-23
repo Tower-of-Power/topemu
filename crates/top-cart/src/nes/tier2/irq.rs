@@ -10,8 +10,14 @@ const A12_HIGH: u8 = 8;
 const CPU_MODE: u8 = 16;
 const FORCE_CLOCK: u8 = 32;
 
+/// `X1-017` interrupt flag, kept in `width` above the three control bits.
+const X1_017_FLAG: u8 = 8;
+
 /// `Irq::width` bit of the Sunsoft-3: the next `$C800` write loads the low byte.
 const LOW_BYTE: u8 = 1;
+
+/// `Irq::width` bit of the Yoko chip: PPU A12 clocks the counter, not M2.
+const YOKO_A12: u8 = 1;
 
 /// `VRC3` control bits that [`Irq::width`] holds, at their register positions.
 const VRC3_ENABLE_AFTER_ACK: u8 = 1;
@@ -82,9 +88,27 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             latch: 255,
             counter: 256,
         },
+        105 => Limits {
+            flags: PENDING,
+            latch: 0,
+            counter: 0,
+            ..Limits::M2
+        },
         65 => Limits::M2,
+        552 => Limits {
+            width: 0x0f,
+            latch: 255,
+            counter: 4112,
+            ..Limits::M2
+        },
         67 => Limits {
             width: LOW_BYTE,
+            latch: 0,
+            ..Limits::M2
+        },
+        83 => Limits {
+            flags: ENABLED | PENDING | A12_HIGH,
+            width: YOKO_A12,
             latch: 0,
             ..Limits::M2
         },
@@ -145,6 +169,7 @@ impl Irq {
             && self.counter <= limits.counter
             && (self.delay == 0 || self.has(ENABLED))
             && (!self.has(A12_HIGH) || self.low == 0)
+            && (mapper != 552 || self.flags == x1_017_flags(self.width))
     }
 
     const fn has(self, bits: u8) -> bool {
@@ -307,6 +332,99 @@ impl Irq {
         }
     }
 
+    /// `$7EFD-$7EFF` of the `X1-017`. See `x1_017.rs`, behaviour 7.
+    pub(super) fn write_x1_017(&mut self, reg: u16, value: u8) {
+        match reg {
+            0x7efd => self.latch = u16::from(value),
+            0x7efe => {
+                self.width = (self.width & X1_017_FLAG) | (value & 7);
+                if value & 1 == 0 {
+                    self.counter = if self.latch == 0 {
+                        17
+                    } else {
+                        (self.latch + 2) * 16
+                    };
+                }
+            }
+            0x7eff => {
+                self.width &= !X1_017_FLAG;
+                self.counter = if self.latch == 0 {
+                    1
+                } else {
+                    (self.latch + 1) * 16
+                };
+            }
+            _ => {}
+        }
+        self.flags = x1_017_flags(self.width);
+    }
+
+    fn tick_x1_017(&mut self) {
+        if self.counter != 0 {
+            self.counter -= 1;
+            if self.counter == 0 {
+                self.width |= X1_017_FLAG;
+                self.flags = x1_017_flags(self.width);
+            }
+        }
+    }
+
+    /// Drive the request of the `NES-EVENT` timer, which has no other state
+    /// here.
+    pub(super) fn set_event(&mut self, pending: bool) {
+        if pending {
+            self.flags |= PENDING;
+        } else {
+            self.flags &= !PENDING;
+        }
+    }
+
+    /// One byte of the Yoko counter. `count` is the enable bit that the high
+    /// byte copies.
+    pub(super) fn write_yoko(&mut self, high: bool, value: u8, count: bool) {
+        set_byte(&mut self.counter, high, value);
+        if high {
+            self.enable(count);
+        } else {
+            self.acknowledge();
+        }
+    }
+
+    pub(super) fn select_yoko_clock(&mut self, a12: bool) {
+        self.width = if a12 { YOKO_A12 } else { 0 };
+    }
+
+    pub(super) fn tick_yoko(&mut self, down: bool) {
+        if self.width & YOKO_A12 == 0 {
+            self.clock_yoko(down);
+        }
+    }
+
+    pub(super) fn observe_yoko(&mut self, addr: u16, down: bool) {
+        if addr & 0x1000 == 0 {
+            self.flags &= !A12_HIGH;
+        } else if !self.has(A12_HIGH) {
+            self.flags |= A12_HIGH;
+            if self.width & YOKO_A12 != 0 {
+                self.clock_yoko(down);
+            }
+        }
+    }
+
+    fn clock_yoko(&mut self, down: bool) {
+        if !self.has(ENABLED) || self.counter == 0 {
+            return;
+        }
+        self.counter = if down {
+            self.counter - 1
+        } else {
+            self.counter.wrapping_add(1)
+        };
+        if self.counter == 0 {
+            self.flags = (self.flags | PENDING) & !ENABLED;
+        }
+    }
+
     /// Sunsoft-3 IRQ registers. `reg` is the address masked with `$F800`.
     pub(super) fn write_sunsoft3(&mut self, reg: u16, value: u8) {
         match reg {
@@ -395,6 +513,7 @@ impl Irq {
                     self.flags = (self.flags | PENDING) & !ENABLED;
                 }
             }
+            552 if self.has(ENABLED) => self.tick_x1_017(),
             67 if self.has(ENABLED) => {
                 if self.counter == 0 {
                     self.flags = (self.flags | PENDING) & !ENABLED;
@@ -436,6 +555,17 @@ impl Irq {
             self.counter += 1;
         }
     }
+}
+
+/// Counting and `/IRQ` state that the `X1-017` control bits and flag select.
+const fn x1_017_flags(width: u8) -> u8 {
+    let counting = if width & 5 == 1 { ENABLED } else { 0 };
+    let asserted = if width & (X1_017_FLAG | 2) == X1_017_FLAG | 2 {
+        PENDING
+    } else {
+        0
+    };
+    counting | asserted
 }
 
 fn set_byte(word: &mut u16, high: bool, value: u8) {

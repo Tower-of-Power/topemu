@@ -30,7 +30,7 @@
 //! | Taiwanese Dahjee pass-through A / B | A supplies 8 KiB at $2000–3FFF, upper work RAM present. B supplies 8 KiB at $C000–DFFF repeated at $E000–FFFF. A's upper RAM owner/size is disputed. | \[4] lines 653–711, \[11], [U-0523] (`single-source`). |
 //! | SC BASIC II A / II B / III A / III B | All have 32 KiB ROM at $0000–7FFF. II A uses internal RAM only. II B adds 2 KiB at $8000–87FF. III A adds 16 KiB at $8000–BFFF. These retain internal RAM at $C000. III B supplies 32 KiB at $8000–FFFF and supplants internal RAM. These are distinct physical configurations even when ROM size matches. | \[1] §2-8 (`official`), \[2] §§2–3 (`hw-measured` RAM-disable experiment on one Level III). |
 //! | Loretta no Shouzou | Reported PCB 171-5363-01 with Sega 315-5208. Use the `Sega mapper protocol` (`crates/top-core/src/sms/mod.rs`) for banked ROM (three 16 KiB windows, first KiB fixed, $FFFD–FFFF page latches). CPU writes through the upper work-RAM region still strobe cartridge registers. This part uses three page bits, exposing up to 128 KiB. Its physical power-on page selection is open in [U-0456]. | \[13] (`single-source` for this cartridge). |
-//! | Terebi Oekaki | 8 KiB ROM at zero. $6000 selects tablet axis, $8000 reads pen/busy status, $A000 reads axis data. | \[2] §3 (`single-source`). |
+//! | Terebi Oekaki | 8 KiB ROM at zero. $6000 selects tablet axis, $8000 reads pen/busy status, $A000 reads axis data. The interface is modelled in `tablet` (`crates/top-cart/src/sms/tablet.rs`). No board decodes it yet. | \[2] §3 (`single-source`). |
 //! | SC Survivors Mk II multicart | Lower 32 KiB is a selected ROM block, upper 32 KiB RAM. Writes $E0–FF select ROM. D7 clear selects block 63, D7 set uses D6 as block bit 5 and D4:0 as low bits. | \[4] lines 1117–1153 (`single-source`). |
 //!
 //! **Othello Multivision.** The FG-1000/2000 model has 2 KiB RAM mirrored every $800 at $C000–FFFF, onboard Othello when empty, and a cartridge window through $BFFF. Sound and VDP use the SG ranges. In $C0–FF the low three address bits select keypad groups 0–3 (1–6, 7–0, A–F, G/H), or pad banks 4/6 and 5/7. Keys pull low, starting at D0 in each group. FG-2000 adds the second controller. Cartridge insertion takes precedence in the model. The electrical selection is [U-0523]. \[3] lines 174–193, 244–268, 353–408, 545–571 (`single-source`).
@@ -59,6 +59,7 @@
 mod header;
 mod mapper;
 mod sg_exceptions;
+pub mod tablet;
 
 use alloc::boxed::Box;
 use top_state::{MemBlock, MemClass, MemId};

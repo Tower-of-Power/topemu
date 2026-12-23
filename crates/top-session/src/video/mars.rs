@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{DacProfile, Field, FrameRef, PixelFormat, Ratio, Surface, Vec, cells, colour};
+use super::{DacProfile, DotCells, Field, FrameRef, Palette, PixelFormat, Ratio, Surface, Vec};
 
 /// Host-only pixel buffer for an adapter view. All panes share the MD time grid.
 #[derive(Clone, Default)]
@@ -11,19 +11,7 @@ pub(crate) struct MarsPicture {
     height: u32,
     aspect: Option<Ratio>,
 }
-/// Active composite pixels only, independent of the desktop view or its clock grid.
-pub(crate) struct MarsSnapshot {
-    pub(crate) info: top_host_api::FieldInfo,
-    width: u32,
-    height: u32,
-    aspect: Ratio,
-    rgb: alloc::boxed::Box<[u8]>,
-}
-impl crate::rewind::RewindPicture for MarsSnapshot {
-    fn retained_bytes(&self) -> usize {
-        core::mem::size_of::<Self>() + self.rgb.len()
-    }
-}
+
 impl MarsPicture {
     pub(crate) fn digest(&self, profile: DacProfile) -> crate::SurfaceDigest {
         use top_state::{Pod, Xxh64};
@@ -118,37 +106,17 @@ impl MarsPicture {
         layout.active = area;
     }
 
-    pub(crate) fn snapshot(&self) -> MarsSnapshot {
-        MarsSnapshot {
-            info: self.info.unwrap(),
-            width: self.width,
-            height: self.height,
-            aspect: self.aspect.unwrap(),
-            rgb: self
-                .pixels
-                .chunks_exact(4)
-                .flat_map(|p| {
-                    let [_, r, g, b] = u32::from_ne_bytes(p.try_into().unwrap()).to_be_bytes();
-                    [r, g, b]
-                })
-                .collect(),
-        }
+    /// Show a stored picture without padding between its rows.
+    pub(crate) fn restore_frame(&mut self, info: &top_host_api::FieldInfo, frame: &FrameRef<'_>) {
+        self.composite_grid = None;
+        self.info = Some(*info);
+        self.width = frame.width;
+        self.height = frame.height;
+        self.aspect = Some(frame.aspect);
+        self.pixels.clear();
+        self.pixels.extend_from_slice(frame.pixels);
     }
 
-    pub(crate) fn restore(&mut self, snapshot: &MarsSnapshot) {
-        self.composite_grid = None;
-        self.info = Some(snapshot.info);
-        self.width = snapshot.width;
-        self.height = snapshot.height;
-        self.aspect = Some(snapshot.aspect);
-        self.pixels.clear();
-        self.pixels.extend(
-            snapshot
-                .rgb
-                .chunks_exact(3)
-                .flat_map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]).to_ne_bytes()),
-        );
-    }
     pub(crate) fn frame<'a>(&'a self, info: &'a top_host_api::FieldInfo) -> FrameRef<'a> {
         FrameRef {
             pixels: &self.pixels,
@@ -187,6 +155,7 @@ impl MarsPicture {
         self.pixels.resize(stride * height * 4, 0);
         self.pixels.fill(0);
         let layered = view != S32xView::Composite;
+        let palette = Palette::new(profile.table(crate::MD_VIDEO));
         let sources = if layered { layers } else { None };
         for (field, is_composite) in sources
             .map(|layer| (layer, false))
@@ -220,14 +189,17 @@ impl MarsPicture {
                     .map_or(0, |cut| usize::try_from(cut.offset).unwrap_or(usize::MAX));
                 for span in &field.spans[line.spans.start as usize..line.spans.end as usize] {
                     let dot = usize::try_from(span.period).unwrap_or(0);
-                    let mut tick =
+                    let tick =
                         offset.saturating_add(usize::try_from(span.start).unwrap_or(usize::MAX));
+                    let mut dots = DotCells::new(tick, dot, period);
+                    let edge = |cell: usize| cell.saturating_sub(x).min(width);
+                    // A dot starts where the one before it ends.
+                    let mut right = edge(dots.cell);
                     for &code in &field.codes
                         [span.first as usize..span.first as usize + usize::from(span.count)]
                     {
-                        let left = cells(tick, period).saturating_sub(x).min(width);
-                        tick = tick.saturating_add(dot);
-                        let right = cells(tick, period).saturating_sub(x).min(width);
+                        let left = right;
+                        right = edge(dots.advance());
                         let rgb = if u32::from(code.source_tag())
                             == top_core::av::SourceId::MarsVdp as u32
                         {
@@ -248,7 +220,7 @@ impl MarsPicture {
                             }
                             .to_ne_bytes()
                         } else {
-                            colour(crate::MD_VIDEO, profile.table(crate::MD_VIDEO), code)
+                            palette.colour(code)
                         };
                         for pixel in row_pixels[left * 4..right * 4].chunks_exact_mut(4) {
                             pixel.copy_from_slice(&rgb);

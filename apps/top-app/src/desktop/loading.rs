@@ -159,6 +159,14 @@ impl Load {
     }
 }
 
+/// Whether a setting that preparation reads differs.
+pub(super) fn staging_changed(old: &Config, new: &Config) -> bool {
+    old.bios != new.bios
+        || old.options != new.options
+        || old.game_options != new.game_options
+        || old.game_boards != new.game_boards
+}
+
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Discard publication rights, without waiting for or stopping the worker.
     pub(super) fn discard_load(&mut self, reason: &'static str) {
@@ -173,7 +181,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// The launch being prepared, for the shell's loading state.
     pub(super) fn launch_pending(&self) -> Option<&Pending> {
-        self.loading.as_ref().map(|load| &load.pending)
+        self.loading
+            .as_ref()
+            .map(|load| &load.pending)
+            .or_else(|| self.queued.as_ref().map(|queued| &queued.pending))
+            .or_else(|| self.starting.as_ref().map(|starting| &starting.pending))
+            .or_else(|| self.starting_two.as_ref().map(|two| &two.pending))
     }
 
     /// Settings or data folders that preparation read changed under a queued
@@ -251,7 +264,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    fn pending(&self, source: &Source) -> Pending {
+    pub(super) fn pending(&self, source: &Source) -> Pending {
         Pending {
             title: source.title(),
             game: None,
@@ -271,6 +284,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             ));
             return;
         }
+        if let Some(starting) = &mut self.starting
+            && starting.source == *source
+        {
+            starting.pending.game = Some(id);
+            return;
+        }
         self.request_open_source(source);
         if let Some(load) = &mut self.loading {
             load.pending.game = Some(id);
@@ -281,6 +300,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// queued cartridge request before doing any fallible work.
     pub(super) fn begin_launch(&mut self) {
         self.discard_load("superseded");
+        self.discard_start("superseded");
         self.opened_whole = None;
         self.library_settings = None;
         self.disc_prompt = None;
@@ -291,6 +311,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;
         self.import = None;
+        self.disc_search = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;
         self.mdplus_import = None;
@@ -299,6 +320,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.xband_prompt = None;
         self.xband_file_picker = None;
         self.tape_picker = None;
+        self.patch_file = None;
     }
 
     pub(super) fn begin_game_picker(&mut self) {
@@ -568,13 +590,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         // Check before polling even an already-completed result: edits can
         // arrive between preparation and installation. Input/presentation
         // bindings are rebuilt at switch time; these tables affect staging.
-        if self.loading.as_ref().is_some_and(|load| {
-            let current = &self.config.settings;
-            load.settings.bios != current.bios
-                || load.settings.options != current.options
-                || load.settings.game_options != current.game_options
-                || load.settings.game_boards != current.game_boards
-        }) {
+        if self
+            .loading
+            .as_ref()
+            .is_some_and(|load| staging_changed(&load.settings, &self.config.settings))
+        {
             self.restart_load("settings_changed", Problem::settings_changed);
             return true;
         }
@@ -589,7 +609,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     load.source.path.display(),
                     (self.clock.now().saturating_sub(load.pending.started)).as_secs_f64()
                 ));
-                self.finish_open(Ok(*staged))
+                let opened = self.finish_open(Ok(*staged));
+                if let Some(queued) = &mut self.queued {
+                    queued.pending = load.pending;
+                } else if let Some(starting) = &mut self.starting {
+                    starting.pending = load.pending;
+                }
+                opened
             }
             Ok(Prepared::Mode1Edit(edit)) => {
                 match self.apply_mode1_edit(&edit) {

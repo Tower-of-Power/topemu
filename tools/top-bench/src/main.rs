@@ -28,7 +28,8 @@ mod ngp;
 mod snes;
 mod tdo;
 
-const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-heavy|gba-rom|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-wide|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-wide|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nSNES options: --snes-export FILE, --snes-hold";
+#[allow(clippy::struct_excessive_bools)] // Independent switches of the command line.
 struct Options {
     workload: String,
     warmup: u32,
@@ -40,6 +41,8 @@ struct Options {
     exhaustive: bool,
     snes_export: Option<PathBuf>,
     snes_hold: bool,
+    /// Run a bench with early starts (ADR-0040 §2.12.1).
+    early_starts: bool,
 }
 impl Options {
     fn parse() -> Result<Self, String> {
@@ -54,6 +57,7 @@ impl Options {
             exhaustive: false,
             snes_export: None,
             snes_hold: false,
+            early_starts: false,
         };
         let mut args = env::args().skip(1).peekable();
         if args.peek().is_some_and(|s| !s.starts_with('-')) {
@@ -70,6 +74,10 @@ impl Options {
             }
             if key == "--snes-hold" {
                 result.snes_hold = true;
+                continue;
+            }
+            if key == "--early-starts" {
+                result.early_starts = true;
                 continue;
             }
             let value = args.next().ok_or(USAGE)?;

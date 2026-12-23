@@ -282,12 +282,19 @@ impl RuntimeSession for TdoRuntimeSession {
         }
     }
 
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.session.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         self.session.set_cheats(patches)
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
-        (self.session.integrity_mode(), false)
+        (
+            self.session.integrity_mode(),
+            self.session.outside_writes() != 0,
+        )
     }
 
     fn poll_durable(&mut self) {

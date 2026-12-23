@@ -43,6 +43,14 @@ The development audio projection integrates rectangular pulses and mixes
 them on the existing PCM grid with a provisional gain of ±8192 per enabled
 pin (U-0007). Strict inspection reports the timing and gain assumptions.
 
+Two same-edge cases are project choices and are reported to strict
+inspection: a push on a period edge lands after that edge's pop (so it never
+evicts the sample being consumed), and an MD push and an SH-2 push into the
+same FIFO on one edge apply in the board's lane order. A status read on a
+period edge returns the occupancy from before the pop. The divider after a
+stop and restart is zero; this is provisional and deliberately not pinned
+by a test.
+
 ## Output reconstruction baseline (2026-12-09)
 
 The [PWM output contract](../../crates/top-audio/src/pwm.rs) now adopts the owner-selected

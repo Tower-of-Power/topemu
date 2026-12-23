@@ -233,6 +233,60 @@ fn host_timing_changes_neither_states_nor_log() {
     assert_eq!(jittery.2, seats);
 }
 
+fn assert_prefix<T: PartialEq + std::fmt::Debug>(short: &[T], long: &[T]) {
+    assert!(short.len() <= long.len());
+    assert_eq!(short, &long[..short.len()]);
+}
+
+#[test]
+fn early_starts_change_neither_states_nor_log() {
+    let play = |early: bool| {
+        let script = [
+            (3, START, true),
+            (4, START, false),
+            (9, Control::Gamepad(0, Button::A), true),
+            (30, Control::Gamepad(0, Button::A), false),
+        ];
+        // Machines of one rate stand together at every instant.
+        let rig = Rig::new(&[60, 60], &script, both(), |_, _| Duration::ZERO);
+        rig.run(BenchCommand::SetEarlyStarts(early));
+        rig.players[0].stop_after(40);
+        rig.run(BenchCommand::Resume);
+        rig.players[0].wait_for_stop();
+        assert!(rig.bench.state().paused);
+        let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
+            panic!("no log")
+        };
+        let seats: Vec<_> = rig
+            .players
+            .iter()
+            .map(|p| {
+                let pads: Vec<_> = p.pads.try_iter().collect();
+                let digests = p.digests.lock().unwrap().clone();
+                (pads, digests)
+            })
+            .collect();
+        (log, seats, rig.bench.state().turns)
+    };
+    let (log, seats, turns) = play(false);
+    let (early_log, early_seats, early_turns) = play(true);
+    // With early starts the stop pauses the bench behind the turns that
+    // began beside the stopped one, so it may stand one turn further. Up to
+    // where the one-thread run stands, the two are the same run.
+    assert!(turns > 60, "{turns}");
+    assert!(
+        (turns..=turns + 1).contains(&early_turns),
+        "{turns} {early_turns}"
+    );
+    assert_prefix(log.records(), early_log.records());
+    assert!(!log.records().is_empty());
+    for ((pads, digests), (early_pads, early_digests)) in seats.iter().zip(&early_seats) {
+        assert_prefix(pads, early_pads);
+        assert_prefix(digests, early_digests);
+        assert!(digests.len() > 30);
+    }
+}
+
 #[test]
 fn a_tap_between_two_fields_of_a_slower_machine_is_kept_for_it() {
     // The polls are at the instants of the fast machine. The slow one is not
@@ -574,4 +628,60 @@ fn slots_belong_to_one_bench() {
         other.command(BenchCommand::Load(state)),
         Err(BenchCommandError::Load(LoadError::Identity(_)))
     ));
+}
+
+fn native_seat(save: Option<&[u8]>) -> FieldSeat {
+    let opened = driver::Opened {
+        session: Box::new(crate::tests::native(save)),
+        saves: Vec::new(),
+        pce_save_dir: None,
+        refused: Vec::new(),
+        content: Vec::new(),
+    };
+    let (seat, _) = FieldSeat::open(opened, "md".into(), [1; 32], [2; 32]).unwrap();
+    seat
+}
+
+#[test]
+fn a_mega_drive_seat_names_its_cartridge_save_and_straps() {
+    use top_workbench::Seat;
+
+    let mut session = crate::tests::native(None);
+    let fresh = session.persisted_save().to_vec();
+    assert!(!fresh.is_empty(), "the fixture has a battery");
+    let mut played = fresh.clone();
+    played[0] ^= 0xff;
+
+    let seat = native_seat(Some(&played));
+    let row = seat.manifest().unwrap();
+    assert_eq!(row.law.epoch, session.behaviour_epoch());
+    assert_eq!(row.law.schema, session.schema_digest());
+    let [console] = &row.consoles[..] else {
+        panic!("one console")
+    };
+    assert_eq!(console.media[0].size, 0x800);
+    assert_eq!(console.durable[0].bytes, played);
+    let keys: Vec<_> = console.boot.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["cartridge_board", "straps"]);
+    // The list has the whole schema, not only what the report names.
+    for option in top_host_api::CoreSession::options(&mut session).schema() {
+        assert!(row.entries.iter().any(|entry| entry.id == option.key));
+    }
+
+    // Another save is another machine to replay, with the same law.
+    let other = native_seat(None);
+    assert_ne!(other.identity().media, seat.identity().media);
+    assert_eq!(other.identity().options, seat.identity().options);
+    assert_eq!(other.identity().law, seat.identity().law);
+}
+
+#[test]
+fn a_mega_drive_hash_follows_the_state() {
+    let mut session = crate::tests::native(None);
+    let start = RuntimeSession::state_hash(&mut session).unwrap();
+    assert_eq!(RuntimeSession::state_hash(&mut session), Ok(start));
+    let mut save = session.persisted_save().to_vec();
+    save[0] ^= 0xff;
+    let mut other = crate::tests::native(Some(&save));
+    assert_ne!(RuntimeSession::state_hash(&mut other), Ok(start));
 }

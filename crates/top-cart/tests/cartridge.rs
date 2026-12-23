@@ -954,6 +954,115 @@ fn read_selected_multicarts_effect_after_sampling() {
     }
 }
 
+// official (S29GL064N data sheet): commands, geometry and the CFI words. The
+// accesses are the ones that the devkit's save library makes.
+#[test]
+fn flash_header_board_answers_the_devkit_library() {
+    let mut rom = vec![0; 0x400];
+    rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+    rom[0x1b0..0x1bc].copy_from_slice(b"FL\0\x20\0\x3e\0\0\0\x3f\xff\xff");
+    let image = Image::load(&rom, Format::Raw).unwrap();
+    let flash = image.header().unwrap().flash_save().unwrap();
+    let mut cart = cart(
+        &rom,
+        Board {
+            save: Save::Flash(flash),
+            ..board(Mapper::Linear)
+        },
+    );
+    assert_eq!(cart.export_save(), vec![0xff; 0x2_0000]);
+
+    word(&mut cart, 0xaa, 0x98);
+    let cfi = |cart: &mut Cartridge, at: u32| read_word(cart, 2 * at) & 0xff;
+    for (at, value) in [
+        (0x10, 0x51),
+        (0x11, 0x52),
+        (0x12, 0x59),
+        (0x13, 0x02),
+        (0x15, 0x40),
+        (0x27, 0x17),
+        (0x2c, 0x02),
+        (0x2d, 0x07),
+        (0x2f, 0x20),
+        (0x31, 0x7e),
+        (0x34, 0x01),
+        (0x40, 0x50),
+        (0x4f, 0x02),
+        (0x50, 0x01),
+    ] {
+        assert_eq!(cfi(&mut cart, at), value, "CFI word {at:#x}");
+    }
+    word(&mut cart, 0, 0xf0);
+
+    let command = |cart: &mut Cartridge, value| {
+        word(cart, 0xaaa, 0xaa);
+        word(cart, 0x554, 0x55);
+        word(cart, 0xaaa, value);
+    };
+    for at in [0x3e_0000, 0x3f_fffe] {
+        command(&mut cart, 0xa0);
+        word(&mut cart, at, 0x1234);
+        assert_eq!(read_word(&mut cart, at), 0x1234);
+    }
+    assert_eq!(cart.export_save()[..2], [0x12, 0x34]);
+    // An erase clears its own 64 KiB sector only.
+    command(&mut cart, 0x80);
+    word(&mut cart, 0xaaa, 0xaa);
+    word(&mut cart, 0x554, 0x55);
+    word(&mut cart, 0x3e_0000, 0x30);
+    assert_eq!(read_word(&mut cart, 0x3e_0000), 0xffff);
+    assert_eq!(read_word(&mut cart, 0x3f_fffe), 0x1234);
+}
+
+// hw-measured (RetroShock `2in1fdcs`): the reset line toggles the ROM enables.
+#[test]
+fn codemasters_pair_changes_rom_on_each_reset() {
+    let pair = board(Mapper::Codemasters2In1 { split: WINDOW });
+    let rom = tagged(3, WINDOW as usize);
+    let mut cart = cart(&rom, pair);
+    assert_eq!(value(&cart, 0), 0);
+    assert_eq!(read(&cart, WINDOW, Size::Word).mask, 0);
+    // No write reaches the selection.
+    word(&mut cart, 0, 1);
+    word(&mut cart, REG, 1);
+    assert_eq!(value(&cart, 0), 0);
+    cart.reset();
+    assert_eq!(value(&cart, 0), 1);
+    assert_eq!(value(&cart, 2 * WINDOW - 1), 2);
+    assert_eq!(read(&cart, 2 * WINDOW, Size::Word).mask, 0);
+    cart.reset();
+    assert_eq!(value(&cart, 0), 0);
+
+    let identity = MachineIdentity {
+        fingerprint: [0; 16],
+        behaviour_epoch: 0,
+        tables: 0,
+        continuations: &[],
+        host_event_capacity: 0,
+    };
+    let make = |id| {
+        let cart = Cartridge::new(Image::load(&rom, Format::Raw).unwrap(), pair, *b"test");
+        Synced::new(cart.unwrap(), NonZeroU64::new(id).unwrap(), &identity).unwrap()
+    };
+    let mut original = make(1);
+    let mut restored = make(2);
+    original.sys.reset();
+    let mut scratch = Scratch::new(CartScalars::power_on());
+    let mut state = vec![0; size_bound(&original)];
+    encode(&original, Form::Positional, &mut state, &mut scratch).unwrap();
+    decode(&mut restored, Form::Positional, &state, &mut scratch).unwrap();
+    assert_eq!(value(&restored.sys, 0), 1);
+
+    // Both ROMs are needed, and the first is a whole part.
+    for (split, bytes) in [(WINDOW, WINDOW), (0, WINDOW), (0x6_0000, 2 * WINDOW)] {
+        let image = Image::load(&vec![0; bytes as usize], Format::Raw).unwrap();
+        assert!(matches!(
+            Cartridge::new(image, board(Mapper::Codemasters2In1 { split }), *b"test"),
+            Err(CartError::Board)
+        ));
+    }
+}
+
 #[test]
 fn sf_board_controls_and_reset() {
     // Reference-model only (G5 / P3).
@@ -1712,6 +1821,174 @@ fn cfi_patch_persists_changes_outside_the_save_span_and_rejects_invalid_bytes() 
     *patch.last_mut().unwrap() = 1;
     assert!(restored.import_flash_patch(&patch).is_err());
     assert_eq!(read_word(&mut restored, 0x200), 0x1234);
+}
+
+/// KM28C16 on the odd lane: 1000 ticks per ms, so the load window is 100 ticks
+/// and the write cycle 2000.
+fn parallel_eeprom_board() -> Board {
+    Board {
+        save: Save::Parallel(ParallelSave {
+            start: RAM + 1,
+            end: RAM + 0xfff,
+            bytes: 2048,
+            lane: Lane::Odd,
+            gate: SaveGate::Always,
+            kind: ParallelKind::ParallelEeprom,
+            retained: true,
+            other_lane_rom: true,
+        }),
+        ..board(Mapper::Linear)
+    }
+}
+
+fn byte_at(cart: &mut Cartridge, addr: u32, data: u8, edge: u64) {
+    cart.apply(
+        &req(addr, Size::Byte, CycleKind::Write, u16::from(data)),
+        Time::md(edge),
+    );
+}
+
+// official (KM28C16 data sheet, page write and DATA polling).
+#[test]
+fn parallel_eeprom_programs_one_page_after_the_write_cycle() {
+    let mut cart = cart(&tagged(1, WINDOW as usize), parallel_eeprom_board());
+    // No `$A130F1` write: the board has no latch for it.
+    assert_eq!(
+        read(&cart, RAM + 1, Size::Byte),
+        Driven {
+            data: 0xff,
+            mask: 0xff
+        }
+    );
+    // Any order within a page; a byte loaded twice keeps the later value.
+    byte_at(&mut cart, RAM + 0x47, 0x11, 0);
+    byte_at(&mut cart, RAM + 0x41, 0x92, 100);
+    byte_at(&mut cart, RAM + 0x47, 0x13, 200);
+    assert_eq!(cart.next_output_change(), Time::md(2200));
+    // Seven pins float at every address while D7 reads inverted.
+    for addr in [RAM + 0x47, RAM + 1, RAM + 0xfff] {
+        assert_eq!(
+            read(&cart, addr, Size::Byte),
+            Driven {
+                data: 0x80,
+                mask: 0x80
+            }
+        );
+    }
+    byte_at(&mut cart, RAM + 0x43, 0xe5, 300);
+    assert_eq!(
+        read(&cart, RAM + 1, Size::Byte),
+        Driven {
+            data: 0,
+            mask: 0x80
+        }
+    );
+    // The page closed 100 ticks after the last byte.
+    byte_at(&mut cart, RAM + 0x45, 0x77, 401);
+    assert_eq!(cart.next_output_change(), Time::md(2300));
+    cart.advance_to(Time::md(2299));
+    assert_eq!(cart.export_save()[0x20], 0xff);
+    cart.advance_to(Time::md(2300));
+    assert_eq!(&cart.export_save()[0x20..0x24], &[0x92, 0xe5, 0xff, 0x13]);
+    assert_eq!(cart.next_output_change(), Time::md(u64::MAX));
+    assert_eq!(value(&cart, RAM + 0x41), 0x92);
+    // A write at the end of a cycle starts the next one.
+    byte_at(&mut cart, RAM + 0xfff, 0x5a, 3000);
+    byte_at(&mut cart, RAM + 1, 0xa5, 5000);
+    assert_eq!(cart.export_save()[0x7ff], 0x5a);
+    assert_eq!(cart.next_output_change(), Time::md(7000));
+}
+
+#[test]
+fn parallel_eeprom_takes_the_page_of_the_last_byte_and_only_its_lane() {
+    let mut cart = cart(&tagged(1, WINDOW as usize), parallel_eeprom_board());
+    byte_at(&mut cart, RAM + 3, 0x21, 0);
+    byte_at(&mut cart, RAM + 0x40, 0x99, 10); // Even lane: no strobe.
+    assert_eq!(cart.next_output_change(), Time::md(2000));
+    byte_at(&mut cart, RAM + 0x81, 0x22, 20);
+    cart.advance_to(Time::md(2020));
+    assert_eq!(&cart.export_save()[..2], &[0xff, 0xff]);
+    assert_eq!(&cart.export_save()[0x40..0x42], &[0x22, 0x21]);
+    let saved = cart.export_save().to_vec();
+    cart.import_save(&saved).unwrap();
+    assert_eq!(cart.export_save(), saved);
+}
+
+#[test]
+fn parallel_eeprom_write_survives_reset_and_a_snapshot() {
+    let identity = MachineIdentity {
+        fingerprint: [0; 16],
+        behaviour_epoch: 0,
+        tables: 0,
+        continuations: &[],
+        host_event_capacity: 0,
+    };
+    let make = |id| {
+        let cart = cart(&[], parallel_eeprom_board());
+        Synced::new(cart, NonZeroU64::new(id).unwrap(), &identity).unwrap()
+    };
+    let mut original = make(1);
+    let mut restored = make(2);
+    byte_at(&mut original.sys, RAM + 0x21, 0x4b, 0);
+    byte_at(&mut original.sys, RAM + 0x3f, 0x00, 50);
+    original.set_cut(Time::md(60));
+    let mut scratch = Scratch::new(CartScalars::power_on());
+    let mut state = vec![0; size_bound(&original)];
+    encode(&original, Form::Positional, &mut state, &mut scratch).unwrap();
+    decode(&mut restored, Form::Positional, &state, &mut scratch).unwrap();
+    restored.sys.reset();
+    let done = restored.sys.next_output_change();
+    assert_eq!(done, Time::md(2050));
+    assert_eq!(value(&restored.sys, RAM + 1), 0x80);
+    restored.sys.advance_to(Time::md(done.edge - 1));
+    assert_eq!(restored.sys.export_save()[0x10], 0xff);
+    restored.sys.advance_to(done);
+    original.sys.advance_to(done);
+    assert_eq!(restored.sys.export_save()[0x10], 0x4b);
+    assert_eq!(restored.sys.export_save()[0x1f], 0);
+    assert_eq!(restored.sys.export_save(), original.sys.export_save());
+}
+
+#[test]
+fn parallel_eeprom_refuses_boards_outside_its_part() {
+    let good = parallel_eeprom_board();
+    let Save::Parallel(save) = good.save else {
+        unreachable!()
+    };
+    let refused = |board| {
+        let image = Image::load(&[0; 0x200], Format::Raw).unwrap();
+        matches!(
+            Cartridge::new(image, board, *b"test"),
+            Err(CartError::Board)
+        )
+    };
+    assert!(!refused(good));
+    let ssf = Board {
+        mapper: Mapper::Ssf,
+        ..good
+    };
+    assert!(refused(ssf));
+    for changed in [
+        ParallelSave {
+            bytes: 4096,
+            end: RAM + 0x1fff,
+            ..save
+        },
+        ParallelSave {
+            retained: false,
+            ..save
+        },
+        ParallelSave {
+            lane: Lane::Both,
+            start: RAM,
+            ..save
+        },
+    ] {
+        assert!(refused(Board {
+            save: Save::Parallel(changed),
+            ..good
+        }));
+    }
 }
 
 fn eeprom_programming_snapshot() -> (Synced<Cartridge>, Synced<Cartridge>, Time) {

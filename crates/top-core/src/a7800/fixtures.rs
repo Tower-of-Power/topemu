@@ -47,6 +47,7 @@ impl A7800 {
             None,
             None,
             None,
+            None,
             Some(A2600Scheme::Rom4K),
         )
     }
@@ -115,6 +116,7 @@ impl A7800 {
             instance,
             None,
             hsc,
+            None,
             None,
             None,
         )

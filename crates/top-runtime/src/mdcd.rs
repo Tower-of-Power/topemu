@@ -19,7 +19,7 @@ use std::{
 use top_host_api::{CoreSession, PortSet, StateError};
 use top_session::{Format, MdSettings, NativeSession, WriteAck};
 
-use crate::{RuntimeSession, firmware};
+use crate::{RuntimeSession, firmware, session::RuntimeRewind};
 
 /// Admitted disc-boot firmware and an empty or prepared disc set. BRAM is checked before a
 /// replacement session is published and persisted through the regional store.
@@ -687,6 +687,18 @@ impl MdCdMedia {
 }
 
 impl RuntimeSession for NativeSession<top_core::MdCd> {
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.picture()
+    }
+
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NativeSession::<top_core::MdCd>::set_cheats(self, patches)
     }

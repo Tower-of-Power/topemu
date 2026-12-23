@@ -54,7 +54,7 @@ depends on the submapper, board configuration and emulation status.
 
 | Support tier | Header evidence |
 | --- | --- |
-| Tier 1 Core | NROM (0), discrete boards (2, 3, 7, 11, 34, 66, 71), MMC1 (1), MMC3/MMC6/DxROM (4, 206), MMC2/MMC4 latches (9, 10), VRC2/4 (21, 22, 23, 25), FME-7 (69) |
+| Tier 1 Core | NROM (0), discrete boards (2, 3, 7, 11, 34, 66, 71), MMC1 (1, 155), MMC3/MMC6/DxROM (4, 206), MMC2/MMC4 latches (9, 10), VRC2/4 (21, 22, 23, 25), FME-7 (69) |
 | Tier 1 Expansion Audio | VRC6 (24, 26), VRC7 (85), N163 (19), MMC5 (5) |
 | FDS | Headered or headerless Famicom Disk System and Quick Disk containers |
 | NSF / Music | NSF and NSFe signatures |
@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 31 tier-2 mapper IDs. Together with the
-18 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-54 cartridge mapper IDs.
+The staged loader and core implement 81 tier-2 mapper IDs. Together with the
+19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
+105 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -119,16 +119,34 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | --- | --- |
 | Bandai FCG and LZ93D50 | 16.0/4/5, 153.0, 159.0 |
 | MMC3 TxSROM and TQROM | 118.0, 119.0 |
+| MMC3 multi-game boards | 37.0, 47.0 |
 | Nintendo UNROMA and UN1ROM | 180.0/1/2, 94.0/1/2 |
+| Nintendo CPROM | 13.0 |
+| Nintendo CNROM with CHR-ROM disable | 185.4/5/6/7 |
+| Nintendo NES-EVENT | 105.0 |
 | Irem IF-12 and Jaleco JF-16 | 78.0/1/3 |
 | Action 53 | 28.0 |
 | Jaleco SS 88006, JF-05/10 and JF-11/14 | 18.0, 87.0, 140.0 |
-| Irem G-101 and H3001 | 32.0/1, 65.0 |
-| Taito TC0190, TC0690, X1-005 and X1-005A | 33.0, 48.0/1, 80.0, 207.0 |
-| Tengen RAMBO-1 | 64.0 |
-| Sunsoft-1, Sunsoft-2 and Sunsoft-4 | 184.0, 93.0, 68.0/1 |
+| Jaleco JF-13, JF-17 and the JF-17 variant | 86.0, 72.0, 92.0 |
+| Irem G-101, H3001 and TAM-S1 | 32.0/1, 65.0, 97.0 |
+| Irem board with split nametable RAM (77) | 77.0 |
+| Cony and Yoko boards | 83.0/1/2 |
+| Taito TC0190, TC0690, X1-005, X1-005A and X1-017 | 33.0, 48.0/1, 80.0, 207.0, 552.0 |
+| Tengen RAMBO-1 and 800008 | 64.0, 148.0 |
+| Sunsoft-1, Sunsoft-2, Sunsoft-3 and Sunsoft-4 | 184.0, 93.0 and 89.0, 67.0, 68.0/1 |
 | Bandai 74x161/161/32 | 70.0, 152.0 |
-| Konami VRC1 | 75.0 |
+| Konami VRC1 and VRC3 | 75.0, 73.0 |
 | AVE NINA-03/06 and HES multicart | 79.0, 113.0 |
 | Namco 3433/3443, 3453, 175 and 340 | 88.0, 154.0, 210.0/1/2 |
+| Namcot 3446 and 3425 | 76.0, 95.0 |
 | Camerica Quattro | 232.0/1 |
+| Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0, 163.0, 551.0 |
+| Sachen 8259A/B/C/D | 141.0, 138.0, 139.0, 137.0 |
+| Sachen SA-015/SA-630 and SA-020A | 150.0, 243.0 |
+| TXC 05-00002-010 and JV001 boards | 36.0, 132.0, 173.0, 136.0, 147.0, 172.0 |
+| Waixing 43-393 and FS308 (MMC3 clones with CHR-RAM) | 74.0, 192.0 |
+| Kasheng A9711/A9713, Waixing FS303 and FS309 (MMC3 clones) | 121.0, 195.0, 199.0 |
+| TXC 01-22017-000, Kasheng SFC-02B and scrambled MMC3 clones | 189.0, 115.0, 114.0/1 |
+| GA23C multicart, UNL-8237 and UNL-8237A | 45.0, 215.0/1 |
+| Mapper 112 (scrambled Namco 108 relative) | 112.0 |
+| Latch boards with work RAM and address-latch multicarts | 177.0, 240.0, 241.0, 227.0, 242.0 |

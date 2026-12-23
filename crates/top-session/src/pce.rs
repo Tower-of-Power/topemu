@@ -408,6 +408,12 @@ impl PceSession {
         Ok(())
     }
 
+    /// The enabled cheat patches.
+    #[must_use]
+    pub const fn cheats(&self) -> &Patches {
+        &self.cheats
+    }
+
     fn apply_cheats(&mut self) {
         if !self.integrity && !self.cheats.ram_is_empty() {
             apply_ram(
@@ -695,7 +701,7 @@ pub fn pce_option_schema() -> [OptionDef; 3] {
                 .collect(),
             default: "off".into(),
             takes_effect_on_load: false,
-            enhancement: Some(top_host_api::EnhancementClass::FinalPresentation),
+            enhancement: Some(top_host_api::EnhancementClass::InformedPresentation),
         },
         OptionDef {
             key: PCE_LCD_KEY.into(),

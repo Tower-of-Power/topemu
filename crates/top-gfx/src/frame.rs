@@ -88,6 +88,62 @@ impl OwnedFrame {
         self.layout.view(pixels)
     }
 }
+/// The bytes one draw shows: which stored picture, and where in it the
+/// shown view starts. Two equal values always name equal bytes for views of
+/// one size, pitch and format. Only [`Picture::content`] makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Content {
+    picture: u64,
+    origin: usize,
+}
+
+/// A place that holds the picture to show. [`Picture::set`] is the only way
+/// to change it, and it gives the new content an identity no other picture
+/// in the process ever had. The stored frame is lent out read-only, so
+/// changed pixels cannot keep an old identity. Moving or swapping the whole
+/// place keeps frame and identity together.
+#[derive(Debug, Default)]
+pub struct Picture {
+    frame: Option<OwnedFrame>,
+    id: u64,
+}
+
+impl Picture {
+    /// Store `frame` and return the one it replaces.
+    pub fn set(&mut self, frame: Option<OwnedFrame>) -> Option<OwnedFrame> {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        // Only uniqueness matters, not the order between threads.
+        self.id = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+        std::mem::replace(&mut self.frame, frame)
+    }
+
+    /// The identity of `view`, which must be a crop of the stored frame.
+    /// `None` for pixels that lie anywhere else.
+    #[must_use]
+    pub fn content(&self, view: FrameRef<'_>) -> Option<Content> {
+        let whole = self.frame.as_ref()?.as_frame().pixels;
+        // An offset inside the stored buffer. The address itself is never an
+        // identity, because buffers are recycled.
+        let origin = view
+            .pixels
+            .as_ptr()
+            .addr()
+            .checked_sub(whole.as_ptr().addr())?;
+        (origin.checked_add(view.pixels.len())? <= whole.len()).then_some(Content {
+            picture: self.id,
+            origin,
+        })
+    }
+}
+
+impl std::ops::Deref for Picture {
+    type Target = Option<OwnedFrame>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.frame
+    }
+}
+
 #[derive(Debug)]
 pub struct HwLease(pub u64);
 #[derive(Debug)]
@@ -196,6 +252,44 @@ mod tests {
         frame.refill(layout.view(&[9; 24]));
         assert!(!frame.is_raster_backed());
         assert_eq!(frame.as_frame(), layout.view(&[9; 24]));
+    }
+
+    #[test]
+    fn a_picture_changes_identity_with_its_content_and_its_crop() {
+        let layout = FrameLayout {
+            width: 1,
+            height: 1,
+            pitch: 4,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator: 1,
+                denominator: std::num::NonZeroU64::MIN,
+            },
+            field: None,
+        };
+        let pixels = [7; 8];
+        let mut picture = Picture::default();
+        assert_eq!(picture.content(layout.view(&pixels)), None);
+        picture.set(Some(layout.view(&pixels).into()));
+        let identity = |picture: &Picture, start: usize| {
+            let whole = picture.as_ref().unwrap().as_frame().pixels;
+            picture.content(layout.view(&whole[start..])).unwrap()
+        };
+        let first = identity(&picture, 0);
+        assert_eq!(identity(&picture, 0), first);
+        assert_ne!(identity(&picture, 4), first);
+        // Pixels stored elsewhere have no identity, even when they are equal.
+        assert_eq!(picture.content(layout.view(&pixels)), None);
+        // The same allocation comes back: the identity must still be new.
+        let recycled = picture.set(None);
+        assert_eq!(picture.content(layout.view(&pixels)), None);
+        picture.set(recycled);
+        assert_ne!(identity(&picture, 0), first);
+        // Moving the place moves the identity with the frame.
+        let before = identity(&picture, 0);
+        let moved = std::mem::take(&mut picture);
+        assert!(picture.is_none());
+        assert_eq!(identity(&moved, 0), before);
     }
 
     #[test]

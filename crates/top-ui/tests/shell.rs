@@ -482,6 +482,36 @@ fn fullscreen_cursor_stays_while_a_menu_or_dialog_is_open() {
     assert_ne!(script.frame(dialog, []).cursor_icon, CursorIcon::None);
 }
 
+/// Issue 235: with no game there is nothing for the bars to cover, and a
+/// pad has no pointer to bring to the top edge. Fullscreen keeps the bars
+/// then, with no pointer anywhere, and hides them again over a game.
+#[test]
+fn fullscreen_without_a_game_keeps_the_bars() {
+    let mut script = UiScript::default();
+    let idle = ShellModel {
+        fullscreen: true,
+        ..Default::default()
+    };
+    script.frame(idle, []);
+    let frame = script.frame(idle, []);
+    for menu in ["Game", "Settings", "View", "Tools", "Help"] {
+        frame.node(Role::Button, menu);
+    }
+    // East on a pad is Escape, and still leaves fullscreen.
+    assert_eq!(
+        script.press(idle, Key::Escape).output.commands,
+        [ShellCommand::ToggleFullscreen]
+    );
+
+    let playing = ShellModel {
+        fullscreen: true,
+        ..running(&EMPTY)
+    };
+    script.frame(playing, []);
+    let frame = script.frame(playing, []);
+    assert!(frame.find(Role::Button, "Game").is_none());
+}
+
 #[test]
 fn escape_closes_a_menu_before_it_leaves_fullscreen() {
     let model = ShellModel {
@@ -5284,6 +5314,7 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
         A::HideInterface,
         c(ShellCommand::SetIntegerScaling(true)),
         c(ShellCommand::FindHacks(None)),
+        c(ShellCommand::ApplyPatchFile(None)),
         c(ShellCommand::About),
         c(ShellCommand::SetAudience(Audience::Developer)),
     ];

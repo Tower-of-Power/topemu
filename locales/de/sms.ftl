@@ -31,3 +31,11 @@ debug-sms-fault-prompt = Hilf mir, die Ursache für diese Meldung beim Master Sy
 debug-sms-fault-spacing = Daten zu schnell an den VDP gesendet
 # Context: Master System Guest faults panel, description (also in the copied prompt): $line is a picture line; the other values are CPU cycle counts, with $bound the minimum Sega documents. VDP is the video chip. Room: a paragraph.
 debug-sms-fault-spacing-text = In Bildzeile { $line } griff der Z80 nach { $measured } Takten erneut auf den Datenport des VDP zu. Sega dokumentiert mindestens { $bound }, solange das Bild gezeichnet wird. Kürzester gemessener Abstand: { $worst }. Echte Hardware kann die Daten verlieren. Übertrage sie in der vertikalen Austastlücke oder verlangsame die Schleife.
+# Context: Master System Guest faults panel, title: the game changed colours while the picture was drawn. Room: ~48 characters.
+debug-sms-fault-palette = Palette im sichtbaren Bild geändert
+# Context: Master System Guest faults panel, description (also in the copied prompt): $line and $column are the position in the picture. Room: a paragraph.
+debug-sms-fault-palette-text = In Bildzeile { $line }, etwa bei Pixel { $column }, schrieb der Z80 in den Farbspeicher. Laut Segas Handbuch zum Game Gear flackert das Bild, wenn die Palette beim Zeichnen beschrieben wird. Die Farbe wird gespeichert. Beschreibe die Palette in der vertikalen oder horizontalen Austastlücke.
+# Context: Master System Guest faults panel, title: the game read an I/O port that no device on this console answers. Room: ~48 characters.
+debug-sms-fault-port = Port ohne Antwort gelesen
+# Context: Master System Guest faults panel, description (also in the copied prompt): $port is a hexadecimal port number such as $DE. $DC and $DD are port numbers, keep them. Room: a paragraph.
+debug-sms-fault-port-text = Der Z80 las den E/A-Port { $port }, auf den in dieser Konsole kein Baustein antwortet. Der Wert hängt vom Konsolenmodell ab, das Spiel kann sich auf echter Hardware also anders verhalten. Lies die Controller über $DC und $DD.

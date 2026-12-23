@@ -24,6 +24,10 @@ use std::{
     ffi::{CStr, c_void},
     io,
     ptr::{self, NonNull},
+    sync::{
+        Arc,
+        atomic::{AtomicPtr, Ordering},
+    },
 };
 
 fn check(result: CGLError, operation: &str) -> io::Result<()> {
@@ -42,6 +46,10 @@ fn check(result: CGLError, operation: &str) -> io::Result<()> {
 pub struct GlWindow {
     context: CGLContextObj,
     library: Library,
+    /// Cocoa's wrapper of the context while a [`CocoaDrawable`] has it on a
+    /// view, null otherwise. Not owned here: the drawable sets it and
+    /// clears it, on the main thread, and only [`Self::swap`] reads it.
+    cocoa: Arc<AtomicPtr<NSOpenGLContext>>,
 }
 
 // SAFETY: CGL manages a per-thread current context. The handle is immutable
@@ -49,7 +57,8 @@ pub struct GlWindow {
 // after release. Attaching AppKit objects separately requires the main thread.
 unsafe impl Send for GlWindow {}
 // SAFETY: shared methods only call the thread-safe CGL and loader APIs.
-// CocoaDrawable never enters this object.
+// The one AppKit object reachable from here is the wrapper `swap` flushes,
+// and a swap with a drawable runs on the main thread, which owns it.
 unsafe impl Sync for GlWindow {}
 
 impl GlWindow {
@@ -100,8 +109,12 @@ impl GlWindow {
             CGLReleasePixelFormat(format);
             check(result, "creating the shader context")?;
         }
-        let gl = Self { context, library };
-        // SAFETY: CGL reads the interval during the call. Runtime timer pacing.
+        let gl = Self {
+            context,
+            library,
+            cocoa: Arc::new(AtomicPtr::new(ptr::null_mut())),
+        };
+        // SAFETY: CGL reads the interval during the call. A swap waits for nothing until the presenter asks.
         unsafe {
             check(
                 CGLSetParameter(
@@ -147,18 +160,61 @@ impl GlWindow {
             .map_or(ptr::null(), |entry| *entry)
     }
 
+    /// Show the back buffer. While a [`CocoaDrawable`] has the context on
+    /// a view, Cocoa owns the drawable and its wrapper flushes it; a bare
+    /// CGL flush is for a context nothing else owns (issue 234).
+    ///
     /// # Errors
-    /// The context is no longer current, or Cocoa could not show the back buffer.
+    /// The context is no longer current, or CGL could not show the back
+    /// buffer. Cocoa's flush reports nothing: [`CocoaDrawable::update`]
+    /// says beforehand whether there is a drawable to show it on.
     pub fn swap(&self) -> io::Result<()> {
-        // SAFETY: CGL reads the calling thread's binding; self owns the handle.
+        // SAFETY: CGL reads the calling thread's binding; self owns the
+        // handle. The wrapper is alive while its pointer is here: its
+        // drawable clears the pointer before it releases the wrapper, on
+        // the main thread, which is the thread that swaps with a drawable.
         unsafe {
             if CGLGetCurrentContext() != self.context {
                 return Err(io::Error::other(
                     "the window's shader context is not current",
                 ));
             }
+            if let Some(cocoa) = self.cocoa.load(Ordering::Acquire).as_ref() {
+                cocoa.flushBuffer();
+                return Ok(());
+            }
             check(CGLFlushDrawable(self.context), "swapping the shader window")
         }
+    }
+
+    /// Ask that a swap wait for the display, and return the interval in
+    /// force. CGL knows zero and one, so a longer interval is granted as one.
+    ///
+    /// # Errors
+    /// CGL refused the interval or cannot report it.
+    pub fn set_swap_interval(&self, interval: i32) -> io::Result<i32> {
+        let mut wanted = interval.clamp(0, 1);
+        let mut granted = 0;
+        // SAFETY: self owns the context. CGL reads one GLint, then writes one.
+        unsafe {
+            check(
+                CGLSetParameter(
+                    self.context,
+                    CGLContextParameter::CGLCPSwapInterval,
+                    (&mut wanted).into(),
+                ),
+                "setting swap interval",
+            )?;
+            check(
+                CGLGetParameter(
+                    self.context,
+                    CGLContextParameter::CGLCPSwapInterval,
+                    (&mut granted).into(),
+                ),
+                "reading swap interval",
+            )?;
+        }
+        Ok(granted)
     }
 
     /// Attach the prepared context after retiring SDL's canvas. The content
@@ -209,7 +265,14 @@ impl GlWindow {
         if let Some(metal) = &metal {
             metal.setHidden(true);
         }
-        Ok(CocoaDrawable { cocoa, mtm, metal })
+        self.cocoa
+            .store(Retained::as_ptr(&cocoa).cast_mut(), Ordering::Release);
+        Ok(CocoaDrawable {
+            cocoa,
+            mtm,
+            metal,
+            flush: Arc::clone(&self.cocoa),
+        })
     }
 }
 
@@ -254,15 +317,36 @@ pub struct CocoaDrawable {
     cocoa: Retained<NSOpenGLContext>,
     mtm: MainThreadMarker,
     metal: Option<Retained<NSView>>,
+    /// Where the context's [`GlWindow`] finds `cocoa` to flush it.
+    flush: Arc<AtomicPtr<NSOpenGLContext>>,
 }
 impl CocoaDrawable {
     /// Apply changes in window size, screen or backing scale before the blit.
+    /// A context that lost its drawable is given its view once more first:
+    /// Cocoa can drop the drawable across a change of the window, and the
+    /// view is still there (issue 234).
     ///
     /// # Errors
-    /// Cocoa lost the drawable. CGL can report a successful flush even
-    /// when framebuffer zero is absent and nothing could be presented.
+    /// Cocoa has no drawable for the view now. CGL can report a successful
+    /// flush even when framebuffer zero is absent and nothing could be
+    /// presented. The caller may ask again on a later pass.
     pub fn update(&self) -> io::Result<()> {
         self.cocoa.update(self.mtm);
+        if self.has_drawable()? {
+            return Ok(());
+        }
+        if let Some(view) = self.cocoa.view(self.mtm) {
+            self.cocoa.setView(Some(&*view), self.mtm);
+            self.cocoa.update(self.mtm);
+        }
+        if self.has_drawable()? {
+            Ok(())
+        } else {
+            Err(io::Error::other("the window has no OpenGL drawable"))
+        }
+    }
+
+    fn has_drawable(&self) -> io::Result<bool> {
         let mut attached = 0;
         // SAFETY: the retained Cocoa context owns this CGL handle. CGL
         // writes one GLint for this parameter.
@@ -276,14 +360,16 @@ impl CocoaDrawable {
                 "checking the shader drawable",
             )?;
         }
-        if attached == 0 {
-            return Err(io::Error::other("the window has no OpenGL drawable"));
-        }
-        Ok(())
+        Ok(attached != 0)
     }
 }
 impl Drop for CocoaDrawable {
     fn drop(&mut self) {
+        // Before the wrapper is released, and only if it is still this one.
+        let own = Retained::as_ptr(&self.cocoa).cast_mut();
+        let _ =
+            self.flush
+                .compare_exchange(own, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire);
         self.cocoa.clearDrawable();
         if let Some(metal) = &self.metal {
             metal.setHidden(false);

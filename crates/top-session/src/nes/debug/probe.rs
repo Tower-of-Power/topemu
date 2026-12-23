@@ -13,28 +13,47 @@
 //!    window: `$6000-$DFFF` on the Disk System, or one unbanked window that is
 //!    as large as the RAM. A banked RAM accepts rules on the processor's bus.
 //! 4. Coverage has no CHR space. The raw FCEUX log keeps CHR-ROM.
+//! 5. A freeze holds single bytes, so the list shows each run of neighbouring
+//!    frozen bytes as one freeze, in memory order. An ID is the memory, the
+//!    first offset and the length. The ID that `add_freeze` returns keeps
+//!    removing its own bytes after the run has grown. The bytes are put back
+//!    when a field opens between two instructions, not inside one.
+//! 6. A search takes installed RAM only. A freeze also takes a bus address
+//!    that a write would resolve to RAM.
+//! 7. The edit history has no undo. A debugger that only an edit attached
+//!    lets go at once, and its history goes with it.
+//! 8. Last-writer tracking covers RAM from the cut where it was switched on.
+//!    A load, a rewind or a step back starts the coverage again. The log
+//!    names the instruction that was running, also for a byte that the PPU
+//!    or a DMA stored meanwhile. Secondary OAM is not covered.
 
-use alloc::{collections::VecDeque, string::String, vec::Vec};
-use core::{num::NonZeroU32, ops::RangeInclusive};
+use alloc::{collections::VecDeque, string::String, vec, vec::Vec};
+use core::{
+    num::NonZeroU32,
+    ops::{Range, RangeInclusive},
+};
 use top_core::{
     RunOutcome,
     nes::{NesDebugEvent, NesFrameRun, NesMemory, prelude::*},
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CdlConfig, CdlFlags, CdlSummary, DebugCpu,
-    DebugError, DebugStop, LastWriter, ListingLine, Location, MAX_TRACE_CAPACITY, Probe, Register,
-    Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus,
-    RuleTrigger, SourceId, SourceView, StateError, StepUnit, StopDetail, Time, TraceConfig,
-    TraceCpuMask, TraceLogView,
+    DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location, MAX_TRACE_CAPACITY,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, MutationChange, MutationOrigin, Probe, Register, Rule, RuleAction,
+    RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId,
+    SourceView, StateError, StepUnit, StopDetail, Time, TraceConfig, TraceCpuMask, TraceLogView,
+    TranscriptEntry, TranscriptView,
 };
 use top_probe::{NesExpression, expression::Unavailable, mos6502};
 
-use super::{Debugger, MAX_EDIT, MAX_RULES, NesSession, edit_error};
+use super::{Debugger, MAX_EDIT, MAX_LOCKS, MAX_RULES, NesSession, edit_error};
 use crate::debug::{
     STEP_FIELDS,
+    memory_search::Search,
     nes::{
         AccessLog, CPU, NesAccess, NesBreak, NesStep, NesStop, PRG_PAGE, RamWindow,
-        Rule as NativeRule, space_id,
+        Rule as NativeRule, WriterLog, space_id, writer_memory,
     },
     nes_cpu::instruction_bytes,
     trace::TraceBuffer,
@@ -125,6 +144,32 @@ fn memory(space: AddressSpace) -> Result<NesMemory, DebugError> {
 
 fn offset(address: u64) -> Result<usize, DebugError> {
     usize::try_from(address).map_err(|_| DebugError::InvalidTarget)
+}
+
+/// Whether a freeze may hold a byte of this memory: RAM only.
+const fn freezable(space: NesMemory) -> bool {
+    !matches!(
+        space,
+        NesMemory::CpuBus | NesMemory::PpuBus | NesMemory::PrgRom | NesMemory::ChrRom
+    )
+}
+
+/// The ID of a run of frozen bytes: the memory's place in
+/// [`NesMemory::ALL`] in the top byte, then 24 bits of length, then the
+/// first offset.
+fn freeze_id(space: NesMemory, start: usize, len: usize) -> Option<u64> {
+    let start = u32::try_from(start).ok()?;
+    let len = u32::try_from(len).ok().filter(|&len| len < 1 << 24)?;
+    Some((u64::from(space_id(space).0) << 56) | (u64::from(len) << 32) | u64::from(start))
+}
+
+/// The bytes a freeze ID names.
+fn frozen_range(id: u64) -> Option<(NesMemory, Range<usize>)> {
+    let space = *NesMemory::ALL.get(usize::try_from(id >> 56).ok()?)?;
+    let len = usize::try_from((id >> 32) & 0x00ff_ffff).ok()?;
+    let start = usize::try_from(id & 0xffff_ffff).ok()?;
+    let end = start.checked_add(len)?;
+    (len != 0).then_some((space, start..end))
 }
 
 fn cpu(master: SourceId) -> Result<(), DebugError> {
@@ -654,6 +699,10 @@ impl NesSession {
     fn trace_buffer(&self) -> Option<&TraceBuffer> {
         self.debugger.as_ref()?.inspect.obs.trace_log.as_ref()
     }
+
+    fn writer_log(&self) -> Option<&WriterLog> {
+        self.debugger.as_ref()?.inspect.obs.writers.as_ref()
+    }
 }
 
 fn push_hit(hits: &mut VecDeque<RuleHit>, hit: RuleHit) {
@@ -716,6 +765,14 @@ impl Debugger {
 }
 
 impl Probe for NesSession {
+    fn nes_ext(&self) -> Option<&dyn top_host_api::NesProbeExt> {
+        Some(self)
+    }
+
+    fn nes_ext_mut(&mut self) -> Option<&mut dyn top_host_api::NesProbeExt> {
+        Some(self)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }
@@ -933,8 +990,47 @@ impl Probe for NesSession {
         self.nes_evaluate(text)
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.writer_log().is_some())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        if enabled {
+            if self.writer_log().is_none() {
+                let ram = self.ram_window();
+                let cut = self.cut();
+                let log = WriterLog::new(self.system.nes_debug_view(), ram, cut);
+                self.attach_probe()?.inspect.obs.writers = Some(log);
+            }
+        } else if let Some(debug) = self.debugger.as_mut() {
+            debug.inspect.obs.writers = None;
+            self.release_idle();
+        }
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        let space = memory(space).ok()?;
+        let at = offset(address).ok()?;
+        let (space, at) = if space == NesMemory::PpuBus {
+            let address = u16::try_from(at).ok()?;
+            self.system.nes_debug_view().ppu_storage(address)?
+        } else {
+            self.edited(space, at)
+        };
+        writer_memory(space).then_some((space_id(space), at as u64))
+    }
+
+    fn last_writer(&self, storage: AddressSpace, at: u64) -> Result<LastWriter, DebugError> {
+        self.debug_admit()?;
+        self.writer_log()
+            .ok_or(DebugError::Unavailable)?
+            .last_writer(storage, at)
     }
 
     fn write(
@@ -977,6 +1073,201 @@ impl Probe for NesSession {
         bytes: &[u8],
     ) -> Result<(), DebugError> {
         self.edit(space, address, bytes)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        if !self.probe_admitted() {
+            return None;
+        }
+        let entries = self.debugger.as_ref().map_or_else(Vec::new, |debug| {
+            (0_u64..)
+                .zip(&debug.edits)
+                .map(|(seq, record)| TranscriptEntry {
+                    seq,
+                    cut: record.cut,
+                    // The native history counts no mutation epochs.
+                    epoch: 0,
+                    origin: if record.freeze {
+                        MutationOrigin::Freeze
+                    } else {
+                        MutationOrigin::UserEdit
+                    },
+                    changes: record
+                        .changes
+                        .iter()
+                        .map(|change| MutationChange::Memory {
+                            space: space_id(change.space),
+                            address: change.offset as u64,
+                            before: vec![change.before],
+                            after: vec![change.after],
+                        })
+                        .collect(),
+                })
+                .collect()
+        });
+        Some(TranscriptView {
+            entries,
+            ..TranscriptView::default()
+        })
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.debug_admit()?;
+        let logical = memory(space)?;
+        let first = offset(address)?;
+        let len = usize::try_from(len).map_err(|_| DebugError::InvalidTarget)?;
+        if len == 0 {
+            return Err(DebugError::InvalidTarget);
+        }
+        if len > MAX_LOCKS {
+            return Err(DebugError::QueueFull);
+        }
+        let (space, start) = self.edited(logical, first);
+        if !freezable(space) {
+            return Err(DebugError::Refused);
+        }
+        let view = self.system.nes_debug_view();
+        if view.memory_len(space) == 0 {
+            return Err(DebugError::Unavailable);
+        }
+        let mut image = Vec::with_capacity(len);
+        for step in 0..len {
+            let at = first.checked_add(step).ok_or(DebugError::InvalidTarget)?;
+            let byte = start.checked_add(step).ok_or(DebugError::InvalidTarget)?;
+            // A bus range has to stay on one run of the RAM behind it.
+            if self.edited(logical, at) != (space, byte) {
+                return Err(DebugError::InvalidTarget);
+            }
+            image.push(view.peek(space, byte).ok_or(DebugError::InvalidTarget)?);
+        }
+        let id = freeze_id(space, start, len).ok_or(DebugError::InvalidTarget)?;
+        let (held, repeated) = self.debugger.as_ref().map_or((0, 0), |debug| {
+            let repeated = (start..start + len)
+                .filter(|&at| debug.freeze.contains_key(&(space, at)))
+                .count();
+            (debug.freeze.len(), repeated)
+        });
+        if held + len - repeated > MAX_LOCKS {
+            return Err(DebugError::QueueFull);
+        }
+        let debug = self.attach_probe()?;
+        for (at, value) in (start..).zip(image) {
+            debug.freeze.insert((space, at), value);
+        }
+        Ok(id)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        let (space, range) = frozen_range(id).ok_or(DebugError::InvalidTarget)?;
+        let debug = self.debugger.as_mut().ok_or(DebugError::InvalidTarget)?;
+        if !range
+            .clone()
+            .all(|at| debug.freeze.contains_key(&(space, at)))
+        {
+            return Err(DebugError::InvalidTarget);
+        }
+        for at in range {
+            debug.freeze.remove(&(space, at));
+        }
+        self.release_idle();
+        Ok(())
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        let Some(debug) = self.debugger.as_ref() else {
+            return Vec::new();
+        };
+        let mut runs: Vec<(NesMemory, usize, Vec<u8>)> = Vec::new();
+        for (&(space, at), &value) in &debug.freeze {
+            if let Some(run) = runs
+                .last_mut()
+                .filter(|run| run.0 == space && run.1 + run.2.len() == at)
+            {
+                run.2.push(value);
+            } else {
+                runs.push((space, at, vec![value]));
+            }
+        }
+        runs.into_iter()
+            .filter_map(|(space, start, bytes)| {
+                Some(FreezeEntry {
+                    id: freeze_id(space, start, bytes.len())?,
+                    space: space_id(space),
+                    address: start as u64,
+                    bytes,
+                })
+            })
+            .collect()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        if let Some(debug) = self.debugger.as_mut() {
+            debug.freeze.clear();
+            self.release_idle();
+        }
+        Ok(())
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.debug_admit()?;
+        let space = memory(request.space)?;
+        let search = Search::start(
+            request,
+            self.cut(),
+            self.system.nes_debug_view().storage(space),
+        )?;
+        let summary = search.summary();
+        self.attach_probe()?.search = Some((space, search));
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.nes_search_refine(refinement)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.nes_search_page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        if let Some(debug) = self.debugger.as_mut() {
+            debug.search = None;
+            self.release_idle();
+        }
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.nes_freeze_search(revision, address)?;
+        let (space, search) = self
+            .debugger
+            .as_ref()
+            .and_then(|debug| debug.search.as_ref())
+            .ok_or(DebugError::Unavailable)?;
+        let width = search.summary().format.width.bytes();
+        freeze_id(*space, offset(address)?, width).ok_or(DebugError::InvalidTarget)
     }
 
     fn trace_cpus(&self) -> TraceCpuMask {

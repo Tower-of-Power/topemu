@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! MD view of the CD expansion connector during one serial window.
 use super::{
-    MdExt, MdMachine, VDP_FAULT_SOURCE,
+    MdMachine, VDP_FAULT_SOURCE,
+    attached::{Attached, ConsoleSlot, ExpansionHooks},
     chips::{Chips, DMA},
     decode::{Route, Target},
-    scheduler::{DeviceEdges, DeviceView, Devices, ExpansionRoute, LocalDecode},
+    scheduler::{Devices, ExpansionRoute},
 };
 use crate::mcd::{Boot, CD_BIOS_LEN, CdPlayView, Window};
 use crate::x32::decode::{MdSelect, cd_select};
@@ -155,177 +156,56 @@ impl<const PLAY: bool> CdPort<'_, '_, PLAY> {
     }
 }
 
-// Keep the window's concrete sink type all the way through grouped dots.
-// Line zero is observed even in a headless run without an output arena.
-#[derive(Clone, Copy)]
-struct LdHooks<H>(H, Option<u64>);
-impl<H: crate::profile::Hooks> crate::profile::Hooks for LdHooks<H> {
-    type Guard = H::Guard;
-    const OBSERVED: bool = H::OBSERVED;
-    const LD: bool = true;
-    fn ld_line_zero(&mut self) -> &mut Option<u64> {
-        &mut self.1
-    }
-    fn cause(self) -> top_bus::observe::Cause {
-        self.0.cause()
-    }
-    fn fact(self, fact: top_bus::observe::ObservationFact) {
-        self.0.fact(fact);
-    }
-    fn work(self, stage: crate::profile::Stage, n: u64) {
-        self.0.work(stage, n);
-    }
-    fn scope(self, stage: crate::profile::Stage) -> Self::Guard {
-        self.0.scope(stage)
-    }
+/// The Mega CD on the expansion edge for one MD window.
+pub(super) struct CdEdge<'a, 'b, const PLAY: bool, const PAC: bool> {
+    pub port: CdPort<'a, 'b, PLAY>,
+    pub external_refresh: Option<super::Refresh>,
 }
 
-struct DevicesCd<'a, 'b, const PLAY: bool, const PAC: bool> {
-    chips: &'a mut Chips,
-    port: CdPort<'a, 'b, PLAY>,
-    external_refresh: Option<super::Refresh>,
-}
+impl<const PLAY: bool, const PAC: bool> ExpansionHooks for CdEdge<'_, '_, PLAY, PAC> {
+    const PRESENT: bool = true;
+    const PLAY: bool = PLAY;
+    const LASERDISC: bool = PAC;
 
-impl<const PLAY: bool, const PAC: bool> MdExt for DevicesCd<'_, '_, PLAY, PAC> {}
-
-impl<const PLAY: bool, const PAC: bool> Devices<3> for DevicesCd<'_, '_, PLAY, PAC> {
-    const PLAY_CENSUS: bool = PLAY;
-    const HAS_CD_WORD_RAM: bool = PLAY;
-    super::adapter::forward_md_host!();
-
-    fn before_samples(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
-        if PAC {
-            self.chips.before_samples(LdHooks(hooks, None), at);
-        } else {
-            self.chips.before_samples(hooks, at);
-        }
+    fn boot(&self) -> Option<Boot> {
+        Some(self.port.cd.boot())
     }
-
-    fn play_word_ram_ready(&self, address: u32) -> bool {
+    fn selects(&self, route: Route, req: &CycleReq) -> bool {
+        self.port.crossing_route(route, req)
+    }
+    fn boot_rom_route(&self, route: Route, req: &CycleReq) -> bool {
+        self.port.bios_route(route, req)
+    }
+    fn target(select: MdSelect, req: &CycleReq) -> Target {
+        CdPort::<PLAY>::target(select, req)
+    }
+    fn boot_rom_word(&self, address: u32) -> u16 {
+        self.port.cd.bios().word(address)
+    }
+    fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
+        self.port.play_rom()
+    }
+    fn linear_rom(&self, address: u32) -> Option<top_cart::LinearRom<'_>> {
+        self.port.linear_rom(address)
+    }
+    fn word_ram_ready(&self, address: u32) -> bool {
         PLAY && self.port.cd.play_word_ram_ready(address)
     }
-
-    fn play_word_ram_access(&mut self, req: &CycleReq, address: u32) -> u32 {
+    fn word_ram_access(&mut self, req: &CycleReq, address: u32) -> u32 {
         self.port.cd.play_word_ram_access(req, address)
     }
 
-    fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
-        if PLAY && self.port.cd.boot() == Boot::Cartridge {
-            self.chips.play_rom()
-        } else {
-            self.port.play_rom()
-        }
+    fn post(&mut self, req: CycleReq, address: u32, at: u64) -> Access {
+        self.port.post(req, address, at, self.external_refresh)
     }
-
-    fn play_dma_request(&self) -> bool {
-        PLAY && self.chips.play_dma_request()
-    }
-
-    fn play_closed_cycle(&self, route: Route, req: &CycleReq) -> bool {
-        PLAY && !self.crossing_route(route, req) && self.chips.play_closed_cycle(route, req)
-    }
-
-    fn local_decode(&self, fixture_rom: bool) -> LocalDecode {
-        if !PLAY {
-            return LocalDecode::default();
-        }
-        LocalDecode::expansion(Some(self.port.cd.boot()), None, true, || {
-            self.chips.local_decode(fixture_rom)
-        })
-    }
-
-    fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
-        if PLAY && addr < self.port.cd.boot().base() {
-            self.chips.linear_rom(addr)
-        } else {
-            self.port.linear_rom(addr)
-        }
-    }
-
-    fn inline_cart(&self, route: Route, req: &CycleReq) -> bool {
-        PLAY && if route.address < self.port.cd.boot().base() {
-            self.chips.inline_cart(route, req)
-        } else {
-            self.port.bios_route(route, req) && !req.kind.is_write()
-        }
-    }
-
-    fn crossing_route(&self, route: Route, req: &CycleReq) -> bool {
-        self.port.crossing_route(route, req)
-    }
-
-    fn route(&self, route: Route, req: &CycleReq) -> Route {
-        let mut route = route.expansion_bus(req);
-        let select = route.expansion_select(req, Some(self.port.cd.boot()), None);
-        if select == MdSelect::Host {
-            return self.chips.route(route, req);
-        }
-        route.target = CdPort::<PLAY>::target(select, req);
-        route
-    }
-
-    fn post_adapter_at(&mut self, req: CycleReq, route: Route, at: u64) -> Option<Access> {
-        self.crossing_route(route, &req).then(|| {
-            self.port
-                .post(req, route.address, at, self.external_refresh)
-        })
-    }
-
     fn crossing_posted(&self) -> bool {
         self.port.window.post.is_some()
     }
-
-    fn sample(
-        &mut self,
-        hooks: impl crate::profile::Hooks,
-        route: Route,
-        req: &CycleReq,
-        at: u64,
-    ) -> Option<(u16, u16)> {
-        if !req.kind.is_write() {
-            if self.crossing_route(route, req) {
-                return self.port.sample(req, at);
-            }
-            if self.port.bios_route(route, req) {
-                return Some((self.port.cd.bios().word(route.address), u16::MAX));
-            }
-        }
-        self.chips.sample(hooks, route, req, at)
+    fn sample(&mut self, req: &CycleReq, at: u64) -> Option<(u16, u16)> {
+        self.port.sample(req, at)
     }
-
-    fn apply<H: crate::profile::Hooks>(&mut self, hooks: H, route: Route, req: &CycleReq, at: u64) {
-        if self.crossing_route(route, req) {
-            self.port.apply(req, at);
-        } else if !self.port.bios_route(route, req) {
-            self.chips.apply(hooks, route, req, at);
-        }
-    }
-
-    fn response(&self, _: Route, req: &CycleReq, at: u64) -> Option<(Timing, u32, Option<u64>)> {
-        (req.master == DMA)
-            .then(|| Chips::extra_response(req, at))
-            .flatten()
-    }
-    fn next_change(&self, v: DeviceView<'_, 3>, at: u64, d: bool) -> u64 {
-        self.chips.next_change(v, at, d)
-    }
-    fn semantic_deadline(&self, v: DeviceView<'_, 3>, at: u64) -> u64 {
-        self.chips.semantic_deadline(v, at)
-    }
-    fn change<H: crate::profile::Hooks>(&mut self, hooks: H, e: &mut DeviceEdges<'_, 3>) {
-        if PAC {
-            self.chips.change(LdHooks(hooks, None), e);
-        } else {
-            self.chips.change(hooks, e);
-        }
-    }
-    fn advance(&mut self, hooks: impl crate::profile::Hooks, to: u64) {
-        if PAC {
-            self.chips
-                .advance_board::<_, false>(LdHooks(hooks, None), to);
-        } else {
-            self.chips.advance_board::<_, false>(hooks, to);
-        }
+    fn apply(&mut self, req: &CycleReq, at: u64) {
+        self.port.apply(req, at);
     }
 }
 
@@ -336,14 +216,17 @@ impl MdMachine {
         from: u64,
         port: CdPort<'_, '_, PLAY>,
     ) -> u64 {
-        let mut devices = DevicesCd::<PLAY, PAC> {
+        let mut devices = Attached {
             chips: &mut self.chips,
-            port,
-            external_refresh: self.island.board.config.external_refresh,
+            slot: ConsoleSlot,
+            expansion: CdEdge::<PLAY, PAC> {
+                port,
+                external_refresh: self.island.board.config.external_refresh,
+            },
         };
         let reached = super::scheduler::Runtime::new(&mut self.island, &mut devices, exec, from)
             .run_window::<PLAY>();
-        if let Some((at, error)) = self.chips.error {
+        if let Some((at, error)) = self.chips.console.error {
             exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
         reached

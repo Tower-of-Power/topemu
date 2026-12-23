@@ -13,7 +13,7 @@ use std::{
     },
     thread,
 };
-use top_content::{Source, pce::Options as PceCard};
+use top_content::{Source, patch, pce::Options as PceCard};
 use top_runtime::{config::Config, content::family_key, input::InputProvider};
 use top_ui::{
     Ui,
@@ -23,7 +23,7 @@ use top_ui::{
 };
 
 /// The image choices and library system of a PC Engine card being patched.
-type PceKeep = (PceCard, top_content::Family);
+pub(super) type PceKeep = (PceCard, top_content::Family);
 
 enum Job {
     Pictures(usize, u64),
@@ -33,14 +33,12 @@ enum Update {
     List(String, Vec<Hack>),
     Picture(u64, Picture),
     Progress(&'static str),
-    /// A patched image, with what a PC Engine card keeps.
-    Launch(String, Vec<u8>, Option<PceKeep>),
+    Launch(Box<Patched>),
     Failed(String),
 }
 
 pub(super) struct Browser {
     title: String,
-    source: Source,
     sha1: String,
     entries: Vec<Hack>,
     requested_hack: Option<String>,
@@ -100,7 +98,7 @@ impl Browser {
         false
     }
 
-    fn receive(&mut self, update: Update) -> Option<(String, Vec<u8>, Option<PceKeep>)> {
+    fn receive(&mut self, update: Update) -> Option<Box<Patched>> {
         match update {
             Update::List(hash, entries) => {
                 self.sha1 = hash;
@@ -127,16 +125,73 @@ impl Browser {
                 self.busy = false;
                 self.status = e;
             }
-            Update::Launch(title, bytes, card) => return Some((title, bytes, card)),
+            Update::Launch(patched) => return Some(patched),
         }
         None
     }
 }
 
-struct Target {
-    source: Source,
+/// The game a patch applies to.
+pub(super) struct Target {
+    pub source: Source,
+    /// The image of a running game that was itself patched.
     memory: Option<Arc<Vec<u8>>>,
     running: Option<(String, top_content::Family)>,
+}
+
+/// The unpatched image, in the byte order patches for its system expect.
+pub(super) struct Base {
+    pub source: Source,
+    pub bytes: Arc<Vec<u8>>,
+    family: top_content::Family,
+    pub card: Option<PceKeep>,
+}
+
+impl Base {
+    pub fn read(target: &Target, config: &Config) -> io::Result<Self> {
+        let (bytes, source) = match &target.memory {
+            Some(bytes) => (Arc::clone(bytes), target.source.clone()),
+            None => {
+                let (bytes, source) = launch::read(&target.source)?;
+                (Arc::new(bytes), source)
+            }
+        };
+        let key = crate::game_key(&bytes);
+        let family = match &target.running {
+            Some((running_key, family)) if running_key == &key => *family,
+            Some(_) => {
+                return Err(io::Error::other(
+                    "The ROM file has changed since this game started.",
+                ));
+            }
+            None => {
+                launch::resolve(&source, &bytes, config, &key)
+                    .map_err(io::Error::other)?
+                    .payload
+                    .family
+            }
+        };
+        let options = launch::pce::card_options(config, &key);
+        let base = patch::base_image(bytes, family, options).map_err(io::Error::other)?;
+        let (bytes, card) = (base.bytes, base.card.map(|card| (card, family)));
+        Ok(Self {
+            source,
+            bytes,
+            family,
+            card,
+        })
+    }
+}
+
+/// A patched image ready to start under its own hash.
+pub(super) struct Patched {
+    pub source: Source,
+    pub title: String,
+    pub bytes: Vec<u8>,
+    /// SHA-256 of the base and of each patch, in the order they apply.
+    pub lineage: Vec<[u8; 32]>,
+    /// What a PC Engine card keeps.
+    pub card: Option<PceKeep>,
 }
 
 fn worker(
@@ -147,39 +202,12 @@ fn worker(
     results: &mpsc::Sender<Update>,
     revision: &AtomicU64,
 ) -> io::Result<()> {
-    let bytes = match &target.memory {
-        Some(bytes) => Arc::clone(bytes),
-        None => Arc::new(launch::read(&target.source)?.0),
-    };
-    let key = crate::game_key(&bytes);
-    let family = match &target.running {
-        Some((running_key, family)) if running_key == &key => *family,
-        Some(_) => {
-            return Err(io::Error::other(
-                "The ROM file has changed since this game started.",
-            ));
-        }
-        None => {
-            launch::resolve(&target.source, &bytes, config, &key)
-                .map_err(io::Error::other)?
-                .payload
-                .family
-        }
-    };
-    // PC Engine patches and hashes use the headerless CPU-order image. The
-    // mapper is read from the unpatched card, so a patched copy keeps it.
-    let (bytes, card) = if family.is_pc_engine() {
-        let prepared =
-            top_content::pce::prepare_hucard(&bytes, launch::pce::card_options(config, &key), &[])
-                .map_err(io::Error::other)?;
-        let card = PceCard {
-            encoding: Some(top_content::pce::Encoding::CpuOrder),
-            mapper: prepared.mapper().into(),
-        };
-        (Arc::new(prepared.rom), Some((card, family)))
-    } else {
-        (bytes, None)
-    };
+    let Base {
+        source,
+        bytes,
+        family,
+        card,
+    } = Base::read(target, config)?;
     let hash = games_index::rom_sha1(&bytes);
     let entries = games_index::lookup(cache, family_key(family), &hash)?;
     if results
@@ -210,10 +238,17 @@ fn worker(
                 }
                 let patched = cache.get(&hack.patch.file, 64 << 20, |patch| {
                     let _ = results.send(Update::Progress("Verifying and applying patch…"));
-                    hack.apply(&bytes, patch).map_err(io::Error::other)
+                    let image = hack.apply(&bytes, patch).map_err(io::Error::other)?;
+                    Ok((image, vec![launch::sha256(&bytes), launch::sha256(patch)]))
                 });
                 let update = match patched {
-                    Ok(bytes) => Update::Launch(hack.name.clone(), bytes, card),
+                    Ok((bytes, lineage)) => Update::Launch(Box::new(Patched {
+                        source: source.clone(),
+                        title: hack.name.clone(),
+                        bytes,
+                        lineage,
+                        card,
+                    })),
                     Err(e) => Update::Failed(e.to_string()),
                 };
                 if results.send(update).is_err() {
@@ -226,6 +261,27 @@ fn worker(
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
+    /// The game of a library row, or the running game, with its title.
+    pub(super) fn patch_target(&self, id: Option<GameId>) -> Option<(Target, String)> {
+        if let Some(id) = id {
+            let source = self.library.source_of(id)?.clone();
+            let title = source.title();
+            let target = Target {
+                source,
+                memory: None,
+                running: None,
+            };
+            return Some((target, title));
+        }
+        let game = self.game.as_ref().filter(|game| !game.no_disc)?;
+        let target = Target {
+            source: game.source.clone(),
+            memory: game.patched.clone(),
+            running: Some((game.key.clone(), game.family)),
+        };
+        Some((target, game.title.clone()))
+    }
+
     pub(super) fn find_hacks(&mut self, id: Option<GameId>) -> io::Result<()> {
         self.find_hack_at(id, None)
     }
@@ -259,32 +315,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if tdo {
             return Ok(());
         }
-        let (target, title) = if let Some(id) = id {
-            let Some(source) = self.library.source_of(id).cloned() else {
-                return Ok(());
-            };
-            let title = source.title();
-            (
-                Target {
-                    source,
-                    memory: None,
-                    running: None,
-                },
-                title,
-            )
-        } else if let Some(game) = self.game.as_ref().filter(|game| !game.no_disc) {
-            (
-                Target {
-                    source: game.source.clone(),
-                    memory: game.patched.clone(),
-                    running: Some((game.key.clone(), game.family)),
-                },
-                game.title.clone(),
-            )
-        } else {
+        let Some((target, title)) = self.patch_target(id) else {
             return Ok(());
         };
-        let source = target.source.clone();
         let cache_dir = self
             .folders
             .path(DataFolder::Root, &self.config.settings)
@@ -310,7 +343,6 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 }
             })?;
         self.hack_browser = Some(Browser {
-            source,
             title,
             sha1: String::new(),
             entries: Vec::new(),
@@ -332,10 +364,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let mut changed = false;
         while let Ok(update) = browser.results.try_recv() {
             changed = true;
-            if let Some((title, bytes, card)) = browser.receive(update) {
-                let source = browser.source.clone();
+            if let Some(patched) = browser.receive(update) {
                 self.hack_browser = None;
-                if let Err(e) = self.play_hack(source, title, bytes, card) {
+                if let Err(e) = self.play_patched(*patched) {
                     self.report(e);
                 }
                 break;
@@ -344,13 +375,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         changed
     }
 
-    fn play_hack(
-        &mut self,
-        source: Source,
-        title: String,
-        bytes: Vec<u8>,
-        card: Option<PceKeep>,
-    ) -> io::Result<()> {
+    /// Start a patched image. Everything stored for it goes under its own hash.
+    pub(super) fn play_patched(&mut self, patched: Patched) -> io::Result<()> {
+        let Patched {
+            source,
+            title,
+            bytes,
+            lineage,
+            card,
+        } = patched;
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
         let fallback = self
@@ -385,8 +418,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         staged.trace = self.load_trace.clone();
-        staged.set_patch(title, image);
+        staged.set_patch(title, image, lineage);
         self.import = None;
+        self.disc_search = None;
         self.opened_whole = None;
         self.switch(staged, None, None)
     }

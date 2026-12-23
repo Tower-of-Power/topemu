@@ -295,9 +295,22 @@ pub enum GuestDiagnosticKind {
     JagObjectNoStop = 116,
     /// A complete EEPROM programming command was write-protected.
     JagEepromProtected = 117,
+    /// An S-CPU arithmetic register was used while a multiply or divide ran.
+    SnesMathBusy = 118,
+    /// An SNES DMA channel used an A-bus address that the DMA cannot reach.
+    SnesDmaForbidden = 119,
+    /// OAMADDR, OAMDATA or OAM DMA written on a line with rendering active.
+    NesOamWriteWhileRendering = 120,
+    /// Rendering turned off while the PPU evaluated sprites.
+    NesRenderingOffInEvaluation = 121,
+    /// The TMP95C061 watchdog ran out because the program did not restart it.
+    NgpWatchdogExpired = 122,
+    /// The V810 read or wrote an address that no device of the PC-FX answers
+    /// (PC-FX board spec, memory and I/O maps).
+    PcfxUnansweredAccess = 123,
 }
 
-const _: () = assert!((GuestDiagnosticKind::JagEepromProtected as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::PcfxUnansweredAccess as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
     /// Whether this rule belongs to the Jaguar detector set.
@@ -415,6 +428,8 @@ impl GuestDiagnosticKind {
                 | Self::SnesManualJoyRead
                 | Self::SnesUninitialised
                 | Self::SnesEchoCodeOverlap
+                | Self::SnesMathBusy
+                | Self::SnesDmaForbidden
         )
     }
 
@@ -432,7 +447,21 @@ impl GuestDiagnosticKind {
                 | Self::NesMmc3InvertedPatternTables
                 | Self::NesSpriteZeroMiss
                 | Self::NesBatteryRamWriteBlocked
+                | Self::NesOamWriteWhileRendering
+                | Self::NesRenderingOffInEvaluation
         )
+    }
+
+    /// Whether this rule applies to the PC-FX.
+    #[must_use]
+    pub const fn is_pcfx(self) -> bool {
+        matches!(self, Self::PcfxFatalException | Self::PcfxUnansweredAccess)
+    }
+
+    /// Whether this rule applies to the Neo Geo Pocket family.
+    #[must_use]
+    pub const fn is_ngp(self) -> bool {
+        matches!(self, Self::NgpWatchdogExpired)
     }
 
     /// Whether this rule applies to the 3DO family.
@@ -580,6 +609,12 @@ impl GuestDiagnosticKind {
             Self::JagObjectAlignment => "jag-object-alignment",
             Self::JagObjectNoStop => "jag-object-no-stop",
             Self::JagEepromProtected => "jag-eeprom-protected",
+            Self::SnesMathBusy => "snes-math-busy",
+            Self::SnesDmaForbidden => "snes-dma-forbidden",
+            Self::NesOamWriteWhileRendering => "nes-oam-write-while-rendering",
+            Self::NesRenderingOffInEvaluation => "nes-rendering-off-in-evaluation",
+            Self::NgpWatchdogExpired => "ngp-watchdog-expired",
+            Self::PcfxUnansweredAccess => "pcfx-unanswered-access",
         }
     }
 
@@ -614,6 +649,7 @@ pub enum GuestCpu {
     JagDsp = 18,
     JagOp = 19,
     JagBlitter = 20,
+    Tlcs900h = 21,
 }
 
 impl GuestCpu {
@@ -641,6 +677,7 @@ impl GuestCpu {
             Self::JagDsp => "Jaguar DSP",
             Self::JagOp => "Jaguar Object Processor",
             Self::JagBlitter => "Jaguar Blitter",
+            Self::Tlcs900h => "TLCS-900/H",
         }
     }
 }
@@ -681,6 +718,21 @@ pub struct GuestDiagnostic {
     pub at: u64,
     pub cause: Option<GuestCause>,
     pub detail: GuestDetail,
+}
+
+/// What a collector of [`GbaGuestFact`]s still needs from memory accesses
+/// that the board completes without a bus transfer record.
+///
+/// The board marks CPU writes in `written`. An access that raises a fact
+/// takes the full bus path, which reports it like any other. The default
+/// needs nothing.
+#[derive(Debug, Default)]
+pub struct GbaMemoryWatch<'a> {
+    /// One bit for each byte of EWRAM, then of IWRAM: written since power-on.
+    /// `None` when reads of unwritten memory are no longer of interest.
+    pub written: Option<&'a mut [u8]>,
+    pub misaligned_word: bool,
+    pub protected_bios: bool,
 }
 
 /// Retained-only GBA evidence destined for the debugger's host collector.
@@ -797,6 +849,9 @@ pub enum GuestDetail {
     },
     /// ECR cause of a fatal V810 exception.
     PcfxFatal { code: u16 },
+    /// The instruction of a PC-FX access that no device answered, and whether
+    /// `address` is an I/O port.
+    PcfxUnanswered { pc: Option<u32>, io: bool },
     /// Atari Lynx observation and the instruction responsible, when available.
     Lynx {
         pc: Option<u16>,
@@ -836,12 +891,17 @@ pub enum GuestDetail {
         memory: &'static str,
         source: SnesFaultSource,
     },
+    /// The S-CPU multiply or divide that still had `remaining` CPU cycles to run.
+    SnesMath { dividing: bool, remaining: u8 },
     /// The CCB containing a CEL pointer or a partially fetched descriptor.
     TdoCcb { ccb: u32 },
     /// ARM60 instruction address when known, and the bus or result value.
     TdoArm { pc: Option<u32>, value: u32 },
     /// Address of the Jaguar instruction, when known.
     Jag { pc: Option<u32> },
+    /// The Neo Geo Pocket instruction that was running, and whether the watchdog also
+    /// reset the console.
+    Ngp { pc: Option<u32>, reset: bool },
     /// NES bus evidence at the original access, including for delayed rules.
     Nes {
         pc: Option<u16>,

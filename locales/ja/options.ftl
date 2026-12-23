@@ -70,7 +70,7 @@ option-hack-0021-4 = 4×
 
 # Context: 32X game settings, check box that removes cartridge wait states for homebrew. Room: ~40 characters.
 option-hack-0027 = カートリッジ ROM の高速アクセス（自作ソフト）
-    .help = 32X カートリッジの読み出しウェイトをなくします。エミュレーター上で作られた一部の自作ソフトは、フルフレームレートで動くためにこれを必要とします。実機とは異なるため、市販ゲームではオフにしてください。カートリッジのタイミングは本体のステートセーブとリプレイの識別情報の一部なので、変更は次回の起動時に反映されます。
+    .help = 32X カートリッジの読み出しウェイトをなくします。エミュレーター上で作られた一部の自作ソフトは、フルフレームレートで動くためにこれを必要とします。32X のプロセッサーが毎フレームより多くのコードを実行するため、エミュレーションに必要なこのコンピューターの CPU 負荷が増え、フルスピードを下回ることがあります。実機とは異なるため、市販ゲームではオフにしてください。カートリッジのタイミングは本体のステートセーブとリプレイの識別情報の一部なので、変更は次回の起動時に反映されます。
 
 ## Mega Drive family: controllers.
 
@@ -184,6 +184,7 @@ option-mcd-internal-resolution-4x = 4×
 
 # Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
 option-md-mix-profile = ミックスプロファイル
+    .help = 選んだ本体モデルで測定した FM と PSG のバランスを使います。カスタムでは両方の音量を自分で設定できます。
 # Context: Mix profile choice that unlocks the two volume rows. Room: ~32 characters.
 option-md-mix-profile-custom = カスタム
 

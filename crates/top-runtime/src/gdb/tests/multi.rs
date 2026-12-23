@@ -2,8 +2,8 @@
 use std::{collections::BTreeMap, thread};
 
 use top_host_api::{
-    AddressSpace, DebugError, DebugStop, LastWriter, Probe, Register, RegisterPoke, Rule, RuleId,
-    SourceId, StepUnit, StopDetail, StopReason, Time,
+    AddressSpace, DebugError, DebugStop, LastWriter, MdProbeExt, Probe, Register, RegisterPoke,
+    Rule, RuleId, SourceId, StepUnit, StopDetail, StopReason, Time,
 };
 
 use super::super::{
@@ -45,7 +45,21 @@ impl GdbTarget for TwoCpus {
     }
 }
 
+impl MdProbeExt for TwoCpus {
+    fn md_raster_line(&self) -> Option<u16> {
+        None
+    }
+
+    fn md_read_watch_note(&self, source: SourceId) -> Option<&'static str> {
+        (source == SECOND).then_some("limit")
+    }
+}
+
 impl Probe for TwoCpus {
+    fn md_ext(&self) -> Option<&dyn MdProbeExt> {
+        Some(self)
+    }
+
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.next_id += 1;
         self.rules.insert(self.next_id, rule);
@@ -248,4 +262,22 @@ fn scopes_rules_and_reports_the_stopping_cpu() {
     }
     handler.clear_all(&mut target);
     assert!(target.rules.is_empty());
+}
+
+#[test]
+fn a_read_watch_limit_reaches_the_console_once_after_a_resume() {
+    let mut handler = Handler::new(GdbConfig::default());
+    let mut target = TwoCpus::default();
+    // The first CPU reports every read, and a write watch has no limit.
+    for packet in ["Z3,0,1", "Hg2", "Z2,0,1"] {
+        assert_eq!(reply(&mut handler, &mut target, packet), "OK");
+    }
+    assert_eq!(handler.take_note(), None);
+    assert_eq!(reply(&mut handler, &mut target, "Z4,0,1"), "OK");
+    assert_eq!(handler.take_note().as_deref(), Some("O6c696d69740a"));
+    // The client removes and installs the watch around every stop.
+    for packet in ["z4,0,1", "Z4,0,1"] {
+        assert_eq!(reply(&mut handler, &mut target, packet), "OK");
+    }
+    assert_eq!(handler.take_note(), None);
 }
