@@ -1,16 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{io, time::Duration};
-use top_gfx::{GfxBackend, Loss, Rect, Vsync};
+use top_gfx::{GfxBackend, Loss, PresentFeedback, Rect, Vsync};
 use top_host_api::Ratio;
 use top_i18n::t;
 use top_platform_sdl::{Window, display_refresh, recover_renderer};
 use top_runtime::{PacingMode, input, vsync_interval};
-use top_ui::UiFrame;
+use top_ui::{UiFrame, game_list::GameId};
 
 use super::Desktop;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::gl;
 use crate::{presenter::DrawError, shading};
+
+/// A presented picture whose core has not been told yet.
+///
+/// The core latches the next field as soon as it gets the acknowledgement,
+/// and a synchronized swap can block for most of a field. Input that arrives
+/// during the swap waits in SDL's queue, so the event loop pumps it first and
+/// acknowledges after ([`Desktop::release_present`]).
+pub(super) struct HeldPresent {
+    game: GameId,
+    ticket: u64,
+    feedback: PresentFeedback,
+}
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn reset_viewer_textures(&mut self) {
@@ -251,10 +263,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         rect: Option<Rect>,
         frame: UiFrame,
         ticket: Option<u64>,
-    ) -> io::Result<bool> {
+    ) -> bool {
         let field = self.field_period();
         let Some(screen) = &mut self.gl else {
-            return Ok(false);
+            return false;
         };
         let source = self
             .presenter
@@ -288,11 +300,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if let Some(notice) = notice {
                     self.report(notice);
                 }
-                if let Some((game, ticket)) = self.game.as_ref().zip(ticket) {
-                    game.core.runtime.presented(ticket, feedback)?;
-                }
+                self.hold_present(ticket, feedback);
                 self.record_presented();
-                Ok(false)
+                false
             }
             gl::Drawn::Stop(message) => {
                 // Plain from here on, until it is chosen again or turned
@@ -301,7 +311,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.gl = None;
                 self.restore_sdl(window);
                 self.turn_off(preset, message);
-                Ok(true)
+                true
             }
         }
     }
@@ -316,7 +326,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<bool> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.gl.is_some() {
-            return self.draw_gl(window, size, rect, frame, ticket);
+            return Ok(self.draw_gl(window, size, rect, frame, ticket));
         }
         self.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
         match self
@@ -324,9 +334,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .draw(size, rect, frame, vsync, Some(&self.clock), None)
         {
             Ok(feedback) => {
-                if let Some((game, ticket)) = self.game.as_ref().zip(ticket) {
-                    game.core.runtime.presented(ticket, feedback)?;
-                }
+                self.hold_present(ticket, feedback);
                 self.record_presented();
                 Ok(false)
             }
@@ -351,6 +359,43 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Ok(true)
             }
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Keep the acknowledgement of a picture that reached the window until
+    /// the next event pump. A picture without a ticket is not waited for.
+    pub(super) fn hold_present(&mut self, ticket: Option<u64>, feedback: PresentFeedback) {
+        if let Some((game, ticket)) = self.game.as_ref().zip(ticket) {
+            self.held_present = Some(HeldPresent {
+                game: game.id,
+                ticket,
+                feedback,
+            });
+        }
+    }
+
+    /// The core waits for [`Self::release_present`], so the event loop must
+    /// not sleep.
+    pub(super) const fn holds_present(&self) -> bool {
+        self.held_present.is_some()
+    }
+
+    /// Acknowledge the last picture, now that the controls pumped since its
+    /// swap are published. The event loop calls this once per pass, right
+    /// after its pump and before anything can skip the rest of the pass.
+    ///
+    /// The acknowledgement is dropped with the game it belongs to. One that
+    /// the core no longer waits for (pause, load, a pacing change) is ignored
+    /// there by its ticket.
+    pub(super) fn release_present(&mut self) {
+        let Some(held) = self.held_present.take() else {
+            return;
+        };
+        if let Some(game) = self.game.as_ref().filter(|game| game.id == held.game) {
+            // This fails only when the core thread has ended, for example on
+            // a damaged state load sent after the swap. It waits for nothing
+            // then, and its own event reports it.
+            let _ = game.core.runtime.presented(held.ticket, held.feedback);
         }
     }
 
